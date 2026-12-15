@@ -8,12 +8,36 @@ export interface ShellConfig {
 
 export interface SkydiveShellBridge {
   getConfig: () => Promise<ShellConfig>;
+  setOrbLayout: (layout: {
+    expanded: boolean;
+    width: number;
+    height: number;
+    anchor?: "bottom-right" | "auto";
+  }) => void;
+  moveOrbBy: (dx: number, dy: number) => void;
+  showOrbContextMenu: (state: {
+    expanded: boolean;
+    active: boolean;
+    paused: boolean;
+    recording: boolean;
+    micOn: boolean;
+    pinned: boolean;
+    runtime: "real" | "virtual";
+  }) => void;
+  openSettings: () => void;
+  closeSettings: () => void;
+  minimizeSettings: () => void;
   minimizeHud: () => void;
+  releaseFocus: () => void;
   togglePin: () => void;
   openInspector: () => void;
   quit: () => void;
   pushOverlay: (payload: OverlayEventMessage) => void;
   onFocusInput: (cb: () => void) => () => void;
+  onToggleInput: (cb: () => void) => () => void;
+  onToggleVoice: (cb: () => void) => () => void;
+  onTogglePauseResume: (cb: () => void) => () => void;
+  onToggleRecording: (cb: () => void) => () => void;
   onEmergencyStop: (cb: (data: { reason?: string }) => void) => () => void;
   onPinChanged: (cb: (pinned: boolean) => void) => () => void;
   onOverlayEvent: (cb: (payload: OverlayEventMessage) => void) => () => void;
@@ -51,6 +75,9 @@ export interface DaemonStatus {
   stop_reason: string | null;
   runtime: "real" | "virtual";
   screen: [number, number];
+  provider?: string;
+  model?: string;
+  ownership?: "agent" | "user";
   gateway_mode: boolean;
   gateway_url: string;
   route: string | null;
@@ -63,6 +90,23 @@ export interface DaemonStatus {
 }
 
 export interface ClientSettings {
+  provider: string;
+  model: string;
+  effective_model: string;
+  base_url: string;
+  effective_base_url: string;
+  has_api_key: boolean;
+  openai_tool_calling?: boolean;
+  focus_guard?: boolean;
+  focus_guard_windows?: string;
+  voice_lang?: string;
+  stt_base_url?: string;
+  effective_stt_base_url?: string;
+  has_stt_api_key?: boolean;
+  stt_model?: string;
+  effective_stt_model?: string;
+  voice_auto_send?: boolean;
+  voice_tts?: boolean;
   gateway_url: string;
   has_gateway_token: boolean;
   gateway_profile: string;
@@ -75,6 +119,24 @@ export interface ClientSettings {
   realtime: boolean;
   fps: number;
   cursor_speed: number;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  status: number;
+  latency_ms: number;
+  models: string[];
+  error?: string;
+  url?: string;
+}
+
+export interface TranscribeResult {
+  ok: boolean;
+  status: number;
+  latency_ms: number;
+  text: string;
+  error?: string;
+  url?: string;
 }
 
 export interface NormCoords {

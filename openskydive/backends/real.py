@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 from io import BytesIO
+from pathlib import Path
 from typing import Any, Callable
 
 from PIL import Image, ImageGrab
@@ -778,6 +779,162 @@ class RealRuntime(Runtime):
                 )
             time.sleep(0.001)
 
+    def _open_app_win(self, target: str) -> ActionResult:
+        """Open an application, known folder, or URL on Windows via aliases, Start Menu .lnk index, or PATH."""
+        raw = (target or "").strip()
+        if not raw:
+            return ActionResult(False, "Missing app name for open_app.")
+        low = raw.lower()
+
+        # 1. Direct HTTP(S) URLs or URI schemes (ms-settings:, mailto:, spotify:, etc.)
+        if low.startswith(("http://", "https://", "ms-settings:", "mailto:", "spotify:", "slack:", "outlookcal:")):
+            os.startfile(raw)
+            time.sleep(0.35)
+            return ActionResult(True, f"Opened {raw}.")
+
+        # 2. Known user folders
+        home = Path.home()
+        folder_map = {
+            "desktop": home / "Desktop",
+            "downloads": home / "Downloads",
+            "documents": home / "Documents",
+            "pictures": home / "Pictures",
+            "videos": home / "Videos",
+        }
+        clean_key = low.replace(" folder", "").strip()
+        if clean_key in folder_map and folder_map[clean_key].exists():
+            os.startfile(str(folder_map[clean_key]))
+            time.sleep(0.35)
+            return ActionResult(True, f"Opened folder {folder_map[clean_key].name}.")
+
+        # 3. Direct existing file path
+        if Path(raw).exists():
+            os.startfile(raw)
+            time.sleep(0.35)
+            return ActionResult(True, f"Opened {raw}.")
+
+        # 4. Built-in & popular Windows app aliases
+        alias_map: dict[str, list[str]] = {
+            "notepad": ["notepad.exe"],
+            "notes": ["notepad.exe"],
+            "记事本": ["notepad.exe"],
+            "calculator": ["calc.exe"],
+            "calc": ["calc.exe"],
+            "计算器": ["calc.exe"],
+            "explorer": ["explorer.exe"],
+            "files": ["explorer.exe"],
+            "文件资源管理器": ["explorer.exe"],
+            "settings": ["ms-settings:"],
+            "设置": ["ms-settings:"],
+            "paint": ["mspaint.exe"],
+            "画图": ["mspaint.exe"],
+            "cmd": ["cmd.exe"],
+            "terminal": ["wt.exe", "powershell.exe", "cmd.exe"],
+            "powershell": ["powershell.exe"],
+            "chrome": ["chrome.exe"],
+            "google chrome": ["chrome.exe"],
+            "browser": ["chrome.exe", "msedge.exe"],
+            "edge": ["msedge.exe"],
+            "firefox": ["firefox.exe"],
+            "vscode": ["code.cmd", "code.exe", "code"],
+            "vs code": ["code.cmd", "code.exe", "code"],
+            "visual studio code": ["code.cmd", "code.exe", "code"],
+            "sublime": ["sublime_text.exe", "subl.exe"],
+            "sublime text": ["sublime_text.exe", "subl.exe"],
+            "word": ["winword.exe"],
+            "excel": ["excel.exe"],
+            "powerpoint": ["powerpnt.exe"],
+            "wechat": ["WeChat.exe"],
+            "微信": ["WeChat.exe"],
+        }
+        candidates = list(alias_map.get(low, []))
+        if not candidates:
+            candidates.append(raw)
+            if not low.endswith(".exe"):
+                candidates.append(raw + ".exe")
+
+        # 5. Check PATH and common install locations
+        program_dirs = [
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
+            Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local"))),
+        ]
+        for cand in candidates:
+            if cand.endswith(":"):
+                os.startfile(cand)
+                time.sleep(0.35)
+                return ActionResult(True, f"Opened {raw}.")
+            found = shutil.which(cand)
+            if found:
+                subprocess.Popen([found], close_fds=True)
+                time.sleep(0.4)
+                return ActionResult(True, f"Launched {raw} ({Path(found).name}).")
+            # Try os.startfile for Windows App Paths registry entries (e.g. chrome.exe, notepad.exe, winword.exe)
+            if cand.lower().endswith(".exe"):
+                try:
+                    os.startfile(cand)
+                    time.sleep(0.4)
+                    return ActionResult(True, f"Launched {raw} ({cand}).")
+                except OSError:
+                    pass
+
+        # 6. Search Start Menu shortcuts (.lnk) and common Program Files executables
+        search_tokens = [tok for tok in "".join(c if c.isalnum() else " " for c in low).split() if tok]
+        start_dirs = [
+            Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming"))) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            home / "Desktop",
+        ]
+        best_lnk: tuple[int, Path] | None = None
+        for root in start_dirs:
+            if not root.exists():
+                continue
+            try:
+                for lnk in root.rglob("*.lnk"):
+                    stem_low = lnk.stem.lower()
+                    if "uninstall" in stem_low or "卸载" in stem_low:
+                        continue
+                    if stem_low == low:
+                        best_lnk = (100, lnk)
+                        break
+                    if search_tokens and all(tok in stem_low for tok in search_tokens):
+                        score = 80 - abs(len(stem_low) - len(low))
+                        if best_lnk is None or score > best_lnk[0]:
+                            best_lnk = (score, lnk)
+                if best_lnk and best_lnk[0] >= 100:
+                    break
+            except OSError:
+                continue
+        if best_lnk is not None:
+            os.startfile(str(best_lnk[1]))
+            time.sleep(0.45)
+            return ActionResult(True, f"Launched {best_lnk[1].stem}.")
+
+        # Direct exe fallback in Program Files (e.g. C:\Program Files\Sublime Text\sublime_text.exe)
+        for pdir in program_dirs:
+            if not pdir.exists():
+                continue
+            try:
+                for sub in pdir.iterdir():
+                    if not sub.is_dir():
+                        continue
+                    sname = sub.name.lower()
+                    if search_tokens and all(tok in sname for tok in search_tokens):
+                        for cand in candidates:
+                            if cand.lower().endswith(".exe"):
+                                exe_path = sub / cand
+                                if exe_path.exists():
+                                    subprocess.Popen([str(exe_path)], close_fds=True)
+                                    time.sleep(0.45)
+                                    return ActionResult(True, f"Launched {raw} ({exe_path.name}).")
+            except OSError:
+                continue
+
+        return ActionResult(
+            False,
+            f"Could not find installed application '{raw}'. Try pressing Win key to search for it.",
+        )
+
     def _execute_windows(
         self,
         action: Action,
@@ -787,6 +944,8 @@ class RealRuntime(Runtime):
     ) -> ActionResult:
         t = action.type
         try:
+            if t == "open_app":
+                return self._open_app_win(action.text or "")
             if t in {"click", "double_click", "right_click"}:
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")
@@ -892,6 +1051,16 @@ class RealRuntime(Runtime):
     def _execute_mac(self, action: Action, speed: int) -> ActionResult:
         t = action.type
         try:
+            if t == "open_app":
+                raw = (action.text or "").strip()
+                if not raw:
+                    return ActionResult(False, "Missing app name for open_app.")
+                if raw.lower().startswith(("http://", "https://")):
+                    self._run(["open", raw])
+                else:
+                    self._run(["open", "-a", raw])
+                time.sleep(0.35)
+                return ActionResult(True, f"Opened {raw}.")
             if t in {"click", "double_click", "right_click"}:
                 cliclick = self._require("cliclick")
                 if action.x is None or action.y is None:
@@ -974,6 +1143,17 @@ class RealRuntime(Runtime):
     def _execute_linux(self, action: Action, speed: int) -> ActionResult:
         t = action.type
         try:
+            if t == "open_app":
+                raw = (action.text or "").strip()
+                if not raw:
+                    return ActionResult(False, "Missing app name for open_app.")
+                exe = shutil.which(raw)
+                if exe:
+                    subprocess.Popen([exe], close_fds=True)
+                else:
+                    self._run([self._require("xdg-open"), raw])
+                time.sleep(0.35)
+                return ActionResult(True, f"Opened {raw}.")
             xdotool = self._require("xdotool")
             if t in {"click", "double_click", "right_click"}:
                 if action.x is None or action.y is None:

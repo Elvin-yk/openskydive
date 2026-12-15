@@ -4,7 +4,14 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("skydiveShell", {
   getConfig: () => ipcRenderer.invoke("skydive:config"),
+  setOrbLayout: (layout) => ipcRenderer.send("hud:set-layout", layout),
+  moveOrbBy: (dx, dy) => ipcRenderer.send("hud:move-by", { dx, dy }),
+  showOrbContextMenu: (state) => ipcRenderer.send("hud:context-menu", state),
+  openSettings: () => ipcRenderer.send("settings:open"),
+  closeSettings: () => ipcRenderer.send("settings:close"),
+  minimizeSettings: () => ipcRenderer.send("settings:minimize"),
   minimizeHud: () => ipcRenderer.send("hud:minimize"),
+  releaseFocus: () => ipcRenderer.send("hud:release-focus"),
   togglePin: () => ipcRenderer.send("hud:toggle-pin"),
   openInspector: () => ipcRenderer.send("hud:open-inspector"),
   quit: () => ipcRenderer.send("hud:quit"),
@@ -13,6 +20,26 @@ contextBridge.exposeInMainWorld("skydiveShell", {
     const fn = () => cb();
     ipcRenderer.on("hud:focus-input", fn);
     return () => ipcRenderer.removeListener("hud:focus-input", fn);
+  },
+  onToggleInput: (cb) => {
+    const fn = () => cb();
+    ipcRenderer.on("hud:toggle-input", fn);
+    return () => ipcRenderer.removeListener("hud:toggle-input", fn);
+  },
+  onToggleVoice: (cb) => {
+    const fn = () => cb();
+    ipcRenderer.on("hud:toggle-voice", fn);
+    return () => ipcRenderer.removeListener("hud:toggle-voice", fn);
+  },
+  onTogglePauseResume: (cb) => {
+    const fn = () => cb();
+    ipcRenderer.on("hud:toggle-pause-resume", fn);
+    return () => ipcRenderer.removeListener("hud:toggle-pause-resume", fn);
+  },
+  onToggleRecording: (cb) => {
+    const fn = () => cb();
+    ipcRenderer.on("hud:toggle-recording", fn);
+    return () => ipcRenderer.removeListener("hud:toggle-recording", fn);
   },
   onEmergencyStop: (cb) => {
     const fn = (_e, data) => cb(data);

@@ -16,6 +16,7 @@ from typing import Any
 from .json_stream import JsonObjectStream
 
 ACTION_TYPES = {
+    "open_app",
     "click",
     "double_click",
     "right_click",
@@ -35,6 +36,10 @@ POINTER_ACTIONS = {"click", "double_click", "right_click", "move", "drag"}
 ANNOTATION_SHAPES = {"circle", "arrow", "rect", "highlight", "text"}
 
 TYPE_ALIASES = {
+    "open": "open_app",
+    "launch": "open_app",
+    "launch_app": "open_app",
+    "open_url": "open_app",
     "left_click": "click",
     "single_click": "click",
     "doubleclick": "double_click",
@@ -87,6 +92,8 @@ class Action:
 
     def describe(self) -> str:
         t = self.type
+        if t == "open_app":
+            return f'open "{self.text or ""}"'
         if t in {"click", "double_click", "right_click"}:
             suffix = f" ({self.x}, {self.y})"
             return f"{t.replace('_', ' ')}{suffix}" + (f" — {self.label}" if self.label else "")
@@ -336,6 +343,12 @@ def normalize_action(raw: dict[str, Any], width: int | None = None, height: int 
     if raw_type in {"click", "double_click", "right_click", "move"}:
         if action.x is None or action.y is None:
             raise ActionError(f"{raw_type} requires x and y coordinates")
+
+    if raw_type == "open_app":
+        target = opt_str("text", "app", "name", "target", "url", "path")
+        if not target:
+            raise ActionError("open_app requires 'text' (app name, folder, or URL)")
+        action.text = target.strip()
 
     if raw_type == "type":
         text = data.get("text")

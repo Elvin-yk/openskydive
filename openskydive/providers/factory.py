@@ -23,7 +23,13 @@ def _create_external(settings: Settings) -> Provider:
     if name == "mock":
         return MockProvider()
     if name in {"openai", "deepseek"}:
-        return OpenAICompatProvider(model=model, base_url=base_url, api_key=api_key, reuse_connections=True)
+        return OpenAICompatProvider(
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            reuse_connections=True,
+            tool_calling=bool(getattr(settings, "openai_tool_calling", True)),
+        )
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url, api_key=api_key)
     if name == "gemini":

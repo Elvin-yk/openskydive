@@ -5,7 +5,9 @@ import type {
   DaemonStatus,
   FrameMessage,
   OverlayEventMessage,
+  ProviderTestResult,
   TimelineItem,
+  TranscribeResult,
 } from "./types";
 
 export interface DaemonClientHandlers {
@@ -69,6 +71,10 @@ export class DaemonClient {
     this.send({ type: "stop", reason });
   }
 
+  resume(): void {
+    this.send({ type: "resume" });
+  }
+
   resolveConfirmation(approved: boolean, requestId: string): void {
     this.send({ type: "confirm", approved, request_id: requestId });
   }
@@ -104,6 +110,47 @@ export class DaemonClient {
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: res.statusText }));
       throw new Error(err.error || "Failed to update settings");
+    }
+    return (await res.json()) as ClientSettings;
+  }
+
+  async testProviderConnection(params: { base_url?: string; api_key?: string }): Promise<ProviderTestResult> {
+    const res = await fetch(`${this.httpUrl}/api/provider/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    const data = (await res.json().catch(() => ({ ok: false, status: res.status, latency_ms: 0, models: [], error: res.statusText }))) as ProviderTestResult;
+    return data;
+  }
+
+  async transcribeAudio(
+    wavBlob: Blob,
+    opts?: { language?: string; model?: string },
+  ): Promise<TranscribeResult> {
+    const qs = new URLSearchParams();
+    if (opts?.language) qs.set("language", opts.language);
+    if (opts?.model) qs.set("model", opts.model);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.httpUrl}/api/audio/transcribe${suffix}`, {
+      method: "POST",
+      headers: { "Content-Type": wavBlob.type || "audio/wav" },
+      body: wavBlob,
+    });
+    const data = (await res.json().catch(() => ({
+      ok: false,
+      status: res.status,
+      latency_ms: 0,
+      text: "",
+      error: res.statusText || "Transcription failed",
+    }))) as TranscribeResult;
+    return data;
+  }
+
+  async fetchSettings(): Promise<ClientSettings> {
+    const res = await fetch(`${this.httpUrl}/api/settings`);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch settings (HTTP ${res.status})`);
     }
     return (await res.json()) as ClientSettings;
   }

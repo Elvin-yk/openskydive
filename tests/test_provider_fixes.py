@@ -153,7 +153,13 @@ def test_failed_stream_options_retry_does_not_disable_usage(partial):
 
     async def main():
         async with local_app([("POST", "/v1/chat/completions", handler)]) as port:
-            settings = Settings(provider="openai", tier_mode="L3", base_url=f"http://127.0.0.1:{port}", api_key="test")
+            settings = Settings(
+                provider="openai",
+                tier_mode="L3",
+                base_url=f"http://127.0.0.1:{port}",
+                api_key="test",
+                openai_tool_calling=False,
+            )
             provider = create_provider(settings)
             try:
                 with pytest.raises(ProviderError) as error:
@@ -270,5 +276,82 @@ def test_anthropic_complete_text():
         async with local_app([("POST", "/v1/messages", handler)]) as port:
             provider = AnthropicProvider(model="claude-test", base_url=f"http://127.0.0.1:{port}", api_key="ak")
             assert await provider.complete_text("sys", "user", max_tokens=64) == "hello"
+
+    asyncio.run(main())
+
+
+def test_openai_transcribe_and_server_stt_api(tmp_path):
+    from aiohttp.test_utils import TestClient, TestServer
+    from openskydive.backends.virtual import VirtualRuntime
+    from openskydive.providers.openai_compat import transcribe_openai_compat
+    from openskydive.server import create_app
+    from openskydive.store import Store
+
+    captured: list[dict[str, object]] = []
+
+    async def stt_handler(request: web.Request) -> web.Response:
+        reader = await request.multipart()
+        fields: dict[str, object] = {"auth": request.headers.get("Authorization", "")}
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "file":
+                fields["filename"] = part.filename
+                fields["bytes"] = await part.read()
+            else:
+                fields[part.name] = (await part.text()).strip()
+        captured.append(fields)
+        return web.json_response({"text": "打开记事本写一段测试"})
+
+    async def main():
+        async with local_app([("POST", "/v1/audio/transcriptions", stt_handler)]) as port:
+            base = f"http://127.0.0.1:{port}/v1"
+            res = await transcribe_openai_compat(
+                audio_bytes=b"RIFF....WAVEfmt ",
+                base_url=base,
+                api_key="stt-secret",
+                model="whisper-1",
+                language="zh-CN",
+            )
+            assert res["ok"] is True
+            assert res["text"] == "打开记事本写一段测试"
+            assert captured[-1]["auth"] == "Bearer stt-secret"
+            assert captured[-1]["model"] == "whisper-1"
+            assert captured[-1]["language"] == "zh"
+            assert captured[-1]["bytes"] == b"RIFF....WAVEfmt "
+
+            settings = Settings(
+                provider="openai",
+                base_url="https://api.example.invalid/v1",
+                api_key="llm-key",
+                stt_base_url=base,
+                stt_api_key="dedicated-stt-key",
+                stt_model="gpt-4o-mini-transcribe",
+                voice_lang="zh",
+            )
+            pub = settings.public_dict()
+            assert pub["stt_api_key"] == ""
+            assert pub["has_stt_api_key"] is True
+            assert pub["effective_stt_model"] == "gpt-4o-mini-transcribe"
+
+            app = create_app(
+                runtime=VirtualRuntime(),
+                settings=settings,
+                store=Store(tmp_path / "stt.db"),
+                persist_settings=False,
+            )
+            async with TestServer(app) as server, TestClient(server) as client:
+                resp = await client.post(
+                    "/api/audio/transcribe",
+                    data=b"RIFFtestWAVE",
+                    headers={"Content-Type": "audio/wav"},
+                )
+                assert resp.status == 200
+                payload = await resp.json()
+                assert payload["ok"] is True
+                assert payload["text"] == "打开记事本写一段测试"
+                assert captured[-1]["auth"] == "Bearer dedicated-stt-key"
+                assert captured[-1]["model"] == "gpt-4o-mini-transcribe"
 
     asyncio.run(main())

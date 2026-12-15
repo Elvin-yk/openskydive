@@ -3,13 +3,18 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
+const zlib = require("node:zlib");
 const { spawn } = require("node:child_process");
 const {
   app,
   BrowserWindow,
+  Menu,
+  Tray,
   globalShortcut,
   ipcMain,
+  nativeImage,
   screen,
+  session,
   shell,
 } = require("electron");
 
@@ -17,7 +22,7 @@ const DAEMON_HOST = process.env.OPENSKYDIVE_DAEMON_HOST || "127.0.0.1";
 const DAEMON_PORT = Number(process.env.OPENSKYDIVE_DAEMON_PORT || 8765);
 const DAEMON_HTTP = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
 const DAEMON_WS = `ws://${DAEMON_HOST}:${DAEMON_PORT}/ws`;
-const RUN_MODE = (process.env.OPENSKYDIVE_MODE || "demo").toLowerCase();
+const RUN_MODE = (process.env.OPENSKYDIVE_MODE || "real").toLowerCase();
 const GATEWAY_URL = process.env.OPENSKYDIVE_GATEWAY_URL || "";
 const GATEWAY_TOKEN = process.env.OPENSKYDIVE_GATEWAY_TOKEN || "";
 const REALTIME_MODE = (process.env.OPENSKYDIVE_REALTIME || "0") === "1";
@@ -25,11 +30,18 @@ const EMBEDDED_PROVIDER = process.env.OPENSKYDIVE_PROVIDER || "";
 const AUTO_SPAWN = (process.env.OPENSKYDIVE_AUTO_SPAWN || "1") !== "0";
 const VITE_DEV_URL = process.env.VITE_DEV_SERVER_URL || "";
 
+const ORB_COLLAPSED_SIZE = 92;
+
 let hudWin = null;
+let settingsWin = null;
 let overlayWin = null;
+let overlayHideTimer = null;
+let tray = null;
 let daemonProc = null;
 let staticServer = null;
 let uiBaseUrl = "";
+let isQuitting = false;
+let orbAnchor = null; // { right, bottom } in screen DIP coordinates
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -41,6 +53,99 @@ const MIME_TYPES = {
   ".json": "application/json; charset=utf-8",
 };
 
+// ------------------------------------------------------------------ PNG Icon Generator (zero deps)
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, "ascii");
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crc]);
+}
+
+function createOrbIcon(size = 32) {
+  const raw = Buffer.alloc((size * 4 + 1) * size);
+  const cx = (size - 1) / 2;
+  const cy = (size - 1) / 2;
+  const radius = size * 0.44;
+
+  for (let y = 0; y < size; y += 1) {
+    const rowStart = y * (size * 4 + 1);
+    raw[rowStart] = 0; // filter: none
+    for (let x = 0; x < size; x += 1) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const px = rowStart + 1 + x * 4;
+      if (dist > radius + 1.0) {
+        raw[px] = 0;
+        raw[px + 1] = 0;
+        raw[px + 2] = 0;
+        raw[px + 3] = 0;
+        continue;
+      }
+      const aa = Math.max(0, Math.min(1, radius + 0.6 - dist));
+      const t = Math.max(0, Math.min(1, (x + y) / (2 * size)));
+      // Deep sky cyan -> vivid indigo orb gradient with specular highlight.
+      let r = Math.round(14 + (99 - 14) * t);
+      let g = Math.round(165 + (102 - 165) * t);
+      let b = Math.round(233 + (241 - 233) * t);
+
+      // Soft inner specular glow (top-left).
+      const hx = x - (cx - radius * 0.34);
+      const hy = y - (cy - radius * 0.34);
+      const hDist = Math.sqrt(hx * hx + hy * hy);
+      const glow = Math.max(0, 1 - hDist / (radius * 0.68));
+      const glowSq = glow * glow;
+      r = Math.min(255, Math.round(r + (255 - r) * glowSq * 0.72));
+      g = Math.min(255, Math.round(g + (255 - g) * glowSq * 0.72));
+      b = Math.min(255, Math.round(b + (255 - b) * glowSq * 0.72));
+
+      // Subtle bright ring edge.
+      if (dist > radius - 1.4 && dist <= radius + 0.2) {
+        r = Math.min(255, Math.round(r * 0.7 + 186 * 0.3));
+        g = Math.min(255, Math.round(g * 0.7 + 230 * 0.3));
+        b = Math.min(255, Math.round(b * 0.7 + 253 * 0.3));
+      }
+
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+      raw[px + 3] = Math.round(255 * aa);
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const png = Buffer.concat([
+    sig,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+  return nativeImage.createFromBuffer(png);
+}
+
+// ------------------------------------------------------------------ Static UI Server
 function startDistStaticServer() {
   return new Promise((resolve, reject) => {
     if (VITE_DEV_URL) {
@@ -113,6 +218,7 @@ function startDistStaticServer() {
   });
 }
 
+// ------------------------------------------------------------------ Local Python Daemon
 function resolvePythonExecutable() {
   if (process.env.OPENSKYDIVE_PYTHON && fs.existsSync(process.env.OPENSKYDIVE_PYTHON)) {
     return process.env.OPENSKYDIVE_PYTHON;
@@ -170,14 +276,15 @@ async function ensureDaemonRunning() {
   }
   if (GATEWAY_URL) {
     args.push("--gateway-url", GATEWAY_URL);
-  } else {
+  } else if (RUN_MODE === "demo") {
     args.push("--embedded-gateway");
     if (EMBEDDED_PROVIDER) {
       args.push("--provider", EMBEDDED_PROVIDER);
     }
+  } else if (EMBEDDED_PROVIDER) {
+    args.push("--provider", EMBEDDED_PROVIDER);
   }
 
-  // Pass secrets exclusively via child env, never argv/stdout logs.
   const childEnv = { ...process.env, PYTHONUTF8: "1" };
   if (GATEWAY_TOKEN) {
     childEnv.OPENSKYDIVE_GATEWAY_TOKEN = GATEWAY_TOKEN;
@@ -231,6 +338,7 @@ function hardenWebContents(win, allowedOrigin) {
   });
 }
 
+// ------------------------------------------------------------------ Overlay Window
 function createOverlayWindow(baseUrl) {
   if (RUN_MODE === "demo") {
     return;
@@ -245,14 +353,18 @@ function createOverlayWindow(baseUrl) {
     height,
     transparent: true,
     frame: false,
+    thickFrame: false,
+    autoHideMenuBar: true,
     resizable: false,
     movable: false,
     minimizable: false,
     maximizable: false,
+    fullscreenable: false,
     focusable: false,
     skipTaskbar: true,
     hasShadow: false,
     alwaysOnTop: true,
+    show: false,
     backgroundColor: "#00000000",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -262,47 +374,155 @@ function createOverlayWindow(baseUrl) {
     },
   });
 
+  overlayWin.removeMenu();
   hardenWebContents(overlayWin, baseUrl);
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
   overlayWin.setAlwaysOnTop(true, "floating");
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  // Exclude full-screen overlay from capture frames by default (openskydive.vision.v1 §1.3).
   if (process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE !== "1") {
     try {
       overlayWin.setContentProtection(true);
     } catch (_) {
-      // ignore if unsupported
+      // ignore
     }
   }
 
   overlayWin.loadURL(`${baseUrl}/overlay.html`);
   overlayWin.on("closed", () => {
     overlayWin = null;
+    if (overlayHideTimer) {
+      clearTimeout(overlayHideTimer);
+      overlayHideTimer = null;
+    }
   });
+}
+
+// ------------------------------------------------------------------ Floating Orb Window
+function clampBoundsToDisplay(x, y, width, height) {
+  const refPoint = { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+  const display = screen.getDisplayNearestPoint(refPoint);
+  const wa = display.workArea;
+  const maxX = wa.x + wa.width - width;
+  const maxY = wa.y + wa.height - height;
+  return {
+    x: Math.round(Math.max(wa.x + 4, Math.min(x, Math.max(wa.x + 4, maxX - 4)))),
+    y: Math.round(Math.max(wa.y + 4, Math.min(y, Math.max(wa.y + 4, maxY - 4)))),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
 }
 
 function createHudWindow(baseUrl) {
   const display = screen.getPrimaryDisplay();
-  const workArea = display.workArea;
-  const width = RUN_MODE === "demo" ? 820 : 700;
-  const height = RUN_MODE === "demo" ? 680 : 420;
-  const x = Math.round(workArea.x + (workArea.width - width) / 2);
-  const y = Math.round(workArea.y + Math.max(24, (workArea.height - height) / 3));
+  const wa = display.workArea;
+  const width = ORB_COLLAPSED_SIZE;
+  const height = ORB_COLLAPSED_SIZE;
+  const x = Math.round(wa.x + wa.width - width - 24);
+  const y = Math.round(wa.y + wa.height - height - 28);
+  orbAnchor = { right: x + width, bottom: y + height };
 
   hudWin = new BrowserWindow({
-    title: "OpenSkydive Client",
+    title: "OpenSkydive",
+    icon: createOrbIcon(64),
     x,
     y,
     width,
     height,
-    minWidth: 520,
-    minHeight: 260,
-    transparent: false,
+    minWidth: 64,
+    minHeight: 64,
+    transparent: true,
     frame: false,
-    resizable: true,
-    alwaysOnTop: RUN_MODE === "real",
-    skipTaskbar: false,
+    thickFrame: false,
+    autoHideMenuBar: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
     show: true,
+    backgroundColor: "#00000000",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  hudWin.removeMenu();
+  hardenWebContents(hudWin, baseUrl);
+  hudWin.setAlwaysOnTop(true, "pop-up-menu");
+  hudWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+  if (RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE !== "1") {
+    try {
+      hudWin.setContentProtection(true);
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  hudWin.webContents.on("did-fail-load", (_e, code, desc, url) => {
+    console.error(`[openskydive] Orb UI failed to load ${url}: (${code}) ${desc}`);
+  });
+  hudWin.webContents.on("console-message", (_e, level, msg) => {
+    if (level >= 2) {
+      console.error(`[orb console] ${msg}`);
+    }
+  });
+
+  hudWin.once("ready-to-show", () => {
+    if (hudWin && !hudWin.isDestroyed()) {
+      hudWin.showInactive();
+    }
+  });
+
+  hudWin.on("close", (ev) => {
+    if (!isQuitting) {
+      ev.preventDefault();
+      hudWin.hide();
+    }
+  });
+
+  hudWin.loadURL(`${baseUrl}/hud.html`);
+  hudWin.on("closed", () => {
+    hudWin = null;
+  });
+}
+
+// ------------------------------------------------------------------ Standalone Settings Window
+function openSettingsWindow() {
+  if (!uiBaseUrl) return;
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    if (settingsWin.isMinimized()) settingsWin.restore();
+    settingsWin.show();
+    settingsWin.focus();
+    return;
+  }
+
+  const display = screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const width = 660;
+  const height = 640;
+  const x = Math.round(wa.x + (wa.width - width) / 2);
+  const y = Math.round(wa.y + Math.max(24, (wa.height - height) / 2));
+
+  settingsWin = new BrowserWindow({
+    title: "OpenSkydive 设置",
+    icon: createOrbIcon(64),
+    x,
+    y,
+    width,
+    height,
+    minWidth: 540,
+    minHeight: 500,
+    frame: false,
+    autoHideMenuBar: true,
+    transparent: false,
+    resizable: true,
+    show: false,
     backgroundColor: "#0b0f19",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -312,56 +532,157 @@ function createHudWindow(baseUrl) {
     },
   });
 
-  hardenWebContents(hudWin, baseUrl);
+  settingsWin.removeMenu();
+  hardenWebContents(settingsWin, uiBaseUrl);
 
-  if (RUN_MODE === "real") {
-    hudWin.setAlwaysOnTop(true, "pop-up-menu");
-  }
-
-  // Keep HUD visible by default even over RDP/screen-share; opt into capture exclusion explicitly.
-  if (RUN_MODE === "real" && process.env.OPENSKYDIVE_EXCLUDE_HUD_CAPTURE === "1") {
+  if (RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE !== "1") {
     try {
-      hudWin.setContentProtection(true);
+      settingsWin.setContentProtection(true);
     } catch (_) {
       // ignore
     }
   }
 
-  hudWin.webContents.on("did-fail-load", (_e, code, desc, url) => {
-    console.error(`[openskydive] HUD failed to load ${url}: (${code}) ${desc}`);
-  });
-  hudWin.webContents.on("console-message", (_e, level, msg) => {
-    if (level >= 2) {
-      console.error(`[hud console] ${msg}`);
+  settingsWin.once("ready-to-show", () => {
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      settingsWin.show();
+      settingsWin.focus();
     }
   });
 
-  hudWin.once("ready-to-show", () => {
-    if (hudWin && !hudWin.isDestroyed()) {
-      hudWin.show();
-      hudWin.focus();
+  settingsWin.on("close", (ev) => {
+    if (!isQuitting) {
+      ev.preventDefault();
+      settingsWin.hide();
     }
   });
 
-  hudWin.loadURL(`${baseUrl}/hud.html`);
-  hudWin.on("closed", () => {
-    hudWin = null;
-    if (overlayWin && !overlayWin.isDestroyed()) {
-      overlayWin.close();
-    }
+  settingsWin.on("closed", () => {
+    settingsWin = null;
   });
+
+  settingsWin.loadURL(`${uiBaseUrl}/settings.html`);
 }
 
+// ------------------------------------------------------------------ System Tray & Context Menus
+function showAndFocusInput() {
+  if (!hudWin || hudWin.isDestroyed()) {
+    if (uiBaseUrl) createHudWindow(uiBaseUrl);
+  }
+  if (hudWin && !hudWin.isDestroyed()) {
+    hudWin.show();
+    hudWin.focus();
+    hudWin.webContents.send("hud:focus-input");
+  }
+}
+
+function triggerVoiceInput() {
+  if (!hudWin || hudWin.isDestroyed()) {
+    if (uiBaseUrl) createHudWindow(uiBaseUrl);
+  }
+  if (hudWin && !hudWin.isDestroyed()) {
+    if (!hudWin.isVisible()) hudWin.showInactive();
+    hudWin.webContents.send("hud:toggle-voice");
+  }
+}
+
+function buildTrayMenu() {
+  const visible = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible());
+  const pinned = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isAlwaysOnTop());
+  return Menu.buildFromTemplate([
+    {
+      label: "展开文字输入  (Ctrl+Shift+Space)",
+      click: () => showAndFocusInput(),
+    },
+    {
+      label: "语音输入  (Ctrl+Shift+V)",
+      click: () => triggerVoiceInput(),
+    },
+    {
+      label: "紧急停止任务  (Ctrl+Shift+X)",
+      click: () => {
+        if (hudWin && !hudWin.isDestroyed()) {
+          hudWin.webContents.send("hud:emergency-stop", { reason: "tray" });
+        }
+      },
+    },
+    { type: "separator" },
+    {
+      label: visible ? "隐藏悬浮球" : "显示悬浮球",
+      click: () => {
+        if (!hudWin || hudWin.isDestroyed()) {
+          if (uiBaseUrl) createHudWindow(uiBaseUrl);
+          return;
+        }
+        if (hudWin.isVisible()) {
+          hudWin.hide();
+        } else {
+          hudWin.showInactive();
+        }
+      },
+    },
+    {
+      label: "置顶悬浮球",
+      type: "checkbox",
+      checked: pinned,
+      click: () => {
+        if (!hudWin || hudWin.isDestroyed()) return;
+        const next = !hudWin.isAlwaysOnTop();
+        hudWin.setAlwaysOnTop(next, next ? "pop-up-menu" : "normal");
+        hudWin.webContents.send("hud:pin-changed", next);
+      },
+    },
+    { type: "separator" },
+    {
+      label: "设置...",
+      click: () => openSettingsWindow(),
+    },
+    {
+      label: "Web 调试台",
+      click: () => shell.openExternal(DAEMON_HTTP),
+    },
+    { type: "separator" },
+    {
+      label: "退出 OpenSkydive",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+}
+
+function createSystemTray() {
+  if (tray) return;
+  tray = new Tray(createOrbIcon(32));
+  tray.setToolTip("OpenSkydive — 点击展开输入，右键打开菜单");
+  tray.on("click", () => {
+    showAndFocusInput();
+  });
+  tray.on("right-click", () => {
+    tray.popUpContextMenu(buildTrayMenu());
+  });
+  if (process.platform === "darwin") {
+    tray.setContextMenu(buildTrayMenu());
+  }
+}
+
+// ------------------------------------------------------------------ Global Shortcuts & IPC
 function registerShortcuts() {
   globalShortcut.register("CommandOrControl+Shift+Space", () => {
     if (!hudWin || hudWin.isDestroyed()) return;
-    if (hudWin.isVisible() && hudWin.isFocused()) {
-      hudWin.hide();
-    } else {
+    if (!hudWin.isVisible()) {
       hudWin.show();
       hudWin.focus();
       hudWin.webContents.send("hud:focus-input");
+    } else {
+      hudWin.focus();
+      hudWin.webContents.send("hud:toggle-input");
     }
+  });
+
+  globalShortcut.register("CommandOrControl+Shift+V", () => {
+    triggerVoiceInput();
   });
 
   globalShortcut.register("CommandOrControl+Shift+X", () => {
@@ -377,17 +698,154 @@ function setupIpc() {
     daemonWs: DAEMON_WS,
     runMode: RUN_MODE,
     platform: process.platform,
-    alwaysOnTop: hudWin ? hudWin.isAlwaysOnTop() : false,
+    alwaysOnTop: hudWin && !hudWin.isDestroyed() ? hudWin.isAlwaysOnTop() : true,
   }));
 
+  ipcMain.on("hud:set-layout", (_event, layout) => {
+    if (!hudWin || hudWin.isDestroyed()) return;
+    const width = Math.max(ORB_COLLAPSED_SIZE, Math.min(540, Math.round(Number(layout?.width || ORB_COLLAPSED_SIZE))));
+    const height = Math.max(ORB_COLLAPSED_SIZE, Math.min(560, Math.round(Number(layout?.height || ORB_COLLAPSED_SIZE))));
+    const cur = hudWin.getBounds();
+    if (!orbAnchor) {
+      orbAnchor = { right: cur.x + cur.width, bottom: cur.y + cur.height };
+    }
+    const targetX = orbAnchor.right - width;
+    const targetY = orbAnchor.bottom - height;
+    const clamped = clampBoundsToDisplay(targetX, targetY, width, height);
+    hudWin.setResizable(true);
+    hudWin.setBounds(clamped, false);
+    hudWin.setResizable(false);
+  });
+
+  ipcMain.on("hud:move-by", (_event, delta) => {
+    if (!hudWin || hudWin.isDestroyed()) return;
+    const dx = Math.round(Number(delta?.dx || 0));
+    const dy = Math.round(Number(delta?.dy || 0));
+    if (dx === 0 && dy === 0) return;
+    const cur = hudWin.getBounds();
+    const clamped = clampBoundsToDisplay(cur.x + dx, cur.y + dy, cur.width, cur.height);
+    hudWin.setPosition(clamped.x, clamped.y, false);
+    orbAnchor = { right: clamped.x + clamped.width, bottom: clamped.y + clamped.height };
+  });
+
+  ipcMain.on("hud:context-menu", (_event, state) => {
+    if (!hudWin || hudWin.isDestroyed()) return;
+    const st = state || {};
+    const template = [
+      {
+        label: st.expanded ? "收起输入框" : "展开文字输入  (Ctrl+Shift+Space)",
+        click: () => {
+          if (hudWin && !hudWin.isDestroyed()) {
+            hudWin.focus();
+            hudWin.webContents.send("hud:toggle-input");
+          }
+        },
+      },
+      {
+        label: st.micOn ? "停止录音并识别  (Ctrl+Shift+V)" : "语音输入  (Ctrl+Shift+V)",
+        click: () => triggerVoiceInput(),
+      },
+    ];
+
+    if (st.active) {
+      template.push({ type: "separator" });
+      if (st.paused) {
+        template.push({
+          label: "▶ 继续执行任务",
+          click: () => {
+            if (hudWin && !hudWin.isDestroyed()) {
+              hudWin.webContents.send("hud:toggle-pause-resume");
+            }
+          },
+        });
+      }
+      template.push({
+        label: "■ 紧急停止任务  (Ctrl+Shift+X)",
+        click: () => {
+          if (hudWin && !hudWin.isDestroyed()) {
+            hudWin.webContents.send("hud:emergency-stop", { reason: "context_menu" });
+          }
+        },
+      });
+    }
+
+    template.push(
+      { type: "separator" },
+      {
+        label: "设置...",
+        click: () => openSettingsWindow(),
+      },
+      {
+        label: "置顶悬浮球",
+        type: "checkbox",
+        checked: Boolean(hudWin.isAlwaysOnTop()),
+        click: () => {
+          if (!hudWin || hudWin.isDestroyed()) return;
+          const next = !hudWin.isAlwaysOnTop();
+          hudWin.setAlwaysOnTop(next, next ? "pop-up-menu" : "normal");
+          hudWin.webContents.send("hud:pin-changed", next);
+        },
+      },
+      {
+        label: "录制轨迹数据 (IR)",
+        type: "checkbox",
+        checked: Boolean(st.recording),
+        click: () => {
+          if (hudWin && !hudWin.isDestroyed()) {
+            hudWin.webContents.send("hud:toggle-recording");
+          }
+        },
+      },
+      {
+        label: "隐藏悬浮球到托盘",
+        click: () => {
+          if (hudWin && !hudWin.isDestroyed()) hudWin.hide();
+        },
+      },
+      { type: "separator" },
+      {
+        label: "退出 OpenSkydive",
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    );
+
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({ window: hudWin });
+  });
+
+  ipcMain.on("settings:open", () => {
+    openSettingsWindow();
+  });
+
+  ipcMain.on("settings:close", () => {
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      settingsWin.hide();
+    }
+  });
+
+  ipcMain.on("settings:minimize", () => {
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      settingsWin.minimize();
+    }
+  });
+
   ipcMain.on("hud:minimize", () => {
-    if (hudWin && !hudWin.isDestroyed()) hudWin.minimize();
+    if (hudWin && !hudWin.isDestroyed()) hudWin.hide();
+  });
+
+  ipcMain.on("hud:release-focus", () => {
+    if (hudWin && !hudWin.isDestroyed() && hudWin.isFocused()) {
+      hudWin.blur();
+    }
   });
 
   ipcMain.on("hud:toggle-pin", () => {
     if (!hudWin || hudWin.isDestroyed()) return;
     const next = !hudWin.isAlwaysOnTop();
-    hudWin.setAlwaysOnTop(next, next ? (RUN_MODE === "real" ? "pop-up-menu" : "floating") : "normal");
+    hudWin.setAlwaysOnTop(next, next ? "pop-up-menu" : "normal");
     hudWin.webContents.send("hud:pin-changed", next);
   });
 
@@ -396,65 +854,113 @@ function setupIpc() {
   });
 
   ipcMain.on("hud:quit", () => {
+    isQuitting = true;
     app.quit();
   });
 
   ipcMain.on("overlay:push", (_event, payload) => {
-    if (overlayWin && !overlayWin.isDestroyed()) {
-      overlayWin.webContents.send("overlay:event", payload);
+    if (!overlayWin || overlayWin.isDestroyed()) return;
+    overlayWin.webContents.send("overlay:event", payload);
+    const kind = payload && payload.kind;
+    if (kind === "auto_overlay" || kind === "annotation") {
+      if (!overlayWin.isVisible()) {
+        overlayWin.showInactive();
+      }
+      const ttl = Math.max(
+        900,
+        Number(
+          (payload.item && payload.item.ttl_ms) ||
+            (payload.annotation && payload.annotation.ttl_ms) ||
+            1800,
+        ),
+      );
+      if (overlayHideTimer) clearTimeout(overlayHideTimer);
+      overlayHideTimer = setTimeout(() => {
+        overlayHideTimer = null;
+        if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) {
+          overlayWin.hide();
+        }
+      }, ttl + 250);
+    } else if (kind === "clear" || (kind === "state" && payload.state === "idle")) {
+      if (overlayHideTimer) {
+        clearTimeout(overlayHideTimer);
+        overlayHideTimer = null;
+      }
+      if (overlayWin.isVisible()) {
+        overlayWin.hide();
+      }
     }
   });
 }
 
-app.whenReady().then(async () => {
-  setupIpc();
-  const baseUrl = await startDistStaticServer();
-  console.log(`[openskydive] UI server ready at ${baseUrl}`);
-  await ensureDaemonRunning();
-  createOverlayWindow(baseUrl);
-  createHudWindow(baseUrl);
-  registerShortcuts();
+// ------------------------------------------------------------------ Lifecycle
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    showAndFocusInput();
+  });
 
-  app.on("activate", () => {
-    if (!hudWin || hudWin.isDestroyed()) {
-      if (uiBaseUrl) {
-        createOverlayWindow(uiBaseUrl);
-        createHudWindow(uiBaseUrl);
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null);
+    // Allow microphone access seamlessly for voice input.
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      if (permission === "media" || permission === "audioCapture") {
+        callback(true);
+        return;
       }
-    } else {
-      hudWin.show();
-      hudWin.focus();
+      callback(false);
+    });
+
+    setupIpc();
+    const baseUrl = await startDistStaticServer();
+    console.log(`[openskydive] UI server ready at ${baseUrl}`);
+    await ensureDaemonRunning();
+    createOverlayWindow(baseUrl);
+    createHudWindow(baseUrl);
+    createSystemTray();
+    registerShortcuts();
+
+    app.on("activate", () => {
+      showAndFocusInput();
+    });
+
+    screen.on("display-metrics-changed", () => {
+      if (overlayWin && !overlayWin.isDestroyed()) {
+        const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
+        overlayWin.setBounds({ x, y, width, height });
+      }
+    });
+  });
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+  });
+
+  app.on("will-quit", () => {
+    globalShortcut.unregisterAll();
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+    if (staticServer) {
+      try {
+        staticServer.close();
+      } catch (_) {
+        // ignore
+      }
+    }
+    if (daemonProc && !daemonProc.killed) {
+      try {
+        daemonProc.kill();
+      } catch (_) {
+        // ignore
+      }
     }
   });
 
-  screen.on("display-metrics-changed", () => {
-    if (overlayWin && !overlayWin.isDestroyed()) {
-      const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-      overlayWin.setBounds({ x, y, width, height });
-    }
+  app.on("window-all-closed", () => {
+    // Keep alive in system tray until explicit Quit.
   });
-});
-
-app.on("will-quit", () => {
-  globalShortcut.unregisterAll();
-  if (staticServer) {
-    try {
-      staticServer.close();
-    } catch (_) {
-      // ignore
-    }
-  }
-  if (daemonProc && !daemonProc.killed) {
-    try {
-      daemonProc.kill();
-    } catch (_) {
-      // ignore
-    }
-  }
-});
-
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
-});
+}

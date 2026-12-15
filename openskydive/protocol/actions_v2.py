@@ -24,6 +24,7 @@ NORM_MIN = 0
 NORM_MAX = 999
 
 CANONICAL_ACTION_TYPES = (
+    "open_app",
     "click",
     "double_click",
     "right_click",
@@ -271,6 +272,13 @@ def validate_norm1000_action(raw: Any) -> dict[str, Any]:
         if has_x and has_y:
             out["x"] = _require_norm_int(raw["x"], "x")
             out["y"] = _require_norm_int(raw["y"], "y")
+        return out
+
+    if atype == "open_app":
+        text = raw.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ProtocolError(INVALID_ACTION, "open_app.text must be a non-empty string")
+        out["text"] = text.strip()[:500]
         return out
 
     if atype == "type":

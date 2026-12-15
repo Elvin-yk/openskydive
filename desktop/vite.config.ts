@@ -16,6 +16,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         hud: resolve(__dirname, "hud.html"),
+        settings: resolve(__dirname, "settings.html"),
         overlay: resolve(__dirname, "overlay.html"),
       },
     },

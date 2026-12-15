@@ -100,7 +100,13 @@ class Settings:
     takeover_guard: bool = True
     focus_guard: bool = True  # block typing/keys into OpenSkydive's own console window
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
+    openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
     voice_lang: str = ""
+    stt_base_url: str = ""  # optional dedicated OpenAI-compatible STT endpoint (empty = reuse LLM base_url)
+    stt_api_key: str = ""  # optional dedicated STT API key (empty = reuse LLM api_key)
+    stt_model: str = "whisper-1"
+    voice_auto_send: bool = True  # auto-submit transcribed voice command
+    voice_tts: bool = False  # speak assistant replies aloud
     # Skydive-parity features ------------------------------------------------
     custom_instructions: str = ""
     memory_enabled: bool = True
@@ -140,6 +146,13 @@ class Settings:
         self.takeover_guard = _safe_bool(self.takeover_guard)
         self.focus_guard = _safe_bool(self.focus_guard)
         self.focus_guard_windows = str(self.focus_guard_windows or "").strip()
+        self.openai_tool_calling = _safe_bool(self.openai_tool_calling)
+        self.voice_lang = str(self.voice_lang or "").strip()
+        self.stt_base_url = str(self.stt_base_url or "").strip()
+        self.stt_api_key = str(self.stt_api_key or "").strip()
+        self.stt_model = str(self.stt_model or "whisper-1").strip() or "whisper-1"
+        self.voice_auto_send = _safe_bool(self.voice_auto_send)
+        self.voice_tts = _safe_bool(self.voice_tts)
         if not isinstance(self.monitor, str) or self.monitor not in {"auto", "off"}:
             self.monitor = "auto"
         self.memory_enabled = _safe_bool(self.memory_enabled)
@@ -194,14 +207,32 @@ class Settings:
         env_name = self.l2_api_key_env.strip()
         return os.environ.get(env_name, "").strip() if env_name else ""
 
+    @property
+    def effective_stt_base_url(self) -> str:
+        return (self.stt_base_url or self.effective_base_url or "https://api.openai.com/v1").strip().rstrip("/")
+
+    @property
+    def effective_stt_api_key(self) -> str:
+        if self.stt_api_key.strip():
+            return self.stt_api_key.strip()
+        return self.effective_api_key
+
+    @property
+    def effective_stt_model(self) -> str:
+        return (self.stt_model or "whisper-1").strip() or "whisper-1"
+
     def public_dict(self, *, gateway_mode: bool | None = None) -> dict[str, Any]:
         """Serializable view safe to send to the browser (all secrets masked)."""
         data = asdict(self)
         data["api_key"] = ""
         data["l2_api_key"] = ""
         data["gateway_token"] = ""
+        data["stt_api_key"] = ""
         data["has_gateway_token"] = bool(self.gateway_token.strip())
         data["has_l2_api_key"] = bool(self.effective_l2_api_key)
+        data["has_stt_api_key"] = bool(self.stt_api_key.strip())
+        data["effective_stt_base_url"] = self.effective_stt_base_url
+        data["effective_stt_model"] = self.effective_stt_model
         use_gw = bool(self.gateway_url.strip()) if gateway_mode is None else bool(gateway_mode)
         if use_gw:
             # Protocol gateway.v1 §3.1: client UI never sees model provider details when using gateway.

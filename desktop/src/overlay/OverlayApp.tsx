@@ -112,23 +112,6 @@ export function OverlayApp() {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, w, h);
 
-          // Subtle edge aura while the agent is active.
-          const st = stateRef.current;
-          if (st !== "idle") {
-            const pulse = 0.55 + 0.35 * Math.sin(now / 320);
-            const color =
-              st === "waiting_confirmation"
-                ? `rgba(244, 63, 94, ${0.42 * pulse})`
-                : st === "paused"
-                  ? `rgba(251, 191, 36, ${0.38 * pulse})`
-                  : `rgba(56, 189, 248, ${0.36 * pulse})`;
-            ctx.save();
-            ctx.strokeStyle = color;
-            ctx.lineWidth = 4;
-            ctx.strokeRect(2, 2, w - 4, h - 4);
-            ctx.restore();
-          }
-
           visualsRef.current = visualsRef.current.filter((v) => v.expiresAt > now);
           for (const v of visualsRef.current) {
             const progress = Math.min(1, Math.max(0, (now - v.createdAt) / (v.expiresAt - v.createdAt)));

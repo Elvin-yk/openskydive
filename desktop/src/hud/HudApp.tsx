@@ -1,12 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cancelNarration, speakNarration, VoiceAudioPipeline } from "../shared/audio";
 import { DaemonClient } from "../shared/client";
 import type {
-  AutoOverlayEvent,
   ClientSettings,
   ConfirmRequest,
   DaemonStatus,
-  FrameMessage,
   OverlayEventMessage,
   TimelineItem,
 } from "../shared/types";
@@ -14,180 +12,301 @@ import type {
 const DEFAULT_HTTP = "http://127.0.0.1:8765";
 const DEFAULT_WS = "ws://127.0.0.1:8765/ws";
 
-const QUICK_TASKS = [
-  { label: "写笔记 (常规)", text: "Write a note: OpenSkydive realtime demo works!" },
-  { label: "删文件 (测安全拦截)", text: "Delete secret.txt" },
-  { label: "画圆圈标注", text: "Circle the Notes icon on screen" },
-];
+const COLLAPSED_W = 92;
+const COLLAPSED_H = 92;
+const EXPANDED_W = 420;
+const STATUS_TOAST_W = 300;
+const STATUS_TOAST_H = 148;
 
-interface LocalMarker {
-  id: string;
-  kind: "click" | "drag" | "annotate";
-  shape: string;
-  nx: number;
-  ny: number;
-  ntx?: number;
-  nty?: number;
-  label?: string;
-  expiresAt: number;
+function isLocalUrl(url: string): boolean {
+  const low = (url || "").toLowerCase();
+  return low.includes("127.0.0.1") || low.includes("localhost") || low.includes("::1");
+}
+
+function MicIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="9" y="2" width="6" height="12" rx="3" />
+      <path d="M5 10a7 7 0 0 0 14 0" />
+      <line x1="12" y1="17" x2="12" y2="21" />
+      <line x1="9" y1="21" x2="15" y2="21" />
+    </svg>
+  );
+}
+
+function SendIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <line x1="22" y1="2" x2="11" y2="13" />
+      <polygon points="22 2 15 22 11 13 2 9 22 2" />
+    </svg>
+  );
+}
+
+function OrbLogoIcon() {
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+      <path
+        d="M12 3.2c4.4 0 8 3.2 8.7 7.4-.9-.8-2.2-1.3-3.7-1.3-2.1 0-3.8 1-5 2.4-1.2-1.4-2.9-2.4-5-2.4-1.5 0-2.8.5-3.7 1.3C4 6.4 7.6 3.2 12 3.2Z"
+        fill="rgba(255,255,255,0.95)"
+      />
+      <path
+        d="M12 11.7v6.6m0 0-2.6-2.4M12 18.3l2.6-2.4"
+        stroke="rgba(255,255,255,0.95)"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 export function HudApp() {
   const [connected, setConnected] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const [pinned, setPinned] = useState(true);
   const [status, setStatus] = useState<DaemonStatus | null>(null);
   const [settings, setSettings] = useState<ClientSettings | null>(null);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
-  const [timeline, setTimeline] = useState<TimelineItem[]>([]);
-  const [frame, setFrame] = useState<FrameMessage | null>(null);
+  const [latestNotice, setLatestNotice] = useState<TimelineItem | null>(null);
+  const [history, setHistory] = useState<TimelineItem[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
 
+  const [expanded, setExpanded] = useState(false);
   const [input, setInput] = useState("");
   const [micOn, setMicOn] = useState(false);
-  const [micBusy, setMicBusy] = useState(false);
-  // Text-first default: keep speech playback muted until user opts in.
-  const [ttsEnabled, setTtsEnabled] = useState(false);
-
-  const [showSettings, setShowSettings] = useState(false);
-  const [showPreview, setShowPreview] = useState(true);
-
-  const [gwUrlDraft, setGwUrlDraft] = useState("");
-  const [gwTokenDraft, setGwTokenDraft] = useState("");
-  const [gwProfileDraft, setGwProfileDraft] = useState("auto");
-  const [policyDraft, setPolicyDraft] = useState<ClientSettings["policy"]>("balanced");
-  const [saveMsg, setSaveMsg] = useState("");
+  const [transcribing, setTranscribing] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [voiceHint, setVoiceHint] = useState("");
+  const [toastText, setToastText] = useState("");
 
   const clientRef = useRef<DaemonClient | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const markersRef = useRef<LocalMarker[]>([]);
-  const frameSizeRef = useRef<[number, number]>([1280, 800]);
-  const rafRef = useRef<number | null>(null);
-  const timelineEndRef = useRef<HTMLDivElement | null>(null);
-  const ttsRef = useRef(ttsEnabled);
-  const activeRef = useRef(false);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  ttsRef.current = ttsEnabled;
-  activeRef.current = Boolean(status?.active);
-  if (frame && frame.w > 0 && frame.h > 0) {
-    frameSizeRef.current = [frame.w, frame.h];
-  } else if (status?.screen && status.screen[0] > 0 && status.screen[1] > 0) {
-    frameSizeRef.current = status.screen;
-  }
+  const settingsRef = useRef<ClientSettings | null>(null);
+  const statusRef = useRef<DaemonStatus | null>(null);
+  const expandedRef = useRef(false);
+  const micOnRef = useRef(false);
+  const transcribingRef = useRef(false);
 
-  useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [timeline.length]);
+  settingsRef.current = settings;
+  statusRef.current = status;
+  expandedRef.current = expanded;
+  micOnRef.current = micOn;
+  transcribingRef.current = transcribing;
 
-  const schedulePreviewDraw = () => {
-    if (rafRef.current !== null) return;
-    const draw = (now: number) => {
-      rafRef.current = null;
-      const canvas = previewCanvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+  // Drag detection state for the floating orb.
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startScreenX: number;
+    startScreenY: number;
+    lastScreenX: number;
+    lastScreenY: number;
+  }>({
+    active: false,
+    moved: false,
+    startScreenX: 0,
+    startScreenY: 0,
+    lastScreenX: 0,
+    lastScreenY: 0,
+  });
 
-      const dpr = window.devicePixelRatio || 1;
-      const cw = Math.round(rect.width * dpr);
-      const ch = Math.round(rect.height * dpr);
-      if (canvas.width !== cw || canvas.height !== ch) {
-        canvas.width = cw;
-        canvas.height = ch;
-      }
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, rect.width, rect.height);
-      markersRef.current = markersRef.current.filter((m) => m.expiresAt > now);
-      if (markersRef.current.length === 0) return;
-
-      // Compute the exact fitted image sub-rectangle inside object-fit: contain.
-      const [imgW, imgH] = frameSizeRef.current;
-      const imgAspect = imgW / Math.max(1, imgH);
-      const boxAspect = rect.width / Math.max(1, rect.height);
-      let drawW = rect.width;
-      let drawH = rect.height;
-      let offX = 0;
-      let offY = 0;
-      if (boxAspect > imgAspect) {
-        drawH = rect.height;
-        drawW = drawH * imgAspect;
-        offX = (rect.width - drawW) / 2;
-      } else {
-        drawW = rect.width;
-        drawH = drawW / imgAspect;
-        offY = (rect.height - drawH) / 2;
-      }
-
-      const toX = (nx: number) => offX + (nx / 999) * Math.max(1, drawW - 1);
-      const toY = (ny: number) => offY + (ny / 999) * Math.max(1, drawH - 1);
-
-      for (const m of markersRef.current) {
-        const x = toX(m.nx);
-        const y = toY(m.ny);
-        ctx.save();
-        ctx.strokeStyle = "#fbbf24";
-        ctx.lineWidth = 3;
-        if (m.kind === "drag" && m.ntx !== undefined && m.nty !== undefined) {
-          ctx.beginPath();
-          ctx.moveTo(x, y);
-          ctx.lineTo(toX(m.ntx), toY(m.nty));
-          ctx.stroke();
-        } else if (m.kind === "annotate" && (m.shape === "rect" || m.shape === "highlight")) {
-          const x2 = m.ntx !== undefined ? toX(m.ntx) : x + 80;
-          const y2 = m.nty !== undefined ? toY(m.nty) : y + 40;
-          if (m.shape === "highlight") {
-            ctx.fillStyle = "rgba(251, 191, 36, 0.2)";
-            ctx.fillRect(Math.min(x, x2), Math.min(y, y2), Math.abs(x2 - x), Math.abs(y2 - y));
-          }
-          ctx.strokeRect(Math.min(x, x2), Math.min(y, y2), Math.abs(x2 - x), Math.abs(y2 - y));
-        } else if (m.kind === "annotate" && m.shape === "arrow") {
-          const x2 = m.ntx !== undefined ? toX(m.ntx) : x + 70;
-          const y2 = m.nty !== undefined ? toY(m.nty) : y + 35;
-          ctx.beginPath();
-          ctx.moveTo(x, y);
-          ctx.lineTo(x2, y2);
-          ctx.stroke();
-        } else {
-          ctx.beginPath();
-          ctx.arc(x, y, m.kind === "annotate" ? 30 : 20, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(x, y, 5, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(56, 189, 248, 0.75)";
-          ctx.fill();
-        }
-        if (m.label) {
-          ctx.font = "600 11px sans-serif";
-          const text = m.label.slice(0, 32);
-          const w = ctx.measureText(text).width + 12;
-          const lx = Math.max(offX + 4, Math.min(x + 12, offX + drawW - w - 6));
-          const ly = Math.max(offY + 8, y - 24);
-          ctx.fillStyle = "rgba(2, 6, 23, 0.85)";
-          ctx.fillRect(lx, ly, w, 20);
-          ctx.fillStyle = "#f8fafc";
-          ctx.fillText(text, lx + 6, ly + 14);
-        }
-        ctx.restore();
-      }
-      if (markersRef.current.length > 0) {
-        rafRef.current = requestAnimationFrame(draw);
-      }
-    };
-    rafRef.current = requestAnimationFrame(draw);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
+  const showBriefToast = useCallback((msg: string, ms = 3200) => {
+    setToastText(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastText("");
+      toastTimerRef.current = null;
+    }, ms);
   }, []);
 
+  const syncWindowLayout = useCallback(() => {
+    if (!window.skydiveShell?.setOrbLayout) return;
+    const forceOpen = Boolean(confirmReq);
+    if (expanded || forceOpen) {
+      const popH = popoverRef.current ? Math.ceil(popoverRef.current.getBoundingClientRect().height) : 132;
+      const totalH = Math.min(540, Math.max(168, popH + 104));
+      window.skydiveShell.setOrbLayout({
+        expanded: true,
+        width: EXPANDED_W,
+        height: totalH,
+      });
+      return;
+    }
+    if (micOn || transcribing || toastText) {
+      window.skydiveShell.setOrbLayout({
+        expanded: false,
+        width: STATUS_TOAST_W,
+        height: STATUS_TOAST_H,
+      });
+      return;
+    }
+    window.skydiveShell.setOrbLayout({
+      expanded: false,
+      width: COLLAPSED_W,
+      height: COLLAPSED_H,
+    });
+  }, [expanded, confirmReq, micOn, transcribing, toastText]);
+
+  useLayoutEffect(() => {
+    syncWindowLayout();
+  }, [syncWindowLayout, latestNotice, showHistory, voiceHint, status?.state, status?.step]);
+
+  useEffect(() => {
+    if (!popoverRef.current || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      syncWindowLayout();
+    });
+    ro.observe(popoverRef.current);
+    return () => ro.disconnect();
+  }, [expanded, confirmReq, syncWindowLayout]);
+
+  const submitCommand = useCallback(
+    (rawText?: string, source: "text" | "voice" = "text") => {
+      const text = (rawText ?? input).trim();
+      if (!text || !clientRef.current) return;
+      cancelNarration();
+      const st = statusRef.current;
+      if (st?.active) {
+        clientRef.current.sendGuidance(text);
+        showBriefToast(`已发送插话：${text.slice(0, 26)}`, 2200);
+      } else {
+        clientRef.current.startTask(text, source);
+        if (st?.runtime === "real") {
+          setExpanded(false);
+          setShowHistory(false);
+          window.setTimeout(() => window.skydiveShell?.releaseFocus(), 40);
+        }
+      }
+      if (rawText === undefined) {
+        setInput("");
+      }
+    },
+    [input, showBriefToast],
+  );
+
+  const handleRecordedWav = useCallback(
+    async (wav: Blob | null) => {
+      if (!wav || !clientRef.current) {
+        setVoiceHint("");
+        return;
+      }
+      setTranscribing(true);
+      setVoiceHint("正在识别语音...");
+      try {
+        const curSettings = settingsRef.current;
+        const res = await clientRef.current.transcribeAudio(wav, {
+          language: curSettings?.voice_lang || "",
+          model: curSettings?.effective_stt_model || curSettings?.stt_model || "whisper-1",
+        });
+        if (!res.ok) {
+          const errMsg = res.error || `语音识别失败 (HTTP ${res.status})`;
+          setLatestNotice({
+            id: `stt-err-${Date.now()}`,
+            kind: "error",
+            text: errMsg,
+            ts: Date.now(),
+          });
+          setExpanded(true);
+          showBriefToast("语音识别失败，请检查设置中的 API / STT 配置", 4000);
+          return;
+        }
+        const text = (res.text || "").trim();
+        if (!text) {
+          showBriefToast("未识别到清晰语音，请再试一次", 2400);
+          return;
+        }
+        const autoSend = curSettings?.voice_auto_send !== false;
+        if (autoSend) {
+          showBriefToast(`🎙 ${text.slice(0, 34)}`, 2600);
+          submitCommand(text, "voice");
+        } else {
+          setInput(text);
+          setExpanded(true);
+          window.setTimeout(() => inputRef.current?.focus(), 60);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLatestNotice({
+          id: `stt-ex-${Date.now()}`,
+          kind: "error",
+          text: `语音识别出错：${msg}`,
+          ts: Date.now(),
+        });
+        setExpanded(true);
+      } finally {
+        setTranscribing(false);
+        setVoiceHint("");
+        clientRef.current?.setVoiceState("idle");
+      }
+    },
+    [showBriefToast, submitCommand],
+  );
+
+  const toggleVoice = useCallback(async () => {
+    if (transcribingRef.current) return;
+    if (micOnRef.current) {
+      const pipeline = audioRef.current;
+      audioRef.current = null;
+      setMicOn(false);
+      setAudioLevel(0);
+      clientRef.current?.endAudio();
+      if (pipeline) {
+        const { wav } = pipeline.stopAndExportWav();
+        await handleRecordedWav(wav);
+      } else {
+        clientRef.current?.setVoiceState("idle");
+      }
+      return;
+    }
+
+    cancelNarration();
+    setVoiceHint("正在聆听，说完自动识别...");
+    const pipeline = new VoiceAudioPipeline({
+      onPcmChunk: (chunk) => clientRef.current?.sendAudioChunk(chunk),
+      onLevel: (lvl, speaking) => {
+        setAudioLevel(lvl);
+        if (speaking) cancelNarration();
+      },
+      onAutoStop: (wav) => {
+        audioRef.current = null;
+        setMicOn(false);
+        setAudioLevel(0);
+        clientRef.current?.endAudio();
+        void handleRecordedWav(wav);
+      },
+      onError: (msg) => {
+        audioRef.current = null;
+        setMicOn(false);
+        setAudioLevel(0);
+        setVoiceHint("");
+        setLatestNotice({
+          id: `mic-err-${Date.now()}`,
+          kind: "error",
+          text: `无法启动麦克风：${msg}`,
+          ts: Date.now(),
+        });
+        setExpanded(true);
+      },
+    });
+
+    audioRef.current = pipeline;
+    await pipeline.start({ autoStopSilenceMs: 1500, maxDurationMs: 30000 });
+    if (pipeline.active) {
+      setMicOn(true);
+      clientRef.current?.setVoiceState("listening");
+    } else {
+      audioRef.current = null;
+      setVoiceHint("");
+    }
+  }, [handleRecordedWav]);
+
+  // Connect daemon + wire Electron shell events.
   useEffect(() => {
     let mounted = true;
     let client: DaemonClient | null = null;
@@ -195,151 +314,129 @@ export function HudApp() {
     async function init() {
       const cfg = window.skydiveShell
         ? await window.skydiveShell.getConfig()
-        : { daemonHttp: DEFAULT_HTTP, daemonWs: DEFAULT_WS, runMode: "demo", platform: "web", alwaysOnTop: false };
+        : { daemonHttp: DEFAULT_HTTP, daemonWs: DEFAULT_WS, runMode: "real", platform: "web", alwaysOnTop: true };
       if (!mounted) return;
-      setPinned(Boolean(cfg.alwaysOnTop));
-      setShowPreview(cfg.runMode === "demo");
+      setPinned(Boolean(cfg.alwaysOnTop ?? true));
 
       client = new DaemonClient(cfg.daemonHttp, cfg.daemonWs, {
         onConnectionChange: (ok) => setConnected(ok),
         onSnapshot: (st, cfgSettings) => {
           setStatus(st);
           setSettings(cfgSettings);
-          setGwUrlDraft(cfgSettings.gateway_url || "");
-          setGwProfileDraft(cfgSettings.gateway_profile || "auto");
-          setPolicyDraft(cfgSettings.policy || "balanced");
-          if (st.runtime === "virtual") {
-            setShowPreview(true);
-          }
         },
         onSettings: (next) => {
           setSettings(next);
-          setGwUrlDraft(next.gateway_url || "");
-          setGwProfileDraft(next.gateway_profile || "auto");
-          setPolicyDraft(next.policy || "balanced");
         },
         onStatusPatch: (patch) => {
           setStatus((prev) => (prev ? { ...prev, ...patch } : prev));
         },
         onConfirmRequest: (req) => {
           setConfirmReq(req);
+          if (req) setExpanded(true);
         },
         onTimeline: (item) => {
-          setTimeline((prev) => [...prev.slice(-49), item]);
+          setHistory((prev) => [...prev.slice(-24), item]);
+          if (
+            item.kind === "done" ||
+            item.kind === "ask" ||
+            item.kind === "error" ||
+            item.kind === "message" ||
+            item.kind === "action"
+          ) {
+            setLatestNotice(item);
+          }
+          if (item.kind === "done" || item.kind === "ask") {
+            showBriefToast(item.text.slice(0, 64), 4200);
+          } else if (item.kind === "error") {
+            showBriefToast(`错误：${item.text.slice(0, 48)}`, 4500);
+          }
         },
         onOverlay: (overlayMsg: OverlayEventMessage) => {
           window.skydiveShell?.pushOverlay(overlayMsg);
-          if (overlayMsg.kind === "clear") {
-            markersRef.current = [];
-            schedulePreviewDraw();
-            return;
-          }
-          if (overlayMsg.kind === "auto_overlay" && overlayMsg.item) {
-            const it: AutoOverlayEvent = overlayMsg.item;
-            if (typeof it.norm?.x === "number" && typeof it.norm?.y === "number") {
-              markersRef.current.push({
-                id: `m-${performance.now()}-${Math.random()}`,
-                kind: it.action_type === "drag" ? "drag" : "click",
-                shape: it.shape,
-                nx: it.norm.x,
-                ny: it.norm.y,
-                ntx: it.norm.to_x,
-                nty: it.norm.to_y,
-                label: it.label,
-                expiresAt: performance.now() + Math.max(800, it.ttl_ms || 1500),
-              });
-              schedulePreviewDraw();
-            }
-            return;
-          }
-          if (overlayMsg.kind === "annotation" && overlayMsg.annotation) {
-            const ann = overlayMsg.annotation;
-            const norm = ann.norm as { x?: number; y?: number; to_x?: number; to_y?: number } | undefined;
-            const [sw, sh] = frameSizeRef.current;
-            const nx =
-              typeof norm?.x === "number"
-                ? norm.x
-                : typeof ann.x === "number"
-                  ? Math.round((ann.x / Math.max(1, sw - 1)) * 999)
-                  : 500;
-            const ny =
-              typeof norm?.y === "number"
-                ? norm.y
-                : typeof ann.y === "number"
-                  ? Math.round((ann.y / Math.max(1, sh - 1)) * 999)
-                  : 500;
-            const ntx =
-              typeof norm?.to_x === "number"
-                ? norm.to_x
-                : typeof ann.to_x === "number"
-                  ? Math.round((ann.to_x / Math.max(1, sw - 1)) * 999)
-                  : undefined;
-            const nty =
-              typeof norm?.to_y === "number"
-                ? norm.to_y
-                : typeof ann.to_y === "number"
-                  ? Math.round((ann.to_y / Math.max(1, sh - 1)) * 999)
-                  : undefined;
-            markersRef.current.push({
-              id: `ann-${performance.now()}-${Math.random()}`,
-              kind: "annotate",
-              shape: String(ann.shape || "circle"),
-              nx,
-              ny,
-              ntx,
-              nty,
-              label: typeof ann.text === "string" ? ann.text : undefined,
-              expiresAt: performance.now() + Math.max(800, Number(ann.ttl_ms || 4000)),
-            });
-            schedulePreviewDraw();
-          }
         },
-        onFrame: (nextFrame) => {
-          setFrame(nextFrame);
+        onFrame: () => {
+          // Floating orb does not subscribe to preview frames.
         },
         onSpokenMessage: (text) => {
-          speakNarration(text, ttsRef.current);
+          speakNarration(text, Boolean(settingsRef.current?.voice_tts));
         },
       });
       clientRef.current = client;
+      client.setWantFrames(false);
       client.connect();
-      window.setTimeout(() => inputRef.current?.focus(), 120);
     }
 
     init();
 
-    const offFocus = window.skydiveShell?.onFocusInput(() => inputRef.current?.focus());
+    const offFocus = window.skydiveShell?.onFocusInput(() => {
+      setExpanded(true);
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    });
+    const offToggleInput = window.skydiveShell?.onToggleInput(() => {
+      setExpanded((prev) => {
+        const next = !prev;
+        if (next) {
+          window.setTimeout(() => inputRef.current?.focus(), 60);
+        } else {
+          setShowHistory(false);
+          window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
+        }
+        return next;
+      });
+    });
+    const offToggleVoice = window.skydiveShell?.onToggleVoice(() => {
+      void toggleVoice();
+    });
+    const offPauseResume = window.skydiveShell?.onTogglePauseResume(() => {
+      clientRef.current?.resume();
+      window.setTimeout(() => window.skydiveShell?.releaseFocus(), 40);
+    });
+    const offToggleRec = window.skydiveShell?.onToggleRecording(() => {
+      const nextRec = !Boolean(settingsRef.current?.record_trajectory);
+      clientRef.current?.setRecording(nextRec);
+      showBriefToast(nextRec ? "已开启轨迹录制 (IR)" : "已停止轨迹录制", 2000);
+    });
     const offStop = window.skydiveShell?.onEmergencyStop((d) => {
       cancelNarration();
       clientRef.current?.stop(d?.reason || "hotkey");
+      showBriefToast("已紧急停止任务", 2000);
     });
     const offPin = window.skydiveShell?.onPinChanged((isPinned) => setPinned(isPinned));
 
     return () => {
       mounted = false;
       offFocus?.();
+      offToggleInput?.();
+      offToggleVoice?.();
+      offPauseResume?.();
+      offToggleRec?.();
       offStop?.();
       offPin?.();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
       audioRef.current?.stop();
       client?.disconnect();
     };
-  }, []);
+  }, [showBriefToast, toggleVoice]);
 
-  useEffect(() => {
-    clientRef.current?.setWantFrames(showPreview);
-  }, [showPreview, connected]);
-
+  // Keyboard shortcuts inside orb window: Esc collapses, double Esc stops, Y/N resolves confirm.
   useEffect(() => {
     let lastEsc = 0;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
         const now = performance.now();
-        if (now - lastEsc < 900) {
+        if (statusRef.current?.active && now - lastEsc < 800) {
           cancelNarration();
           clientRef.current?.stop("esc_twice");
           lastEsc = 0;
-        } else {
-          lastEsc = now;
+          return;
+        }
+        lastEsc = now;
+        if (expandedRef.current && !confirmReq) {
+          setExpanded(false);
+          setShowHistory(false);
+          window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
         }
       } else if (confirmReq && document.activeElement !== inputRef.current) {
         if (ev.key.toLowerCase() === "y") {
@@ -353,416 +450,346 @@ export function HudApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmReq]);
 
-  const submitCommand = (rawText?: string, source: "text" | "voice" = "text") => {
-    const text = (rawText ?? input).trim();
-    if (!text || !clientRef.current) return;
-    cancelNarration();
-    if (activeRef.current) {
-      clientRef.current.sendGuidance(text);
-    } else {
-      clientRef.current.startTask(text, source);
-    }
-    if (rawText === undefined) {
-      setInput("");
-    }
-    inputRef.current?.focus();
+  // Pointer drag vs click handling on the floating orb.
+  const onOrbPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startScreenX: e.screenX,
+      startScreenY: e.screenY,
+      lastScreenX: e.screenX,
+      lastScreenY: e.screenY,
+    };
   };
 
-  const toggleMic = async () => {
-    if (micBusy) return;
-    if (micOn) {
-      audioRef.current?.stop();
-      audioRef.current = null;
-      clientRef.current?.endAudio();
-      clientRef.current?.setVoiceState("idle");
-      setMicOn(false);
+  const onOrbPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!dragRef.current.active) return;
+    const totalDx = e.screenX - dragRef.current.startScreenX;
+    const totalDy = e.screenY - dragRef.current.startScreenY;
+    if (!dragRef.current.moved && Math.hypot(totalDx, totalDy) > 4) {
+      dragRef.current.moved = true;
+    }
+    if (dragRef.current.moved) {
+      const dx = e.screenX - dragRef.current.lastScreenX;
+      const dy = e.screenY - dragRef.current.lastScreenY;
+      dragRef.current.lastScreenX = e.screenX;
+      dragRef.current.lastScreenY = e.screenY;
+      if (dx !== 0 || dy !== 0) {
+        window.skydiveShell?.moveOrbBy(dx, dy);
+      }
+    }
+  };
+
+  const onOrbPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!dragRef.current.active) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const wasMoved = dragRef.current.moved;
+    dragRef.current.active = false;
+    dragRef.current.moved = false;
+    if (wasMoved) return;
+
+    // If currently recording in collapsed mode, clicking the orb stops & transcribes.
+    if (micOn && !expanded) {
+      void toggleVoice();
       return;
     }
-    setMicBusy(true);
-    try {
-      const pipeline = new VoiceAudioPipeline({
-        onPcmChunk: (chunk) => clientRef.current?.sendAudioChunk(chunk),
-        onLevel: (_lvl, speaking) => {
-          if (speaking) cancelNarration();
-        },
-        onTranscript: (text, isFinal) => {
-          if (isFinal) submitCommand(text, "voice");
-        },
-        onError: (msg) => {
-          setTimeline((prev) => [
-            ...prev.slice(-49),
-            { id: `mic-${Date.now()}`, kind: "error", text: `Mic unavailable: ${msg}`, ts: Date.now() },
-          ]);
-          setMicOn(false);
-        },
-      });
-      audioRef.current = pipeline;
-      await pipeline.start();
-      if (pipeline.active) {
-        setMicOn(true);
-        clientRef.current?.setVoiceState("listening");
-      }
-    } finally {
-      setMicBusy(false);
-    }
-  };
 
-  const updateToggleSetting = (patch: Record<string, unknown>) => {
-    clientRef.current?.updateSettings(patch).catch((err) => {
-      setTimeline((prev) => [
-        ...prev.slice(-49),
-        {
-          id: `cfg-${Date.now()}`,
-          kind: "error",
-          text: `Settings update failed: ${err instanceof Error ? err.message : String(err)}`,
-          ts: Date.now(),
-        },
-      ]);
+    setExpanded((prev) => {
+      const next = !prev;
+      if (next) {
+        window.setTimeout(() => inputRef.current?.focus(), 60);
+      } else {
+        setShowHistory(false);
+        window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
+      }
+      return next;
     });
   };
 
-  const handleSaveSettings = async () => {
-    if (!clientRef.current) return;
-    setSaveMsg("Saving...");
-    try {
-      const patch: Record<string, unknown> = {
-        gateway_url: gwUrlDraft.trim(),
-        gateway_profile: gwProfileDraft.trim() || "auto",
-        policy: policyDraft,
-      };
-      if (gwTokenDraft.trim()) {
-        patch.gateway_token = gwTokenDraft.trim();
-      }
-      await clientRef.current.updateSettings(patch);
-      setGwTokenDraft("");
-      setSaveMsg("Saved");
-      window.setTimeout(() => setSaveMsg(""), 1800);
-    } catch (err) {
-      setSaveMsg(err instanceof Error ? err.message : "Save failed");
-    }
+  const onOrbContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    window.skydiveShell?.showOrbContextMenu({
+      expanded,
+      active: Boolean(status?.active),
+      paused: status?.state === "paused",
+      recording: Boolean(settings?.record_trajectory),
+      micOn,
+      pinned,
+      runtime: status?.runtime || "real",
+    });
   };
 
   const engineState = status?.state || "idle";
-  const isRecording = Boolean(settings?.record_trajectory);
+  const needsApiSetup =
+    connected &&
+    settings !== null &&
+    !status?.gateway_mode &&
+    !settings.has_api_key &&
+    !isLocalUrl(settings.base_url || settings.effective_base_url || "");
+
+  const orbMood = !connected
+    ? "offline"
+    : confirmReq
+      ? "confirm"
+      : micOn
+        ? "listening"
+        : transcribing
+          ? "transcribing"
+          : engineState === "paused"
+            ? "paused"
+            : status?.active
+              ? "running"
+              : "idle";
+
+  const showCompactToast = !expanded && !confirmReq && Boolean(micOn || transcribing || toastText);
+  const pulseScale = micOn ? 1 + Math.min(0.45, audioLevel * 0.55) : 1;
+
+  const stateLabel = !connected
+    ? "正在连接..."
+    : micOn
+      ? "聆听中"
+      : transcribing
+        ? "识别中"
+        : engineState === "paused"
+          ? "已暂停（你已接管鼠标）"
+          : status?.active
+            ? `执行中 · 第 ${status.step || 1} 步`
+            : settings?.effective_model || settings?.model || "就绪";
 
   return (
-    <div className={`app-frame ${engineState}`}>
-      {/* Draggable Title Bar */}
-      <div className="titlebar">
-        <span
-          className={`status-dot ${connected ? (engineState === "idle" ? "connected" : engineState) : ""}`}
-        />
-        <span className="brand">OpenSkydive Client</span>
-        {!connected && <span className="pill-tag offline">Connecting daemon...</span>}
-        {connected && (
-          <span className={`pill-tag ${status?.runtime === "virtual" ? "demo" : ""}`}>
-            {status?.runtime === "virtual" ? "Virtual Demo" : "Real Desktop"}
-          </span>
-        )}
-        {status?.route && <span className="pill-tag">{status.route}</span>}
-        {settings?.realtime && <span className="pill-tag">RT Stream</span>}
-        {isRecording && <span className="pill-tag rec">REC IR</span>}
-        <span className="spacer" />
-
-        <button
-          type="button"
-          className={`tb-btn no-drag ${isRecording ? "recording" : ""}`}
-          onClick={() => clientRef.current?.setRecording(!isRecording)}
-          title="录制 norm1000 轨迹反哺训练"
-        >
-          ● 录制
-        </button>
-
-        <button
-          type="button"
-          className={`tb-btn no-drag ${showPreview ? "active" : ""}`}
-          onClick={() => setShowPreview((v) => !v)}
-        >
-          画面
-        </button>
-
-        <button
-          type="button"
-          className={`tb-btn no-drag ${showSettings ? "active" : ""}`}
-          onClick={() => setShowSettings((v) => !v)}
-        >
-          设置
-        </button>
-
-        <button
-          type="button"
-          className={`tb-btn no-drag ${micOn ? "active" : ""}`}
-          onClick={toggleMic}
-          disabled={micBusy}
-          title="可选：开启麦克风 PCM16 推流"
-        >
-          {micOn ? "🎙 开" : "🎙"}
-        </button>
-
-        <button
-          type="button"
-          className={`tb-btn no-drag ${pinned ? "active" : ""}`}
-          onClick={() => window.skydiveShell?.togglePin()}
-          title="切换窗口置顶"
-        >
-          {pinned ? "📌 已置顶" : "📌"}
-        </button>
-
-        <button
-          type="button"
-          className="tb-btn no-drag"
-          onClick={() => window.skydiveShell?.minimizeHud()}
-          title="最小化"
-        >
-          —
-        </button>
-
-        <button
-          type="button"
-          className="tb-btn close no-drag"
-          onClick={() => window.skydiveShell?.quit()}
-          title="退出"
-        >
-          ✕
-        </button>
-      </div>
-
-      {/* Primary Text Interaction Bar */}
-      <div className="command-bar">
-        <form
-          className="input-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitCommand();
-          }}
-        >
-          <input
-            ref={inputRef}
-            className="cmd-input"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={
-              status?.active
-                ? "任务进行中：直接输入文字回车即可中途打断 / 改指令..."
-                : "输入桌面任务指令（纯文字操作，回车执行）..."
-            }
-            disabled={!connected}
-          />
-          <button type="submit" className="send-btn" disabled={!connected || !input.trim()}>
-            {status?.active ? "插话 / 改指令" : "发送执行"}
-          </button>
-          {status?.active && (
-            <button
-              type="button"
-              className="stop-btn"
-              onClick={() => {
-                cancelNarration();
-                clientRef.current?.stop("user");
-              }}
-            >
-              ■ 急停
-            </button>
-          )}
-        </form>
-
-        <div className="quick-row">
-          <span className="quick-label">{status?.active ? "快捷插话测试：" : "一键测试任务："}</span>
-          {status?.active ? (
-            <button
-              type="button"
-              className="chip interrupt"
-              onClick={() => submitCommand("Stop current plan and write a note: Interrupted by text!")}
-            >
-              ⚡ 一键文字中途打断改写笔记
-            </button>
-          ) : (
-            QUICK_TASKS.map((q) => (
+    <div className="orb-stage">
+      {/* Compact floating toast when collapsed (voice listening / result feedback) */}
+      {showCompactToast && (
+        <div className={`mini-toast ${micOn ? "listening" : ""}`}>
+          {micOn ? (
+            <div className="mini-voice-row">
+              <span className="voice-dot" />
+              <span>{voiceHint || "正在聆听..."}</span>
               <button
-                key={q.text}
                 type="button"
-                className="chip"
-                disabled={!connected}
-                onClick={() => submitCommand(q.text)}
+                className="mini-stop-mic"
+                onClick={() => void toggleVoice()}
               >
-                {q.label}
+                完成
               </button>
-            ))
+            </div>
+          ) : transcribing ? (
+            <span>正在转写语音...</span>
+          ) : (
+            <span className="mini-toast-text">{toastText}</span>
           )}
         </div>
-      </div>
+      )}
 
-      {/* Main Content Area */}
-      <div className="main-body">
-        {confirmReq && (
-          <div className="confirm-card">
-            <div className="confirm-title">⚠ 高危操作本地安全拦截 ({confirmReq.category})</div>
-            <div className="confirm-body">{confirmReq.describe}</div>
-            <div className="confirm-reason">{confirmReq.reason}</div>
-            <div className="confirm-actions">
+      {/* Expanded Floating Input Bubble */}
+      {(expanded || Boolean(confirmReq)) && (
+        <div ref={popoverRef} className="orb-popover">
+          <div className="pop-header">
+            <span className={`pop-dot ${orbMood}`} />
+            <span className="pop-status" title={stateLabel}>
+              {stateLabel}
+            </span>
+            <span className="pop-spacer" />
+
+            {status?.active && engineState === "paused" && (
               <button
                 type="button"
-                className="btn-deny"
-                onClick={() => clientRef.current?.resolveConfirmation(false, confirmReq.request_id)}
+                className="pop-pill resume"
+                onClick={() => {
+                  clientRef.current?.resume();
+                  setExpanded(false);
+                  window.setTimeout(() => window.skydiveShell?.releaseFocus(), 40);
+                }}
               >
-                拒绝并取消本回合 (N)
+                ▶ 继续
               </button>
+            )}
+
+            {status?.active && (
               <button
                 type="button"
-                className="btn-approve"
-                onClick={() => clientRef.current?.resolveConfirmation(true, confirmReq.request_id)}
+                className="pop-pill stop"
+                onClick={() => {
+                  cancelNarration();
+                  clientRef.current?.stop("user");
+                }}
               >
-                允许执行 (Y)
+                ■ 停止
               </button>
-            </div>
+            )}
+
+            {history.length > 0 && (
+              <button
+                type="button"
+                className={`pop-icon-btn ${showHistory ? "active" : ""}`}
+                onClick={() => setShowHistory((v) => !v)}
+                title="查看最近动态"
+              >
+                ≡
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="pop-icon-btn"
+              onClick={() => window.skydiveShell?.openSettings()}
+              title="打开设置"
+            >
+              ⚙
+            </button>
+
+            {!confirmReq && (
+              <button
+                type="button"
+                className="pop-icon-btn"
+                onClick={() => {
+                  setExpanded(false);
+                  setShowHistory(false);
+                  window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
+                }}
+                title="收起 (Esc)"
+              >
+                ✕
+              </button>
+            )}
           </div>
-        )}
 
-        {showSettings && (
-          <div className="panel">
-            <div className="panel-header">
-              <span>网关与客户端设置（客户端零 API Key / 零 Model 感知）</span>
+          {needsApiSetup && (
+            <div className="setup-banner">
+              <span>尚未配置 LLM API Key</span>
               <button
                 type="button"
-                className="tb-btn"
-                onClick={() => window.skydiveShell?.openInspector()}
+                className="setup-btn"
+                onClick={() => window.skydiveShell?.openSettings()}
               >
-                打开 Web 调试控制台 ↗
+                前往设置 →
               </button>
             </div>
-            <div className="settings-grid">
-              <div className="field full">
-                <label>Gateway WebSocket URL (openskydive.gateway.v1)</label>
-                <input
-                  value={gwUrlDraft}
-                  onChange={(e) => setGwUrlDraft(e.target.value)}
-                  placeholder="ws://127.0.0.1:8780/gateway/v1/ws"
-                />
-              </div>
-              <div className="field">
-                <label>Gateway Bearer Token</label>
-                <input
-                  type="password"
-                  value={gwTokenDraft}
-                  onChange={(e) => setGwTokenDraft(e.target.value)}
-                  placeholder={settings?.has_gateway_token ? "•••••••• (已配置)" : "可选"}
-                />
-              </div>
-              <div className="field">
-                <label>Routing Profile</label>
-                <input
-                  value={gwProfileDraft}
-                  onChange={(e) => setGwProfileDraft(e.target.value)}
-                  placeholder="auto / realtime / demo"
-                />
-              </div>
-              <div className="field">
-                <label>本地安全策略</label>
-                <select
-                  value={policyDraft}
-                  onChange={(e) => setPolicyDraft(e.target.value as ClientSettings["policy"])}
+          )}
+
+          {confirmReq && (
+            <div className="confirm-box">
+              <div className="confirm-head">⚠ 安全拦截 ({confirmReq.category})</div>
+              <div className="confirm-desc">{confirmReq.describe}</div>
+              <div className="confirm-reason">{confirmReq.reason}</div>
+              <div className="confirm-btns">
+                <button
+                  type="button"
+                  className="cbtn deny"
+                  onClick={() => clientRef.current?.resolveConfirmation(false, confirmReq.request_id)}
                 >
-                  <option value="strict">strict (严格)</option>
-                  <option value="balanced">balanced (默认平衡)</option>
-                  <option value="permissive">permissive (宽松)</option>
-                </select>
-              </div>
-              <div className="field" style={{ justifyContent: "flex-end" }}>
-                <button type="button" className="send-btn" onClick={handleSaveSettings}>
-                  {saveMsg || "保存网关配置"}
+                  拒绝 (N)
+                </button>
+                <button
+                  type="button"
+                  className="cbtn allow"
+                  onClick={() => clientRef.current?.resolveConfirmation(true, confirmReq.request_id)}
+                >
+                  允许执行 (Y)
                 </button>
               </div>
             </div>
+          )}
 
-            <div className="toggle-row">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings?.realtime)}
-                  onChange={(e) => updateToggleSetting({ realtime: e.target.checked })}
-                />
-                Realtime 连续推帧与打断
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings?.auto_overlay)}
-                  onChange={(e) => updateToggleSetting({ auto_overlay: e.target.checked })}
-                />
-                自动动作高亮 Overlay
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings?.takeover_guard)}
-                  onChange={(e) => updateToggleSetting({ takeover_guard: e.target.checked })}
-                />
-                鼠标接管自动暂停
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={ttsEnabled}
-                  onChange={(e) => setTtsEnabled(e.target.checked)}
-                />
-                开启语音播报 (TTS)
-              </label>
-            </div>
-          </div>
-        )}
-
-        {showPreview && (
-          <div className="panel">
-            <div className="panel-header">
-              <span>
-                实时桌面画面 ({status?.screen ? `${status.screen[0]}×${status.screen[1]}` : "等待帧"})
-              </span>
-              <span style={{ color: "#94a3b8", fontWeight: 500 }}>
-                {frame ? `seq #${frame.seq} · capture ${frame.capture_ms ?? 0}ms` : "连接中..."}
-              </span>
-            </div>
-            <div className="preview-stage">
-              {frame ? (
-                <>
-                  <img src={`data:image/jpeg;base64,${frame.jpeg}`} alt="Live desktop feed" />
-                  <canvas ref={previewCanvasRef} className="preview-overlay" />
-                </>
-              ) : (
-                <div className="preview-placeholder">等待本地 Client Daemon 推送桌面帧...</div>
+          {(micOn || transcribing) && (
+            <div className="voice-bar">
+              <span className={`voice-dot ${transcribing ? "spin" : ""}`} />
+              <span className="voice-bar-text">{voiceHint || (transcribing ? "正在识别语音..." : "正在聆听...")}</span>
+              {micOn && (
+                <div className="voice-meter">
+                  <div className="voice-meter-fill" style={{ width: `${Math.max(8, Math.round(audioLevel * 100))}%` }} />
+                </div>
               )}
             </div>
-          </div>
-        )}
+          )}
 
-        <div className="panel">
-          <div className="panel-header">
-            <span>实时事件与动作流 (norm1000)</span>
-            <button type="button" className="tb-btn" onClick={() => setTimeline([])}>
-              清空日志
-            </button>
-          </div>
-          <div className="timeline-list">
-            {timeline.length === 0 ? (
-              <div className="timeline-item thought">
-                就绪：在上方输入框打字回车，或点击“一键测试任务”按钮即可开始。
-              </div>
-            ) : (
-              timeline.map((item) => (
-                <div key={item.id} className={`timeline-item ${item.kind}`}>
-                  <strong>{item.text}</strong>
-                  {item.detail ? ` — ${item.detail}` : ""}
+          {!showHistory && latestNotice && (
+            <div className={`notice-line ${latestNotice.kind}`}>
+              <span className="notice-text">{latestNotice.text}</span>
+            </div>
+          )}
+
+          {showHistory && history.length > 0 && (
+            <div className="mini-history">
+              {history.slice(-8).map((item) => (
+                <div key={item.id} className={`hist-item ${item.kind}`}>
+                  <span className="hist-tag">{item.kind}</span>
+                  <span className="hist-text">{item.text}</span>
                 </div>
-              ))
-            )}
-            <div ref={timelineEndRef} />
-          </div>
-        </div>
-      </div>
+              ))}
+            </div>
+          )}
 
-      <div className="footer-bar">
-        <span>快捷键：双击 Esc 急停 · Ctrl+Shift+Space 显示/隐藏 · Ctrl+Shift+X 全局急停</span>
-        <span>
-          状态：{engineState} · 步数：{status?.step ?? 0}
-        </span>
+          <form
+            className="input-pill"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitCommand();
+            }}
+          >
+            <input
+              ref={inputRef}
+              className="pill-input"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={
+                status?.active
+                  ? "输入文字回车中途插话或改指令..."
+                  : "说一句或输入任务，回车执行..."
+              }
+              disabled={!connected}
+            />
+            <button
+              type="button"
+              className={`mic-btn ${micOn ? "recording" : ""} ${transcribing ? "busy" : ""}`}
+              onClick={() => void toggleVoice()}
+              disabled={!connected || transcribing}
+              title={micOn ? "停止录音并识别 (Ctrl+Shift+V)" : "语音输入 (Ctrl+Shift+V)"}
+            >
+              <MicIcon size={16} />
+            </button>
+            <button
+              type="submit"
+              className="send-circle-btn"
+              disabled={!connected || !input.trim()}
+              title="发送执行"
+            >
+              <SendIcon size={14} />
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Floating Orb Anchor (fixed at bottom-right of transparent window) */}
+      <div className="orb-anchor">
+        {micOn && (
+          <span
+            className="orb-voice-ring"
+            style={{ transform: `scale(${pulseScale.toFixed(3)})` }}
+          />
+        )}
+        <button
+          type="button"
+          className={`orb-btn ${orbMood} ${expanded ? "is-open" : ""}`}
+          onPointerDown={onOrbPointerDown}
+          onPointerMove={onOrbPointerMove}
+          onPointerUp={onOrbPointerUp}
+          onContextMenu={onOrbContextMenu}
+          title="左键点击展开输入 · 按住拖动位置 · 右键菜单"
+        >
+          <span className="orb-sheen" />
+          <span className="orb-core">
+            {micOn ? <MicIcon size={22} /> : <OrbLogoIcon />}
+          </span>
+          {status?.active && (status.step || 0) > 0 && (
+            <span className="orb-step-badge">{status.step}</span>
+          )}
+          {needsApiSetup && !status?.active && <span className="orb-alert-dot" />}
+        </button>
       </div>
     </div>
   );

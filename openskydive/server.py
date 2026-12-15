@@ -324,7 +324,7 @@ def create_app(
         if err is not None:
             return err
         assert patch is not None
-        for key in ("api_key", "l2_api_key", "gateway_token"):
+        for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key"):
             secret = patch.get(key)
             if key in patch and (
                 secret is None
@@ -337,6 +337,8 @@ def create_app(
             settings.l2_api_key = ""
         if _parse_bool(patch.pop("clear_gateway_token", False)):
             settings.gateway_token = ""
+        if _parse_bool(patch.pop("clear_stt_api_key", False)):
+            settings.stt_api_key = ""
         settings.update(patch)
         if persist_settings:
             save_settings(settings)
@@ -383,6 +385,86 @@ def create_app(
         if not resumed:
             return web.json_response({"ok": False, "error": "Task is not paused"}, status=409)
         return web.json_response({"ok": True, "resumed": True})
+
+    async def api_provider_test(request: web.Request) -> web.Response:
+        from .providers.openai_compat import probe_openai_compat
+
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
+        base_url = str(body.get("base_url") or settings.effective_base_url or "https://api.openai.com/v1").strip()
+        raw_key = body.get("api_key")
+        if isinstance(raw_key, str) and raw_key.strip() and not (set(raw_key.strip()) <= {"*", "•"}):
+            api_key = raw_key.strip()
+        else:
+            api_key = settings.effective_api_key
+        result = await probe_openai_compat(base_url=base_url, api_key=api_key)
+        return web.json_response(result)
+
+    async def api_audio_transcribe(request: web.Request) -> web.Response:
+        from .providers.openai_compat import transcribe_openai_compat
+
+        max_bytes = 15 * 1024 * 1024
+        audio_bytes = b""
+        filename = "voice.wav"
+        content_type = request.content_type or "audio/wav"
+        language = str(request.query.get("language") or settings.voice_lang or "").strip()
+        model = str(request.query.get("model") or settings.effective_stt_model or "whisper-1").strip()
+
+        if "multipart/form-data" in content_type.lower():
+            try:
+                reader = await request.multipart()
+                while True:
+                    part = await reader.next()
+                    if part is None:
+                        break
+                    if part.name == "file":
+                        filename = part.filename or filename
+                        content_type = part.headers.get("Content-Type") or "audio/wav"
+                        chunks: list[bytes] = []
+                        total = 0
+                        while True:
+                            chunk = await part.read_chunk(65536)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > max_bytes:
+                                return web.json_response({"ok": False, "error": "Audio file too large (max 15 MB)."}, status=413)
+                            chunks.append(chunk)
+                        audio_bytes = b"".join(chunks)
+                    elif part.name == "language":
+                        val = (await part.text()).strip()
+                        if val:
+                            language = val
+                    elif part.name == "model":
+                        val = (await part.text()).strip()
+                        if val:
+                            model = val
+            except Exception as exc:  # noqa: BLE001
+                return web.json_response({"ok": False, "error": f"Invalid multipart audio payload: {exc}"}, status=400)
+        else:
+            raw = await request.read()
+            if len(raw) > max_bytes:
+                return web.json_response({"ok": False, "error": "Audio payload too large (max 15 MB)."}, status=413)
+            audio_bytes = raw
+            if "webm" in content_type.lower():
+                filename = "voice.webm"
+            elif "ogg" in content_type.lower():
+                filename = "voice.ogg"
+            elif "mpeg" in content_type.lower() or "mp3" in content_type.lower():
+                filename = "voice.mp3"
+
+        result = await transcribe_openai_compat(
+            audio_bytes=audio_bytes,
+            base_url=settings.effective_stt_base_url,
+            api_key=settings.effective_stt_api_key,
+            model=model,
+            language=language,
+            filename=filename,
+            content_type=content_type,
+        )
+        return web.json_response(result, status=200 if result.get("ok") else (result.get("status") or 502))
 
     async def api_confirm(request: web.Request) -> web.Response:
         body, err = await _read_json_object(request)
@@ -752,6 +834,8 @@ def create_app(
     app.router.add_get("/api/status", api_status)
     app.router.add_get("/api/settings", api_settings_get)
     app.router.add_put("/api/settings", api_settings_put)
+    app.router.add_post("/api/provider/test", api_provider_test)
+    app.router.add_post("/api/audio/transcribe", api_audio_transcribe)
     app.router.add_post("/api/session/start", api_task_start)
     app.router.add_post("/api/session/message", api_task_message)
     app.router.add_post("/api/session/stop", api_task_stop)
