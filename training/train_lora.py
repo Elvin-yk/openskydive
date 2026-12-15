@@ -117,6 +117,7 @@ def main() -> int:
     parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
     parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Model/compute dtype (use fp16 on T4 GPUs without bf16)")
+    parser.add_argument("--load-in-4bit", action="store_true", help="QLoRA: load base weights in 4-bit NF4 (needed for ~7B–11B omni models on 16 GB GPUs)")
     parser.add_argument("--keep-frozen-towers", action="store_true", help="Do not apply LoRA to vision/audio tower attention layers (default: they are excluded anyway)")
     args = parser.parse_args()
     if _IMPORT_ERROR is not None:
@@ -167,13 +168,33 @@ def main() -> int:
     keys = sorted(encoded[0].keys())
     log(f"encoded tensor keys: {keys}")
 
-    log(f"loading thinker model: {args.model} ({args.dtype}, sdpa)")
-    model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
-        args.model,
-        torch_dtype=compute_dtype,
-        attn_implementation="sdpa",
-        low_cpu_mem_usage=True,
-    )
+    log(f"loading thinker model: {args.model} ({args.dtype}, sdpa{', 4-bit QLoRA' if args.load_in_4bit else ''})")
+    if args.load_in_4bit:
+        from transformers import BitsAndBytesConfig
+        from peft import prepare_model_for_kbit_training
+
+        quant_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=compute_dtype,
+        )
+        model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+            args.model,
+            quantization_config=quant_config,
+            torch_dtype=compute_dtype,
+            attn_implementation="sdpa",
+            device_map={"": 0},
+            low_cpu_mem_usage=True,
+        )
+        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    else:
+        model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+            args.model,
+            torch_dtype=compute_dtype,
+            attn_implementation="sdpa",
+            low_cpu_mem_usage=True,
+        )
     model.config.use_cache = False
 
     # LoRA on the language-model projection layers only (exclude audio/vision towers).
@@ -192,9 +213,14 @@ def main() -> int:
             if "audio_tower" in name or "visual" in name or "vision" in name:
                 param.requires_grad = False
     base = model.get_base_model()
-    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    base.enable_input_require_grads()
-    model.to(device)
+    if args.load_in_4bit:
+        # prepare_model_for_kbit_training already enabled checkpointing / frozen base weights;
+        # inputs still need requires_grad for checkpointed gradients through embeddings.
+        base.enable_input_require_grads()
+    else:
+        base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        base.enable_input_require_grads()
+        model.to(device)
     model.train()
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total_params = sum(p.numel() for p in model.parameters())
@@ -307,6 +333,7 @@ def main() -> int:
         "grad_accum": args.grad_accum,
         "lr": args.lr,
         "dtype": args.dtype,
+        "load_in_4bit": bool(args.load_in_4bit),
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "include_chunks": bool(args.include_chunks),

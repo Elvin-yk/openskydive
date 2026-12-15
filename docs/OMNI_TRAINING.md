@@ -76,6 +76,36 @@ Design implications for OpenSkydive:
     hook;
   - deterministic tier-1 safety + optional tier-2 reasoning monitor outside the
     model (so the learned policy never bypasses safety).
+- **Scale-up to ~11B**: `Qwen/Qwen2.5-Omni-7B` (5.07B thinker + audio/vision
+  towers ≈ 11B total, 22.4 GB bf16 checkpoint) trained with 4-bit NF4 QLoRA
+  (`--load-in-4bit`, double quant, bf16 compute, `prepare_model_for_kbit_training`
+  + gradient checkpointing) in `training/train_lora.py` / `evaluate_omni.py`.
+  A smoke step on the RTX 5060 Ti 16 GB peaked at 12.9 GB VRAM with 40.4M
+  trainable params.
+
+### Streaming Video-to-Action architecture
+
+The reference design splits realtime computer use into two visual models with
+different latency budgets, fed by an always-on cheap screen-diff front-end:
+
+```
+Desktop Capture 30-60 FPS (server frame loop supports 1-30 FPS)
+   -> screen diff / local-change + keyframe detection       [streaming.py: ScreenDiffDetector]
+       -> fast visual model 0.5-1B: UI changed? button usable? page ready?
+          [FastUICheckHook slot + deterministic UI state machine; heuristic fallback]
+       -> streaming vision model 4-11B: understand task, history text memory,
+          predict next actions                                  [Qwen2.5-Omni-3B / 7B + agent.py]
+   -> action validation & scheduling (parse_plans -> TwoTierSafety -> confirm/execute)
+   -> Mouse / Keyboard (VirtualRuntime / RealRuntime)
+```
+
+| Stage | Status in OpenSkydive |
+| --- | --- |
+| Desktop capture + diff / local-change / keyframes | Implemented: `openskydive/streaming.py`, wired into `server.frame_loop`; 64×40 grayscale signature, 16×10 tile grid, connected change regions, keyframe on first/large/periodic, bounded 3-keyframe memory ring; `/api/status` + frame payloads expose `streaming` and `perf.diff_ms`. |
+| Fast UI check (0.5-1B) | Interface implemented: `apply_fast_ui_hook` lets a small VLM override `ui_ready` / `ui_state` / `reason`; the deterministic state machine (`initial → changing → settling → ready`, stability counter) is the always-on fallback. A dedicated 0.5–1B checkpoint is not trained yet. |
+| Streaming vision-action policy (4-11B) | 3B LoRA (bf16) and 7B QLoRA (4-bit NF4) on `Qwen2.5-Omni`: streaming action JSON + 2-action chunks, two-frame temporal context, optional audio WAV instruction, recent text history + persistent memory in the system prompt. |
+| Action validation & scheduling | Incremental JSON parser executes actions while tokens stream; per-action two-tier safety; `ask`/confirm/stop/budget/mouse-takeover interrupts. |
+| Mouse / keyboard | VirtualDesktop demo runtime + Windows real runtime (SendInput, mss, overlay, Esc×2). |
 
 ---
 
@@ -90,20 +120,24 @@ scripted expert planner and records observations + targets:
 | --- | --- | --- | --- |
 | `training/data/virtual` (v1) | 131 train / 49 eval | 48 tasks (EN/ZH), 39 unique 1280×800 JPEG frames, 16 synthesized WAVs (60 audio records) | ~5.5 MB |
 | `training/data/virtual_v2` | 227 train / 85 eval | v1 + `prev_image` temporal pairs (157 train) + 2-action chunk records (96 train) | ~5.6 MB |
+| `training/data/videocua_sample` | 245 train / 54 eval (incl. chunks; 179 single + 120 chunks) | 4 ServiceNow **VideoCUA** apps (59 tasks, 178 unique frames, ~13 MB; MIT) converted from real 30/60 fps recordings + cursor/keyboard logs | ~13 MB |
 
 Generated with:
 
 ```bash
 python training/generate_virtual_dataset.py                      # v1
 python training/generate_virtual_dataset.py --out training/data/virtual_v2 --prev-frame --chunks
+python training/import_videocua.py --raw-dir <extracted_videocua> --out training/data/videocua_sample \
+  --max-actions-per-task 20 --chunks                              # or --fetch-apps "OnlyOffice Forms,GrassGIS,PDFedit,KDevelop"
+python training/merge_datasets.py training/data/virtual_v2 training/data/videocua_sample --out training/data/mixed_omni_vla
 ```
 
 The dataset JSONL schema is documented in [training/README.md](../training/README.md);
-validate both committed datasets with:
+validate the committed datasets with:
 
 ```bash
-python training/check_dataset.py training/data/virtual training/data/virtual_v2
-# both valid: disjoint train/eval task IDs, 39 unique frames, 16 WAVs, 2.5 MB images + 3.0 MB audio each
+python training/check_dataset.py training/data/virtual training/data/virtual_v2 training/data/videocua_sample
+# all valid: disjoint train/eval task IDs, deduped frames, valid actions/coordinates/labels
 ```
 
 ### 3.2 Teacher distillation & open datasets
@@ -116,9 +150,24 @@ python training/check_dataset.py training/data/virtual training/data/virtual_v2
   Antigravity) or open vision models can be used for teacher labels.
   (This machine has no script-callable GPT‑6.3 Astra endpoint configured; local
   `agy` exposes Gemini 4 / Claude 5.5, and ZCode exposes DeepSeek models.)
-- Open datasets to mix in (write a small adapter to the same JSONL schema):
-  OSWorld/OSWorld 2.x trajectories, GUI-World, AITW, Mind2Web, ShowUI/OS-Atlas
-  grounding data, ShareGPT‑4o/LLaVA‑OneVision instruction data.
+- **VideoCUA** (ServiceNow, Hugging Face `ServiceNow/VideoCUA`, MIT license,
+  CUA-Suite / arXiv:2603.24440): ~10K human-demonstrated desktop tasks across 87
+  professional apps, 30/60 fps screen recordings + `action_log.json`
+  (CLICK / DRAG_TO / SCROLL / TYPING / PRESS / HOTKEY, GroundCUA element IDs,
+  ~26 GB in 87 per-app ZIPs). `training/import_videocua.py` downloads selected
+  app ZIPs on demand (`--fetch-apps`), samples the frame before each executable
+  action with OpenCV, rescales coordinates to resized 1280-wide frames, skips
+  hover/`MOVE_TO` noise, pairs mouse-down/drag, maps termination to `done`,
+  adds `prev_image` + history + optional 2-action chunks and builds task-level
+  train/eval splits. The committed 4-app sample has 59 tasks → 299 records
+  (245 train / 54 eval) and validates with `check_dataset.py`.
+  `training/merge_datasets.py` merges it with the virtual dataset (472 train /
+  139 eval; balanced 256/48 subset for the 7B QLoRA run).
+- Other open datasets (via `training/import_public_dataset.py` with per-dataset
+  field mapping): OSWorld/OSWorld 2.x, GUI-World, AITW, Mind2Web,
+  ShowUI/OS-Atlas grounding data, ShareGPT‑4o/LLaVA‑OneVision instruction data.
+  Respect each dataset's license and attribution (VideoCUA is MIT; cite
+  CUA-Suite when publishing results).
 - Planned data improvements: randomized layouts/window positions for grounding
   generalization, multi-app tasks, error-recovery/denial trajectories,
   anchor/no-op negatives, scaled audio variants, and teacher-labelled samples.
@@ -232,7 +281,7 @@ the richer v2 supervision. Colab L4 bundle scripts remain in
 | Layer | Current (v0.1) | Next |
 | --- | --- | --- |
 | **Action representation** | JSON action tokens, pixel coordinates, optional 2-action chunks; `action_codec.py` implements special action tokens + 0–999 coordinate bins + chunk framing | Wire action tokens into the training targets and a dedicated action head / weighted action-token loss; optional flow-matching/diffusion head for continuous cursor trajectories |
-| **Observation** | Single frame (default) or two-frame temporal context; audio WAV instructions | Streaming frames (1–4 fps) + audio chunks via a duplex realtime adapter (Gemini Live / OpenAI Realtime / local omni server), visual-token compression, region-of-interest crops for high-res screens |
+| **Observation** | Model-free tile-diff/keyframe/UI-ready monitor (`streaming.py`) wired into the 1–30 fps server frame loop with a 0.5–1B fast-check hook; single frame or two-frame temporal context; audio WAV instructions | Train the 0.5–1B fast UI-check model on streamed frames; feed keyframe sequences + audio chunks through a duplex realtime adapter (Gemini Live / OpenAI Realtime / local omni server), visual-token compression, region-of-interest crops for high-res screens |
 | **Policy learning** | Supervised LoRA SFT on deterministic expert + teacher distillation hooks | Rejection-sampling/RL from the virtual desktop verifier, DAgger-style recovery data, preference data for ask/refuse, co-training with open GUI/robot datasets |
 | **Runtime** | Streaming token parse + immediate execution, per-action safety, Stop/Esc×2/takeover, budget stop | Speculative action chunks with per-action safety gates, server-side realtime session, WebRTC H.264/Opus transport, native Windows UIA/AX grounding |
 | **Safety** | Deterministic tier‑1 + optional tier‑2 reasoning monitor, sensitive-app regex | Parallel safety probe on streaming tokens/actions, ML safety classifier trained on labelled trajectories, biometric approval |

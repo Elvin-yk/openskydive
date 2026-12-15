@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a 1280x800 virtual desktop.
+SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
 You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
 Reply with exactly ONE JSON object and nothing else:
 {"thought": "<short reasoning>", "message": "<optional user update>", "action": {...}}
@@ -30,13 +30,22 @@ Action objects (pixel coordinates, origin top-left):
 Rules:
 - Reply with ONE JSON object per step (or the optional batched form when asked).
 - Always include a descriptive label on clicks.
-- Use screen pixel coordinates (1280x800).
+- Use screen pixel coordinates matching the screenshot's resolution (stated in the user message).
 - Reply with JSON only — no markdown fences, no extra text."""
+
+
+def screen_size_of(record: dict[str, Any]) -> tuple[int, int]:
+    size = record.get("screen_size") or [1280, 800]
+    try:
+        return int(size[0]), int(size[1])
+    except Exception:  # noqa: BLE001
+        return 1280, 800
 
 
 def user_text(record: dict[str, Any], *, task: str | None = None, history: list[str] | None = None) -> str:
     task_text = record["task"] if task is None else task
     hist = record.get("history", []) if history is None else history
+    sw, sh = screen_size_of(record)
     lines: list[str] = []
     if record.get("prev_image"):
         lines.append("You see two screenshots in order: the previous observation, then the current observation.")
@@ -44,6 +53,7 @@ def user_text(record: dict[str, Any], *, task: str | None = None, history: list[
         lines.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
     else:
         lines.append(f"Task: {task_text}")
+    lines.append(f"Screen size: {sw}x{sh} pixels.")
     if hist:
         lines.append("Previous steps:")
         lines.extend(f"- {h}" for h in hist[-10:])

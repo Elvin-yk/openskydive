@@ -30,3 +30,5 @@ training/results/colab_*.json
 training/results/*.log
 training/results/smoke*.json
 training/data/**/__rollout_*.jpg
+
+training/data/mixed_*

@@ -98,7 +98,7 @@ class Settings:
             self.provider = "openai"
         if not isinstance(self.policy, str) or self.policy not in POLICIES:
             self.policy = "balanced"
-        self.fps = max(1, min(15, _safe_int(self.fps or 4, 4)))
+        self.fps = max(1, min(30, _safe_int(self.fps or 4, 4)))
         self.max_steps = max(1, min(200, _safe_int(self.max_steps or 40, 40)))
         self.step_delay_ms = max(0, min(5000, _safe_int(self.step_delay_ms or 0, 0)))
         self.cursor_speed = max(0, min(20000, _safe_int(self.cursor_speed or 0, 0)))

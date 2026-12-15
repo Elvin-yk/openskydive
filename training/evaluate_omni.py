@@ -98,6 +98,7 @@ class OmniActor:
         max_new_tokens: int = 128,
         image_max_pixels: int = 0,
         dtype_name: str = "bf16",
+        load_in_4bit: bool = False,
     ) -> None:
         self.processor = Qwen2_5OmniProcessor.from_pretrained(model_id)
         if image_max_pixels and hasattr(self.processor, "image_processor"):
@@ -106,19 +107,40 @@ class OmniActor:
             except Exception:  # noqa: BLE001
                 pass
         self.dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[dtype_name]
-        model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
-            model_id,
-            torch_dtype=self.dtype,
-            attn_implementation="sdpa",
-            low_cpu_mem_usage=True,
-        )
+        if load_in_4bit:
+            from transformers import BitsAndBytesConfig
+
+            quant_config = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=self.dtype,
+            )
+            model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+                model_id,
+                quantization_config=quant_config,
+                torch_dtype=self.dtype,
+                attn_implementation="sdpa",
+                device_map={"": 0},
+                low_cpu_mem_usage=True,
+            )
+        else:
+            model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+                model_id,
+                torch_dtype=self.dtype,
+                attn_implementation="sdpa",
+                low_cpu_mem_usage=True,
+            )
         if adapter:
             from peft import PeftModel
 
             model = PeftModel.from_pretrained(model, adapter)
             log(f"loaded LoRA adapter from {adapter}")
-        self.device = torch.device(device)
-        model.to(self.device)
+        if load_in_4bit:
+            self.device = next(model.parameters()).device
+        else:
+            self.device = torch.device(device)
+            model.to(self.device)
         model.eval()
         self.model = model
         self.max_new_tokens = max_new_tokens
@@ -229,6 +251,7 @@ async def evaluate(args: argparse.Namespace) -> int:
         max_new_tokens=args.max_new_tokens,
         image_max_pixels=args.image_max_pixels,
         dtype_name=args.dtype,
+        load_in_4bit=args.load_in_4bit,
     )
     log(f"model={args.model} adapter={args.adapter or 'none'} eval_records={len(records)}")
 
@@ -282,6 +305,8 @@ async def evaluate(args: argparse.Namespace) -> int:
             task_ids.append(rec["task_id"])
     if args.max_tasks:
         task_ids = task_ids[: args.max_tasks]
+    if args.no_rollout:
+        task_ids = []
     per_task = []
     succeeded = 0
     log(f"closed-loop eval on {len(task_ids)} held-out tasks (max_steps={args.rollout_steps})")
@@ -396,6 +421,8 @@ def main() -> int:
     parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Cap image pixels to match training (e.g. 262144)")
     parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Model/compute dtype (use fp16 on T4)")
+    parser.add_argument("--load-in-4bit", action="store_true", help="Load base weights in 4-bit NF4 (QLoRA evaluation on 16 GB GPUs)")
+    parser.add_argument("--no-rollout", action="store_true", help="Only run next-action exact match (skip VirtualDesktop closed-loop rollout)")
     parser.add_argument("--audio-rollout", action="store_true", help="Use audio instructions for tasks that have audio")
     parser.add_argument("--prev-frame", action="store_true", help="Include the previous observation in rollout prompts (for temporal models)")
     parser.add_argument("--text-only-rollout", action="store_true")

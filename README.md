@@ -113,7 +113,8 @@ python -m openskydive version
 
 | Capability | What OpenSkydive does |
 | --- | --- |
-| **Live screen stream** | Configurable 1–15 fps capture streamed to the console over WebSocket as JPEG with capture/encode timing metrics; virtual desktop or real screen. |
+| **Live screen stream** | Configurable 1–30 fps capture streamed to the console over WebSocket as JPEG with capture/diff/encode timing metrics; virtual desktop or real screen. |
+| **Streaming Video‑to‑Action front-end** | Every captured frame runs through a model-free tile-diff monitor (`openskydive/streaming.py`): 64×40 signature → 16×10 tile diff → connected local-change regions → keyframe policy (first frame, large change ≥6% pixels, periodic heartbeat) → UI readiness state (`initial`/`changing`/`settling`/`ready`). The last 3 keyframes stay in a bounded in-memory ring (never on disk), and an optional 0.5–1B fast-VLM hook can override the readiness verdict while the heuristic remains the fallback. Analysis is exposed in `/api/status` and each frame payload. |
 | **Streaming action loop** | Model tokens stream over SSE; each complete JSON action object is safety-reviewed and executed *while the model is still generating*. Multiple actions chain in one turn, and VLA‑style action chunks `{"actions":[…]}` are expanded and executed in order with per-action safety checks. |
 | **Temporal context** | Optional two-frame input (`temporal_context` / Settings toggle): previous observation + current observation are sent together so the model can verify whether the last action worked (dataset v2 supports the same format). |
 | **Realtime omni adapters** | Experimental duplex sessions in `openskydive/providers/realtime.py` for Gemini Live (`BidiGenerateContent`) and OpenAI Realtime (`/v1/realtime`): stream PCM16 audio + JPEG screen frames and consume incremental text/tool events. Tested against a local fake WebSocket in the test suite; wire with `engine.realtime` for live audio. |
@@ -126,14 +127,15 @@ python -m openskydive version
 | **Memory & instructions** | Custom instructions, persistent SQLite memory with automatic capture (“Remember that …” / “记住…”), memory editor and reset. |
 | **Audit & usage** | Every thought, action, result, safety decision and confirmation is stored as a structured SQLite event trail. Per-session token accounting, live usage bar, local token budget guard. |
 | **Demo desktop + benchmark** | Deterministic virtual desktop with four apps and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 170–210 ms / p95 ≈ 230–260 ms** with zero step delay; machine-load dependent). |
-| **Omni distillation pipeline** | `training/` generates expert trajectory datasets (v1: 131 train / 49 eval; v2 temporal two-frame + action chunks: 227 train / 85 eval), validates/imports external datasets, distills from API or CLI teachers, and LoRA-trains/evaluates **Qwen2.5‑Omni‑3B** locally on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
+| **Omni-VLA distillation pipeline** | `training/` generates expert trajectory datasets (v1: 131 train / 49 eval; v2 temporal two-frame + action chunks: 227 train / 85 eval), converts 4 real **VideoCUA** apps (59 tasks → 245 train / 54 eval), validates/merges/imports external datasets, distills from API or CLI teachers, and LoRA/QLoRA-trains **Qwen2.5‑Omni‑3B** and **Qwen2.5‑Omni‑7B (~11B total)** on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
 
 ## Architecture at a glance
 
 ```mermaid
 flowchart LR
     UI["Browser console<br/>live screen · canvas overlay<br/>timeline · approval modal<br/>settings · voice"]
-    API["aiohttp server<br/>REST + WebSocket hub<br/>JPEG frame loop (1–15 fps)"]
+    API["aiohttp server<br/>REST + WebSocket hub<br/>JPEG frame loop (1–30 fps)"]
+    Stream["Streaming Video-to-Action<br/>tile diff · local regions<br/>keyframes · UI ready<br/>optional 0.5–1B fast check"]
     subgraph Engine["AgentEngine"]
         direction LR
         E1["PlanContext → streaming provider<br/>→ incremental JSON parser"]
@@ -146,6 +148,8 @@ flowchart LR
     Store[("SQLite store<br/>sessions · events · memories · usage")]
 
     UI <-->|"WS JSON + PCM16 audio"| API
+    API --> Stream
+    Stream -->|"keyframes · ui_ready"| Engine
     API --> Engine
     Engine --> Providers
     Engine --> Runtimes
@@ -203,17 +207,24 @@ coordinate bins, chunk framing in `openskydive/action_codec.py`):
    action, recent history, JSON action targets, spoken instructions synthesized
    with Windows SAPI in English and Chinese). Add `--prev-frame --chunks` for
    the v2 dataset (227 train / 85 eval records, 157 temporal pairs, 96 chunks).
+   **VideoCUA** (ServiceNow, MIT, ~10K real desktop tasks across 87 apps, video
+   + cursor/keyboard logs) is converted by `training/import_videocua.py` into
+   the same schema — committed 4-app sample: 59 tasks → 299 records (179 single
+   + 120 chunks, ~13 MB) — and merged with virtual data by
+   `training/merge_datasets.py`.
 2. **Distill from a teacher** (optional) — `training/distill_teacher.py` labels
    additional tasks/frames with any OpenAI-compatible, Anthropic or Gemini vision
    teacher, or a generic CLI command (`agy` with Gemini 4 / Claude 5.5). Mix in
    public datasets via `training/import_public_dataset.py`
    (see [training/README.md](training/README.md)).
-3. **LoRA fine-tune** an open omni model on a 16 GB GPU —
-   `python training/train_lora.py --model Qwen/Qwen2.5-Omni-3B --data training/data/virtual_v2 --include-chunks --image-max-pixels 262144`
-   (`--dtype fp16` on T4; 29.9M trainable params, 0.631%).
+3. **LoRA / QLoRA fine-tune** an open omni model on a 16 GB GPU —
+   3B: `python training/train_lora.py --model Qwen/Qwen2.5-Omni-3B --data training/data/virtual_v2 --include-chunks --image-max-pixels 262144`
+   (29.9M trainable params, 0.631%); **~11B**: `Qwen/Qwen2.5-Omni-7B` with
+   `--load-in-4bit --image-max-pixels 262144` on the mixed virtual + VideoCUA
+   dataset (`training/data/mixed_7b`), `--dtype fp16` on T4.
 4. **Evaluate** next-action exact match and closed-loop task success on held-out
    tasks — `python training/evaluate_omni.py --prev-frame --audio-rollout`
-   (base vs. LoRA adapter).
+   (base vs. adapter; the 3B v2 adapter is published on Hugging Face).
 
 Local RTX 5060 Ti result (v2 adapter, 24-record / 8-task eval subset): next-action
 exact match **8.3% → 95.8%** (parsed 50% → 100%), closed-loop task success
@@ -228,7 +239,7 @@ metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 117 unit/integration tests
+python -m pytest                 # 126 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 
@@ -237,6 +248,7 @@ openskydive/
   openskydive/
     agent.py          engine: streaming parse, safety, exec, control
     actions.py        action schema + tolerant JSON parser
+    streaming.py      Streaming Video-to-Action: diff, keyframes, UI readiness
     safety.py         tier-1 deterministic classifier
     monitor.py        tier-2 reasoning monitor combiner
     server.py         aiohttp REST + WS + frame stream

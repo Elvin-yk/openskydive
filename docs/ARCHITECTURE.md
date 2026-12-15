@@ -129,6 +129,31 @@ one in order (a `done`/denial in the batch stops the remaining actions).
   - **Linux**: `grim`/`gnome-screenshot`/`scrot`/`import` + `xdotool`.
   - `runtime_capabilities()` powers `openskydive doctor`.
 
+### Streaming Video-to-Action front-end (`streaming.py`)
+
+```
+Desktop Capture (1-30 fps in server.frame_loop)
+   -> ScreenDiffDetector: 64x40 grayscale signature, 16x10 tile diff,
+      connected local-change regions, keyframe policy (first / large / periodic),
+      UI state machine (initial -> changing -> settling -> ready)
+   -> FastUICheckHook slot (0.5-1B fast model: "is UI changed / button usable /
+      page ready?"); heuristic stays the always-on fallback, hook errors ignored
+   -> streaming vision-action policy (4-11B omni-VLA via providers/agent)
+   -> action validation & scheduling (TwoTierSafety + AgentEngine) -> Mouse/Keyboard
+```
+
+- `ScreenDiffDetector.analyze(image)` classifies each frame as `initial`,
+  `changing` (local regions or ≥6% pixels), `settling`, or `ready` (stable for
+  N frames) and marks keyframes cheaply without a model.
+- `StreamingVideoMonitor` keeps a bounded in-memory ring of the last 3 keyframes
+  (never written to disk) and exposes `snapshot()` / `recent_keyframe_images()`.
+- Wired into `server.frame_loop`: every captured frame updates the monitor, an
+  optional `ctx.fast_ui_hook(prev_keyframe, image, analysis)` can refine the UI
+  verdict, and `streaming` metadata is included in both `/api/status` and every
+  WS `frame` payload (`seq`, `changed`, `keyframe`, `changed_fraction`,
+  `regions`, `mean_delta`, `stable_frames`, `ui_ready`, `ui_state`, `reason`).
+  Diffing takes ~1–3 ms/frame on a 1280×800 virtual frame (`perf.diff_ms`).
+
 ### Control plane
 - `start_task(task)` creates a session and runs the loop; `send_message(text)`
   injects mid-task guidance (or answers `ask`); `resolve_confirmation(bool)`
@@ -153,15 +178,18 @@ one in order (a `done`/denial in the batch stops the remaining actions).
   - `GET|POST /api/memories`, `DELETE /api/memories/{id}`, `DELETE /api/memories`
   - `GET /api/frame.jpg` (latest JPEG)
 - WebSocket `/ws`:
-  - server → client: `snapshot`, `frame` (base64 JPEG + capture/encode timing +
-    seq), `event` (wrapped engine event), `settings`, `memories`, `error`, `pong`
+  - server → client: `snapshot`, `frame` (base64 JPEG + capture/diff/encode
+    timing + seq + `streaming` analysis), `event` (wrapped engine event),
+    `settings`, `memories`, `error`, `pong`
   - client → server (JSON): `task`, `message`, `stop`, `confirm`,
     `clear_annotations`, `frames`, `voice_state`, `ping`
   - binary messages: raw mic PCM16 frames (16 kHz mono), forwarded to a realtime
     voice session if one is connected (`engine.realtime.send_audio`).
-- A frame loop captures at `settings.fps` (1–15) only while clients are
-  subscribed, encodes JPEG off the event loop with `asyncio.to_thread`, and
-  drops stale frames for slow clients (per-client queues).
+- A frame loop captures at `settings.fps` (1–30) only while clients are
+  subscribed, runs the streaming diff/keyframe/UI-ready monitor, encodes JPEG off
+  the event loop with `asyncio.to_thread`, and drops stale frames for slow
+  clients (per-client queues). `/api/status` exposes `streaming` (last analysis,
+  keyframes buffered, ring capacity) and `perf.diff_ms`.
 
 ### Web console (`web/`)
 - Zero-build ES modules + CSS, no external network dependencies.
