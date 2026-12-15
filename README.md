@@ -108,7 +108,7 @@ python -m openskydive version
 | **Annotations / overlay** | `annotate` actions (circle, arrow, rect, highlight, text) with TTL render in the console canvas overlay and on a click-through desktop overlay (Tk) in real mode. Clear from the toolbar. |
 | **Memory & instructions** | Custom instructions, persistent SQLite memory with automatic capture (“Remember that …” / “记住…”), memory editor and reset. |
 | **Audit & usage** | Every thought, action, result, safety decision and confirmation is stored as a structured SQLite event trail. Per-session token accounting, live usage bar, local token budget guard. |
-| **Demo desktop + benchmark** | Deterministic virtual desktop with four apps and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 204 ms** with zero step delay). |
+| **Demo desktop + benchmark** | Deterministic virtual desktop with four apps and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 170–210 ms / p95 ≈ 230–260 ms** with zero step delay; machine-load dependent). |
 | **Omni distillation pipeline** | `training/` generates expert trajectory datasets (v1: 131 train / 49 eval; v2 temporal two-frame + action chunks: 227 train / 85 eval), validates/imports external datasets, distills from API or CLI teachers, and LoRA-trains/evaluates **Qwen2.5‑Omni‑3B** locally on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
 
 ## Architecture at a glance

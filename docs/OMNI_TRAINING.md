@@ -136,8 +136,9 @@ Training/evaluation harness: `training/train_lora.py`,
   up to 8 model calls per task, success = goal state reached (note text, sent
   message, deleted file, drawn annotation); `--audio-rollout` uses WAV
   instructions for tasks that have them;
-- runtime benchmark (`python -m openskydive bench`): 5/5 tasks, p50 ~204 ms with
-  the scripted planner (zero step delay).
+- runtime benchmark (`python -m openskydive bench`): 5/5 tasks, p50 ≈ 170–210 ms
+  / p95 ≈ 230–260 ms with the scripted planner (zero step delay; machine-load
+  dependent; latest report in `benchmarks/latest.json`).
 
 ### Local v2 run (Qwen2.5-Omni-3B LoRA, temporal two-frame + action chunks)
 
@@ -181,12 +182,42 @@ The single closed-loop miss (t009, audio instruction) typed “Meet the team at
 with `done`; every other task finished in 3–5 model calls. Latency is on-device
 bf16 generation with no batching or inference server (not a real-time claim).
 
+### Kaggle T4 experiment (fp16, r=32, 3 epochs) — running
+
+The same v2 omni-VLA run was submitted in parallel to Kaggle as a script kernel
+on a single Tesla T4 (16 GB; T4×2 is two separate cards, not 32 GB):
+
+- Kernel: `https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora`
+  (private), dataset `r0gerth4t/openskydive-omni-bundle`.
+- Config: `--dtype fp16 --lora-r 32 --lora-alpha 64 --epochs 3 --include-chunks
+  --image-max-pixels 262144`, GradScaler enabled. Logs confirmed Kaggle torch
+  2.11.0+cu130, transformers 5.20.2, peft 0.21.2; preinstalled `torchao` 0.10
+  was uninstalled because current PEFT requires ≥ 0.16 when torchao is present.
+- Progress at the time of writing: 59.87M trainable params (1.251%), 87 planned
+  optimizer steps, peak ~13.8 GB VRAM, epoch 1 step 26/87 with loss 0.06
+  (~34 s/step on T4). GPU weekly quota before launch: 26.91 h remaining; the
+  kernel's `/kaggle/working` will hold `v2_kaggle_lora_train_summary.json`,
+  `v2_kaggle_eval_base.json`, `v2_kaggle_eval_lora.json` and an adapter zip
+  after completion. These Kaggle numbers are **not** included in the table
+  above until the run completes and outputs are downloaded.
+
+### Colab note
+
+An earlier Colab L4 session (`omni-lora-1215`) was started for the v1 baseline
+(131 records, single frame) and passed environment/processor sanity checks
+(L4 23 GB, torch 2.14.1+cu130, verified prompt/full token-prefix alignment),
+but the ephemeral session was reclaimed before results could be retrieved
+(~1.41 compute units consumed; no active session remained). Local v2 above
+supersedes it; `training/colab_sanity.py` / `training/colab_run_all.py` remain
+for reruns.
+
 ### Baseline v1 run (single frame + audio, 131 train records)
 
 <!-- RESULTS:BASELINE -->
-Not run locally; the local v2 run above supersedes it and exercises the same
-base model and LoRA recipe with the richer v2 supervision. Colab L4 bundling
-scripts remain in `training/colab_*.py`.
+Not completed: the Colab L4 session ended before outputs were retrieved and the
+local v2 run supersedes it, exercising the same base model and LoRA recipe with
+the richer v2 supervision. Colab L4 bundle scripts remain in
+`training/colab_*.py`.
 <!-- /RESULTS:BASELINE -->
 
 ---
@@ -208,7 +239,8 @@ scripts remain in `training/colab_*.py`.
   262144`, peak 13.44 GB VRAM).
 - Cloud: Google Colab L4 24 GB (~2.73 CU/hr) and Kaggle T4×2 (16 GB each) are
   optional alternatives when a 16 GB card is unavailable; `training/colab_*.py`
-  bundle the scripts for those hosts.
+  bundle the scripts for those hosts. Kaggle T4 uses `--dtype fp16`; local
+  RTX 5060 Ti runs bf16.
 - A 3B student is a feasibility/measurement vehicle, not a claim of parity with
   GPT‑6.1 Terra. Parity requires a larger base model (or frontier API),
   orders-of-magnitude more diverse trajectories, and closed-loop RL.
