@@ -185,6 +185,45 @@ python training/import_videocua.py --raw-dir /path/to/VideoCUA/raw_data \
 - Respect VideoCUA's MIT license and cite the CUA-Suite paper when publishing
   results trained on it.
 
+### GroundCUA, NightWatch-Data, AgentNet, ProCUA-SFT
+
+Full catalog, associated models (GroundNext-7B, NightWatch-0.8B, OpenCUA-7B/32B/72B),
+licenses and the recommended **VideoCUA + GroundCUA + NightWatch-Data** recipe:
+[docs/DATASETS_AND_MODELS.md](../docs/DATASETS_AND_MODELS.md).
+
+```bash
+# GroundCUA (MIT, 3.56M+ annotations) -> click grounding records
+python training/import_groundcua.py --raw-dir training/data/groundcua_raw \
+  --out training/data/groundcua_sample --platforms Blender,GIMP --max-images 40
+python training/check_dataset.py training/data/groundcua_sample
+
+# NightWatch-Data (Apache-2.0, 16,205 desktop decision points) -> wait/continue/cancel
+python training/import_nightwatch.py --raw-dir training/data/nightwatch_raw/desktop \
+  --out training/data/nightwatch_sample --copy-images --max-train 200 --max-eval 80
+
+# AgentNet (MIT, 22.6K tasks, normalized PyAutoGUI coords) -> action trajectories
+python training/import_agent_trajectories.py --format agentnet \
+  --jsonl training/data/agentnet_raw/agentnet_win_mac_18k.jsonl \
+  --image-dir training/data/agentnet_raw/win_mac_images \
+  --out training/data/agentnet_sample --max-tasks 40 --chunks
+
+# ProCUA-SFT (CC BY 4.0, 93,566 trajectories) -> action trajectories
+python training/import_agent_trajectories.py --format procua \
+  --raw-dir training/data/procua_raw --out training/data/procua_sample --max-tasks 40 --chunks
+python training/check_dataset.py training/data/agentnet_sample training/data/procua_sample
+```
+
+- GroundCUA records keep the scaled element `bbox`, `element_category` and click
+  label for grounding-focused training; NightWatch records keep `questions`,
+  `labels`, `soft` and a derived `decision` (`wait`/`continue`/`cancel` with
+  `wait`/`wake`/`interrupt`/`void`) from `openskydive.streaming.watcher_decision`.
+- AgentNet/ProCUA commands map via `training/cua_import_utils.py`
+  (`click`/`rightClick`/`doubleClick`/`dragTo`/`scroll`/`write`/`press`/`hotkey`/
+  `sleep`), with optional `prev_image` and 2-action chunks.
+- These large datasets are not vendored in the repo; run importers on extracted
+  data. Unit tests in `tests/test_import_cua_extra.py` cover all importers with
+  synthetic fixtures.
+
 ## 3. LoRA / QLoRA fine-tuning (Qwen2.5‑Omni‑3B / 7B)
 
 Requirements: a CUDA GPU with ≥16 GB VRAM (tested on RTX 5060 Ti 16 GB),

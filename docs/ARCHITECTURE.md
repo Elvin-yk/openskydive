@@ -147,6 +147,14 @@ Desktop Capture (1-30 fps in server.frame_loop)
   N frames) and marks keyframes cheaply without a model.
 - `StreamingVideoMonitor` keeps a bounded in-memory ring of the last 3 keyframes
   (never written to disk) and exposes `snapshot()` / `recent_keyframe_images()`.
+- `watcher_decision(probs)` implements the NightWatch-style fast-watcher policy:
+  it maps question-bank probabilities (`settled`, `still_changing`, `loading`,
+  `dialog`, `error`, `unexpected`, `target_present`, `target_changed`, …) to
+  `wait` / `continue` / `cancel` with intervention `wait` / `wake` / `interrupt`
+  / `void`. `FastUICheckHook` may return `{"watcher": probs}` alongside
+  `ui_ready`; the derived decision is stored in `FrameAnalysis.decision` and
+  surfaced in `/api/status` and frame payloads. See
+  [DATASETS_AND_MODELS.md](DATASETS_AND_MODELS.md) for the dataset/model catalog.
 - Wired into `server.frame_loop`: every captured frame updates the monitor, an
   optional `ctx.fast_ui_hook(prev_keyframe, image, analysis)` can refine the UI
   verdict, and `streaming` metadata is included in both `/api/status` and every

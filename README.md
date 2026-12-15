@@ -114,7 +114,7 @@ python -m openskydive version
 | Capability | What OpenSkydive does |
 | --- | --- |
 | **Live screen stream** | Configurable 1–30 fps capture streamed to the console over WebSocket as JPEG with capture/diff/encode timing metrics; virtual desktop or real screen. |
-| **Streaming Video‑to‑Action front-end** | Every captured frame runs through a model-free tile-diff monitor (`openskydive/streaming.py`): 64×40 signature → 16×10 tile diff → connected local-change regions → keyframe policy (first frame, large change ≥6% pixels, periodic heartbeat) → UI readiness state (`initial`/`changing`/`settling`/`ready`). The last 3 keyframes stay in a bounded in-memory ring (never on disk), and an optional 0.5–1B fast-VLM hook can override the readiness verdict while the heuristic remains the fallback. Analysis is exposed in `/api/status` and each frame payload. |
+| **Streaming Video‑to‑Action front-end** | Every captured frame runs through a model-free tile-diff monitor (`openskydive/streaming.py`): 64×40 signature → 16×10 tile diff → connected local-change regions → keyframe policy (first frame, large change ≥6% pixels, periodic heartbeat) → UI readiness state (`initial`/`changing`/`settling`/`ready`). The last 3 keyframes stay in a bounded in-memory ring (never on disk), and an optional 0.5–1B fast-VLM hook can override readiness and return NightWatch-style watcher probabilities, which `watcher_decision()` maps to **wait / continue / cancel** (`wait` / `wake` / `interrupt` / `void`). Analysis is exposed in `/api/status` and each frame payload. |
 | **Streaming action loop** | Model tokens stream over SSE; each complete JSON action object is safety-reviewed and executed *while the model is still generating*. Multiple actions chain in one turn, and VLA‑style action chunks `{"actions":[…]}` are expanded and executed in order with per-action safety checks. |
 | **Temporal context** | Optional two-frame input (`temporal_context` / Settings toggle): previous observation + current observation are sent together so the model can verify whether the last action worked (dataset v2 supports the same format). |
 | **Realtime omni adapters** | Experimental duplex sessions in `openskydive/providers/realtime.py` for Gemini Live (`BidiGenerateContent`) and OpenAI Realtime (`/v1/realtime`): stream PCM16 audio + JPEG screen frames and consume incremental text/tool events. Tested against a local fake WebSocket in the test suite; wire with `engine.realtime` for live audio. |
@@ -163,6 +163,7 @@ Static console assets (`openskydive/web/`) are served with zero build step.
 - Safety model and threat assumptions: [docs/SAFETY.md](docs/SAFETY.md)
 - Skydive capability teardown and gap analysis: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)
 - Omni model distillation & LoRA training: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md)
+- CUA datasets & models catalog (VideoCUA + GroundCUA + NightWatch + AgentNet + ProCUA): [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md)
 
 ## Skydive teardown highlights
 
@@ -211,7 +212,14 @@ coordinate bins, chunk framing in `openskydive/action_codec.py`):
    + cursor/keyboard logs) is converted by `training/import_videocua.py` into
    the same schema — committed 4-app sample: 59 tasks → 299 records (179 single
    + 120 chunks, ~13 MB) — and merged with virtual data by
-   `training/merge_datasets.py`.
+   `training/merge_datasets.py`. Additional CUA corpora are supported by
+   dedicated importers and documented in
+   [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md): **GroundCUA**
+   (3.56M+ grounding annotations → click targets + GroundNext-7B grounding
+   model), **NightWatch-Data** (16,205 decision points → wait/continue/cancel
+   labels + NightWatch-0.8B fast watcher for the 0.5–1B slot), **AgentNet**
+   (22.6K multi-step tasks → action trajectories + OpenCUA models) and
+   **ProCUA-SFT** (93,566 synthetic trajectories ≈ 3.1M step samples, CC BY 4.0).
 2. **Distill from a teacher** (optional) — `training/distill_teacher.py` labels
    additional tasks/frames with any OpenAI-compatible, Anthropic or Gemini vision
    teacher, or a generic CLI command (`agy` with Gemini 4 / Claude 5.5). Mix in
@@ -239,7 +247,7 @@ metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 126 unit/integration tests
+python -m pytest                 # 133 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 
@@ -258,7 +266,7 @@ openskydive/
     backends/         base, virtual desktop, real runtime, overlay
     web/              index.html, styles.css, app.js, favicon.svg
   training/           dataset generator, teacher distillation, LoRA train, evaluate
-  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING
+  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING, DATASETS_AND_MODELS
   tests/              pytest suite
   benchmarks/         committed benchmark report
   assets/             demo video/GIF and screenshots

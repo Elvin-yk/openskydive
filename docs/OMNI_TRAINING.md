@@ -163,11 +163,41 @@ python training/check_dataset.py training/data/virtual training/data/virtual_v2 
   (245 train / 54 eval) and validates with `check_dataset.py`.
   `training/merge_datasets.py` merges it with the virtual dataset (472 train /
   139 eval; balanced 256/48 subset for the 7B QLoRA run).
+- **CUA-Suite / ecosystem datasets & models** (full catalog, licenses, importer
+  commands and watcher policy: [DATASETS_AND_MODELS.md](DATASETS_AND_MODELS.md)):
+  - **GroundCUA** (ServiceNow, MIT, arXiv:2511.07332): 3.56M+ human-verified
+    element annotations over 56K screenshots and 87 apps — *where to click*.
+    `training/import_groundcua.py` converts bbox annotations into click
+    grounding records (center point + label + instruction templates, scaled bbox
+    kept). Associated model: **GroundNext-7B-V0** (Qwen2.5-VL-7B, Apache-2.0;
+    52.9% ScreenSpot-Pro, 67.7% OSWorld-G; GroundNext-3B in the paper).
+  - **NightWatch-Data** (Apache-2.0, arXiv:2611.28947): 16,205 desktop decision
+    points (+7,316 settledness, 50,040 SynthWeb) — *when to click / wait /
+    cancel*. `training/import_nightwatch.py` exports decision records and derives
+    `wait`/`continue`/`cancel` + `wait`/`wake`/`interrupt`/`void` via
+    `openskydive.streaming.watcher_decision`. Associated model:
+    **NightWatch-0.8B** (0.85B Decision 3.0 on Qwen3.5-0.8B, Apache-2.0) — fits
+    the fast 0.5–1B watcher slot and returns question-bank probabilities via the
+    `FastUICheckHook` `{"watcher": ...}` output.
+  - **AgentNet** (xlangai, MIT, OpenCUA arXiv:2508.09123, 22.6K desktop tasks
+    across Win/macOS/Ubuntu, avg 18.6 steps): multi-step planning with long CoT.
+    `training/import_agent_trajectories.py --format agentnet` maps normalized
+    PyAutoGUI commands to OpenSkydive actions. Associated models:
+    **OpenCUA-7B/32B/72B**.
+  - **ProCUA-SFT** (NVIDIA, CC BY 4.0, arXiv:2606.17321; 93,566 trajectories ≈
+    3.1M step samples): large-scale synthetic SFT; UI-TARS-7B fine-tuned on it
+    reports 45.0% OSWorld (+18.7 pp). Converted by
+    `training/import_agent_trajectories.py --format procua`.
+  - Recommended mixture: **VideoCUA (temporal interaction) + GroundCUA (click
+    grounding) + NightWatch-Data (wait/continue/cancel decisions)**; AgentNet and
+    ProCUA-SFT add multi-step planning and scale. NightWatch data supervises the
+    watcher model rather than action SFT; GroundCUA/AgentNet/ProCUA trajectories
+    join the omni-VLA action mixture.
 - Other open datasets (via `training/import_public_dataset.py` with per-dataset
   field mapping): OSWorld/OSWorld 2.x, GUI-World, AITW, Mind2Web,
   ShowUI/OS-Atlas grounding data, ShareGPT‑4o/LLaVA‑OneVision instruction data.
-  Respect each dataset's license and attribution (VideoCUA is MIT; cite
-  CUA-Suite when publishing results).
+  Respect each dataset's license and attribution (VideoCUA and GroundCUA are
+  MIT; AgentNet MIT; NightWatch Apache-2.0; ProCUA-SFT CC BY 4.0).
 - Planned data improvements: randomized layouts/window positions for grounding
   generalization, multi-app tasks, error-recovery/denial trajectories,
   anchor/no-op negatives, scaled audio variants, and teacher-labelled samples.

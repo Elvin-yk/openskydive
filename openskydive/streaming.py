@@ -42,9 +42,10 @@ class FrameAnalysis:
     reason: str = ""
     seq: int = 0
     ts: float = 0.0
+    decision: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "seq": self.seq,
             "ts": round(self.ts, 3),
             "changed": self.changed,
@@ -57,6 +58,9 @@ class FrameAnalysis:
             "ui_state": self.ui_state,
             "reason": self.reason,
         }
+        if self.decision is not None:
+            out["decision"] = self.decision
+        return out
 
 
 class ScreenDiffDetector:
@@ -285,8 +289,11 @@ FastUICheckHook = Callable[[Image.Image | None, Image.Image, FrameAnalysis], dic
 def apply_fast_ui_hook(analysis: FrameAnalysis, hook: FastUICheckHook | None, prev_image: Image.Image | None, image: Image.Image) -> FrameAnalysis:
     """Optionally refine the heuristic UI verdict with a small-VLM hook.
 
-    The hook may return keys like ``{"ui_ready": bool, "ui_state": str, "reason": str}``.
-    Exceptions are ignored so the heuristic verdict never fails the stream.
+    The hook may return keys like ``{"ui_ready": bool, "ui_state": str, "reason": str}``
+    and optionally ``{"watcher": {question: probability}}`` from a NightWatch-style
+    watcher model; the latter is turned into a wait/continue/cancel decision via
+    :func:`watcher_decision`. Exceptions are ignored so the heuristic verdict never
+    fails the stream.
     """
     if hook is None:
         return analysis
@@ -302,4 +309,178 @@ def apply_fast_ui_hook(analysis: FrameAnalysis, hook: FastUICheckHook | None, pr
         analysis.ui_state = result["ui_state"]
     if isinstance(result.get("reason"), str) and result["reason"]:
         analysis.reason = result["reason"]
+    if isinstance(result.get("watcher"), dict):
+        analysis.decision = watcher_decision(result["watcher"], analysis=analysis)
     return analysis
+
+
+# ---------------------------------------------------------------------------
+# NightWatch-style watcher policy: turn question probabilities into an action
+# ---------------------------------------------------------------------------
+#
+# NightWatch-Data / NightWatch-0.8B (nullptr04, Apache-2.0) asks a fixed question
+# bank about a checkpoint and returns a probability per answer, e.g.
+# ``soft["settled"] == [P(no), P(yes)]`` (the final entry is P(yes) for binary
+# questions). Its harness maps those probabilities to three interventions on the
+# agent: interrupt reasoning (stale screen), void a pending action (target
+# gone/occluded), and wake the agent as soon as the screen is settled. We expose
+# that mapping as a small deterministic policy so any watcher model (or the
+# heuristic stream monitor) can drive wait/continue/cancel in OpenSkydive.
+
+_YES_STRINGS = {"yes", "true", "1", "y"}
+_NO_STRINGS = {"no", "false", "0", "n"}
+
+
+@dataclass
+class WatcherPolicy:
+    """Thresholds for mapping watcher probabilities to an intervention."""
+
+    settled_threshold: float = 0.5
+    loading_threshold: float = 0.5
+    interrupt_threshold: float = 0.5
+    target_threshold: float = 0.5
+
+
+def _positive_prob(value: Any) -> float | None:
+    """Return P(yes) from a label, binary soft list ``[P(no), P(yes)]`` or dict."""
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, (int, float)):
+        return max(0.0, min(1.0, float(value)))
+    if isinstance(value, (list, tuple)) and value:
+        if all(isinstance(v, (int, float)) for v in value):
+            if len(value) == 1:
+                return max(0.0, min(1.0, float(value[0])))
+            # NightWatch binary soft labels are [P(no), P(yes)]; take the yes class.
+            return max(0.0, min(1.0, float(value[-1])))
+        return None
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in _YES_STRINGS:
+            return 1.0
+        if low in _NO_STRINGS:
+            return 0.0
+        return None
+    if isinstance(value, dict):
+        for key in ("yes", "true", "positive", "prob"):
+            if key in value and isinstance(value[key], (int, float)):
+                return max(0.0, min(1.0, float(value[key])))
+        no = value.get("no")
+        if isinstance(no, (int, float)):
+            return max(0.0, min(1.0, 1.0 - float(no)))
+    return None
+
+
+def watcher_decision(
+    probs: dict[str, Any] | None,
+    *,
+    analysis: FrameAnalysis | None = None,
+    policy: WatcherPolicy | None = None,
+) -> dict[str, Any]:
+    """Map watcher answers/probabilities to wait / continue / cancel.
+
+    ``probs`` may contain NightWatch questions such as ``settled``,
+    ``still_changing``, ``loading``, ``long_operation``, ``dialog``, ``error``,
+    ``unexpected``, ``target_present``, ``target_changed``, ``target_moved`` and
+    ``target_occluded``. Values may be booleans, scalar probabilities, binary soft
+    lists ``[P(no), P(yes)]`` or dicts with ``yes``/``no`` keys.
+
+    Returns a dict with:
+      - ``decision``: ``"wait"`` | ``"continue"`` | ``"cancel"``
+      - ``intervention``: ``"wait"`` | ``"wake"`` | ``"interrupt"`` | ``"void"`` | ``"none"``
+      - ``reason`` and the parsed positive probabilities in ``signals``.
+    """
+    pol = policy or WatcherPolicy()
+    probs = probs or {}
+    signals: dict[str, float] = {}
+    for key, raw in probs.items():
+        if key == "change_kind":
+            continue
+        p = _positive_prob(raw)
+        if p is not None:
+            signals[str(key)] = round(p, 4)
+
+    def pick(*names: str) -> tuple[str, float] | None:
+        for name in names:
+            if name in signals:
+                return name, signals[name]
+        return None
+
+    # 1) Pending action is stale: target vanished / moved / occluded.
+    present = pick("target_present")
+    stale_target = present is not None and present[1] < pol.target_threshold
+    changed_target = pick("target_changed", "target_moved", "target_occluded")
+    stale_target = stale_target or (changed_target is not None and changed_target[1] >= pol.target_threshold)
+    if stale_target:
+        why = (
+            f"{present[0]}={present[1]:.2f}"
+            if present is not None and present[1] < pol.target_threshold
+            else f"{changed_target[0]}={changed_target[1]:.2f}"  # type: ignore[index]
+        )
+        return {
+            "decision": "cancel",
+            "intervention": "void",
+            "reason": f"pending action target is stale ({why}); void it and re-plan",
+            "signals": signals,
+        }
+
+    # 2) Screen is stale: dialog/error/unexpected appeared → interrupt and re-observe.
+    stale_screen = [
+        (name, signals[name])
+        for name in ("dialog", "error", "unexpected")
+        if name in signals and signals[name] >= pol.interrupt_threshold
+    ]
+    if stale_screen:
+        why = ", ".join(f"{name}={prob:.2f}" for name, prob in stale_screen)
+        return {
+            "decision": "cancel",
+            "intervention": "interrupt",
+            "reason": f"screen changed unexpectedly ({why}); interrupt reasoning and restart from a fresh frame",
+            "signals": signals,
+        }
+
+    # 3) Still loading/animating or not settled → keep waiting.
+    wait_hits = [
+        (name, signals[name])
+        for name in ("still_changing", "loading", "long_operation")
+        if name in signals and signals[name] >= pol.loading_threshold
+    ]
+    settled = signals.get("settled")
+    if wait_hits:
+        why = ", ".join(f"{name}={prob:.2f}" for name, prob in wait_hits)
+        return {
+            "decision": "wait",
+            "intervention": "wait",
+            "reason": f"screen not settled ({why})",
+            "signals": signals,
+        }
+    if settled is not None and settled < pol.settled_threshold:
+        return {
+            "decision": "wait",
+            "intervention": "wait",
+            "reason": f"watcher says screen is not settled (settled={settled:.2f})",
+            "signals": signals,
+        }
+    if settled is not None and settled >= pol.settled_threshold:
+        return {
+            "decision": "continue",
+            "intervention": "wake",
+            "reason": f"screen settled (settled={settled:.2f})",
+            "signals": signals,
+        }
+    # 4) No watcher verdict: fall back to the deterministic stream heuristic.
+    if analysis is not None:
+        if analysis.ui_ready:
+            return {
+                "decision": "continue",
+                "intervention": "wake",
+                "reason": f"heuristic: {analysis.reason}",
+                "signals": signals,
+            }
+        return {
+            "decision": "wait",
+            "intervention": "wait",
+            "reason": f"heuristic: {analysis.reason or analysis.ui_state}",
+            "signals": signals,
+        }
+    return {"decision": "continue", "intervention": "none", "reason": "no watcher signal", "signals": signals}

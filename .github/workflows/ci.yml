@@ -43,4 +43,7 @@ jobs:
           python training/evaluate_omni.py --help
           python training/import_public_dataset.py --self-test
           python training/import_videocua.py --help
+          python training/import_groundcua.py --help
+          python training/import_nightwatch.py --help
+          python training/import_agent_trajectories.py --help
           python training/merge_datasets.py --help
