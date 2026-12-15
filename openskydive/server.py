@@ -378,6 +378,12 @@ def create_app(
         stopped = await engine.stop("user")
         return web.json_response({"ok": True, "stopped": stopped})
 
+    async def api_task_resume(request: web.Request) -> web.Response:
+        resumed = await engine.resume()
+        if not resumed:
+            return web.json_response({"ok": False, "error": "Task is not paused"}, status=409)
+        return web.json_response({"ok": True, "resumed": True})
+
     async def api_confirm(request: web.Request) -> web.Response:
         body, err = await _read_json_object(request)
         if err is not None:
@@ -582,6 +588,11 @@ def create_app(
         if mtype == "stop":
             await engine.stop(str(msg.get("reason") or "user"))
             return
+        if mtype == "resume":
+            ok = await engine.resume()
+            if not ok:
+                client.enqueue({"type": "error", "message": "No paused task to resume."})
+            return
         if mtype == "confirm":
             request_id = msg.get("request_id")
             ok = engine.resolve_confirmation(
@@ -744,6 +755,7 @@ def create_app(
     app.router.add_post("/api/session/start", api_task_start)
     app.router.add_post("/api/session/message", api_task_message)
     app.router.add_post("/api/session/stop", api_task_stop)
+    app.router.add_post("/api/session/resume", api_task_resume)
     app.router.add_post("/api/session/confirm", api_confirm)
     app.router.add_post("/api/annotations/clear", api_clear_annotations)
     app.router.add_post("/api/annotate", api_annotate)

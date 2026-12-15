@@ -53,6 +53,18 @@ class Runtime(ABC):
         """Current physical cursor position, if observable (used for takeover)."""
         return None
 
+    def mouse_button_down(self) -> bool:
+        """Whether a physical mouse button is currently held down."""
+        return False
+
+    def physical_mouse_seq(self) -> int:
+        """Monotonic counter bumped only by physical (non-injected) mouse events."""
+        return 0
+
+    def foreground_window_title(self) -> str:
+        """Title of the currently focused OS window, if observable."""
+        return str(self.metadata().get("active_window") or "")
+
     def metadata(self) -> dict:
         """Extra state handed to the planner (virtual desktop state, targets...)."""
         return {}

@@ -56,7 +56,7 @@ const stateLabels = {
   running: "Agent running",
   waiting_confirmation: "Waiting for approval",
   waiting_user: "Waiting for your reply",
-  paused: "Paused — mouse takeover",
+  paused: "Paused — you control mouse",
 };
 
 // ───────────────────────────────────────────────────────────── WebSocket
@@ -420,10 +420,17 @@ function renderStatus() {
     document.querySelectorAll("#policy-seg button").forEach((b) => b.classList.toggle("active", b.dataset.policy === pol));
   }
   const active = !!st.active;
+  const paused = s === "paused" && active;
+  const resumeBtn = $("resume-btn");
+  if (resumeBtn) resumeBtn.classList.toggle("hidden", !paused);
   const runBtn = $("run-btn");
   runBtn.innerHTML = active ? `Guide <span class="arrow">▸</span>` : `Run <span class="arrow">▸</span>`;
-  $("task-input").placeholder = active ? "Send guidance to the running agent…" : "Tell OpenSkydive what to do…";
-  $("composer-hint").textContent = active ? "Mid-task guidance · Esc Esc to stop" : "Enter to run · Shift+Enter newline";
+  $("task-input").placeholder = paused
+    ? "Paused (you own mouse) — click Resume or send new guidance…"
+    : (active ? "Send guidance to the running agent…" : "Tell OpenSkydive what to do…");
+  $("composer-hint").textContent = paused
+    ? "Mouse owned by you · click Resume ▶, send guidance, or Esc Esc to stop"
+    : (active ? "Mid-task guidance · Esc Esc to stop" : "Enter to run · Shift+Enter newline");
   const guide = $("guide-input");
   const guideSend = $("guide-send");
   guide.disabled = !active;
@@ -1023,6 +1030,13 @@ function bindEvents() {
   });
 
   document.querySelectorAll("#policy-seg button").forEach((b) => b.addEventListener("click", () => savePolicy(b.dataset.policy)));
+
+  const resumeBtn = $("resume-btn");
+  if (resumeBtn) {
+    resumeBtn.addEventListener("click", () => {
+      if (send({ type: "resume" })) toast("Resuming agent control…");
+    });
+  }
 
   $("clear-annotations-btn").addEventListener("click", () => {
     state.annotations = [];
