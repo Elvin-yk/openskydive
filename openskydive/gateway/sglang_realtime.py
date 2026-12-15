@@ -710,7 +710,10 @@ class SGLangRealtimeSession(AdapterSession):
                 if "openskydive" in active_window.lower():
                     lines.append("Note: OpenSkydive HUD currently has focus; click the target app window or use open_app.")
             if screen_unchanged and history_lines:
-                lines.append("Notice: The screen looks UNCHANGED after your previous action (it had no visible effect).")
+                lines.append(
+                    "Notice: The screen looks UNCHANGED after your previous action (it had no visible effect). "
+                    "If keyboard input had no effect, click inside the target canvas/input to focus it first, or return 'done'."
+                )
             if self.fmt == "json":
                 if coord_space == "norm1000":
                     lines.append("Output x, y in normalized [0, 1000] coordinates (NOT raw pixels).")
@@ -764,24 +767,34 @@ class SGLangRealtimeSession(AdapterSession):
     def _detect_repeat_warning(cls, history: list[dict[str, Any]]) -> str:
         if len(history) < 2:
             return ""
-        last_sig = cls._action_signature(history[-1])
+        sigs = [cls._action_signature(item) for item in history[-8:]]
+        last_sig = sigs[-1]
         if not last_sig or not last_sig[0]:
             return ""
         streak = 1
-        for prev in reversed(history[:-1]):
-            if cls._action_signature(prev) == last_sig:
+        for prev in reversed(sigs[:-1]):
+            if prev == last_sig:
                 streak += 1
             else:
                 break
-        if streak < 2:
-            return ""
-        desc = history[-1].get("describe") or last_sig[0]
-        return (
-            f"WARNING: You repeated '{desc}' {streak} times in a row without completing the task. "
-            "Do NOT repeat the same action again. Check the Active window title and screenshot: "
-            "click the actual target input/window, use key 'win' to open or switch to the target app, "
-            "or return 'done' if the goal is already visible on screen."
-        )
+        if streak >= 2:
+            desc = history[-1].get("describe") or last_sig[0]
+            return (
+                f"WARNING: You repeated '{desc}' {streak} times in a row without completing the task. "
+                "Do NOT repeat the same action again. Check the Active window title and screenshot: "
+                "click the actual target input/window, use key 'win' to open or switch to the target app, "
+                "or return 'done' if the goal is already visible on screen."
+            )
+        # Also detect 2-step alternating loops (e.g., up, down, up, down) that bypass 1-step streaks.
+        if len(sigs) >= 4 and sigs[-1] == sigs[-3] and sigs[-2] == sigs[-4] and sigs[-1] != sigs[-2]:
+            d1 = history[-2].get("describe") or sigs[-2][0]
+            d2 = history[-1].get("describe") or sigs[-1][0]
+            return (
+                f"WARNING: You are stuck in a repeating cycle ('{d1}' <-> '{d2}'). "
+                "STOP repeating this cycle. Either click inside the target app/game canvas to focus it, "
+                "try a genuinely different action, or return 'done' if you already executed the user's request."
+            )
+        return ""
 
     def _build_payload(self, messages: list[dict[str, Any]], *, temperature: float = 0.0) -> dict[str, Any]:
         is_compact = self.fmt == "compact"

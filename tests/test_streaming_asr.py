@@ -156,3 +156,11 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert m3 and m3[0].action.type == "open_app" and m3[0].action.text == "firefox"
     m4 = router.match("点开任务栏里的微信。", screen_size=(3840, 2160), runtime_mode="real")
     assert m4 and m4[0].action.type == "open_app" and m4[0].action.text == "wechat"
+    m5 = router.match("上。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m5 and [p.action.keys for p in m5[:-1]] == ["up"] and m5[-1].action.type == "done"
+    m6 = router.match("按方向键上下上下。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m6 and [p.action.keys for p in m6[:-1]] == ["up", "down", "up", "down"]
+    m7 = router.match("好，开始玩这个游戏呃，我说方向键上下上下。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m7 and [p.action.keys for p in m7[:-1]] == ["up", "down", "up", "down"]
+    m8 = router.match("up down left right", screen_size=(3840, 2160), runtime_mode="real")
+    assert m8 and [p.action.keys for p in m8[:-1]] == ["up", "down", "left", "right"]

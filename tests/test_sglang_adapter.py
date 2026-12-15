@@ -729,3 +729,18 @@ def test_agent_voice_confirmation_approves_directly(tmp_path: Path):
             store.close()
 
     asyncio.run(scenario())
+
+
+def test_sglang_detects_alternating_two_step_cycle():
+    """Verify A -> B -> A -> B repeating cycles (e.g., up/down/up/down) trigger repeat_warning."""
+    from openskydive.gateway.sglang_realtime import SGLangRealtimeSession
+
+    hist = [
+        {"action": {"type": "key", "keys": "up"}, "describe": "press up", "ok": True},
+        {"action": {"type": "key", "keys": "down"}, "describe": "press down", "ok": True},
+        {"action": {"type": "key", "keys": "up"}, "describe": "press up", "ok": True},
+        {"action": {"type": "key", "keys": "down"}, "describe": "press down", "ok": True},
+    ]
+    warn = SGLangRealtimeSession._detect_repeat_warning(hist)
+    assert "repeating cycle" in warn
+    assert "press up" in warn and "press down" in warn

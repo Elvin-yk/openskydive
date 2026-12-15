@@ -174,6 +174,18 @@ _PRESS_KEY_RE = re.compile(
 )
 _LITERAL_LABEL_RE = re.compile(r"^(?:label|标注)\s+(.{1,120})$", re.I)
 _LITERAL_TYPE_RE = re.compile(r"^type\s+(.{1,500})$", re.I)
+# Directional arrow key sequences for games / navigation ("上", "往左", "按方向键上下上下", "up down left right").
+_ARROW_ZH_DIRECT_RE = re.compile(
+    r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:键)?$"
+)
+_ARROW_ZH_EMBEDDED_RE = re.compile(
+    r"(?:方向键|按|滑|移)\s*([上下左右]{2,12})(?:键)?$"
+)
+_ARROW_EN_SEQ_RE = re.compile(
+    r"^(?:(?:press|go|move|swipe)\s+)?((?:(?:up|down|left|right)(?:\s+|$)){1,12})$",
+    re.I,
+)
+_ARROW_ZH_MAP = {"上": "up", "下": "down", "左": "left", "右": "right"}
 
 
 def _normalize_phrase(raw: str) -> str:
@@ -331,6 +343,31 @@ class LocalCommandRouter:
                 ),
                 ParsedPlan(action=Action(type="done", text=f"Pressed {chord}.")),
             ]
+
+        # 4b) Directional arrow key sequences ("上", "往左", "按方向键上下上下", "up down left right").
+        arrow_keys: list[str] = []
+        m_arr_zh = _ARROW_ZH_DIRECT_RE.match(phrase)
+        if m_arr_zh:
+            arrow_keys = [_ARROW_ZH_MAP[ch] for ch in m_arr_zh.group(1)]
+        else:
+            m_arr_emb = _ARROW_ZH_EMBEDDED_RE.search(phrase)
+            if m_arr_emb:
+                arrow_keys = [_ARROW_ZH_MAP[ch] for ch in m_arr_emb.group(1)]
+            else:
+                m_arr_en = _ARROW_EN_SEQ_RE.match(low)
+                if m_arr_en:
+                    arrow_keys = [tok.lower() for tok in m_arr_en.group(1).split() if tok]
+        if arrow_keys:
+            plans: list[ParsedPlan] = [
+                ParsedPlan(
+                    thought=f"L0 local arrow key: {k}",
+                    message="",
+                    action=Action(type="key", keys=k),
+                )
+                for k in arrow_keys
+            ]
+            plans.append(ParsedPlan(action=Action(type="done", text=f"Pressed {' -> '.join(arrow_keys)}.")))
+            return plans
 
         # 5) Named shortcut phrases.
         shortcut = _SHORTCUT_MAP.get(low) or _SHORTCUT_MAP.get(phrase)

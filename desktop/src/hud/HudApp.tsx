@@ -40,12 +40,15 @@ function isVoiceStopCommand(raw: string): boolean {
   return words.length <= 3 && words.some((w) => VOICE_STOP_WORDS_EN.has(w));
 }
 
+const SINGLE_CHAR_VALID_COMMANDS = new Set(["上", "下", "左", "右"]);
+
 function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {
   const cleaned = raw
     .trim()
     .toLowerCase()
     .replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
   if (!cleaned) return true;
+  if (SINGLE_CHAR_VALID_COMMANDS.has(cleaned)) return false;
   // Drop single-char non-command noise or repeated-character echo ("你你你你你").
   if (cleaned.length <= 1) return true;
   if (/^(.)\1{2,}$/.test(cleaned)) return true;

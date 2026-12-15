@@ -98,6 +98,8 @@ if IS_WIN:
     _user32.GetSystemMetrics.restype = ctypes.c_int
     _user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
     _user32.VkKeyScanW.restype = ctypes.c_short
+    _user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+    _user32.MapVirtualKeyW.restype = wintypes.UINT
     _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     _user32.GetAsyncKeyState.restype = ctypes.c_short
     _user32.GetForegroundWindow.argtypes = []
@@ -237,6 +239,11 @@ if IS_WIN:
         return inp
 
     def _key_input(vk: int = 0, scan: int = 0, flags: int = 0) -> "INPUT":
+        if vk and not scan and not (flags & KEYEVENTF_UNICODE):
+            try:
+                scan = int(_user32.MapVirtualKeyW(int(vk), 0))
+            except Exception:  # noqa: BLE001
+                scan = 0
         inp = INPUT(type=1)
         inp.ki.wVk = vk
         inp.ki.wScan = scan
@@ -917,7 +924,9 @@ class RealRuntime(Runtime):
 
     def _press_vk_win(self, vk: int) -> None:
         flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
-        _send_inputs([_key_input(vk=vk, flags=flags), _key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
+        _send_inputs([_key_input(vk=vk, flags=flags)])
+        time.sleep(0.012)
+        _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
 
     def _press_chord_win(self, combo: str) -> None:
         tokens = [tok.strip() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
