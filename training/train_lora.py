@@ -15,6 +15,7 @@ Example (from repository root, inside the training venv):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -24,7 +25,7 @@ import time
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 # Windows has no triton; transformers' optional Hub-kernel path (liger-kernels)
 # fails to import there, so disable it unless the caller explicitly configured it.
@@ -55,6 +56,45 @@ except Exception as _exc:  # noqa: BLE001
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+class TrainingRows(NamedTuple):
+    rows: list[dict[str, Any]]
+    lines: list[int]
+    available: int
+    excluded_overlap: int
+    sha256: str
+
+
+def load_training_rows(
+    data_dir: Path, *, check_overlap: bool, include_chunks: bool, max_records: int,
+) -> TrainingRows:
+    """Keep physical line numbers through trajectory filtering and truncation."""
+    digest = hashlib.sha256()
+    rows, lines = [], []
+    with (data_dir / "train.jsonl").open("rb") as stream:
+        for number, raw in enumerate(stream, 1):
+            digest.update(raw)
+            if raw.strip():
+                rows.append(json.loads(raw.decode("utf-8")))
+                lines.append(number)
+    available = len(rows)
+    excluded = 0
+    if check_overlap:
+        kept = exclude_eval_tasks(rows, load_jsonl(data_dir / "eval.jsonl"), data_dir)
+        excluded = len(rows) - len(kept)
+        if excluded:
+            # The filter retains the original dicts. IDs can be missing or repeated.
+            positions = {id(row): line for row, line in zip(rows, lines)}
+            lines = [positions[id(row)] for row in kept]
+            rows = kept
+    if not include_chunks:
+        indices = [i for i, row in enumerate(rows) if row.get("target_kind", "single") == "single"]
+        rows = [rows[i] for i in indices]
+        lines = [lines[i] for i in indices]
+    if max_records:
+        rows, lines = rows[:max_records], lines[:max_records]
+    return TrainingRows(rows, lines, available, excluded, digest.hexdigest())
 
 
 def encode_conversation(processor, messages: list[dict[str, Any]], *, add_generation_prompt: bool) -> dict[str, Any]:
@@ -184,21 +224,16 @@ def main() -> int:
     log(f"GPU: {torch.cuda.get_device_name(0)} · {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB · torch {torch.__version__} · dtype {args.dtype}")
 
     data_dir = Path(args.data)
-    train = load_jsonl(data_dir / "train.jsonl")
-    total_available = len(train)
     eval_path = data_dir / "eval.jsonl"
     overlap_checked = eval_path.is_file() and not args.allow_eval_overlap
-    if overlap_checked:
-        train = exclude_eval_tasks(train, load_jsonl(eval_path), data_dir)
-    excluded_overlap = total_available - len(train)
-    if excluded_overlap:
-        log(f"Excluded {excluded_overlap} records from training tasks overlapping eval, before sampling")
+    selection = load_training_rows(
+        data_dir, check_overlap=overlap_checked, include_chunks=args.include_chunks, max_records=args.max_records,
+    )
+    train = selection.rows
+    if selection.excluded_overlap:
+        log(f"Excluded {selection.excluded_overlap} records from training tasks overlapping eval, before sampling")
     elif args.allow_eval_overlap:
         log("WARNING: evaluation overlap filtering disabled for this run")
-    if not args.include_chunks:
-        train = [r for r in train if r.get("target_kind", "single") == "single"]
-    if args.max_records:
-        train = train[: args.max_records]
     if not train:
         log(f"ERROR: no training records after filtering {data_dir / 'train.jsonl'}")
         return 2
@@ -225,7 +260,7 @@ def main() -> int:
         mean_w = sum(raw_weights) / max(1, len(raw_weights))
         sample_weights = [w / mean_w if mean_w > 0 else 1.0 for w in raw_weights]
         log(f"reward weighting: min={min(sample_weights):.3f} max={max(sample_weights):.3f} mean=1.000")
-    log(f"train records: {len(train)} (available {total_available}, chunks={chunk_n}, prev_frame={prev_n}, stage={args.stage})")
+    log(f"train records: {len(train)} (available {selection.available}, chunks={chunk_n}, prev_frame={prev_n}, stage={args.stage})")
 
     log(f"loading processor: {args.model}")
     processor = Qwen2_5OmniProcessor.from_pretrained(args.model)
@@ -340,6 +375,8 @@ def main() -> int:
     log_path.write_text("", encoding="utf-8")
 
     losses: list[float] = []
+    applied_lines: set[int] = set()
+    applied_by_source: Counter[str] = Counter()
     checkpoints: list[str] = []
     global_step = 0
     skipped_updates = 0
@@ -353,6 +390,7 @@ def main() -> int:
         for offset in range(0, len(order), args.grad_accum):
             group = order[offset : offset + args.grad_accum]
             group_losses: list[float] = []
+            valid_indices: list[int] = []
             for idx in group:
                 try:
                     batch = move_batch(encoded_sample(idx), device, compute_dtype)
@@ -369,6 +407,7 @@ def main() -> int:
                     else:
                         scaled_loss.backward()
                     group_losses.append(float(loss.detach().item()))
+                    valid_indices.append(idx)
                     del batch, loss, scaled_loss
                 except torch.cuda.OutOfMemoryError:
                     log("CUDA out of memory during training")
@@ -382,6 +421,9 @@ def main() -> int:
                 log(f"skipping optimizer and scheduler: {reason}")
                 continue
             global_step += 1
+            step_lines = [selection.lines[idx] for idx in valid_indices]
+            applied_lines.update(step_lines)
+            applied_by_source.update(train[idx].get("source_dataset") or "unknown" for idx in valid_indices)
             losses.extend(group_losses)
             last_loss = sum(group_losses) / len(group_losses)
             if first_loss is None:
@@ -392,6 +434,7 @@ def main() -> int:
                 "step": global_step,
                 "epoch": epoch + 1,
                 "records": len(group_losses),
+                "train_jsonl_lines": step_lines,
                 "loss": round(last_loss, 4),
                 "lr": used_lr,
                 "elapsed_s": round(elapsed, 1),
@@ -428,8 +471,12 @@ def main() -> int:
         "base_model": args.model,
         "dataset": str(data_dir),
         "train_records": len(train),
+        "train_jsonl_sha256": selection.sha256,
+        "applied_records": len(losses),
+        "unique_applied_records": len(applied_lines),
+        "applied_by_source": dict(applied_by_source),
         "eval_overlap_checked": overlap_checked,
-        "excluded_eval_overlap": excluded_overlap,
+        "excluded_eval_overlap": selection.excluded_overlap,
         "allow_eval_overlap": args.allow_eval_overlap,
         "selected_by_source": dict(Counter(r.get("source_dataset") or "unknown" for r in train)),
         "seed": args.seed,

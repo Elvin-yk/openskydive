@@ -667,7 +667,17 @@ disable the cache, or increase it for a small dataset that fits in memory.
 Each epoch ends with a correctly averaged update for any remaining records.
 The summary reports `samples_encoded`, `encoding_cache_hits`, `optimizer_steps`
 and `skipped_updates`. `selected_by_source` counts the filtered training pool
-before epoch shuffling. `loss_first` and `loss_last` both refer to the mean
+before epoch shuffling. `applied_records` and `applied_by_source` count each
+use in a successful optimizer step. `unique_applied_records` counts distinct
+source lines. All three exclude non-finite losses and skipped updates.
+To recover the exact order, match the SHA-256 of the original `train.jsonl`
+bytes against `train_jsonl_sha256` in the summary. Each step in the adapter
+directory's `train_log.jsonl` lists `train_jsonl_lines` in training order,
+counting physical lines from 1, including blank lines in the numbering.
+Keep the log and matching dataset with the run. The hash covers the JSONL
+file only and does not track changes to referenced images or audio.
+
+`loss_first` and `loss_last` both refer to the mean
 loss of a successful update group. A mismatched prompt prefix or missing
 answer aborts encoding to keep prompt tokens out of the training labels.
 
