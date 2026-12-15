@@ -1,12 +1,16 @@
 import asyncio
 import json
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+
+from PIL import Image
 
 from openskydive.actions import parse_plans
 from openskydive.agent import AgentEngine, scan_json_objects
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
+from openskydive.gateway import RealtimeProviderAdapter, SessionConfig, TurnRequest
 from openskydive.json_stream import JsonObjectStream
+from openskydive.protocol import encode_frame_message, validate_frame_message
 from openskydive.providers.base import Provider, summarize_json_objects
 from openskydive.store import Store
 
@@ -57,3 +61,33 @@ def test_engine_handles_character_stream_and_skips_invalid_objects():
     assert result["status"] == "done"
     actions = [e["data"]["action"] for e in result["events"] if e["type"] == "action"]
     assert actions == [{"type": "noop", "text": '"} 📝'}, {"type": "done"}]
+
+
+def test_realtime_gateway_emits_each_split_action_once():
+    async def scenario():
+        text = '写入 {"key": "value"} \\'
+
+        async def events():
+            reply = json.dumps({"action": {"type": "type", "text": text}}, ensure_ascii=False)
+            for char in "{bad}" + reply + '{"type":"done","text":"OK"}':
+                yield {"type": "text_delta", "text": char}
+            yield {"type": "turn_complete"}
+
+        transport = AsyncMock()
+        transport.events = events
+        adapter = RealtimeProviderAdapter(route="test", session_factory=lambda cfg: transport)
+        session = await adapter.open(SessionConfig(session_id="s", mode="realtime", task="write"))
+        msg, _ = encode_frame_message(
+            Image.new("RGB", (64, 64)), session_id="s", frame_seq=1, screen_size=(64, 64)
+        )
+        frame = validate_frame_message(msg, expected_session_id="s")
+        request = TurnRequest(session_id="s", turn_id="t", obs_seq=1, step=1, frame=frame)
+        try:
+            emitted = [event async for event in session.infer(request)]
+        finally:
+            await session.close()
+        assert [e.kind for e in emitted] == ["action", "action", "turn_completed"]
+        assert emitted[0].data["action"] == {"type": "type", "text": text}
+        assert emitted[-1].data == {"finish_reason": "done", "action_count": 2}
+
+    asyncio.run(scenario())
