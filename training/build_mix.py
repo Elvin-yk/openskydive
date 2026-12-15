@@ -41,6 +41,7 @@ for _path in (REPO_ROOT, TRAINING_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from check_dataset import geometry_error  # noqa: E402
 from openskydive.actions import ActionError, normalize_action  # noqa: E402
 
 _ACTION_LIST_KEYS = ("actions",)
@@ -121,17 +122,9 @@ def _target_error(
         if require_click_label and action.type in {"click", "double_click", "right_click"}:
             if not (action.label or "").strip():
                 return "missing_click_label"
-        # Coordinates are stored in the resized image pixel frame.
-        for x_field, extent in (("x", width), ("to_x", width), ("y", height), ("to_y", height)):
-            val = getattr(action, x_field)
-            if val is not None and not (0 <= int(val) < extent):
-                return f"coordinate_out_of_bounds:{action.type}.{x_field}={val}"
-        if action.path:
-            for pt in action.path:
-                if not isinstance(pt, (list, tuple)) or len(pt) < 2:
-                    return "invalid_action_path"
-                if not (0 <= int(pt[0]) < width and 0 <= int(pt[1]) < height):
-                    return "action_path_out_of_bounds"
+        err = geometry_error(action, width, height)
+        if err:
+            return err
     return None
 
 
