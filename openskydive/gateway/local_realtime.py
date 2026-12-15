@@ -51,7 +51,7 @@ from ..protocol import (
     action_pixel_to_norm1000,
     validate_norm1000_action,
 )
-from ..providers.base import PlanContext, ProviderError, open_provider_stream
+from ..providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, ProviderError, open_provider_stream
 from ..providers.compact_adapter import CompactAdapterProvider
 from ..providers.openai_compat import OpenAICompatProvider
 from .adapters import (
@@ -66,7 +66,6 @@ from .adapters import (
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_CHANNELS = 1
 AUDIO_SAMPLE_BYTES = 2
-USAGE_DRAIN_TIMEOUT_S = 0.25
 
 
 def _pcm16_rms(pcm16: bytes) -> float:

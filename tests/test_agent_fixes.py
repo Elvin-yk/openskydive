@@ -53,6 +53,76 @@ def test_non_streaming_usage_is_counted_once(tmp_path):
     assert usage_events[0]["data"]["total_tokens"] == 13
 
 
+@pytest.mark.parametrize("budget", [0, 10])
+def test_streaming_done_counts_trailing_usage_before_budget_check(budget):
+    async def scenario():
+        reported = asyncio.Event()
+
+        class LateUsageProvider(Provider):
+            async def stream_raw(self, ctx):
+                yield '{"message":"finished","action":{"type":"done","text":"ok"}}'
+                # The usage delta only arrives after the consumer saw the action.
+                await reported.wait()
+                yield '{"type":"click","x":76,"y":124,"label":"stale"}'
+                self.last_usage = Usage(input_tokens=8, output_tokens=5, total_tokens=13)
+
+        settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0, budget_tokens=budget)
+        engine, rt, store, events, control = make_engine(provider=LateUsageProvider(), settings=settings)
+
+        async def on_event(ev):
+            if ev["type"] == "message":
+                reported.set()
+
+        control["on_event"] = on_event
+        result = await asyncio.wait_for(engine.run_task("finish"), timeout=3)
+        assert (result["input_tokens"], result["output_tokens"]) == (8, 5)
+        assert result["status"] == ("stopped" if budget else "done")
+        assert result["stop_reason"] == ("budget" if budget else None)
+        assert [ev["data"]["total_tokens"] for ev in events if ev["type"] == "usage"] == [13]
+        assert not any(ev["type"] == "action" and ev["data"]["action"]["type"] == "click" for ev in events)
+        assert sum(ev["type"] == "done" for ev in events) == int(not budget)
+        assert engine._stream_task is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_streaming_done_does_not_block_on_stalled_usage(monkeypatch, stop):
+    from openskydive import agent
+
+    async def scenario():
+        monkeypatch.setattr(agent, "USAGE_DRAIN_TIMEOUT_S", 10 if stop else 0.05)
+        closed = asyncio.Event()
+        waiting = asyncio.Event()
+
+        class StalledProvider(Provider):
+            async def stream_raw(self, ctx):
+                try:
+                    yield '{"message":"finished","action":{"type":"done"}}'
+                    await asyncio.Event().wait()
+                finally:
+                    closed.set()
+
+        engine, _, _, events, control = make_engine(provider=StalledProvider())
+
+        async def on_event(ev):
+            if ev["type"] == "message":
+                waiting.set()
+
+        control["on_event"] = on_event
+        task = asyncio.create_task(engine.run_task("finish"))
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+        if stop:
+            await asyncio.wait_for(engine.stop("user"), timeout=2)
+        result = await asyncio.wait_for(task, timeout=2)
+        assert result["status"] == ("stopped" if stop else "done")
+        assert result["stop_reason"] == ("user" if stop else None)
+        assert sum(ev["type"] == "done" for ev in events) == int(not stop)
+        assert closed.is_set() and engine._stream_task is None
+
+    asyncio.run(scenario())
+
+
 def test_subscribers_see_committed_progress_alongside_each_action(tmp_path):
     async def scenario():
         engine, rt, store, events, control = make_engine(tmp_path, provider=UsageDoneProvider())

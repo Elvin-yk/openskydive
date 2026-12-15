@@ -35,7 +35,7 @@ from .protocol import (
     action_pixel_to_norm1000,
     now_ms,
 )
-from .providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
+from .providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from .providers.factory import create_provider
 from .safety import SafetyPolicy, Verdict
 from .store import Store
@@ -1264,6 +1264,13 @@ class AgentEngine:
 
         if action.type == "done":
             summary = action.text or plan.message or "Task complete."
+            # A streaming provider can report usage just after the final action.
+            # Wait for its producer without dispatching any more queued commands.
+            producer = self._stream_task
+            if ctx is not None and producer is not None and not producer.done():
+                await asyncio.wait({producer}, timeout=USAGE_DRAIN_TIMEOUT_S)
+                if self._interrupted(session, ctx):
+                    return "replan"
             if self._provider is not None and self._provider.last_usage:
                 await self._apply_usage(session, self._provider.last_usage)
                 self._provider.last_usage = Usage()

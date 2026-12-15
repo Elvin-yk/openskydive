@@ -77,7 +77,9 @@ connections across turns on the same OpenAI-compatible provider. A server
 that rejects `stream_options` with a 400 or 422 gets one retry with the same
 encoded images, audio and prompt. After a successful retry, later turns omit
 the unsupported option for that endpoint and model until the session closes.
-Servers that require this fallback may omit token usage. Standalone callers
+After a streamed `done`, the engine allows up to 250 ms for final token
+usage before checking the budget. Ordinary input actions have no such wait.
+Late or missing usage can leave totals incomplete. Standalone callers
 can opt in with `reuse_connections=True` and must await `provider.aclose()`
 at teardown. Requests for the text safety monitor use separate connections.
 

@@ -15,6 +15,9 @@ from PIL import Image
 from ..actions import ParsedPlan, parse_plan, parse_plans
 from ..json_stream import JsonObjectStream
 
+# Usage can arrive in a final event after the model has emitted a terminal action.
+USAGE_DRAIN_TIMEOUT_S = 0.25
+
 
 class ProviderError(RuntimeError):
     """A model provider could not produce a plan."""
