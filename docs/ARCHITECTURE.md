@@ -199,6 +199,27 @@ L3  external large model:   OpenAI-compatible / Anthropic / Gemini provider,
 - Design details, 500 ms budget breakdown and MiMo/DeepSeek SWA/MLA/DSA/NSA
   references: [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md).
 
+### Full-duplex gateway (`gateway/`, `protocol/`, `client/`)
+
+- `protocol/gateway_v1.py` + `vision_v1.py` + `actions_v2.py` define
+  `openskydive.gateway.v1`: persistent WebSocket `/gateway/v1/ws` with `hello`/
+  `welcome`, `session.create` (`mode=step|realtime`), `frame` (JPEG/WebP PNG),
+  binary PCM16 `audio`, `user.message`, `turn.request`, `turn.cancel`,
+  `action.result`, and downlink `action` (norm1000), `thought`, `message`,
+  `interrupted`, `turn.completed`, `route.changed`, usage and resume replay.
+- `gateway/adapters.py` defines `InferenceAdapter`/`AdapterSession` and
+  registers: `StepProviderAdapter` (step mode, pixel providers), `RealtimeProviderAdapter`
+  (wraps native duplex `GeminiLiveSession` / `OpenAIRealtimeSession`),
+  `DeepSeekRealtimeSimAdapter` (continuous frames/audio telemetry + SSE
+  cancellation), and `LocalVllmRealtimeAdapter` (`gateway/local_realtime.py`) for
+  local vLLM compact L2: real PCM16→WAV `input_audio`, latest-frame ring,
+  early compact click streaming, pixel→norm1000 conversion and pre-emptive
+  abort/re-request on interruption.
+- Client daemon (`client/gateway_client.py`, `AgentEngine._gateway_loop`) runs a
+  background frame pump in `realtime` mode; frames and audio stream while model
+  turns generate, user guidance cancels the active turn and retires queued
+  actions. Details and the honest SSE boundary: [FULL_DUPLEX.md](FULL_DUPLEX.md).
+
 ### Control plane
 - `start_task(task)` creates a session and runs the loop; `send_message(text)`
   injects mid-task guidance (or answers `ask`); `resolve_confirmation(bool)`

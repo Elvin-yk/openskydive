@@ -172,7 +172,12 @@ def build_history_text(ctx: PlanContext, *, compact: bool = False, training: boo
         lines_c: list[str] = []
         if ctx.prev_screen is not None:
             lines_c.append("You see two screenshots in order: the previous observation, then the current observation.")
-        lines_c.append(f"Task: {ctx.task}")
+        has_audio = isinstance(ctx.metadata, dict) and bool(ctx.metadata.get("audio_wav_b64"))
+        if has_audio:
+            # Matches training/omni_common.user_text() for audio-conditioned records.
+            lines_c.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
+        else:
+            lines_c.append(f"Task: {ctx.task}")
         lines_c.append(f"Screen size: {w}x{h} pixels.")
         recent_c = ctx.history[-10:]
         if recent_c:

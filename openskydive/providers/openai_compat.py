@@ -55,9 +55,16 @@ class OpenAICompatProvider(Provider):
         if ctx.prev_screen is not None:
             images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
         images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.screen), "detail": "high"}})
+        audio_b64 = ctx.metadata.get("audio_wav_b64") if isinstance(ctx.metadata, dict) else None
+        audio_items: list[dict[str, Any]] = []
+        if aligned and isinstance(audio_b64, str) and audio_b64:
+            # training/omni_common.build_messages order: images, audio, text.
+            audio_items.append({"type": "input_audio", "input_audio": {"data": audio_b64, "format": "wav"}})
         # Training-aligned local models expect images BEFORE the text prompt (see
         # training/omni_common.build_messages); keep that order for local serving.
-        user_content: list[dict[str, Any]] = (images + [text_item]) if aligned else ([text_item] + images)
+        user_content: list[dict[str, Any]] = (
+            (images + audio_items + [text_item]) if aligned else ([text_item] + images)
+        )
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [

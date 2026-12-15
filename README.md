@@ -125,7 +125,7 @@ python -m openskydive version
 | **Three-tier latency routing** | **L1** fast gate (streaming diff/keyframes + watcher wait/continue/cancel, ~4 ms/frame), **L2** local light-thinking action model served via an OpenAI-compatible endpoint with a 500 ms first-token budget and compact command DSL (`click 76 124 Notes icon` instead of verbose JSON, ~3× fewer output tokens), **L3** external large model for complex/long-horizon tasks or L2 timeout/error fallback. Configure `tier_mode` (`auto`/`L1`/`L2`/`L3`), L2 URL/model and budget in Settings; tier decisions appear as `tier` / `tier_result` events. See [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md). |
 | **Streaming action loop** | Model tokens stream over SSE; each complete JSON action object is safety-reviewed and executed *while the model is still generating*. Multiple actions chain in one turn, and VLA‑style action chunks `{"actions":[…]}` are expanded and executed in order with per-action safety checks. |
 | **Temporal context** | Optional two-frame input (`temporal_context` / Settings toggle): previous observation + current observation are sent together so the model can verify whether the last action worked (dataset v2 supports the same format). |
-| **Realtime omni adapters** | Experimental duplex sessions in `openskydive/providers/realtime.py` for Gemini Live (`BidiGenerateContent`) and OpenAI Realtime (`/v1/realtime`): stream PCM16 audio + JPEG screen frames and consume incremental text/tool events. Tested against a local fake WebSocket in the test suite; wire with `engine.realtime` for live audio. |
+| **Full-duplex gateway & realtime adapters** | The client↔gateway transport (`openskydive.gateway.v1`, `/gateway/v1/ws`) is a persistent full-duplex WebSocket: continuous `frame` + binary PCM16 `audio` uplink while actions/thought/interrupted/turn events stream downlink, with resume replay and mid-turn pre-emption. Gateway→model: native duplex WebSocket adapters for Gemini Live (`BidiGenerateContent`) / OpenAI Realtime (`/v1/realtime`) wired for `realtime`/`native-realtime` profiles; a new `LocalVllmRealtimeAdapter` for local vLLM compact v2 L2 with continuous frames/audio (real WAV audio passed to Qwen2.5-Omni `input_audio`), latest-frame-wins, early compact click streaming and abort/re-request interruption. Honest boundary: vLLM Qwen2.5-Omni Thinker itself is turn-based SSE underneath, so the local path is harness-level full duplex; see [docs/FULL_DUPLEX.md](docs/FULL_DUPLEX.md). |
 | **Providers** | OpenAI-compatible chat completions (with `stream_options` fallback), Anthropic Messages, Google Gemini, and a deterministic scripted demo planner. Vision screenshots are resized/packed automatically. |
 | **Voice** | Web Speech API transcripts as commands or mid-task guidance, plus raw 16 kHz PCM16 microphone streaming over WebSocket (`AudioContext` + `ScriptProcessor`) with a server-side hook for realtime omni models. Ctrl/⌘+D or the mic button toggles listening; a waveform pill shows background listening. |
 | **Two-tier safety** | Fast deterministic tier‑1 classifier (labels + UI hit-testing + active-window sensitive apps + typed command patterns) followed by an optional tier‑2 LLM reasoning monitor that runs synchronously only for flagged actions and can only escalate — never relax — a decision. |
@@ -173,6 +173,7 @@ Static console assets (`openskydive/web/`) are served with zero build step.
 - Omni model distillation & LoRA training: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md)
 - CUA datasets & models catalog (VideoCUA + GroundCUA + NightWatch + AgentNet + ProCUA): [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md)
 - Three-tier latency architecture (L1/L2/L3, compact DSL, hybrid SWA, 500 ms budget): [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md)
+- Full-duplex inference architecture (gateway WS, native duplex adapters, local vLLM realtime session): [docs/FULL_DUPLEX.md](docs/FULL_DUPLEX.md)
 
 ## Skydive teardown highlights
 
@@ -290,7 +291,7 @@ Additional model runs (all on one 16 GB RTX 5060 Ti; full tables in
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 162 unit/integration tests
+python -m pytest                 # 210 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 

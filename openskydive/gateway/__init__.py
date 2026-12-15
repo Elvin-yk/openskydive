@@ -14,6 +14,7 @@ from .adapters import (
 )
 from .deepseek_realtime import DeepSeekRealtimeSimAdapter
 from .local_omni import DEFAULT_OMNI_ADAPTER, DEFAULT_OMNI_BASE_MODEL, LocalOmniAdapter
+from .local_realtime import LocalVllmRealtimeAdapter, LocalVllmRealtimeSession
 from .server import GatewayServer, create_gateway_app, mount_gateway
 
 __all__ = [
@@ -24,6 +25,8 @@ __all__ = [
     "DEFAULT_OMNI_ADAPTER",
     "DEFAULT_OMNI_BASE_MODEL",
     "DeepSeekRealtimeSimAdapter",
+    "LocalVllmRealtimeAdapter",
+    "LocalVllmRealtimeSession",
     "GatewayServer",
     "InferenceAdapter",
     "LocalOmniAdapter",
