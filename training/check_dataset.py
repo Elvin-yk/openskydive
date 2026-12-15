@@ -47,6 +47,39 @@ def input_fingerprint(row: dict[str, Any], data_dir: Path, cache: dict[Path, str
     return hashlib.sha256(json.dumps([media, user_text(row)], ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def exclude_eval_tasks(
+    train: list[dict[str, Any]], evaluation: list[dict[str, Any]], data_dir: Path,
+) -> list[dict[str, Any]]:
+    """Hold out full training trajectories sharing an eval task ID or model input."""
+    if not evaluation:
+        return train
+
+    def task_key(row: dict[str, Any]) -> str | None:
+        value = row.get("task_id")
+        if value is None or value == "":
+            value = row.get("id")
+        return str(value) if value is not None and value != "" else None
+
+    # Only hash media for prompts present on both sides. Large SFT datasets
+    # commonly have many distinct instructions and no overlapping inputs.
+    blocked = {key for row in evaluation if (key := task_key(row)) is not None}
+    prompts = {user_text(row) for row in evaluation}
+    candidates = [i for i, row in enumerate(train) if task_key(row) not in blocked and user_text(row) in prompts]
+    anonymous: set[int] = set()
+    if candidates:
+        common = {user_text(train[i]) for i in candidates}
+        digests: dict[Path, str] = {}
+        inputs = {input_fingerprint(row, data_dir, digests) for row in evaluation if user_text(row) in common}
+        for i in candidates:
+            if input_fingerprint(train[i], data_dir, digests) in inputs:
+                key = task_key(train[i])
+                if key is None:
+                    anonymous.add(i)
+                else:
+                    blocked.add(key)
+    return [row for i, row in enumerate(train) if i not in anonymous and task_key(row) not in blocked]
+
+
 def geometry_error(action: Action, width: int, height: int) -> str | None:
     """Validate unmodified model-frame coordinates before any runtime clamping."""
     for field, extent in (("x", width), ("to_x", width), ("y", height), ("to_y", height)):

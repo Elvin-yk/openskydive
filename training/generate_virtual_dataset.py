@@ -28,9 +28,13 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from openskydive.backends.virtual import VirtualRuntime
-from openskydive.providers.base import PlanContext
-from openskydive.providers.mock import MockProvider
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from openskydive.backends.virtual import VirtualRuntime  # noqa: E402
+from openskydive.providers.base import PlanContext  # noqa: E402
+from openskydive.providers.mock import MockProvider  # noqa: E402
 
 EN_NOTES = [
     "Skydive streams live screen video and voice into the model.",
@@ -107,7 +111,7 @@ TASKS_SPEC = [
 ]
 
 
-def build_tasks() -> list[dict[str, Any]]:
+def build_tasks(*, allow_eval_overlap: bool = False) -> list[dict[str, Any]]:
     tasks: list[dict[str, Any]] = []
     counters: dict[str, int] = {}
     for category, template, pool, lang in TASKS_SPEC:
@@ -133,6 +137,11 @@ def build_tasks() -> list[dict[str, Any]]:
         t["split"] = "eval" if i % 4 == 1 else "train"
     for i, t in enumerate(tasks):
         t["task_id"] = f"t{i:03d}"
+    if not allow_eval_overlap:
+        # The annotation templates have one payload repeated across modalities.
+        # Keep the original evaluation tasks and IDs, even when TTS is absent.
+        held_out = {t["task"] for t in tasks if t["split"] == "eval"}
+        tasks = [t for t in tasks if t["split"] == "eval" or t["task"] not in held_out]
     return tasks
 
 
@@ -292,7 +301,7 @@ async def main_async(args: argparse.Namespace) -> int:
     if out_dir.exists() and args.clean:
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    tasks = build_tasks()
+    tasks = build_tasks(allow_eval_overlap=args.allow_eval_overlap)
     print(f"tasks: {len(tasks)} (train={sum(1 for t in tasks if t['split'] == 'train')}, eval={sum(1 for t in tasks if t['split'] == 'eval')})")
     frames_index: dict[str, str] = {}
     all_records: list[dict[str, Any]] = []
@@ -326,6 +335,7 @@ async def main_async(args: argparse.Namespace) -> int:
         if not ok:
             for r in all_records:
                 r["audio"] = None
+                r["modality"] = "text"
     # Drop voice field from final records (keep dataset clean).
     for r in all_records:
         r.pop("audio_voice", None)
@@ -337,6 +347,7 @@ async def main_async(args: argparse.Namespace) -> int:
     meta = {
         "name": "openskydive-virtual-expert-v2" if (args.prev_frame or args.chunks) else "openskydive-virtual-expert-v1",
         "tasks": len(tasks),
+        "allow_eval_overlap": args.allow_eval_overlap,
         "train_records": len(train),
         "eval_records": len(evals),
         "single_records": sum(1 for r in all_records if r.get("target_kind", "single") == "single"),
@@ -358,7 +369,8 @@ async def main_async(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default="training/data/virtual")
-    parser.add_argument("--clean", action="store_true", default=True)
+    parser.add_argument("--clean", action="store_true", help="Delete the existing output directory before generation")
+    parser.add_argument("--allow-eval-overlap", action="store_true", help="Reproduce the original split with repeated annotation prompts")
     parser.add_argument("--prev-frame", action="store_true", help="Add prev_image (observation t-1) for temporal context")
     parser.add_argument("--chunks", action="store_true", help="Add VLA-style 2-action chunk records (target_kind=chunk)")
     return asyncio.run(main_async(parser.parse_args()))

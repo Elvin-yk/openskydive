@@ -128,7 +128,11 @@ scripted expert planner and records observations + targets:
 | `training/data/virtual_v2` | 227 train / 85 eval | v1 + `prev_image` temporal pairs (157 train) + 2-action chunk records (96 train) | ~5.6 MB |
 | `training/data/videocua_sample` | 245 train / 54 eval (incl. chunks; 179 single + 120 chunks) | 4 ServiceNow **VideoCUA** apps (59 tasks, 178 unique frames, ~13 MB; MIT) converted from real 30/60 fps recordings + cursor/keyboard logs | ~13 MB |
 
-Generated with:
+For new datasets, run the following commands. The archived virtual datasets
+use the original split. The generator now excludes repeated evaluation
+instructions while retaining the same evaluation tasks. See the
+[split policy](../training/README.md#vla-style-v2-dataset-temporal-frames--action-chunks)
+for reproduction options.
 
 ```bash
 python training/generate_virtual_dataset.py                      # v1

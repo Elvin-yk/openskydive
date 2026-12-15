@@ -93,6 +93,14 @@ def test_short_lora_runs_encode_on_demand_and_flush_each_epoch(tmp_path, monkeyp
     assert full["loss_first"] == json.loads(log.splitlines()[0])["loss"]
     assert full["loss_last"] == json.loads(log.splitlines()[-1])["loss"]
     assert full["selected_by_source"] == {"unknown": 5}
+    assert not full["eval_overlap_checked"]
+    (tmp_path / "eval.jsonl").write_text(json.dumps(dict(row, id=0, task="Hold out this task")), encoding="utf-8")
+    guarded = run("--drop-click-labels", "--max-records", "4")
+    assert guarded["eval_overlap_checked"] and guarded["excluded_eval_overlap"] == 1
+    assert guarded["train_records"] == 4
+    legacy = run("--drop-click-labels", "--allow-eval-overlap")
+    assert legacy["allow_eval_overlap"] and not legacy["eval_overlap_checked"]
+    assert legacy["train_records"] == 5
     monkeypatch.setattr(trainer, "apply_gradients", lambda *a, **kw: "no_finite_loss")
     skipped = run("--drop-click-labels", "--epochs", "1", expected=4)
     assert skipped["status"] == "no_updates" and skipped["optimizer_steps"] == 0

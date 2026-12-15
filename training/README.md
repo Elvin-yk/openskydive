@@ -9,7 +9,7 @@ pipeline for **omni models** (screen frame + spoken instruction → next action)
 python training/generate_virtual_dataset.py --out training/data/virtual
 ```
 
-- 48 instruction tasks over the virtual desktop (Notes, Messages, Files, Photos)
+- The checked-in snapshot has 48 instruction tasks over the virtual desktop (Notes, Messages, Files, Photos)
   in English and Chinese, split by task into **train (131 records)** and
   **eval (49 records)**; 39 deduplicated 1280×800 JPEG frames; 16 synthesized
   WAV instructions (60 audio-conditioned records) via Windows SAPI voices
@@ -48,9 +48,23 @@ Adds:
   `{"thought": "...", "message": "", "actions": [action1, action2]}`, matching
   action-chunking used by VLA policies and the runtime's `parse_plans()`.
 
-v2 contains 227 train / 85 eval records (131 single + 96 chunk in train;
+The checked-in v2 snapshot contains 227 train / 85 eval records (131 single + 96 chunk in train;
 157 train records carry `prev_image`). Train with `--include-chunks` and
 evaluate temporal rollouts with `--prev-frame`.
+
+The original split repeats two photo instructions across train and eval.
+New generations preserve the 13 evaluation tasks and exclude four training
+tasks with matching instructions, including spoken variants. This leaves
+44 tasks, 119 training rows in v1 and 207 in v2. Generation replaces the
+dataset manifests and writes media. Pass `--clean` only to remove the entire
+output directory first.
+
+When `eval.jsonl` is present, `train_lora.py` also excludes entire training
+tasks that share an evaluation task ID or an identical prompt and media
+before applying record limits. Check `excluded_eval_overlap` in the training
+summary for the number of rows removed. For historical reproduction only,
+both scripts accept `--allow-eval-overlap`. Keep the checked-in data unchanged
+for comparisons with existing checkpoints.
 
 ### Self-built synthetic multi-scenario UI dataset
 

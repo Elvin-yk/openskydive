@@ -1,12 +1,68 @@
 """Data quality checks must run before runtime coordinate clamping."""
 
 import json
+import sys
 import wave
 
 import pytest
 from PIL import Image
 
-from training.check_dataset import check_dataset, validate_target
+from training.check_dataset import check_dataset, exclude_eval_tasks, validate_target
+
+
+def test_eval_guard_holds_out_full_tasks_and_prefilters_before_reading_media(tmp_path):
+    for name in ("eval.jpg", "copy.jpg"):
+        (tmp_path / name).write_bytes(b"identical")
+    (tmp_path / "other.jpg").write_bytes(b"another screen")
+    row = dict(id="eval", task_id="held", task="Save", image="eval.jpg", target={"action": {"type": "done"}})
+    shared = dict(row, id="dup", task_id="other", image="copy.jpg", target={"action": {"type": "wait"}})
+    train = [
+        dict(shared, id="earlier", image="unread.jpg", task="Go to File"),
+        shared,
+        dict(row, task="Different prompt", image="unread.jpg"),
+        dict(shared, id="keep", task_id="different", image="other.jpg"),
+        dict(shared, id="hist", task_id="history", history=["Opened Save as"]),
+        dict(shared, id="chunk", task_id="chunk", target_kind="chunk"),
+    ]
+    assert exclude_eval_tasks(train, [row], tmp_path) == train[3:]
+    assert exclude_eval_tasks(train, [], tmp_path) == train
+
+
+def test_eval_guard_does_not_group_unrelated_rows_without_ids(tmp_path):
+    (tmp_path / "a").write_bytes(b"image")
+    row = dict(task="Save", image="a")
+    other = dict(row, task="Close")
+    zero = dict(other, id=0)
+    assert exclude_eval_tasks([row, other, zero], [row, dict(zero, task="Go")], tmp_path) == [other]
+
+
+def test_virtual_split_keeps_eval_ids_and_excludes_repeated_instructions():
+    from training.generate_virtual_dataset import build_tasks
+
+    legacy = build_tasks(allow_eval_overlap=True)
+    current = build_tasks()
+    held = [t for t in legacy if t["split"] == "eval"]
+    assert [t for t in current if t["split"] == "eval"] == held
+    held_out = {t["task"] for t in held}
+    assert not held_out.intersection(t["task"] for t in current if t["split"] == "train")
+    assert len(legacy) - len(current) == 4
+    assert current == [t for t in legacy if t["split"] == "eval" or t["task"] not in held_out]
+
+
+def test_virtual_generation_without_tts_keeps_unrelated_files(tmp_path, monkeypatch):
+    from training import generate_virtual_dataset as gen
+
+    marker = tmp_path / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    tasks = gen.build_tasks()[:2]
+    assert any(t["modality"] == "audio" for t in tasks)
+    monkeypatch.setattr(gen, "build_tasks", lambda **kw: tasks)
+    monkeypatch.setattr(gen, "synthesize_speech", lambda jobs: False)
+    monkeypatch.setattr(sys, "argv", ["generate_virtual_dataset", "--out", str(tmp_path)])
+    assert gen.main() == 0
+    assert marker.read_text(encoding="utf-8") == "keep"
+    rows = [json.loads(line) for line in (tmp_path / "train.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows and all(r["modality"] == "text" and not r["audio"] for r in rows)
 
 
 @pytest.mark.parametrize("bad", [

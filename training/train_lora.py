@@ -34,6 +34,7 @@ if sys.platform == "win32":
 # Allow running from repository root or training/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapter_metadata import save_adapter  # noqa: E402
+from check_dataset import exclude_eval_tasks  # noqa: E402
 from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
 from omni_lora import add_tower_options, lora_targets, trainable_by_branch, vision_attention_params  # noqa: E402
 from optimizer_step import apply_gradients, build_cosine_scheduler  # noqa: E402
@@ -120,6 +121,10 @@ def main() -> int:
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--max-records", type=int, default=0)
+    parser.add_argument(
+        "--allow-eval-overlap", action="store_true",
+        help="Reproduce a legacy run without excluding training tasks that share an eval ID or input.",
+    )
     parser.add_argument("--encoding-cache-size", type=int, default=128,
                         help="Maximum CPU-encoded records cached across epochs (0 disables caching)")
     parser.add_argument("--include-chunks", action="store_true", help="Also train on target_kind=chunk (batched 2-action) records")
@@ -174,6 +179,15 @@ def main() -> int:
     data_dir = Path(args.data)
     train = load_jsonl(data_dir / "train.jsonl")
     total_available = len(train)
+    eval_path = data_dir / "eval.jsonl"
+    overlap_checked = eval_path.is_file() and not args.allow_eval_overlap
+    if overlap_checked:
+        train = exclude_eval_tasks(train, load_jsonl(eval_path), data_dir)
+    excluded_overlap = total_available - len(train)
+    if excluded_overlap:
+        log(f"Excluded {excluded_overlap} records from training tasks overlapping eval, before sampling")
+    elif args.allow_eval_overlap:
+        log("WARNING: evaluation overlap filtering disabled for this run")
     if not args.include_chunks:
         train = [r for r in train if r.get("target_kind", "single") == "single"]
     if args.max_records:
@@ -401,6 +415,9 @@ def main() -> int:
         "base_model": args.model,
         "dataset": str(data_dir),
         "train_records": len(train),
+        "eval_overlap_checked": overlap_checked,
+        "excluded_eval_overlap": excluded_overlap,
+        "allow_eval_overlap": args.allow_eval_overlap,
         "selected_by_source": dict(Counter(r.get("source_dataset") or "unknown" for r in train)),
         "seed": args.seed,
         "max_records": args.max_records,
