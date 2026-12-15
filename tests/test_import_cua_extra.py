@@ -3,6 +3,7 @@ import sys
 import tarfile
 from pathlib import Path
 
+import pytest
 from PIL import Image, ImageDraw
 
 TRAINING_DIR = Path(__file__).resolve().parent.parent / "training"
@@ -12,7 +13,7 @@ if str(TRAINING_DIR) not in sys.path:
 from check_dataset import check_dataset  # noqa: E402
 from cua_import_utils import parse_pyautogui_commands  # noqa: E402
 from import_agent_trajectories import convert_agentnet, convert_procua  # noqa: E402
-from import_groundcua import convert_groundcua  # noqa: E402
+from import_groundcua import convert_groundcua, main as groundcua_main  # noqa: E402
 from import_nightwatch import convert_nightwatch, extract_image_tars  # noqa: E402
 
 
@@ -111,6 +112,56 @@ def test_groundcua_keeps_eval_images_out_of_training_across_source_ids(tmp_path,
     assert (out / "eval.jsonl").read_bytes() == (old / "eval.jsonl").read_bytes()
     train = json.loads((out / "train.jsonl").read_text(encoding="utf-8"))
     assert train["task_id"].endswith("_dd")
+
+
+def test_groundcua_optional_near_eval_filter_preserves_eval_and_counts_disjoint_removals(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    ann, images = raw / "data" / "App", raw / "images" / "App"
+    ann.mkdir(parents=True)
+    images.mkdir(parents=True)
+    # The mid-gray eval is bracketed by matches on both sides of the threshold.
+    for name, value in [("aa", 95), ("bb", 100), ("cc", 105), ("dd", 100), ("ee", 106), ("ff", 100)]:
+        image = Image.new("RGB", (128, 72), (value,) * 3)
+        if name == "ff":
+            # Mean brightness matches exactly but the pixel arrangement differs.
+            image.paste((50,) * 3, (0, 0, 64, 72))
+            image.paste((150,) * 3, (64, 0, 128, 72))
+        image.save(images / f"{name}.png")
+        (ann / f"{name}.json").write_text(json.dumps([
+            {"bbox": [2, 3, 32, 20], "text": "Open"}, {"bbox": [4, 25, 30, 45], "text": "Close"},
+        ]), encoding="utf-8")
+    monkeypatch.setattr("import_groundcua.split_for", lambda tid, ratio: "eval" if tid.endswith("_bb") else "train")
+    default, out = tmp_path / "exact", tmp_path / "near"
+    assert convert_groundcua(raw, default)["train"] == 8
+    assert groundcua_main(["--raw-dir", str(raw), "--out", str(out), "--exclude-near-eval-mae", "5"]) == 0
+    meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+    assert meta["config"]["exclude_near_eval_mae"] == 5
+    assert meta["overlapping_train_rows_removed"] == 2
+    assert meta["near_eval_images_removed"] == 2
+    assert meta["near_eval_train_rows_removed"] == 4
+    assert meta["near_eval_by_platform"] == {"App": {"kept": 4, "removed": 4}}
+    assert meta["train"] == 4
+    assert (out / "eval.jsonl").read_bytes() == (default / "eval.jsonl").read_bytes()
+    original = (default / "train.jsonl").read_text(encoding="utf-8").splitlines()
+    assert (out / "train.jsonl").read_text(encoding="utf-8").splitlines() == original[-4:]
+    assert convert_groundcua(raw, tmp_path / "zero", exclude_near_eval_mae=0)["train"] == 8
+    all_near = convert_groundcua(raw, tmp_path / "all", exclude_near_eval_mae=255)
+    assert all_near["near_eval_by_platform"] == {"App": {"kept": 0, "removed": 8}}
+    monkeypatch.setattr("import_groundcua.split_for", lambda tid, ratio: "train")
+    assert convert_groundcua(raw, tmp_path / "empty", exclude_near_eval_mae=255)["train"] == 12
+
+
+def test_groundcua_rejects_invalid_or_conflicting_near_eval_settings(tmp_path):
+    out = tmp_path / "unused"
+    for mae in (-1, 256, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="between 0 and 255"):
+            convert_groundcua(tmp_path, out, exclude_near_eval_mae=mae)
+    with pytest.raises(ValueError, match="allow_eval_overlap"):
+        convert_groundcua(tmp_path, out, exclude_near_eval_mae=0, allow_eval_overlap=True)
+    with pytest.raises(SystemExit) as err:
+        groundcua_main(["--raw-dir", str(tmp_path), "--out", str(out), "--exclude-near-eval-mae", "nan"])
+    assert err.value.code == 2
+    assert not out.exists()
 
 
 def test_groundcua_unique_checks_unsampled_targets_and_preserves_ids(tmp_path):

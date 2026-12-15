@@ -30,11 +30,12 @@ import hashlib
 import json
 import math
 import sys
-from collections import defaultdict
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -81,6 +82,38 @@ def _element_priority(entry: dict[str, Any]) -> tuple[int, str]:
     return (-score, tie)
 
 
+def _near_eval_images(
+    root: Path, train_images: set[str], eval_images: set[str], max_mae: float,
+) -> set[str]:
+    """Compare final JPEGs using mean absolute differences on grayscale thumbnails."""
+    if not train_images or not eval_images:
+        return set()
+    size = (64, 36)
+    pixels = math.prod(size)
+
+    def thumbnail(name: str) -> Image.Image:
+        with Image.open(root / name) as image:
+            return image.convert("L").resize(size, Image.Resampling.BOX)
+
+    # The absolute difference of pixel sums lower-bounds the sum of absolute
+    # differences. Only materialize differences for plausible matches.
+    refs = sorted((thumbnail(name) for name in eval_images), key=lambda im: sum(im.tobytes()))
+    sums = [sum(im.tobytes()) for im in refs]
+    radius = math.ceil(max_mae * pixels)
+    matches = set()
+    for name in train_images:
+        image = thumbnail(name)
+        total = sum(image.tobytes())
+        start = bisect_left(sums, total - radius)
+        stop = bisect_right(sums, total + radius)
+        for i in range(start, stop):
+            diff = ImageChops.difference(image, refs[i])
+            if sum(diff.tobytes()) / pixels <= max_mae:
+                matches.add(name)
+                break
+    return matches
+
+
 def convert_groundcua(
     raw_dir: Path,
     out_dir: Path,
@@ -93,7 +126,13 @@ def convert_groundcua(
     seed: int = 0,
     unique_instructions: bool = False,
     allow_eval_overlap: bool = False,
+    exclude_near_eval_mae: float | None = None,
 ) -> dict[str, Any]:
+    if exclude_near_eval_mae is not None:
+        if allow_eval_overlap:
+            raise ValueError("Cannot combine near-image exclusion with allow_eval_overlap")
+        if not 0 <= exclude_near_eval_mae <= 255:
+            raise ValueError("exclude_near_eval_mae must be between 0 and 255")
     raw_dir = Path(raw_dir)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -251,6 +290,22 @@ def convert_groundcua(
     overlapping_rows = sum(row["image"] in shared for row in train)
     if shared and not allow_eval_overlap:
         train = [row for row in train if row["image"] not in shared]
+    near_stats: dict[str, Any] = {}
+    if exclude_near_eval_mae is not None:
+        near = _near_eval_images(out_dir, {row["image"] for row in train}, eval_images, exclude_near_eval_mae)
+        before = Counter(row["platform"] for row in train)
+        train = [row for row in train if row["image"] not in near]
+        after = Counter(row["platform"] for row in train)
+        near_stats = {
+            "near_eval_images_removed": len(near),
+            "near_eval_train_rows_removed": sum(before.values()) - len(train),
+            "near_eval_by_platform": {
+                name: {"kept": after[name], "removed": count - after[name]}
+                for name, count in sorted(before.items())
+            },
+        }
+        for name in sorted(before.keys() - after.keys()):
+            log(f"groundcua: near-eval filter removed all {before[name]} training rows for {name}")
     meta = {
         "source": "ServiceNow/GroundCUA",
         "license": "MIT",
@@ -278,6 +333,9 @@ def convert_groundcua(
             "platforms": sorted(platforms) if platforms else [],
         },
     }
+    if exclude_near_eval_mae is not None:
+        meta["config"]["exclude_near_eval_mae"] = exclude_near_eval_mae
+        meta.update(near_stats)
     write_dataset(out_dir, train, eval_rows, meta)
     return meta
 
@@ -292,15 +350,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-width", type=int, default=1280)
     parser.add_argument("--eval-ratio", type=float, default=0.15)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument(
+    overlap = parser.add_mutually_exclusive_group()
+    overlap.add_argument(
         "--allow-eval-overlap", action="store_true",
         help="Reproduce historical splits that kept training screenshots identical to evaluation JPEGs.",
+    )
+    overlap.add_argument(
+        "--exclude-near-eval-mae", type=float, metavar="MAX_MAE",
+        help="Also exclude train screenshots within this mean absolute error of an eval thumbnail (64x36 grayscale, 0-255).",
     )
     parser.add_argument(
         "--unique-instructions", action="store_true",
         help="Before sampling, drop instructions with multiple resized boxes on a screenshot and deduplicate identical targets.",
     )
     args = parser.parse_args(argv)
+    if args.exclude_near_eval_mae is not None and not 0 <= args.exclude_near_eval_mae <= 255:
+        parser.error("--exclude-near-eval-mae must be between 0 and 255")
     platforms = {p.strip().lower() for p in args.platforms.split(",") if p.strip()} or None
     meta = convert_groundcua(
         Path(args.raw_dir),
@@ -313,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         unique_instructions=args.unique_instructions,
         allow_eval_overlap=args.allow_eval_overlap,
+        exclude_near_eval_mae=args.exclude_near_eval_mae,
     )
     print(json.dumps({k: meta[k] for k in ("train", "eval", "images_processed", "images_skipped", "images_missing_file", "platforms")}, ensure_ascii=False))
     return 0

@@ -255,6 +255,10 @@ python training/check_dataset.py training/data/groundcua_sample
 python training/import_groundcua.py --raw-dir training/data/groundcua_raw \
   --out training/data/groundcua_unique --unique-instructions
 
+# Optional stricter split for adjacent frames. Review the threshold on your data.
+python training/import_groundcua.py --raw-dir training/data/groundcua_raw \
+  --out training/data/groundcua_filtered --unique-instructions --exclude-near-eval-mae 5
+
 # NightWatch-Data (Apache-2.0, 16,205 desktop decision points) -> wait/continue/cancel
 python training/import_nightwatch.py --raw-dir training/data/nightwatch_raw/desktop \
   --out training/data/nightwatch_sample --copy-images --max-train 200 --max-eval 80
@@ -398,6 +402,17 @@ transfer of the decoded point to the CPU.
   Convert both splits together so the importer can compare them. Check
   `overlapping_train_rows_removed` in `meta.json`. Use `--allow-eval-overlap`
   to reproduce a historical split. Visually similar frames can still occur.
+- For a stricter split, `--exclude-near-eval-mae N` compares the final JPEGs
+  as 64×36 grayscale thumbnails using BOX resampling. After exact exclusions,
+  it removes all training rows for a screenshot if the mean absolute pixel
+  difference from any evaluation thumbnail is at most N (0–255). Evaluation
+  rows and IDs stay fixed. `meta.json` records `near_eval_images_removed` and
+  `near_eval_train_rows_removed` separately. Check the kept and removed training
+  counts in `near_eval_by_platform`. The importer logs any platform that loses
+  all its remaining training examples. This option is off by default and
+  incompatible with `--allow-eval-overlap`. Similar layouts may represent
+  different tasks. Review exclusions and per-application coverage before
+  training. Continue to hold out tasks or apps for generalization tests.
 - GroundCUA's optional `--unique-instructions` checks every valid annotation
   on a screenshot before applying the element limit. It excludes instructions
   that identify several distinct resized boxes and keeps one copy of identical
