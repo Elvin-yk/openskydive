@@ -78,7 +78,8 @@ async def main_async(args: argparse.Namespace) -> int:
         base_url=args.base_url,
         api_key=args.api_key or "local",
         timeout=args.timeout,
-        compact=True,
+        compact=(args.format == "compact"),
+        training_prompt=(args.format == "json"),
     )
     exact = 0
     parsed_ok = 0
@@ -113,8 +114,12 @@ async def main_async(args: argparse.Namespace) -> int:
         pred = None
         err = ""
         try:
-            actions = parse_compact_commands(raw, sw, sh)
-            pred = actions[0].to_dict()
+            if args.format == "json":
+                plan = parse_plan(raw, sw, sh)
+                pred = plan.action.to_dict()
+            else:
+                actions = parse_compact_commands(raw, sw, sh)
+                pred = actions[0].to_dict()
             t_parse = (time.perf_counter() - t_parse0) * 1000.0
             total = (time.perf_counter() - t0) * 1000.0
         except Exception as exc:  # noqa: BLE001
@@ -150,6 +155,7 @@ async def main_async(args: argparse.Namespace) -> int:
     summary = {
         "base_url": args.base_url,
         "model": args.model,
+        "format": args.format,
         "data": str(data_dir),
         "records": len(records),
         "exact": exact,
@@ -184,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--drop-prev-image", action="store_true")
     parser.add_argument("--out", default="")
+    parser.add_argument("--format", choices=["compact", "json"], default="compact")
     args = parser.parse_args(argv)
     return asyncio.run(main_async(args))
 

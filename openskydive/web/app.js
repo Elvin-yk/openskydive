@@ -638,6 +638,7 @@ function renderSettingsForm(fill = true) {
   $("set-tier-budget").value = s.tier_latency_budget_ms ?? 500;
   $("set-l2-url").value = s.l2_base_url || "";
   $("set-l2-model").value = s.l2_model || "";
+  $("set-l2-format").value = s.l2_format || "compact";
   $("set-budget").value = s.budget_tokens ?? 0;
   $("set-instructions").value = s.custom_instructions || "";
   $("set-stream-actions").checked = s.stream_actions !== false;
@@ -685,6 +686,7 @@ async function saveSettings() {
     tier_latency_budget_ms: Number($("set-tier-budget").value),
     l2_base_url: $("set-l2-url").value.trim(),
     l2_model: $("set-l2-model").value.trim(),
+    l2_format: $("set-l2-format").value,
     budget_tokens: Number($("set-budget").value),
     custom_instructions: $("set-instructions").value,
     stream_actions: $("set-stream-actions").checked,

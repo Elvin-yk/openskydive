@@ -37,12 +37,13 @@ TASKS = [
 ]
 
 
-async def run_task(task: str, kind: str, expected: str, base_url: str, model: str, max_steps: int) -> dict:
+async def run_task(task: str, kind: str, expected: str, base_url: str, model: str, max_steps: int, fmt: str = "compact") -> dict:
     settings = Settings(
         provider="openai",
         tier_mode="L1",  # force local L2 (no L3 escalation/external key needed)
         l2_base_url=base_url,
         l2_model=model,
+        l2_format=fmt,
         tier_latency_budget_ms=500,
         monitor="off",
         stream_actions=True,
@@ -115,7 +116,7 @@ async def run_task(task: str, kind: str, expected: str, base_url: str, model: st
 async def main_async(args: argparse.Namespace) -> int:
     results = []
     for task, kind, expected in TASKS:
-        res = await run_task(task, kind, expected, args.base_url, args.model, args.max_steps)
+        res = await run_task(task, kind, expected, args.base_url, args.model, args.max_steps, args.format)
         results.append(res)
         print(json.dumps(res, ensure_ascii=False), flush=True)
     if args.out:
@@ -131,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     parser.add_argument("--model", default="local-omni")
     parser.add_argument("--max-steps", type=int, default=8)
+    parser.add_argument("--format", choices=["compact", "json"], default="compact")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
     return asyncio.run(main_async(args))

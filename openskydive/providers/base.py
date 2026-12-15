@@ -96,14 +96,46 @@ Rules:
 - Do not claim an action succeeded until the resulting screenshot shows it."""
 
 
-def build_system_prompt(ctx: PlanContext, *, compact: bool = False) -> str:
-    w, h = ctx.screen_size
-    if compact:
-        from ..compact import SYSTEM_PROMPT_COMPACT
+JSON_TRAINING_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
+You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
+Reply with exactly ONE JSON object and nothing else:
+{"thought": "<short reasoning>", "message": "<optional user update>", "action": {...}}
+Optional batched form when the next two steps are deterministic:
+{"thought": "<short reasoning>", "message": "", "actions": [{...}, {...}]}
 
-        # Match training/omni_common.py's compact system prompt exactly so local
-        # L2 adapters see the distribution they were trained on.
-        parts = [SYSTEM_PROMPT_COMPACT]
+Action objects (pixel coordinates, origin top-left):
+- {"type":"click","x":int,"y":int,"label":"<what you click>"}
+- {"type":"double_click","x":int,"y":int,"label":"..."}
+- {"type":"right_click","x":int,"y":int,"label":"..."}
+- {"type":"move","x":int,"y":int}
+- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
+- {"type":"scroll","x":int,"y":int,"amount":int}
+- {"type":"type","text":"..."}
+- {"type":"key","keys":"ctrl+s"}
+- {"type":"wait","duration_ms":int}
+- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
+- {"type":"ask","text":"..."}
+- {"type":"done","text":"..."}
+
+Rules:
+- Reply with ONE JSON object per step (or the optional batched form when asked).
+- Always include a descriptive label on clicks.
+- Use screen pixel coordinates matching the screenshot's resolution (stated in the user message).
+- Reply with JSON only — no markdown fences, no extra text."""
+
+
+def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bool = False) -> str:
+    w, h = ctx.screen_size
+    if compact or training:
+        if compact:
+            from ..compact import SYSTEM_PROMPT_COMPACT
+
+            base_prompt = SYSTEM_PROMPT_COMPACT
+        else:
+            # Match training/omni_common.py SYSTEM_PROMPT exactly for local JSON
+            # omni-VLA adapters served through the OpenAI-compatible adapter.
+            base_prompt = JSON_TRAINING_SYSTEM_PROMPT
+        parts = [base_prompt]
         if ctx.instructions.strip():
             parts += ["", "Custom instructions from the user (follow these):", ctx.instructions.strip()]
         if ctx.memories:
@@ -132,10 +164,10 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False) -> str:
     return "\n".join(parts)
 
 
-def build_history_text(ctx: PlanContext, *, compact: bool = False) -> str:
-    if compact:
-        # Match training/omni_common.user_text(compact=True): task, screen size,
-        # "- <step> -> ok: ..." history lines and compact instruction footer.
+def build_history_text(ctx: PlanContext, *, compact: bool = False, training: bool = False) -> str:
+    if compact or training:
+        # Match training/omni_common.user_text(): task, screen size,
+        # "- <step> -> ok: ..." history lines and instruction footer.
         w, h = ctx.screen_size
         lines_c: list[str] = []
         if ctx.prev_screen is not None:
@@ -164,7 +196,11 @@ def build_history_text(ctx: PlanContext, *, compact: bool = False) -> str:
             lines_c.append("New instructions from the user (highest priority):")
             for text in ctx.corrections:
                 lines_c.append(f"- {text}")
-        lines_c.append("What is the next action? Reply with one compact command line only.")
+        lines_c.append(
+            "What is the next action? Reply with one compact command line only."
+            if compact
+            else "What is the next action? Reply with the JSON object only."
+        )
         return "\n".join(lines_c)
     lines = [f"Task: {ctx.task}", ""]
     recent = ctx.history[-18:]

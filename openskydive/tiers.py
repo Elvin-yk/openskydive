@@ -360,6 +360,7 @@ def tier_status(settings: Any) -> dict[str, Any]:
             "available": bool(getattr(settings, "l2_base_url", "")),
             "model": getattr(settings, "l2_model", "") or "local-omni",
             "base_url": getattr(settings, "l2_base_url", ""),
+            "format": getattr(settings, "l2_format", "compact"),
             "latency_budget_ms": int(getattr(settings, "tier_latency_budget_ms", 500)),
         },
         "L3": {

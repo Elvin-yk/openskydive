@@ -310,6 +310,33 @@ training/.venv-train/Scripts/python.exe training/evaluate_omni.py \
   on each source (`virtual_v2` for rollout, `videocua_sample` for next-action)
   so rollout goals map to the right environment.
 
+### Serving the L2 model at ≤ 500 ms (merged fp16 + vLLM)
+
+Naive `transformers.generate` is serving-bound (PEFT per-token overhead, stop
+strings, dynamic attention). The measured ≤500 ms path: merge the LoRA into the
+base and export a thinker-only fp16 checkpoint, then serve with vLLM
+(FlashAttention v2 + torch.compile, `max_pixels=65536`, greedy temperature 0,
+training-aligned images-before-text prompts):
+
+```bash
+# 1) merge + export thinker-only fp16 model (~23 s, 8.8 GB)
+python training/export_merged_l2.py --model training/cache/Qwen2.5-Omni-3B   --adapter training/outputs/qwen25-omni-3b-compact   --output training/outputs/qwen25-omni-3b-compact-thinker-fp16 --dtype fp16
+# 2) serve inside WSL2/Linux (vLLM 0.35): training/serve_l2_vllm.sh <model_dir>
+# 3) configure OpenSkydive: tier_mode=auto, l2_base_url=http://127.0.0.1:8000/v1,
+#    l2_model=local-omni, l2_format=compact (or json), tier_latency_budget_ms=500
+# 4) benchmark real HTTP / engine end-to-end:
+python training/eval_l2_server.py --base-url http://127.0.0.1:8000/v1 --data training/data/virtual_v2 --max-records 24
+python training/eval_engine_l2.py --base-url http://127.0.0.1:8000/v1
+```
+
+Measured on RTX 5060 Ti 16 GB: compact v2 (472-record `mixed_omni_vla`,
+59 steps) virtual_v2 18/24 exact, **avg 242.8 ms / p50 220.6 ms / p95 339.3 ms**;
+VideoCUA avg 206.8 ms / p50 221.6 ms; OpenSkydive AgentEngine full loop
+**218–304 ms per successful step** (3/4 tasks; 3-step wall 0.78–0.97 s).
+Adapter: [`rui232/openskydive-omni-3b-compact-v2-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora).
+See [docs/LATENCY_AND_TIERS.md](../docs/LATENCY_AND_TIERS.md) §5 for profiling,
+setup and JSON v2 / v1 comparisons.
+
 ## 4. Evaluation
 
 ```bash

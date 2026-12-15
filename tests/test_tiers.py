@@ -166,6 +166,7 @@ def test_tier_settings_and_factory():
     status = tier_status(Settings(provider="mock", l2_base_url="http://127.0.0.1:8000/v1", l2_model="local-omni"))
     assert status["L1"]["enabled"] is True and status["L2"]["available"] is True
     assert status["L2"]["model"] == "local-omni" and status["L3"]["provider"] == "mock"
+    assert status["L2"]["format"] == "compact"
 
 
 def test_tiers_module_imports_first_without_circular_import():
@@ -263,3 +264,39 @@ def test_compact_adapter_streams_early_click_without_duplicate():
         assert len(plans2) == 1 and plans2[0].action.type == "type" and plans2[0].action.text == "hello world"
 
     asyncio.run(main())
+
+
+def test_json_training_prompt_matches_training_module():
+    import sys
+    from pathlib import Path as _Path
+
+    training_dir = _Path(__file__).resolve().parent.parent / "training"
+    if str(training_dir) not in sys.path:
+        sys.path.insert(0, str(training_dir))
+    from omni_common import SYSTEM_PROMPT
+    from openskydive.providers.base import JSON_TRAINING_SYSTEM_PROMPT, build_history_text, build_system_prompt
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+
+    c = PlanContext(task="Click OK", step=1, screen=Image.new("RGB", (1280, 800)), screen_size=(1280, 800))
+    assert JSON_TRAINING_SYSTEM_PROMPT == SYSTEM_PROMPT
+    assert build_system_prompt(c, training=True) == SYSTEM_PROMPT
+    hist = build_history_text(c, training=True)
+    assert "Screen size: 1280x800 pixels." in hist and hist.endswith("Reply with the JSON object only.")
+    p = OpenAICompatProvider(model="local-omni", base_url="http://127.0.0.1:1/v1", training_prompt=True)
+    payload = p._payload(c)
+    assert payload["messages"][0]["content"] == SYSTEM_PROMPT
+    assert payload["messages"][1]["content"][0]["type"] == "image_url"
+    assert payload["temperature"] == 0.0
+
+
+def test_l2_format_selects_compact_or_json_provider():
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+
+    assert Settings(provider="mock", l2_format="bad").l2_format == "compact"
+    p_compact = create_provider(Settings(provider="mock", l2_base_url="http://127.0.0.1:1/v1", l2_format="compact"))
+    assert isinstance(p_compact, TieredProvider) and isinstance(p_compact.l2, CompactAdapterProvider)
+    p_json = create_provider(Settings(provider="mock", l2_base_url="http://127.0.0.1:1/v1", l2_format="json"))
+    assert isinstance(p_json, TieredProvider) and isinstance(p_json.l2, OpenAICompatProvider)
+    assert p_json.l2.compact is False and p_json.l2.training_prompt is True
+    assert "JSON" in p_json.l2._payload(ctx("Click OK"))["messages"][0]["content"]

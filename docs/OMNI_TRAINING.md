@@ -371,14 +371,23 @@ attention overhead dominated. Full details and commands are in
 
   | Bench | Accuracy | Latency |
   | --- | --- | --- |
-  | virtual_v2 next-action (24 rec, HTTP stream + parse) | 17/24 (70.8%), parsed 24/24 | **avg 227.7 ms · p50 223.8 ms · p95 266.2 ms** (TTFT p50 128.8 ms) |
-  | VideoCUA next-action (32 rec) | 2/32 (6.2%), parsed 32/32 | **avg 209.9 ms · p50 221.1 ms · p95 250.7 ms** |
-  | OpenSkydive AgentEngine full loop (capture→L1→L2→parse→safety→execute) | 3/4 tasks success (v1 compact; Send-message misclick) | **per-call 230–261 ms** on successful steps (first cold 480 ms), avg 244–349 ms; 3-step task wall 0.83–1.18 s |
+  | virtual_v2 next-action (24 rec, HTTP stream + parse), compact v1 | 17/24 (70.8%), parsed 24/24 | avg 227.7 ms · p50 223.8 ms · p95 266.2 ms (TTFT p50 128.8 ms) |
+  | VideoCUA next-action (32 rec), compact v1 | 2/32 (6.2%), parsed 32/32 | avg 209.9 ms · p50 221.1 ms · p95 250.7 ms |
+  | **virtual_v2 next-action, compact v2** (full 472-record `mixed_omni_vla`) | **18/24 (75.0%)**, parsed 24/24 | **avg 242.8 ms · p50 220.6 ms · p95 339.3 ms** (TTFT p50 120.2 ms) |
+  | **VideoCUA next-action, compact v2** | 2/32 (6.2%), parsed 32/32 | **avg 206.8 ms · p50 221.6 ms · p95 237.1 ms** |
+  | OpenSkydive AgentEngine full loop, compact v1 | 3/4 tasks success (Send-message misclick) | per-call 230–261 ms on successful steps (first cold 480 ms); 3-step wall 0.83–1.18 s |
+  | **OpenSkydive AgentEngine full loop, compact v2** | **3/4 tasks success** (Send-message accuracy fail) | **per-call 218–304 ms** (avg 221–279 ms); 3-step wall 0.78–0.97 s |
+  | JSON v2 (`l2_format="json"`) at 65k px | 17/24 (70.8%), parsed 24/24 | avg 592.2 ms · p50 574.3 ms (not the ≤500 ms path; trained at 262k px) |
 
-  This meets the **≤ 500 ms end-to-end** target on vLLM. Accuracy of compact v1
-  is lower than the JSON LoRA (17/24 vs 23/24); compact **v2** is retrained on
-  the full 472-record `mixed_omni_vla` mixture to close this gap at the same
-  serving latency (results appended when complete).
+  This meets the **≤ 500 ms end-to-end** target on vLLM with compact v2
+  ([`rui232/openskydive-omni-3b-compact-v2-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora);
+  training: 472 records, 59 steps, 29.93M trainable, loss 1.4905→0.4657, 882.9 s,
+  peak VRAM 12.96 GB). Accuracy (18/24 virtual, 4/8 rollout, 2/32 VideoCUA) is
+  still below the 2-epoch JSON v2 LoRA (23/24, 7/8); note the JSON adapter served
+  through vLLM at 65k px scored 17/24 at avg 592 ms because JSON output (~35
+  tokens) exceeds the 500 ms budget and 65k px is below its 262k training
+  resolution. Compact v2 is therefore the latency path; more epochs/full VideoCUA
+  + GroundCUA data are the next accuracy step.
 
 ### Hybrid SWA configuration smoke test
 

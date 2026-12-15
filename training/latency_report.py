@@ -41,6 +41,29 @@ def _pct(values: list[float], p: float) -> float:
 
 def load_summary(path: Path) -> dict[str, Any]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if "next_action" not in data and "avg_latency_ms" in data:
+        # vLLM HTTP L2 benchmark (eval_l2_server.py) schema.
+        return {
+            "file": str(path),
+            "model": data.get("model"),
+            "adapter": None,
+            "data": data.get("data"),
+            "output_format": data.get("format", "compact") + "+vllm",
+            "swa": {},
+            "records": data.get("records"),
+            "exact": data.get("exact"),
+            "exact_rate": data.get("exact_rate"),
+            "parsed_rate": data.get("parsed_rate"),
+            "avg_latency_ms": data.get("avg_latency_ms"),
+            "p50_latency_ms": data.get("p50_latency_ms"),
+            "p95_latency_ms": data.get("p95_latency_ms"),
+            "avg_prep_ms": data.get("avg_ttft_ms"),
+            "avg_gen_ms": None,
+            "avg_out_tokens": None,
+            "decode_tokens_per_s": None,
+            "rollout_tasks": 0,
+            "rollout_success_rate": None,
+        }
     na = data.get("next_action") or {}
     ro = data.get("rollout") or {}
     out = {

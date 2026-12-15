@@ -27,6 +27,7 @@ fit the 500 ms budget; L3 is an explicit escalation path, not the hot path.
 | `l2_base_url` | `""` | OpenAI-compatible local endpoint (e.g. `http://127.0.0.1:8000/v1`); empty = L2 unavailable |
 | `l2_model` | `"local-omni"` | L2 model name served by that endpoint |
 | `l2_api_key` / `l2_api_key_env` | `""` / `OPENSKYDIVE_L2_API_KEY` | Optional local key (localhost usually needs none); masked in public API |
+| `l2_format` | `"compact"` | `compact` command DSL (fastest, ~12 tokens) or `json` training-aligned JSON omni-VLA (higher accuracy, ~35 tokens; needs `training_prompt` prompts + `temperature=0.0`) |
 
 `TierPolicy` computes a deterministic complexity score from the task text
 (length, multi-step and tool keywords in English/Chinese). In `auto` mode:
@@ -325,6 +326,11 @@ we export a merged thinker-only fp16 checkpoint (8.8 GB) and serve it from WSL;
 port `8000` is reachable from Windows as `http://127.0.0.1:8000/v1`.
 
 ```bash
+# One-time inside WSL2 (Debian/Ubuntu, ~8.8 GB venv, CUDA GPU passthrough):
+wsl -d <distro> -- bash -lc 'uv venv /root/vllm-env --python 3.12 &&   uv pip install --python /root/vllm-env/bin/python vllm'
+```
+
+```bash
 # 1) Merge adapter -> thinker-only fp16 model (once; ~23 s; 8.8 GB)
 python training/export_merged_l2.py --model training/cache/Qwen2.5-Omni-3B   --adapter training/outputs/qwen25-omni-3b-compact   --output training/outputs/qwen25-omni-3b-compact-thinker-fp16 --dtype fp16
 
@@ -341,28 +347,42 @@ FlashAttention v2, torch.compile (~12.5 s first boot, cached), 8.84 GiB model,
 3.65 GiB KV cache, max 2048 tokens. First load from the Windows 9P mount took
 59 s; copying the checkpoint to WSL ext4 (or a Linux host) avoids that.
 
-### 5.3 Measured end-to-end results (vLLM, compact v1 on mixed_7b)
+### 5.3 Measured end-to-end results (vLLM, compact v1 & v2)
 
 | Bench | Exact / success | Latency | Notes |
 | --- | --- | --- | --- |
-| virtual_v2 next-action (24 rec, real HTTP stream + parse) | **17/24 (70.8%)**, parsed 24/24 | **avg 227.7 ms · p50 223.8 ms · p95 266.2 ms** | TTFT avg 119.9 / p50 128.8 / p95 180.3 ms (`training/eval_l2_server.py`, `3b_vllm_eval.json`) |
-| VideoCUA next-action (32 rec) | 2/32 (6.2%), parsed 32/32 | **avg 209.9 ms · p50 221.1 ms · p95 250.7 ms** | TTFT avg 166.0 / p50 173.6 ms (`3b_vllm_videocua.json`) |
-| OpenSkydive AgentEngine full loop (capture → L1 → L2 → parse → safety → execute, VirtualRuntime) | 3/4 tasks success (Write note, Take note, Chinese note; Send-message failed on compact-v1 accuracy) | **per-call 230–261 ms** on successful tasks (first cold call 480 ms), avg 244–349 ms; task wall 0.83–1.18 s for 3-step tasks | capture ~4 ms, tier plan/used = L2 (`training/eval_engine_l2.py`, `3b_vllm_engine_e2e.json`) |
+| virtual_v2 next-action (24 rec, HTTP stream + parse), compact v1 | 17/24 (70.8%), parsed 24/24 | avg 227.7 ms · p50 223.8 ms · p95 266.2 ms | TTFT p50 128.8 / p95 180.3 ms (`3b_vllm_eval.json`) |
+| VideoCUA next-action (32 rec), compact v1 | 2/32 (6.2%), parsed 32/32 | avg 209.9 ms · p50 221.1 ms · p95 250.7 ms | TTFT p50 173.6 ms (`3b_vllm_videocua.json`) |
+| **virtual_v2 next-action (24 rec), compact v2** (full 472-record `mixed_omni_vla`) | **18/24 (75.0%)**, parsed 24/24 | **avg 242.8 ms · p50 220.6 ms · p95 339.3 ms** | TTFT avg 133.0 / p50 120.2 / p95 180.8 ms (`3b_compact_v2_vllm_eval.json`) |
+| **VideoCUA next-action (32 rec), compact v2** | 2/32 (6.2%), parsed 32/32 | **avg 206.8 ms · p50 221.6 ms · p95 237.1 ms** | TTFT p50 173.3 ms (`3b_compact_v2_vllm_videocua.json`) |
+| OpenSkydive AgentEngine full loop, compact v1 | 3/4 tasks success (Write/Take/Chinese notes; Send-message accuracy fail) | per-call 230–261 ms on successful steps (first cold 480 ms) | `3b_vllm_engine_e2e.json` |
+| **OpenSkydive AgentEngine full loop, compact v2** | **3/4 tasks success** (Send-message accuracy fail; now 3 steps not max_steps) | **per-call 218–304 ms** (avg 221–279 ms); 3-step task wall 0.78–0.97 s | capture ~3–4 ms; tier plan/used = L2 (`3b_compact_v2_engine_e2e.json`) |
+| JSON v2 (`l2_format="json"`) at 65k px, virtual_v2 24 rec | 17/24 (70.8%), parsed 24/24 | avg 592.2 ms · p50 574.3 ms · p95 762.4 ms | TTFT p50 111.0 ms, ~35 output tokens; trained at 262144 px; not the ≤500 ms path (`3b_json_v2_vllm_eval.json`) |
 
-Each engine call includes OpenSkydive capture (~4–13 ms), compact prompt + HTTP
-request, streaming response, compact parse, tier-1 safety and action execution;
-all successful-task steps are under 500 ms. The vLLM HTTP path removes ~250 ms
-vs naive `transformers.generate` (p50 1.62 s → 0.22 s).
+Each engine call includes OpenSkydive capture (~3–13 ms), compact prompt + HTTP
+streaming request, compact parse (with early click streaming), tier-1 safety and
+action execution; **every measured successful-task step is 218–304 ms**, well
+under 500 ms, including p95 HTTP benchmark 339 ms (compact v2). The vLLM HTTP
+path removes ~1.4 s vs naive `transformers.generate` (p50 1.62 s → 0.22 s).
 
-### 5.4 Accuracy caveat and next step (compact v2)
+### 5.4 Accuracy caveat and next model step
 
-Compact v1 (mixed_7b, 1 epoch/32 steps) reaches 17/24 exact and 4/8 closed-loop
-rollout; it misclicks Messages as Notes on message tasks (engine Send-message
-fails). A compact **v2** LoRA is being trained on the full 472-record
-`mixed_omni_vla` mixture (virtual_v2 + committed VideoCUA sample, 65k→ compare)
-to improve accuracy at the same vLLM latency; results will replace this table
-when complete. Accuracy is decoupled from latency: the same merged-fp16 + vLLM
-serving stack will apply unchanged.
+Compact v2 (full 472-record `mixed_omni_vla` = virtual_v2 + committed VideoCUA
+sample, adapter [`rui232/openskydive-omni-3b-compact-v2-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora))
+improves virtual_v2 exact match 17/24 → **18/24 (75.0%)** at the same
+~220–240 ms latency; closed-loop rollout remains 4/8 and Send-message still
+hits a wrong action in the engine benchmark (3 steps instead of max_steps).
+Accuracy is decoupled from latency: the same merged-fp16 + vLLM stack can serve
+the training-aligned JSON v2 adapter with `l2_format="json"`. In the naive
+transformers eval that adapter reached 23/24 exact / 7/8 rollout; when served
+with vLLM at **65536 px** (`3b_json_v2_vllm_eval.json`) it scored 17/24 with
+**avg 592 ms / p50 574 ms** and engine 1/4 tasks success — JSON output (~35
+tokens) exceeds the 500 ms budget and 65k px is below its 262144-px training
+resolution. Treat compact v2 as the **≤500 ms L2 path**; JSON v2 remains the
+accuracy-optimized option (would need a 262144-px server profile and/or output
+trimming to approach 500 ms). Further accuracy gains need more data/epochs
+(full VideoCUA 10K tasks + GroundCUA grounding + NightWatch decision data),
+not more serving tuning.
 
 ---
 

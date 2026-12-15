@@ -108,6 +108,7 @@ class Settings:
     l2_base_url: str = ""  # e.g. http://127.0.0.1:8000/v1 (empty = L2 unavailable)
     l2_api_key: str = ""
     l2_api_key_env: str = "OPENSKYDIVE_L2_API_KEY"
+    l2_format: str = "compact"  # "compact" DSL or "json" (training-aligned JSON omni-VLA)
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -143,6 +144,8 @@ class Settings:
             setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))
         if not self.l2_base_url:
             self.l2_base_url = ""
+        if not isinstance(self.l2_format, str) or self.l2_format not in {"compact", "json"}:
+            self.l2_format = "compact"
 
     # ------------------------------------------------------------------ resolve
     @property

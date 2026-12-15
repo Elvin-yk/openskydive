@@ -39,12 +39,14 @@ def create_provider(settings: Settings) -> Provider:
     l3 = _create_external(settings)
     l2: Provider | None = None
     if settings.l2_base_url:
+        is_compact = settings.l2_format != "json"
         raw_l2 = OpenAICompatProvider(
             model=settings.l2_model or "local-omni",
             base_url=settings.l2_base_url,
             api_key=settings.effective_l2_api_key or "local",
-            compact=True,
+            compact=is_compact,
+            training_prompt=not is_compact,
         )
-        l2 = CompactAdapterProvider(raw_l2)
+        l2 = CompactAdapterProvider(raw_l2) if is_compact else raw_l2
     policy = TierPolicy(mode=settings.tier_mode, latency_budget_ms=settings.tier_latency_budget_ms)
     return TieredProvider(l2=l2, l3=l3, policy=policy)

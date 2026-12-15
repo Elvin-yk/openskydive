@@ -252,6 +252,13 @@
             <input id="set-l2-model" type="text" placeholder="local-omni">
           </label>
           <label class="field">
+            <span>L2 action format</span>
+            <select id="set-l2-format">
+              <option value="compact">Compact DSL (fastest)</option>
+              <option value="json">Training-aligned JSON</option>
+            </select>
+          </label>
+          <label class="field">
             <span>Token budget (0 = unlimited)</span>
             <input id="set-budget" type="number" min="0" step="1000">
           </label>
