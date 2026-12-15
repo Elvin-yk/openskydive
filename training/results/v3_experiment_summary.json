@@ -181,6 +181,46 @@
       "stage": "sft",
       "output_format": "compact",
       "drop_click_labels": true
+    },
+    "7b_qlora_round1": {
+      "status": "ok",
+      "base_model": "training/cache/Qwen2.5-Omni-7B",
+      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_v3_full",
+      "train_records": 400,
+      "epochs": 1,
+      "grad_accum": 8,
+      "lr": 5e-05,
+      "load_in_4bit": true,
+      "lora_r": 16,
+      "lora_alpha": 32,
+      "optimizer_steps": 50,
+      "loss_first": 1.334,
+      "loss_last": 1.2244,
+      "loss_mean": 1.2216,
+      "elapsed_s": 538.3,
+      "max_vram_gb": 11.21,
+      "output_format": "compact",
+      "dtype": "bf16"
+    },
+    "7b_qlora_round2": {
+      "status": "ok",
+      "base_model": "C:/Users/lucien/AppData/Local/Temp/openskydive_v3/models/v3_7b_qlora_round1_merged",
+      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_round2_7b",
+      "train_records": 640,
+      "epochs": 1,
+      "grad_accum": 8,
+      "lr": 3e-05,
+      "load_in_4bit": true,
+      "lora_r": 16,
+      "lora_alpha": 32,
+      "optimizer_steps": 80,
+      "loss_first": 1.2428,
+      "loss_last": 1.1105,
+      "loss_mean": 1.1094,
+      "elapsed_s": 900.9,
+      "max_vram_gb": 11.21,
+      "output_format": "compact",
+      "dtype": "bf16"
     }
   },
   "teacher_validation": {
@@ -476,6 +516,81 @@
       "p50_latency_ms": 304.7,
       "p95_latency_ms": 378.3,
       "avg_ttft_ms": 259.6
+    },
+    "7b_r1_groundcua_strat120": {
+      "records": 120,
+      "parsed_rate": 1.0,
+      "type_accuracy": 1.0,
+      "exact_rate": 0.0,
+      "click_hit": 4,
+      "click_records": 120,
+      "click_hit_rate": 0.0333,
+      "grounding_bbox_hit": 7,
+      "grounding_bbox_hit_rate": 0.0583,
+      "avg_latency_ms": 294.3,
+      "p50_latency_ms": 279.6,
+      "p95_latency_ms": 360.9
+    },
+    "7b_r1_videocua_unseen32": {
+      "records": 32,
+      "parsed_rate": 1.0,
+      "type_accuracy": 0.8438,
+      "exact_rate": 0.0625,
+      "click_hit": 0,
+      "click_records": 27,
+      "click_hit_rate": 0.0,
+      "grounding_bbox_hit": 0,
+      "grounding_bbox_hit_rate": 0.0,
+      "avg_latency_ms": 270.5,
+      "p50_latency_ms": 297.1,
+      "p95_latency_ms": 326.4
+    },
+    "7b_r1_virtual_v2": {
+      "records": 24,
+      "parsed_rate": 1.0,
+      "exact_rate": 0.3333,
+      "avg_latency_ms": 266.1,
+      "p50_latency_ms": 258.2,
+      "p95_latency_ms": 350.9
+    },
+    "7b_r2_groundcua_strat120": {
+      "records": 120,
+      "parsed_rate": 0.975,
+      "type_accuracy": 0.975,
+      "exact_rate": 0.0,
+      "click_hit": 4,
+      "click_records": 120,
+      "click_hit_rate": 0.0333,
+      "grounding_bbox_hit": 5,
+      "grounding_bbox_hit_rate": 0.0417,
+      "avg_latency_ms": 296.1,
+      "p50_latency_ms": 291.3,
+      "p95_latency_ms": 352.6,
+      "avg_ttft_ms": 193.9
+    },
+    "7b_r2_videocua_unseen32": {
+      "records": 32,
+      "parsed_rate": 1.0,
+      "type_accuracy": 0.75,
+      "exact_rate": 0.0625,
+      "click_hit": 0,
+      "click_records": 27,
+      "click_hit_rate": 0.0,
+      "grounding_bbox_hit": 0,
+      "grounding_bbox_hit_rate": 0.0,
+      "avg_latency_ms": 259.0,
+      "p50_latency_ms": 293.7,
+      "p95_latency_ms": 334.2,
+      "avg_ttft_ms": 209.4
+    },
+    "7b_r2_virtual_v2": {
+      "records": 24,
+      "parsed_rate": 1.0,
+      "exact_rate": 0.5833,
+      "avg_latency_ms": 279.2,
+      "p50_latency_ms": 271.8,
+      "p95_latency_ms": 409.8,
+      "avg_ttft_ms": 156.2
     }
   },
   "rl_env": {
@@ -502,6 +617,18 @@
       "successes": 5,
       "success_rate": 0.2083,
       "avg_reward": 0.046
+    },
+    "7b_r1": {
+      "rollouts": 24,
+      "successes": 5,
+      "success_rate": 0.2083,
+      "avg_reward": 0.1699
+    },
+    "7b_r2": {
+      "rollouts": 24,
+      "successes": 5,
+      "success_rate": 0.2083,
+      "avg_reward": 0.1749
     }
   },
   "hardware": {
@@ -515,6 +642,7 @@
     "GRPO (4 iters, G=4, 32 rollouts, 103 update turns, verifiable rl_env rewards) matched SFT success on held-out RL tasks (5/24) with slightly higher shaped reward 0.144 vs 0.141; real benchmark metrics unchanged at this short budget.",
     "GroundCUA-focused SFT (800 records, 90% GroundCUA, 100 steps, lr 1e-4) restored virtual_v2 18/24 and doubled grounding bbox hits 2/120 -> 4/120 (1.7% -> 3.3%) but still weak; training-set grounding check only 4/58 (6.9%), indicating a label-copy shortcut / visual grounding capacity-resolution bottleneck rather than data volume alone.",
     "Higher-resolution GroundCUA-focused SFT (262k pixels, 400 rec, 50 steps, 12.93 GB peak VRAM) doubled grounding bbox hits again: 4/120 (3.3%) -> 8/120 (6.7%), click <=24px 2/120 -> 6/120 (5.0%), with avg 258.5 ms / p95 353.9 ms; train-subset check 5/58 (8.6%). Resolution helps once grounded training is present, but 3B compact still has a large grounding gap (label-copy shortcut + limited capacity/data).",
-    "Coordinate-focused label dropping at 262k (same 400 rec/50 steps) changed grounding little (bbox 7/120 vs 8/120; click<=24px 7/120 vs 6/120) while reducing output tokens/latency (avg 221 ms vs 259 ms, p95 312 vs 354 ms); virtual_v2 stayed 18/24, VideoCUA unseen exact 1/32. The label-copy shortcut is not the primary ceiling: 3B visual grounding capacity / data scale / visual-token resolution remain the bottleneck."
+    "Coordinate-focused label dropping at 262k (same 400 rec/50 steps) changed grounding little (bbox 7/120 vs 8/120; click<=24px 7/120 vs 6/120) while reducing output tokens/latency (avg 221 ms vs 259 ms, p95 312 vs 354 ms); virtual_v2 stayed 18/24, VideoCUA unseen exact 1/32. The label-copy shortcut is not the primary ceiling: 3B visual grounding capacity / data scale / visual-token resolution remain the bottleneck.",
+    "Qwen2.5-Omni-7B (8B-class omni) QLoRA round 1 (400 rec/50 steps, compact, 65k): GroundCUA bbox 7/120 (5.8%), click<=24 4/120, VideoCUA unseen exact 2/32, virtual 8/24, RL 5/24 reward 0.1699, FP8 serving avg 294 ms/p95 361 ms; round 2 continued 80 steps on rebalanced mix (17.2% virtual): GroundCUA bbox 5/120 (4.2%), virtual 14/24 (58%), RL 5/24 reward 0.1749, latency avg 296 ms/p95 353 ms. fp16 thinker is 17 GB so 16 GB GPU requires FP8 serving; 8B improves nothing dramatically over 3B at this budget and still needs grounding objective/data improvements."
   ]
 }
