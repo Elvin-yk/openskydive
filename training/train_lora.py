@@ -133,6 +133,7 @@ def main() -> int:
     labels.add_argument("--drop-click-labels", action="store_true", help="Omit click labels from all training targets, including chunks")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
+    parser.add_argument("--save-every", type=int, default=0, help="Save intermediate LoRA checkpoints every N optimizer steps (0 = final only)")
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
     parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Model/compute dtype (use fp16 on T4 GPUs without bf16)")
     parser.add_argument("--load-in-4bit", action="store_true", help="QLoRA: load base weights in 4-bit NF4 (needed for ~7B–11B omni models on 16 GB GPUs)")
@@ -309,6 +310,7 @@ def main() -> int:
     log_path.write_text("", encoding="utf-8")
 
     losses: list[float] = []
+    checkpoints: list[str] = []
     global_step = 0
     skipped_updates = 0
     last_loss = None
@@ -365,6 +367,15 @@ def main() -> int:
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row) + "\n")
             log(f"step {global_step}/{total_steps} epoch {epoch + 1} loss {last_loss:.4f} lr {row['lr']:.2e} elapsed {elapsed:.0f}s vram {mem:.1f}GB")
+            if args.save_every and global_step % args.save_every == 0 and global_step < total_steps:
+                ckpt_dir = out_dir / f"step_{global_step}"
+                model.save_pretrained(ckpt_dir)
+                try:
+                    processor.save_pretrained(ckpt_dir)
+                except Exception:  # noqa: BLE001
+                    pass
+                checkpoints.append(str(ckpt_dir))
+                log(f"saved intermediate LoRA checkpoint -> {ckpt_dir}")
             if args.max_steps and global_step >= args.max_steps:
                 break
         if args.max_steps and global_step >= args.max_steps:
@@ -417,6 +428,7 @@ def main() -> int:
         "elapsed_s": round(time.time() - start, 1),
         "max_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2),
         "output_dir": str(out_dir),
+        "checkpoints": checkpoints,
     }
     results_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     log(json.dumps(summary, ensure_ascii=False))
