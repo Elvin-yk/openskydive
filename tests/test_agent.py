@@ -10,10 +10,11 @@ from openskydive.providers.base import PlanContext, Provider, ProviderError, Usa
 from openskydive.store import Store
 
 
-def make_engine(tmp_path, *, provider=None, settings=None):
+def make_engine(tmp_path=None, *, provider=None, settings=None):
     settings = settings or Settings(provider="mock", step_delay_ms=0, cursor_speed=0)
     runtime = VirtualRuntime()
-    store = Store(tmp_path / "test.db")
+    # Tests of deadlines and callback ordering should not depend on disk latency.
+    store = Store(tmp_path / "test.db" if tmp_path is not None else ":memory:")
     events = []
     control = {"approve": True, "on_event": None}
     holder = {}
@@ -120,9 +121,9 @@ def test_denied_star_repo_does_not_star(tmp_path):
     assert any(e["type"] == "confirm_result" and e["data"]["approved"] is False for e in events)
 
 
-def test_stop_while_waiting_for_confirmation(tmp_path):
+def test_stop_while_waiting_for_confirmation():
     async def scenario():
-        engine, rt, store, events, control = make_engine(tmp_path)
+        engine, rt, store, events, control = make_engine()
 
         async def on_event(ev):
             if ev["type"] == "confirm_request":
@@ -133,6 +134,10 @@ def test_stop_while_waiting_for_confirmation(tmp_path):
         assert result["status"] == "stopped"
         assert result["stop_reason"] == "esc_twice"
         assert rt.desktop.messages == []
+        assert rt.desktop.draft == "stop me"
+        assert [e["type"] for e in events if e["type"] in {"confirm_request", "stop_requested", "stopped"}] == [
+            "confirm_request", "stop_requested", "stopped",
+        ]
         assert any(e["type"] == "stopped" and e["data"]["reason"] == "esc_twice" for e in events)
         assert engine.state == "idle"
 
@@ -159,10 +164,10 @@ class AskProvider(Provider):
         yield json.dumps({"action": {"type": "done", "text": "got it"}})
 
 
-def test_ask_action_waits_for_user_reply_and_captures_memory(tmp_path):
+def test_ask_action_waits_for_user_reply_and_captures_memory():
     async def scenario():
         provider = AskProvider()
-        engine, rt, store, events, control = make_engine(tmp_path, provider=provider)
+        engine, rt, store, events, control = make_engine(provider=provider)
 
         async def on_event(ev):
             if ev["type"] == "ask":
@@ -198,10 +203,10 @@ class PipelinedProvider(Provider):
         yield json.dumps({"action": {"type": "done", "text": "streamed finish"}})
 
 
-def test_streaming_executes_action_before_stream_ends(tmp_path):
+def test_streaming_executes_action_before_stream_ends():
     async def scenario():
         provider = PipelinedProvider()
-        engine, rt, store, events, control = make_engine(tmp_path, provider=provider)
+        engine, rt, store, events, control = make_engine(provider=provider)
 
         async def on_event(ev):
             if ev["type"] == "action" and (ev["data"].get("action") or {}).get("type") == "annotate" and ev["data"].get("ok"):
@@ -255,18 +260,35 @@ class SlowProvider(Provider):
     name = "slow"
     streaming = True
 
+    def __init__(self):
+        super().__init__()
+        self.started = asyncio.Event()
+        self.cancelled = False
+
     async def stream_raw(self, ctx: PlanContext):
-        await asyncio.sleep(10)
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
         yield json.dumps({"action": {"type": "done", "text": "never"}})
 
 
-def test_stop_cancels_inflight_model_stream(tmp_path):
+@pytest.mark.parametrize("streaming", [True, False])
+def test_stop_cancels_inflight_model_stream(streaming):
     async def scenario():
-        engine, rt, store, events, control = make_engine(tmp_path, provider=SlowProvider())
+        settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0, stream_actions=streaming)
+        provider = SlowProvider()
+        engine, rt, store, events, control = make_engine(provider=provider, settings=settings)
         engine.start_task("wait forever")
-        await asyncio.sleep(0.15)
+        await asyncio.wait_for(provider.started.wait(), timeout=2)
         await asyncio.wait_for(engine.stop("user"), timeout=2)
+        assert provider.cancelled
+        assert engine.stop_reason == "user"
         assert engine.session.status == "stopped"
+        assert engine.state == "idle"
+        assert engine._stream_task is None
         assert any(e["type"] == "stopped" for e in events)
 
     asyncio.run(scenario())

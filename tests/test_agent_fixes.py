@@ -117,9 +117,9 @@ class AskProvider(Provider):
         yield json.dumps({"action": {"type": "ask", "text": "Need input"}})
 
 
-def test_stop_while_waiting_for_user_input(tmp_path):
+def test_stop_while_waiting_for_user_input():
     async def scenario():
-        engine, rt, store, events, control = make_engine(tmp_path, provider=AskProvider())
+        engine, rt, store, events, control = make_engine(provider=AskProvider())
         asked = asyncio.Event()
 
         async def on_event(ev):
@@ -219,29 +219,6 @@ def test_streaming_malformed_action_reports_error(tmp_path):
     assert errors and "invalid JSON action" in errors[0]["data"]["message"]
 
 
-class SlowNonStreamProvider(Provider):
-    name = "slow-non-stream"
-    streaming = True
-
-    async def stream_raw(self, ctx: PlanContext):
-        await asyncio.sleep(10)
-        yield json.dumps({"action": {"type": "done", "text": "never"}})
-
-
-def test_stop_cancels_inflight_non_streaming_provider(tmp_path):
-    async def scenario():
-        settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0, stream_actions=False)
-        engine, rt, store, events, control = make_engine(tmp_path, provider=SlowNonStreamProvider(), settings=settings)
-        engine.start_task("wait forever without streaming")
-        await asyncio.sleep(0.1)
-        await asyncio.wait_for(engine.stop("user"), timeout=2)
-        assert engine.session.status == "stopped"
-        assert engine.state == "idle"
-        assert engine._stream_task is None
-
-    asyncio.run(scenario())
-
-
 class SlowProvider(Provider):
     name = "slow"
     streaming = True
@@ -264,10 +241,10 @@ class TakeoverRuntime(VirtualRuntime):
         return pos
 
 
-def test_mouse_takeover_pauses_and_stop_cleans_up(tmp_path):
+def test_mouse_takeover_pauses_and_stop_cleans_up():
     async def scenario():
         runtime = TakeoverRuntime()
-        engine, rt, store, events, control = make_engine(tmp_path, provider=SlowProvider(), runtime=runtime)
+        engine, rt, store, events, control = make_engine(provider=SlowProvider(), runtime=runtime)
         paused = asyncio.Event()
 
         async def on_event(ev):
@@ -327,10 +304,10 @@ class BatchedProvider(Provider):
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-def test_guidance_invalidates_rest_of_batch(tmp_path, streaming):
+def test_guidance_invalidates_rest_of_batch(streaming):
     async def scenario():
         settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0)
-        engine, rt, _, events, control = make_engine(tmp_path, provider=BatchedProvider(), settings=settings)
+        engine, rt, _, events, control = make_engine(provider=BatchedProvider(), settings=settings)
 
         async def correct(ev):
             if ev["type"] == "action" and ev["data"]["action"]["type"] == "noop":
@@ -355,9 +332,9 @@ def test_step_limit_applies_inside_a_batch(tmp_path):
     assert any(e["type"] == "error" and "maximum" in e["data"]["message"] for e in events)
 
 
-def test_guidance_during_mouse_takeover_waits_for_idle_and_recaptures(tmp_path):
+def test_guidance_during_mouse_takeover_waits_for_idle_and_recaptures():
     async def scenario():
-        engine, rt, _, events, control = make_engine(tmp_path, provider=BatchedProvider(), runtime=TakeoverRuntime())
+        engine, rt, _, events, control = make_engine(provider=BatchedProvider(), runtime=TakeoverRuntime())
 
         async def correct(ev):
             if ev["type"] == "state" and ev["data"]["state"] == "paused":
@@ -376,7 +353,7 @@ def test_guidance_during_mouse_takeover_waits_for_idle_and_recaptures(tmp_path):
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-def test_guidance_wakes_stalled_turn_and_preserves_usage(tmp_path, streaming):
+def test_guidance_wakes_stalled_turn_and_preserves_usage(streaming):
     async def scenario():
         started = asyncio.Event()
         snapshots = []
@@ -394,7 +371,7 @@ def test_guidance_wakes_stalled_turn_and_preserves_usage(tmp_path, streaming):
                     yield '{"type":"done"}'
 
         settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0)
-        engine, _, _, _, _ = make_engine(tmp_path, provider=StalledProvider(), settings=settings)
+        engine, _, _, _, _ = make_engine(provider=StalledProvider(), settings=settings)
         task = asyncio.create_task(engine.run_task("wait"))
         await asyncio.wait_for(started.wait(), timeout=2)
         assert await engine.send_message("new target")
