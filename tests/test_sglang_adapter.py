@@ -414,7 +414,7 @@ def test_sglang_active_window_and_repeat_loop_guard():
                 base_url=str(server.make_url("/v1")),
                 format="json",
             )
-            assert adapter.capabilities().max_frame_width == 1440
+            assert adapter.capabilities().max_frame_width == 1280
             sess = await adapter.open(
                 SessionConfig(session_id="s_loop", mode="realtime", task="Open Sublime Text", metadata={"mode": "real"})
             )
@@ -653,5 +653,79 @@ def test_sglang_persistent_user_messages_and_json_retry():
             assert "Click Firefox" in captured[1]["messages"][2]["content"]
             assert isinstance(captured[1]["messages"][1]["content"], str)
             await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_sglang_flushes_history_on_repeat_and_detects_unchanged_screen():
+    """Verify repeated identical actions flush assistant copy-paste history and flag unchanged screen."""
+
+    async def scenario():
+        captured: list[dict] = []
+
+        async def handle_chat(request: web.Request) -> web.StreamResponse:
+            body = await request.json()
+            captured.append(body)
+            resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            if len(captured) == 1:
+                await resp.write(_sse_line('{"thought":"Click button","message":"","actions":[{"type":"click","x":500,"y":566,"label":"Start"}]}'))
+            else:
+                await resp.write(_sse_line('{"thought":"Press arrow up","message":"","actions":[{"type":"key","keys":"up"}]}'))
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handle_chat)
+
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(model="qwen3", base_url=str(server.make_url("/v1")), format="json")
+            sess = await adapter.open(SessionConfig(session_id="s_rep", mode="realtime", task="Play 2048"))
+            f1 = _make_frame("s_rep", 1)
+            f2 = _make_frame("s_rep", 2)  # identical image pixels to f1
+
+            _ = [e async for e in sess.infer(TurnRequest(session_id="s_rep", turn_id="t1", obs_seq=1, step=1, frame=f1))]
+            repeated_hist = [
+                {"action": {"type": "click", "x": 1920, "y": 1220}, "describe": "click (1920, 1220)", "ok": True, "detail": "ok"},
+                {"action": {"type": "click", "x": 1921, "y": 1223}, "describe": "click (1921, 1223)", "ok": True, "detail": "ok"},
+            ]
+            _ = [e async for e in sess.infer(TurnRequest(session_id="s_rep", turn_id="t2", obs_seq=2, step=2, frame=f2, history=repeated_hist))]
+
+            # Turn 2 must flush repetitive assistant history back to [system, user] and warn about unchanged screen + repeat.
+            assert len(captured[1]["messages"]) == 2
+            t2_text = "\n".join(c["text"] for c in captured[1]["messages"][-1]["content"] if c.get("type") == "text")
+            assert "UNCHANGED" in t2_text
+            assert "WARNING: You repeated" in t2_text
+            await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_agent_voice_confirmation_approves_directly(tmp_path: Path):
+    """Spoken/typed short approval ('发送。') during waiting_confirmation resolves True without cancelling."""
+
+    async def scenario():
+        runtime = VirtualRuntime()
+        store = Store(tmp_path / "voice_confirm.db")
+        engine = AgentEngine(Settings(policy="balanced", cursor_speed=0, step_delay_ms=0), runtime, store)
+        try:
+            loop = asyncio.get_running_loop()
+            engine.session = type("S", (), {"id": "s_conf", "corrections": []})()
+            engine.state = "waiting_confirmation"
+            engine._cancel = asyncio.Event()
+            engine._confirm_future = loop.create_future()
+            engine._confirm_id = "req1"
+            engine._runner = loop.create_future()  # makes engine.active True
+
+            ok = await engine.send_message("发送。")
+            assert ok is True
+            assert engine._confirm_future.done()
+            assert engine._confirm_future.result() is True
+            assert engine.session.corrections == []
+        finally:
+            engine._runner = None
+            runtime.close()
+            store.close()
 
     asyncio.run(scenario())

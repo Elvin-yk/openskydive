@@ -183,7 +183,7 @@ def wav_bytes_to_float32_16k(audio_bytes: bytes) -> np.ndarray | None:
 
 _APP_PHONETIC_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     # Common Chinese-accented ASR slips for popular English desktop apps in voice commands.
-    (re.compile(r"(?<=[\u4e00-\u9fff\s])(?:fire\s*force|file\s*source|fire\s*fox|firef|fif)(?=$|[\s，,。.！!？?])", re.I), "Firefox"),
+    (re.compile(r"(?<=[\u4e00-\u9fff\s])(?:fire\s*force|file\s*source|fire\s*fox|firef|file\s*f|filef|fif)(?=$|[\s，,。.！!？?])", re.I), "Firefox"),
     (re.compile(r"\bwe\s*chat\b", re.I), "WeChat"),
     (re.compile(r"\bvs\s*code\b", re.I), "VSCode"),
     (re.compile(r"\bsub\s*lime(?:\s*text)?\b", re.I), "Sublime Text"),

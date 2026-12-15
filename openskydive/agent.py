@@ -358,10 +358,33 @@ class AgentEngine:
         return True
 
     async def send_message(self, text: str) -> bool:
-        """Mid-task guidance / reply to an ``ask`` action."""
+        """Mid-task guidance / reply to an ``ask`` action, or voice confirmation approval/denial."""
         text = (text or "").strip()
         if not text or not self.active or self.session is None or self._cancel.is_set():
             return False
+        # When waiting for a safety confirmation, short spoken/typed approvals ("发送", "确认", "好的",
+        # "yes", "ok") should resolve the pending confirmation directly instead of cancelling & replanning.
+        if (
+            self.state == "waiting_confirmation"
+            and self._confirm_future is not None
+            and not self._confirm_future.done()
+        ):
+            cleaned_confirm = text.lower().strip("，,。.！!？?、~… \t\n")
+            approve_set = {
+                "确认", "确定", "好的", "好", "可以", "行", "是", "是的", "对",
+                "发送", "发", "继续", "允许", "同意", "点吧", "执行",
+                "ok", "okay", "yes", "yeah", "yep", "confirm", "approve", "send", "continue", "go", "go ahead",
+            }
+            deny_set = {
+                "取消", "不要", "别发", "别点", "拒绝", "算了", "不", "不行", "不是", "不同意",
+                "no", "nope", "cancel", "deny", "reject", "abort", "dont", "don't",
+            }
+            if cleaned_confirm in approve_set:
+                await self._emit("user_message", {"text": text, "source": "text", "confirm": "approve"})
+                return self.resolve_confirmation(True)
+            if cleaned_confirm in deny_set:
+                await self._emit("user_message", {"text": text, "source": "text", "confirm": "deny"})
+                return self.resolve_confirmation(False)
         # Invalidate the old plan before yielding to any event listener.
         self.session.corrections.append(text)
         self._interrupt_turn()

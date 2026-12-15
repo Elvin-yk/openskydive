@@ -149,3 +149,4 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert m1 and m1[0].action.type == "open_app" and m1[0].action.text == "firefox"
     m2 = router.match("点开微信。", screen_size=(3840, 2160), runtime_mode="real")
     assert m2 and m2[0].action.type == "open_app" and m2[0].action.text == "wechat"
+    assert _clean_transcript("打开filef。") == "打开Firefox。"

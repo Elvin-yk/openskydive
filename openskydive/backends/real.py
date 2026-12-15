@@ -368,6 +368,9 @@ class RealRuntime(Runtime):
         self._esc_stop: threading.Event | None = None
         self._mouse_hook: _PhysicalMouseHook | None = None
         self._mouse_hook_lock = threading.Lock()
+        self._dxcam: Any = None
+        self._dxcam_failed = False
+        self._dxcam_lock = threading.Lock()
 
     # ------------------------------------------------------------------ basics
     def _detect_size(self) -> tuple[int, int]:
@@ -408,7 +411,48 @@ class RealRuntime(Runtime):
             return self._capture_mac()
         return self._capture_linux()
 
+    def _capture_windows_dxgi(self) -> Image.Image | None:
+        # Guard against unit tests constructing RealRuntime via object.__new__ to test mss decoding.
+        dxcam_lock = getattr(self, "_dxcam_lock", None)
+        if dxcam_lock is None or getattr(self, "_dxcam_failed", False):
+            return None
+        backend = (os.environ.get("OPENSKYDIVE_CAPTURE_BACKEND") or "auto").strip().lower()
+        if backend not in {"auto", "dxgi", "dxcam"}:
+            return None
+        with dxcam_lock:
+            if self._dxcam_failed:
+                return None
+            try:
+                if self._dxcam is None:
+                    import dxcam  # type: ignore
+
+                    cam = dxcam.create(output_color="BGRA", processor_backend="numpy")
+                    if cam is None:
+                        self._dxcam_failed = True
+                        return None
+                    self._dxcam = cam
+                frame = self._dxcam.grab(new_frame_only=False)
+                if frame is None:
+                    return None
+                h, w = int(frame.shape[0]), int(frame.shape[1])
+                # "BGRX" -> "RGB" unpacks into a freshly allocated RGB image buffer (no extra .copy() needed).
+                return Image.frombuffer("RGB", (w, h), frame, "raw", "BGRX", 0, 1)
+            except Exception:  # noqa: BLE001
+                # Fall back cleanly to mss on unsupported displays, UAC/secure desktop, or missing dxcam.
+                cam = self._dxcam
+                self._dxcam = None
+                if cam is not None:
+                    try:
+                        cam.release()
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._dxcam_failed = True
+                return None
+
     def _capture_windows(self) -> Image.Image:
+        img = self._capture_windows_dxgi()
+        if img is not None:
+            return img
         try:
             import mss  # type: ignore
 
@@ -418,10 +462,10 @@ class RealRuntime(Runtime):
                 self._thread_local.mss = mss_obj
             mon = mss_obj.monitors[1] if len(mss_obj.monitors) > 1 else mss_obj.monitors[0]
             shot = mss_obj.grab(mon)
-            # Let Pillow unpack BGRX in native code. The fourth byte is not reliable alpha.
+            # Let Pillow unpack BGRX directly from the buffer without a 33 MB bytes() copy.
             bgra = getattr(shot, "bgra", None)
             if isinstance(bgra, (bytes, bytearray, memoryview)):
-                return Image.frombytes("RGB", shot.size, bytes(bgra), "raw", "BGRX")
+                return Image.frombuffer("RGB", shot.size, bgra, "raw", "BGRX", 0, 1)
             return Image.frombytes("RGB", shot.size, shot.rgb)
         except Exception:  # noqa: BLE001
             return ImageGrab.grab().convert("RGB")
@@ -1346,3 +1390,13 @@ class RealRuntime(Runtime):
         if self._overlay is not None:
             self._overlay.close()
             self._overlay = None
+        dxcam_lock = getattr(self, "_dxcam_lock", None)
+        if dxcam_lock is not None:
+            with dxcam_lock:
+                cam = getattr(self, "_dxcam", None)
+                self._dxcam = None
+                if cam is not None:
+                    try:
+                        cam.release()
+                    except Exception:  # noqa: BLE001
+                        pass

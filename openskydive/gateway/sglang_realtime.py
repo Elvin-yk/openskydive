@@ -40,6 +40,7 @@ from collections import deque
 import io
 import json
 import math
+import os
 import re
 import time
 from typing import Any, AsyncIterator
@@ -101,64 +102,44 @@ _CMD_PATTERN = (
 )
 SGLANG_COMPACT_REGEX = rf"(think:\s+[^\n]+\n)?{_CMD_PATTERN}(\n{_CMD_PATTERN})?"
 
-SGLANG_JSON_NORM1000_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
-You see the current desktop screenshot and your previous text steps.
-Reply with exactly ONE JSON object and nothing else:
-{"thought": "<1 concise sentence>", "message": "<short user update or empty>", "actions": [{...}]}
+SGLANG_JSON_NORM1000_SYSTEM_PROMPT = """You are OpenSkydive, a fast real-time desktop agent.
+Reply with ONE JSON object only:
+{"thought":"<max 8 words>","message":"<brief or empty>","actions":[{...}]}
 
-Batching (important for speed & reliability):
-- Put 1 to 4 deterministic ordered actions in "actions" when you know the next steps (e.g. click address bar -> type URL -> press enter, or open_app -> wait).
-- Stop the batch whenever you need to see the updated screen before deciding the next click.
+Batch 1-4 deterministic ordered actions in "actions" when safe (e.g. click input -> type -> enter). Stop batch when you need a fresh screenshot.
+Coordinates: ALL (x,y,to_x,to_y) MUST be normalized ints in [0, 1000] x [0, 1000] (top-left=(0,0), center=(500,500)). NEVER output raw pixels.
 
-Coordinate system:
-- ALL coordinates (x, y, to_x, to_y) MUST be normalized integers in [0, 1000] x [0, 1000] (origin top-left; (0,0) is top-left, (1000,1000) is bottom-right, (500,500) is center). NEVER output raw screen pixels.
-
-Action objects:
-- {"type":"open_app","text":"<AppName or URL>"}  (launch or switch to an app/URL directly)
-- {"type":"click","x":int,"y":int,"label":"<what you click>"}
-- {"type":"double_click","x":int,"y":int,"label":"..."}
-- {"type":"right_click","x":int,"y":int,"label":"..."}
-- {"type":"move","x":int,"y":int}
-- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
-- {"type":"scroll","x":int,"y":int,"amount":int}  (positive scrolls DOWN, negative scrolls UP; use 3..6 or -3..-6)
-- {"type":"type","text":"..."}
-- {"type":"key","keys":"ctrl+s"}  (e.g. "enter", "ctrl+l", "alt+tab", "alt+f4", "win")
-- {"type":"wait","duration_ms":int}
-- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
-- {"type":"ask","text":"..."}
-- {"type":"done","text":"..."}
-
-Rules:
-- Keep "thought" brief (1 sentence).
-- NEVER click blindly if the user's request is garbled, incomplete, conversational, or ambiguous — reply with [{"type":"ask","text":"<brief question>"}] or [{"type":"done","text":"<brief reply>"}] WITHOUT clicking anything.
-- Aim at the EXACT geometric center of the target icon/button/link in [0, 1000] space and always include a concise "label".
-- Prefer "open_app" or keyboard shortcuts (ctrl+l, alt+f4, ctrl+t, enter) over fragile clicks.
-- If "open_app" fails because a game/site/tool is NOT a local installed app (e.g. 2048, GitHub), open or focus the browser (ctrl+l) and navigate/search there instead.
-- Return [{"type":"done","text":"..."}] as soon as the requested goal is achieved on screen."""
-
-SGLANG_JSON_PIXELS_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
-You see the current desktop screenshot and your previous text steps. You may also receive the user's instruction as a spoken audio clip.
-Reply with exactly ONE JSON object and nothing else:
-{"thought": "<1 concise sentence>", "message": "<short user update or empty>", "actions": [{...}]}
-
-Action objects (image pixel coordinates matching the screenshot resolution, origin top-left):
+Actions:
 - {"type":"open_app","text":"<AppName or URL>"}
-- {"type":"click","x":int,"y":int,"label":"<what you click>"}
-- {"type":"double_click","x":int,"y":int,"label":"..."}
-- {"type":"right_click","x":int,"y":int,"label":"..."}
+- {"type":"click"|"double_click"|"right_click","x":int,"y":int,"label":"<target>"}
 - {"type":"move","x":int,"y":int}
 - {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
-- {"type":"scroll","x":int,"y":int,"amount":int}  (positive scrolls DOWN, negative scrolls UP; use 3..6 or -3..-6)
+- {"type":"scroll","x":int,"y":int,"amount":int} (positive=DOWN, negative=UP; 3..6 or -3..-6)
 - {"type":"type","text":"..."}
-- {"type":"key","keys":"ctrl+s"}
+- {"type":"key","keys":"ctrl+l"} (enter, ctrl+l, alt+tab, alt+f4, win, up, down, left, right)
 - {"type":"wait","duration_ms":int}
 - {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
 - {"type":"ask","text":"..."}
 - {"type":"done","text":"..."}
 
 Rules:
-- Keep "thought" brief (1 sentence). Batch 1-4 deterministic steps in "actions" when safe.
-- NEVER click blindly if the user's request is garbled or ambiguous — return [{"type":"ask","text":"..."}].
+- Keep "thought" ultra-short (<= 8 words).
+- NEVER click blindly if the request is garbled, incomplete, or ambiguous: return [{"type":"ask","text":"..."}] or [{"type":"done","text":"..."}].
+- Aim at the exact geometric center of the target icon/button/link and include "label".
+- Prefer "open_app" or keyboard shortcuts (ctrl+l, enter, arrow keys, alt+f4) over fragile clicks.
+- If "open_app" fails for a web app/game (e.g. 2048, GitHub), use the browser (ctrl+l) to navigate/search instead.
+- Return [{"type":"done","text":"..."}] as soon as the goal is visible on screen."""
+
+SGLANG_JSON_PIXELS_SYSTEM_PROMPT = """You are OpenSkydive, a fast real-time desktop agent.
+Reply with ONE JSON object only:
+{"thought":"<max 8 words>","message":"<brief or empty>","actions":[{...}]}
+
+Batch 1-4 deterministic steps in "actions" when safe. Use image pixel coordinates matching the screenshot resolution (origin top-left).
+Actions: open_app, click, double_click, right_click, move, drag, scroll (3..6 / -3..-6), type, key, wait, annotate, ask, done.
+
+Rules:
+- Keep "thought" ultra-short (<= 8 words).
+- NEVER click blindly if the request is garbled or ambiguous: return [{"type":"ask","text":"..."}].
 - Prefer "open_app" or keyboard shortcuts when reliable.
 - Return [{"type":"done","text":"..."}] as soon as the task is complete."""
 
@@ -489,8 +470,11 @@ class SGLangRealtimeSession(AdapterSession):
         self._session_user_messages: list[str] = []
         # Text-only multi-turn memory (Opensky pattern): strips old images so vision VRAM
         # stays O(1), while retaining the model's prior Thought + Action continuity across turns.
+        # Kept compact (max 3 recent turns) and cleared on repeat-loop / new user instructions
+        # so smaller VLMs never get stuck in an autoregressive copy-paste loop.
         self._text_turn_history: list[dict[str, Any]] = []
-        self._max_text_history_turns = 6
+        self._max_text_history_turns = 3
+        self._last_turn_thumb: bytes | None = None
 
         # Continuous media state (memory only).
         self._latest_frame: FramePacket | None = None
@@ -565,6 +549,7 @@ class SGLangRealtimeSession(AdapterSession):
         self._messages = [{"role": "system", "content": self._system_prompt}]
         self._text_turn_history.clear()
         self._session_user_messages.clear()
+        self._last_turn_thumb = None
         self._turns_in_radix = 0
         if self._http is not None and not self._http.closed:
             try:
@@ -625,6 +610,24 @@ class SGLangRealtimeSession(AdapterSession):
                 self._messages[0] = {"role": "system", "content": self._system_prompt}
         return self._resolved_coord_space
 
+    @staticmethod
+    def _frame_thumb(frame: FramePacket) -> bytes | None:
+        """Compute a tiny 32x18 grayscale signature (<0.5 ms) to detect visually unchanged screens."""
+        try:
+            from io import BytesIO
+            from PIL import Image
+
+            with Image.open(BytesIO(frame.data)) as im:
+                return im.convert("L").resize((32, 18), Image.NEAREST).tobytes()
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _thumb_mean_diff(a: bytes | None, b: bytes | None) -> float | None:
+        if not a or not b or len(a) != len(b):
+            return None
+        return sum(abs(x - y) for x, y in zip(a, b)) / float(len(a))
+
     def _build_user_message(
         self,
         *,
@@ -637,6 +640,7 @@ class SGLangRealtimeSession(AdapterSession):
         active_window: str = "",
         is_real_desktop: bool = False,
         repeat_warning: str = "",
+        screen_unchanged: bool = False,
         coord_space: str = "pixels",
     ) -> dict[str, Any]:
         if self.fmt == "ui-tars":
@@ -703,6 +707,10 @@ class SGLangRealtimeSession(AdapterSession):
                 lines.append(f"Screen size: {frame.width}x{frame.height} pixels.")
             if active_window:
                 lines.append(f"Active window: {active_window}")
+                if "openskydive" in active_window.lower():
+                    lines.append("Note: OpenSkydive HUD currently has focus; click the target app window or use open_app.")
+            if screen_unchanged and history_lines:
+                lines.append("Notice: The screen looks UNCHANGED after your previous action (it had no visible effect).")
             if self.fmt == "json":
                 if coord_space == "norm1000":
                     lines.append("Output x, y in normalized [0, 1000] coordinates (NOT raw pixels).")
@@ -719,10 +727,11 @@ class SGLangRealtimeSession(AdapterSession):
                 lines.append(f"Custom instructions: {self.cfg.instructions.strip()}")
             if history_lines:
                 lines.append("Previous steps:")
-                lines.extend(f"- {h}" for h in history_lines[-10:])
+                lines.extend(f"- {h}" for h in history_lines[-8:])
             if user_messages:
-                lines.append("New instructions from the user (highest priority):")
-                lines.extend(f"- {m}" for m in user_messages[-4:])
+                lines.append(f"Latest user instruction (HIGHEST PRIORITY — OBEY THIS NOW): {user_messages[-1]}")
+                if len(user_messages) > 1:
+                    lines.append("Earlier user messages: " + " | ".join(user_messages[:-1][-3:]))
 
         if repeat_warning:
             lines.append(repeat_warning)
@@ -776,7 +785,7 @@ class SGLangRealtimeSession(AdapterSession):
 
     def _build_payload(self, messages: list[dict[str, Any]], *, temperature: float = 0.0) -> dict[str, Any]:
         is_compact = self.fmt == "compact"
-        max_tok = 48 if is_compact else (128 if self.fmt == "ui-tars" else 384)
+        max_tok = 48 if is_compact else (128 if self.fmt == "ui-tars" else 320)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -932,10 +941,13 @@ class SGLangRealtimeSession(AdapterSession):
             rebased = True
 
         is_incremental = use_stateful and self._turns_in_radix > 0
+        has_new_user_msg = False
         for raw_um in req.user_messages:
             um = str(raw_um).strip()
-            if um and (not self._session_user_messages or self._session_user_messages[-1] != um):
-                self._session_user_messages.append(um)
+            if um:
+                has_new_user_msg = True
+                if not self._session_user_messages or self._session_user_messages[-1] != um:
+                    self._session_user_messages.append(um)
         # In stateful Radix mode only send the incremental new messages; in single-turn
         # mode pass the accumulated session user instructions so the model never forgets
         # what the user clarified in earlier turns.
@@ -946,6 +958,18 @@ class SGLangRealtimeSession(AdapterSession):
         mode_name = str(req.metadata.get("mode") or self.cfg.metadata.get("mode") or "").lower()
         is_real_desktop = mode_name == "real"
         repeat_warning = self._detect_repeat_warning(list(req.history))
+
+        cur_thumb = self._frame_thumb(frame)
+        thumb_diff = self._thumb_mean_diff(self._last_turn_thumb, cur_thumb)
+        self._last_turn_thumb = cur_thumb
+        screen_unchanged = bool(thumb_diff is not None and thumb_diff < 1.5 and req.history)
+
+        # Break autoregressive in-context repetition traps on smaller VLMs: if the model
+        # is repeating itself or the user issued a fresh mid-task command, flush old
+        # assistant JSON echoes so the model evaluates the CURRENT screenshot freshly.
+        if repeat_warning or has_new_user_msg:
+            self._text_turn_history.clear()
+
         user_msg = self._build_user_message(
             is_incremental=is_incremental,
             frame=frame,
@@ -956,6 +980,7 @@ class SGLangRealtimeSession(AdapterSession):
             active_window=active_window,
             is_real_desktop=is_real_desktop,
             repeat_warning=repeat_warning,
+            screen_unchanged=screen_unchanged,
             coord_space=coord_space,
         )
 
@@ -1324,6 +1349,10 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         self.route = route
         self.profiles = profiles
         self.priority = priority
+        max_w_env = (os.environ.get("OPENSKYDIVE_SGLANG_MAX_FRAME_WIDTH") or "").strip()
+        default_max_w = 1280
+        if max_w_env.isdigit() and 640 <= int(max_w_env) <= 2560:
+            default_max_w = int(max_w_env)
         self._caps = AdapterCapabilities(
             vision=True,
             streaming_actions=True,
@@ -1331,7 +1360,7 @@ class SGLangRealtimeAdapter(InferenceAdapter):
             audio=audio,
             coordinate_space=COORDINATE_SPACE,
             max_fps=max(1, min(10, int(max_fps or 8))),
-            max_frame_width=1440 if self.format == "json" else 1280,
+            max_frame_width=default_max_w,
             modes=("step", "realtime"),
         )
 

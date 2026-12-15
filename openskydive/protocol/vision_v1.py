@@ -94,12 +94,14 @@ def encode_frame_message(
         raise ProtocolError(INVALID_FRAME, "screen_size dimensions must be positive")
 
     t0 = time.perf_counter()
-    rgb = image.convert("RGB")
+    rgb = image if image.mode == "RGB" else image.convert("RGB")
     if max_width > 0 and rgb.width > max_width:
         scale = max_width / float(rgb.width)
         target_w = max_width
         target_h = max(1, int(round(rgb.height * scale)))
-        rgb = rgb.resize((target_w, target_h), Image.BILINEAR)
+        # BOX area-averaging is both faster than BILINEAR on 4K downscales and avoids
+        # thin-stroke text aliasing on Chinese/small UI labels.
+        rgb = rgb.resize((target_w, target_h), Image.BOX)
 
     check_aspect_ratio(rgb.width, rgb.height, screen_w, screen_h)
 
