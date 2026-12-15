@@ -271,6 +271,11 @@ python training/import_agent_trajectories.py --format procua \
 python training/check_dataset.py training/data/agentnet_sample training/data/procua_sample
 ```
 
+- GroundCUA preserves the evaluation rows and excludes training rows with
+  byte-identical evaluation JPEGs, including duplicates under other source IDs.
+  Convert both splits together so the importer can compare them. Check
+  `overlapping_train_rows_removed` in `meta.json`. Use `--allow-eval-overlap`
+  to reproduce a historical split. Visually similar frames can still occur.
 - GroundCUA's optional `--unique-instructions` checks every valid annotation
   on a screenshot before applying the element limit. It excludes instructions
   that identify several distinct resized boxes and keeps one copy of identical

@@ -89,6 +89,30 @@ def test_groundcua_importer_builds_click_grounding_dataset(tmp_path):
     assert not errors
 
 
+def test_groundcua_keeps_eval_images_out_of_training_across_source_ids(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    ann = raw / "data" / "App"
+    ann.mkdir(parents=True)
+    # Same picture with different source names before and after the eval file.
+    for name in ("aa", "bb", "cc", "dd"):
+        make_png(raw / "images" / "App" / f"{name}.png", size=(500 if name == "dd" else 400, 300))
+        (ann / f"{name}.json").write_text(json.dumps([
+            {"bbox": [1, 2, 30, 40], "category": "Button", "text": name}
+        ]), encoding="utf-8")
+    monkeypatch.setattr("import_groundcua.split_for", lambda tid, ratio: "eval" if tid.endswith("_bb") else "train")
+    out, old = tmp_path / "out", tmp_path / "legacy"
+    meta = convert_groundcua(raw, out)
+    legacy = convert_groundcua(raw, old, allow_eval_overlap=True)
+    assert meta["overlapping_images_found"] == 1
+    assert meta["overlapping_train_rows_removed"] == 2
+    assert meta["train"] == meta["eval"] == 1
+    assert legacy["train"] == 3 and legacy["overlapping_train_rows_removed"] == 0
+    assert legacy["overlapping_train_rows_found"] == 2
+    assert (out / "eval.jsonl").read_bytes() == (old / "eval.jsonl").read_bytes()
+    train = json.loads((out / "train.jsonl").read_text(encoding="utf-8"))
+    assert train["task_id"].endswith("_dd")
+
+
 def test_groundcua_unique_checks_unsampled_targets_and_preserves_ids(tmp_path):
     raw = tmp_path / "raw"
     make_png(raw / "images" / "App" / "shot.png")

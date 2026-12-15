@@ -92,6 +92,7 @@ def convert_groundcua(
     eval_ratio: float = 0.15,
     seed: int = 0,
     unique_instructions: bool = False,
+    allow_eval_overlap: bool = False,
 ) -> dict[str, Any]:
     raw_dir = Path(raw_dir)
     out_dir = Path(out_dir)
@@ -242,6 +243,14 @@ def convert_groundcua(
         if processed % 25 == 0:
             log(f"groundcua: images={processed} train={len(train)} eval={len(eval_rows)}")
 
+    # Different source IDs can become byte-identical after resizing and JPEG
+    # encoding. load_and_save names each file by the encoded content digest.
+    # Keep the held-out sample and its IDs stable, regardless of traversal order.
+    eval_images = {row["image"] for row in eval_rows}
+    shared = {row["image"] for row in train} & eval_images
+    overlapping_rows = sum(row["image"] in shared for row in train)
+    if shared and not allow_eval_overlap:
+        train = [row for row in train if row["image"] not in shared]
     meta = {
         "source": "ServiceNow/GroundCUA",
         "license": "MIT",
@@ -254,6 +263,9 @@ def convert_groundcua(
         "images_missing_file": skipped_no_image,
         "ambiguous_annotations_skipped": ambiguous_rows,
         "duplicate_annotations_skipped": duplicate_rows,
+        "overlapping_images_found": len(shared),
+        "overlapping_train_rows_found": overlapping_rows,
+        "overlapping_train_rows_removed": 0 if allow_eval_overlap else overlapping_rows,
         "platforms": platforms_seen,
         "config": {
             "max_images": max_images,
@@ -262,6 +274,7 @@ def convert_groundcua(
             "eval_ratio": eval_ratio,
             "seed": seed,
             "unique_instructions": unique_instructions,
+            "allow_eval_overlap": allow_eval_overlap,
             "platforms": sorted(platforms) if platforms else [],
         },
     }
@@ -280,6 +293,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--eval-ratio", type=float, default=0.15)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
+        "--allow-eval-overlap", action="store_true",
+        help="Reproduce historical splits that kept training screenshots identical to evaluation JPEGs.",
+    )
+    parser.add_argument(
         "--unique-instructions", action="store_true",
         help="Before sampling, drop instructions with multiple resized boxes on a screenshot and deduplicate identical targets.",
     )
@@ -295,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
         eval_ratio=args.eval_ratio,
         seed=args.seed,
         unique_instructions=args.unique_instructions,
+        allow_eval_overlap=args.allow_eval_overlap,
     )
     print(json.dumps({k: meta[k] for k in ("train", "eval", "images_processed", "images_skipped", "images_missing_file", "platforms")}, ensure_ascii=False))
     return 0
