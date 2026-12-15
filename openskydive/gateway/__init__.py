@@ -13,6 +13,7 @@ from .adapters import (
     build_default_registry,
 )
 from .deepseek_realtime import DeepSeekRealtimeSimAdapter
+from .local_realtime import LocalVllmRealtimeAdapter, LocalVllmRealtimeSession
 from .server import GatewayServer, create_gateway_app, mount_gateway
 
 __all__ = [
@@ -21,6 +22,8 @@ __all__ = [
     "AdapterRegistry",
     "AdapterSession",
     "DeepSeekRealtimeSimAdapter",
+    "LocalVllmRealtimeAdapter",
+    "LocalVllmRealtimeSession",
     "GatewayServer",
     "InferenceAdapter",
     "RealtimeProviderAdapter",

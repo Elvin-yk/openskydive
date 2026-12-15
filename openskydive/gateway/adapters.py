@@ -575,6 +575,58 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
             )
         return registry
 
+    if settings.l2_base_url:
+        from .local_realtime import LocalVllmRealtimeAdapter
+
+        registry.register(
+            LocalVllmRealtimeAdapter(
+                model=settings.l2_model or "local-omni",
+                base_url=settings.l2_base_url,
+                api_key=settings.effective_l2_api_key or "local",
+                format=settings.l2_format,
+                max_fps=max(2, min(10, int(settings.fps or 4))),
+                profiles=("auto", "realtime", "low-latency", "balanced", "local-realtime", "vllm"),
+                priority=12,
+            )
+        )
+
+    if settings.provider in {"gemini", "openai"} and settings.effective_api_key:
+        from ..providers.base import ACTION_SCHEMA_DOC
+        from ..providers.realtime import GeminiLiveSession, OpenAIRealtimeSession
+
+        provider_name = settings.provider
+
+        def _native_factory(cfg: SessionConfig) -> Any:
+            prompt = "\n".join(
+                [
+                    f"Task: {cfg.task}",
+                    cfg.instructions,
+                    "",
+                    ACTION_SCHEMA_DOC,
+                    "Reply with ONE JSON action object and no extra text.",
+                ]
+            )
+            if provider_name == "gemini":
+                return GeminiLiveSession(
+                    model=settings.effective_model,
+                    api_key=settings.effective_api_key,
+                    instructions=prompt,
+                )
+            model = settings.effective_model
+            if "realtime" not in model.lower():
+                model = "gpt-realtime"
+            return OpenAIRealtimeSession(model=model, api_key=settings.effective_api_key, instructions=prompt)
+
+        registry.register(
+            RealtimeProviderAdapter(
+                route=f"native-{provider_name}-realtime",
+                session_factory=_native_factory,
+                profiles=("realtime", "native-realtime"),
+                priority=8,
+                max_fps=8,
+            )
+        )
+
     route_alias = f"primary-{settings.provider}"
 
     def make_primary() -> Provider:

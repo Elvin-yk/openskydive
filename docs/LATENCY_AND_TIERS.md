@@ -346,7 +346,7 @@ wsl -d <distro> -- bash -lc 'uv venv /root/vllm-env --python 3.12 &&   uv pip in
 python training/export_merged_l2.py --model training/cache/Qwen2.5-Omni-3B   --adapter training/outputs/qwen25-omni-3b-compact   --output training/outputs/qwen25-omni-3b-compact-thinker-fp16 --dtype fp16
 
 # 2) Serve with vLLM (inside WSL/Linux; see training/serve_l2_vllm.sh)
-vllm serve <model_dir> --served-model-name local-omni --dtype float16   --max-model-len 2048 --gpu-memory-utilization 0.82 --max-num-seqs 2   --port 8000 --host 0.0.0.0 --disable-log-requests   --mm-processor-kwargs '{"max_pixels": 65536, "min_pixels": 4096}'   --limit-mm-per-prompt '{"image": 2}'
+vllm serve <model_dir> --served-model-name local-omni --dtype float16   --max-model-len 2048 --gpu-memory-utilization 0.82 --max-num-seqs 2   --port 8000 --host 0.0.0.0 --disable-log-requests   --mm-processor-kwargs '{"max_pixels": 65536, "min_pixels": 4096}'   --limit-mm-per-prompt '{"image": 2, "audio": 1}'    # audio input needs: uv pip install 'vllm[audio]'
 
 # 3) OpenSkydive settings (UI or PUT /api/settings)
 #    tier_mode="auto" (or "L1"), l2_base_url="http://127.0.0.1:8000/v1",
