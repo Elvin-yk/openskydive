@@ -6,6 +6,7 @@ import math
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +21,62 @@ import train_grpo  # noqa: E402
 def test_grpo_never_substitutes_a_missing_task_file(tmp_path):
     with pytest.raises(FileNotFoundError):
         train_grpo.load_tasks(tmp_path / "missing", n_tasks=6, seed=0, max_episode_steps=6)
+
+
+def test_grpo_equal_rewards_have_no_optimizer_step(tmp_path):
+    stats = train_grpo.grpo_update(
+        rollouts=[({"steps": [{"parse_ok": True}]}, 0.0)],
+        model=None, processor=None, optimizer=None, scheduler=None, scaler=None,
+        args=SimpleNamespace(smoke_force_update=False), work_dir=tmp_path, device=None, dtype=None,
+    )
+    assert not stats["updated"] and stats["valid_turns"] == 0
+    assert stats["parse_rate"] == 1.0
+
+
+def test_grpo_skips_nonfinite_updates_and_averages_only_valid_turns(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(train_grpo, "torch", torch)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    args = SimpleNamespace(smoke_force_update=False, compact=True, clip_eps=0.2, kl_coef=0.0)
+
+    class TinyPolicy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scores = torch.nn.Parameter(torch.zeros(2, device=device))
+
+        def forward(self, input_ids, attention_mask):
+            return SimpleNamespace(logits=self.scores.expand(1, input_ids.shape[1], 2))
+
+    def prompt(*args, **kwargs):
+        ids = torch.ones((1, 1), dtype=torch.long, device=device)
+        return {"input_ids": ids, "attention_mask": ids}
+
+    monkeypatch.setattr(train_grpo, "encode_prompt", prompt)
+    model = TinyPolicy()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1)
+    scaler = torch.amp.GradScaler("cuda") if device.type == "cuda" else None
+    initial_epoch = scheduler.last_epoch
+    good = {"record": {"task": "test"}, "parse_ok": True, "completion_ids": torch.tensor([[1]]),
+            "old_logprobs": torch.tensor([[-math.log(2)]])}
+    bad = dict(good, old_logprobs=torch.tensor([[float("nan")]]))
+
+    def update(*steps):
+        return train_grpo.grpo_update(
+            rollouts=[({"steps": steps}, 1.0)], model=model, processor=None, optimizer=optimizer,
+            scheduler=scheduler, scaler=scaler, args=args, work_dir=tmp_path, device=device, dtype=torch.float32,
+        )
+
+    assert not update(bad)["updated"]
+    hook = model.scores.register_hook(lambda grad: torch.full_like(grad, float("inf")))
+    assert not update(good)["updated"]
+    hook.remove()
+    assert scheduler.last_epoch == initial_epoch and model.scores.tolist() == [0, 0]
+    assert not model.training and model.scores.grad is None
+    stats = update(bad, good)
+    assert stats["updated"] and stats["valid_turns"] == 1 and stats["loss"] == -1.0
+    assert scheduler.last_epoch == initial_epoch + 1
+    assert model.scores.tolist() == pytest.approx([-0.05, 0.05])
 
 
 def test_grpo_cleanup_owns_only_its_scratch_directory(tmp_path):

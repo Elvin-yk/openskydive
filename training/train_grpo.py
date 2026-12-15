@@ -339,41 +339,39 @@ def grpo_update(
 ) -> dict[str, Any]:
     """One GRPO optimizer step over collected rollout turns (gradient accumulation)."""
     turns: list[tuple[float, dict[str, Any]]] = []
+    sampled = parsed = 0
     for rollout, advantage in rollouts:
         for step in rollout["steps"]:
+            sampled += 1
+            parsed += bool(step.get("parse_ok"))
             if abs(float(advantage)) > 1e-8 or args.smoke_force_update:
                 turns.append((float(advantage), step))
     stats: dict[str, Any] = {
         "turns": len(turns),
+        "valid_turns": 0,
         "updated": False,
         "loss": 0.0,
         "policy_loss": 0.0,
         "kl": 0.0,
         "ratio_mean": 1.0,
         "clip_fraction": 0.0,
-        "parse_rate": 0.0,
+        "parse_rate": round(parsed / max(1, sampled), 4),
     }
     if not turns:
+        stats["skip_reason"] = "no_active_turns"
         return stats
-    parse_rate = sum(1 for _, step in turns if step.get("parse_ok")) / len(turns)
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    total_loss = 0.0
-    total_policy_loss = 0.0
-    total_kl = 0.0
-    total_ratio = 0.0
-    total_clip = 0.0
+    totals = torch.zeros(5, device=device, dtype=torch.float32)
+    valid = 0
     for advantage, step in turns:
         completion_ids = step["completion_ids"].to(device)
         prompt_inputs = encode_prompt(
             processor, step["record"], work_dir, compact=args.compact, device=device, dtype=dtype
         )
         batch, plen, clen = extend_inputs(prompt_inputs, completion_ids)
-        try:
-            outputs = model(**batch)
-            new_lp = completion_logprobs(outputs.logits, completion_ids, plen, clen)
-        except torch.cuda.OutOfMemoryError:
-            raise
+        outputs = model(**batch)
+        new_lp = completion_logprobs(outputs.logits, completion_ids, plen, clen)
         old_lp = step["old_logprobs"].to(device)
         # Numerical stability: clamp log-ratio before exponentiation.
         log_ratio = torch.clamp(new_lp - old_lp, min=-20.0, max=20.0)
@@ -392,44 +390,50 @@ def grpo_update(
             loss = loss + float(args.kl_coef) * kl_value
         if not torch.isfinite(loss):
             log(f"warn: non-finite GRPO loss at task {step['record'].get('task')!r}, skipping turn")
-            del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss
+            del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, batch, prompt_inputs
             continue
         scaled = loss / float(len(turns))
         if scaler is not None:
             scaler.scale(scaled).backward()
         else:
             scaled.backward()
+        valid += 1
         with torch.no_grad():
-            total_loss += float(loss.detach().item())
-            total_policy_loss += float(policy_loss.detach().item())
-            total_kl += float(kl_value.detach().item())
-            total_ratio += float(ratio.detach().mean().item())
             clipped = (ratio < 1.0 - args.clip_eps) | (ratio > 1.0 + args.clip_eps)
-            total_clip += float(clipped.float().mean().item())
+            totals += torch.stack((loss, policy_loss, kl_value, ratio.mean(), clipped.float().mean()))
         del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, batch, prompt_inputs
-    if scaler is not None:
-        scaler.unscale_(optimizer)
-    torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-    if scaler is not None:
-        scaler.step(optimizer)
-        scaler.update()
-    else:
-        optimizer.step()
-    scheduler.step()
-    optimizer.zero_grad(set_to_none=True)
-    model.eval()
-    stats.update(
-        {
-            "updated": True,
-            "loss": round(total_loss / len(turns), 6),
-            "policy_loss": round(total_policy_loss / len(turns), 6),
-            "kl": round(total_kl / len(turns), 6),
-            "ratio_mean": round(total_ratio / len(turns), 6),
-            "clip_fraction": round(total_clip / len(turns), 6),
-            "parse_rate": round(parse_rate, 4),
-        }
-    )
-    return stats
+
+    stats["valid_turns"] = valid
+    try:
+        params = [p for p in model.parameters() if p.requires_grad and p.grad is not None]
+        if not valid or not params:
+            stats["skip_reason"] = "no_finite_loss" if not valid else "no_gradients"
+            return stats
+        metrics = ("loss", "policy_loss", "kl", "ratio_mean", "clip_fraction")
+        stats.update({k: round(v, 6) for k, v in zip(metrics, (totals / valid).tolist())})
+        if scaler is not None:
+            scaler.unscale_(optimizer)
+        if valid != len(turns):
+            # Undo dilution by turns skipped before backward.
+            for p in params:
+                p.grad.mul_(len(turns) / valid)
+        norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
+        if not torch.isfinite(norm):
+            if scaler is not None:
+                scaler.update()
+            stats["skip_reason"] = "nonfinite_gradients"
+            return stats
+        if scaler is not None:
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            optimizer.step()
+        scheduler.step()
+        stats["updated"] = True
+        return stats
+    finally:
+        optimizer.zero_grad(set_to_none=True)
+        model.eval()
 
 
 @contextmanager
@@ -565,7 +569,7 @@ async def _train(
     all_rewards: list[float] = []
     all_success: list[bool] = []
     iteration_rows: list[dict[str, Any]] = []
-    global_turns = 0
+    global_turns = optimizer_steps = 0
     start = time.time()
 
     for iteration in range(int(args.iterations)):
@@ -615,7 +619,11 @@ async def _train(
             log("CUDA out of memory during GRPO update — clearing cache and returning")
             torch.cuda.empty_cache()
             return 3
-        global_turns += int(stats.get("turns", 0))
+        if stats["updated"]:
+            optimizer_steps += 1
+            global_turns += stats["valid_turns"]
+        else:
+            log(f"skipping optimizer and scheduler: {stats['skip_reason']}")
         el = time.time() - start
         row = {
             "iteration": iteration + 1,
@@ -652,7 +660,7 @@ async def _train(
     except Exception:  # noqa: BLE001
         pass
     summary = {
-        "status": "ok",
+        "status": "ok" if optimizer_steps else "no_updates",
         "stage": "grpo",
         "method": "deepseek-grpo",
         "base_model": args.model,
@@ -672,7 +680,7 @@ async def _train(
         "temperature": args.temperature,
         "max_new_tokens": args.max_new_tokens,
         "image_max_pixels": args.image_max_pixels,
-        "optimizer_steps": args.iterations,
+        "optimizer_steps": optimizer_steps,
         "update_turns": global_turns,
         "rollouts": len(all_success),
         "successes": sum(1 for x in all_success if x),

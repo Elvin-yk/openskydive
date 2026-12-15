@@ -405,6 +405,11 @@ SFT export keeps failed actions in the history of later steps and skips them
 as targets. With `--sft-eval-ratio`, identical instructions stay in one split,
 including repeated tasks generated with different seeds.
 
+The GRPO summary counts actual `optimizer_steps` and `update_turns` separately
+from requested iterations. Skipped iterations record `skip_reason` in the log
+and leave the learning-rate schedule unchanged. A run with no updates reports
+`status: no_updates`.
+
 ---
 
 ## 4. Evaluation
