@@ -8,12 +8,29 @@ layer. An independent open alternative inspired by OpenAI's Skydive (announced
 [![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](pyproject.toml)
+[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Model-openskydive--omni--3b--lora--v2-yellow)](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
+[![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat&logo=github)](https://github.com/wr-web/openskydive/stargazers)
 [![Status](https://img.shields.io/badge/status-alpha-f59e0b.svg)](#limitations--roadmap)
 
 > Independent open-source project. Not affiliated with, endorsed by, or
 > sponsored by OpenAI. “Skydive” is used only to identify the product we studied.
 
-![OpenSkydive web console running the virtual demo desktop](assets/screenshot-demo.png)
+## Demo
+
+![OpenSkydive demo: write a note, approve a message send, annotate a photo, deny a permanent delete](assets/demo.gif)
+
+[**▶ Watch the 36 s demo in full quality (MP4)**](assets/demo.mp4)
+
+The demo runs entirely on the zero-permission **virtual desktop**
+(`python -m openskydive demo`) — no API key, no screen-recording permission:
+
+1. **Write a note** — live screen stream, streaming action timeline and the agent typing into Notes.
+2. **Send a message** — the two-tier safety layer pauses for human approval before clicking Send.
+3. **Annotate the photo** — a labelled circle is drawn as an on-screen overlay.
+4. **Delete a file** — permanent deletion triggers another approval prompt; deny it and the agent adapts and stops cleanly.
+
+Static screenshot: [assets/screenshot-demo.png](assets/screenshot-demo.png) ·
+approval modal: [assets/screenshot-approval.png](assets/screenshot-approval.png)
 
 ## Why this exists
 
@@ -113,23 +130,30 @@ python -m openskydive version
 
 ## Architecture at a glance
 
+```mermaid
+flowchart LR
+    UI["Browser console<br/>live screen · canvas overlay<br/>timeline · approval modal<br/>settings · voice"]
+    API["aiohttp server<br/>REST + WebSocket hub<br/>JPEG frame loop (1–15 fps)"]
+    subgraph Engine["AgentEngine"]
+        direction LR
+        E1["PlanContext → streaming provider<br/>→ incremental JSON parser"]
+        E2["TwoTierSafety<br/>tier-1 heuristic + tier-2 monitor"]
+        E3["execute · confirm · ask · done"]
+        E1 --> E2 --> E3
+    end
+    Providers["Providers<br/>OpenAI-compat · Anthropic · Gemini · Mock"]
+    Runtimes["Runtimes<br/>VirtualDesktop · RealRuntime<br/>Win32 SendInput/mss/Tk · macOS/Linux"]
+    Store[("SQLite store<br/>sessions · events · memories · usage")]
+
+    UI <-->|"WS JSON + PCM16 audio"| API
+    API --> Engine
+    Engine --> Providers
+    Engine --> Runtimes
+    Engine --> Store
+    API --> Store
 ```
-Browser console (live screen · canvas overlay · timeline · approval · settings · voice)
-        │  WebSocket JSON + binary PCM16
-        ▼
-aiohttp server (REST + WS hub + frame loop)  ──►  Static web/ (zero build step)
-        │  engine events
-        ▼
-AgentEngine: capture → PlanContext → streaming provider → incremental JSON parser
-             → TwoTierSafety → confirm / execute / ask / done
-        │                                  │
-        ▼                                  ▼
-Providers (OpenAI-compat / Anthropic /    Runtimes (VirtualRuntime · RealRuntime:
-Gemini / Mock)                             Win32 SendInput/mss/Tk · macOS/Linux tools)
-        │
-        ▼
-SQLite store (sessions · events · memories · usage; no frames or audio on disk)
-```
+
+Static console assets (`openskydive/web/`) are served with zero build step.
 
 - Full component/wire-protocol reference: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Safety model and threat assumptions: [docs/SAFETY.md](docs/SAFETY.md)
@@ -204,7 +228,7 @@ metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 115 unit/integration tests
+python -m pytest                 # 117 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 
@@ -225,7 +249,7 @@ openskydive/
   docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING
   tests/              pytest suite
   benchmarks/         committed benchmark report
-  assets/             screenshots
+  assets/             demo video/GIF and screenshots
 ```
 
 ## Limitations & roadmap
