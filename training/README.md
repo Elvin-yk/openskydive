@@ -294,6 +294,13 @@ training/.venv-train/Scripts/python.exe training/train_lora.py \
   `--keep-frozen-towers` now matches its help and the default. Older versions
   accidentally enabled both towers with this flag. Use `--tower-lora both`
   to reproduce that adapter scope.
+- To include Qwen visual attention as well, use `--tower-lora vision-attn`.
+  Some Transformers versions name these layers `q`, `k`, `v` or `qkv` and
+  `proj`, so the standard projection suffixes only match the visual MLP.
+  This SFT option keeps audio frozen, restricts extra targets to attention
+  layers in the visual tower, and fails if none match. The summary's
+  `vision_attention_params` is part of the vision count. Compare with
+  `vision` and `none` under the same conditions before changing a deployment.
 - Add `--include-chunks` to train on batched action-chunk records too;
   `build_messages()` automatically adds `prev_image` and the chunk prompt when
   the record carries them.

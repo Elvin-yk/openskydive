@@ -35,7 +35,7 @@ if sys.platform == "win32":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapter_metadata import save_adapter  # noqa: E402
 from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
-from omni_lora import add_tower_options, lora_targets, trainable_by_branch  # noqa: E402
+from omni_lora import add_tower_options, lora_targets, trainable_by_branch, vision_attention_params  # noqa: E402
 from optimizer_step import apply_gradients, build_cosine_scheduler  # noqa: E402
 from openskydive.omni_images import configure_image_pixels, image_grid_info  # noqa: E402
 
@@ -285,8 +285,10 @@ def main() -> int:
         model.to(device)
     model.train()
     branches = trainable_by_branch(model, args.tower_lora)
+    attention_params = vision_attention_params(model)
     trainable = sum(branches.values())
     log(f"trainable parameters by branch: {branches}")
+    log(f"trainable visual attention parameters (included in vision): {attention_params:,}")
     total_params = sum(p.numel() for p in model.parameters())
     log(f"trainable params: {trainable:,} / {total_params:,} ({100 * trainable / total_params:.3f}%)")
 
@@ -424,6 +426,7 @@ def main() -> int:
         "trainable_params": trainable,
         "tower_lora": args.tower_lora,
         "trainable_by_branch": branches,
+        "vision_attention_params": attention_params,
         "total_params": total_params,
         "loss_first": round(first_loss, 4) if first_loss is not None else None,
         "loss_last": round(last_loss, 4) if last_loss is not None else None,
