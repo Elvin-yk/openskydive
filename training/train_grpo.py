@@ -52,7 +52,10 @@ for _path in (REPO_ROOT, TRAINING_DIR):
 
 from omni_common import build_messages  # noqa: E402
 from omni_lora import lora_targets, trainable_by_branch  # noqa: E402
-from optimizer_step import apply_gradients  # noqa: E402
+from optimizer_step import apply_gradients, build_cosine_scheduler  # noqa: E402
+from check_dataset import geometry_error  # noqa: E402
+from grpo_sampler import AdaptiveTaskSampler  # noqa: E402
+from train_monitor import LiveTrainingMonitor  # noqa: E402
 from openskydive.actions import ActionError, parse_plans  # noqa: E402
 from openskydive.compact import parse_compact_commands  # noqa: E402
 from openskydive.json_stream import JsonObjectStream  # noqa: E402
@@ -67,7 +70,6 @@ try:
     from transformers import (  # noqa: E402
         Qwen2_5OmniProcessor,
         Qwen2_5OmniThinkerForConditionalGeneration,
-        get_cosine_schedule_with_warmup,
     )
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
@@ -104,19 +106,34 @@ def clipped_surrogate_scalar(ratio: float, advantage: float, clip_eps: float) ->
 
 
 def parse_model_action(raw_text: str, screen_size: tuple[int, int], *, compact: bool) -> dict[str, Any] | None:
-    """Parse one model completion into an action dict (or None on failure)."""
+    """Parse one model completion into an action dict (or None on failure).
+
+    Coordinates are parsed *without* clamping and validated against the model
+    frame exactly like ``eval_real_l2.py`` / dataset geometry checks; an
+    out-of-frame action is rejected instead of being silently pinned to the
+    screen edge.
+    """
     text = (raw_text or "").strip()
     if not text:
         return None
+    width, height = int(screen_size[0]), int(screen_size[1])
     try:
         if compact:
-            actions = parse_compact_commands(text, int(screen_size[0]), int(screen_size[1]))
-            return actions[0].to_dict() if actions else None
-        objects = JsonObjectStream().feed(text)
-        if not objects:
+            actions = parse_compact_commands(text, None, None)
+            if not actions:
+                return None
+            action = actions[0]
+        else:
+            objects = JsonObjectStream().feed(text)
+            if not objects:
+                return None
+            plans = parse_plans(objects[0], None, None)
+            if not plans:
+                return None
+            action = plans[0].action
+        if geometry_error(action, width, height):
             return None
-        plans = parse_plans(objects[0], int(screen_size[0]), int(screen_size[1]))
-        return plans[0].action.to_dict() if plans else None
+        return action.to_dict()
     except ActionError:
         return None
 
@@ -236,6 +253,15 @@ async def collect_group(
         max_steps=min(int(task.max_steps), int(args.max_episode_steps)),
         initial_state=dict(task.initial_state),
     )
+    # During rollouts we only need forward/generate; disabling gradient
+    # checkpointing lets KV caching work (use_cache=True), substantially
+    # speeding up multi-turn generation. Re-enabled before grpo_update.
+    base_model = model.get_base_model() if hasattr(model, "get_base_model") else model
+    had_gc = bool(getattr(base_model, "is_gradient_checkpointing", False))
+    if had_gc and hasattr(base_model, "gradient_checkpointing_disable"):
+        base_model.gradient_checkpointing_disable()
+    prev_use_cache = bool(getattr(model.config, "use_cache", False))
+    model.config.use_cache = True
     model.eval()
     for gi in range(max(1, int(group_size))):
         env = VerifiableDesktopEnv(max_steps=task_copy.max_steps)
@@ -281,7 +307,10 @@ async def collect_group(
                 if completion_ids.shape[1] == 0:
                     completion_ids = torch.full((1, 1), pad_id or 0, dtype=torch.long, device=device)
                 raw_text = processor.batch_decode(completion_ids.detach().cpu(), skip_special_tokens=True)[0].strip()
-                old_lp = forward_logprobs(model, prompt_inputs, completion_ids).detach().cpu()
+                # One optimizer step is taken per collected batch, so the policy
+                # is unchanged during grpo_update; its on-policy log-probs are
+                # computed there (ratio=1) instead of a redundant forward pass.
+                old_lp = None
                 ref_lp = None
                 if float(args.kl_coef) > 0.0:
                     model.eval()
@@ -328,6 +357,12 @@ async def collect_group(
             }
         )
     advantages = group_advantages(rewards, eps=float(args.adv_eps))
+    model.config.use_cache = prev_use_cache
+    if had_gc and hasattr(base_model, "gradient_checkpointing_enable"):
+        if getattr(args, "load_in_4bit", False):
+            base_model.gradient_checkpointing_enable()
+        else:
+            base_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     return rollouts, rewards, advantages
 
 
@@ -379,7 +414,8 @@ def grpo_update(
         batch, plen, clen = extend_inputs(prompt_inputs, completion_ids)
         outputs = model(**batch)
         new_lp = completion_logprobs(outputs.logits, completion_ids, plen, clen)
-        old_lp = step["old_logprobs"].to(device)
+        old_raw = step.get("old_logprobs")
+        old_lp = new_lp.detach() if old_raw is None else old_raw.to(device)
         # Numerical stability: clamp log-ratio before exponentiation.
         log_ratio = torch.clamp(new_lp - old_lp, min=-20.0, max=20.0)
         ratio = torch.exp(log_ratio)
@@ -414,8 +450,10 @@ def grpo_update(
     if valid:
         metrics = ("loss", "policy_loss", "kl", "ratio_mean", "clip_fraction")
         stats.update({k: round(v, 6) for k, v in zip(metrics, (totals / valid).tolist())})
+    used_lr = float(optimizer.param_groups[0]["lr"]) if optimizer.param_groups else 0.0
     reason = apply_gradients(optimizer, scheduler, scaler, valid=valid, divisor=len(turns))
     model.eval()
+    stats["lr"] = round(used_lr, 10)
     stats["updated"] = reason is None
     if reason:
         stats["skip_reason"] = reason
@@ -534,11 +572,7 @@ async def _train(
     log(f"trainable params: {trainable:,} / {total_params:,} ({100 * trainable / total_params:.3f}%)")
 
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.0)
-    scheduler = get_cosine_schedule_with_warmup(
-        optimizer,
-        num_warmup_steps=max(1, int(args.iterations * 0.05)),
-        num_training_steps=max(1, int(args.iterations)),
-    )
+    scheduler = build_cosine_scheduler(optimizer, total_steps=max(1, int(args.iterations)))
     scaler = torch.amp.GradScaler("cuda") if args.dtype == "fp16" else None
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -546,36 +580,76 @@ async def _train(
     results_path.parent.mkdir(parents=True, exist_ok=True)
     log_path = out_dir / "grpo_log.jsonl"
     log_path.write_text("", encoding="utf-8")
+    sampler = AdaptiveTaskSampler(
+        tasks,
+        seed=args.seed,
+        strategy=getattr(args, "sampler", "adaptive"),
+        focus="balanced",
+    )
+    monitor: LiveTrainingMonitor | None = None
+    if getattr(args, "monitor", True):
+        monitor = LiveTrainingMonitor(
+            status_path=out_dir / "monitor_status.json",
+            alerts_path=out_dir / "monitor_alerts.jsonl",
+            control_path=out_dir / "monitor_control.json",
+            interval=float(getattr(args, "monitor_interval", 1.0)),
+        )
+        monitor.start()
+        log(f"live monitor thread started -> {out_dir / 'monitor_status.json'}")
 
     all_rewards: list[float] = []
     all_success: list[bool] = []
     iteration_rows: list[dict[str, Any]] = []
+    saved_checkpoints: list[str] = []
     global_turns = optimizer_steps = 0
     start = time.time()
 
+    base_temperature = float(args.temperature)
     for iteration in range(int(args.iterations)):
         rng = random.Random(args.seed + iteration)
-        indices = list(range(len(tasks)))
-        rng.shuffle(indices)
-        batch_indices = [indices[i % len(indices)] for i in range(min(int(args.tasks_per_iter), len(indices)))]
+        control = monitor.control() if monitor is not None else {}
+        if control.get("sampler_focus"):
+            sampler.set_focus(str(control["sampler_focus"]))
+        effective_temperature = min(1.4, max(0.2, base_temperature * (1.0 + float(control.get("temperature_boost", 0.0) or 0.0))))
+        iter_args = argparse.Namespace(**vars(args))
+        iter_args.temperature = effective_temperature
+        selected = sampler.select(int(args.tasks_per_iter), iteration=iteration)
+        batch_indices = [idx for idx, _ in selected]
+        selected_ids = [task.task_id for _, task in selected]
         rollout_adv_pairs: list[tuple[dict[str, Any], float]] = []
         iter_rewards: list[float] = []
         iter_success = 0
         iter_rollouts = 0
-        for idx in batch_indices:
-            task = tasks[idx]
+        task_stats: list[dict[str, Any]] = []
+        for idx, task in selected:
             rollouts, rewards, advantages = await collect_group(
                 task=task,
                 group_size=args.group_size,
                 model=model,
                 processor=processor,
-                args=args,
+                args=iter_args,
                 work_dir=work_dir,
                 image_cache=image_cache,
                 device=device,
                 dtype=dtype,
                 seed=args.seed + iteration * 1009 + idx,
                 first_image_batch=first_image_batch,
+            )
+            task_successes = [bool(r["success"]) for r in rollouts]
+            sampler.update(task.task_id, rewards, task_successes, iteration=iteration)
+            mean_r = sum(rewards) / max(1, len(rewards))
+            std_r = math.sqrt(sum((r - mean_r) ** 2 for r in rewards) / max(1, len(rewards)))
+            task_stats.append(
+                {
+                    "task_id": task.task_id,
+                    "category": task.category,
+                    "rewards": [round(float(r), 4) for r in rewards],
+                    "success_rate": round(sum(task_successes) / max(1, len(task_successes)), 4),
+                    "reward_mean": round(mean_r, 4),
+                    "reward_std": round(std_r, 4),
+                    "advantages": [round(float(a), 4) for a in advantages],
+                    "status": sampler.status(task.task_id),
+                }
             )
             iter_rewards.extend(rewards)
             all_rewards.extend(rewards)
@@ -592,13 +666,15 @@ async def _train(
                 optimizer=optimizer,
                 scheduler=scheduler,
                 scaler=scaler,
-                args=args,
+                args=iter_args,
                 work_dir=work_dir,
                 device=device,
                 dtype=dtype,
             )
         except torch.cuda.OutOfMemoryError:
             log("CUDA out of memory during GRPO update — clearing cache and returning")
+            if monitor is not None:
+                monitor.stop_without_finish(error="CUDA out of memory during GRPO update")
             torch.cuda.empty_cache()
             return 3
         if stats["updated"]:
@@ -622,8 +698,20 @@ async def _train(
                 4,
             ),
             "grpo": stats,
+            "lr": stats.get("lr"),
             "elapsed_s": round(el, 1),
             "max_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2),
+            "temperature": round(effective_temperature, 3),
+            "control": control,
+            "task_stats": task_stats,
+            "selected_task_ids": selected_ids,
+        }
+        sampler_snapshot = sampler.summary()
+        row["sampler"] = {
+            "strategy": sampler.strategy,
+            "focus": sampler.focus,
+            "status_counts": sampler_snapshot["status_counts"],
+            "selected": selected_ids,
         }
         iteration_rows.append(row)
         with log_path.open("a", encoding="utf-8") as f:
@@ -632,9 +720,31 @@ async def _train(
             f"grpo iter {iteration + 1}/{args.iterations} "
             f"succ={row['success_rate']:.2f} reward={row['mean_reward']:.3f}±{row['reward_std']:.3f} "
             f"turns={stats.get('turns', 0)} loss={stats.get('loss', 0):.4f} ratio={stats.get('ratio_mean', 1):.3f} "
-            f"kl={stats.get('kl', 0):.4f} elapsed={row['elapsed_s']:.0f}s vram={row['max_vram_gb']:.1f}GB"
+            f"kl={stats.get('kl', 0):.4f} lr={stats.get('lr', args.lr):.2e} temp={effective_temperature:.2f} "
+            f"elapsed={row['elapsed_s']:.0f}s vram={row['max_vram_gb']:.1f}GB"
         )
+        if monitor is not None:
+            live = monitor.publish(row)
+            if live.get("alerts"):
+                log(f"monitor alerts: {', '.join(a['code'] for a in live['alerts'])}; control={live.get('control')}")
+            if live.get("recommendations"):
+                log(f"monitor recommends: {'; '.join(live['recommendations'])}")
+        if args.save_every and (iteration + 1) % args.save_every == 0 and iteration + 1 < args.iterations:
+            ckpt_dir = out_dir / f"iter_{iteration + 1}"
+            model.save_pretrained(ckpt_dir)
+            try:
+                processor.save_pretrained(ckpt_dir)
+            except Exception:  # noqa: BLE001
+                pass
+            saved_checkpoints.append(str(ckpt_dir))
+            log(f"saved intermediate GRPO checkpoint -> {ckpt_dir}")
 
+    if monitor is not None:
+        monitor.stop_monitoring()
+    sampler_summary = sampler.summary()
+    (out_dir / "sampler_summary.json").write_text(
+        json.dumps(sampler_summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     log(f"saving GRPO LoRA adapter -> {out_dir}")
     model.save_pretrained(out_dir)
     try:
@@ -676,7 +786,16 @@ async def _train(
         "elapsed_s": round(time.time() - start, 1),
         "max_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2),
         "output_dir": str(out_dir),
+        "checkpoints": saved_checkpoints,
         "work_dir": str(work_dir),
+        "sampler": {
+            "strategy": sampler.strategy,
+            "focus": sampler.focus,
+            "status_counts": sampler_summary["status_counts"],
+            "category_counts": sampler_summary["category_counts"],
+            "task_stats": sampler_summary["task_stats"],
+        },
+        "monitor": monitor.summary() if monitor is not None else None,
     }
     results_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     log(json.dumps({k: v for k, v in summary.items() if k != "iterations_log"}, ensure_ascii=False))
@@ -710,6 +829,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--load-in-4bit", action="store_true")
     parser.add_argument("--work-dir", default="", help="Parent for per-run scratch space, or image root with --keep-work-dir")
     parser.add_argument("--keep-work-dir", action="store_true", help="Keep rollout images after training")
+    parser.add_argument("--save-every", type=int, default=0, help="Save intermediate LoRA checkpoints every N iterations (0 = final only)")
+    parser.add_argument("--sampler", choices=["adaptive", "round_robin", "random"], default="adaptive",
+                        help="Task sampler: adaptive learning-zone sampler, round_robin, or legacy random")
+    parser.add_argument("--monitor", action=argparse.BooleanOptionalAction, default=True,
+                        help="Run the concurrent live training monitor thread (default: enabled)")
+    parser.add_argument("--monitor-interval", type=float, default=1.0,
+                        help="Seconds between live monitor thread health checks")
     parser.add_argument("--output", default=str(TRAINING_DIR / "outputs" / "qwen25-omni-3b-grpo"))
     parser.add_argument("--results", default=str(TRAINING_DIR / "results" / "grpo_train_summary.json"))
     parser.add_argument(

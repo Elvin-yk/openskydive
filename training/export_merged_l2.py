@@ -37,9 +37,13 @@ def main(argv: list[str] | None = None) -> int:
     from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
 
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from openskydive.gateway.local_omni import _load_peft_adapter
-
     dtype = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[args.dtype]
+    load_peft_adapter = None
+    try:
+        from openskydive.gateway.local_omni import _load_peft_adapter as load_peft_adapter
+    except Exception:  # noqa: BLE001 - gateway extras (aiohttp) may be absent in training venv
+        load_peft_adapter = None
+
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -47,7 +51,12 @@ def main(argv: list[str] | None = None) -> int:
     base = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
         args.model, dtype=dtype, attn_implementation="sdpa", low_cpu_mem_usage=True
     )
-    model = _load_peft_adapter(base, args.adapter).merge_and_unload()
+    if load_peft_adapter is not None:
+        model = load_peft_adapter(base, args.adapter).merge_and_unload()
+    else:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(base, args.adapter).merge_and_unload()
     model.save_pretrained(out, safe_serialization=True)
     proc.save_pretrained(out)
     cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))

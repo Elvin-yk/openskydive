@@ -276,6 +276,40 @@ Implementation notes (`training/train_grpo.py`):
 - GPU smoke-tested on RTX 5060 Ti 16 GB: bf16 3B, 10.2 GB peak VRAM,
   `grpo iter 1/1 … turns=2 loss=0.0000 ratio=1.000 kl=0.0000` with a valid
   adapter save.
+- **adaptive sampler** (`--sampler adaptive`, `training/grpo_sampler.py`):
+  prioritizes tasks in the learning zone using sliding-window success rate and
+  reward variance, downweights all-success/stuck tasks, balances categories;
+  `--sampler round_robin|random` remain available.
+- **dense staged rewards + subtasks** (`training/rl_env.py`): stage progress
+  for opening the right app, focusing compose, draft prefix, file selection,
+  annotation shape/location, plus a spatial closeness bonus (`0.12 *
+  exp(-dist/220)`) so all-failure groups still have advantage variance;
+  `generate_curriculum_tasks()` / `rl_env.py --export ... --curriculum` build
+  a 40-task subtask+full-task pool (`messages_compose`,
+  `message_draft_exact`, `file_selected` verifiers).
+- **live monitor + automatic control** (`training/train_monitor.py`,
+  `--monitor` default on): daemon thread writes `monitor_status.json`,
+  `monitor_alerts.jsonl`, `monitor_control.json` every `--monitor-interval`
+  seconds; detects low reward variance, skipped updates, parse drops, KL
+  blow-ups, non-finite gradients, VRAM pressure, curriculum starvation and
+  stale heartbeat. The trainer applies control recommendations next iteration
+  (higher sampling temperature + variance-focused sampler on low signal; lower
+  temperature on KL/parse issues). External watcher:
+  `python training/train_monitor.py --watch out/grpo_log.jsonl --status ...`.
+- **rollout speed**: checkpointing is disabled during generation so KV cache
+  is used, and on-policy log-probs are computed directly in `grpo_update`
+  (one optimizer step per batch); this cuts per-iteration rollout time.
+- Example fixed RL run:
+
+```bash
+python training/rl_env.py --export training/data/rl_curriculum.jsonl --curriculum --seed 7
+python training/train_grpo.py   --model training/outputs/qwen25-omni-3b-compact-v2-thinker-fp16   --compact --tasks training/data/rl_curriculum.jsonl   --group-size 4 --tasks-per-iter 2 --iterations 24 --max-episode-steps 4   --temperature 0.9 --top-p 0.95 --max-new-tokens 16   --clip-eps 0.2 --kl-coef 0.04 --lr 5e-5 --sampler adaptive --monitor   --image-max-pixels 65536 --save-every 8   --output training/outputs/qwen25-omni-3b-grpo-curriculum   --results training/results/grpo_curriculum_summary.json
+```
+
+Monitoring artifacts (`monitor_status.json`, `monitor_alerts.jsonl`,
+`monitor_control.json`, `sampler_summary.json`) are written into the output
+directory alongside `grpo_log.jsonl`; see `docs/V3_EXPERIMENTS.md` §7 for the
+first two monitored iterations and evaluation results.
 
 ### 3.5 Post-train loop and gates
 

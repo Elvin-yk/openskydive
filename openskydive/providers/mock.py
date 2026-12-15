@@ -91,6 +91,40 @@ class MockProvider(Provider):
                     return done(f"{title} is open.")
                 return click(*targets[f"icon:{app}"], label=f"{title} app icon")
 
+        # ---- Curriculum subtasks (draft/select/compose) -----------------------
+        if any(k in t for k in ("without sending", "but do not send", "不要发送")) and (
+            "message" in t or "消息" in task
+        ):
+            if active != "messages":
+                return click(*targets["icon:messages"], label="Messages app icon")
+            if focus != "messages:compose":
+                return click(*targets["messages:compose"], label="Message compose box")
+            if not ok_actions("type"):
+                body = extract_text(task, "Draft message")
+                return {"action": {"type": "type", "text": body}, "thought": "Draft the message.", "message": ""}
+            return done("Drafted the message without sending it.")
+
+        if (
+            ("messages" in t and any(k in t for k in ("focus", "compose", "message box", "输入框")))
+            or ("消息" in task and "输入框" in task)
+        ) and not any(k in t for k in MESSAGE_WORDS if k not in ("message", "消息")):
+            if active != "messages":
+                return click(*targets["icon:messages"], label="Messages app icon")
+            if focus != "messages:compose":
+                return click(*targets["messages:compose"], label="Message compose box")
+            return done("Message compose box is focused.")
+
+        if ("files" in t or "文件" in task) and any(k in t for k in ("select", "click on the file", "选中")):
+            mentioned = re.search(r"[\w\-.]+(?:\.(?:md|csv|png|jpg|jpeg|txt|pdf|docx|xlsx))", task, flags=re.I)
+            target = mentioned.group(0) if mentioned else "roadmap.md"
+            if active != "files":
+                return click(*targets["icon:files"], label="Files app icon")
+            if state.get("selected_file") != target:
+                row = (targets.get("files:rows") or {}).get(target)
+                if row is not None:
+                    return click(*row, label=f"Select file {target}")
+            return done(f"Selected {target}.")
+
         # Commands inside a note or message are literal payload, even if the
         # payload contains higher-priority words such as "star" or "send".
         prefix = re.split(r'[:："“]', t, maxsplit=1)[0]

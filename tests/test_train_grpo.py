@@ -76,6 +76,8 @@ def test_grpo_skips_nonfinite_updates_and_averages_only_valid_turns(tmp_path, mo
     stats = update(bad, good)
     assert stats["updated"] and stats["valid_turns"] == 1 and stats["loss"] == -1.0
     assert scheduler.last_epoch == initial_epoch + 1
+    assert stats["lr"] == pytest.approx(0.1)
+    assert scheduler.get_last_lr()[0] == pytest.approx(0.01)
     assert model.scores.tolist() == pytest.approx([-0.05, 0.05])
 
 
@@ -119,6 +121,14 @@ def test_parse_model_action_compact_and_json():
     action = train_grpo.parse_model_action("click 76 124 Notes app icon\n", (1280, 800), compact=True)
     assert action == {"type": "click", "x": 76, "y": 124, "label": "Notes app icon"}
     assert train_grpo.parse_model_action("not a command", (1280, 800), compact=True) is None
+    # Out-of-frame coordinates must be rejected, never clamped, matching eval_real_l2.
+    assert train_grpo.parse_model_action("click 1400 100 Notes", (1280, 800), compact=True) is None
+    assert train_grpo.parse_model_action("click -1 100 Notes", (1280, 800), compact=True) is None
+    assert train_grpo.parse_model_action("click 1280 799 Notes", (1280, 800), compact=True) is None
+    assert train_grpo.parse_model_action("click 1279 799 Notes", (1280, 800), compact=True) is not None
+    assert train_grpo.parse_model_action(
+        '{"action":{"type":"click","x":1400,"y":100,"label":"Notes"}}', (1280, 800), compact=False
+    ) is None
     json_action = train_grpo.parse_model_action(
         '{"thought":"t","action":{"type":"click","x":10,"y":20,"label":"Save"}}',
         (1280, 800),

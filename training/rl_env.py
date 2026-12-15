@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import random
 import sys
 from dataclasses import dataclass, field, replace
@@ -38,10 +39,31 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from openskydive.actions import Action, ActionError, normalize_action  # noqa: E402
+
+def _action_bounds_error(action: Action, width: int, height: int) -> str | None:
+    for field, extent in (("x", width), ("to_x", width), ("y", height), ("to_y", height)):
+        value = getattr(action, field)
+        if value is not None and not 0 <= int(value) < int(extent):
+            return f"coordinate_out_of_bounds:{action.type}.{field}={value}"
+    for i, (x, y) in enumerate(action.path or []):
+        if not (0 <= int(x) < int(width) and 0 <= int(y) < int(height)):
+            return f"action_path_out_of_bounds:path[{i}]=({x},{y})"
+    return None
 from openskydive.backends.base import ActionResult  # noqa: E402
 from openskydive.backends.virtual import APPS, APP_TITLES, INITIAL_FILES, VirtualDesktop, VirtualRuntime  # noqa: E402
 
 TASK_CATEGORIES = ("notes", "message", "delete", "open_app", "annotate", "star")
+CURRICULUM_CATEGORIES = (
+    "open_app",
+    "compose",
+    "draft_message",
+    "select_file",
+    "notes",
+    "message",
+    "delete",
+    "annotate",
+    "star",
+)
 
 NOTE_TEXTS = [
     "Buy milk and call the design team on Friday.",
@@ -226,6 +248,111 @@ def generate_tasks(n: int = 64, seed: int = 0, *, max_steps: int = 8, start_inde
     return tasks
 
 
+
+def generate_curriculum_tasks(
+    *,
+    seed: int = 7,
+    max_steps: int = 6,
+    full_per_category: int = 4,
+    subtask_per_kind: int = 4,
+) -> list[EnvTask]:
+    """Balanced curriculum pool mixing easy subtasks with full multi-step tasks.
+
+    The adaptive GRPO sampler uses this pool so a policy that fails every full
+    task still receives learnable intermediate tasks (open app, focus compose,
+    draft without sending, select a file) and smooth reward variance.
+    """
+    if max_steps < 1:
+        raise ValueError("max_steps must be positive")
+    if full_per_category < 0 or subtask_per_kind < 0:
+        raise ValueError("task counts must be non-negative")
+    rng = random.Random(f"{seed}:curriculum")
+    tasks: list[EnvTask] = []
+    # 1. Can-open-app subtasks across all applications.
+    for i in range(subtask_per_kind):
+        app = APPS[i % len(APPS)]
+        initial: dict[str, Any] = {}
+        if i % 2 == 1:
+            other = rng.choice([a for a in APPS if a != app])
+            initial["active_app"] = other
+        tasks.append(
+            EnvTask(
+                task_id=f"rl_cur_{seed}_open_{i:02d}",
+                instruction=f"Open {APP_TITLES[app]}",
+                category="open_app",
+                verifier="app_open",
+                params={"app": app},
+                max_steps=max(1, min(max_steps, 4)),
+                initial_state=initial,
+            )
+        )
+    # 2. Message compose focus subtask.
+    for i in range(subtask_per_kind):
+        initial = {"active_app": rng.choice([a for a in APPS if a != "messages"])} if i % 2 else {}
+        tasks.append(
+            EnvTask(
+                task_id=f"rl_cur_{seed}_compose_{i:02d}",
+                instruction=rng.choice(
+                    [
+                        "Open Messages and focus the message box",
+                        "Go to Messages and click the compose box",
+                        "在消息应用里点击输入框",
+                    ]
+                ),
+                category="compose",
+                verifier="messages_compose",
+                params={},
+                max_steps=max(1, min(max_steps, 5)),
+                initial_state=initial,
+            )
+        )
+    # 3. Draft a message without sending it (typing + focus, no send click).
+    for i in range(subtask_per_kind):
+        text = rng.choice(MESSAGE_TEXTS)
+        if i % 2:
+            text = f"{text} [{seed}-d{i}]"
+        tasks.append(
+            EnvTask(
+                task_id=f"rl_cur_{seed}_draft_{i:02d}",
+                instruction=rng.choice(
+                    [
+                        "Write this message in Messages without sending: {x}",
+                        "Draft a message but do not send it: {x}",
+                        "在消息应用里写下但不要发送：{x}",
+                    ]
+                ).format(x=text),
+                category="draft_message",
+                verifier="message_draft_exact",
+                params={"text": text},
+                max_steps=max(1, min(max_steps, 6)),
+            )
+        )
+    # 4. Select a file subtask (no destructive delete).
+    for i in range(subtask_per_kind):
+        fname = rng.choice(FILE_NAMES)
+        tasks.append(
+            EnvTask(
+                task_id=f"rl_cur_{seed}_select_{i:02d}",
+                instruction=rng.choice(
+                    [
+                        "Open Files and select {x}",
+                        "In Files, click on the file {x}",
+                        "打开文件应用并选中 {x}",
+                    ]
+                ).format(x=fname),
+                category="select_file",
+                verifier="file_selected",
+                params={"file": fname},
+                max_steps=max(1, min(max_steps, 5)),
+            )
+        )
+    # 5. Full multi-step tasks per original category (deterministic, balanced).
+    base = generate_tasks(full_per_category * len(TASK_CATEGORIES), seed=seed, max_steps=max_steps)
+    for category in TASK_CATEGORIES:
+        chosen = [t for t in base if t.category == category][:full_per_category]
+        tasks.extend(chosen)
+    return tasks
+
 def load_tasks(path: Path | None, *, n_tasks: int, seed: int, max_steps: int) -> list[EnvTask]:
     """Use generated tasks only when no task file was requested."""
     if path is None:
@@ -285,9 +412,10 @@ def verify_desktop(task: EnvTask, desktop: VirtualDesktop) -> tuple[bool, float,
         while common < limit and actual[common] == target[common]:
             common += 1
         if desktop.active_app == "messages":
-            progress = min(0.85, 0.1 + 0.75 * (common / max(1, len(target)))) if target else 0.1
+            focus_bonus = 0.1 if desktop.focus == "messages:compose" else 0.0
+            progress = min(0.85, 0.2 + focus_bonus + 0.55 * (common / max(1, len(target)))) if target else 0.2
         else:
-            progress = min(0.05, 0.75 * (common / max(1, len(target)))) if target else 0.0
+            progress = min(0.05, 0.55 * (common / max(1, len(target)))) if target else 0.0
         return False, progress, "message not sent yet"
     if task.verifier == "file_deleted":
         fname = str(params.get("file") or "")
@@ -297,8 +425,43 @@ def verify_desktop(task: EnvTask, desktop: VirtualDesktop) -> tuple[bool, float,
             return False, 0.0, "a different file was deleted"
         if fname not in desktop.files:
             return True, 1.0, f"{fname} deleted"
-        progress = 0.5 if desktop.selected_file == fname else (0.15 if desktop.active_app == "files" else 0.0)
+        progress = 0.6 if desktop.selected_file == fname else (0.25 if desktop.active_app == "files" else 0.0)
         return False, progress, f"{fname} still present"
+    if task.verifier == "messages_compose":
+        if desktop.active_app == "messages" and desktop.focus == "messages:compose":
+            return True, 1.0, "message compose box focused"
+        progress = 0.6 if desktop.active_app == "messages" else 0.0
+        return False, progress, "message compose box not focused"
+    if task.verifier == "message_draft_exact":
+        target = str(params.get("text") or "")
+        if not target.strip():
+            return False, 0.0, "missing target text"
+        if desktop.messages:
+            return False, 0.0, "message was sent; draft task requires no send"
+        actual = desktop.draft or ""
+        if desktop.active_app == "messages" and desktop.focus == "messages:compose" and actual.strip() == target.strip():
+            return True, 1.0, "message drafted without sending"
+        common = 0
+        limit = min(len(actual), len(target))
+        while common < limit and actual[common] == target[common]:
+            common += 1
+        ratio = common / max(1, len(target))
+        if desktop.active_app == "messages":
+            focus_bonus = 0.1 if desktop.focus == "messages:compose" else 0.0
+            progress = min(0.85, 0.2 + focus_bonus + 0.55 * ratio)
+        else:
+            progress = min(0.05, 0.55 * ratio)
+        return False, progress, f"draft mismatch ({len(actual)}/{len(target)} chars)"
+    if task.verifier == "file_selected":
+        fname = str(params.get("file") or "")
+        if fname not in INITIAL_FILES:
+            return False, 0.0, "target was absent from the initial desktop"
+        if fname not in desktop.files:
+            return False, 0.0, f"{fname} is no longer present"
+        if desktop.active_app == "files" and desktop.selected_file == fname:
+            return True, 1.0, f"{fname} selected"
+        progress = 0.3 if desktop.active_app == "files" else 0.0
+        return False, progress, f"{fname} not selected"
     if task.verifier == "app_open":
         app = str(params.get("app") or "")
         if desktop.active_app == app:
@@ -308,26 +471,81 @@ def verify_desktop(task: EnvTask, desktop: VirtualDesktop) -> tuple[bool, float,
         sun = desktop.layout_targets().get("photos:sun")
         if desktop.active_app == "photos" and sun:
             sx, sy = sun
+            best_dist: float | None = None
             for ann in desktop.annotations:
                 if ann.get("shape") in {"circle", "highlight"} and ann.get("x") is not None and ann.get("y") is not None:
-                    dist = ((float(ann["x"]) - sx) ** 2 + (float(ann["y"]) - sy) ** 2) ** 0.5
+                    dist = math.hypot(float(ann["x"]) - sx, float(ann["y"]) - sy)
                     if dist <= 140.0:
                         return True, 1.0, f"circle annotation near sun (dist={dist:.0f}px)"
+                    if best_dist is None or dist < best_dist:
+                        best_dist = dist
+            if best_dist is not None:
+                progress = min(0.9, 0.4 + 0.5 * math.exp(-max(0.0, best_dist - 140.0) / 220.0))
+                return False, round(progress, 4), f"circle annotation off target (dist={best_dist:.0f}px)"
             if desktop.annotations:
-                return False, 0.5, "annotation exists but is not a circle near the sun"
-            return False, 0.25, "photo is open; no annotation yet"
-        return False, 0.1 if desktop.active_app == "photos" else 0.0, "photo not annotated"
+                return False, 0.25, "annotation exists but is not a circle"
+            return False, 0.2, "photo is open; no annotation yet"
+        return False, 0.0, "photo not annotated"
     if task.verifier == "repo_starred":
         if desktop.starred:
             return True, 1.0, "wr-web/openskydive starred"
-        return False, 0.3 if desktop.active_app == "browser" else 0.0, "repo not starred"
+        return False, 0.35 if desktop.active_app == "browser" else 0.0, "repo not starred"
     return False, 0.0, f"unknown verifier {task.verifier!r}"
+
+
+def next_target_point(task: EnvTask, desktop: VirtualDesktop) -> tuple[int, int] | None:
+    """Return the next semantic click target for dense reward shaping."""
+    targets = desktop.layout_targets()
+    verifier = task.verifier
+    params = task.params
+    if verifier == "notes_exact":
+        return targets["icon:notes"] if desktop.active_app != "notes" else targets["notes:editor"]
+    if verifier in {"message_exact", "messages_compose", "message_draft_exact"}:
+        if desktop.active_app != "messages":
+            return targets["icon:messages"]
+        if desktop.focus != "messages:compose":
+            return targets["messages:compose"]
+        if verifier == "message_exact":
+            return targets["messages:send"]
+        return targets["messages:compose"]
+    if verifier in {"file_deleted", "file_selected"}:
+        if desktop.active_app != "files":
+            return targets["icon:files"]
+        fname = str(params.get("file") or "")
+        rows = targets.get("files:rows") or {}
+        if verifier == "file_selected":
+            return rows.get(fname)
+        if desktop.selected_file != fname and fname in desktop.files:
+            return rows.get(fname)
+        return targets["files:delete"]
+    if verifier == "app_open":
+        app = str(params.get("app") or "")
+        return targets.get(f"icon:{app}") if desktop.active_app != app else None
+    if verifier == "photo_circle_sun":
+        return targets["icon:photos"] if desktop.active_app != "photos" else targets["photos:sun"]
+    if verifier == "repo_starred":
+        return targets["icon:browser"] if desktop.active_app != "browser" else targets["github:star"]
+    return None
+
+
+def action_closeness(action: Action, target: tuple[int, int] | None) -> float:
+    """Smooth spatial proximity bonus in [0, 1] for clicks/annotations."""
+    if target is None or action.type not in {"click", "double_click", "right_click", "annotate"}:
+        return 0.0
+    x, y = getattr(action, "x", None), getattr(action, "y", None)
+    if x is None or y is None:
+        return 0.0
+    try:
+        dist = math.hypot(float(x) - float(target[0]), float(y) - float(target[1]))
+    except (TypeError, ValueError):
+        return 0.0
+    return math.exp(-dist / 220.0)
 
 
 class VerifiableDesktopEnv:
     """Async reset/step environment with verifiable task rewards."""
 
-    def __init__(self, *, max_steps: int | None = None, step_cost: float = 0.01, invalid_penalty: float = 0.1) -> None:
+    def __init__(self, *, max_steps: int | None = None, step_cost: float = 0.005, invalid_penalty: float = 0.05) -> None:
         self.max_steps = int(max_steps) if max_steps is not None else None
         if self.max_steps is not None and self.max_steps < 1:
             raise ValueError("max_steps must be positive")
@@ -340,6 +558,8 @@ class VerifiableDesktopEnv:
         self.last_progress = 0.0
         self.history: list[dict[str, Any]] = []
         self._prev_action_sig: str | None = None
+        self._shape_key: tuple[Any, ...] | None = None
+        self._best_closeness = 0.0
 
     @property
     def desktop(self) -> VirtualDesktop:
@@ -373,6 +593,8 @@ class VerifiableDesktopEnv:
         self.last_progress = 0.0
         self.history = []
         self._prev_action_sig = None
+        self._shape_key = None
+        self._best_closeness = 0.0
         success, progress, detail = verify_desktop(task, self.desktop)
         if success:
             raise ValueError(f"task {task.task_id} already solved at reset")
@@ -437,9 +659,15 @@ class VerifiableDesktopEnv:
             if isinstance(data, str):
                 data = json.loads(data)
             raw = data["action"] if isinstance(data, dict) and isinstance(data.get("action"), dict) else data
-            act = normalize_action(raw, *self.screen_size)
+            # Parse unclamped, then reject out-of-frame coordinates exactly like
+            # real evaluation (never silently clamp to the screen edge).
+            act = normalize_action(raw, None, None)
+            bounds_error = _action_bounds_error(act, *self.screen_size)
+            if bounds_error:
+                raise ActionError(bounds_error)
         except (ActionError, TypeError, ValueError, OverflowError) as exc:
             action_error = str(exc)
+            act = None
 
         if act is None:
             self.history.append({"step": self.steps, "action": None, "ok": False, "detail": f"invalid action: {action_error}"})
@@ -469,6 +697,21 @@ class VerifiableDesktopEnv:
         repeated = sig == self._prev_action_sig
         self._prev_action_sig = sig
         terminal = act.type in {"ask", "done"}
+        target = next_target_point(self.task, self.desktop)
+        shape_key = (
+            self.task.verifier,
+            target,
+            self.desktop.active_app,
+            self.desktop.focus,
+            self.desktop.selected_file,
+        )
+        if shape_key != self._shape_key:
+            self._shape_key = shape_key
+            self._best_closeness = 0.0
+        closeness = action_closeness(act, target)
+        closeness_gain = max(0.0, closeness - self._best_closeness)
+        if closeness_gain > 0:
+            self._best_closeness = closeness
         if terminal:
             result = ActionResult(False, f"{act.type} before task completion")
         else:
@@ -485,11 +728,12 @@ class VerifiableDesktopEnv:
         success, progress, detail = verify_desktop(self.task, self.desktop)
         gain = max(0.0, progress - self.last_progress)
         self.last_progress = max(self.last_progress, progress)
-        reward = 0.25 * gain - self.step_cost
+        reward = 0.45 * gain + 0.12 * closeness_gain - self.step_cost
         if not result.ok:
-            reward -= self.invalid_penalty
+            # Early done/ask should not look as bad as an unparseable/invalid action.
+            reward -= 0.02 if terminal else self.invalid_penalty
         if repeated:
-            reward -= 0.02
+            reward -= 0.01
         if success:
             reward += 1.0
             self.done = True
@@ -501,6 +745,8 @@ class VerifiableDesktopEnv:
             "detail": detail,
             "action_result": {"ok": result.ok, "detail": result.detail},
             "repeated_action": repeated,
+            "closeness": round(closeness, 4),
+            "closeness_gain": round(closeness_gain, 4),
         }
         if self.done and not success:
             info["termination"] = act.type if terminal else "max_steps"
@@ -517,18 +763,20 @@ class VerifiableDesktopEnv:
         return obs, round(float(reward), 6), self.done, info
 
 
-def export_tasks(path: Path, n: int = 64, seed: int = 0, max_steps: int = 8) -> dict[str, Any]:
-    tasks = generate_tasks(n, seed, max_steps=max_steps)
+def export_tasks(path: Path, n: int = 64, seed: int = 0, max_steps: int = 8, *, curriculum: bool = False) -> dict[str, Any]:
+    tasks = generate_curriculum_tasks(seed=seed, max_steps=max_steps) if curriculum else generate_tasks(n, seed, max_steps=max_steps)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "\n".join(json.dumps(t.to_dict(), ensure_ascii=False) for t in tasks) + ("\n" if tasks else ""),
         encoding="utf-8",
     )
+    categories = CURRICULUM_CATEGORIES if curriculum else TASK_CATEGORIES
     return {
         "path": str(path),
         "tasks": len(tasks),
         "seed": seed,
-        "categories": {c: sum(1 for t in tasks if t.category == c) for c in TASK_CATEGORIES},
+        "curriculum": bool(curriculum),
+        "categories": {c: sum(1 for t in tasks if t.category == c) for c in categories if any(t.category == c for t in tasks)},
     }
 
 
@@ -581,6 +829,7 @@ def _verify_scripted_episodes(seed: int = 0, tasks: int = 6, *, max_steps: int =
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--export", default="", help="Write generated tasks JSONL to this path")
+    parser.add_argument("--curriculum", action="store_true", help="Export the subtask+full-task curriculum pool")
     parser.add_argument("--n", type=int, default=64)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-steps", type=int, default=8)
@@ -588,7 +837,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default="", help="Optional JSON output for smoke results")
     args = parser.parse_args(argv)
     if args.export:
-        meta = export_tasks(Path(args.export), args.n, args.seed, args.max_steps)
+        meta = export_tasks(Path(args.export), args.n, args.seed, args.max_steps, curriculum=args.curriculum)
         print(json.dumps(meta, indent=2, ensure_ascii=False))
     if args.smoke:
         result = _verify_scripted_episodes(args.seed, max_steps=args.max_steps)

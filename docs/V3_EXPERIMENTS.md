@@ -146,3 +146,143 @@ beat the best 3B grounding run (8/120 = 6.7% bbox at 262k). The 8B model is
 also slower (p50 ~280–300 ms vs ~220 ms for 3B compact) and requires FP8 serving
 on 16 GB. Under the current 400–640 sample budget, model scale alone is not the
 lever; grounding objective/data/resolution need to be solved first.
+
+## 7. RL 修复：自适应采样、稠密阶段奖励、实时监控与迭代训练
+
+### 7.1 针对原 GRPO 失效模式的修复（优先方案 1 + 3）
+
+原 24 轮 GRPO 的问题：固定随机采样导致全成功/全失败组产生零优势；多步任务
+（message/delete/star/annotate）几乎全失败，reward 差异仅来自 0.01 级 step cost，
+失败 rollout 间方差约 `0.01`，有效学习信号极弱。
+
+1. **自适应任务采样器（`training/grpo_sampler.py` + `train_grpo.py --sampler adaptive`）**
+   - 维护每个任务最近 8 个 rollout 的成功率、reward 均值/方差和最后采样轮次；
+   - 学习区评分：`1 + 4*min(1, reward_std/0.05) + 2*(1-|2*success_rate-1|)`，
+     并叠加类别平衡/陈旧度权重；全成功（mastered）降到 0.05，零方差全失败
+     （stuck）降到 0.18；未见任务 3.5，让高方差困难任务可优先于盲探索；
+   - 提供 `adaptive` / `round_robin` / `random`，每轮输出 `sampler_summary.json`。
+
+2. **稠密阶段奖励（`training/rl_env.py`）**
+   - 多步任务按阶段给 progress：打开正确 app、聚焦消息输入框、草稿前缀匹配、
+     选中文件、圆形注释形状/距离；注释位置越接近太阳进度越高；
+   - 新增点击/注释空间接近度奖励 `0.12 * exp(-dist/220)`（以当前阶段语义目标计算），
+     使全失败 group 的不同 rollout 也有可区分的 reward 梯度；
+   - progress 增量权重 0.45；降低无效/重复动作惩罚噪声（invalid 0.05、repeated 0.01、
+     过早 done 0.02、step cost 0.005）；
+   - 新增 subtask verifier：`messages_compose`、`message_draft_exact`、`file_selected`；
+   - `rl_env.generate_curriculum_tasks()` 生成 40 个均衡 subtask+完整任务池，
+     `rl_env.py --export ... --curriculum` 导出；scripted oracle 验证 **40/40** 全可解。
+
+3. **并发实时监测线程与自动控制（`training/train_monitor.py`）**
+   - `LiveTrainingMonitor` daemon thread 每 0.5-1s 评估最近训练窗口并写
+     `monitor_status.json` / `monitor_alerts.jsonl` / `monitor_control.json`；
+   - 检测：连续低 reward 方差、连续无 optimizer update、parse rate 下降、KL 过高、
+     非有限梯度/NaN、显存压力、课程饥饿（stuck 比例过高）、心跳停滞；
+   - 自动控制由训练循环在下一轮读取：低方差→探索温度 +25% 并切换
+     `sampler_focus=variance`；KL 高/parse 降→降低温度；数值不稳→建议 lr×0.5；
+   - 支持外部 CLI 并发监听 JSONL 日志（`train_monitor.py --watch ...`）。
+
+4. **rollout 加速**：rollout 阶段临时关闭 gradient checkpointing 以启用 KV cache；
+   每批只做一次 optimizer step，因此在 `grpo_update` 中直接用当前策略 log-prob
+   作为 on-policy 基线（`ratio=1.0`），移除 rollout 阶段的冗余前向。实测首轮迭代
+   从约 77s 降到约 64-69s（2 tasks × G=4）。
+
+### 7.2 Round 1（40-task curriculum, 16 iters, lr 2e-5）
+
+配置：从 `compact-v2 thinker fp16` 出发，40 个 curriculum 任务，`tasks_per_iter=2`、
+`group_size=4`、`max_episode_steps=4`、`temperature=0.8`、`lr=2e-5`、`kl=0.04`、
+`image_max_pixels=65536`，save-every=8（iter_8 + final），实时监测线程开启。
+
+训练统计：16/16 轮均有 optimizer update（vs 原长跑 21/24），128 rollouts，
+10 successes（7.8%），mean dense reward **0.210**，471 update turns，1082s，
+峰值显存 10.6GB；parse rate 100%，KL 最高 0.0073，监控全程 healthy、无告警；
+sampler 最终 24 learning / 13 unseen / 2 stuck / 1 mastered。
+失败 rollout 的 reward std 从原实验约 0.01 提升到 **0.03-0.15**，第 9 轮 open_app
+full task 4/4 全成功（单步点击正确图标）。
+
+评测（最终 adapter merge 为 `v3_grpo_curriculum_r1_merged`：
+
+| 评测集 | 基线 compact-v2 | Round 1 final |
+| --- | ---: | ---: |
+| Held-out RL 24 任务成功率 | 5/24 (20.8%) | 5/24 (20.8%) |
+| Held-out RL 平均 dense reward | — (旧 shaping 0.046) | 0.4434（新 shaping） |
+| GroundCUA strat120 bbox hit | 2/120 (1.7%) | 3/120 (2.5%) |
+| GroundCUA click ≤24px | 1/120 (0.8%) | 2/120 (1.7%) |
+| VideoCUA unseen exact | 2/32 (6.3%) | 1/32 (3.1%) |
+| virtual_v2 exact | 18/24 (75.0%) | 18/24 (75.0%) |
+| GroundCUA latency avg / p95 | 203 / 249 ms | 231 / 282 ms |
+
+结论：修复有效解决了“全失败零方差/无更新”问题（reward 方差、更新率、监控与
+稠密梯度均验证），但 16 轮仅 32 个任务组、覆盖 40 池导致每个困难任务基本只训练
+1 次，held-out 成功率尚未提升（仍只有 notes/open_app）。随后进行的 Round 2
+（聚焦 20 个完整任务、lr 5e-5/temp 0.9）在 16 轮内仍为 0 成功，且在审查中发现
+下述奖励漏洞、调度器零 LR 首步和越界坐标截断问题，于是在修复前中止，结果不作为
+最终模型依据。修复与复测见 §8。
+
+
+## 8. 审查问题修复与复测（奖励漏洞 / 调度器 / 坐标标准）
+
+审查发现并已修复三个会污染训练判断的问题：
+
+1. **稠密奖励可被“拖步骤”刷分**：`move` 动作也被计入 closeness 奖励，且每次
+   move/click 都独立累加，导致同一任务“先 move 三次再点击成功”总分高于直接点击。
+   修复：
+   - closeness 只对 `click/double_click/right_click/annotate` 生效，`move` 不再得分；
+   - 每个任务阶段只记录 `_best_closeness`，奖励使用 `max(0, raw - best)` 的
+     望远镜式增量（目标阶段变化时重置）；重复接近/点击同一目标无法叠加；
+   - 同一组动作复测（open_app Notes，1280×800）：
+     - 直接点击成功：**1.565**
+     - 先 move 3 次再点击成功：`-0.005×3 + 1.565 =` **1.550**（低于直接点击）
+     - 连续 move 4 次：**-0.020**，progress=0，无正奖励。
+   - 回归测试：`test_reward_hack_fix_direct_click_beats_moves_and_moves_are_not_rewarded`。
+
+2. **单步训练实际 LR=0 / 日志记录下一步 LR**：
+   - 原因：`transformers.get_cosine_schedule_with_warmup(num_warmup_steps>=1)`
+     在第 0 步 LR 为 0；单步实验 optimizer 报告更新但参数不变；日志在
+     `scheduler.step()` 之后读 `get_last_lr()`，记录的是下一步 LR。
+   - 修复：`optimizer_step.build_cosine_scheduler()` 自定义余弦调度，第一步
+     保证非零 LR（warmup 从 `1/warmup_steps` 起；total_steps=1 时用满额 lr）；
+     `train_lora.py` / `train_grpo.py` 在 `apply_gradients` 前捕获实际
+     `used_lr` 并写入日志/结果（`train_lora` 的 JSONL `lr`；GRPO 的
+     `grpo.lr`、iteration row `lr` 与控制台日志）。
+   - 复测：单步 mock SFT 日志 `lr=0.0001`、参数由 0 更新为 `1e-4`（非零）；
+     GRPO 2-iter smoke 记录 `lr=5.00e-05`、第二步 `2.50e-05`，非下一步值。
+   - 回归测试：`tests/test_optimizer_step.py`、`test_train_grpo.py` 的 LR 断言。
+
+3. **GRPO 越界坐标被截到屏幕边缘，而真实评测判无效**：
+   - 修复：`train_grpo.parse_model_action()` 先以 `(None, None)` 解析未截断坐标，
+     再用 `check_dataset.geometry_error()` 按 model frame 校验，越界直接返回
+     `None`（invalid action，不计入有效策略）；`rl_env.VerifiableDesktopEnv.step`
+     同样拒绝越界动作并给 invalid penalty，不再静默 clamp。
+   - 复测：`click 1280 799` / `click -1 100` / `move 5000 1` 均解析失败，
+     `click 1279 799` 正常；越界 env 动作返回 `coordinate_out_of_bounds`。
+   - 回归测试：`test_parse_model_action_compact_and_json`、
+     `test_env_rejects_out_of_bounds_actions_instead_of_clamping`。
+
+修复后用未污染基座重新跑了 2-iteration GRPO smoke：parse rate 100%、2/2 更新、
+lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路端到端可用。
+
+## 9. 数据量 / 训练步数 / RL 步数是否太小？
+
+**是，目前规模明显偏小，离高质量模型所需的训练预算差距很大：**
+
+| 阶段 | 实际用量 | 典型可用规模 | 差距 |
+| --- | ---: | ---: | --- |
+| 3B v3 SFT pilot | 800 条 / 100 steps；GroundCUA-focus 400–800 条 / 50–100 steps | 已导入 VideoCUA 11,994 train / GroundCUA 3,307 train；完整 `mixed_v3_full` 3,000 条 | 训练仅用可用真实数据的约 3–10%，步数仅 50–100 步（通常需 1–3 epochs / 数百到数千 steps） |
+| 3B mid-train | 未实际运行（recipe 50K 已备） | 50K grounding-heavy 混合 | 缺整整一个阶段 |
+| 8B QLoRA | R1 400 条/50 steps，R2 640 条/80 steps | 同样 12K+3.3K 真实数据，建议 1–2 epochs（≥1000 steps） | 数据 <5%，步数约 1/10–1/20 |
+| GRPO | pilot 4 iters / 32 rollouts；long 24 iters / 96 rollouts；curriculum R1 16 iters / 128 rollouts | 需数百—数千个任务组 × G=4–8，含重采样与成功轨迹 | RL 预算约少 1–2 个数量级 |
+| 教师蒸馏 | 16 + 164 条验证 | 可扩至千级 GroundCUA/VideoCUA + 多投票 | 样本量小 |
+
+因此当前 5–6% grounding / 20.8% RL 成功率只能说明**小预算下的机制验证**，不能
+代表模型上限。建议在修复后的链路上按以下顺序扩大预算（16GB 本机可先做 3B，
+更大预算用 Colab/Kaggle A100/L4 或更长夜间队列）：
+
+1. 先跑完整 3B SFT：`mixed_v3_full`/12K VideoCUA + 3.3K GroundCUA + 10% virtual
+   replay，1–2 epochs、约 600–1500 optimizer steps（梯度累积按显存调），并用
+   held-out GroundCUA/VideoCUA/virtual 评测选 checkpoint；
+2. 用固定后的 adaptive sampler + 防刷分稠密奖励 + 监控线程跑 **≥100–300 个
+   RL 任务组**（或先 subtask/成功轨迹 SFT 预热，再 RL），每 8–16 轮保存并评测；
+3. 8B QLoRA 同样至少 1–2k steps，避免 FP8 服务时再对照 latency 门槛；
+4. 训练预算扩大前继续保留本轮的 reward-hack / 调度器 / 坐标一致性回归测试，
+   防止训练指标虚高。

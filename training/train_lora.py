@@ -34,7 +34,7 @@ if sys.platform == "win32":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
 from omni_lora import add_tower_options, lora_targets, trainable_by_branch  # noqa: E402
-from optimizer_step import apply_gradients  # noqa: E402
+from optimizer_step import apply_gradients, build_cosine_scheduler  # noqa: E402
 from openskydive.omni_images import configure_image_pixels, image_grid_info  # noqa: E402
 
 # Heavy training dependencies are optional at import time so `--help` works in a
@@ -43,7 +43,7 @@ _IMPORT_ERROR: Exception | None = None
 try:
     import torch  # noqa: E402
     from peft import LoraConfig, get_peft_model  # noqa: E402
-    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerConfig, Qwen2_5OmniThinkerForConditionalGeneration, get_cosine_schedule_with_warmup  # noqa: E402
+    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerConfig, Qwen2_5OmniThinkerForConditionalGeneration  # noqa: E402
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
     _IMPORT_ERROR = _exc
@@ -292,7 +292,7 @@ def main() -> int:
     total_steps = steps_per_epoch * args.epochs
     if args.max_steps:
         total_steps = min(total_steps, args.max_steps)
-    scheduler = get_cosine_schedule_with_warmup(optimizer, num_warmup_steps=max(1, int(total_steps * 0.05)), num_training_steps=total_steps)
+    scheduler = build_cosine_scheduler(optimizer, total_steps=total_steps)
     scaler = None
     if args.dtype == "fp16":
         try:
@@ -342,6 +342,7 @@ def main() -> int:
                     optimizer.zero_grad(set_to_none=True)
                     torch.cuda.empty_cache()
                     return 3
+            used_lr = float(optimizer.param_groups[0]["lr"]) if optimizer.param_groups else 0.0
             reason = apply_gradients(optimizer, scheduler, scaler, valid=len(group_losses), divisor=len(group))
             if reason:
                 skipped_updates += 1
@@ -357,7 +358,7 @@ def main() -> int:
                 "epoch": epoch + 1,
                 "records": len(group_losses),
                 "loss": round(last_loss, 4),
-                "lr": round(scheduler.get_last_lr()[0], 8),
+                "lr": round(used_lr, 8),
                 "elapsed_s": round(elapsed, 1),
                 "max_vram_gb": round(mem, 2),
             }
