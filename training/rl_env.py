@@ -27,8 +27,7 @@ import asyncio
 import json
 import random
 import sys
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +38,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from openskydive.actions import Action, ActionError, normalize_action  # noqa: E402
-from openskydive.backends.virtual import APPS, APP_TITLES, VirtualDesktop, VirtualRuntime  # noqa: E402
+from openskydive.backends.base import ActionResult  # noqa: E402
+from openskydive.backends.virtual import APPS, APP_TITLES, INITIAL_FILES, VirtualDesktop, VirtualRuntime  # noqa: E402
 
 TASK_CATEGORIES = ("notes", "message", "delete", "open_app", "annotate", "star")
 
@@ -71,7 +71,7 @@ MESSAGE_TEXTS = [
     "演示很顺利，谢谢大家",
     "请把最新的路线图发给我",
 ]
-FILE_NAMES = ["roadmap.md", "expenses.csv", "photo.png", "notes.txt"]
+FILE_NAMES = list(INITIAL_FILES)
 
 
 @dataclass
@@ -104,7 +104,7 @@ class EnvTask:
             category=str(data.get("category") or "notes"),
             verifier=str(data.get("verifier") or data.get("category") or "notes"),
             params=dict(data.get("params") or {}),
-            max_steps=int(data.get("max_steps") or 8),
+            max_steps=int(data.get("max_steps", 8)),
             initial_state=dict(data.get("initial_state") or {}),
         )
 
@@ -113,10 +113,14 @@ def _rng_for(seed: int, index: int, salt: str = "") -> random.Random:
     return random.Random(f"{seed}:{index}:{salt}")
 
 
-def generate_tasks(n: int = 64, seed: int = 0, *, max_steps: int = 8) -> list[EnvTask]:
+def generate_tasks(n: int = 64, seed: int = 0, *, max_steps: int = 8, start_index: int = 0) -> list[EnvTask]:
     """Generate a deterministic, application-diverse task suite."""
+    if max_steps < 1:
+        raise ValueError("max_steps must be positive")
+    if n < 0 or start_index < 0:
+        raise ValueError("task count and start_index must be non-negative")
     tasks: list[EnvTask] = []
-    for i in range(max(1, int(n))):
+    for i in range(start_index, start_index + int(n)):
         rng = _rng_for(seed, i, "task")
         category = TASK_CATEGORIES[i % len(TASK_CATEGORIES)]
         task_id = f"rl_{seed}_{i:04d}_{category}"
@@ -166,7 +170,7 @@ def generate_tasks(n: int = 64, seed: int = 0, *, max_steps: int = 8) -> list[En
                     category=category,
                     verifier="message_exact",
                     params={"text": text},
-                    max_steps=max(max_steps, 10),
+                    max_steps=max_steps,
                 )
             )
         elif category == "delete":
@@ -179,7 +183,7 @@ def generate_tasks(n: int = 64, seed: int = 0, *, max_steps: int = 8) -> list[En
                     category=category,
                     verifier="file_deleted",
                     params={"file": fname},
-                    max_steps=max(max_steps, 8),
+                    max_steps=max_steps,
                 )
             )
         elif category == "open_app":
@@ -193,7 +197,7 @@ def generate_tasks(n: int = 64, seed: int = 0, *, max_steps: int = 8) -> list[En
                     category=category,
                     verifier="app_open",
                     params={"app": app},
-                    max_steps=6,
+                    max_steps=max_steps,
                     initial_state=initial,
                 )
             )
@@ -205,7 +209,7 @@ def generate_tasks(n: int = 64, seed: int = 0, *, max_steps: int = 8) -> list[En
                     category=category,
                     verifier="photo_circle_sun",
                     params={},
-                    max_steps=max(max_steps, 8),
+                    max_steps=max_steps,
                 )
             )
         else:  # star
@@ -216,15 +220,45 @@ def generate_tasks(n: int = 64, seed: int = 0, *, max_steps: int = 8) -> list[En
                     category=category,
                     verifier="repo_starred",
                     params={},
-                    max_steps=max(max_steps, 6),
+                    max_steps=max_steps,
                 )
             )
+    return tasks
+
+
+def load_tasks(path: Path | None, *, n_tasks: int, seed: int, max_steps: int) -> list[EnvTask]:
+    """Use generated tasks only when no task file was requested."""
+    if path is None:
+        return generate_tasks(n_tasks, seed, max_steps=max_steps)
+    tasks = []
+    seen = set()
+    with path.open(encoding="utf-8") as stream:
+        for number, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("expected a JSON object")
+                task = EnvTask.from_dict(row)
+                if not task.task_id.strip() or not task.instruction.strip() or task.max_steps < 1:
+                    raise ValueError("expected task ID, instruction and positive max_steps")
+                if task.task_id in seen:
+                    raise ValueError(f"duplicate task ID {task.task_id}")
+                seen.add(task.task_id)
+                tasks.append(task)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{path}:{number}: {exc}") from exc
+    if not tasks:
+        raise ValueError(f"no tasks in {path}")
     return tasks
 
 
 def verify_desktop(task: EnvTask, desktop: VirtualDesktop) -> tuple[bool, float, str]:
     """Return ``(success, progress_0_to_1, detail)`` from the desktop state."""
     params = task.params
+    if task.verifier in {"notes_exact", "message_exact"} and not str(params.get("text") or "").strip():
+        return False, 0.0, "missing target text"
     if task.verifier == "notes_exact":
         target = str(params.get("text") or "")
         actual = desktop.notes_text or ""
@@ -241,8 +275,10 @@ def verify_desktop(task: EnvTask, desktop: VirtualDesktop) -> tuple[bool, float,
         return False, progress, f"note text mismatch ({len(actual)}/{len(target)} chars)"
     if task.verifier == "message_exact":
         target = str(params.get("text") or "")
-        if target in desktop.messages:
+        if desktop.messages == [target]:
             return True, 1.0, "message sent to Skydive Team"
+        if desktop.messages:
+            return False, 0.0, "unexpected or additional messages sent"
         actual = desktop.draft or ""
         common = 0
         limit = min(len(actual), len(target))
@@ -255,9 +291,11 @@ def verify_desktop(task: EnvTask, desktop: VirtualDesktop) -> tuple[bool, float,
         return False, progress, "message not sent yet"
     if task.verifier == "file_deleted":
         fname = str(params.get("file") or "")
+        if fname not in INITIAL_FILES:
+            return False, 0.0, "target was absent from the initial desktop"
+        if any(other not in desktop.files for other in INITIAL_FILES if other != fname):
+            return False, 0.0, "a different file was deleted"
         if fname not in desktop.files:
-            # Make sure the file existed in the initial state; tasks always pick
-            # from the default list, so absence means it was deleted.
             return True, 1.0, f"{fname} deleted"
         progress = 0.5 if desktop.selected_file == fname else (0.15 if desktop.active_app == "files" else 0.0)
         return False, progress, f"{fname} still present"
@@ -289,8 +327,10 @@ def verify_desktop(task: EnvTask, desktop: VirtualDesktop) -> tuple[bool, float,
 class VerifiableDesktopEnv:
     """Async reset/step environment with verifiable task rewards."""
 
-    def __init__(self, *, max_steps: int = 8, step_cost: float = 0.01, invalid_penalty: float = 0.1) -> None:
-        self.max_steps = int(max_steps)
+    def __init__(self, *, max_steps: int | None = None, step_cost: float = 0.01, invalid_penalty: float = 0.1) -> None:
+        self.max_steps = int(max_steps) if max_steps is not None else None
+        if self.max_steps is not None and self.max_steps < 1:
+            raise ValueError("max_steps must be positive")
         self.step_cost = float(step_cost)
         self.invalid_penalty = float(invalid_penalty)
         self.runtime = VirtualRuntime()
@@ -316,9 +356,13 @@ class VerifiableDesktopEnv:
 
     async def reset(self, task: EnvTask | dict[str, Any] | None = None, *, seed: int = 0, task_index: int = 0) -> dict[str, Any]:
         if task is None:
-            task = generate_tasks(1, seed=seed, max_steps=self.max_steps)[task_index % 1]
+            task = generate_tasks(1, seed=seed, max_steps=self.max_steps or 8, start_index=task_index)[0]
         elif isinstance(task, dict):
             task = EnvTask.from_dict(task)
+        if task.max_steps < 1:
+            raise ValueError("task max_steps must be positive")
+        if self.max_steps is not None and task.max_steps > self.max_steps:
+            task = replace(task, max_steps=self.max_steps)
         self.task = task
         self.runtime = VirtualRuntime()
         active_app = task.initial_state.get("active_app")
@@ -330,6 +374,8 @@ class VerifiableDesktopEnv:
         self.history = []
         self._prev_action_sig = None
         success, progress, detail = verify_desktop(task, self.desktop)
+        if success:
+            raise ValueError(f"task {task.task_id} already solved at reset")
         self.last_progress = progress
         image = self._capture_sync()
         return {
@@ -368,6 +414,7 @@ class VerifiableDesktopEnv:
             raise RuntimeError("reset() must be called before step()")
         if self.done:
             image = await self.capture()
+            success, progress, detail = verify_desktop(self.task, self.desktop)
             return (
                 {
                     "task": self.task.instruction,
@@ -375,34 +422,23 @@ class VerifiableDesktopEnv:
                     "category": self.task.category,
                     "screen": image,
                     "screen_size": self.screen_size,
-                    "metadata": self._metadata(),
+                    "metadata": self._metadata(success, progress, detail),
                     "history": list(self.history),
                 },
                 0.0,
                 True,
-                {"success": False, "progress": self.last_progress, "detail": "episode already done", "error": "already_done"},
+                {"success": success, "progress": progress, "detail": "episode already done", "error": "already_done"},
             )
         self.steps += 1
         action_error: str | None = None
         act: Action | None = None
         try:
-            if isinstance(action, Action):
-                act = action
-            elif isinstance(action, str):
-                data = json.loads(action)
-                raw = data.get("action") if isinstance(data, dict) and isinstance(data.get("action"), dict) else data
-                act = normalize_action(raw)
-            elif isinstance(action, dict):
-                raw = action.get("action") if isinstance(action.get("action"), dict) else action
-                act = normalize_action(raw)
-            else:
-                raise ActionError(f"unsupported action type {type(action).__name__}")
-            # Clamp pointer coordinates to screen bounds (same contract as runtime).
-            if act.x is not None:
-                act.x = max(0, min(self.screen_size[0] - 1, int(act.x)))
-            if act.y is not None:
-                act.y = max(0, min(self.screen_size[1] - 1, int(act.y)))
-        except Exception as exc:  # noqa: BLE001
+            data = action.to_dict() if isinstance(action, Action) else action
+            if isinstance(data, str):
+                data = json.loads(data)
+            raw = data["action"] if isinstance(data, dict) and isinstance(data.get("action"), dict) else data
+            act = normalize_action(raw, *self.screen_size)
+        except (ActionError, TypeError, ValueError, OverflowError) as exc:
             action_error = str(exc)
 
         if act is None:
@@ -425,13 +461,18 @@ class VerifiableDesktopEnv:
                 "progress": progress,
                 "detail": detail,
                 "error": action_error,
+                "termination": "max_steps" if self.done else None,
                 "action_result": {"ok": False, "detail": f"invalid action: {action_error}"},
             }
 
         sig = json.dumps(act.to_dict(), sort_keys=True, ensure_ascii=False)
         repeated = sig == self._prev_action_sig
         self._prev_action_sig = sig
-        result = await self.runtime.execute(act, cursor_speed=0, annotate_ttl_ms=60000)
+        terminal = act.type in {"ask", "done"}
+        if terminal:
+            result = ActionResult(False, f"{act.type} before task completion")
+        else:
+            result = await self.runtime.execute(act, cursor_speed=0, annotate_ttl_ms=60000)
         self.history.append(
             {
                 "step": self.steps,
@@ -452,7 +493,7 @@ class VerifiableDesktopEnv:
         if success:
             reward += 1.0
             self.done = True
-        if self.steps >= self.task.max_steps:
+        if terminal or self.steps >= self.task.max_steps:
             self.done = True
         info = {
             "success": success,
@@ -462,7 +503,7 @@ class VerifiableDesktopEnv:
             "repeated_action": repeated,
         }
         if self.done and not success:
-            info["termination"] = "max_steps"
+            info["termination"] = act.type if terminal else "max_steps"
         image = await self.capture()
         obs = {
             "task": self.task.instruction,
@@ -491,21 +532,12 @@ def export_tasks(path: Path, n: int = 64, seed: int = 0, max_steps: int = 8) -> 
     }
 
 
-def _verify_scripted_episodes(seed: int = 0, tasks: int = 6) -> dict[str, Any]:
+def _verify_scripted_episodes(seed: int = 0, tasks: int = 6, *, max_steps: int = 8) -> dict[str, Any]:
     """Run the scripted virtual-desktop expert through the env for smoke/CI."""
 
     async def scenario():
         env = VerifiableDesktopEnv()
-        # Use deterministic small set of one task per category for the smoke run.
-        suite = generate_tasks(max(tasks, len(TASK_CATEGORIES)), seed=seed, max_steps=10)
-        picked = []
-        seen = set()
-        for task in suite:
-            if task.category not in seen:
-                picked.append(task)
-                seen.add(task.category)
-            if len(picked) >= tasks:
-                break
+        picked = generate_tasks(tasks, seed=seed, max_steps=max_steps)
         from openskydive.providers.base import PlanContext
         from openskydive.providers.mock import MockProvider
 
@@ -527,14 +559,6 @@ def _verify_scripted_episodes(seed: int = 0, tasks: int = 6) -> dict[str, Any]:
                 )
                 plan = planner._plan(ctx)
                 action = plan.get("action")
-                if isinstance(action, dict) and action.get("type") == "done":
-                    if task.verifier == "app_open":
-                        app = str(task.params.get("app") or "")
-                        target = (obs.get("metadata", {}).get("targets") or {}).get(f"icon:{app}")
-                        if target:
-                            action = {"type": "click", "x": int(target[0]), "y": int(target[1]), "label": f"{APP_TITLES.get(app, app)} app icon"}
-                    if isinstance(action, dict) and action.get("type") == "done":
-                        break
                 obs, reward, done, info = await env.step(action)
                 total += reward
                 if done:
@@ -567,11 +591,13 @@ def main(argv: list[str] | None = None) -> int:
         meta = export_tasks(Path(args.export), args.n, args.seed, args.max_steps)
         print(json.dumps(meta, indent=2, ensure_ascii=False))
     if args.smoke:
-        result = _verify_scripted_episodes(args.seed)
+        result = _verify_scripted_episodes(args.seed, max_steps=args.max_steps)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.out).write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        if not all(episode["success"] for episode in result["episodes"]):
+            return 1
     if not args.export and not args.smoke:
         print(json.dumps({"tasks": len(generate_tasks(args.n, args.seed, max_steps=args.max_steps))}, ensure_ascii=False))
     return 0

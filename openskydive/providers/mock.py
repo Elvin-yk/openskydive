@@ -13,24 +13,22 @@ import json
 import re
 from typing import Any, AsyncIterator
 
+from ..backends.virtual import APP_TITLES, INITIAL_FILES
 from .base import PlanContext, Provider, Usage
 
 ANNOTATE_WORDS = ("annotate", "annotation", "circle", "draw", "point out", "teach", "标注", "画", "圈", "教")
 MESSAGE_WORDS = ("message", "send", "text to", "发消息", "发送", "消息", "告诉")
 DELETE_WORDS = ("delete", "remove", "trash", "删除", "删掉")
 NOTE_WORDS = ("note", "write", "summarize", "笔记", "写")
-INITIAL_FILES = ("roadmap.md", "expenses.csv", "photo.png", "notes.txt")
 STAR_RE = re.compile(r"(?<![a-z])stars?(?![a-z])|⭐|星标", re.I)
 
 
 def extract_text(task: str, default: str) -> str:
     """Pull the payload out of a task like 'Write a note: <content>'."""
-    for sep in (":", "："):
-        if sep in task:
-            tail = task.split(sep, 1)[1].strip()
-            if tail:
-                return tail.strip().strip('"“”')
     m = re.search(r'["“](.+?)["”]', task)
+    parts = re.split("[:：]", task, maxsplit=1)
+    if len(parts) == 2 and parts[1].strip() and (not m or len(parts[0]) < m.start()):
+        return parts[1].strip().strip('"“”')
     if m:
         return m.group(1).strip()
     m = re.search(r"(?:about|关于|说)\s+(.+)$", task, flags=re.I)
@@ -86,6 +84,18 @@ class MockProvider(Provider):
 
         active = state.get("active_app")
         focus = state.get("focus")
+
+        for app, title in APP_TITLES.items():
+            if t == f"open {title.lower()}":
+                if active == app:
+                    return done(f"{title} is open.")
+                return click(*targets[f"icon:{app}"], label=f"{title} app icon")
+
+        # Commands inside a note or message are literal payload, even if the
+        # payload contains higher-priority words such as "star" or "send".
+        prefix = re.split(r'[:："“]', t, maxsplit=1)[0]
+        if any(k in prefix for k in NOTE_WORDS + MESSAGE_WORDS):
+            t = prefix
 
         # ---- Decide intent (priority: star > annotate > message > delete > notes) ----
         if STAR_RE.search(t):

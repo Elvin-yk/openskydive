@@ -17,6 +17,11 @@ if str(TRAINING_DIR) not in sys.path:
 import train_grpo  # noqa: E402
 
 
+def test_grpo_never_substitutes_a_missing_task_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        train_grpo.load_tasks(tmp_path / "missing", n_tasks=6, seed=0, max_episode_steps=6)
+
+
 def test_grpo_cleanup_owns_only_its_scratch_directory(tmp_path):
     original = tmp_path / "existing.txt"
     original.write_text("keep", encoding="utf-8")

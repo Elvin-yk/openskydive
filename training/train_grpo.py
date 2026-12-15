@@ -54,7 +54,7 @@ from omni_common import build_messages  # noqa: E402
 from openskydive.actions import ActionError, parse_plans  # noqa: E402
 from openskydive.compact import parse_compact_commands  # noqa: E402
 from openskydive.json_stream import JsonObjectStream  # noqa: E402
-from rl_env import EnvTask, VerifiableDesktopEnv, generate_tasks, verify_desktop  # noqa: E402
+from rl_env import EnvTask, VerifiableDesktopEnv, load_tasks as load_task_suite, verify_desktop  # noqa: E402
 
 _IMPORT_ERROR: Exception | None = None
 try:
@@ -131,13 +131,7 @@ def history_to_strings(history: list[dict[str, Any]]) -> list[str]:
 
 
 def load_tasks(path: Path | None, *, n_tasks: int, seed: int, max_episode_steps: int) -> list[EnvTask]:
-    if path is not None and path.exists():
-        tasks: list[EnvTask] = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                tasks.append(EnvTask.from_dict(json.loads(line)))
-        return tasks
-    return generate_tasks(n_tasks, seed=seed, max_steps=max_episode_steps)
+    return load_task_suite(path, n_tasks=n_tasks, seed=seed, max_steps=max_episode_steps)
 
 
 # --------------------------------------------------------------- model helpers

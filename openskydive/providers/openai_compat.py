@@ -38,7 +38,7 @@ class OpenAICompatProvider(Provider):
     def __init__(
         self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "",
         timeout: float = 120.0, compact: bool = False, training_prompt: bool = False,
-        reuse_connections: bool = False, temperature: float | None = None,
+        reuse_connections: bool = False, temperature: float | None = None, max_tokens: int | None = None,
     ) -> None:
         super().__init__()
         self.model = model
@@ -48,6 +48,9 @@ class OpenAICompatProvider(Provider):
         self.compact = bool(compact)
         self.training_prompt = bool(training_prompt)
         self.temperature = None if temperature is None else float(temperature)
+        if max_tokens is not None and max_tokens < 1:
+            raise ValueError("max_tokens must be positive")
+        self.max_tokens = max_tokens
         self._reuse_connections = reuse_connections
         self._session: aiohttp.ClientSession | None = None
         self._without_stream_options: tuple[str, str] | None = None
@@ -89,6 +92,8 @@ class OpenAICompatProvider(Provider):
             ],
             "stream": stream,
         }
+        if self.max_tokens is not None:
+            payload["max_tokens"] = self.max_tokens
         if stream and stream_options:
             payload["stream_options"] = {"include_usage": True}
         if aligned:

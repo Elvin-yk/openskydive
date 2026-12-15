@@ -58,7 +58,7 @@ from openskydive.json_stream import JsonObjectStream  # noqa: E402
 from openskydive.providers.base import PlanContext  # noqa: E402
 from openskydive.providers.mock import MockProvider  # noqa: E402
 from openskydive.providers.openai_compat import OpenAICompatProvider  # noqa: E402
-from rl_env import EnvTask, VerifiableDesktopEnv, generate_tasks, verify_desktop  # noqa: E402
+from rl_env import EnvTask, VerifiableDesktopEnv, load_tasks, verify_desktop  # noqa: E402
 
 
 class RolloutPolicy(Protocol):
@@ -85,13 +85,7 @@ class ScriptedPolicy:
         )
         plan = self.planner._plan(ctx)
         action = plan.get("action")
-        if isinstance(action, dict) and action.get("type") == "done":
-            if task.verifier == "app_open":
-                app = str(task.params.get("app") or "")
-                target = (obs.get("metadata") or {}).get("targets", {}).get(f"icon:{app}")
-                if target:
-                    action = {"type": "click", "x": int(target[0]), "y": int(target[1]), "label": f"{app} app icon"}
-        if not isinstance(action, dict) or action.get("type") == "done":
+        if not isinstance(action, dict):
             return None, json.dumps(plan, ensure_ascii=False)
         return action, json.dumps(plan, ensure_ascii=False)
 
@@ -125,6 +119,7 @@ class ProviderPolicy:
             training_prompt=(self.fmt == "json"),
             reuse_connections=True,
             temperature=self.temperature,
+            max_tokens=self.max_tokens,
         )
 
     async def act(self, obs: dict[str, Any], task: EnvTask) -> tuple[dict[str, Any] | None, str]:
@@ -137,6 +132,7 @@ class ProviderPolicy:
             task=task.instruction,
             step=len(history) + 1,
             screen=screen,
+            prev_screen=obs.get("prev_screen"),
             screen_size=screen_size,
             history=history,
             metadata=meta,
@@ -165,18 +161,6 @@ class ProviderPolicy:
 
     async def aclose(self) -> None:
         await self.provider.aclose()
-
-
-def load_tasks(path: Path | None, *, n_tasks: int, seed: int, max_steps: int) -> list[EnvTask]:
-    if path is not None and path.exists():
-        tasks = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            tasks.append(EnvTask.from_dict(json.loads(line)))
-        return tasks
-    return generate_tasks(n_tasks, seed, max_steps=max_steps)
 
 
 def _save_image(image: Image.Image, images_dir: Path, cache: dict[str, tuple[str, str]]) -> tuple[str, str]:
@@ -218,6 +202,8 @@ async def collect_rollouts(
     temperature: float = 0.0,
     fmt: str = "compact",
 ) -> dict[str, Any]:
+    if group_size < 1:
+        raise ValueError("group_size must be positive")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     image_cache: dict[str, tuple[str, str]] = {}
@@ -225,9 +211,9 @@ async def collect_rollouts(
     rollouts: list[dict[str, Any]] = []
 
     for ti, task in enumerate(selected):
-        for gi in range(max(1, int(group_size))):
+        for gi in range(group_size):
             steps: list[dict[str, Any]] = []
-            env = VerifiableDesktopEnv(max_steps=max_steps or task.max_steps)
+            env = VerifiableDesktopEnv(max_steps=max_steps)
             obs = await env.reset(task, seed=seed, task_index=ti)
             prev_rel: str | None = None
             info: dict[str, Any] = {}
@@ -242,13 +228,13 @@ async def collect_rollouts(
                     policy_error = f"{type(exc).__name__}: {exc}"
                 if action is None:
                     if policy_error is None:
-                        policy_error = "policy returned done/no parseable action"
+                        policy_error = "policy returned no parseable action"
                     break
                 obs_next, reward, done, step_info = await env.step(action)
                 steps.append(
                     {
                         "step": len(steps) + 1,
-                        "action": action,
+                        "action": env.history[-1].get("action") or action,
                         "raw_output": raw_output,
                         "image": image_rel,
                         "prev_image": prev_rel,
@@ -263,6 +249,7 @@ async def collect_rollouts(
                 )
                 info = step_info
                 prev_rel = image_rel
+                obs_next["prev_screen"] = obs["screen"]
                 obs = obs_next
             success, progress, detail = verify_desktop(task, env.desktop)
             total_reward = round(sum(float(s["reward"]) for s in steps), 6)
@@ -275,15 +262,16 @@ async def collect_rollouts(
                     "verifier": task.verifier,
                     "params": dict(task.params),
                     "group_index": gi,
-                    "group_size": max(1, int(group_size)),
+                    "group_size": group_size,
                     "steps": steps,
                     "steps_count": len(steps),
                     "total_reward": total_reward,
                     "success": bool(success),
                     "progress": round(float(progress), 4),
                     "detail": detail,
+                    "termination": "policy_error" if policy_error else ("success" if success else info.get("termination")),
                     "policy_error": policy_error,
-                    "screen_size": [1280, 800],
+                    "screen_size": list(env.screen_size),
                 }
             )
 
@@ -328,14 +316,22 @@ def export_sft_dataset(
     eval_ratio: float = 0.0,
 ) -> dict[str, Any]:
     """Convert successful rollouts into a standard training dataset directory."""
+    if not 0.0 <= eval_ratio <= 1.0:
+        raise ValueError("eval_ratio must be in [0, 1]")
     rollouts_dir = Path(rollouts_dir)
     out_dir = Path(out_dir)
     (out_dir / "images").mkdir(parents=True, exist_ok=True)
     records: list[dict[str, Any]] = []
+    skipped_failed_actions = 0
     for rollout in rollouts:
         if include_only_success and not rollout.get("success"):
             continue
         for step in rollout.get("steps") or []:
+            # A successful trajectory can contain a failed action followed by
+            # a recovery. Keep the failure in history, never as an SFT label.
+            if step.get("action_ok") is False:
+                skipped_failed_actions += 1
+                continue
             image_rel = str(step.get("image") or "")
             if not image_rel:
                 continue
@@ -375,17 +371,13 @@ def export_sft_dataset(
                     "rl_success": bool(rollout.get("success")),
                 }
             )
-    # Optional task-level eval split (default 0: all successful rollouts train).
-    if eval_ratio and eval_ratio > 0:
-        eval_tasks: set[str] = set()
+    # Repeated scripted instructions can have different generated task IDs.
+    # Keep all episodes of the same instruction together across seeds.
+    if eval_ratio:
         for r in records:
-            bucket = int(hashlib.sha1(r["task_id"].encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
-            r["split"] = "eval" if bucket < eval_ratio else "train"
-            if r["split"] == "eval":
-                eval_tasks.add(r["task_id"])
-        # Ensure an entire task stays in one split.
-        for r in records:
-            r["split"] = "eval" if r["task_id"] in eval_tasks else "train"
+            bucket = int(hashlib.sha1(r["task"].encode("utf-8")).hexdigest()[:8], 16) / (1 << 32)
+            if bucket < eval_ratio:
+                r["split"] = "eval"
     train = [r for r in records if r["split"] == "train"]
     evals = [r for r in records if r["split"] == "eval"]
     (out_dir / "train.jsonl").write_text(
@@ -402,6 +394,7 @@ def export_sft_dataset(
         "train_records": len(train),
         "eval_records": len(evals),
         "source_rollouts_success_only": include_only_success,
+        "skipped_failed_actions": skipped_failed_actions,
         "unique_task_ids": len({r["task_id"] for r in records}),
         "image_files": len(list((out_dir / "images").glob("*"))),
         "timestamp": time.time(),
@@ -493,6 +486,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             fmt=args.format,
             temperature=args.temperature,
             timeout=args.timeout,
+            max_tokens=args.max_tokens,
         )
     else:
         policy = ScriptedPolicy()
@@ -548,6 +542,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["compact", "json"], default="compact")
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--max-tokens", type=int, default=None, help="Optional provider output token limit per action")
     args = parser.parse_args(argv)
     result = asyncio.run(_run(args))
     print(json.dumps({"meta": result["meta"], "preference_pairs": result.get("preference_pairs", 0), "sft": result.get("sft")}, indent=2, ensure_ascii=False))

@@ -393,6 +393,18 @@ python training/collect_rollouts.py --policy scripted --n-tasks 6 --seed 3   --o
 python training/train_grpo.py --help
 ```
 
+Both collectors load the requested `--tasks` JSONL file and fail on missing,
+empty or duplicate task IDs. Omit the file to generate seeded tasks. The
+smaller of the task budget and the command-line step limit applies. In the
+unattended environment, a premature `done` or `ask` ends the episode without a
+success reward. `rl_env.py --smoke` exits nonzero if any category fails.
+
+Provider rollouts include the previous observation from step two onward.
+Use `collect_rollouts.py --max-tokens N` to bound each provider response.
+SFT export keeps failed actions in the history of later steps and skips them
+as targets. With `--sft-eval-ratio`, identical instructions stay in one split,
+including repeated tasks generated with different seeds.
+
 ---
 
 ## 4. Evaluation
