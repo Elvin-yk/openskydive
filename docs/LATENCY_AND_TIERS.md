@@ -23,7 +23,7 @@ fit the 500 ms budget; L3 is an explicit escalation path, not the hot path.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `tier_mode` | `"auto"` | `auto` (L2 for simple steps, L3 for complex/long), `L1` (local L2 with no external escalation), `L2` (local L2, L3 only on failures), `L3` (external large model only) |
-| `tier_latency_budget_ms` | `500` | L2 first-token / end-to-end budget; timeout before the first chunk falls back to L3 |
+| `tier_latency_budget_ms` | `500` | Deadline for the first nonblank L2 output. Only `auto` and `L2` allow fallback to L3. |
 | `l2_base_url` | `""` | OpenAI-compatible local endpoint (e.g. `http://127.0.0.1:8000/v1`); empty = L2 unavailable |
 | `l2_model` | `"local-omni"` | L2 model name served by that endpoint |
 | `l2_api_key` / `l2_api_key_env` | `""` / `OPENSKYDIVE_L2_API_KEY` | Optional local key (localhost usually needs none); masked in public API |
@@ -42,12 +42,17 @@ fit the 500 ms budget; L3 is an explicit escalation path, not the hot path.
 `TieredProvider` wraps the L2 and L3 providers behind the normal `Provider`
 interface:
 
-- L2 first token must arrive within `tier_latency_budget_ms`; a timeout, empty
-  stream or error before the first chunk **falls back to L3** and records
-  `fallback: true` with the reason in `last_decision`.
+- Empty deltas and whitespace share the original L2 deadline. In `auto` and
+  `L2` modes a timeout, empty stream or error before the first content falls
+  back to L3 and records `fallback: true` with the reason in `last_decision`.
+- `L1` keeps action requests on the configured L2 endpoint. An unavailable
+  endpoint or failed local turn raises an error without forwarding the
+  screenshot to L3. The offline demo can use its scripted local model.
 - Once L2 starts streaming, its remaining chunks are allowed to finish (the
   engine's streaming parser can execute the action while tokens continue).
-- `complete_text` (tier-2 safety monitor) always uses the L3 provider.
+- The separate text safety monitor (`complete_text`) still uses L3 when
+  enabled. L1 controls action routing only. An explicitly configured gateway
+  also receives frames and applies its own server-side routing policy.
 - The engine emits `tier` events with the planned route and `tier_result` when a
   fallback/actual tier differs; `/api/status` exposes `tiers` availability and
   `status.tier` shows the last decision.
@@ -58,7 +63,7 @@ The local L2 request is sent with the compact system/user prompt
 (`OpenAICompatProvider(compact=True)`) and wrapped by `CompactAdapterProvider`,
 which converts each streamed compact line into a JSON action object for the
 engine's streaming parser/executor; unparseable compact output raises before any
-action and triggers the L3 fallback. Settings → Latency tier mode / L2 budget /
+action and follows the selected fallback policy. Settings → Latency tier mode / L2 budget /
 L2 URL / L2 model expose the same controls in the console UI.
 
 Real desktop clicks wait for a newline or the end of the command stream so

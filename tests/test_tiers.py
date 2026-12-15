@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 from PIL import Image
 
 from openskydive.config import Settings
@@ -144,6 +145,75 @@ def test_tiered_provider_falls_back_on_l2_timeout_and_error():
         out3 = await collect(tp3, ctx("Click OK"))
         assert out3 == "first-rest"
         assert tp3.last_decision["used_tier"] == "L2"
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("failure", ["unconfigured", "empty", "blank", "timeout", "error"])
+def test_l1_does_not_forward_screenshots_to_l3(failure):
+    async def main():
+        l3 = FakeProvider("external")
+        local = {
+            "unconfigured": None,
+            "empty": FakeProvider(chunks=[]),
+            "blank": FakeProvider(chunks=["", "  "]),
+            "timeout": FakeProvider(delay=0.25),
+            "error": FakeProvider(fail=True),
+        }[failure]
+        tp = TieredProvider(l2=local, l3=l3, policy=TierPolicy(mode="L1", latency_budget_ms=50))
+        with pytest.raises(ProviderError, match="L1"):
+            await collect(tp, ctx())
+        assert l3.calls == 0
+        assert tp.last_decision["tier"] == "L2"
+        assert tp.last_decision["fallback"] is False
+
+    asyncio.run(main())
+
+
+def test_auto_skips_empty_chunks_and_falls_back_only_before_content():
+    async def main():
+        l3 = FakeProvider("external", ["fallback"])
+        tp = TieredProvider(l2=FakeProvider(chunks=["", " ", "ok"]), l3=l3)
+        assert await collect(tp, ctx()) == "ok"
+        assert l3.calls == 0
+        tp.l2 = FakeProvider(chunks=["", "  "])
+        assert await collect(tp, ctx()) == "fallback"
+        assert l3.calls == 1
+        assert tp.last_decision["fallback"] is True
+
+    asyncio.run(main())
+
+
+def test_l1_keeps_the_offline_demo_local():
+    async def main():
+        provider = create_provider(Settings(provider="mock", tier_mode="L1"))
+        assert provider.l2_available
+        assert await collect(provider, ctx())
+        assert provider.last_decision["used_tier"] == "L2"
+        assert provider.last_decision["fallback"] is False
+        await provider.aclose()
+
+    asyncio.run(main())
+
+
+def test_l2_stream_closed_if_consumer_stops_after_first_action():
+    async def main():
+        closed = asyncio.Event()
+
+        class Local(FakeProvider):
+            async def stream_raw(self, plan_ctx):
+                try:
+                    yield "first"
+                    yield "second"
+                finally:
+                    closed.set()
+
+        tp = TieredProvider(l2=Local(), l3=FakeProvider("external"))
+        stream = tp.stream_raw(ctx())
+        assert await stream.__anext__() == "first"
+        await stream.aclose()
+        assert closed.is_set()
+        assert tp.l3.calls == 0
 
     asyncio.run(main())
 

@@ -48,5 +48,8 @@ def create_provider(settings: Settings) -> Provider:
             training_prompt=not is_compact,
         )
         l2 = CompactAdapterProvider(raw_l2) if is_compact else raw_l2
+    elif settings.tier_mode == "L1" and settings.provider == "mock":
+        # The offline demo already has a local scripted action provider.
+        l2 = MockProvider()
     policy = TierPolicy(mode=settings.tier_mode, latency_budget_ms=settings.tier_latency_budget_ms)
     return TieredProvider(l2=l2, l3=l3, policy=policy)
