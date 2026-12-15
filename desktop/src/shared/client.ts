@@ -1,0 +1,328 @@
+import type {
+  AutoOverlayEvent,
+  ClientSettings,
+  ConfirmRequest,
+  DaemonStatus,
+  FrameMessage,
+  OverlayEventMessage,
+  TimelineItem,
+} from "./types";
+
+export interface DaemonClientHandlers {
+  onConnectionChange: (connected: boolean) => void;
+  onSnapshot: (status: DaemonStatus, settings: ClientSettings) => void;
+  onSettings: (settings: ClientSettings) => void;
+  onStatusPatch: (patch: Partial<DaemonStatus>) => void;
+  onConfirmRequest: (req: ConfirmRequest | null) => void;
+  onTimeline: (item: TimelineItem) => void;
+  onOverlay: (msg: OverlayEventMessage) => void;
+  onFrame: (frame: FrameMessage) => void;
+  onSpokenMessage?: (text: string) => void;
+}
+
+export class DaemonClient {
+  private ws: WebSocket | null = null;
+  private wsUrl: string;
+  private httpUrl: string;
+  private handlers: DaemonClientHandlers;
+  private reconnectTimer: number | null = null;
+  private destroyed = false;
+  private wantFrames = false;
+
+  constructor(httpUrl: string, wsUrl: string, handlers: DaemonClientHandlers) {
+    this.httpUrl = httpUrl.replace(/\/$/, "");
+    this.wsUrl = wsUrl;
+    this.handlers = handlers;
+  }
+
+  connect(): void {
+    this.destroyed = false;
+    this.openSocket();
+  }
+
+  disconnect(): void {
+    this.destroyed = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+
+  setWantFrames(enabled: boolean): void {
+    this.wantFrames = enabled;
+    this.send({ type: "frames", enabled });
+  }
+
+  startTask(text: string, source: "text" | "voice" = "text"): void {
+    this.send({ type: "task", text, source });
+  }
+
+  sendGuidance(text: string): void {
+    this.send({ type: "message", text });
+  }
+
+  stop(reason = "user"): void {
+    this.send({ type: "stop", reason });
+  }
+
+  resolveConfirmation(approved: boolean, requestId: string): void {
+    this.send({ type: "confirm", approved, request_id: requestId });
+  }
+
+  setRecording(enabled: boolean): void {
+    this.send({ type: "recording", enabled });
+  }
+
+  clearAnnotations(): void {
+    this.send({ type: "clear_annotations" });
+  }
+
+  setVoiceState(state: "idle" | "listening" | "speaking"): void {
+    this.send({ type: "voice_state", state });
+  }
+
+  sendAudioChunk(pcm16: ArrayBuffer): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(pcm16);
+    }
+  }
+
+  endAudio(): void {
+    this.send({ type: "audio_end" });
+  }
+
+  async updateSettings(patch: Record<string, unknown>): Promise<ClientSettings> {
+    const res = await fetch(`${this.httpUrl}/api/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(err.error || "Failed to update settings");
+    }
+    return (await res.json()) as ClientSettings;
+  }
+
+  private send(payload: Record<string, unknown>): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  private openSocket(): void {
+    if (this.destroyed) return;
+    const ws = new WebSocket(this.wsUrl);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.handlers.onConnectionChange(true);
+      this.send({ type: "frames", enabled: this.wantFrames });
+    };
+
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.handlers.onConnectionChange(false);
+      if (!this.destroyed) {
+        this.reconnectTimer = window.setTimeout(() => this.openSocket(), 1400);
+      }
+    };
+
+    ws.onerror = () => {
+      // handled by onclose reconnect
+    };
+
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== "string") return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(ev.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      this.handleMessage(msg);
+    };
+  }
+
+  private handleMessage(msg: Record<string, unknown>): void {
+    const mtype = msg.type;
+    if (mtype === "snapshot") {
+      const data = msg.data as { status: DaemonStatus; settings: ClientSettings };
+      if (data?.status && data?.settings) {
+        this.handlers.onSnapshot(data.status, data.settings);
+        this.handlers.onConfirmRequest(data.status.confirmation || null);
+        this.handlers.onOverlay({
+          kind: "state",
+          state: data.status.state,
+          runtime: data.status.runtime,
+          screen: data.status.screen,
+        });
+      }
+      return;
+    }
+    if (mtype === "settings") {
+      this.handlers.onSettings(msg.data as ClientSettings);
+      return;
+    }
+    if (mtype === "frame") {
+      this.handlers.onFrame(msg.data as FrameMessage);
+      return;
+    }
+    if (mtype === "error") {
+      this.handlers.onTimeline({
+        id: `err-${Date.now()}-${Math.random()}`,
+        kind: "error",
+        text: String(msg.message || "Error"),
+        ts: Date.now(),
+      });
+      return;
+    }
+    if (mtype !== "event") return;
+
+    const event = msg.event as { type: string; data: Record<string, unknown>; ts?: number };
+    if (!event) return;
+    const etype = event.type;
+    const data = event.data || {};
+    const now = Date.now();
+
+    if (etype === "state") {
+      const st = String(data.state || "idle") as DaemonStatus["state"];
+      const patch: Partial<DaemonStatus> = {
+        state: st,
+        active: st !== "idle",
+      };
+      if (typeof data.session_id === "string") patch.session_id = data.session_id;
+      if (typeof data.task === "string") patch.task = data.task;
+      this.handlers.onStatusPatch(patch);
+      if (st === "idle") {
+        this.handlers.onConfirmRequest(null);
+      }
+      this.handlers.onOverlay({ kind: "state", state: st });
+      return;
+    }
+
+    if (etype === "gateway_session") {
+      this.handlers.onStatusPatch({ route: String(data.route || "") || null });
+      return;
+    }
+
+    if (etype === "thought") {
+      this.handlers.onTimeline({
+        id: `t-${now}-${Math.random()}`,
+        kind: "thought",
+        text: String(data.text || ""),
+        ts: now,
+      });
+      return;
+    }
+
+    if (etype === "message") {
+      const text = String(data.text || "");
+      this.handlers.onTimeline({
+        id: `m-${now}-${Math.random()}`,
+        kind: "message",
+        text,
+        ts: now,
+      });
+      if (text) {
+        this.handlers.onSpokenMessage?.(text);
+      }
+      return;
+    }
+
+    if (etype === "action") {
+      this.handlers.onStatusPatch({ step: Number(data.step || 0) });
+      this.handlers.onTimeline({
+        id: `a-${now}-${Math.random()}`,
+        kind: "action",
+        text: String(data.describe || "action"),
+        detail: String(data.detail || ""),
+        ok: Boolean(data.ok),
+        ts: now,
+      });
+      return;
+    }
+
+    if (etype === "auto_overlay") {
+      this.handlers.onOverlay({
+        kind: "auto_overlay",
+        item: data as unknown as AutoOverlayEvent,
+      });
+      return;
+    }
+
+    if (etype === "annotation") {
+      this.handlers.onOverlay({
+        kind: "annotation",
+        annotation: (data.annotation as Record<string, unknown>) || {},
+        expires_at: Number(data.expires_at || Date.now() / 1000 + 4),
+      });
+      return;
+    }
+
+    if (etype === "annotation_clear") {
+      this.handlers.onOverlay({ kind: "clear" });
+      return;
+    }
+
+    if (etype === "confirm_request") {
+      this.handlers.onConfirmRequest(data as unknown as ConfirmRequest);
+      return;
+    }
+
+    if (etype === "confirm_result") {
+      this.handlers.onConfirmRequest(null);
+      return;
+    }
+
+    if (etype === "ask") {
+      const text = String(data.text || "");
+      this.handlers.onTimeline({
+        id: `ask-${now}-${Math.random()}`,
+        kind: "ask",
+        text,
+        ts: now,
+      });
+      if (text) this.handlers.onSpokenMessage?.(text);
+      return;
+    }
+
+    if (etype === "done") {
+      const text = String(data.text || "Task complete.");
+      this.handlers.onTimeline({
+        id: `done-${now}-${Math.random()}`,
+        kind: "done",
+        text,
+        ts: now,
+      });
+      this.handlers.onSpokenMessage?.(text);
+      return;
+    }
+
+    if (etype === "error") {
+      this.handlers.onTimeline({
+        id: `e-${now}-${Math.random()}`,
+        kind: "error",
+        text: String(data.message || "Error"),
+        detail: String(data.hint || ""),
+        ts: now,
+      });
+      return;
+    }
+
+    if (etype === "recording_saved") {
+      this.handlers.onTimeline({
+        id: `rec-${now}-${Math.random()}`,
+        kind: "recording",
+        text: `Trajectory saved (${data.steps ?? 0} steps)`,
+        detail: String(data.path || ""),
+        ok: true,
+        ts: now,
+      });
+    }
+  }
+}

@@ -33,6 +33,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "GEMINI_API_KEY",
         "label": "Google Gemini",
     },
+    "deepseek": {
+        "model": "deepseek-chat",
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "label": "DeepSeek (simulated realtime)",
+    },
     "mock": {
         "model": "mock-scripted",
         "base_url": "",
@@ -89,6 +95,12 @@ class Settings:
     realtime: bool = False  # use a streaming omni model (audio + video) when available
     temporal_context: bool = False  # send previous observation alongside current (two-frame temporal input)
     budget_tokens: int = 0  # 0 = unlimited; local usage guard-rail
+    # Decoupled gateway client & demo controls ------------------------------
+    gateway_url: str = ""  # e.g. ws://127.0.0.1:8780/gateway/v1/ws (empty = legacy direct provider)
+    gateway_token: str = ""
+    gateway_profile: str = "auto"
+    auto_overlay: bool = True  # derive overlay highlights automatically from action coordinates
+    record_trajectory: bool = False  # opt-in local norm1000 trajectory recording (off by default)
     # Three-tier latency routing (L1 fast gate, L2 local action, L3 external) --
     tier_mode: str = "auto"  # auto | L1 | L2 | L3
     tier_latency_budget_ms: int = 500  # L2 first-token / end-to-end budget
@@ -118,9 +130,12 @@ class Settings:
         self.realtime = _safe_bool(self.realtime)
         self.temporal_context = _safe_bool(self.temporal_context)
         self.budget_tokens = max(0, _safe_int(self.budget_tokens or 0, 0))
+        self.gateway_url = str(self.gateway_url or "").strip()
+        self.gateway_token = str(self.gateway_token or "").strip()
+        self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
+        self.auto_overlay = _safe_bool(self.auto_overlay)
+        self.record_trajectory = _safe_bool(self.record_trajectory)
         if not isinstance(self.tier_mode, str) or self.tier_mode not in {"auto", "L1", "L2", "L3"}:
-            self.tier_mode = "auto"
-        if not isinstance(self.tier_mode, str):
             self.tier_mode = "auto"
         self.tier_latency_budget_ms = max(50, min(60000, _safe_int(self.tier_latency_budget_ms or 500, 500)))
         for attr in ("l2_model", "l2_base_url", "l2_api_key", "l2_api_key_env"):
@@ -160,21 +175,40 @@ class Settings:
         env_name = self.l2_api_key_env.strip()
         return os.environ.get(env_name, "").strip() if env_name else ""
 
-    def public_dict(self) -> dict[str, Any]:
-        """Serializable view safe to send to the browser (API keys masked)."""
+    def public_dict(self, *, gateway_mode: bool | None = None) -> dict[str, Any]:
+        """Serializable view safe to send to the browser (all secrets masked)."""
         data = asdict(self)
         data["api_key"] = ""
         data["l2_api_key"] = ""
+        data["gateway_token"] = ""
+        data["has_gateway_token"] = bool(self.gateway_token.strip())
         data["has_l2_api_key"] = bool(self.effective_l2_api_key)
-        effective_key = self.effective_api_key
-        data["has_api_key"] = bool(effective_key)
-        data["api_key_source"] = (
-            "config" if self.api_key.strip() else ("env:" + self.effective_api_key_env if effective_key else "none")
-        )
-        data["effective_model"] = self.effective_model
-        data["effective_base_url"] = self.effective_base_url
-        data["effective_api_key_env"] = self.effective_api_key_env
-        data["provider_defaults"] = {k: {"model": v["model"], "base_url": v["base_url"], "api_key_env": v["api_key_env"], "label": v["label"]} for k, v in PROVIDER_DEFAULTS.items()}
+        use_gw = bool(self.gateway_url.strip()) if gateway_mode is None else bool(gateway_mode)
+        if use_gw:
+            # Protocol gateway.v1 §3.1: client UI never sees model provider details when using gateway.
+            data["provider"] = "gateway"
+            data["model"] = ""
+            data["base_url"] = ""
+            data["api_key_env"] = ""
+            data["has_api_key"] = False
+            data["api_key_source"] = "gateway"
+            data["effective_model"] = ""
+            data["effective_base_url"] = ""
+            data["effective_api_key_env"] = ""
+            data["provider_defaults"] = {}
+        else:
+            effective_key = self.effective_api_key
+            data["has_api_key"] = bool(effective_key)
+            data["api_key_source"] = (
+                "config" if self.api_key.strip() else ("env:" + self.effective_api_key_env if effective_key else "none")
+            )
+            data["effective_model"] = self.effective_model
+            data["effective_base_url"] = self.effective_base_url
+            data["effective_api_key_env"] = self.effective_api_key_env
+            data["provider_defaults"] = {
+                k: {"model": v["model"], "base_url": v["base_url"], "api_key_env": v["api_key_env"], "label": v["label"]}
+                for k, v in PROVIDER_DEFAULTS.items()
+            }
         data["policies"] = list(POLICIES)
         return data
 
@@ -197,8 +231,8 @@ class Settings:
             else:
                 value = str(value)
                 stripped = value.strip()
-                if key in {"api_key", "l2_api_key"} and stripped and set(stripped) <= {"*", "•"}:
-                    # Masked value echoed back from the UI: keep the existing key.
+                if key in {"api_key", "l2_api_key", "gateway_token"} and stripped and set(stripped) <= {"*", "•"}:
+                    # Masked value echoed back from the UI: keep the existing secret.
                     continue
             setattr(self, key, value)
         self.normalize()
