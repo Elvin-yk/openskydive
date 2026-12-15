@@ -1,10 +1,13 @@
 import asyncio
 import json
 
+import pytest
+
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 from openskydive.providers.base import PlanContext, Provider, Usage
+from openskydive.providers.mock import MockProvider
 from openskydive.store import Store
 
 
@@ -251,5 +254,146 @@ def test_mouse_takeover_pauses_and_stop_cleans_up(tmp_path):
         await asyncio.wait_for(engine.stop("user"), timeout=2)
         assert engine.session.status == "stopped"
         assert engine.state == "idle"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("interrupt_at", ["safety", "confirm_result"])
+def test_stop_before_dispatch_prevents_input(tmp_path, streaming, interrupt_at):
+    async def scenario():
+        settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0, cursor_speed=0)
+        engine, rt, _, events, control = make_engine(tmp_path, settings=settings)
+
+        async def interrupt(ev):
+            if ev["type"] == interrupt_at:
+                await engine.stop("user")
+
+        control["on_event"] = interrupt
+        result = await asyncio.wait_for(engine.run_task("Send a message: interrupt"), timeout=4)
+        assert result["status"] == "stopped"
+        assert not rt.desktop.messages
+        stop = next(i for i, ev in enumerate(events) if ev["type"] == "stop_requested")
+        assert not any(ev["type"] in {"action", "confirm_request", "done"} for ev in events[stop:])
+
+    asyncio.run(scenario())
+
+
+class BatchedProvider(Provider):
+    async def stream_raw(self, ctx):
+        if ctx.corrections:
+            yield json.dumps({"type": "done", "text": ctx.corrections[-1]})
+        else:
+            yield json.dumps({"actions": [
+                {"type": "noop"},
+                {"type": "annotate", "shape": "circle", "x": 10, "y": 10},
+                {"type": "done", "text": "stale"},
+            ]})
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_guidance_invalidates_rest_of_batch(tmp_path, streaming):
+    async def scenario():
+        settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0)
+        engine, rt, _, events, control = make_engine(tmp_path, provider=BatchedProvider(), settings=settings)
+
+        async def correct(ev):
+            if ev["type"] == "action" and ev["data"]["action"]["type"] == "noop":
+                await engine.send_message("skip annotation")
+
+        control["on_event"] = correct
+        result = await asyncio.wait_for(engine.run_task("annotate"), timeout=4)
+        assert result["status"] == "done"
+        assert not rt.desktop.annotations
+        assert [e["data"]["text"] for e in events if e["type"] == "done"] == ["skip annotation"]
+
+    asyncio.run(scenario())
+
+
+def test_step_limit_applies_inside_a_batch(tmp_path):
+    settings = Settings(provider="mock", max_steps=1, step_delay_ms=0)
+    engine, rt, _, events, _ = make_engine(tmp_path, provider=BatchedProvider(), settings=settings)
+    result = asyncio.run(engine.run_task("annotate"))
+    assert result["status"] == "error"
+    assert result["steps"] == 1
+    assert not rt.desktop.annotations
+    assert any(e["type"] == "error" and "maximum" in e["data"]["message"] for e in events)
+
+
+def test_guidance_during_mouse_takeover_waits_for_idle_and_recaptures(tmp_path):
+    async def scenario():
+        engine, rt, _, events, control = make_engine(tmp_path, provider=BatchedProvider(), runtime=TakeoverRuntime())
+
+        async def correct(ev):
+            if ev["type"] == "state" and ev["data"]["state"] == "paused":
+                await engine.send_message("skip annotation")
+
+        control["on_event"] = correct
+        result = await asyncio.wait_for(engine.run_task("annotate"), timeout=4)
+        assert result["status"] == "done"
+        assert not rt.desktop.annotations
+        assert [e["type"] for e in events if e["type"] in {"observation", "action", "state"}] == [
+            "state", "observation", "state", "state", "observation", "action", "state",
+        ]
+        assert any(e["type"] == "state" and e["data"].get("reason") == "user_idle" for e in events)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_guidance_wakes_stalled_turn_and_preserves_usage(tmp_path, streaming):
+    async def scenario():
+        started = asyncio.Event()
+        snapshots = []
+
+        class StalledProvider(Provider):
+            async def stream_raw(self, ctx):
+                snapshots.append(ctx.corrections)
+                if not ctx.corrections:
+                    self.last_usage = Usage(input_tokens=7)
+                    started.set()
+                    await asyncio.Event().wait()
+                elif not ctx.history:
+                    yield '{"type":"noop"}'
+                else:
+                    yield '{"type":"done"}'
+
+        settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0)
+        engine, _, _, _, _ = make_engine(tmp_path, provider=StalledProvider(), settings=settings)
+        task = asyncio.create_task(engine.run_task("wait"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert await engine.send_message("new target")
+        result = await asyncio.wait_for(task, timeout=4)
+        assert result["status"] == "done"
+        assert result["input_tokens"] == 7
+        assert snapshots == [[], ["new target"], ["new target"]]
+        assert engine._stream_task is None
+
+    asyncio.run(scenario())
+
+
+def test_guidance_retires_pending_confirmation(tmp_path):
+    class DraftProvider(MockProvider):
+        def _plan(self, ctx):
+            if ctx.corrections:
+                return {"type": "done", "text": "draft"}
+            return super()._plan(ctx)
+
+    async def scenario():
+        engine, rt, _, events, control = make_engine(tmp_path, provider=DraftProvider())
+        stale_approvals = []
+
+        async def correct(ev):
+            if ev["type"] == "confirm_request":
+                await engine.send_message("keep this as a draft")
+                stale_approvals.append(engine.resolve_confirmation(True, ev["data"]["request_id"]))
+
+        control["on_event"] = correct
+        result = await asyncio.wait_for(engine.run_task("Send a message: keep"), timeout=4)
+        assert result["status"] == "done"
+        assert rt.desktop.draft == "keep" and not rt.desktop.messages
+        assert stale_approvals == [False]
+        assert engine.status()["confirmation"] is None
+        assert any(e["type"] == "confirm_result" and e["data"]["superseded"] for e in events)
 
     asyncio.run(scenario())

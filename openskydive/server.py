@@ -89,43 +89,64 @@ class WsClient:
         self.ws = ws
         self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=80)
         self.task: asyncio.Task | None = None
-        self.frames = True
+        self._frames = True
+        self._frame_pending = False
+        self._closing = False
+
+    @property
+    def frames(self) -> bool:
+        return self._frames
+
+    @frames.setter
+    def frames(self, enabled: bool) -> None:
+        self._frames = enabled
+        if not enabled:
+            self._discard_frame()
+
+    def _discard_frame(self) -> None:
+        if not self._frame_pending:
+            return
+        # Only slow writers need this bounded rotation. Keep control messages in
+        # order, so a replacement frame follows events since the previous one.
+        for _ in range(self.queue.qsize()):
+            item = self.queue.get_nowait()
+            if item is None or item.get("type") != "frame":
+                self.queue.put_nowait(item)
+            self.queue.task_done()
+        self._frame_pending = False
 
     def enqueue(self, message: dict[str, Any] | None) -> None:
-        if message is None:
-            # Shutdown sentinel must never be lost to a full queue.
-            while True:
-                try:
-                    self.queue.put_nowait(None)
-                    return
-                except asyncio.QueueFull:
-                    try:
-                        self.queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        continue
-        try:
-            self.queue.put_nowait(message)
+        if self._closing:
             return
-        except asyncio.QueueFull:
-            pass
-        if message.get("type") == "frame":
-            return  # always drop stale frames when the client is slow
-        try:
+        is_frame = message is not None and message.get("type") == "frame"
+        if is_frame and not self.frames:
+            return
+        if is_frame or self.queue.full():
+            self._discard_frame()
+        if self.queue.full():
+            if is_frame:
+                return  # Never evict a control message for a frame.
+            # Preserve the existing oldest-first overflow policy for controls.
             self.queue.get_nowait()
-        except asyncio.QueueEmpty:
-            pass
-        try:
-            self.queue.put_nowait(message)
-        except asyncio.QueueFull:
-            pass
+            self.queue.task_done()
+        self.queue.put_nowait(message)
+        if is_frame:
+            self._frame_pending = True
+        elif message is None:
+            self._closing = True
 
     async def writer(self) -> None:
         try:
             while True:
                 msg = await self.queue.get()
-                if msg is None:
-                    break
-                await self.ws.send_json(msg)
+                try:
+                    if msg is None:
+                        break
+                    if msg.get("type") == "frame":
+                        self._frame_pending = False
+                    await self.ws.send_json(msg)
+                finally:
+                    self.queue.task_done()
         except (ConnectionResetError, RuntimeError, asyncio.CancelledError):
             pass
         except Exception:  # noqa: BLE001

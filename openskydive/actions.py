@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .json_stream import JsonObjectStream
+
 ACTION_TYPES = {
     "click",
     "double_click",
@@ -180,6 +182,15 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     if not isinstance(text, str) or not text.strip():
         raise ActionError("model returned an empty response")
     stripped = text.strip()
+    # Framed actions are usually complete JSON. Decode those once, without
+    # interpreting Markdown embedded in a text argument as a second reply.
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            data = json.loads(stripped)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            return data
     sources: list[str] = []
     for fence in re.finditer(r"```(?:json)?\s*(.*?)```", stripped, flags=re.S | re.I):
         block = fence.group(1).strip()
@@ -189,30 +200,7 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     candidates: list[str] = []
     seen: set[str] = set()
     for source in sources:
-        items = [source]
-        start = source.find("{")
-        if start != -1:
-            depth = 0
-            in_str = False
-            esc = False
-            for i in range(start, len(source)):
-                ch = source[i]
-                if in_str:
-                    if esc:
-                        esc = False
-                    elif ch == "\\":
-                        esc = True
-                    elif ch == '"':
-                        in_str = False
-                elif ch == '"':
-                    in_str = True
-                elif ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        items.append(source[start : i + 1])
-                        break
+        items = [source, *JsonObjectStream().feed(source)[:1]]
         for item in items:
             if item and item not in seen:
                 seen.add(item)
@@ -349,7 +337,10 @@ def normalize_action(raw: dict[str, Any], width: int | None = None, height: int 
 
 def parse_plan(text: str, width: int | None = None, height: int | None = None) -> ParsedPlan:
     """Parse a full model reply into a :class:`ParsedPlan`."""
-    data = _extract_json_object(text)
+    return _plan_from_data(_extract_json_object(text), width, height)
+
+
+def _plan_from_data(data: dict[str, Any], width: int | None, height: int | None) -> ParsedPlan:
     thought = str(data.get("thought") or data.get("reasoning") or "").strip()
     message = str(data.get("message") or data.get("say") or "").strip()
     if isinstance(data.get("action"), dict):
@@ -382,4 +373,4 @@ def parse_plans(text: str, width: int | None = None, height: int | None = None) 
         if not plans:
             raise ActionError("'actions' list is empty")
         return plans
-    return [parse_plan(text, width=width, height=height)]
+    return [_plan_from_data(data, width, height)]

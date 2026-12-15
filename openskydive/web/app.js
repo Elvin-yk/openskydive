@@ -241,8 +241,10 @@ function handleEngineEvent(ev) {
     state.confirm = d;
     showConfirm(d);
   }
-  if (ev.type === "confirm_result") {
-    if (!d.approved) { /* modal already hidden by click; keep timeline entry */ }
+  if (ev.type === "confirm_result" && state.confirm && state.confirm.request_id === d.request_id) {
+    // Guidance or a decision from another client can retire the open dialog.
+    state.confirm = null;
+    hideConfirm();
   }
   if (ev.type === "done") {
     setNarration(d.text || "Task complete.");
@@ -311,6 +313,7 @@ function eventHTML(ev) {
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon warn">!</div></div><div class="ev-body"><div class="ev-card action-warn"><div class="ev-head"><span class="ev-safety-pill confirm">APPROVAL REQUESTED</span></div><div class="ev-line" style="margin-top:5px;font-weight:650">${esc(d.describe)}</div><div class="ev-detail">${esc(d.reason || "")}</div>${tiers}</div></div></div>`;
     }
     case "confirm_result":
+      if (d.superseded) return '<div class="ev-system">Approval request superseded by new guidance</div>';
       return `<div class="ev-system">${d.approved ? "✓ Approval granted" : "✕ Action denied"}${d.describe ? " — " + esc(d.describe) : ""}</div>`;
     case "action": {
       const a = d.action || {};

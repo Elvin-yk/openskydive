@@ -32,7 +32,7 @@ import aiohttp
 from PIL import Image
 
 from ..actions import TYPE_ALIASES, _extract_json_object
-from ..agent import scan_json_objects
+from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
     INVALID_ACTION,
@@ -529,12 +529,12 @@ class _DeepSeekRealtimeSession(AdapterSession):
         url = f"{self.base_url}/chat/completions"
 
         http = await self._ensure_http()
-        buffer = ""
+        scanner = JsonObjectStream()
+        fallback_parts: list[str] = []
         reasoning_buf = ""
         raw_samples: list[str] = []
         raw_event_count = 0
         resp_ctype = ""
-        scan_pos = 0
         action_count = 0
         finish_reason = "actions"
         terminated = False
@@ -633,16 +633,20 @@ class _DeepSeekRealtimeSession(AdapterSession):
                         choice0 = choices[0] or {}
                         delta = choice0.get("delta") or choice0.get("message") or {}
                         r_content = _extract_text_parts(delta.get("reasoning_content"))
-                        if r_content:
-                            reasoning_buf += r_content
+                        if r_content and len(reasoning_buf) < 260:
+                            reasoning_buf += r_content[: 260 - len(reasoning_buf)]
                         content = _extract_text_parts(delta.get("content"))
                         if not content:
                             continue
-                        buffer += content
-                        objects, scan_pos = scan_json_objects(buffer, scan_pos)
+                        # Keep the whole-reply fallback only until the first valid action.
+                        if not action_count:
+                            fallback_parts.append(content)
+                        objects = scanner.feed(content)
                         if objects:
                             for ev in _drain_objects(objects):
                                 yield ev
+                            if action_count:
+                                fallback_parts.clear()
                 break
         except asyncio.CancelledError:
             raise
@@ -666,11 +670,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
         if req.turn_id in self._cancelled_turns:
             raise asyncio.CancelledError()
 
-        if not terminated:
-            tail, _ = scan_json_objects(buffer, scan_pos)
-            for ev in _drain_objects(tail):
-                yield ev
-
+        buffer = "".join(fallback_parts)
         if action_count == 0 and buffer.strip():
             for ev in _drain_objects([buffer]):
                 yield ev
