@@ -101,11 +101,26 @@ async def run_benchmark(tasks: list[BenchTask] | None = None, *, repeat: int = 1
     successes = sum(1 for r in runs if r["success"])
     elapsed = [r["elapsed_ms"] for r in runs]
     action_lats = [x for r in runs for x in r["action_latencies_ms"]]
+    total_in = sum(int(r.get("input_tokens") or 0) for r in runs)
+    total_out = sum(int(r.get("output_tokens") or 0) for r in runs)
+    effective_settings = settings or Settings(provider="mock", step_delay_ms=0, cursor_speed=0)
     summary = {
         "suite": "virtual-desktop-v1",
         "runs": len(runs),
         "successes": successes,
         "success_rate": round(successes / len(runs), 4) if runs else 0.0,
+        "config": {
+            "provider": effective_settings.provider,
+            "model": effective_settings.effective_model,
+            "base_url": effective_settings.effective_base_url,
+            "reasoning_effort": effective_settings.effective_reasoning_effort,
+            "thinking": effective_settings.effective_thinking,
+            "action_format": effective_settings.effective_action_format,
+            "temporal_context": bool(effective_settings.temporal_context),
+            "monitor": effective_settings.monitor,
+        },
+        "total_input_tokens": total_in,
+        "total_output_tokens": total_out,
         "elapsed_ms": {
             "mean": round(statistics.fmean(elapsed), 2) if elapsed else 0.0,
             "p50": _pct(elapsed, 50),
@@ -125,11 +140,21 @@ async def run_benchmark(tasks: list[BenchTask] | None = None, *, repeat: int = 1
 
 
 def format_summary(summary: dict[str, Any]) -> str:
+    cfg = summary.get("config") or {}
     lines = [
         f"OpenSkydive benchmark · {summary['suite']}",
         f"success: {summary['successes']}/{summary['runs']} ({summary['success_rate'] * 100:.1f}%)",
         f"task latency: p50 {summary['elapsed_ms']['p50']} ms · p95 {summary['elapsed_ms']['p95']} ms · max {summary['elapsed_ms']['max']} ms",
         f"action latency: p50 {summary['action_latency_ms']['p50']} ms · p95 {summary['action_latency_ms']['p95']} ms",
+    ]
+    if cfg.get("provider") and cfg.get("provider") != "mock":
+        lines.append(
+            f"config: {cfg.get('provider')} · {cfg.get('model')} · format={cfg.get('action_format', 'json')} · "
+            f"reasoning_effort={cfg.get('reasoning_effort') or 'default'} · thinking={cfg.get('thinking') or 'default'}"
+        )
+    if summary.get("total_input_tokens") or summary.get("total_output_tokens"):
+        lines.append(f"tokens: {summary.get('total_input_tokens', 0)} in + {summary.get('total_output_tokens', 0)} out")
+    lines += [
         "",
         f"{'task':<14} {'ok':<5} {'steps':>5} {'confirms':>8} {'ms':>9}",
     ]

@@ -22,12 +22,43 @@ def _add_common_provider_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", help="Model name (overrides saved settings for this run)")
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
     p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
+    p.add_argument("--api-key-env", help="Environment variable name holding the provider API key (e.g. DASHSCOPE_API_KEY)")
+    p.add_argument(
+        "--reasoning-effort",
+        choices=["none", "minimal", "low", "medium", "high"],
+        help="Reasoning effort for OpenAI-compatible thinking models (e.g. low on Bailian DeepSeek Flash)",
+    )
+    p.add_argument(
+        "--thinking",
+        choices=["auto", "enabled", "disabled"],
+        help="Explicit thinking switch (maps to thinking={type: enabled|disabled})",
+    )
+    p.add_argument(
+        "--action-format",
+        choices=["json", "compact"],
+        help="Action output format for OpenAI-compatible providers (json or compact line DSL)",
+    )
+    p.add_argument("--temporal-context", action="store_true", default=None, help="Attach previous frame alongside current frame (2-frame window)")
+    p.add_argument("--monitor", choices=["auto", "off"], help="Tier-2 safety monitor mode")
     p.add_argument("--policy", choices=["strict", "balanced", "permissive"], help="Safety confirmation policy")
     p.add_argument("--fps", type=int, help="Screen stream frames per second (1-15)")
 
 
 def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
-    for attr in ("provider", "model", "base_url", "api_key", "policy", "fps"):
+    for attr in (
+        "provider",
+        "model",
+        "base_url",
+        "api_key",
+        "api_key_env",
+        "reasoning_effort",
+        "thinking",
+        "action_format",
+        "temporal_context",
+        "monitor",
+        "policy",
+        "fps",
+    ):
         val = getattr(args, attr, None)
         if val is not None:
             setattr(settings, attr, val)
@@ -233,9 +264,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"  provider        : {settings.provider} ({settings.defaults.get('label', '')})")
     print(f"  model           : {settings.effective_model}")
     print(f"  base url        : {settings.effective_base_url or '(none)'}")
+    print(f"  action format   : {settings.effective_action_format}")
+    print(f"  reasoning effort: {settings.effective_reasoning_effort or '(provider default)'}")
+    print(f"  thinking        : {settings.effective_thinking or '(provider default)'}")
     env = settings.effective_api_key_env
     key_ok = bool(settings.effective_api_key)
-    print(f"  api key         : {'configured' if key_ok else 'MISSING'}" + (f" (from env {env})" if env and os.environ.get(env) else ""))
+    key_src = settings.public_dict(gateway_mode=False).get("api_key_source", "none")
+    print(f"  api key         : {'configured' if key_ok else 'MISSING'}" + (f" ({key_src})" if key_ok else ""))
     if not key_ok and settings.provider != "mock":
         print(f"  hint            : export {env or 'OPENAI_API_KEY'}=... or paste a key in the web console Settings")
     print("\nSafety:")
@@ -254,11 +289,10 @@ async def _run_bench(args: argparse.Namespace) -> int:
     settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0)
     if args.provider and args.provider != "mock":
         settings = load_settings()
-        settings.provider = args.provider
-        if args.model:
-            settings.model = args.model
-        if args.base_url:
-            settings.base_url = args.base_url
+        settings.gateway_url = ""
+        _apply_overrides(settings, args)
+        if getattr(args, "max_steps", None) is not None:
+            settings.max_steps = args.max_steps
         settings.step_delay_ms = 0
         settings.cursor_speed = 0
         settings.normalize()
@@ -411,9 +445,17 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--repeat", type=int, default=1)
     bench.add_argument("--json", action="store_true")
     bench.add_argument("--out", help="Write the JSON report to this path")
-    bench.add_argument("--provider", choices=["openai", "anthropic", "gemini", "mock"], help="Evaluate a real model provider instead of the scripted planner")
+    bench.add_argument("--provider", choices=["openai", "anthropic", "gemini", "deepseek", "mock"], help="Evaluate a real model provider instead of the scripted planner")
     bench.add_argument("--model")
     bench.add_argument("--base-url")
+    bench.add_argument("--api-key", help="Provider API key override (prefer env vars)")
+    bench.add_argument("--api-key-env", help="Environment variable holding the API key (e.g. DASHSCOPE_API_KEY)")
+    bench.add_argument("--reasoning-effort", choices=["none", "minimal", "low", "medium", "high"])
+    bench.add_argument("--thinking", choices=["auto", "enabled", "disabled"])
+    bench.add_argument("--action-format", choices=["json", "compact"])
+    bench.add_argument("--temporal-context", action="store_true", default=None)
+    bench.add_argument("--monitor", choices=["auto", "off"])
+    bench.add_argument("--max-steps", type=int)
 
     gw = sub.add_parser("gateway", help="Run the standalone openskydive.gateway.v1 inference gateway")
     gw.add_argument("--demo", action="store_true", help="Serve the scripted mock adapter (no API key)")

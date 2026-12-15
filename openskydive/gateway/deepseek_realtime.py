@@ -32,6 +32,7 @@ import aiohttp
 from PIL import Image
 
 from ..actions import TYPE_ALIASES, _extract_json_object
+from ..config import normalize_reasoning_effort, normalize_thinking_mode
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -332,12 +333,16 @@ class _DeepSeekRealtimeSession(AdapterSession):
         base_url: str,
         api_key: str,
         timeout_s: float = 60.0,
+        reasoning_effort: str = "",
+        thinking: str = "",
     ) -> None:
         self.cfg = cfg
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout_s = timeout_s
+        self.reasoning_effort = normalize_reasoning_effort(reasoning_effort)
+        self.thinking = normalize_thinking_mode(thinking)
 
         self._http: aiohttp.ClientSession | None = None
         self._cancelled_turns: deque[str] = deque(maxlen=128)
@@ -361,7 +366,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
     async def _ensure_http(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
             timeout = aiohttp.ClientTimeout(total=None, sock_connect=20, sock_read=self.timeout_s)
-            self._http = aiohttp.ClientSession(timeout=timeout)
+            self._http = aiohttp.ClientSession(timeout=timeout, trust_env=True)
         return self._http
 
     async def push_frame(self, frame: FramePacket) -> None:
@@ -509,6 +514,13 @@ class _DeepSeekRealtimeSession(AdapterSession):
                     p["response_format"] = {"type": "json_object"}
             if with_stream_opts:
                 p["stream_options"] = {"include_usage": True}
+            if self.thinking == "disabled":
+                p["thinking"] = {"type": "disabled"}
+            else:
+                if self.thinking == "enabled":
+                    p["thinking"] = {"type": "enabled"}
+                if self.reasoning_effort:
+                    p["reasoning_effort"] = self.reasoning_effort
             return p
 
         all_modes: list[tuple[bool, bool, bool]] = [
@@ -725,6 +737,8 @@ class DeepSeekRealtimeSimAdapter(InferenceAdapter):
         profiles: tuple[str, ...] = ("auto", "realtime", "low-latency", "deepseek"),
         priority: int = 15,
         max_fps: int = 4,
+        reasoning_effort: str = "",
+        thinking: str = "",
     ) -> None:
         self.route = route
         self.profiles = profiles
@@ -732,6 +746,8 @@ class DeepSeekRealtimeSimAdapter(InferenceAdapter):
         self._model = model
         self._base_url = base_url
         self._api_key = api_key
+        self._reasoning_effort = normalize_reasoning_effort(reasoning_effort)
+        self._thinking = normalize_thinking_mode(thinking)
         self._caps = AdapterCapabilities(
             vision=True,
             streaming_actions=True,
@@ -752,4 +768,6 @@ class DeepSeekRealtimeSimAdapter(InferenceAdapter):
             model=self._model,
             base_url=self._base_url,
             api_key=self._api_key,
+            reasoning_effort=self._reasoning_effort,
+            thinking=self._thinking,
         )

@@ -49,6 +49,46 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
 
 POLICIES = ("strict", "balanced", "permissive")
 MUTATING_ACTIONS = {"click", "double_click", "right_click", "drag", "type", "key"}
+REASONING_EFFORTS = ("", "minimal", "low", "medium", "high")
+THINKING_MODES = ("", "enabled", "disabled")
+ACTION_FORMATS = ("json", "compact")
+
+
+def normalize_reasoning_effort(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    low = value.strip().lower()
+    if low in {"", "none", "auto", "default"}:
+        return ""
+    return low if low in {"minimal", "low", "medium", "high"} else ""
+
+
+def normalize_thinking_mode(value: Any) -> str:
+    if isinstance(value, bool):
+        return "enabled" if value else "disabled"
+    if not isinstance(value, str):
+        return ""
+    low = value.strip().lower()
+    if low in {"", "auto", "default"}:
+        return ""
+    if low in {"disabled", "off", "false", "0", "no"}:
+        return "disabled"
+    if low in {"enabled", "on", "true", "1", "yes"}:
+        return "enabled"
+    return ""
+
+
+def normalize_action_format(value: Any, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        return "" if allow_empty else "json"
+    low = value.strip().lower()
+    if not low:
+        return "" if allow_empty else "json"
+    if low == "compact":
+        return "compact"
+    if low == "json":
+        return "json"
+    return "" if allow_empty else "json"
 
 
 def _safe_int(value: Any, default: int) -> int:
@@ -79,6 +119,9 @@ class Settings:
     base_url: str = ""
     api_key: str = ""
     api_key_env: str = ""
+    reasoning_effort: str = ""  # "" (provider default) | minimal | low | medium | high
+    thinking: str = ""  # "" (provider default) | enabled | disabled
+    action_format: str = ""  # "" (env/json default) | json | compact
     policy: str = "balanced"
     fps: int = 4
     max_steps: int = 40
@@ -116,6 +159,9 @@ class Settings:
     def normalize(self) -> None:
         if not isinstance(self.provider, str) or self.provider not in PROVIDER_DEFAULTS:
             self.provider = "openai"
+        self.reasoning_effort = normalize_reasoning_effort(self.reasoning_effort)
+        self.thinking = normalize_thinking_mode(self.thinking)
+        self.action_format = normalize_action_format(self.action_format, allow_empty=True)
         if not isinstance(self.policy, str) or self.policy not in POLICIES:
             self.policy = "balanced"
         self.fps = max(1, min(30, _safe_int(self.fps or 4, 4)))
@@ -169,7 +215,30 @@ class Settings:
         if self.api_key.strip():
             return self.api_key.strip()
         env_name = self.effective_api_key_env
-        return os.environ.get(env_name, "").strip() if env_name else ""
+        val = os.environ.get(env_name, "").strip() if env_name else ""
+        if val:
+            return val
+        if not self.api_key_env.strip() and "dashscope.aliyuncs.com" in self.effective_base_url.lower():
+            return os.environ.get("DASHSCOPE_API_KEY", "").strip()
+        return ""
+
+    @property
+    def effective_reasoning_effort(self) -> str:
+        if self.reasoning_effort:
+            return self.reasoning_effort
+        return normalize_reasoning_effort(os.environ.get("OPENSKYDIVE_REASONING_EFFORT", ""))
+
+    @property
+    def effective_thinking(self) -> str:
+        if self.thinking:
+            return self.thinking
+        return normalize_thinking_mode(os.environ.get("OPENSKYDIVE_THINKING", ""))
+
+    @property
+    def effective_action_format(self) -> str:
+        if self.action_format:
+            return self.action_format
+        return normalize_action_format(os.environ.get("OPENSKYDIVE_ACTION_FORMAT", ""), allow_empty=False)
 
     @property
     def effective_l2_api_key(self) -> str:
@@ -202,12 +271,25 @@ class Settings:
         else:
             effective_key = self.effective_api_key
             data["has_api_key"] = bool(effective_key)
-            data["api_key_source"] = (
-                "config" if self.api_key.strip() else ("env:" + self.effective_api_key_env if effective_key else "none")
-            )
+            if self.api_key.strip():
+                key_source = "config"
+            elif effective_key:
+                env_name = self.effective_api_key_env
+                if env_name and os.environ.get(env_name, "").strip():
+                    key_source = "env:" + env_name
+                elif "dashscope.aliyuncs.com" in self.effective_base_url.lower() and os.environ.get("DASHSCOPE_API_KEY", "").strip():
+                    key_source = "env:DASHSCOPE_API_KEY"
+                else:
+                    key_source = "env:" + env_name
+            else:
+                key_source = "none"
+            data["api_key_source"] = key_source
             data["effective_model"] = self.effective_model
             data["effective_base_url"] = self.effective_base_url
             data["effective_api_key_env"] = self.effective_api_key_env
+            data["effective_reasoning_effort"] = self.effective_reasoning_effort
+            data["effective_thinking"] = self.effective_thinking
+            data["effective_action_format"] = self.effective_action_format
             data["provider_defaults"] = {
                 k: {"model": v["model"], "base_url": v["base_url"], "api_key_env": v["api_key_env"], "label": v["label"]}
                 for k, v in PROVIDER_DEFAULTS.items()

@@ -560,6 +560,8 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
                 profiles=("auto", "realtime", "low-latency", "deepseek"),
                 priority=15,
                 max_fps=max(1, min(10, int(settings.fps or 4))),
+                reasoning_effort=settings.effective_reasoning_effort,
+                thinking=settings.effective_thinking,
             )
         )
         if include_mock_fallback:

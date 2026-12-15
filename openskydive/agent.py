@@ -1105,7 +1105,24 @@ class AgentEngine:
                     for p in self._parse_objects(obj_text, ctx, parse_errors):
                         had_valid = True
                         outcome = await self._handle_plan(session, ctx, p)
-                        if outcome in {"done", "stopped", "replan", "safety_denied"}:
+                        if outcome == "done":
+                            # Allow the SSE producer a brief window to read trailing usage chunks (include_usage).
+                            if not producer.done():
+                                try:
+                                    await asyncio.wait_for(asyncio.shield(producer), timeout=0.5)
+                                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
+                                    pass
+                            if provider.last_usage and (
+                                provider.last_usage.input_tokens
+                                or provider.last_usage.output_tokens
+                                or provider.last_usage.total_tokens
+                            ):
+                                await self._apply_usage(session, provider.last_usage)
+                                provider.last_usage = Usage()
+                                if await self._budget_reached(session):
+                                    return "stopped"
+                            return "done"
+                        if outcome in {"stopped", "replan", "safety_denied"}:
                             return "replan" if outcome == "safety_denied" else outcome
         finally:
             if self._stream_task is producer:

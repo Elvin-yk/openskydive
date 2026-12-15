@@ -20,10 +20,21 @@ def _create_external(settings: Settings) -> Provider:
     model = settings.effective_model
     base_url = settings.effective_base_url
     api_key = settings.effective_api_key
+    reasoning_effort = settings.effective_reasoning_effort
+    thinking = settings.effective_thinking
+    use_compact = settings.effective_action_format == "compact"
     if name == "mock":
         return MockProvider()
     if name in {"openai", "deepseek"}:
-        return OpenAICompatProvider(model=model, base_url=base_url, api_key=api_key)
+        raw = OpenAICompatProvider(
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            compact=use_compact,
+            reasoning_effort=reasoning_effort,
+            thinking=thinking,
+        )
+        return CompactAdapterProvider(raw) if use_compact else raw
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url, api_key=api_key)
     if name == "gemini":
