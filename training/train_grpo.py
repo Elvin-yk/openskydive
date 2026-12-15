@@ -55,6 +55,7 @@ from optimizer_step import apply_gradients  # noqa: E402
 from openskydive.actions import ActionError, parse_plans  # noqa: E402
 from openskydive.compact import parse_compact_commands  # noqa: E402
 from openskydive.json_stream import JsonObjectStream  # noqa: E402
+from openskydive.omni_images import configure_image_pixels, image_grid_info  # noqa: E402
 from rl_env import EnvTask, VerifiableDesktopEnv, load_tasks as load_task_suite, verify_desktop  # noqa: E402
 
 _IMPORT_ERROR: Exception | None = None
@@ -219,6 +220,7 @@ async def collect_group(
     device: Any,
     dtype: Any,
     seed: int,
+    first_image_batch: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[float], list[float]]:
     eos_id = getattr(processor.tokenizer, "eos_token_id", None)
     pad_id = getattr(processor.tokenizer, "pad_token_id", None) or eos_id
@@ -254,6 +256,9 @@ async def collect_group(
                 prompt_inputs = encode_prompt(
                     processor, record, work_dir, compact=args.compact, device=device, dtype=dtype
                 )
+                if first_image_batch is not None and not first_image_batch:
+                    first_image_batch.update(image_grid_info(processor, prompt_inputs))
+                    log(f"first image batch: {first_image_batch}")
                 plen = int(prompt_inputs["input_ids"].shape[1])
                 gen_kwargs: dict[str, Any] = {
                     "max_new_tokens": int(args.max_new_tokens),
@@ -470,12 +475,8 @@ async def _train(
     log(f"tasks={len(tasks)} group={args.group_size} tasks/iter={args.tasks_per_iter} iters={args.iterations} compact={args.compact} kl={args.kl_coef}")
 
     processor = Qwen2_5OmniProcessor.from_pretrained(args.model)
-    if args.image_max_pixels and hasattr(processor, "image_processor"):
-        try:
-            processor.image_processor.max_pixels = args.image_max_pixels
-            log(f"image_processor.max_pixels = {args.image_max_pixels}")
-        except Exception as exc:  # noqa: BLE001
-            log(f"warn: could not set max_pixels: {exc}")
+    configure_image_pixels(processor, args.image_max_pixels)
+    first_image_batch: dict[str, Any] = {}
 
     log(f"loading thinker model: {args.model} ({args.dtype}{', 4-bit' if args.load_in_4bit else ''})")
     if args.load_in_4bit:
@@ -574,6 +575,7 @@ async def _train(
                 device=device,
                 dtype=dtype,
                 seed=args.seed + iteration * 1009 + idx,
+                first_image_batch=first_image_batch,
             )
             iter_rewards.extend(rewards)
             all_rewards.extend(rewards)
@@ -660,6 +662,7 @@ async def _train(
         "temperature": args.temperature,
         "max_new_tokens": args.max_new_tokens,
         "image_max_pixels": args.image_max_pixels,
+        "first_image_batch": first_image_batch,
         "optimizer_steps": optimizer_steps,
         "update_turns": global_turns,
         "rollouts": len(all_success),

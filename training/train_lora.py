@@ -34,6 +34,7 @@ if sys.platform == "win32":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
 from optimizer_step import apply_gradients  # noqa: E402
+from openskydive.omni_images import configure_image_pixels, image_grid_info  # noqa: E402
 
 # Heavy training dependencies are optional at import time so `--help` works in a
 # base install; `main()` reports a clear install hint if they are missing.
@@ -201,22 +202,22 @@ def main() -> int:
 
     log(f"loading processor: {args.model}")
     processor = Qwen2_5OmniProcessor.from_pretrained(args.model)
-    if args.image_max_pixels and hasattr(processor, "image_processor"):
-        try:
-            processor.image_processor.max_pixels = args.image_max_pixels
-            log(f"image_processor.max_pixels = {args.image_max_pixels}")
-        except Exception as exc:  # noqa: BLE001
-            log(f"warn: could not set max_pixels: {exc}")
+    configure_image_pixels(processor, args.image_max_pixels)
+    first_image_batch: dict[str, Any] = {}
 
     log(f"output format: {'compact' + ('+thought' if args.compact_thought else '') if args.compact else 'json'}")
     # Full multimodal tensors can be much larger than their on-disk JPEGs.
     # Encode in seeded training order so short runs never process unused rows.
     @lru_cache(maxsize=args.encoding_cache_size if args.epochs > 1 else 0)
     def encoded_sample(index: int) -> dict[str, Any]:
-        return encode_sample(
+        sample = encode_sample(
             train[index], data_dir, processor, compact=args.compact,
             compact_thought=args.compact_thought, drop_click_labels=args.drop_click_labels,
         )
+        if not first_image_batch:
+            first_image_batch.update(image_grid_info(processor, sample))
+            log(f"first image batch: {first_image_batch}")
+        return sample
 
     log(f"loading thinker model: {args.model} ({args.dtype}, sdpa{', 4-bit QLoRA' if args.load_in_4bit else ''})")
     model_config = None
@@ -378,6 +379,8 @@ def main() -> int:
         "status": "ok" if global_step else "no_updates",
         "skipped_updates": skipped_updates,
         "samples_encoded": cache_info.misses,
+        "image_max_pixels": args.image_max_pixels,
+        "first_image_batch": first_image_batch,
         "encoding_cache_hits": cache_info.hits,
         "encoding_cache_size": cache_info.maxsize,
         "base_model": args.model,
