@@ -18,6 +18,7 @@ archived in [`training/results/v3_*`](../training/results/).
 | GroundCUA | ServiceNow/GroundCUA, MIT | 12 platforms × 40 screenshots = 480 real screenshots (incl. 2880×1800 / 1920×1080 originals) | **3,307 / 528** single-click grounding records | bbox center targets, up to 8 labeled elements/image, resized to ≤1280 with coordinates rescaled |
 | Virtual v2 stabilizer | this repo | 227 train / 85 eval | 207 kept after duplicate filtering | small synthetic stabilizer; 10% target weight |
 | Teacher distilled sample | Claude Sonnet 5.5 via `agy` + `distill_teacher.py` | 16 real GroundCUA screenshots | 16 records | 16/16 labeled; single-vote low model bbox hit **12/16 (75%)**; 4 low-model failures re-labeled by medium gave 0/4 on those hard tiles (tiny sample) |
+| Teacher distilled (GPT-6.3-Astra max) | Codex CLI (`gpt-6.3-astra`, reasoning `max`) via `training/codex_teacher.py` + `distill_teacher` prompt | 414 real GroundCUA screenshots (train split, 12 platforms × up to 37 images) | **164 verified / 195 labelled** (84.1% bbox hit ±4 px) | **partial run**: Codex/ChatGPT usage limit reached at 195/414 (217 tasks pending, resumable; reset 22:02); center-distance p50 **4.1 px**, mean latency **16.2 s**/sample, 2 hard failures; verified clicks only in `distilled.jsonl`; cross-platform sample committed at `training/data/distilled_astra_sample`, full data outside repo; summary `training/results/v3_teacher_astra_validation.json`. VideoCUA pilot (14 labelled, 2 verified drag tasks) hit the same limit and is excluded |
 
 Curated mixtures built with `training/build_mix.py`:
 
@@ -103,10 +104,13 @@ Training summaries:
    slightly higher shaped reward (0.144 vs 0.141); real-benchmark metrics are
    unchanged at this tiny RL budget. The verifiable env is solvable (oracle
    24/24), leaving large headroom for longer GRPO/larger task groups.
-5. **Teacher distillation quality** with a single low-effort teacher vote is
-   75% on GroundCUA, so production mixtures should use `--votes 3
-   --vote-threshold 0.67` plus grounding/OCR verification and keep teacher data
-   at ≤20–25%.
+5. **Teacher distillation quality**: a single low-effort Claude Sonnet 5.5 vote
+   hit 12/16 (75%) GroundCUA bboxes; GPT-6.3-Astra at `max` reasoning via
+   `training/codex_teacher.py` hit **164/195 (84.1%, ±4 px)** across all 12
+   platforms with p50 center error **4.1 px** (~16 s/sample). Still imperfect:
+   production mixtures should apply bbox/OCR verification (this run keeps only
+   verified clicks in `distilled.jsonl`), consider `--votes 3
+   --vote-threshold 0.67`, and keep teacher data at ≤20–25%.
 
 ## 5. What to run next (from this evidence)
 

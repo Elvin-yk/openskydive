@@ -92,6 +92,25 @@ default 120 s) and unparseable output are reported per row and counted in
 teacher without external API calls. Only use teachers in ways permitted by
 their terms of service.
 
+### Codex CLI teacher (GPT-6.3-Astra / max reasoning)
+
+`training/codex_teacher.py` wraps the ChatGPT-authenticated Codex CLI so
+frontier models can be used as a CLI teacher without a separate API key:
+
+```bash
+python training/distill_teacher.py --teacher command \
+  --command 'python training/codex_teacher.py --model gpt-6.3-astra --effort max --image {image} --prompt {prompt}' \
+  --tasks training/data/real_desktop/train.jsonl --out training/data/distilled_astra --timeout 300
+```
+
+It runs `codex exec` in an isolated temp directory with
+`--ephemeral --ignore-user-config --skip-git-repo-check -s read-only`, attaches
+the screenshot via `-i`, reads the last assistant message via `-o`, and prints
+the extracted action JSON to stdout. `--effort` accepts the model's supported
+reasoning levels (`low|medium|high|xhigh|max|ultra`); the wrapper locates
+`codex` from `--codex`, `CODEX_CLI_PATH`, `PATH`, or the installed Windows app
+package. Pass `--raw` to print the unmodified final message.
+
 ### Importing public datasets
 
 `training/import_public_dataset.py` is a best-effort adapter that converts
