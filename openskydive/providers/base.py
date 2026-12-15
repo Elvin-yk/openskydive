@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from abc import ABC, abstractmethod
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any, AsyncIterator
@@ -278,3 +279,16 @@ class Provider(ABC):
 
     async def aclose(self) -> None:
         return None
+
+
+@asynccontextmanager
+async def open_provider_stream(provider: Provider, ctx: PlanContext) -> AsyncIterator[AsyncIterator[str]]:
+    """Release an interrupted response before another turn can use the provider."""
+    stream = provider.stream_raw(ctx)
+    try:
+        yield stream
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            with suppress(Exception):
+                await close()

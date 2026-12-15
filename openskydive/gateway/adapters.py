@@ -28,7 +28,7 @@ from ..protocol import (
     action_pixel_to_norm1000,
     validate_norm1000_action,
 )
-from ..providers.base import PlanContext, Provider, ProviderError, Usage
+from ..providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
 
@@ -247,19 +247,20 @@ class _StepAdapterSession(AdapterSession):
             return out
 
         try:
-            async for chunk in self.provider.stream_raw(ctx):
-                if req.turn_id in self._cancelled_turns:
-                    raise asyncio.CancelledError()
-                if terminated:
-                    # Keep draining trailing chunks so provider.last_usage is populated.
-                    continue
-                text = str(chunk)
-                if len(preview) < 160:
-                    preview += text[: 160 - len(preview)]
-                objects = scanner.feed(text)
-                if objects:
-                    for ev in emit_from_objects(objects):
-                        yield ev
+            async with open_provider_stream(self.provider, ctx) as stream:
+                async for chunk in stream:
+                    if req.turn_id in self._cancelled_turns:
+                        raise asyncio.CancelledError()
+                    if terminated:
+                        # Keep draining trailing chunks so provider.last_usage is populated.
+                        continue
+                    text = str(chunk)
+                    if len(preview) < 160:
+                        preview += text[: 160 - len(preview)]
+                    objects = scanner.feed(text)
+                    if objects:
+                        for ev in emit_from_objects(objects):
+                            yield ev
             if req.turn_id in self._cancelled_turns:
                 raise asyncio.CancelledError()
         except asyncio.CancelledError:

@@ -196,24 +196,32 @@ def test_l1_keeps_the_offline_demo_local():
     asyncio.run(main())
 
 
-def test_l2_stream_closed_if_consumer_stops_after_first_action():
+@pytest.mark.parametrize("route", ["local", "compact", "fallback", "external"])
+def test_stream_closed_if_consumer_stops_after_first_action(route):
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+
     async def main():
         closed = asyncio.Event()
 
-        class Local(FakeProvider):
+        class Observed(FakeProvider):
             async def stream_raw(self, plan_ctx):
                 try:
-                    yield "first"
+                    yield "done first\n"
                     yield "second"
                 finally:
                     closed.set()
 
-        tp = TieredProvider(l2=Local(), l3=FakeProvider("external"))
+        if route in {"local", "compact"}:
+            local = Observed() if route == "local" else CompactAdapterProvider(Observed())
+            tp = TieredProvider(l2=local, l3=FakeProvider("external"))
+        else:
+            tp = TieredProvider(l2=FakeProvider(fail=True) if route == "fallback" else None, l3=Observed())
         stream = tp.stream_raw(ctx())
-        assert await stream.__anext__() == "first"
+        assert "first" in await stream.__anext__()
         await stream.aclose()
         assert closed.is_set()
-        assert tp.l3.calls == 0
+        if route in {"local", "compact"}:
+            assert tp.l3.calls == 0
 
     asyncio.run(main())
 

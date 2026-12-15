@@ -35,7 +35,7 @@ from .protocol import (
     action_pixel_to_norm1000,
     now_ms,
 )
-from .providers.base import PlanContext, Provider, ProviderError, Usage
+from .providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from .providers.factory import create_provider
 from .safety import SafetyPolicy, Verdict
 from .store import Store
@@ -981,10 +981,11 @@ class AgentEngine:
             chunks: list[str] = []
 
             async def collect() -> None:
-                async for chunk in provider.stream_raw(ctx):
-                    if self._cancel.is_set():
-                        return
-                    chunks.append(chunk)
+                async with open_provider_stream(provider, ctx) as stream:
+                    async for chunk in stream:
+                        if self._cancel.is_set():
+                            return
+                        chunks.append(chunk)
 
             collector = asyncio.create_task(collect(), name="openskydive-stream")
             self._stream_task = collector
@@ -1025,10 +1026,11 @@ class AgentEngine:
 
         async def produce() -> None:
             try:
-                async for chunk in provider.stream_raw(ctx):
-                    if self._cancel.is_set():
-                        break
-                    await queue.put(("chunk", chunk))
+                async with open_provider_stream(provider, ctx) as stream:
+                    async for chunk in stream:
+                        if self._cancel.is_set():
+                            break
+                        await queue.put(("chunk", chunk))
                 await queue.put(("end", None))
             except asyncio.CancelledError:
                 raise
