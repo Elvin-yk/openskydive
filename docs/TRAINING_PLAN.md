@@ -11,6 +11,9 @@ core diagnosis from earlier runs:
   coordinate frame (fixed by `actions.model_screen_size` +
   `rescale_action_to_screen`; regression tests in `tests/test_resolution.py`).
 
+First real-data experiment results and negative findings are recorded in
+[V3_EXPERIMENTS.md](V3_EXPERIMENTS.md).
+
 The goal is **not** merely lower loss on the virtual demo. Every stage has
 verifiable gates on real/open unseen data, real 4K/1080p/DPI screenshots and
 closed-loop task success.
@@ -178,7 +181,8 @@ python training/eval_engine_l2.py --base-url http://127.0.0.1:8000/v1
 
 Mandatory evaluation suites:
 1. `virtual_v2` — format/DSL/regression and latency.
-2. Unseen VideoCUA apps — real screenshot next-action and grounding.
+2. Unseen VideoCUA apps — real screenshot next-action and grounding
+   (`python training/eval_real_l2.py --data <dir> --eval-file <jsonl>`).
 3. **Real desktop eval**: own/team Windows 4K + 1080p at 100/125/150/200% DPI,
    ≥20 apps, 200–500 steps; report click accuracy, next-action exact, closed-loop
    success and per-step latency after canonical coordinate rescaling.

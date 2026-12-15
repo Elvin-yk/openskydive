@@ -375,3 +375,21 @@ def test_v3_recipe_files_have_expected_mix_proportions():
     mid = {s["name"]: s["weight"] for s in recipes["v3_midtrain_3b.json"]["sources"]}
     assert "virtual_v2" not in mid and mid["groundcua"] == 0.40
 
+
+
+def test_build_mix_accepts_distilled_jsonl(tmp_path):
+    d = tmp_path / "distilled"
+    _mk_image(d / "img/a.jpg")
+    row = _rec("d0", "Click Save", "img/a.jpg")
+    row["split"] = "distilled"
+    (d / "distilled.jsonl").write_text(json.dumps(row) + chr(10), encoding="utf-8")
+    recipe = {
+        "name": "distilled-source",
+        "seed": 1,
+        "sources": [{"name": "distilled", "dir": str(d), "weight": 1.0}],
+    }
+    out = tmp_path / "out"
+    meta = build_mix.build_mix(recipe, out, total_train=1)
+    assert meta["train_records"] == 1
+    report, errors = check_dataset(out)
+    assert not errors, errors

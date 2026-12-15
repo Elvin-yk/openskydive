@@ -456,6 +456,9 @@ def _write_mix(
             raise ValueError(f"weight must be finite and non-negative for {name}")
         source_dir = _resolve_dir(str(spec.get("dir") or ""), recipe_dir=recipe_dir).resolve()
         train_path = source_dir / "train.jsonl"
+        if not train_path.exists() and (source_dir / "distilled.jsonl").exists():
+            # distill_teacher.py writes distilled.jsonl; accept it directly as a source.
+            train_path = source_dir / "distilled.jsonl"
         eval_path = source_dir / "eval.jsonl"
         if not source_dir.exists() or not train_path.exists():
             prepared[name] = {

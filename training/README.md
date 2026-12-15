@@ -339,7 +339,8 @@ setup and JSON v2 / v1 comparisons.
 
 ## 3.5 v3 staged training: curated mixes, mid-training, RL post-training
 
-The full staged plan is in [docs/TRAINING_PLAN.md](../docs/TRAINING_PLAN.md).
+The full staged plan is in [docs/TRAINING_PLAN.md](../docs/TRAINING_PLAN.md); measured
+real-data results are in [docs/V3_EXPERIMENTS.md](../docs/V3_EXPERIMENTS.md).
 Key entry points:
 
 - `training/build_mix.py` — weighted, quality-filtered dataset mixer (dedup,
@@ -360,6 +361,9 @@ Key entry points:
   advantages, clipped surrogate, k3 KL vs adapter-disabled reference, one-turn
   gradient accumulation for 16 GB stability). DPO was dropped due to unstable
   multimodal gradient checkpointing.
+- `training/eval_real_l2.py` — real-UI / grounding evaluator (click hit
+  tolerance, GroundCUA bbox hit, exact/type accuracy, latency; supports
+  `--eval-file` for stratified subsets).
 - `training/distill_teacher.py --votes N --vote-threshold T` — teacher
   self-consistency filter for high-quality distillation labels.
 
