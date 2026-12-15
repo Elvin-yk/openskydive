@@ -37,8 +37,9 @@ from adapter_metadata import save_adapter  # noqa: E402
 from check_dataset import exclude_eval_tasks  # noqa: E402
 from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
 from omni_lora import add_tower_options, lora_targets, trainable_by_branch, vision_attention_params  # noqa: E402
+from omni_response import response_loss  # noqa: E402
 from optimizer_step import apply_gradients, build_cosine_scheduler  # noqa: E402
-from openskydive.omni_images import configure_image_pixels, image_grid_info  # noqa: E402
+from openskydive.omni_images import configure_image_pixels, image_grid_info, omit_audio_tower  # noqa: E402
 
 # Heavy training dependencies are optional at import time so `--help` works in a
 # base install; `main()` reports a clear install hint if they are missing.
@@ -139,6 +140,10 @@ def main() -> int:
     parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Model/compute dtype (use fp16 on T4 GPUs without bf16)")
     parser.add_argument("--load-in-4bit", action="store_true", help="QLoRA: load base weights in 4-bit NF4 (needed for ~7B–11B omni models on 16 GB GPUs)")
     add_tower_options(parser)
+    parser.add_argument("--response-only-logits", action="store_true",
+                        help="Project only the causal states that predict the supervised response")
+    parser.add_argument("--omit-audio-tower", action="store_true",
+                        help="For non-quantized text + image SFT only, skip moving unused audio weights to the GPU")
     parser.add_argument("--compact", action="store_true", help="Train the low-latency compact command DSL target instead of verbose JSON")
     parser.add_argument("--compact-thought", action="store_true", help="With --compact, prepend one short 'think:' line to targets")
     labels.add_argument("--drop-grounding-labels", action="store_true",
@@ -156,6 +161,8 @@ def main() -> int:
         parser.error("--encoding-cache-size must be non-negative")
     if args.drop_grounding_labels and not args.compact:
         parser.error("--drop-grounding-labels requires --compact")
+    if args.omit_audio_tower and (args.load_in_4bit or args.tower_lora == "both"):
+        parser.error("--omit-audio-tower is incompatible with 4-bit loading and audio adapters")
     if args.grad_accum < 1 or args.epochs < 1 or args.max_steps < 0 or args.max_records < 0:
         parser.error("epochs and grad-accum must be positive, steps and record limits non-negative")
     if _IMPORT_ERROR is not None:
@@ -195,6 +202,8 @@ def main() -> int:
     if not train:
         log(f"ERROR: no training records after filtering {data_dir / 'train.jsonl'}")
         return 2
+    if args.omit_audio_tower and any(row.get("audio") for row in train):
+        parser.error("--omit-audio-tower cannot be used with audio training records")
     dropped_labels = 0
     if args.drop_grounding_labels:
         for i, record in enumerate(train):
@@ -277,6 +286,9 @@ def main() -> int:
             attn_implementation="sdpa",
             low_cpu_mem_usage=True,
         )
+    omitted_audio_bytes = omit_audio_tower(model) if args.omit_audio_tower else 0
+    if omitted_audio_bytes:
+        log(f"omitted unused audio tower from the training copy ({omitted_audio_bytes / 2**20:.1f} MiB)")
     model.config.use_cache = False
 
     lora_cfg = LoraConfig(
@@ -344,11 +356,12 @@ def main() -> int:
             for idx in group:
                 try:
                     batch = move_batch(encoded_sample(idx), device, compute_dtype)
-                    outputs = model(**batch)
-                    loss = outputs.loss * sample_weights[idx] if outputs.loss is not None else None
+                    loss = response_loss(model, batch) if args.response_only_logits else model(**batch).loss
+                    if loss is not None:
+                        loss = loss * sample_weights[idx]
                     if loss is None or not torch.isfinite(loss):
                         log(f"warn: non-finite loss at record {idx}, skipping")
-                        del batch, outputs, loss
+                        del batch, loss
                         continue
                     scaled_loss = loss / len(group)
                     if scaler is not None:
@@ -356,7 +369,7 @@ def main() -> int:
                     else:
                         scaled_loss.backward()
                     group_losses.append(float(loss.detach().item()))
-                    del batch, outputs, loss, scaled_loss
+                    del batch, loss, scaled_loss
                 except torch.cuda.OutOfMemoryError:
                     log("CUDA out of memory during training")
                     optimizer.zero_grad(set_to_none=True)
@@ -427,6 +440,8 @@ def main() -> int:
         "lr": args.lr,
         "dtype": args.dtype,
         "load_in_4bit": bool(args.load_in_4bit),
+        "response_only_logits": args.response_only_logits,
+        "omitted_audio_bytes": omitted_audio_bytes,
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "include_chunks": bool(args.include_chunks),

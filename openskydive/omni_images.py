@@ -1,4 +1,4 @@
-"""Qwen image preprocessing shared by the local runtime and training tools."""
+"""Qwen modality helpers shared by the local runtime and training tools."""
 
 from __future__ import annotations
 
@@ -6,6 +6,19 @@ from collections.abc import Mapping
 from copy import copy
 from dataclasses import is_dataclass, replace
 from typing import Any
+
+
+def omit_audio_tower(thinker: Any) -> int:
+    """Omit audio weights on a freshly loaded, text-instruction-only model copy."""
+    # Depending on the Transformers release the tower lives on the generation
+    # wrapper or its multimodal core. Never edit the saved checkpoint/config.
+    for owner in (thinker, getattr(thinker, "model", None)):
+        tower = getattr(owner, "audio_tower", None)
+        if tower is not None:
+            size = sum(p.numel() * p.element_size() for p in tower.parameters())
+            owner.audio_tower = None
+            return size
+    raise ValueError("expected a Qwen2.5-Omni audio tower")
 
 
 def omni_image_token_id(processor: Any, config: Any) -> int:

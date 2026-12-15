@@ -519,7 +519,8 @@ def train_head(args: argparse.Namespace) -> int:
             thinker = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
                 args.model, torch_dtype=torch.bfloat16, attn_implementation="sdpa", low_cpu_mem_usage=True
             )
-            model = prepare_grounding_backbone(thinker).to(device)
+            needs_audio = any(r.get("audio") for name in missing for r in splits[name])
+            model = prepare_grounding_backbone(thinker, include_audio=needs_audio).to(device)
             del thinker
             for name in missing:
                 _split_features(

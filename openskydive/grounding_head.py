@@ -87,15 +87,20 @@ def _vision_core(thinker: Any) -> Any:
     return nested if callable(getattr(nested, "get_image_features", None)) else thinker
 
 
-def prepare_grounding_backbone(thinker: Any) -> Any:
+def prepare_grounding_backbone(thinker: Any, *, include_audio: bool = True) -> Any:
     """Consume a private, freshly loaded Thinker for feature extraction only.
 
     The returned module cannot generate text. Never use a shared planner here.
     Newer releases provide a multimodal backbone without a vocabulary head.
     Older Thinkers fuse the image in the generation wrapper, so keep that
-    wrapper and replace just its output projection before moving it to GPU.
+    wrapper and replace its output projection before moving it to GPU.
+    A caller with exclusively text instructions can also omit the audio tower.
     """
     core = _vision_core(thinker)
+    if not include_audio and getattr(core, "audio_tower", None) is not None:
+        from .omni_images import omit_audio_tower
+
+        omit_audio_tower(core)
     if core is thinker and isinstance(getattr(core, "lm_head", None), nn.Linear):
         core.lm_head = nn.Identity()
     return core.eval()

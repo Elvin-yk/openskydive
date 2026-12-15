@@ -52,6 +52,7 @@ for _path in (REPO_ROOT, TRAINING_DIR):
 
 from omni_common import build_messages  # noqa: E402
 from omni_lora import lora_targets, trainable_by_branch  # noqa: E402
+from omni_response import response_logits  # noqa: E402
 from optimizer_step import apply_gradients, build_cosine_scheduler  # noqa: E402
 from adapter_metadata import save_adapter  # noqa: E402
 from training.action_eval import first_action  # noqa: E402
@@ -180,14 +181,20 @@ def extend_inputs(prompt_inputs: dict[str, Any], completion_ids: Any) -> tuple[d
 def completion_logprobs(logits: Any, completion_ids: Any, plen: int, clen: int) -> Any:
     """Per-token log-probs of the completion tokens (shape [batch, clen])."""
     start = plen - 1
-    comp_logits = logits[:, start : start + clen, :].float()
-    log_probs = torch.log_softmax(comp_logits, dim=-1)
-    gathered = torch.gather(log_probs, 2, completion_ids.long().unsqueeze(-1)).squeeze(-1)
-    return gathered
+    return _token_logprobs(logits[:, start : start + clen, :], completion_ids)
 
 
-def forward_logprobs(model: Any, prompt_inputs: dict[str, Any], completion_ids: Any) -> Any:
+def _token_logprobs(logits: Any, completion_ids: Any) -> Any:
+    log_probs = torch.log_softmax(logits.float(), dim=-1)
+    return torch.gather(log_probs, 2, completion_ids.long().unsqueeze(-1)).squeeze(-1)
+
+
+def forward_logprobs(
+    model: Any, prompt_inputs: dict[str, Any], completion_ids: Any, *, response_only: bool = False
+) -> Any:
     batch, plen, clen = extend_inputs(prompt_inputs, completion_ids)
+    if response_only:
+        return _token_logprobs(response_logits(model, batch, plen), completion_ids)
     outputs = model(**batch)
     return completion_logprobs(outputs.logits, completion_ids, plen, clen)
 
@@ -295,7 +302,9 @@ async def collect_group(
                     model.eval()
                     with torch.no_grad():
                         with model.disable_adapter():
-                            ref_lp = forward_logprobs(model, prompt_inputs, completion_ids).detach().cpu()
+                            ref_lp = forward_logprobs(
+                                model, prompt_inputs, completion_ids, response_only=getattr(args, "response_only_logits", False)
+                            ).detach().cpu()
             action = parse_model_action(raw_text, tuple(obs["screen_size"]), compact=args.compact)
             parse_ok = action is not None
             if action is None:
@@ -391,9 +400,9 @@ def grpo_update(
         prompt_inputs = encode_prompt(
             processor, step["record"], work_dir, compact=args.compact, device=device, dtype=dtype
         )
-        batch, plen, clen = extend_inputs(prompt_inputs, completion_ids)
-        outputs = model(**batch)
-        new_lp = completion_logprobs(outputs.logits, completion_ids, plen, clen)
+        new_lp = forward_logprobs(
+            model, prompt_inputs, completion_ids, response_only=getattr(args, "response_only_logits", False)
+        )
         old_raw = step.get("old_logprobs")
         old_lp = new_lp.detach() if old_raw is None else old_raw.to(device)
         # Numerical stability: clamp log-ratio before exponentiation.
@@ -413,7 +422,7 @@ def grpo_update(
             loss = loss + float(args.kl_coef) * kl_value
         if not torch.isfinite(loss):
             log(f"warn: non-finite GRPO loss at task {step['record'].get('task')!r}, skipping turn")
-            del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, batch, prompt_inputs
+            del new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, prompt_inputs
             continue
         scaled = loss / float(len(turns))
         if scaler is not None:
@@ -424,7 +433,7 @@ def grpo_update(
         with torch.no_grad():
             clipped = (ratio < 1.0 - args.clip_eps) | (ratio > 1.0 + args.clip_eps)
             totals += torch.stack((loss, policy_loss, kl_value, ratio.mean(), clipped.float().mean()))
-        del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, batch, prompt_inputs
+        del new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, prompt_inputs
 
     stats["valid_turns"] = valid
     stats["nonfinite_turns"] = len(turns) - valid
@@ -770,6 +779,7 @@ async def _train(
         "lora_dropout": args.lora_dropout,
         "clip_eps": args.clip_eps,
         "kl_coef": args.kl_coef,
+        "response_only_logits": args.response_only_logits,
         "temperature": args.temperature,
         "max_new_tokens": args.max_new_tokens,
         "image_max_pixels": args.image_max_pixels,
@@ -819,6 +829,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-new-tokens", type=int, help="Default: 16 for compact commands, 128 for JSON")
     parser.add_argument("--clip-eps", type=float, default=0.2)
     parser.add_argument("--kl-coef", type=float, default=0.04)
+    parser.add_argument("--response-only-logits", action="store_true",
+                        help="Restrict policy and reference vocabulary projections to the completion")
     parser.add_argument("--adv-eps", type=float, default=1e-4)
     parser.add_argument("--lr", type=float, default=1e-5)
     parser.add_argument("--lora-r", type=int, default=16)

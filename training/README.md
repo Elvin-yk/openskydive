@@ -438,6 +438,18 @@ training/.venv-train/Scripts/python.exe training/train_lora.py \
   with response-only loss masking, bf16, gradient checkpointing and a cosine
   schedule. Frozen vision and audio towers receive no new adapters. GRPO also
   uses this language-only scope for its policy adapter.
+- To reduce memory use on long visual prompts, add `--response-only-logits` to
+  `train_lora.py` or `train_grpo.py`. The entire prompt still passes through
+  the Thinker. The vocabulary head only projects the states predicting the
+  answer, starting with the final prompt state. GRPO uses this for policy and
+  reference scoring. Rollout generation is unchanged. This option assumes the
+  standard Qwen2.5-Omni linear head and a private, single-threaded training
+  model. Smaller matrix products can change low precision rounding.
+- For image and text SFT without audio, `--omit-audio-tower` removes the
+  unused encoder from the in-memory training copy before adapter creation and
+  GPU transfer. Audio records, audio adapters and 4-bit loading are
+  incompatible with this option. The original checkpoint remains intact.
+  Load the resulting adapter on the complete base model for inference.
 - For an SFT grounding comparison, use `--tower-lora vision` to include matching
   vision projections while keeping audio frozen. Check `trainable_by_branch`
   in the training summary. This requires PEFT with `exclude_modules` support

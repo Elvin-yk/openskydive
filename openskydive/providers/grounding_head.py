@@ -74,7 +74,8 @@ class GroundingHeadProvider(Provider):
             attn_implementation="sdpa",
             low_cpu_mem_usage=True,
         )
-        self._model = prepare_grounding_backbone(thinker).to(self._device)
+        # locate() always builds a text and screenshot prompt.
+        self._model = prepare_grounding_backbone(thinker, include_audio=False).to(self._device)
         del thinker
         self._head = make_head(
             str(ckpt.get("arch", "v1")),

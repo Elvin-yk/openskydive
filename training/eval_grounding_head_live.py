@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     thinker = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
         model_path, torch_dtype=torch.bfloat16, attn_implementation="sdpa", low_cpu_mem_usage=True
     )
-    model = prepare_grounding_backbone(thinker).to(device)
+    model = prepare_grounding_backbone(thinker, include_audio=any(r.get("audio") for r in records)).to(device)
     del thinker
     merge_size = int(model.config.vision_config.spatial_merge_size)
     image_id = omni_image_token_id(processor, model.config)
