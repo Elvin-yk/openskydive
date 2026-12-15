@@ -175,3 +175,56 @@ def test_tiers_module_imports_first_without_circular_import():
     r = subprocess.run([sys.executable, "-c", "import openskydive.tiers; print(openskydive.tiers.TIER_MODES)"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "auto" in r.stdout
+
+
+def test_compact_adapter_streams_json_actions_and_falls_back_on_bad_output():
+    from openskydive.actions import parse_plan
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+    from openskydive.providers.base import build_history_text, build_system_prompt
+
+    class CompactFake(FakeProvider):
+        def __init__(self, chunks):
+            super().__init__("local-omni", chunks)
+
+    async def main():
+        c1280 = PlanContext(
+            task="Write a note",
+            step=1,
+            screen=Image.new("RGB", (1280, 800)),
+            screen_size=(1280, 800),
+        )
+        inner = CompactFake(["think: open notes\n", "click 76 124 Notes app icon\n", "key ctrl+s\n", "done Saved."])
+        adapter = CompactAdapterProvider(inner)
+        assert adapter.name == "local-omni"
+        raw = await collect(adapter, c1280)
+        objects = [line for line in raw.splitlines() if line.strip()]
+        plans = [parse_plan(obj, 1280, 800) for obj in objects]
+        assert [p.action.type for p in plans] == ["click", "key", "done"]
+        assert (plans[0].action.x, plans[0].action.y) == (76, 124)
+        assert plans[2].action.text == "Saved."
+        assert adapter.last_usage.total_tokens == 5
+
+        # Unparseable compact output raises before any action; TieredProvider escalates to L3.
+        bad_l2 = CompactAdapterProvider(CompactFake(["not_a_command 1 2"]))
+        l3 = FakeProvider("frontier", ['{"thought":"","action":{"type":"done","text":"ok"}}'])
+        tp = TieredProvider(l2=bad_l2, l3=l3, policy=TierPolicy(mode="auto", latency_budget_ms=200))
+        out = await collect(tp, c1280)
+        assert "done" in out
+        assert tp.last_decision["fallback"] is True and tp.last_decision["used_tier"] == "L3"
+
+        # Compact payload/system prompt for the local OpenAI-compatible endpoint.
+        provider = OpenAICompatProvider(model="local-omni", base_url="http://127.0.0.1:1/v1", compact=True)
+        payload = provider._payload(ctx("Click OK"))
+        system_text = payload["messages"][0]["content"]
+        user_text = payload["messages"][1]["content"][0]["text"]
+        assert "compact command" in system_text.lower()
+        assert "Reply with ONLY one compact command" in system_text
+        assert "Reply with ONE JSON object" not in system_text
+        assert "compact command line" in user_text
+        assert "compact command" in build_system_prompt(ctx("Click OK"), compact=True).lower()
+        assert build_history_text(ctx("Click OK"), compact=True).endswith("return one compact command line.")
+        plain = OpenAICompatProvider(model="gpt", base_url="http://127.0.0.1:1/v1")
+        assert "JSON object" in plain._payload(ctx("Click OK"))["messages"][0]["content"]
+
+    asyncio.run(main())

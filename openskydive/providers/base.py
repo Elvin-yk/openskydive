@@ -95,8 +95,31 @@ Rules:
 - Do not claim an action succeeded until the resulting screenshot shows it."""
 
 
-def build_system_prompt(ctx: PlanContext) -> str:
+def build_system_prompt(ctx: PlanContext, *, compact: bool = False) -> str:
     w, h = ctx.screen_size
+    if compact:
+        from ..compact import SYSTEM_PROMPT_COMPACT
+
+        parts = [
+            f"Target desktop: {'virtual demo desktop' if ctx.mode == 'virtual' else 'real desktop'}, resolution {w}x{h}. "
+            f"Current step: {ctx.step}. Action speed preset: {ctx.action_speed}.",
+            "",
+            SYSTEM_PROMPT_COMPACT,
+        ]
+        if ctx.prev_screen is not None:
+            parts.append(
+                "\nTwo screenshots are attached in order: the PREVIOUS observation, then the CURRENT observation. "
+                "Use the change between them to verify whether your last action worked."
+            )
+        if ctx.mode == "virtual":
+            state = ctx.metadata.get("virtual_state")
+            if state:
+                parts += ["", "Live virtual desktop state:", json.dumps(state, ensure_ascii=False)]
+        if ctx.instructions.strip():
+            parts += ["", "Custom instructions from the user (follow these):", ctx.instructions.strip()]
+        if ctx.memories:
+            parts += ["", "Things the user asked you to remember:", "\n".join(f"- {m}" for m in ctx.memories[-20:])]
+        return "\n".join(parts)
     parts = [
         "You are OpenSkydive, a real-time computer-use agent controlling a desktop.",
         f"Target desktop: {'virtual demo desktop' if ctx.mode == 'virtual' else 'real desktop'}, resolution {w}x{h}. "
@@ -120,7 +143,7 @@ def build_system_prompt(ctx: PlanContext) -> str:
     return "\n".join(parts)
 
 
-def build_history_text(ctx: PlanContext) -> str:
+def build_history_text(ctx: PlanContext, *, compact: bool = False) -> str:
     lines = [f"Task: {ctx.task}", ""]
     recent = ctx.history[-18:]
     if recent:
@@ -140,7 +163,11 @@ def build_history_text(ctx: PlanContext) -> str:
         for text in ctx.corrections:
             lines.append(f"- {text}")
         lines.append("")
-    lines.append("Given the current screenshot, return the next JSON object.")
+    lines.append(
+        "Given the current screenshot, return one compact command line."
+        if compact
+        else "Given the current screenshot, return the next JSON object."
+    )
     return "\n".join(lines)
 
 

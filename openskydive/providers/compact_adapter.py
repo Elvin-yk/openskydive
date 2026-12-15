@@ -1,0 +1,69 @@
+"""Adapt a compact-DSL L2 model to the engine's JSON action stream.
+
+The engine incrementally scans JSON objects from ``provider.stream_raw``. A local
+L2 model served over an OpenAI-compatible endpoint is prompted with the compact
+command DSL and streams lines such as ``click 76 124 Notes app icon``. This
+adapter turns each complete line into a JSON action object so streaming
+execution, safety and auditing work unchanged. Parse errors raise
+``ProviderError`` before any action is emitted, allowing ``TieredProvider`` to
+fall back to L3.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, AsyncIterator
+
+from ..compact import parse_compact_commands
+from .base import PlanContext, Provider, ProviderError, Usage
+
+
+class CompactAdapterProvider(Provider):
+    streaming = True
+
+    def __init__(self, inner: Provider) -> None:
+        super().__init__()
+        self.inner = inner
+        self.name = inner.name
+
+    def _lines_to_objects(self, line: str, width: int, height: int) -> list[str]:
+        stripped = line.strip()
+        if not stripped:
+            return []
+        low = stripped.lower()
+        if low.startswith(("think:", "thought:", "#", "//", "```")):
+            return []
+        try:
+            actions = parse_compact_commands(line, width, height)
+        except Exception as exc:  # noqa: BLE001
+            raise ProviderError(f"L2 compact output could not be parsed: {exc}") from exc
+        return [json.dumps({"thought": "", "message": "", "action": a.to_dict()}, ensure_ascii=False) + "\n" for a in actions]
+
+    async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
+        self.last_usage = Usage()
+        width, height = int(ctx.screen_size[0]), int(ctx.screen_size[1])
+        buf = ""
+        yielded = 0
+        async for chunk in self.inner.stream_raw(ctx):
+            buf += str(chunk)
+            while "\n" in buf:
+                line, buf = buf.split("\n", 1)
+                for obj in self._lines_to_objects(line, width, height):
+                    yielded += 1
+                    yield obj
+        if buf.strip():
+            for obj in self._lines_to_objects(buf, width, height):
+                yielded += 1
+                yield obj
+        usage = getattr(self.inner, "last_usage", None)
+        if usage is not None:
+            self.last_usage = Usage(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens, total_tokens=usage.total_tokens)
+            self.inner.last_usage = Usage()
+        if yielded == 0:
+            raise ProviderError("L2 compact response contained no executable command")
+
+    async def complete_text(self, system: str, user: str, max_tokens: int = 256) -> str:
+        return await self.inner.complete_text(system, user, max_tokens=max_tokens)
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()

@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..config import PROVIDER_DEFAULTS, Settings
 from .anthropic import AnthropicProvider
 from .base import Provider, ProviderError
+from .compact_adapter import CompactAdapterProvider
 from .gemini import GeminiProvider
 from .mock import MockProvider
 from .openai_compat import OpenAICompatProvider
@@ -38,10 +39,12 @@ def create_provider(settings: Settings) -> Provider:
     l3 = _create_external(settings)
     l2: Provider | None = None
     if settings.l2_base_url:
-        l2 = OpenAICompatProvider(
+        raw_l2 = OpenAICompatProvider(
             model=settings.l2_model or "local-omni",
             base_url=settings.l2_base_url,
             api_key=settings.effective_l2_api_key or "local",
+            compact=True,
         )
+        l2 = CompactAdapterProvider(raw_l2)
     policy = TierPolicy(mode=settings.tier_mode, latency_budget_ms=settings.tier_latency_budget_ms)
     return TieredProvider(l2=l2, l3=l3, policy=policy)

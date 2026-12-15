@@ -411,10 +411,12 @@ async def evaluate(args: argparse.Namespace) -> int:
                 frame_path = frame_dir / frame_rel
                 frame.convert("RGB").save(frame_path, format="JPEG", quality=88)
                 frame_paths.append(frame_path)
+                audio_rel = base_rec.get("audio") if use_audio else None
+                audio_abs = str((data_dir / audio_rel).resolve()) if audio_rel else None
                 probe = {
                     "task": base_rec["task"],
                     "image": frame_rel,
-                    "audio": base_rec.get("audio") if use_audio else None,
+                    "audio": audio_abs,
                     "history": history,
                 }
                 if args.prev_frame and len(frame_paths) >= 2:
