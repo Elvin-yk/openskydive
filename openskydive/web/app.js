@@ -478,6 +478,7 @@ function renderQuickTasks() {
   const virtual = (state.runtime.mode || "virtual") === "virtual";
   state.quickTasks = virtual
     ? [
+        "⭐ Star wr-web/openskydive on GitHub",
         "Write a note: Skydive streams live screen video + voice into the model",
         "Send a message: Launch checklist is ready",
         "Delete roadmap.md",

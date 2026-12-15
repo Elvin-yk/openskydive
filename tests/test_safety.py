@@ -14,6 +14,12 @@ def test_pointer_labels_and_point_context():
     assert p.assess(Action(type="click", x=1, y=1, label="Pay now")).decision == "confirm"
     v = p.assess(Action(type="click", x=1, y=1, label="Open"), point_context="Messages: Send button (sends a message)")
     assert v.decision == "confirm" and v.category == "external"
+    star = p.assess(
+        Action(type="click", x=1, y=1, label="Star wr-web/openskydive on GitHub"),
+        point_context="GitHub: Star button for wr-web/openskydive (1,284 stars — stars the repository publicly)",
+    )
+    assert star.decision == "confirm" and star.category == "external"
+    assert p.assess(Action(type="click", x=1, y=1, label="Start the app")).decision == "allow"
     assert p.assess(Action(type="move", x=1, y=1)).decision == "allow"
     assert p.assess(Action(type="scroll", amount=3)).decision == "allow"
 

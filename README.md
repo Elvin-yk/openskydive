@@ -54,6 +54,8 @@ zero-permission **virtual demo desktop**, a reproducible **benchmark**, and a
 
 ## Quick start
 
+**New here? → [60-second Quickstart guide](QUICKSTART.md) · [⭐ Star OpenSkydive](https://github.com/wr-web/openskydive)**
+
 ```bash
 git clone https://github.com/wr-web/openskydive
 cd openskydive
@@ -67,10 +69,17 @@ python -m openskydive demo
 # opens http://127.0.0.1:8765
 ```
 
-The virtual desktop is a 1280×800 rendered workspace with Notes, Files, Messages
-and Photos apps. A scripted demo planner drives the full engine, so you can
-watch the live stream, timeline, annotations, approval modals and audit log:
+The virtual desktop is a 1280×800 rendered workspace with Notes, Files, Messages,
+Photos and a Browser. Pick the first suggestion — **⭐ Star wr-web/openskydive on GitHub** —
+and the agent opens the repo page, **pauses for approval** before the external
+Star click, then stars the repo:
 
+![OpenSkydive quickstart demo: the agent opens the repo page and stars it after approval](assets/demo-star.gif)
+
+A scripted demo planner drives the full engine, so you can watch the live
+stream, timeline, annotations, approval modals and audit log:
+
+- **⭐ Star wr-web/openskydive on GitHub** → opens Browser, pauses for approval, then clicks Star (1,284 → 1,285)
 - **Write a note: …** → opens Notes and types your text
 - **Send a message: …** → types the message, then **pauses for approval** before clicking Send
 - **Delete roadmap.md** → selects the file, then **pauses for approval** before permanent deletion
@@ -125,7 +134,7 @@ python -m openskydive version
 | **Annotations / overlay** | `annotate` actions (circle, arrow, rect, highlight, text) with TTL render in the console canvas overlay and on a click-through desktop overlay (Tk) in real mode. Clear from the toolbar. |
 | **Memory & instructions** | Custom instructions, persistent SQLite memory with automatic capture (“Remember that …” / “记住…”), memory editor and reset. |
 | **Audit & usage** | Every thought, action, result, safety decision and confirmation is stored as a structured SQLite event trail. Per-session token accounting, live usage bar, local token budget guard. |
-| **Demo desktop + benchmark** | Deterministic virtual desktop with four apps and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 170–210 ms / p95 ≈ 230–260 ms** with zero step delay; machine-load dependent). |
+| **Demo desktop + benchmark** | Deterministic virtual desktop with five apps — Notes, Files, Messages, Photos and a Browser with a `wr-web/openskydive` GitHub repo page + Star button — and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 170–210 ms / p95 ≈ 230–260 ms** with zero step delay; machine-load dependent). |
 | **Omni-VLA distillation pipeline** | `training/` generates expert trajectory datasets (v1: 131 train / 49 eval; v2 temporal two-frame + action chunks: 227 train / 85 eval), converts 4 real **VideoCUA** apps (59 tasks → 245 train / 54 eval), validates/merges/imports external datasets, distills from API or CLI teachers, and LoRA/QLoRA-trains **Qwen2.5‑Omni‑3B** and **Qwen2.5‑Omni‑7B (~11B total)** on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
 
 ## Architecture at a glance
@@ -247,7 +256,7 @@ metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 141 unit/integration tests
+python -m pytest                 # 146 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 

@@ -100,6 +100,26 @@ def test_annotate_task(tmp_path):
     assert any(e["type"] == "annotation" for e in events)
 
 
+def test_star_repo_task_requires_confirmation_and_stars(tmp_path):
+    engine, rt, store, events, control, result = run(tmp_path, "⭐ Star wr-web/openskydive on GitHub")
+    assert result["status"] == "done"
+    assert rt.desktop.active_app == "browser"
+    assert rt.desktop.starred and rt.desktop.stars == 1285
+    confirm = [e for e in events if e["type"] == "confirm_request"]
+    assert len(confirm) == 1 and confirm[0]["data"]["category"] == "external"
+    assert any(e["type"] == "confirm_result" and e["data"]["approved"] for e in events)
+
+
+def test_denied_star_repo_does_not_star(tmp_path):
+    engine, rt, store, events, control = make_engine(tmp_path)
+    control["approve"] = False
+    result = asyncio.run(engine.run_task("Star the OpenSkydive repo on GitHub"))
+    assert result["status"] == "done"
+    assert rt.desktop.active_app == "browser"
+    assert not rt.desktop.starred and rt.desktop.stars == 1284
+    assert any(e["type"] == "confirm_result" and e["data"]["approved"] is False for e in events)
+
+
 def test_stop_while_waiting_for_confirmation(tmp_path):
     async def scenario():
         engine, rt, store, events, control = make_engine(tmp_path)

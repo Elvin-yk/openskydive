@@ -1,7 +1,8 @@
 """A deterministic virtual desktop for demos, tests and CI.
 
 Everything is rendered with Pillow into a 1280×800 frame: wallpaper, launcher
-icons, a taskbar and four simplified apps (Notes, Files, Messages, Photos).
+icons, a taskbar and five simplified apps (Notes, Files, Messages, Photos and a
+Browser showing the OpenSkydive GitHub repo page with a Star button).
 Actions really mutate simulated state, and some buttons are registered as
 sensitive targets so the safety layer can pause for confirmation.
 """
@@ -9,6 +10,7 @@ sensitive targets so the safety layer can pause for confirmation.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -26,13 +28,14 @@ WIN_R = WIN_X + WIN_W
 WIN_B = WIN_Y + WIN_H
 SIDEBAR_W = 190
 
-APPS = ["notes", "files", "messages", "photos"]
-APP_TITLES = {"notes": "Notes", "files": "Files", "messages": "Messages", "photos": "Photos"}
+APPS = ["notes", "files", "messages", "photos", "browser"]
+APP_TITLES = {"notes": "Notes", "files": "Files", "messages": "Messages", "photos": "Photos", "browser": "Browser"}
 APP_COLORS = {
     "notes": (245, 158, 11),
     "files": (59, 130, 246),
     "messages": (16, 185, 129),
     "photos": (139, 92, 246),
+    "browser": (14, 165, 233),
 }
 
 # Palette
@@ -210,6 +213,8 @@ class VirtualDesktop:
     messages: list[str] = field(default_factory=list)
     draft: str = ""
     shared: bool = False
+    starred: bool = False
+    stars: int = 1284
     annotations: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -248,6 +253,10 @@ class VirtualDesktop:
         return (WIN_X + SIDEBAR_W + 10, WIN_Y + 130, WIN_R - 20, WIN_B - 16)
 
     @staticmethod
+    def star_rect() -> tuple[int, int, int, int]:
+        return (WIN_R - 196, WIN_Y + 112, WIN_R - 24, WIN_Y + 156)
+
+    @staticmethod
     def files_row_rect(i: int) -> tuple[int, int, int, int]:
         top = WIN_Y + 116 + i * 54
         return (WIN_X + 16, top, WIN_R - 16, top + 48)
@@ -271,6 +280,8 @@ class VirtualDesktop:
         px0, py0, px1, py1 = self.share_rect()
         targets["photos:share"] = ((px0 + px1) // 2, (py0 + py1) // 2)
         targets["photos:sun"] = self._sun_center()
+        gx0, gy0, gx1, gy1 = self.star_rect()
+        targets["github:star"] = ((gx0 + gx1) // 2, (gy0 + gy1) // 2)
         targets["files:rows_x"] = (WIN_X + WIN_R) // 2
         targets["files:rows_y0"] = WIN_Y + 116 + 24
         targets["files:row_h"] = 54
@@ -300,6 +311,8 @@ class VirtualDesktop:
             "messages": list(self.messages),
             "draft": self.draft,
             "shared": self.shared,
+            "starred": self.starred,
+            "stars": self.stars,
             "targets": self.layout_targets(),
         }
 
@@ -338,6 +351,14 @@ class VirtualDesktop:
                 if app == "photos":
                     if self._inside(x, y, self.share_rect()):
                         return ("photos_share", app, "Photos: Share button (shares the photo externally)")
+                    return ("window", app, None)
+                if app == "browser":
+                    if self._inside(x, y, self.star_rect()):
+                        return (
+                            "github_star",
+                            app,
+                            f"GitHub: Star button for wr-web/openskydive ({self.stars:,} stars — stars the repository publicly)",
+                        )
                     return ("window", app, None)
         for i, app_name in enumerate(APPS):
             if self._inside(x, y, self.taskbar_icon_rect(i)):
@@ -405,6 +426,12 @@ class VirtualDesktop:
         if kind == "photos_share":
             self.shared = True
             return ActionResult(True, "Photo shared (simulated).")
+        if kind == "github_star":
+            if self.starred:
+                return ActionResult(True, f"Already starred wr-web/openskydive ({self.stars:,} stars).")
+            self.starred = True
+            self.stars += 1
+            return ActionResult(True, f"Starred wr-web/openskydive on GitHub ({self.stars:,} stars).")
         if kind == "window":
             if payload == "messages":
                 self.focus = None
@@ -504,6 +531,11 @@ class VirtualDesktop:
             d.rectangle((cx - s // 2 + 4, cy - s // 2 + 4, cx + s // 2 - 4, cy + s // 2 - 4), outline=ink, width=3)
             d.polygon([(cx - s // 2 + 6, cy + s // 2 - 7), (cx - 2, cy - 2), (cx + s // 4, cy + 4), (cx + s // 2 - 6, cy - 1), (cx + s // 2 - 6, cy + s // 2 - 7)], fill=ink)
             d.ellipse((cx + 2, cy - s // 2 + 7, cx + 10, cy - s // 2 + 15), fill=ink)
+        elif app == "browser":
+            r = s // 2
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=ink, width=3)
+            d.line((cx - r, cy, cx + r, cy), fill=ink, width=2)
+            d.ellipse((cx - r // 2, cy - r, cx + r // 2, cy + r), outline=ink, width=2)
 
     def _draw_window(self, img: Image.Image, d: ImageDraw.ImageDraw) -> None:
         app = self.active_app
@@ -528,6 +560,8 @@ class VirtualDesktop:
             self._draw_messages(d)
         elif app == "photos":
             self._draw_photos(img, d)
+        elif app == "browser":
+            self._draw_browser(d)
 
     def _draw_notes(self, d: ImageDraw.ImageDraw) -> None:
         sx1 = WIN_X + SIDEBAR_W
@@ -642,6 +676,86 @@ class VirtualDesktop:
         share = self.share_rect()
         d.rounded_rectangle(share, radius=10, fill=VIOLET if not self.shared else (71, 51, 120))
         d.text(((share[0] + share[2]) // 2, (share[1] + share[3]) // 2), "Share", font=font(13, "bold"), fill=(245, 243, 255), anchor="mm")
+
+    def _draw_browser(self, d: ImageDraw.ImageDraw) -> None:
+        # browser toolbar
+        d.line((WIN_X + 1, WIN_Y + 104, WIN_R - 1, WIN_Y + 104), fill=BORDER, width=1)
+        mid = WIN_Y + 83
+        for i in range(2):
+            bx = WIN_X + 26 + i * 28
+            d.line((bx + (5 if i == 0 else -5), mid - 6, bx - (5 if i == 0 else -5), mid), fill=MUTED, width=2)
+            d.line((bx - (5 if i == 0 else -5), mid, bx + (5 if i == 0 else -5), mid + 6), fill=MUTED, width=2)
+        url_rect = (WIN_X + 84, WIN_Y + 70, WIN_R - 24, WIN_Y + 96)
+        d.rounded_rectangle(url_rect, radius=13, fill=INK, outline=BORDER, width=1)
+        d.text((url_rect[0] + 14, mid), "github.com/wr-web/openskydive", font=font(13), fill=MUTED, anchor="lm")
+
+        # repository header
+        title = "wr-web / openskydive"
+        title_f = font(21, "bold")
+        d.text((WIN_X + 28, WIN_Y + 132), title, font=title_f, fill=TEXT, anchor="lm")
+        tw = int(d.textlength(title, font=title_f))
+        pill = (WIN_X + 28 + tw + 14, WIN_Y + 119, WIN_X + 28 + tw + 76, WIN_Y + 143)
+        d.rounded_rectangle(pill, radius=12, outline=BORDER, width=1)
+        d.text(((pill[0] + pill[2]) // 2, (pill[1] + pill[3]) // 2), "Public", font=font(11, "bold"), fill=MUTED, anchor="mm")
+
+        # star button
+        btn = self.star_rect()
+        by = (btn[1] + btn[3]) // 2
+        if self.starred:
+            d.rounded_rectangle(btn, radius=10, fill=(250, 204, 21), outline=(253, 224, 71), width=1)
+            star_ink, label_ink, label = (15, 23, 42), (15, 23, 42), f"Starred  {self.stars:,}"
+        else:
+            d.rounded_rectangle(btn, radius=10, fill=PANEL_ALT, outline=BORDER, width=1)
+            star_ink, label_ink, label = AMBER, TEXT, f"Star  {self.stars:,}"
+        scx, r_out, r_in = btn[0] + 28, 10.0, 4.3
+        pts = []
+        for k in range(10):
+            ang = -math.pi / 2 + k * math.pi / 5
+            rr = r_out if k % 2 == 0 else r_in
+            pts.append((scx + rr * math.cos(ang), by + rr * math.sin(ang)))
+        d.polygon(pts, fill=star_ink)
+        d.text((btn[0] + 48, by), label, font=font(14, "bold"), fill=label_ink, anchor="lm")
+
+        # repository tabs
+        tabs = ["Code", "Issues", "Pull requests", "Actions", "Security"]
+        tx = WIN_X + 28
+        tab_y = WIN_Y + 180
+        tab_f = font(13, "bold")
+        for i, tab in enumerate(tabs):
+            active = i == 0
+            d.text((tx, tab_y), tab, font=tab_f, fill=TEXT if active else MUTED, anchor="lm")
+            w = int(d.textlength(tab, font=tab_f))
+            if active:
+                d.rectangle((tx, tab_y + 16, tx + w, tab_y + 19), fill=(248, 81, 73))
+            tx += w + 26
+        d.line((WIN_X + 1, WIN_Y + 204, WIN_R - 1, WIN_Y + 204), fill=BORDER, width=1)
+
+        # README card
+        card = (WIN_X + 28, WIN_Y + 220, WIN_R - 28, WIN_B - 26)
+        d.rounded_rectangle(card, radius=12, fill=(11, 17, 29), outline=BORDER, width=1)
+        cx = card[0] + 22
+        d.text((cx, card[1] + 20), "README.md", font=font(12, "bold"), fill=MUTED, anchor="lm")
+        d.line((card[0] + 1, card[1] + 40, card[2] - 1, card[1] + 40), fill=BORDER, width=1)
+        y = card[1] + 62
+        d.text((cx, y), "OpenSkydive", font=font(24, "bold"), fill=TEXT, anchor="lm")
+        y += 36
+        d.text((cx, y), "Open-source real-time computer-use agent for your desktop.", font=font(15), fill=MUTED, anchor="lm")
+        y += 32
+        for line in (
+            "Live screen stream + streaming action loop",
+            "Two-tier safety: pauses for approval before sensitive actions",
+            "Virtual demo desktop · benchmark · omni-VLA training",
+        ):
+            d.ellipse((cx + 2, y - 4, cx + 8, y + 2), fill=ACCENT)
+            d.text((cx + 18, y), line, font=font(14), fill=TEXT, anchor="lm")
+            y += 26
+        y += 8
+        d.line((cx, y, card[2] - 22, y), fill=BORDER, width=1)
+        y += 26
+        if self.starred:
+            d.text((cx, y), "Starred — thank you for supporting OpenSkydive!", font=font(14, "bold"), fill=(250, 204, 21), anchor="lm")
+        else:
+            d.text((cx, y), "Star this repo → github.com/wr-web/openskydive", font=font(14, "bold"), fill=ACCENT, anchor="lm")
 
     def _draw_taskbar(self, img: Image.Image, d: ImageDraw.ImageDraw) -> None:
         d.rectangle((0, H - TASKBAR_H, W, H), fill=(8, 13, 24))
