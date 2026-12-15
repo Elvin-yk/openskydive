@@ -53,6 +53,12 @@ interface:
 
 The provider name stays compatible with single-provider setups (`mock` remains
 `mock`, existing OpenAI/Anthropic/Gemini settings remain the L3 provider).
+The local L2 request is sent with the compact system/user prompt
+(`OpenAICompatProvider(compact=True)`) and wrapped by `CompactAdapterProvider`,
+which converts each streamed compact line into a JSON action object for the
+engine's streaming parser/executor; unparseable compact output raises before any
+action and triggers the L3 fallback. Settings → Latency tier mode / L2 budget /
+L2 URL / L2 model expose the same controls in the console UI.
 
 ---
 
