@@ -163,6 +163,24 @@
       "elapsed_s": 467.7,
       "max_vram_gb": 12.93,
       "stage": "sft"
+    },
+    "groundcua_focus_coord262k_sft": {
+      "status": "ok",
+      "base_model": "training/outputs/qwen25-omni-3b-compact-v2-thinker-fp16",
+      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_groundcua_focus",
+      "train_records": 400,
+      "epochs": 1,
+      "grad_accum": 8,
+      "lr": 0.0001,
+      "optimizer_steps": 50,
+      "loss_first": 1.5254,
+      "loss_last": 1.105,
+      "loss_mean": 1.1214,
+      "elapsed_s": 482.2,
+      "max_vram_gb": 12.91,
+      "stage": "sft",
+      "output_format": "compact",
+      "drop_click_labels": true
     }
   },
   "teacher_validation": {
@@ -404,6 +422,60 @@
       "avg_latency_ms": 334.4,
       "p50_latency_ms": 318.3,
       "p95_latency_ms": 399.6
+    },
+    "coord262k_groundcua_strat120": {
+      "records": 120,
+      "parsed_rate": 1.0,
+      "type_accuracy": 1.0,
+      "exact_rate": 0.0,
+      "click_hit": 7,
+      "click_records": 120,
+      "click_hit_rate": 0.0583,
+      "grounding_bbox_hit": 7,
+      "grounding_bbox_hit_rate": 0.0583,
+      "avg_latency_ms": 220.7,
+      "p50_latency_ms": 218.5,
+      "p95_latency_ms": 312.1,
+      "avg_ttft_ms": 176.0
+    },
+    "coord262k_groundcua_train60": {
+      "records": 60,
+      "parsed_rate": 1.0,
+      "type_accuracy": 1.0,
+      "exact_rate": 0.0333,
+      "click_hit": 3,
+      "click_records": 58,
+      "click_hit_rate": 0.0517,
+      "grounding_bbox_hit": 4,
+      "grounding_bbox_hit_rate": 0.069,
+      "avg_latency_ms": 290.9,
+      "p50_latency_ms": 299.6,
+      "p95_latency_ms": 333.9,
+      "avg_ttft_ms": 243.3
+    },
+    "coord262k_virtual_v2": {
+      "records": 24,
+      "parsed_rate": 1.0,
+      "exact_rate": 0.75,
+      "avg_latency_ms": 248.2,
+      "p50_latency_ms": 235.8,
+      "p95_latency_ms": 330.2,
+      "avg_ttft_ms": 163.6
+    },
+    "coord262k_videocua_unseen32": {
+      "records": 32,
+      "parsed_rate": 1.0,
+      "type_accuracy": 0.8438,
+      "exact_rate": 0.0312,
+      "click_hit": 0,
+      "click_records": 27,
+      "click_hit_rate": 0.0,
+      "grounding_bbox_hit": 0,
+      "grounding_bbox_hit_rate": 0.0,
+      "avg_latency_ms": 306.6,
+      "p50_latency_ms": 304.7,
+      "p95_latency_ms": 378.3,
+      "avg_ttft_ms": 259.6
     }
   },
   "rl_env": {
@@ -442,6 +514,7 @@
     "Mixed v3 SFT pilot (800 records, 100 steps) did not improve real grounding or VideoCUA unseen apps and dropped virtual_v2 exact 18/24 -> 14/24.",
     "GRPO (4 iters, G=4, 32 rollouts, 103 update turns, verifiable rl_env rewards) matched SFT success on held-out RL tasks (5/24) with slightly higher shaped reward 0.144 vs 0.141; real benchmark metrics unchanged at this short budget.",
     "GroundCUA-focused SFT (800 records, 90% GroundCUA, 100 steps, lr 1e-4) restored virtual_v2 18/24 and doubled grounding bbox hits 2/120 -> 4/120 (1.7% -> 3.3%) but still weak; training-set grounding check only 4/58 (6.9%), indicating a label-copy shortcut / visual grounding capacity-resolution bottleneck rather than data volume alone.",
-    "Higher-resolution GroundCUA-focused SFT (262k pixels, 400 rec, 50 steps, 12.93 GB peak VRAM) doubled grounding bbox hits again: 4/120 (3.3%) -> 8/120 (6.7%), click <=24px 2/120 -> 6/120 (5.0%), with avg 258.5 ms / p95 353.9 ms; train-subset check 5/58 (8.6%). Resolution helps once grounded training is present, but 3B compact still has a large grounding gap (label-copy shortcut + limited capacity/data)."
+    "Higher-resolution GroundCUA-focused SFT (262k pixels, 400 rec, 50 steps, 12.93 GB peak VRAM) doubled grounding bbox hits again: 4/120 (3.3%) -> 8/120 (6.7%), click <=24px 2/120 -> 6/120 (5.0%), with avg 258.5 ms / p95 353.9 ms; train-subset check 5/58 (8.6%). Resolution helps once grounded training is present, but 3B compact still has a large grounding gap (label-copy shortcut + limited capacity/data).",
+    "Coordinate-focused label dropping at 262k (same 400 rec/50 steps) changed grounding little (bbox 7/120 vs 8/120; click<=24px 7/120 vs 6/120) while reducing output tokens/latency (avg 221 ms vs 259 ms, p95 312 vs 354 ms); virtual_v2 stayed 18/24, VideoCUA unseen exact 1/32. The label-copy shortcut is not the primary ceiling: 3B visual grounding capacity / data scale / visual-token resolution remain the bottleneck."
   ]
 }

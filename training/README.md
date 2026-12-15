@@ -350,7 +350,9 @@ Key entry points:
   (100K), `v3_7b_qlora.json` (60K).
 - `training/train_lora.py --stage midtrain|sft|rft` — mid-training / SFT /
   reward-weighted rejection-sampling post-training (`--reward-weighting` uses
-  `rl_total_reward` from rollouts).
+  `rl_total_reward` from rollouts). `--drop-click-labels` removes click labels
+  from compact grounding targets so loss concentrates on x/y coordinates
+  (coordinate-focused grounding; avoids the label-copy shortcut).
 - `training/rl_env.py` — verifiable virtual-desktop RL environment
   (`reset/step`, task generators, programmatic rewards, `--export` tasks,
   `--smoke` scripted expert check).

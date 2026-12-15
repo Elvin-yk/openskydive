@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from pathlib import Path
@@ -83,6 +84,25 @@ def user_text(
     return "\n".join(lines)
 
 
+_CLICK_TARGET_TYPES = {"click", "double_click", "right_click"}
+
+
+def strip_click_labels(target: dict[str, Any]) -> dict[str, Any]:
+    """Return a target copy with click labels removed (coordinate-focused grounding)."""
+    out = copy.deepcopy(target) if isinstance(target, dict) else target
+    if not isinstance(out, dict):
+        return out
+    if isinstance(out.get("action"), dict):
+        action = out["action"]
+        if str(action.get("type") or "").lower() in _CLICK_TARGET_TYPES:
+            action.pop("label", None)
+    if isinstance(out.get("actions"), list):
+        for action in out["actions"]:
+            if isinstance(action, dict) and str(action.get("type") or "").lower() in _CLICK_TARGET_TYPES:
+                action.pop("label", None)
+    return out
+
+
 def build_messages(
     record: dict[str, Any],
     dataset_dir: str | Path,
@@ -94,6 +114,7 @@ def build_messages(
     compact: bool = False,
     compact_thought: bool = False,
     compact_minimal: bool = False,
+    drop_click_labels: bool = False,
 ) -> list[dict[str, Any]]:
     data_dir = Path(dataset_dir)
     content: list[dict[str, Any]] = []
@@ -112,10 +133,11 @@ def build_messages(
         {"role": "user", "content": content},
     ]
     if include_target:
+        target = strip_click_labels(record["target"]) if drop_click_labels else record["target"]
         if compact:
-            target_text = encode_plan_compact(record["target"], include_thought=compact_thought)
+            target_text = encode_plan_compact(target, include_thought=compact_thought)
         else:
-            target_text = json.dumps(record["target"], ensure_ascii=False, separators=(",", ":"))
+            target_text = json.dumps(target, ensure_ascii=False, separators=(",", ":"))
         messages.append({"role": "assistant", "content": [{"type": "text", "text": target_text}]})
     return messages
 

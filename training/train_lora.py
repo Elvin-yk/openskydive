@@ -60,15 +60,15 @@ def encode_conversation(processor, messages: list[dict[str, Any]], *, add_genera
     return {k: v for k, v in enc.items()}
 
 
-def encode_sample(record: dict[str, Any], data_dir: Path, processor, *, compact: bool = False, compact_thought: bool = False) -> dict[str, Any]:
+def encode_sample(record: dict[str, Any], data_dir: Path, processor, *, compact: bool = False, compact_thought: bool = False, drop_click_labels: bool = False) -> dict[str, Any]:
     prompt = encode_conversation(
         processor,
-        build_messages(record, data_dir, include_target=False, compact=compact, compact_thought=compact_thought),
+        build_messages(record, data_dir, include_target=False, compact=compact, compact_thought=compact_thought, drop_click_labels=drop_click_labels),
         add_generation_prompt=True,
     )
     full = encode_conversation(
         processor,
-        build_messages(record, data_dir, include_target=True, compact=compact, compact_thought=compact_thought),
+        build_messages(record, data_dir, include_target=True, compact=compact, compact_thought=compact_thought, drop_click_labels=drop_click_labels),
         add_generation_prompt=False,
     )
     prompt_ids = prompt["input_ids"]
@@ -123,6 +123,7 @@ def main() -> int:
     parser.add_argument("--include-chunks", action="store_true", help="Also train on target_kind=chunk (batched 2-action) records")
     parser.add_argument("--stage", choices=["midtrain", "sft", "rft"], default="sft", help="Training stage metadata (midtrain / sft / rft)")
     parser.add_argument("--reward-weighting", action="store_true", help="Weight each RL-rollout record loss by rl_total_reward (RFT / rejection-sampling post-training)")
+    parser.add_argument("--drop-click-labels", action="store_true", help="Coordinate-focused grounding: omit click labels from training targets so loss focuses on x/y")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
@@ -188,7 +189,7 @@ def main() -> int:
     t0 = time.time()
     encoded: list[dict[str, Any]] = []
     for i, rec in enumerate(train):
-        encoded.append(encode_sample(rec, data_dir, processor, compact=args.compact, compact_thought=args.compact_thought))
+        encoded.append(encode_sample(rec, data_dir, processor, compact=args.compact, compact_thought=args.compact_thought, drop_click_labels=args.drop_click_labels))
         if (i + 1) % 25 == 0 or i + 1 == len(train):
             log(f"  encoded {i + 1}/{len(train)} ({time.time() - t0:.1f}s)")
     keys = sorted(encoded[0].keys())
@@ -375,6 +376,7 @@ def main() -> int:
         "include_chunks": bool(args.include_chunks),
         "stage": args.stage,
         "reward_weighting": bool(args.reward_weighting),
+        "drop_click_labels": bool(args.drop_click_labels),
         "output_format": ("compact" + ("+thought" if args.compact_thought else "")) if args.compact else "json",
         "swa": swa_info,
         "chunk_records": chunk_n,
