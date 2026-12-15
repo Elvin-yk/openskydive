@@ -280,6 +280,10 @@ class RealRuntime(Runtime):
                 self._thread_local.mss = mss_obj
             mon = mss_obj.monitors[1] if len(mss_obj.monitors) > 1 else mss_obj.monitors[0]
             shot = mss_obj.grab(mon)
+            # Let Pillow unpack BGRX in native code. The fourth byte is not reliable alpha.
+            bgra = getattr(shot, "bgra", None)
+            if isinstance(bgra, (bytes, bytearray, memoryview)):
+                return Image.frombytes("RGB", shot.size, bytes(bgra), "raw", "BGRX")
             return Image.frombytes("RGB", shot.size, shot.rgb)
         except Exception:  # noqa: BLE001
             return ImageGrab.grab().convert("RGB")

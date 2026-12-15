@@ -23,10 +23,11 @@ fit the 500 ms budget; L3 is an explicit escalation path, not the hot path.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `tier_mode` | `"auto"` | `auto` (L2 for simple steps, L3 for complex/long), `L1` (local L2 with no external escalation), `L2` (local L2, L3 only on failures), `L3` (external large model only) |
-| `tier_latency_budget_ms` | `500` | L2 first-token / end-to-end budget; timeout before the first chunk falls back to L3 |
+| `tier_latency_budget_ms` | `500` | Deadline for the first nonblank L2 output. Only `auto` and `L2` allow fallback to L3. |
 | `l2_base_url` | `""` | OpenAI-compatible local endpoint (e.g. `http://127.0.0.1:8000/v1`); empty = L2 unavailable |
 | `l2_model` | `"local-omni"` | L2 model name served by that endpoint |
 | `l2_api_key` / `l2_api_key_env` | `""` / `OPENSKYDIVE_L2_API_KEY` | Optional local key (localhost usually needs none); masked in public API |
+| `l2_format` | `"compact"` | `compact` command DSL (fastest, ~12 tokens) or `json` training-aligned JSON omni-VLA (higher accuracy, ~35 tokens; needs `training_prompt` prompts + `temperature=0.0`) |
 
 `TierPolicy` computes a deterministic complexity score from the task text
 (length, multi-step and tool keywords in English/Chinese). In `auto` mode:
@@ -41,12 +42,17 @@ fit the 500 ms budget; L3 is an explicit escalation path, not the hot path.
 `TieredProvider` wraps the L2 and L3 providers behind the normal `Provider`
 interface:
 
-- L2 first token must arrive within `tier_latency_budget_ms`; a timeout, empty
-  stream or error before the first chunk **falls back to L3** and records
-  `fallback: true` with the reason in `last_decision`.
+- Empty deltas and whitespace share the original L2 deadline. In `auto` and
+  `L2` modes a timeout, empty stream or error before the first content falls
+  back to L3 and records `fallback: true` with the reason in `last_decision`.
+- `L1` keeps action requests on the configured L2 endpoint. An unavailable
+  endpoint or failed local turn raises an error without forwarding the
+  screenshot to L3. The offline demo can use its scripted local model.
 - Once L2 starts streaming, its remaining chunks are allowed to finish (the
   engine's streaming parser can execute the action while tokens continue).
-- `complete_text` (tier-2 safety monitor) always uses the L3 provider.
+- The separate text safety monitor (`complete_text`) still uses L3 when
+  enabled. L1 controls action routing only. An explicitly configured gateway
+  also receives frames and applies its own server-side routing policy.
 - The engine emits `tier` events with the planned route and `tier_result` when a
   fallback/actual tier differs; `/api/status` exposes `tiers` availability and
   `status.tier` shows the last decision.
@@ -57,8 +63,14 @@ The local L2 request is sent with the compact system/user prompt
 (`OpenAICompatProvider(compact=True)`) and wrapped by `CompactAdapterProvider`,
 which converts each streamed compact line into a JSON action object for the
 engine's streaming parser/executor; unparseable compact output raises before any
-action and triggers the L3 fallback. Settings → Latency tier mode / L2 budget /
+action and follows the selected fallback policy. Settings → Latency tier mode / L2 budget /
 L2 URL / L2 model expose the same controls in the console UI.
+
+Real desktop clicks wait for a newline or the end of the command stream so
+the local safety review sees the entire button label. A token boundary can
+occur in the middle of a word. The virtual desktop can still dispatch a click
+early because the simulator identifies the control at the target coordinates.
+Keep this difference in mind when comparing simulated and real click latency.
 
 ---
 
@@ -291,17 +303,101 @@ saves another ~0.2 s; 4-bit loading is slower for 3B (2.16 s vs 1.57 s bf16).
      history formatting (models copied the previous click from history) are
      needed for a better accuracy–latency trade-off.
 
-**Honest conclusion**: the architecture, routing, L1 gate, compact DSL, SWA
-config and latency instrumentation are implemented and measured, but the
-**p50 ≤ 500 ms end-to-end target is not yet achieved** with the current naive
-local inference stack (best measured full-eval p50: **1.62 s** virtual_v2,
-**1.49 s** VideoCUA; low-res ablation p50 1.54 s). The dominant cost is
-model prefill/decode, not OpenSkydive overhead, so serving optimisation and/or a
-smaller/MTP/SWA-accelerated L2 model is required.
+**Status on naive `transformers.generate`**: p50 484.6 ms on merged fp16 exported
+model with early click stop (avg 516.7 ms, p95 700 ms) — close, but average/p95
+still above 500 ms. **Target achieved with vLLM serving below.**
 
 ---
 
-## 5. Sources
+## 5. Achieving ≤ 500 ms end-to-end (merged fp16 + vLLM)
+
+### 5.1 What made the difference
+
+Profiling the 3B compact model on the RTX 5060 Ti exposed four stacked costs:
+
+1. **PEFT wrapper per-token overhead**: decode 77 ms/tok with PEFT vs **34–40
+   ms/tok after `merge_and_unload()`** (bf16: TTFT 145 ms → 94 ms; fp16 65k px:
+   TTFT 80 ms, decode 34.3 ms/tok, 12-token click step **459 ms** in isolation).
+2. **`generate(stop_strings=..., tokenizer=...)` per-token decode overhead**:
+   eos-only 471–527 ms vs eos+stop_strings 681–1108 ms for the same 12 tokens
+   (~200 ms wasted). Explicit `eos_token_id` alone already stops the compact
+   adapter at `<|im_end|>`.
+3. **`torch.no_grad()` → `torch.inference_mode()`**: ~50 ms saved on Windows.
+4. **Prompt alignment + greedy decoding for the local L2 API**: compact L2 must
+   receive images **before** text (training order), the exact compact system
+   prompt, task + `Screen size: ...` + `History` lines, `temperature=0.0`
+   (OpenAI default 1.0 caused random wrong clicks/actions under vLLM), and the
+   `stop` list. Image budget 65536 px (max 2 images) keeps TTFT ~120 ms.
+
+### 5.2 vLLM local serving (WSL2, RTX 5060 Ti 16 GB)
+
+vLLM 0.35.0 is installed in a WSL2 Debian venv (Python 3.12, torch 2.14.0+cu130;
+WSL sees the GPU through NVIDIA passthrough). No native Windows vLLM wheel, so
+we export a merged thinker-only fp16 checkpoint (8.8 GB) and serve it from WSL;
+port `8000` is reachable from Windows as `http://127.0.0.1:8000/v1`.
+
+```bash
+# One-time inside WSL2 (Debian/Ubuntu, ~8.8 GB venv, CUDA GPU passthrough):
+wsl -d <distro> -- bash -lc 'uv venv /root/vllm-env --python 3.12 &&   uv pip install --python /root/vllm-env/bin/python vllm'
+```
+
+```bash
+# 1) Merge adapter -> thinker-only fp16 model (once; ~23 s; 8.8 GB)
+python training/export_merged_l2.py --model training/cache/Qwen2.5-Omni-3B   --adapter training/outputs/qwen25-omni-3b-compact   --output training/outputs/qwen25-omni-3b-compact-thinker-fp16 --dtype fp16
+
+# 2) Serve with vLLM (inside WSL/Linux; see training/serve_l2_vllm.sh)
+vllm serve <model_dir> --served-model-name local-omni --dtype float16   --max-model-len 2048 --gpu-memory-utilization 0.82 --max-num-seqs 2   --port 8000 --host 0.0.0.0 --disable-log-requests   --mm-processor-kwargs '{"max_pixels": 65536, "min_pixels": 4096}'   --limit-mm-per-prompt '{"image": 2}'
+
+# 3) OpenSkydive settings (UI or PUT /api/settings)
+#    tier_mode="auto" (or "L1"), l2_base_url="http://127.0.0.1:8000/v1",
+#    l2_model="local-omni", tier_latency_budget_ms=500
+```
+
+Server facts: architecture `Qwen2_5OmniThinkerForConditionalGeneration`,
+FlashAttention v2, torch.compile (~12.5 s first boot, cached), 8.84 GiB model,
+3.65 GiB KV cache, max 2048 tokens. First load from the Windows 9P mount took
+59 s; copying the checkpoint to WSL ext4 (or a Linux host) avoids that.
+
+### 5.3 Measured end-to-end results (vLLM, compact v1 & v2)
+
+| Bench | Exact / success | Latency | Notes |
+| --- | --- | --- | --- |
+| virtual_v2 next-action (24 rec, HTTP stream + parse), compact v1 | 17/24 (70.8%), parsed 24/24 | avg 227.7 ms · p50 223.8 ms · p95 266.2 ms | TTFT p50 128.8 / p95 180.3 ms (`3b_vllm_eval.json`) |
+| VideoCUA next-action (32 rec), compact v1 | 2/32 (6.2%), parsed 32/32 | avg 209.9 ms · p50 221.1 ms · p95 250.7 ms | TTFT p50 173.6 ms (`3b_vllm_videocua.json`) |
+| **virtual_v2 next-action (24 rec), compact v2** (full 472-record `mixed_omni_vla`) | **18/24 (75.0%)**, parsed 24/24 | **avg 242.8 ms · p50 220.6 ms · p95 339.3 ms** | TTFT avg 133.0 / p50 120.2 / p95 180.8 ms (`3b_compact_v2_vllm_eval.json`) |
+| **VideoCUA next-action (32 rec), compact v2** | 2/32 (6.2%), parsed 32/32 | **avg 206.8 ms · p50 221.6 ms · p95 237.1 ms** | TTFT p50 173.3 ms (`3b_compact_v2_vllm_videocua.json`) |
+| OpenSkydive AgentEngine full loop, compact v1 | 3/4 tasks success (Write/Take/Chinese notes; Send-message accuracy fail) | per-call 230–261 ms on successful steps (first cold 480 ms) | `3b_vllm_engine_e2e.json` |
+| **OpenSkydive AgentEngine full loop, compact v2** | **3/4 tasks success** (Send-message accuracy fail; now 3 steps not max_steps) | **per-call 218–304 ms** (avg 221–279 ms); 3-step task wall 0.78–0.97 s | capture ~3–4 ms; tier plan/used = L2 (`3b_compact_v2_engine_e2e.json`) |
+| JSON v2 (`l2_format="json"`) at 65k px, virtual_v2 24 rec | 17/24 (70.8%), parsed 24/24 | avg 592.2 ms · p50 574.3 ms · p95 762.4 ms | TTFT p50 111.0 ms, ~35 output tokens; trained at 262144 px; not the ≤500 ms path (`3b_json_v2_vllm_eval.json`) |
+
+Each engine call includes OpenSkydive capture (~3–13 ms), compact prompt + HTTP
+streaming request, compact parse (with early click streaming), tier-1 safety and
+action execution; **every measured successful-task step is 218–304 ms**, well
+under 500 ms, including p95 HTTP benchmark 339 ms (compact v2). The vLLM HTTP
+path removes ~1.4 s vs naive `transformers.generate` (p50 1.62 s → 0.22 s).
+
+### 5.4 Accuracy caveat and next model step
+
+Compact v2 (full 472-record `mixed_omni_vla` = virtual_v2 + committed VideoCUA
+sample, adapter [`rui232/openskydive-omni-3b-compact-v2-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora))
+improves virtual_v2 exact match 17/24 → **18/24 (75.0%)** at the same
+~220–240 ms latency; closed-loop rollout remains 4/8 and Send-message still
+hits a wrong action in the engine benchmark (3 steps instead of max_steps).
+Accuracy is decoupled from latency: the same merged-fp16 + vLLM stack can serve
+the training-aligned JSON v2 adapter with `l2_format="json"`. In the naive
+transformers eval that adapter reached 23/24 exact / 7/8 rollout; when served
+with vLLM at **65536 px** (`3b_json_v2_vllm_eval.json`) it scored 17/24 with
+**avg 592 ms / p50 574 ms** and engine 1/4 tasks success — JSON output (~35
+tokens) exceeds the 500 ms budget and 65k px is below its 262144-px training
+resolution. Treat compact v2 as the **≤500 ms L2 path**; JSON v2 remains the
+accuracy-optimized option (would need a 262144-px server profile and/or output
+trimming to approach 500 ms). Further accuracy gains need more data/epochs
+(full VideoCUA 10K tasks + GroundCUA grounding + NightWatch decision data),
+not more serving tuning.
+
+---
+
+## 6. Sources
 
 - Xiaomi MiMo-V2-Flash Technical Report — arXiv:2601.02780 (hybrid SWA 5:1,
   128-token window, GQA, learnable attention sink, MTP draft ~2.6× decode).

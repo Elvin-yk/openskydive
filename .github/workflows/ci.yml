@@ -48,3 +48,6 @@ jobs:
           python training/import_agent_trajectories.py --help
           python training/merge_datasets.py --help
           python training/swa_bench.py --help
+          python training/export_merged_l2.py --help
+          python training/eval_l2_server.py --help
+          python training/eval_engine_l2.py --help

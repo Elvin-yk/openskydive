@@ -37,7 +37,7 @@ sys.path.insert(0, str(REPO_ROOT))
 _IMPORT_ERROR: Exception | None = None
 try:
     import torch  # noqa: E402
-    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerConfig, Qwen2_5OmniThinkerForConditionalGeneration  # noqa: E402
+    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerConfig, Qwen2_5OmniThinkerForConditionalGeneration, LogitsProcessor, LogitsProcessorList  # noqa: E402
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
     _IMPORT_ERROR = _exc
@@ -90,6 +90,37 @@ def normalize_action(action: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+class _EarlyClickProcessor:
+    """Force EOS once a complete click/move coordinate command is emitted.
+
+    Clicks ignore the label in exact-match evaluation and the parser defaults the
+    label to "ui element"; stopping after the full X/Y digits saves decoding the
+    label tokens without generate(stop_strings=...) per-token overhead. The next
+    predicted token logits are inspected so we only force EOS when the next token
+    is not another digit (tokenizers split digits, e.g. 124 -> "1","2","4").
+    """
+
+    _RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+$")
+
+    def __init__(self, tokenizer, prompt_len: int) -> None:
+        self.tokenizer = tokenizer
+        self.prompt_len = prompt_len
+        self.eos = tokenizer.eos_token_id
+
+    def __call__(self, input_ids, scores):
+        gen = input_ids[0, self.prompt_len:]
+        if 0 < len(gen) <= 20:
+            text = self.tokenizer.decode(gen, skip_special_tokens=True).strip()
+            if self._RE.match(text):
+                nxt = int(scores[0].argmax())
+                piece = self.tokenizer.decode([nxt], skip_special_tokens=True).strip() if nxt != self.eos else ""
+                if not (piece and piece[0].isdigit()):
+                    scores.fill_(float("-inf"))
+                    if self.eos is not None:
+                        scores[0, self.eos] = 0.0
+        return scores
+
+
 class OmniActor:
     def __init__(
         self,
@@ -104,6 +135,9 @@ class OmniActor:
         compact_thought: bool = False,
         swa_window: int = 0,
         swa_global_every: int = 6,
+        merge_adapter: bool = False,
+        early_click_stop: bool = False,
+        compact_minimal: bool = False,
     ) -> None:
         self.processor = Qwen2_5OmniProcessor.from_pretrained(model_id)
         if image_max_pixels and hasattr(self.processor, "image_processor"):
@@ -114,6 +148,9 @@ class OmniActor:
         self.dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[dtype_name]
         self.compact = bool(compact)
         self.compact_thought = bool(compact_thought)
+        self.merge_adapter = bool(merge_adapter)
+        self.early_click_stop = bool(early_click_stop)
+        self.compact_minimal = bool(compact_minimal)
         self.last_prep_ms = 0.0
         self.last_gen_ms = 0.0
         self.last_out_tokens = 0
@@ -154,7 +191,11 @@ class OmniActor:
             from peft import PeftModel
 
             model = PeftModel.from_pretrained(model, adapter)
-            log(f"loaded LoRA adapter from {adapter}")
+            if self.merge_adapter and not load_in_4bit:
+                model = model.merge_and_unload()
+                log(f"loaded LoRA adapter from {adapter} and merged into base weights")
+            else:
+                log(f"loaded LoRA adapter from {adapter}")
         if load_in_4bit:
             self.device = next(model.parameters()).device
         else:
@@ -175,7 +216,7 @@ class OmniActor:
         return {k: v for k, v in enc.items() if torch.is_tensor(v)}
 
     def generate(self, messages: list[dict[str, Any]]) -> tuple[str, float]:
-        with torch.no_grad():
+        with torch.inference_mode():
             tp = time.perf_counter()
             inputs = move_batch(self._encode(messages), self.device, self.dtype)
             prep_ms = (time.perf_counter() - tp) * 1000.0
@@ -191,11 +232,14 @@ class OmniActor:
                 gen_kwargs["eos_token_id"] = eos_id
                 pad_id = getattr(self.processor.tokenizer, "pad_token_id", None) or eos_id
                 gen_kwargs["pad_token_id"] = pad_id
-            if self.compact:
-                # The compact DSL is one command per line; stop before the model
-                # hallucinates a follow-up "Human:" turn after a newline.
-                gen_kwargs["stop_strings"] = ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"]
-                gen_kwargs["tokenizer"] = self.processor.tokenizer
+            if self.compact and self.early_click_stop:
+                # Force EOS once click/move coordinates are complete (skips label tokens).
+                gen_kwargs["logits_processor"] = LogitsProcessorList(
+                    [_EarlyClickProcessor(self.processor.tokenizer, plen)]
+                )
+            # Note: explicit eos_token_id already stops the compact adapters cleanly
+            # (verified: 12 tokens ending at <|im_end|>), so stop_strings is omitted
+            # here to avoid transformers' per-token decode overhead (~200ms/step).
             gen = self.model.generate(**inputs, **gen_kwargs)
             gen_ms = (time.perf_counter() - t0) * 1000.0
         tokens = gen[:, plen:]
@@ -215,6 +259,7 @@ class OmniActor:
             history=history,
             compact=self.compact,
             compact_thought=self.compact_thought,
+            compact_minimal=self.compact_minimal,
         )
         raw, latency = self.generate(msgs)
         if self.compact:
@@ -302,6 +347,8 @@ async def evaluate(args: argparse.Namespace) -> int:
     records = [r for r in all_eval if r.get("target_kind", "single") == "single" and (r.get("target") or {}).get("action")]
     if args.max_records:
         records = records[: args.max_records]
+    if getattr(args, "drop_prev_image", False):
+        records = [{k: v for k, v in r.items() if k != "prev_image"} for r in records]
     actor = OmniActor(
         args.model,
         args.adapter,
@@ -313,10 +360,17 @@ async def evaluate(args: argparse.Namespace) -> int:
         compact_thought=args.compact_thought,
         swa_window=args.swa_window,
         swa_global_every=args.swa_global_every,
+        merge_adapter=args.merge_adapter,
+        early_click_stop=args.early_click_stop,
+        compact_minimal=args.compact_minimal,
     )
+    if args.warmup and records:
+        _raw, _lat, _pred, _err = actor.predict(records[0], data_dir)
+        log(f"warmup generation done in {_lat:.1f} ms")
     log(
         f"model={args.model} adapter={args.adapter or 'none'} eval_records={len(records)} "
         f"format={'compact' + ('+thought' if args.compact_thought else '') if args.compact else 'json'}"
+        f" merged={bool(args.merge_adapter)} early_click_stop={bool(args.early_click_stop)}"
         + (f" swa_window={args.swa_window}" if args.swa_window else "")
     )
 
@@ -429,7 +483,7 @@ async def evaluate(args: argparse.Namespace) -> int:
                     "audio": audio_abs,
                     "history": history,
                 }
-                if args.prev_frame and len(frame_paths) >= 2:
+                if args.prev_frame and not getattr(args, "drop_prev_image", False) and len(frame_paths) >= 2:
                     probe["prev_image"] = frame_paths[-2].name
                 raw, lat, pred, err = actor.predict(probe, frame_dir)
                 model_calls += 1
@@ -483,6 +537,10 @@ async def evaluate(args: argparse.Namespace) -> int:
         "adapter": args.adapter,
         "data": str(data_dir),
         "output_format": ("compact" + ("+thought" if args.compact_thought else "")) if args.compact else "json",
+        "merge_adapter": bool(args.merge_adapter),
+        "warmup": bool(args.warmup),
+        "early_click_stop": bool(args.early_click_stop),
+        "compact_minimal_prompt": bool(args.compact_minimal),
         "swa": actor.swa_info,
         "next_action": next_action,
         "rollout": {
@@ -523,6 +581,11 @@ def main() -> int:
     parser.add_argument("--compact-thought", action="store_true", help="With --compact: target includes an optional short think: line")
     parser.add_argument("--swa-window", type=int, default=0, help="Hybrid sliding-window attention window (0 = model default)")
     parser.add_argument("--swa-global-every", type=int, default=6, help="With --swa-window: one full layer every N+1 layers")
+    parser.add_argument("--merge-adapter", action="store_true", help="Merge LoRA into base weights before generation (removes PEFT per-token overhead; non-4bit)")
+    parser.add_argument("--warmup", action="store_true", help="Run one untimed warmup generation before measuring latency")
+    parser.add_argument("--early-click-stop", action="store_true", help="Compact mode: stop generation after click/move coordinates (skips label tokens)")
+    parser.add_argument("--drop-prev-image", action="store_true", help="Do not send prev_image in eval prompts (lower TTFT for L2 latency tests)")
+    parser.add_argument("--compact-minimal-prompt", dest="compact_minimal", action="store_true", help="Use the short compact system prompt (fewer prefill tokens)")
     args = parser.parse_args()
     if _IMPORT_ERROR is not None:
         print(

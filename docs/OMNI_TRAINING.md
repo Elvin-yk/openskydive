@@ -346,6 +346,49 @@ roadmap (vLLM/llama.cpp, lower image tokens, hybrid SWA/MTP). The adapter is
 published as
 [`rui232/openskydive-omni-3b-compact-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-lora).
 
+### Achieving ≤ 500 ms with merged fp16 + vLLM
+
+The naive `transformers.generate` path above was serving-bound: PEFT added
+~40 ms/token, `generate(stop_strings=...)` added ~200 ms per step, and dynamic
+attention overhead dominated. Full details and commands are in
+[LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md) §5. Summary of the solved path:
+
+- Merge the LoRA adapter into the base (`merge_and_unload`, exported to a
+  thinker-only fp16 checkpoint via `training/export_merged_l2.py`, 8.8 GB),
+  run `torch.inference_mode()`, rely on explicit `eos_token_id` (no
+  `stop_strings`). Local merged-fp16 65536-px latency in isolation: TTFT
+  80–95 ms, decode ~34–40 ms/token.
+- Align the local L2 OpenAI-compatible request with training: images **before**
+  text (max 2 images), exact compact system/user prompts, task + screen size +
+  history, `temperature=0.0`, stop sequences
+  (`openskydive/providers/base.py`, `openai_compat.py`).
+- Serve with **vLLM 0.35** (WSL2 Debian + torch 2.14+cu130, online softmax via
+  FlashAttention v2 + torch.compile; `training/serve_l2_vllm.sh`, model
+  8.84 GiB, KV cache 3.65 GiB, `max_pixels=65536`, `limit-mm-per-prompt
+  image=2`). Windows reaches `http://127.0.0.1:8000/v1`.
+- Measured end-to-end (`training/eval_l2_server.py`,
+  `training/eval_engine_l2.py`; JSONs in `training/results/`):
+
+  | Bench | Accuracy | Latency |
+  | --- | --- | --- |
+  | virtual_v2 next-action (24 rec, HTTP stream + parse), compact v1 | 17/24 (70.8%), parsed 24/24 | avg 227.7 ms · p50 223.8 ms · p95 266.2 ms (TTFT p50 128.8 ms) |
+  | VideoCUA next-action (32 rec), compact v1 | 2/32 (6.2%), parsed 32/32 | avg 209.9 ms · p50 221.1 ms · p95 250.7 ms |
+  | **virtual_v2 next-action, compact v2** (full 472-record `mixed_omni_vla`) | **18/24 (75.0%)**, parsed 24/24 | **avg 242.8 ms · p50 220.6 ms · p95 339.3 ms** (TTFT p50 120.2 ms) |
+  | **VideoCUA next-action, compact v2** | 2/32 (6.2%), parsed 32/32 | **avg 206.8 ms · p50 221.6 ms · p95 237.1 ms** |
+  | OpenSkydive AgentEngine full loop, compact v1 | 3/4 tasks success (Send-message misclick) | per-call 230–261 ms on successful steps (first cold 480 ms); 3-step wall 0.83–1.18 s |
+  | **OpenSkydive AgentEngine full loop, compact v2** | **3/4 tasks success** (Send-message accuracy fail) | **per-call 218–304 ms** (avg 221–279 ms); 3-step wall 0.78–0.97 s |
+  | JSON v2 (`l2_format="json"`) at 65k px | 17/24 (70.8%), parsed 24/24 | avg 592.2 ms · p50 574.3 ms (not the ≤500 ms path; trained at 262k px) |
+
+  This meets the **≤ 500 ms end-to-end** target on vLLM with compact v2
+  ([`rui232/openskydive-omni-3b-compact-v2-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora);
+  training: 472 records, 59 steps, 29.93M trainable, loss 1.4905→0.4657, 882.9 s,
+  peak VRAM 12.96 GB). Accuracy (18/24 virtual, 4/8 rollout, 2/32 VideoCUA) is
+  still below the 2-epoch JSON v2 LoRA (23/24, 7/8); note the JSON adapter served
+  through vLLM at 65k px scored 17/24 at avg 592 ms because JSON output (~35
+  tokens) exceeds the 500 ms budget and 65k px is below its 262k training
+  resolution. Compact v2 is therefore the latency path; more epochs/full VideoCUA
+  + GroundCUA data are the next accuracy step.
+
 ### Hybrid SWA configuration smoke test
 
 `--swa-window 128 --swa-global-every 6` on the 36-layer 3B sets 30

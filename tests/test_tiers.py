@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 from PIL import Image
 
 from openskydive.config import Settings
@@ -148,6 +149,75 @@ def test_tiered_provider_falls_back_on_l2_timeout_and_error():
     asyncio.run(main())
 
 
+@pytest.mark.parametrize("failure", ["unconfigured", "empty", "blank", "timeout", "error"])
+def test_l1_does_not_forward_screenshots_to_l3(failure):
+    async def main():
+        l3 = FakeProvider("external")
+        local = {
+            "unconfigured": None,
+            "empty": FakeProvider(chunks=[]),
+            "blank": FakeProvider(chunks=["", "  "]),
+            "timeout": FakeProvider(delay=0.25),
+            "error": FakeProvider(fail=True),
+        }[failure]
+        tp = TieredProvider(l2=local, l3=l3, policy=TierPolicy(mode="L1", latency_budget_ms=50))
+        with pytest.raises(ProviderError, match="L1"):
+            await collect(tp, ctx())
+        assert l3.calls == 0
+        assert tp.last_decision["tier"] == "L2"
+        assert tp.last_decision["fallback"] is False
+
+    asyncio.run(main())
+
+
+def test_auto_skips_empty_chunks_and_falls_back_only_before_content():
+    async def main():
+        l3 = FakeProvider("external", ["fallback"])
+        tp = TieredProvider(l2=FakeProvider(chunks=["", " ", "ok"]), l3=l3)
+        assert await collect(tp, ctx()) == "ok"
+        assert l3.calls == 0
+        tp.l2 = FakeProvider(chunks=["", "  "])
+        assert await collect(tp, ctx()) == "fallback"
+        assert l3.calls == 1
+        assert tp.last_decision["fallback"] is True
+
+    asyncio.run(main())
+
+
+def test_l1_keeps_the_offline_demo_local():
+    async def main():
+        provider = create_provider(Settings(provider="mock", tier_mode="L1"))
+        assert provider.l2_available
+        assert await collect(provider, ctx())
+        assert provider.last_decision["used_tier"] == "L2"
+        assert provider.last_decision["fallback"] is False
+        await provider.aclose()
+
+    asyncio.run(main())
+
+
+def test_l2_stream_closed_if_consumer_stops_after_first_action():
+    async def main():
+        closed = asyncio.Event()
+
+        class Local(FakeProvider):
+            async def stream_raw(self, plan_ctx):
+                try:
+                    yield "first"
+                    yield "second"
+                finally:
+                    closed.set()
+
+        tp = TieredProvider(l2=Local(), l3=FakeProvider("external"))
+        stream = tp.stream_raw(ctx())
+        assert await stream.__anext__() == "first"
+        await stream.aclose()
+        assert closed.is_set()
+        assert tp.l3.calls == 0
+
+    asyncio.run(main())
+
+
 def test_tier_settings_and_factory():
     s = Settings(provider="mock", tier_mode="bad", tier_latency_budget_ms=10)
     assert s.tier_mode == "auto" and s.tier_latency_budget_ms == 50
@@ -166,6 +236,7 @@ def test_tier_settings_and_factory():
     status = tier_status(Settings(provider="mock", l2_base_url="http://127.0.0.1:8000/v1", l2_model="local-omni"))
     assert status["L1"]["enabled"] is True and status["L2"]["available"] is True
     assert status["L2"]["model"] == "local-omni" and status["L3"]["provider"] == "mock"
+    assert status["L2"]["format"] == "compact"
 
 
 def test_tiers_module_imports_first_without_circular_import():
@@ -217,15 +288,127 @@ def test_compact_adapter_streams_json_actions_and_falls_back_on_bad_output():
         provider = OpenAICompatProvider(model="local-omni", base_url="http://127.0.0.1:1/v1", compact=True)
         payload = provider._payload(ctx("Click OK"))
         system_text = payload["messages"][0]["content"]
-        user_text = payload["messages"][1]["content"][0]["text"]
+        text_items = [c for c in payload["messages"][1]["content"] if c.get("type") == "text"]
+        assert payload["messages"][1]["content"][0]["type"] == "image_url"  # images first for compact
+        user_text = text_items[0]["text"]
         assert "compact command" in system_text.lower()
         assert "Reply with ONLY one compact command" in system_text
         assert "Reply with ONE JSON object" not in system_text
         assert "compact command line" in user_text
         assert "stop" in payload and len(payload["stop"]) >= 1
+        assert payload.get("temperature") == 0.0
         assert "compact command" in build_system_prompt(ctx("Click OK"), compact=True).lower()
-        assert build_history_text(ctx("Click OK"), compact=True).endswith("return one compact command line.")
+        assert build_history_text(ctx("Click OK"), compact=True).endswith("Reply with one compact command line only.")
         plain = OpenAICompatProvider(model="gpt", base_url="http://127.0.0.1:1/v1")
         assert "JSON object" in plain._payload(ctx("Click OK"))["messages"][0]["content"]
 
     asyncio.run(main())
+
+
+def test_compact_adapter_streams_early_virtual_click_without_duplicate():
+    from openskydive.actions import parse_plan
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+
+    class ChunkedCompact(FakeProvider):
+        def __init__(self, chunks):
+            super().__init__("local-omni", chunks)
+
+    async def main():
+        c = PlanContext(task="Click Notes", step=1, screen=Image.new("RGB", (1280, 800)), screen_size=(1280, 800))
+        c.metadata["mode"] = "virtual"
+        # Coordinate digits are split across chunks; early action must fire once when label starts.
+        inner = ChunkedCompact(["click 76", " 1", "24 Notes", " app", " icon"])
+        adapter = CompactAdapterProvider(inner)
+        raw = await collect(adapter, c)
+        objs = [line for line in raw.splitlines() if line.strip()]
+        plans = [parse_plan(o, 1280, 800) for o in objs]
+        assert len(plans) == 1
+        a = plans[0].action
+        assert a.type == "click" and (a.x, a.y) == (76, 124)
+        assert a.label == "Notes"
+
+        # A non-click command still completes at end of stream.
+        inner2 = ChunkedCompact(["type hello", " world"])
+        adapter2 = CompactAdapterProvider(inner2)
+        raw2 = await collect(adapter2, c)
+        plans2 = [parse_plan(o, 1280, 800) for o in raw2.splitlines() if o.strip()]
+        assert len(plans2) == 1 and plans2[0].action.type == "type" and plans2[0].action.text == "hello world"
+
+    asyncio.run(main())
+
+
+def test_compact_real_click_review_sees_full_label_at_every_split():
+    from openskydive.actions import parse_plan
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+    from openskydive.safety import SafetyPolicy
+
+    async def main():
+        policy = SafetyPolicy("balanced")
+        c = ctx()
+        for verb in ("click", "double_click", "right_click"):
+            for label in ("Send message", "Confirm payment", "确认付款"):
+                line = f"{verb} 10 20 {label}"
+                for cut in range(len(line) + 1):
+                    inner = FakeProvider(chunks=[line[:cut], line[cut:]])
+                    raw = await collect(CompactAdapterProvider(inner), c)
+                    assert len(raw.splitlines()) == 1
+                    action = parse_plan(raw).action
+                    assert action.label == label
+                    assert policy.assess(action).decision == "confirm"
+
+    asyncio.run(main())
+
+
+def test_compact_early_dispatch_preserves_following_commands():
+    from openskydive.actions import parse_plan
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+
+    async def main():
+        c = ctx()
+        c.metadata["mode"] = "virtual"
+        for chunks in (
+            ["click 10 20 Notes", " icon", "; key ctrl", "+s\ndone OK"],
+            ["click 10 20 Notes; key ctrl", "+s\ndone OK"],
+        ):
+            raw = await collect(CompactAdapterProvider(FakeProvider(chunks=chunks)), c)
+            plans = [parse_plan(s).action for s in raw.splitlines()]
+            assert [a.type for a in plans] == ["click", "key", "done"]
+            assert plans[1].keys == "ctrl+s"
+
+    asyncio.run(main())
+
+
+def test_json_training_prompt_matches_training_module():
+    import sys
+    from pathlib import Path as _Path
+
+    training_dir = _Path(__file__).resolve().parent.parent / "training"
+    if str(training_dir) not in sys.path:
+        sys.path.insert(0, str(training_dir))
+    from omni_common import SYSTEM_PROMPT
+    from openskydive.providers.base import JSON_TRAINING_SYSTEM_PROMPT, build_history_text, build_system_prompt
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+
+    c = PlanContext(task="Click OK", step=1, screen=Image.new("RGB", (1280, 800)), screen_size=(1280, 800))
+    assert JSON_TRAINING_SYSTEM_PROMPT == SYSTEM_PROMPT
+    assert build_system_prompt(c, training=True) == SYSTEM_PROMPT
+    hist = build_history_text(c, training=True)
+    assert "Screen size: 1280x800 pixels." in hist and hist.endswith("Reply with the JSON object only.")
+    p = OpenAICompatProvider(model="local-omni", base_url="http://127.0.0.1:1/v1", training_prompt=True)
+    payload = p._payload(c)
+    assert payload["messages"][0]["content"] == SYSTEM_PROMPT
+    assert payload["messages"][1]["content"][0]["type"] == "image_url"
+    assert payload["temperature"] == 0.0
+
+
+def test_l2_format_selects_compact_or_json_provider():
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+
+    assert Settings(provider="mock", l2_format="bad").l2_format == "compact"
+    p_compact = create_provider(Settings(provider="mock", l2_base_url="http://127.0.0.1:1/v1", l2_format="compact"))
+    assert isinstance(p_compact, TieredProvider) and isinstance(p_compact.l2, CompactAdapterProvider)
+    p_json = create_provider(Settings(provider="mock", l2_base_url="http://127.0.0.1:1/v1", l2_format="json"))
+    assert isinstance(p_json, TieredProvider) and isinstance(p_json.l2, OpenAICompatProvider)
+    assert p_json.l2.compact is False and p_json.l2.training_prompt is True
+    assert "JSON" in p_json.l2._payload(ctx("Click OK"))["messages"][0]["content"]

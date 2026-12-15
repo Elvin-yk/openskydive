@@ -15,8 +15,8 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
 from ..actions import ActionError, parse_plans
-from ..agent import scan_json_objects
 from ..config import Settings
+from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
     INTERNAL,
@@ -191,8 +191,8 @@ class _StepAdapterSession(AdapterSession):
             prev_screen=prev_img,
         )
 
-        buffer = ""
-        scan_pos = 0
+        scanner = JsonObjectStream()
+        preview = ""
         action_count = 0
         finish_reason = "actions"
         terminated = False
@@ -253,17 +253,15 @@ class _StepAdapterSession(AdapterSession):
                 if terminated:
                     # Keep draining trailing chunks so provider.last_usage is populated.
                     continue
-                buffer += str(chunk)
-                objects, scan_pos = scan_json_objects(buffer, scan_pos)
+                text = str(chunk)
+                if len(preview) < 160:
+                    preview += text[: 160 - len(preview)]
+                objects = scanner.feed(text)
                 if objects:
                     for ev in emit_from_objects(objects):
                         yield ev
             if req.turn_id in self._cancelled_turns:
                 raise asyncio.CancelledError()
-            if not terminated:
-                tail_objects, _ = scan_json_objects(buffer, scan_pos)
-                for ev in emit_from_objects(tail_objects):
-                    yield ev
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -288,7 +286,7 @@ class _StepAdapterSession(AdapterSession):
             detail = (
                 f"Model returned invalid action JSON: {'; '.join(parse_errors[-2:])}"
                 if parse_errors
-                else f"Model did not emit a valid JSON action (got {buffer[:160]!r})"
+                else f"Model did not emit a valid JSON action (got {preview!r})"
             )
             yield AdapterEvent(
                 "error",
@@ -383,8 +381,7 @@ class _RealtimeAdapterSession(AdapterSession):
         prompt = req.user_messages[-1] if req.user_messages else self.cfg.task
         await self.rt.send_text(prompt)
 
-        buf = ""
-        scan_pos = 0
+        scanner = JsonObjectStream()
         action_count = 0
         finish_reason = "actions"
         async for ev in self.rt.events():
@@ -392,9 +389,7 @@ class _RealtimeAdapterSession(AdapterSession):
                 raise asyncio.CancelledError()
             etype = ev.get("type")
             if etype == "text_delta":
-                buf += str(ev.get("text") or "")
-                objects, scan_pos = scan_json_objects(buf, scan_pos)
-                for obj_text in objects:
+                for obj_text in scanner.feed(str(ev.get("text") or "")):
                     try:
                         plans = parse_plans(obj_text, req.frame.screen_width, req.frame.screen_height)
                     except ActionError:

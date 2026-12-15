@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 from PIL import Image
 
 from ..actions import ParsedPlan, parse_plan, parse_plans
+from ..json_stream import JsonObjectStream
 
 
 class ProviderError(RuntimeError):
@@ -95,26 +96,46 @@ Rules:
 - Do not claim an action succeeded until the resulting screenshot shows it."""
 
 
-def build_system_prompt(ctx: PlanContext, *, compact: bool = False) -> str:
-    w, h = ctx.screen_size
-    if compact:
-        from ..compact import SYSTEM_PROMPT_COMPACT
+JSON_TRAINING_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
+You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
+Reply with exactly ONE JSON object and nothing else:
+{"thought": "<short reasoning>", "message": "<optional user update>", "action": {...}}
+Optional batched form when the next two steps are deterministic:
+{"thought": "<short reasoning>", "message": "", "actions": [{...}, {...}]}
 
-        parts = [
-            f"Target desktop: {'virtual demo desktop' if ctx.mode == 'virtual' else 'real desktop'}, resolution {w}x{h}. "
-            f"Current step: {ctx.step}. Action speed preset: {ctx.action_speed}.",
-            "",
-            SYSTEM_PROMPT_COMPACT,
-        ]
-        if ctx.prev_screen is not None:
-            parts.append(
-                "\nTwo screenshots are attached in order: the PREVIOUS observation, then the CURRENT observation. "
-                "Use the change between them to verify whether your last action worked."
-            )
-        if ctx.mode == "virtual":
-            state = ctx.metadata.get("virtual_state")
-            if state:
-                parts += ["", "Live virtual desktop state:", json.dumps(state, ensure_ascii=False)]
+Action objects (pixel coordinates, origin top-left):
+- {"type":"click","x":int,"y":int,"label":"<what you click>"}
+- {"type":"double_click","x":int,"y":int,"label":"..."}
+- {"type":"right_click","x":int,"y":int,"label":"..."}
+- {"type":"move","x":int,"y":int}
+- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
+- {"type":"scroll","x":int,"y":int,"amount":int}
+- {"type":"type","text":"..."}
+- {"type":"key","keys":"ctrl+s"}
+- {"type":"wait","duration_ms":int}
+- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
+- {"type":"ask","text":"..."}
+- {"type":"done","text":"..."}
+
+Rules:
+- Reply with ONE JSON object per step (or the optional batched form when asked).
+- Always include a descriptive label on clicks.
+- Use screen pixel coordinates matching the screenshot's resolution (stated in the user message).
+- Reply with JSON only — no markdown fences, no extra text."""
+
+
+def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bool = False) -> str:
+    w, h = ctx.screen_size
+    if compact or training:
+        if compact:
+            from ..compact import SYSTEM_PROMPT_COMPACT
+
+            base_prompt = SYSTEM_PROMPT_COMPACT
+        else:
+            # Match training/omni_common.py SYSTEM_PROMPT exactly for local JSON
+            # omni-VLA adapters served through the OpenAI-compatible adapter.
+            base_prompt = JSON_TRAINING_SYSTEM_PROMPT
+        parts = [base_prompt]
         if ctx.instructions.strip():
             parts += ["", "Custom instructions from the user (follow these):", ctx.instructions.strip()]
         if ctx.memories:
@@ -143,7 +164,44 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False) -> str:
     return "\n".join(parts)
 
 
-def build_history_text(ctx: PlanContext, *, compact: bool = False) -> str:
+def build_history_text(ctx: PlanContext, *, compact: bool = False, training: bool = False) -> str:
+    if compact or training:
+        # Match training/omni_common.user_text(): task, screen size,
+        # "- <step> -> ok: ..." history lines and instruction footer.
+        w, h = ctx.screen_size
+        lines_c: list[str] = []
+        if ctx.prev_screen is not None:
+            lines_c.append("You see two screenshots in order: the previous observation, then the current observation.")
+        lines_c.append(f"Task: {ctx.task}")
+        lines_c.append(f"Screen size: {w}x{h} pixels.")
+        recent_c = ctx.history[-10:]
+        if recent_c:
+            lines_c.append("Previous steps:")
+            for item in recent_c:
+                if isinstance(item, str):
+                    lines_c.append(f"- {item}")
+                    continue
+                if item.get("kind") == "denied":
+                    lines_c.append(f"- [safety] {item.get('detail', 'action denied')}")
+                    continue
+                act = item.get("action") or {}
+                t = str(act.get("type") or "?")
+                label = str(act.get("label") or "").strip()
+                if t in {"click", "double_click", "right_click"} and label:
+                    desc = f"{t} {label}"
+                else:
+                    desc = str(item.get("describe") or t)
+                lines_c.append(f"- {desc} -> {'ok' if item.get('ok') else 'FAILED'}: {item.get('detail', '')}")
+        if ctx.corrections:
+            lines_c.append("New instructions from the user (highest priority):")
+            for text in ctx.corrections:
+                lines_c.append(f"- {text}")
+        lines_c.append(
+            "What is the next action? Reply with one compact command line only."
+            if compact
+            else "What is the next action? Reply with the JSON object only."
+        )
+        return "\n".join(lines_c)
     lines = [f"Task: {ctx.task}", ""]
     recent = ctx.history[-18:]
     if recent:
@@ -159,7 +217,7 @@ def build_history_text(ctx: PlanContext, *, compact: bool = False) -> str:
             )
         lines.append("")
     if ctx.corrections:
-        lines.append("New instructions from the user (highest priority):")
+        lines.append("User guidance for this task (oldest first, latest takes priority):")
         for text in ctx.corrections:
             lines.append(f"- {text}")
         lines.append("")
@@ -188,40 +246,7 @@ def image_data_url(image: Image.Image, *, max_width: int = 1280, quality: int = 
 
 def summarize_json_objects(text: str) -> list[str]:
     """Extract top-level balanced JSON object strings from arbitrary model text."""
-    objects: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        if text[i] != "{":
-            i += 1
-            continue
-        depth = 0
-        in_str = False
-        esc = False
-        start = i
-        while i < n:
-            ch = text[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            elif ch == '"':
-                in_str = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    objects.append(text[start : i + 1])
-                    i += 1
-                    break
-            i += 1
-        else:
-            break
-    return objects
+    return JsonObjectStream().feed(text)
 
 
 class Provider(ABC):

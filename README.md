@@ -264,21 +264,33 @@ Additional model runs (all on one 16 GB RTX 5060 Ti; full tables in
 - **3B compact low-latency L2 adapter (compact command DSL, ~3× fewer output
   tokens)**: 29.93M trainable params →
   [`rui232/openskydive-omni-3b-compact-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-lora).
-  virtual_v2 17/24 exact, rollout 4/8; measured single-step latency 3.77 s
-  before EOS/stop fix (40 tokens @10.7 tok/s) and **~1.6–1.8 s** after explicit
-  `eos_token_id` + compact stop strings + lower image pixels (12 tokens). Still
-  above the **≤500 ms** target with naive `transformers.generate`; the measured
-  bottleneck and serving roadmap (vLLM/llama.cpp, image-token reduction,
-  hybrid SWA/MTP) are documented in
-  [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md). Hybrid SWA config
-  (`--swa-window 128 --swa-global-every 6` → 30 sliding + 6 global layers on 3B)
-  loads and runs; analytical 32K-token attention-pair reduction 5.77×.
+  virtual_v2 17/24 exact, rollout 4/8; naive `transformers.generate` latency
+  dropped 3.77 s → ~1.6 s after explicit EOS / image-pixels 65k / merging LoRA
+  (`merge_and_unload`) / fp16 / `inference_mode`. **≤ 500 ms end-to-end is met
+  with merged fp16 + vLLM local serving** (FlashAttention v2 + torch.compile,
+  `training/export_merged_l2.py`, `training/serve_l2_vllm.sh`): real HTTP
+  virtual_v2 24-record benchmark **avg 227.7 ms · p50 223.8 ms · p95 266.2 ms**
+  (TTFT p50 128.8 ms), VideoCUA **avg 209.9 ms · p50 221.1 ms**, and full
+  OpenSkydive AgentEngine loop (capture → L1 → L2 → parse → safety → execute)
+  **230–261 ms per successful step** (3/4 tasks success, 3-step tasks finish in
+  0.83–1.18 s).
+  **Compact v2** (`mixed_omni_vla` 472 records, 59 steps →
+  [`rui232/openskydive-omni-3b-compact-v2-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora)):
+  virtual_v2 18/24 exact (75%) at **avg 242.8 ms / p50 220.6 ms / p95 339.3 ms**,
+  VideoCUA avg 206.8 ms / p50 221.6 ms, and AgentEngine **218–304 ms per step**
+  (3/4 tasks success; 3-step tasks 0.78–0.97 s). A training-aligned JSON v2 mode
+  (`l2_format="json"`) is available for higher-accuracy servers (vLLM at 65k px:
+  17/24, avg 592 ms; naive eval at 262k px: 23/24, 7/8 rollout). Full profiling,
+  commands and measured tables: [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md).
+  Hybrid SWA config (`--swa-window 128 --swa-global-every 6` → 30 sliding + 6
+  global layers on 3B) loads and runs; analytical 32K-token attention-pair
+  reduction 5.77×.
 
 ## Development
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 146 unit/integration tests
+python -m pytest                 # 162 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 

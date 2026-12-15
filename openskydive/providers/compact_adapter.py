@@ -12,19 +12,25 @@ fall back to L3.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, AsyncIterator
 
 from ..compact import parse_compact_commands
 from .base import PlanContext, Provider, ProviderError, Usage
 
 
+_EARLY_POINTER_RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+\s+[^\s\d;]")
+_NEXT_COMMAND_RE = re.compile(r"[;\n]")
+
+
 class CompactAdapterProvider(Provider):
     streaming = True
 
-    def __init__(self, inner: Provider) -> None:
+    def __init__(self, inner: Provider, *, early_stream: bool = True) -> None:
         super().__init__()
         self.inner = inner
         self.name = inner.name
+        self.early_stream = bool(early_stream)
 
     def _lines_to_objects(self, line: str, width: int, height: int) -> list[str]:
         stripped = line.strip()
@@ -44,14 +50,38 @@ class CompactAdapterProvider(Provider):
         width, height = int(ctx.screen_size[0]), int(ctx.screen_size[1])
         buf = ""
         yielded = 0
+        discarding = False
         async for chunk in self.inner.stream_raw(ctx):
             buf += str(chunk)
-            while "\n" in buf:
-                line, buf = buf.split("\n", 1)
-                for obj in self._lines_to_objects(line, width, height):
-                    yielded += 1
-                    yield obj
-        if buf.strip():
+            while True:
+                if discarding:
+                    # Discard only the already emitted command's label, not a
+                    # following semicolon-delimited command in the same line.
+                    separator = _NEXT_COMMAND_RE.search(buf)
+                    if separator is None:
+                        buf = ""
+                        break
+                    buf = buf[separator.end():]
+                    discarding = False
+                    continue
+                if "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    for obj in self._lines_to_objects(line, width, height):
+                        yielded += 1
+                        yield obj
+                    continue
+                # The real desktop may have no other source of button text.
+                # Safety review must see a complete label. The simulator has
+                # its own hit test, and move commands do not consume labels.
+                early = _EARLY_POINTER_RE.match(buf) if self.early_stream and ";" not in buf else None
+                if early and (ctx.mode == "virtual" or early[1] == "move"):
+                    for obj in self._lines_to_objects(buf, width, height):
+                        yielded += 1
+                        yield obj
+                    buf = ""
+                    discarding = True
+                break
+        if not discarding and buf.strip():
             for obj in self._lines_to_objects(buf, width, height):
                 yielded += 1
                 yield obj

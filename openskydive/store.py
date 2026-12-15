@@ -101,7 +101,16 @@ class Store:
         return dict(row) if row else None
 
     # ------------------------------------------------------------------ events
-    def add_event(self, session_id: str, type_: str, data: dict[str, Any], ts: float | None = None) -> dict[str, Any]:
+    def add_event(
+        self,
+        session_id: str,
+        type_: str,
+        data: dict[str, Any],
+        ts: float | None = None,
+        *,
+        progress: tuple[int, int, int] | None = None,
+    ) -> dict[str, Any]:
+        """Commit the event and optional (steps, input tokens, output tokens) together."""
         ts = ts or time.time()
         with self._lock, self._conn:
             cur = self._conn.execute(
@@ -109,6 +118,11 @@ class Store:
                 (session_id, ts, type_, json.dumps(data, ensure_ascii=False)),
             )
             event_id = cur.lastrowid
+            if progress is not None:
+                self._conn.execute(
+                    "UPDATE sessions SET step_count=?, input_tokens=?, output_tokens=? WHERE id=?",
+                    (*progress, session_id),
+                )
         return {"id": event_id, "session_id": session_id, "ts": ts, "type": type_, "data": data}
 
     def get_events(self, session_id: str, limit: int = 500) -> list[dict[str, Any]]:

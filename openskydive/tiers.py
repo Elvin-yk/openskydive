@@ -12,7 +12,7 @@
 
 ``TierPolicy`` decides which tier answers a step; ``TieredProvider`` wraps the
 L2 and L3 providers behind the normal ``Provider`` interface, enforces the L2
-latency budget before the first token and falls back to L3 on timeout/error.
+latency budget before the first token and permits fallback in auto and L2 modes.
 The L1 decision is produced by ``openskydive.streaming.watcher_decision`` and
 can be attached to ``PlanContext.metadata["stream"]``.
 """
@@ -98,7 +98,7 @@ class TierPolicy:
         mode = self.normalized_mode()
         complexity = self.task_complexity(task)
         budget = max(1, int(self.latency_budget_ms))
-        if mode == "L3" or not l2_available:
+        if mode == "L3" or (not l2_available and mode != "L1"):
             reason = "forced L3" if mode == "L3" else "L2 local endpoint not configured"
             return {
                 "tier": "L3",
@@ -112,7 +112,10 @@ class TierPolicy:
             return {
                 "tier": "L2",
                 "action_tier": "L2",
-                "reason": "L1 fast mode: local action model, no external escalation",
+                "reason": (
+                    "L1 fast mode: local action model, no external escalation"
+                    if l2_available else "L1 requires a local action model"
+                ),
                 "complexity": complexity,
                 "budget_ms": budget,
                 "mode": mode,
@@ -249,15 +252,27 @@ class TieredProvider(Provider):
         tier = decision["tier"]
         budget_ms = int(decision.get("budget_ms") or self.policy.latency_budget_ms)
         t0 = time.perf_counter()
-        if tier == "L2" and self.l2 is not None:
+        if tier == "L2":
+            if self.l2 is None:
+                decision["fallback"] = False
+                raise ProviderError(
+                    "L1 requires a local action model.",
+                    hint="Set the L2 URL or select a tier mode that allows an external provider.",
+                )
             gen = self.l2.stream_raw(ctx)
-            first_chunk: str | None = None
+
+            async def first_content() -> str:
+                # The same deadline covers all empty deltas and whitespace.
+                async for chunk in gen:
+                    if chunk.strip():
+                        return chunk
+                raise StopAsyncIteration
+
             try:
-                first_chunk = await asyncio.wait_for(gen.__anext__(), timeout=max(0.001, budget_ms / 1000.0))
+                first_chunk = await asyncio.wait_for(first_content(), timeout=max(0.001, budget_ms / 1000.0))
             except asyncio.CancelledError:
                 raise
-            except (asyncio.TimeoutError, StopAsyncIteration, ProviderError, Exception) as exc:  # noqa: BLE001
-                # Timeout / error before the first token: fall back to L3.
+            except Exception as exc:  # noqa: BLE001
                 aclose = getattr(gen, "aclose", None)
                 if aclose is not None:
                     try:
@@ -266,19 +281,23 @@ class TieredProvider(Provider):
                         pass
                 self.failures += 1
                 if isinstance(exc, asyncio.TimeoutError):
-                    reason = f"L2 exceeded {budget_ms} ms latency budget; escalated to L3"
+                    reason = f"L2 exceeded {budget_ms} ms latency budget"
                 elif isinstance(exc, StopAsyncIteration):
-                    reason = "L2 returned an empty stream; escalated to L3"
+                    reason = "L2 returned an empty stream"
                 else:
-                    reason = f"L2 error ({type(exc).__name__}: {str(exc)[:120]}); escalated to L3"
+                    reason = f"L2 error ({type(exc).__name__}: {str(exc)[:120]})"
                 decision = dict(decision)
+                if decision["mode"] == "L1":
+                    decision.update(fallback=False, reason=reason)
+                    self.last_decision = decision
+                    raise ProviderError(f"{reason}. L1 does not allow external action fallback.") from exc
                 decision.update(
                     {
                         "requested_tier": "L2",
                         "tier": "L3",
                         "used_tier": "L3",
                         "fallback": True,
-                        "reason": reason,
+                        "reason": f"{reason}; escalated to L3",
                         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                     }
                 )
@@ -299,9 +318,8 @@ class TieredProvider(Provider):
             )
             self.last_decision = decision
             self.failures = 0
-            if first_chunk:
-                yield first_chunk
             try:
+                yield first_chunk
                 async for chunk in gen:
                     yield chunk
             finally:
@@ -360,6 +378,7 @@ def tier_status(settings: Any) -> dict[str, Any]:
             "available": bool(getattr(settings, "l2_base_url", "")),
             "model": getattr(settings, "l2_model", "") or "local-omni",
             "base_url": getattr(settings, "l2_base_url", ""),
+            "format": getattr(settings, "l2_format", "compact"),
             "latency_budget_ms": int(getattr(settings, "tier_latency_budget_ms", 500)),
         },
         "L3": {

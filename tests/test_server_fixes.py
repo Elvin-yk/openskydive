@@ -6,7 +6,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
-from openskydive.server import WsClient, create_app
+from openskydive.server import Hub, WsClient, create_app
 from openskydive.store import Store
 
 
@@ -168,3 +168,84 @@ def test_ws_client_enqueue_shutdown_when_full_and_drops_frames(tmp_path):
     assert items[-1] is None
     assert not any(isinstance(item, dict) and item.get("type") == "frame" for item in items)
     assert items[0] == {"type": "event", "n": 1}
+
+
+def test_slow_writer_keeps_only_latest_pending_frame_after_earlier_controls():
+    async def main():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        sent = []
+
+        class SlowWs:
+            closed = False
+
+            async def send_json(self, message):
+                sent.append(message)
+                started.set()
+                await release.wait()
+
+        client = WsClient(SlowWs())
+        first = {"type": "frame", "data": {"seq": 0}}
+        client.enqueue(first)
+        writer = asyncio.create_task(client.writer())
+        await asyncio.wait_for(started.wait(), timeout=2)
+        # seq 0 is already in flight. Controls must not be overtaken when
+        # newer frames replace a frame that was ahead of them in the queue.
+        for seq in range(1, 120):
+            client.enqueue({"type": "frame", "data": {"seq": seq}})
+            if seq in (1, 80):
+                client.enqueue({"type": "event", "n": seq})
+        assert client.queue.qsize() == 3
+        client.enqueue(None)
+        release.set()
+        await asyncio.wait_for(writer, timeout=2)
+        assert sent == [
+            first, {"type": "event", "n": 1}, {"type": "event", "n": 80},
+            {"type": "frame", "data": {"seq": 119}},
+        ]
+
+    asyncio.run(main())
+
+
+def test_frame_opt_out_discards_pending_frame_only_for_that_client():
+    class FakeWs:
+        closed = False
+
+    async def main():
+        hub = Hub()
+        live, paused = WsClient(FakeWs()), WsClient(FakeWs())
+        hub.add(live)
+        hub.add(paused)
+        event = {"type": "event", "n": 1}
+        latest = {"type": "frame", "data": {"seq": 2}}
+        await hub.publish({"type": "frame", "data": {"seq": 1}})
+        await hub.publish(event)
+        paused.frames = False
+        assert hub.frame_subscribers == 1
+        await hub.publish(latest)
+        assert paused.queue.get_nowait() == event
+        assert paused.queue.empty()
+        assert live.queue.get_nowait() == event
+        assert live.queue.get_nowait() == latest
+        paused.frames = True
+        await hub.publish({"type": "frame", "data": {"seq": 3}})
+        assert paused.queue.get_nowait()["data"]["seq"] == 3
+
+    asyncio.run(main())
+
+
+def test_full_queue_evicts_pending_frame_before_controls_and_preserves_shutdown():
+    class FakeWs:
+        closed = False
+
+    client = WsClient(FakeWs())
+    controls = [{"type": "event", "n": i} for i in range(client.queue.maxsize - 1)]
+    client.enqueue(controls[0])
+    client.enqueue({"type": "frame", "data": {"seq": 1}})
+    for event in controls[1:]:
+        client.enqueue(event)
+    assert client.queue.full()
+    client.enqueue(None)
+    client.enqueue({"type": "event", "n": 100})
+    client.enqueue({"type": "frame", "data": {"seq": 2}})
+    assert [client.queue.get_nowait() for _ in range(client.queue.qsize())] == controls + [None]

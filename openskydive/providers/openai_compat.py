@@ -33,13 +33,14 @@ def _is_local(base_url: str) -> bool:
 class OpenAICompatProvider(Provider):
     name = "openai"
 
-    def __init__(self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "", timeout: float = 120.0, compact: bool = False) -> None:
+    def __init__(self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "", timeout: float = 120.0, compact: bool = False, training_prompt: bool = False) -> None:
         super().__init__()
         self.model = model
         self.base_url = base_url or "https://api.openai.com/v1"
         self.api_key = api_key
         self.timeout = timeout
         self.compact = bool(compact)
+        self.training_prompt = bool(training_prompt)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
@@ -48,23 +49,29 @@ class OpenAICompatProvider(Provider):
         return headers
 
     def _payload(self, ctx: PlanContext, *, stream: bool = True, stream_options: bool = True) -> dict[str, Any]:
-        user_content: list[dict[str, Any]] = [{"type": "text", "text": build_history_text(ctx, compact=self.compact)}]
+        aligned = self.compact or self.training_prompt
+        text_item = {"type": "text", "text": build_history_text(ctx, compact=self.compact, training=self.training_prompt)}
+        images: list[dict[str, Any]] = []
         if ctx.prev_screen is not None:
-            user_content.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
-        user_content.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.screen), "detail": "high"}})
+            images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
+        images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.screen), "detail": "high"}})
+        # Training-aligned local models expect images BEFORE the text prompt (see
+        # training/omni_common.build_messages); keep that order for local serving.
+        user_content: list[dict[str, Any]] = (images + [text_item]) if aligned else ([text_item] + images)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": build_system_prompt(ctx, compact=self.compact)},
+                {"role": "system", "content": build_system_prompt(ctx, compact=self.compact, training=self.training_prompt)},
                 {"role": "user", "content": user_content},
             ],
             "stream": stream,
         }
         if stream and stream_options:
             payload["stream_options"] = {"include_usage": True}
-        if self.compact:
-            # One compact command per line; stop before the model hallucinates a
-            # follow-up dialogue turn (local/self-hosted servers honor stop).
+        if aligned:
+            # Greedy decoding and stop before the model hallucinates a follow-up
+            # dialogue turn.
+            payload["temperature"] = 0.0
             payload["stop"] = ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"]
         return payload
 

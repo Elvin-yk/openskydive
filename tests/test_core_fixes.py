@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -134,6 +135,22 @@ def test_store_sessions_usage_events_and_memories(tmp_path):
         assert store.list_memories_text() == ["prefers dark mode"]
         assert store.delete_memory(mem["id"]) is True
         assert store.delete_memory(mem["id"]) is False
+    finally:
+        store.close()
+
+
+def test_failed_progress_update_rolls_back_action(tmp_path):
+    store = Store(tmp_path / "rollback.db")
+    try:
+        store.create_session("s1", "test", mode="virtual", provider="mock", model="m")
+        store._conn.execute("""
+            CREATE TRIGGER reject_progress BEFORE UPDATE ON sessions
+            BEGIN SELECT RAISE(ABORT, 'update rejected'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError, match="update rejected"):
+            store.add_event("s1", "action", {"step": 1}, progress=(1, 2, 3))
+        assert store.get_events("s1") == []
+        assert store.get_session("s1")["step_count"] == 0
     finally:
         store.close()
 
