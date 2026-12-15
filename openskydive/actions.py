@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .json_stream import JsonObjectStream
@@ -112,6 +112,64 @@ class Action:
         if t == "ask":
             return f"ask: {self.text or ''}".strip()
         return t
+
+
+MODEL_SCREEN_MAX_WIDTH = 1280
+
+
+def model_screen_size(image_size: tuple[int, int], *, max_width: int = MODEL_SCREEN_MAX_WIDTH) -> tuple[int, int]:
+    """Return the pixel dimensions actually shown to the model after provider downscaling.
+
+    Providers downscale screenshots to at most ``max_width`` wide while keeping the
+    aspect ratio (``providers.base.prepare_screen_jpeg``). Prompts and action
+    parsers must use this model-frame size rather than the native desktop
+    resolution (e.g. 3840x2160 -> 1280x720); otherwise a model trained on
+    1280-wide images produces coordinates in the wrong pixel scale on real 4K /
+    1080p desktops.
+    """
+    w = int(image_size[0])
+    h = int(image_size[1])
+    if w <= 0 or h <= 0:
+        raise ValueError(f"image size must be positive, got {image_size!r}")
+    if max_width > 0 and w > max_width:
+        ratio = float(max_width) / float(w)
+        return (int(max_width), max(1, int(h * ratio)))
+    return (w, h)
+
+
+def rescale_action_to_screen(action: Action, from_size: tuple[int, int], to_size: tuple[int, int]) -> Action:
+    """Scale a model-frame pixel action back to the native screen frame."""
+    fw, fh = int(from_size[0]), int(from_size[1])
+    tw, th = int(to_size[0]), int(to_size[1])
+    if fw <= 0 or fh <= 0 or tw <= 0 or th <= 0:
+        raise ValueError(f"invalid screen sizes: from={from_size!r} to={to_size!r}")
+    if (fw, fh) == (tw, th):
+        return action
+    sx = float(tw) / float(fw)
+    sy = float(th) / float(fh)
+
+    def _scale(value: int | None, extent: int) -> int | None:
+        if value is None:
+            return None
+        return max(0, min(extent - 1, int(round(float(value) * (sx if extent == tw else sy)))))
+
+    scaled = replace(
+        action,
+        x=_scale(action.x, tw) if action.x is not None else None,
+        y=_scale(action.y, th) if action.y is not None else None,
+        to_x=_scale(action.to_x, tw) if action.to_x is not None else None,
+        to_y=_scale(action.to_y, th) if action.to_y is not None else None,
+    )
+    if action.path:
+        scaled.path = [
+            [
+                max(0, min(tw - 1, int(round(float(pt[0]) * sx)))),
+                max(0, min(th - 1, int(round(float(pt[1]) * sy)))),
+            ]
+            for pt in action.path
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2
+        ]
+    return scaled
 
 
 @dataclass

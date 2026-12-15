@@ -339,6 +339,27 @@ def run_command_teacher(
         ) from exc
 
 
+def plan_action_key(plan: ParsedPlan) -> str:
+    return json.dumps(plan.action.to_dict(), sort_keys=True, ensure_ascii=False)
+
+
+def select_majority_plan(plans: list[ParsedPlan], threshold: float = 0.6) -> tuple[ParsedPlan | None, float]:
+    """Pick the majority action across N teacher votes (self-consistency filter)."""
+    if not plans:
+        return None, 0.0
+    counts: dict[str, int] = {}
+    first: dict[str, ParsedPlan] = {}
+    for plan in plans:
+        key = plan_action_key(plan)
+        counts[key] = counts.get(key, 0) + 1
+        first.setdefault(key, plan)
+    best_key, best_count = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+    agreement = best_count / float(len(plans))
+    if agreement + 1e-9 < float(threshold):
+        return None, agreement
+    return first[best_key], agreement
+
+
 async def distill(args: argparse.Namespace) -> int:
     teacher = args.teacher
     provider = None
@@ -378,6 +399,7 @@ async def distill(args: argparse.Namespace) -> int:
     images_out.mkdir(exist_ok=True)
     records: list[dict[str, Any]] = []
     failures = 0
+    vote_rejected = 0
     t0 = time.time()
     for i, row in enumerate(rows):
         base = Path(row.get("_base", "."))
@@ -408,26 +430,43 @@ async def distill(args: argparse.Namespace) -> int:
             action_speed="balanced",
         )
         started = time.perf_counter()
-        try:
-            if teacher == "command":
-                plan = await asyncio.to_thread(
-                    run_command_teacher,
-                    command_template or "",
-                    task=row["task"],
-                    history=history,
-                    step=int(row.get("step", 1)),
-                    image_path=str(img_path.resolve()),
-                    width=screen.size[0],
-                    height=screen.size[1],
-                    timeout=float(getattr(args, "timeout", 120.0)),
-                )
-            else:
-                plan = await provider.plan(ctx)
-        except Exception as exc:  # noqa: BLE001
+        votes = max(1, int(getattr(args, "votes", 1) or 1))
+        vote_plans: list[ParsedPlan] = []
+        last_error: Exception | None = None
+        for _vote in range(votes):
+            try:
+                if teacher == "command":
+                    plan = await asyncio.to_thread(
+                        run_command_teacher,
+                        command_template or "",
+                        task=row["task"],
+                        history=history,
+                        step=int(row.get("step", 1)),
+                        image_path=str(img_path.resolve()),
+                        width=screen.size[0],
+                        height=screen.size[1],
+                        timeout=float(getattr(args, "timeout", 120.0)),
+                    )
+                else:
+                    plan = await provider.plan(ctx)
+                vote_plans.append(plan)
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+        if not vote_plans:
             failures += 1
-            log(f"  [{i + 1}/{len(rows)}] {row.get('id', '?')}: teacher error: {type(exc).__name__}: {exc}")
+            log(f"  [{i + 1}/{len(rows)}] {row.get('id', '?')}: teacher error: {type(last_error).__name__}: {last_error}")
             continue
-        latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        threshold = float(getattr(args, "vote_threshold", 0.6))
+        plan, agreement = select_majority_plan(vote_plans, threshold=threshold)
+        if plan is None:
+            vote_rejected += 1
+            failures += 1
+            log(
+                f"  [{i + 1}/{len(rows)}] {row.get('id', '?')}: teacher votes disagreed "
+                f"({len(vote_plans)} votes, best agreement {agreement:.2f} < {threshold:.2f})"
+            )
+            continue
+        latency_ms = round((time.perf_counter() - started) * 1000 / max(1, len(vote_plans)), 1)
         # Copy/dedupe the frame into the output directory.
         raw_bytes = img_path.read_bytes()
         digest = hashlib.sha1(raw_bytes).hexdigest()[:16]
@@ -453,7 +492,13 @@ async def distill(args: argparse.Namespace) -> int:
             "target": plan.to_dict(),
             "step": row.get("step", 1),
             "screen_size": list(screen.size),
-            "teacher": {"provider": teacher, "model": model, "latency_ms": latency_ms},
+            "teacher": {
+                "provider": teacher,
+                "model": model,
+                "latency_ms": latency_ms,
+                "votes": len(vote_plans),
+                "vote_agreement": round(agreement, 3),
+            },
         }
         records.append(rec)
         if (i + 1) % 5 == 0 or i + 1 == len(rows):
@@ -466,6 +511,9 @@ async def distill(args: argparse.Namespace) -> int:
         "requests": len(rows),
         "labelled": len(records),
         "failed": failures,
+        "vote_rejected": vote_rejected,
+        "votes": max(1, int(getattr(args, "votes", 1) or 1)),
+        "vote_threshold": float(getattr(args, "vote_threshold", 0.6)),
         "input": str(args.tasks),
         "latency_s": round(time.time() - t0, 1),
     }
@@ -503,9 +551,15 @@ def main() -> int:
     parser.add_argument("--out", default="training/data/distilled")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--relabel", action="store_true", help="Re-label rows that already have targets")
+    parser.add_argument("--votes", type=int, default=1, help="Sample the teacher N times and keep only the majority action (self-consistency)")
+    parser.add_argument("--vote-threshold", type=float, default=0.6, help="Minimum majority agreement in [0,1] for --votes > 1 (default 0.6)")
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be > 0")
+    if args.votes < 1:
+        parser.error("--votes must be >= 1")
+    if not (0.0 < args.vote_threshold <= 1.0):
+        parser.error("--vote-threshold must be in (0, 1]")
     return asyncio.run(distill(args))
 
 

@@ -1093,6 +1093,7 @@ class _LocalOmniSession(AdapterSession):
             audio_snapshot = bytes(self._audio_buf)
             self._audio_buf.clear()
 
+        frame_w, frame_h = int(req.frame.width), int(req.frame.height)
         loop = asyncio.get_running_loop()
         line_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
@@ -1103,7 +1104,7 @@ class _LocalOmniSession(AdapterSession):
             try:
                 res = self.runtime.generate(
                     task=self.cfg.task,
-                    screen_size=(req.frame.screen_width, req.frame.screen_height),
+                    screen_size=(frame_w, frame_h),
                     curr_jpeg=req.frame.data,
                     prev_jpeg=req.prev_frame.data if (req.include_prev and req.prev_frame is not None) else None,
                     history_lines=hist_lines,
@@ -1143,12 +1144,12 @@ class _LocalOmniSession(AdapterSession):
                             yield AdapterEvent("thought", {"text": pending_thought})
                         continue
                     try:
-                        acts = parse_compact_commands(line, req.frame.screen_width, req.frame.screen_height)
+                        acts = parse_compact_commands(line, frame_w, frame_h)
                     except ActionError:
                         # Defer unparseable partial lines to final parse pass.
                         continue
                     for a in acts:
-                        norm_action = action_pixel_to_norm1000(a, req.frame.screen_width, req.frame.screen_height)
+                        norm_action = action_pixel_to_norm1000(a, frame_w, frame_h)
                         yield AdapterEvent(
                             "action",
                             {"action": norm_action, "thought": pending_thought, "message": ""},
@@ -1196,10 +1197,10 @@ class _LocalOmniSession(AdapterSession):
         if not streamed_lines:
             try:
                 if self.runtime.compact:
-                    actions = parse_compact_commands(raw_text, req.frame.screen_width, req.frame.screen_height)
+                    actions = parse_compact_commands(raw_text, frame_w, frame_h)
                     plans = [ParsedPlan(action=a) for a in actions]
                 else:
-                    plans = parse_plans(raw_text, req.frame.screen_width, req.frame.screen_height)
+                    plans = parse_plans(raw_text, frame_w, frame_h)
             except ActionError as exc:
                 yield AdapterEvent(
                     "error",
@@ -1213,7 +1214,7 @@ class _LocalOmniSession(AdapterSession):
 
             for plan in plans:
                 try:
-                    norm_action = action_pixel_to_norm1000(plan.action, req.frame.screen_width, req.frame.screen_height)
+                    norm_action = action_pixel_to_norm1000(plan.action, frame_w, frame_h)
                 except ProtocolError as exc:
                     yield AdapterEvent(
                         "error",

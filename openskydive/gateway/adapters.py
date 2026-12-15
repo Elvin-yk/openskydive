@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
-from ..actions import ActionError, parse_plans
+from ..actions import ActionError, model_screen_size, parse_plans
 from ..config import Settings
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -198,8 +198,9 @@ class _StepAdapterSession(AdapterSession):
         terminated = False
         parse_errors: list[str] = []
 
-        parse_w = None if self._model_coord_space == COORDINATE_SPACE else frame.screen_width
-        parse_h = None if self._model_coord_space == COORDINATE_SPACE else frame.screen_height
+        model_w, model_h = model_screen_size(screen_img.size)
+        parse_w = None if self._model_coord_space == COORDINATE_SPACE else model_w
+        parse_h = None if self._model_coord_space == COORDINATE_SPACE else model_h
 
         def emit_from_objects(objects: list[str]) -> list[AdapterEvent]:
             nonlocal action_count, finish_reason, terminated
@@ -216,9 +217,7 @@ class _StepAdapterSession(AdapterSession):
                     if terminated:
                         break
                     try:
-                        norm_action = self._normalize_parsed_action(
-                            plan.action, frame.screen_width, frame.screen_height
-                        )
+                        norm_action = self._normalize_parsed_action(plan.action, model_w, model_h)
                     except ProtocolError as exc:
                         parse_errors.append(str(exc))
                         continue
@@ -392,12 +391,12 @@ class _RealtimeAdapterSession(AdapterSession):
             if etype == "text_delta":
                 for obj_text in scanner.feed(str(ev.get("text") or "")):
                     try:
-                        plans = parse_plans(obj_text, req.frame.screen_width, req.frame.screen_height)
+                        plans = parse_plans(obj_text, req.frame.width, req.frame.height)
                     except ActionError:
                         continue
                     for plan in plans:
                         try:
-                            norm = action_pixel_to_norm1000(plan.action, req.frame.screen_width, req.frame.screen_height)
+                            norm = action_pixel_to_norm1000(plan.action, req.frame.width, req.frame.height)
                         except ProtocolError:
                             continue
                         if plan.thought:

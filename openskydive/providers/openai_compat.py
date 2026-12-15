@@ -38,7 +38,7 @@ class OpenAICompatProvider(Provider):
     def __init__(
         self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "",
         timeout: float = 120.0, compact: bool = False, training_prompt: bool = False,
-        reuse_connections: bool = False,
+        reuse_connections: bool = False, temperature: float | None = None,
     ) -> None:
         super().__init__()
         self.model = model
@@ -47,6 +47,7 @@ class OpenAICompatProvider(Provider):
         self.timeout = timeout
         self.compact = bool(compact)
         self.training_prompt = bool(training_prompt)
+        self.temperature = None if temperature is None else float(temperature)
         self._reuse_connections = reuse_connections
         self._session: aiohttp.ClientSession | None = None
         self._without_stream_options: tuple[str, str] | None = None
@@ -93,7 +94,7 @@ class OpenAICompatProvider(Provider):
         if aligned:
             # Greedy decoding and stop before the model hallucinates a follow-up
             # dialogue turn.
-            payload["temperature"] = 0.0
+            payload["temperature"] = 0.0 if self.temperature is None else self.temperature
             payload["stop"] = ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"]
         return payload
 

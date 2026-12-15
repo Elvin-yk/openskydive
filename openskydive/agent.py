@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from .actions import Action, ActionError, ParsedPlan, parse_plans
+from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .config import Settings
@@ -1125,7 +1125,22 @@ class AgentEngine:
 
     def _parse_objects(self, obj_text: str, ctx: PlanContext, errors: list[str] | None = None) -> list[ParsedPlan]:
         try:
-            return parse_plans(obj_text, *ctx.screen_size)
+            try:
+                model_size = model_screen_size(ctx.screen.size)
+            except Exception:  # noqa: BLE001
+                model_size = model_screen_size(ctx.screen_size)
+            native_size = (int(ctx.screen_size[0]), int(ctx.screen_size[1]))
+            plans = parse_plans(obj_text, *model_size)
+            if model_size != native_size:
+                plans = [
+                    ParsedPlan(
+                        action=rescale_action_to_screen(plan.action, model_size, native_size),
+                        thought=plan.thought,
+                        message=plan.message,
+                    )
+                    for plan in plans
+                ]
+            return plans
         except ActionError as exc:
             if errors is not None:
                 errors.append(str(exc))

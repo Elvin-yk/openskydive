@@ -39,7 +39,7 @@ import wave
 from collections import deque
 from typing import Any, AsyncIterator
 
-from ..actions import ActionError, parse_plans
+from ..actions import ActionError, model_screen_size, parse_plans
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -240,7 +240,7 @@ class LocalVllmRealtimeSession(AdapterSession):
         finish_reason = "actions"
         terminated = False
         parse_errors: list[str] = []
-        w, h = frame.screen_width, frame.screen_height
+        w, h = model_screen_size(screen.size)
         try:
             async with open_provider_stream(self.provider, ctx) as stream:
                 async for chunk in stream:

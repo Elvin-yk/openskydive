@@ -15,6 +15,7 @@ import json
 import re
 from typing import Any, AsyncIterator
 
+from ..actions import model_screen_size
 from ..compact import parse_compact_commands
 from .base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
 
@@ -47,7 +48,10 @@ class CompactAdapterProvider(Provider):
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()
-        width, height = int(ctx.screen_size[0]), int(ctx.screen_size[1])
+        try:
+            width, height = model_screen_size(ctx.screen.size)
+        except Exception:  # noqa: BLE001
+            width, height = model_screen_size((int(ctx.screen_size[0]), int(ctx.screen_size[1])))
         buf = ""
         yielded = 0
         discarding = False

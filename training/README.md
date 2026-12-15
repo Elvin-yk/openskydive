@@ -337,6 +337,41 @@ Adapter: [`rui232/openskydive-omni-3b-compact-v2-lora`](https://huggingface.co/r
 See [docs/LATENCY_AND_TIERS.md](../docs/LATENCY_AND_TIERS.md) §5 for profiling,
 setup and JSON v2 / v1 comparisons.
 
+## 3.5 v3 staged training: curated mixes, mid-training, RL post-training
+
+The full staged plan is in [docs/TRAINING_PLAN.md](../docs/TRAINING_PLAN.md).
+Key entry points:
+
+- `training/build_mix.py` — weighted, quality-filtered dataset mixer (dedup,
+  coordinate/label/action gates, screen-size/image agreement, task caps,
+  train/eval isolation) with recipes in `training/mix_recipes/`:
+  `v3_midtrain_3b.json`, `v3_l2_3b_pilot.json` (30K), `v3_l2_3b_scale.json`
+  (100K), `v3_7b_qlora.json` (60K).
+- `training/train_lora.py --stage midtrain|sft|rft` — mid-training / SFT /
+  reward-weighted rejection-sampling post-training (`--reward-weighting` uses
+  `rl_total_reward` from rollouts).
+- `training/rl_env.py` — verifiable virtual-desktop RL environment
+  (`reset/step`, task generators, programmatic rewards, `--export` tasks,
+  `--smoke` scripted expert check).
+- `training/collect_rollouts.py` — on-policy rollout collection (scripted or
+  OpenAI-compatible provider/vLLM), verifier-reward statistics, SFT export of
+  successful trajectories and optional same-state preference pairs.
+- `training/train_grpo.py` — DeepSeek-style GRPO (group-relative verifier
+  advantages, clipped surrogate, k3 KL vs adapter-disabled reference, one-turn
+  gradient accumulation for 16 GB stability). DPO was dropped due to unstable
+  multimodal gradient checkpointing.
+- `training/distill_teacher.py --votes N --vote-threshold T` — teacher
+  self-consistency filter for high-quality distillation labels.
+
+```bash
+python training/build_mix.py --recipe training/mix_recipes/v3_l2_3b_pilot.json   --out training/data/mixed_v3_pilot
+python training/rl_env.py --export training/data/rl_tasks_v3.jsonl --n 256 --seed 7
+python training/collect_rollouts.py --policy scripted --n-tasks 6 --seed 3   --out-dir training/data/rl_rollouts_demo --sft-out training/data/rl_sft_demo
+python training/train_grpo.py --help
+```
+
+---
+
 ## 4. Evaluation
 
 ```bash

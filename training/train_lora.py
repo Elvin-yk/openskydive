@@ -121,6 +121,8 @@ def main() -> int:
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--max-records", type=int, default=0)
     parser.add_argument("--include-chunks", action="store_true", help="Also train on target_kind=chunk (batched 2-action) records")
+    parser.add_argument("--stage", choices=["midtrain", "sft", "rft"], default="sft", help="Training stage metadata (midtrain / sft / rft)")
+    parser.add_argument("--reward-weighting", action="store_true", help="Weight each RL-rollout record loss by rl_total_reward (RFT / rejection-sampling post-training)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
@@ -159,7 +161,18 @@ def main() -> int:
         train = train[: args.max_records]
     chunk_n = sum(1 for r in train if r.get("target_kind") == "chunk")
     prev_n = sum(1 for r in train if r.get("prev_image"))
-    log(f"train records: {len(train)} (available {total_available}, chunks={chunk_n}, prev_frame={prev_n})")
+    sample_weights: list[float] = [1.0] * len(train)
+    if args.reward_weighting:
+        raw_weights = []
+        for r in train:
+            reward = r.get("rl_total_reward", r.get("reward"))
+            if reward is None:
+                reward = 1.0 if r.get("rl_success", True) else 0.0
+            raw_weights.append(max(0.05, min(5.0, float(reward))))
+        mean_w = sum(raw_weights) / max(1, len(raw_weights))
+        sample_weights = [w / mean_w if mean_w > 0 else 1.0 for w in raw_weights]
+        log(f"reward weighting: min={min(sample_weights):.3f} max={max(sample_weights):.3f} mean=1.000")
+    log(f"train records: {len(train)} (available {total_available}, chunks={chunk_n}, prev_frame={prev_n}, stage={args.stage})")
 
     log(f"loading processor: {args.model}")
     processor = Qwen2_5OmniProcessor.from_pretrained(args.model)
@@ -282,6 +295,8 @@ def main() -> int:
             try:
                 outputs = model(**batch)
                 loss = outputs.loss
+                if loss is not None and sample_weights:
+                    loss = loss * float(sample_weights[idx])
             except torch.cuda.OutOfMemoryError:
                 log("CUDA out of memory during forward — clearing cache and returning")
                 torch.cuda.empty_cache()
@@ -358,6 +373,8 @@ def main() -> int:
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "include_chunks": bool(args.include_chunks),
+        "stage": args.stage,
+        "reward_weighting": bool(args.reward_weighting),
         "output_format": ("compact" + ("+thought" if args.compact_thought else "")) if args.compact else "json",
         "swa": swa_info,
         "chunk_records": chunk_n,
