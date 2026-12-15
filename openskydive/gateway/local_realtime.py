@@ -14,9 +14,9 @@ OpenAI-compatible vLLM server hosting the compact L2 model
 * Pre-emptive interruption: cancelling the active turn cancels the in-flight
   streaming HTTP request (vLLM aborts generation) and the next request uses the
   newest frame + pending audio + user guidance.
-* Early action streaming: the compact DSL adapter emits click/move actions as
-  soon as coordinates and the first label token arrive, converted from pixel
-  space to openskydive.actions.v2 norm1000 for the gateway wire protocol.
+* Early action streaming: moves and virtual clicks can be emitted as soon as
+  coordinates and the first label token arrive. Real clicks keep their full
+  labels for safety review before conversion to openskydive.actions.v2.
 
 Honest boundary: vLLM serves Qwen2.5-Omni Thinker through a streaming
 OpenAI-compatible HTTP/SSE endpoint per generation request. This adapter gives
@@ -51,7 +51,7 @@ from ..protocol import (
     action_pixel_to_norm1000,
     validate_norm1000_action,
 )
-from ..providers.base import PlanContext
+from ..providers.base import PlanContext, ProviderError, open_provider_stream
 from ..providers.compact_adapter import CompactAdapterProvider
 from ..providers.openai_compat import OpenAICompatProvider
 from .adapters import (
@@ -66,6 +66,7 @@ from .adapters import (
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_CHANNELS = 1
 AUDIO_SAMPLE_BYTES = 2
+USAGE_DRAIN_TIMEOUT_S = 0.25
 
 
 def _pcm16_rms(pcm16: bytes) -> float:
@@ -90,6 +91,19 @@ def _pcm16_to_wav_b64(pcm16: bytes) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+async def _drain_final_usage(stream: AsyncIterator[str]) -> None:
+    """Read trailing usage without executing more actions or blocking a finished turn."""
+    async def drain() -> None:
+        async for _ in stream:
+            pass
+
+    try:
+        await asyncio.wait_for(drain(), timeout=USAGE_DRAIN_TIMEOUT_S)
+    except (asyncio.TimeoutError, ProviderError):
+        # The terminal action was already sent. Cancellation must still propagate.
+        pass
+
+
 class LocalVllmRealtimeSession(AdapterSession):
     def __init__(
         self,
@@ -111,6 +125,7 @@ class LocalVllmRealtimeSession(AdapterSession):
             timeout=timeout,
             compact=(self._fmt == "compact"),
             training_prompt=(self._fmt == "json"),
+            reuse_connections=True,
         )
         self.provider = (
             CompactAdapterProvider(self._inner, early_stream=True)
@@ -129,11 +144,12 @@ class LocalVllmRealtimeSession(AdapterSession):
         self._audio_chunks = 0
         self._audio_bytes = 0
         self._last_audio_rms = 0.0
-        self._audio_pending = False
         self.closed = False
 
     # ------------------------------------------------------------- media input
     async def push_frame(self, frame: FramePacket) -> None:
+        if self.closed:
+            return
         if self._latest_frame is not None:
             self._prev_frame = self._latest_frame
         self._latest_frame = frame
@@ -141,7 +157,7 @@ class LocalVllmRealtimeSession(AdapterSession):
         self._frame_times.append(time.monotonic())
 
     async def push_audio(self, pcm16: bytes) -> None:
-        if not pcm16:
+        if self.closed or not pcm16:
             return
         data = bytes(pcm16)
         self._audio_chunks += 1
@@ -152,8 +168,6 @@ class LocalVllmRealtimeSession(AdapterSession):
             overflow = len(self._audio_buf) - self._max_audio_bytes
             overflow += overflow % 2
             del self._audio_buf[:overflow]
-        if len(data) >= 2:
-            self._audio_pending = True
 
     def measured_fps(self) -> float:
         if len(self._frame_times) < 2:
@@ -170,6 +184,8 @@ class LocalVllmRealtimeSession(AdapterSession):
 
     async def close(self) -> None:
         self.closed = True
+        self._audio_buf.clear()
+        self._latest_frame = self._prev_frame = None
         try:
             await self.provider.aclose()
         except Exception:  # noqa: BLE001
@@ -188,7 +204,7 @@ class LocalVllmRealtimeSession(AdapterSession):
         return frame, prev
 
     async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
-        if req.turn_id in self._cancelled_turns:
+        if self.closed or req.turn_id in self._cancelled_turns:
             raise asyncio.CancelledError()
         frame, prev_frame = self._resolve_frame(req)
         screen = await asyncio.to_thread(frame.to_pil)
@@ -199,10 +215,11 @@ class LocalVllmRealtimeSession(AdapterSession):
         meta = dict(self.cfg.metadata)
         meta.update(req.metadata)
         meta.pop("audio_wav_b64", None)
-        include_audio = self._audio_pending and len(self._audio_buf) >= 2
-        if include_audio:
-            meta["audio_wav_b64"] = _pcm16_to_wav_b64(bytes(self._audio_buf))
-            self._audio_pending = False
+        # Consume this clip once. A split PCM16 sample belongs to the next clip.
+        complete = len(self._audio_buf) // AUDIO_SAMPLE_BYTES * AUDIO_SAMPLE_BYTES
+        if complete:
+            meta["audio_wav_b64"] = _pcm16_to_wav_b64(bytes(self._audio_buf[:complete]))
+            del self._audio_buf[:complete]
 
         ctx = PlanContext(
             task=self.cfg.task,
@@ -225,44 +242,45 @@ class LocalVllmRealtimeSession(AdapterSession):
         terminated = False
         parse_errors: list[str] = []
         w, h = frame.screen_width, frame.screen_height
-        stream = self.provider.stream_raw(ctx)
         try:
-            async for chunk in stream:
-                if req.turn_id in self._cancelled_turns:
-                    raise asyncio.CancelledError()
-                for obj_text in scanner.feed(str(chunk)):
-                    if terminated:
-                        break
-                    try:
-                        plans = parse_plans(obj_text, w, h)
-                    except ActionError as exc:
-                        parse_errors.append(str(exc))
-                        continue
-                    for plan in plans:
+            async with open_provider_stream(self.provider, ctx) as stream:
+                async for chunk in stream:
+                    if req.turn_id in self._cancelled_turns:
+                        raise asyncio.CancelledError()
+                    for obj_text in scanner.feed(str(chunk)):
                         if terminated:
                             break
                         try:
-                            norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
-                        except ProtocolError as exc:
+                            plans = parse_plans(obj_text, w, h)
+                        except ActionError as exc:
                             parse_errors.append(str(exc))
                             continue
-                        if plan.thought:
-                            yield AdapterEvent("thought", {"text": plan.thought})
-                        if plan.message:
-                            yield AdapterEvent("message", {"text": plan.message})
-                        yield AdapterEvent(
-                            "action",
-                            {"action": norm, "thought": plan.thought, "message": plan.message},
-                        )
-                        action_count += 1
-                        if norm["type"] in TERMINAL_ACTION_TYPES:
-                            finish_reason = str(norm["type"])
-                            terminated = True
-                            break
-                        if norm["type"] == "noop" and action_count == 1:
-                            finish_reason = "noop"
-                if terminated:
-                    break
+                        for plan in plans:
+                            if terminated:
+                                break
+                            try:
+                                norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
+                            except ProtocolError as exc:
+                                parse_errors.append(str(exc))
+                                continue
+                            if plan.thought:
+                                yield AdapterEvent("thought", {"text": plan.thought})
+                            if plan.message:
+                                yield AdapterEvent("message", {"text": plan.message})
+                            yield AdapterEvent(
+                                "action",
+                                {"action": norm, "thought": plan.thought, "message": plan.message},
+                            )
+                            action_count += 1
+                            if norm["type"] in TERMINAL_ACTION_TYPES:
+                                finish_reason = str(norm["type"])
+                                terminated = True
+                                break
+                            if norm["type"] == "noop" and action_count == 1:
+                                finish_reason = "noop"
+                    if terminated:
+                        await _drain_final_usage(stream)
+                        break
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -279,12 +297,6 @@ class LocalVllmRealtimeSession(AdapterSession):
             return
         finally:
             self._active_turn_id = None
-            aclose = getattr(stream, "aclose", None)
-            if aclose is not None:
-                try:
-                    await aclose()
-                except Exception:  # noqa: BLE001
-                    pass
 
         if req.turn_id in self._cancelled_turns:
             raise asyncio.CancelledError()

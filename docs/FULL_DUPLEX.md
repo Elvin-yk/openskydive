@@ -70,13 +70,14 @@ python -m openskydive daemon --gateway-url ws://127.0.0.1:8780/gateway/v1/ws \
 
 - Client sends `audio.start` (`pcm_s16le`, 16000 Hz, mono) then binary PCM16
   chunks; gateway validates and forwards to the active session adapter.
-- `LocalVllmRealtimeSession` buffers the latest ≤6 s in memory; the next
+- `LocalVllmRealtimeSession` buffers up to 6 s of new audio in memory. The next
   inference attaches `{"type": "input_audio", "input_audio": {"data": base64(wav),
   "format": "wav"}}` after the images and before the text, matching
   `training/omni_common.build_messages` message order. The text prompt switches
   to “Listen to the spoken instruction in the audio clip and act on the
-  screenshot.” exactly as in training audio records. No audio or frames touch
-  disk.
+  screenshot.” as in training audio records. Each turn consumes only complete
+  PCM16 samples that have not yet been sent. Closing the adapter releases
+  pending audio, frame references and the session's HTTP connections.
 - `DeepSeekRealtimeSimAdapter` only reports audio byte/RMS telemetry (its model
   path is text/vision); native `RealtimeProviderAdapter` forwards PCM16 directly
   to Gemini Live / OpenAI Realtime.
@@ -90,8 +91,12 @@ python -m openskydive daemon --gateway-url ws://127.0.0.1:8780/gateway/v1/ws \
 3. Next `turn.request` carries pending `user_messages`, the latest frame (ring
    buffer), and any pending audio WAV; gateway routes again (fallback candidates
    supported before any action is emitted).
-4. Early compact streaming can emit a click/move action before the full line/EOS
-   completes; trailing label tokens are discarded without duplicate emission.
+4. Moves and virtual desktop clicks can stream before the full command is
+   available. Real desktop clicks wait for the full label for safety review.
+5. The local vLLM adapter emits `done` or `ask` immediately, ignores subsequent
+   actions and waits up to 250 ms for trailing usage. A missing or late usage
+   event may leave the token count incomplete. Cancellation still interrupts
+   the request.
 
 ## Live verification (RTX 5060 Ti 16 GB, vLLM 0.35 + audio extras)
 

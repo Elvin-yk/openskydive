@@ -2,11 +2,14 @@
 
 import asyncio
 import base64
+import io
 import json
+import wave
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from PIL import Image
 
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
@@ -14,10 +17,13 @@ from openskydive.config import Settings
 from openskydive.gateway import (
     AdapterRegistry,
     LocalVllmRealtimeAdapter,
+    SessionConfig,
+    TurnRequest,
     build_default_registry,
     create_gateway_app,
 )
 from openskydive.gateway.adapters import RealtimeProviderAdapter
+from openskydive.protocol import encode_frame_message, validate_frame_message
 from openskydive.store import Store
 
 
@@ -141,6 +147,7 @@ def test_local_realtime_gateway_full_duplex_audio_and_interruption():
         assert "gateway_session" in etypes
         assert "interrupted" in etypes
         assert "done" in etypes
+        assert [e["data"]["total_tokens"] for e in events if e["type"] == "usage"] == [132]
         assert len(seen_requests) >= 2
         first_blocks = seen_requests[0]["messages"][1]["content"]
         assert any(b.get("type") == "image_url" for b in first_blocks)
@@ -155,5 +162,85 @@ def test_local_realtime_gateway_full_duplex_audio_and_interruption():
         text = "".join(b.get("text", "") for b in second_blocks if b.get("type") == "text")
         assert "interrupt now and type duplex ok" in text
         assert "Listen to the spoken instruction" in text
+
+    asyncio.run(scenario())
+
+
+def test_local_realtime_sends_each_clip_once_and_reuses_the_session():
+    async def scenario():
+        clips = []
+        transports = []
+
+        async def fake_vllm(request):
+            transports.append(request.transport)
+            blocks = (await request.json())["messages"][1]["content"]
+            audio = next((b["input_audio"] for b in blocks if b["type"] == "input_audio"), None)
+            if audio:
+                with wave.open(io.BytesIO(base64.b64decode(audio["data"])), "rb") as wav:
+                    clips.append(wav.readframes(wav.getnframes()))
+            else:
+                clips.append(None)
+            return web.json_response({"choices": [{"message": {"content": "done OK\n"}}]})
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", fake_vllm)
+        async with TestServer(app) as server:
+            adapter = LocalVllmRealtimeAdapter(base_url=str(server.make_url("/v1")))
+            session = await adapter.open(SessionConfig(session_id="s_audio", mode="realtime", task="notes"))
+            msg, _ = encode_frame_message(Image.new("RGB", (64, 48)), session_id="s_audio", frame_seq=1, screen_size=(64, 48))
+            frame = validate_frame_message(msg, expected_session_id="s_audio")
+            first, second = b"\x10\x00" * 320, b"\x20\x00" * 160
+            try:
+                await session.push_frame(frame)
+                for i, clip in enumerate([first, second, b""], 1):
+                    await session.push_audio(clip)
+                    req = TurnRequest("s_audio", f"t_{i}", 1, i, frame)
+                    events = [ev async for ev in session.infer(req)]
+                    assert [ev.kind for ev in events] == ["action", "turn_completed"]
+                assert clips == [first, second, None]
+                assert len(set(transports)) == 1
+                await session.push_audio(first)
+            finally:
+                await session.close()
+            assert not session._audio_buf
+            assert session._latest_frame is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("terminal", ["done", "ask"])
+def test_realtime_terminal_drain_ignores_actions_and_closes_stalled_stream(terminal, monkeypatch):
+    from openskydive.gateway import local_realtime
+
+    async def scenario():
+        monkeypatch.setattr(local_realtime, "USAGE_DRAIN_TIMEOUT_S", 0.05)
+        session = await LocalVllmRealtimeAdapter().open(SessionConfig(session_id="s_tail"))
+        msg, _ = encode_frame_message(Image.new("RGB", (64, 48)), session_id="s_tail", frame_seq=1, screen_size=(64, 48))
+        frame = validate_frame_message(msg, expected_session_id="s_tail")
+        req = TurnRequest("s_tail", "t_1", 1, 1, frame)
+        closed = asyncio.Event()
+        draining = asyncio.Event()
+
+        async def stalled(ctx):
+            try:
+                yield f"{terminal} OK\n"
+                draining.set()
+                yield "click 10 20 stale\n"
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        monkeypatch.setattr(session._inner, "stream_raw", stalled)
+        stream = session.infer(req)
+        try:
+            event = await stream.__anext__()
+            assert event.kind == "action" and event.data["action"]["type"] == terminal
+            assert not draining.is_set()
+            completed = await asyncio.wait_for(stream.__anext__(), timeout=2)
+            assert completed.kind == "turn_completed" and completed.data["action_count"] == 1
+            assert draining.is_set() and closed.is_set()
+        finally:
+            await stream.aclose()
+            await session.close()
 
     asyncio.run(scenario())
