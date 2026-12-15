@@ -52,6 +52,24 @@ v2 contains 227 train / 85 eval records (131 single + 96 chunk in train;
 157 train records carry `prev_image`). Train with `--include-chunks` and
 evaluate temporal rollouts with `--prev-frame`.
 
+### Self-built synthetic multi-scenario UI dataset
+
+`training/generate_synthetic_ui_dataset.py` builds a diverse synthetic SFT
+dataset independent of the 5-app virtual demo: 13 desktop scenarios (settings,
+dialog, file_dialog, table, code_editor, browser, calendar, mail, photo_editor,
+media_player, terminal, wizard, maps) × 4 themes × 6 resolutions × EN/ZH, with
+click/type/key/drag/done labels, optional `--chunks` and `--prev-frame`:
+
+```bash
+python training/generate_synthetic_ui_dataset.py \
+  --out training/data/synthetic_ui --variants 2 --langs en,zh --chunks --prev-frame
+python training/check_dataset.py training/data/synthetic_ui
+```
+
+Committed sample: `training/data/synthetic_ui_sample` (95 train / 55 eval, 5 MB);
+local full v1: 450 train / 150 eval, 342 frames (23 MB). See
+[docs/SYNTHETIC_UI_DATASET.md](../docs/SYNTHETIC_UI_DATASET.md).
+
 ## 2. Teacher distillation (optional)
 
 Use a stronger vision model to label additional screenshots/tasks:
@@ -149,12 +167,15 @@ python training/import_public_dataset.py --self-test
   validation found schema/media/coordinate problems.
 
 Open dataset sources to consider (schemas vary, so expect per-dataset field
-mapping or preprocessing):
+mapping or preprocessing; HF links/licenses verified in
+[docs/DATASETS_AND_MODELS.md](../docs/DATASETS_AND_MODELS.md)):
 
-- **OSWorld / OSWorld 2.x** desktop task trajectories and screenshots
-- **GUI-World** multimodal GUI instruction/action data
+- **ScreenSpot-v2 / ScreenSpot-Pro / UI-Vision** desktop/web/mobile grounding data
+  (`training/import_screenspot.py` converts ScreenSpot v2 JSON + image dir/zip)
+- **OSWorld / OSWorld 2.x** desktop task definitions/trajectories and screenshots
+- **GUI-Odyssey / OmniAct** cross-platform GUI instruction/action trajectories
 - **AITW** (Android in the wild) mobile GUI trajectories
-- **Mind2Web** web-agent trajectories
+- **Mind2Web / WebUI-7k / WaveUI-25k** web-agent trajectories and UI elements
 - **ShowUI / OS-Atlas** GUI grounding data (element coordinates)
 
 Only download and use data under its own license and terms; check each

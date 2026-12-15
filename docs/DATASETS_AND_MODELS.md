@@ -141,14 +141,67 @@ Importer details:
 - **Implemented and tested locally** (synthetic fixtures + VideoCUA real sample):
   all four importers, `watcher_decision`, `apply_fast_ui_hook`, dataset checker,
   and `tests/test_import_cua_extra.py` / `tests/test_streaming.py`.
-- **Committed dataset**: `training/data/videocua_sample` only (~13 MB). The
-  GroundCUA / NightWatch / AgentNet / ProCUA repositories are tens to hundreds of
-  GB, so they are not vendored; run the importers above on extracted data.
+- **Committed datasets**: `training/data/videocua_sample` (~13 MB),
+  `training/data/distilled_astra_sample` (15 verified GPT-6.3-Astra teacher
+  labels) and `training/data/synthetic_ui_sample` (150 self-built multi-scenario
+  UI records, 5 MB). The full GroundCUA / NightWatch / AgentNet / ProCUA
+  repositories are tens to hundreds of GB, so they are not vendored; run the
+  importers above on extracted data.
 - **Models referenced, not downloaded/trained locally**: GroundNext-7B-V0,
   NightWatch-0.8B, OpenCUA-7B/32B/72B and the ProCUA-SFT UI-TARS-7B result.
   OpenSkydive's trained students are Qwen2.5-Omni-3B LoRA and Qwen2.5-Omni-7B
   4-bit QLoRA; GroundNext and NightWatch can be plugged in as grounding tool and
   fast watcher hook respectively.
+
+### Additional open datasets (HF metadata verified 2026-12-15)
+
+These complement the five core sources. Repository sizes/licenses come from the
+Hugging Face API; always re-check each dataset card before use.
+
+| Dataset | HF repo | License | Contents / access | OpenSkydive use |
+| --- | --- | --- | --- | --- |
+| **ScreenSpot-v2** | [`OS-Copilot/ScreenSpot-v2`](https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2) | Apache-2.0 | desktop (334 rows) / mobile / web JSON annotations + `screenspotv2_image.zip` 1.33 GB | Desktop/web/mobile click grounding; convert with `training/import_screenspot.py` |
+| **ScreenSpot-Pro** | [`likaixin/ScreenSpot-Pro`](https://huggingface.co/datasets/likaixin/ScreenSpot-Pro) | MIT | 1K–10K high-resolution professional desktop grounding | Hard grounding eval / fine-tune at higher resolution |
+| **UI-Vision** | [`ServiceNow/ui-vision`](https://huggingface.co/datasets/ServiceNow/ui-vision) | MIT | `annotations/`, `assets/`, `images/` directories; desktop GUI perception & interaction benchmark | Desktop grounding/eval complementing GroundCUA |
+| **OSWorld v2 tasks** | [`xlangai/osworld_v2_tasks`](https://huggingface.co/datasets/xlangai/osworld_v2_tasks) | Apache-2.0 | gated (auto); 110 `task_*.py` (~3.3 MB) task definitions | Verifiable desktop task definitions for eval/RL (bring your own VM/screenshots) |
+| **GUI-Odyssey** | [`OpenGVLab/GUI-Odyssey`](https://huggingface.co/datasets/OpenGVLab/GUI-Odyssey) | CC-BY-4.0 | `all_anno.json` 33.7 MB + images; cross-platform GUI navigation trajectories | Cross-app navigation / action trajectories (adapter via `import_public_dataset.py`) |
+| **OmniAct** | [`Writer/omniact`](https://huggingface.co/datasets/Writer/omniact) | MIT | train 6,788 / test 2,020; `annotation.zip` + `combined.json` 3.8 MB + images (~418 MB) | Desktop + web action/grounding data |
+| **Mind2Web** | [`osunlp/Mind2Web`](https://huggingface.co/datasets/osunlp/Mind2Web) | CC-BY-4.0 | `scores_all_data.pkl` 245 MB + `test.zip` 568 MB | Web-agent trajectory/action modeling |
+| **WaveUI-25k** | [`agentsea/wave-ui-25k`](https://huggingface.co/datasets/agentsea/wave-ui-25k) | card omits license | 25k labeled UI elements (parquet, 10K–100K size) | UI element grounding (check source/license first) |
+| **WebUI-7k** | [`biglab/webui-7k`](https://huggingface.co/datasets/biglab/webui-7k) | other (WebUI project) | ~8.4 GB split zip + JSON | Web UI action prediction |
+| **AITW** | [`cjfcsjt/AITW_General`](https://huggingface.co/datasets/cjfcsjt/AITW_General) | card omits license | 100K–1M mobile Android GUI trajectories (parquet) | Mobile GUI trajectory coverage (check original AITW terms) |
+
+```bash
+# ScreenSpot v2 -> click-grounding records (dirs and/or zip for --images)
+python training/import_screenspot.py \
+  --annotations screenspot_desktop_v2.json screenspot_web_v2.json screenspot_mobile_v2.json \
+  --images screenspotv2_image.zip \
+  --out training/data/screenspot_sample --max-records 200
+python training/check_dataset.py training/data/screenspot_sample
+```
+
+Notes:
+- ScreenSpot-v2 annotations are JSON lists of `{img_filename, bbox: [x, y, w, h],
+  instruction, data_type, data_source}`; the importer resizes images to ≤1280 px,
+  scales bboxes/click coordinates, dedupes images and splits by `task_id` hash.
+- OSWorld v2 tasks are gated (`gated: auto`) and contain Python task classes,
+  not screenshots; pair them with your own desktop/VM capture or the verifiable
+  RL environment in `training/rl_env.py`.
+- WaveUI-25k / AITW / WebUI-7k cards leave the license unspecified/"other";
+  check the original dataset/project terms before mixing them.
+
+### Self-built synthetic multi-scenario UI dataset
+
+[`training/generate_synthetic_ui_dataset.py`](../training/generate_synthetic_ui_dataset.py)
+renders a deterministic Pillow desktop SFT dataset covering **13 scenarios**
+(settings, dialog, file_dialog, table, code_editor, browser, calendar, mail,
+photo_editor, media_player, terminal, wizard, maps), **4 themes**, **6
+resolutions** and EN/ZH instructions, with click/type/key/drag/done labels,
+optional 2-action chunks and `prev_image`. Local full v1: **450 train / 150 eval**
+records, 342 frames (23 MB); committed sample:
+`training/data/synthetic_ui_sample` (95 train / 55 eval, 5 MB). Both pass
+`check_dataset` and `build_mix` quality gates. Details and extension notes:
+[SYNTHETIC_UI_DATASET.md](SYNTHETIC_UI_DATASET.md).
 
 ### v3 curated mixtures and post-training pipeline
 
