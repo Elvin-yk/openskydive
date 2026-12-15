@@ -92,6 +92,25 @@ default 120 s) and unparseable output are reported per row and counted in
 teacher without external API calls. Only use teachers in ways permitted by
 their terms of service.
 
+### Codex CLI teacher (GPT-6.3-Astra / max reasoning)
+
+`training/codex_teacher.py` wraps the ChatGPT-authenticated Codex CLI so
+frontier models can be used as a CLI teacher without a separate API key:
+
+```bash
+python training/distill_teacher.py --teacher command \
+  --command 'python training/codex_teacher.py --model gpt-6.3-astra --effort max --image {image} --prompt {prompt}' \
+  --tasks training/data/real_desktop/train.jsonl --out training/data/distilled_astra --timeout 300
+```
+
+It runs `codex exec` in an isolated temp directory with
+`--ephemeral --ignore-user-config --skip-git-repo-check -s read-only`, attaches
+the screenshot via `-i`, reads the last assistant message via `-o`, and prints
+the extracted action JSON to stdout. `--effort` accepts the model's supported
+reasoning levels (`low|medium|high|xhigh|max|ultra`); the wrapper locates
+`codex` from `--codex`, `CODEX_CLI_PATH`, `PATH`, or the installed Windows app
+package. Pass `--raw` to print the unmodified final message.
+
 ### Importing public datasets
 
 `training/import_public_dataset.py` is a best-effort adapter that converts
@@ -336,6 +355,123 @@ VideoCUA avg 206.8 ms / p50 221.6 ms; OpenSkydive AgentEngine full loop
 Adapter: [`rui232/openskydive-omni-3b-compact-v2-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora).
 See [docs/LATENCY_AND_TIERS.md](../docs/LATENCY_AND_TIERS.md) §5 for profiling,
 setup and JSON v2 / v1 comparisons.
+
+## 3.5 v3 staged training: curated mixes, mid-training, RL post-training
+
+The full staged plan is in [docs/TRAINING_PLAN.md](../docs/TRAINING_PLAN.md); measured
+real-data results are in [docs/V3_EXPERIMENTS.md](../docs/V3_EXPERIMENTS.md).
+Key entry points:
+
+- `training/build_mix.py` — weighted, quality-filtered dataset mixer (dedup,
+  coordinate/label/action gates, screen-size/image agreement, task caps,
+  train/eval isolation) with recipes in `training/mix_recipes/`:
+  `v3_midtrain_3b.json`, `v3_l2_3b_pilot.json` (30K), `v3_l2_3b_scale.json`
+  (100K), `v3_7b_qlora.json` (60K).
+- `training/train_lora.py --stage midtrain|sft|rft` — mid-training / SFT /
+  reward-weighted rejection-sampling post-training (`--reward-weighting` uses
+  `rl_total_reward` from rollouts). See the grounding options below for
+  coordinate-focused training.
+- `training/rl_env.py` — verifiable virtual-desktop RL environment
+  (`reset/step`, task generators, programmatic rewards, `--export` tasks,
+  `--smoke` scripted expert check).
+- `training/collect_rollouts.py` — on-policy rollout collection (scripted or
+  OpenAI-compatible provider/vLLM), verifier-reward statistics, SFT export of
+  successful trajectories and optional same-state preference pairs.
+- `training/train_grpo.py` — DeepSeek-style GRPO (group-relative verifier
+  advantages, clipped surrogate, k3 KL vs adapter-disabled reference, one-turn
+  gradient accumulation for 16 GB stability). DPO was dropped due to unstable
+  multimodal gradient checkpointing.
+- `training/eval_real_l2.py` — real-UI / grounding evaluator (click hit
+  tolerance, GroundCUA bbox hit, exact/type accuracy, latency; supports
+  `--eval-file` for stratified subsets).
+- `training/distill_teacher.py --votes N --vote-threshold T` — teacher
+  self-consistency filter for high-quality distillation labels.
+
+Build a demo from the bundled data without downloading any external sources.
+The checked-in sample yields 457 training records and 139 evaluation records.
+
+```bash
+python training/build_mix.py --recipe training/mix_recipes/v3_local_demo.json --out training/data/mixed_v3_demo
+python training/check_dataset.py --strict-splits training/data/mixed_v3_demo
+```
+
+The checker reports `input_overlap` for identical training prompts plus identical
+media bytes, including previous frames and audio. IDs, filenames and teacher
+answers do not affect this comparison. Re-encoded and near-duplicate media
+need a separate review. Use `--strict-splits` to fail on a match. The mixer
+always runs this check and excludes the whole training task when it shares an
+input with any source's evaluation set or an evaluation task ID in its own source.
+
+The larger recipes specify targets. Check `shortfall`, each source's `missing`
+and `achieved_ratio`, and `filtered.excluded_eval_overlap` in `meta.json` before
+training. Missing sources redistribute their budget. An omitted weight defaults
+to 1 and an explicit zero reserves the source for evaluation only. Rebuilds
+validate a staged copy before replacing a generated mix. Use a dedicated
+output directory. GRPO deletes only its temporary subdirectory under
+`--work-dir` unless you request persistent images with `--keep-work-dir`.
+
+```bash
+python training/build_mix.py --recipe training/mix_recipes/v3_l2_3b_pilot.json   --out training/data/mixed_v3_pilot
+python training/rl_env.py --export training/data/rl_tasks_v3.jsonl --n 256 --seed 7
+python training/collect_rollouts.py --policy scripted --n-tasks 6 --seed 3   --out-dir training/data/rl_rollouts_demo --sft-out training/data/rl_sft_demo
+python training/train_grpo.py --help
+```
+
+Both collectors load the requested `--tasks` JSONL file and fail on missing,
+empty or duplicate task IDs. Omit the file to generate seeded tasks. The
+smaller of the task budget and the command-line step limit applies. In the
+unattended environment, a premature `done` or `ask` ends the episode without a
+success reward. `rl_env.py --smoke` exits nonzero if any category fails.
+
+Provider rollouts include the previous observation from step two onward.
+Use `collect_rollouts.py --max-tokens N` to bound each provider response.
+SFT export keeps failed actions in the history of later steps and skips them
+as targets. With `--sft-eval-ratio`, identical instructions stay in one split,
+including repeated tasks generated with different seeds.
+
+The GRPO summary counts actual `optimizer_steps` and `update_turns` separately
+from requested iterations. Skipped iterations record `skip_reason` in the log
+and leave the learning-rate schedule unchanged. A run with no updates reports
+`status: no_updates`.
+
+LoRA encodes records as they are used. A short `--max-steps` run can stop
+without encoding the rest of the dataset. Multi-epoch runs cache up to 128
+encoded samples in CPU memory by default. Set `--encoding-cache-size 0` to
+disable the cache, or increase it for a small dataset that fits in memory.
+Each epoch ends with a correctly averaged update for any remaining records.
+The summary reports `samples_encoded`, `encoding_cache_hits`, `optimizer_steps`
+and `skipped_updates`.
+
+In `eval_real_l2.py`, parse failures and out-of-frame predictions count as
+misses. Click tolerance and bounding-box margin are measured in the target
+screen's pixels after mapping predictions back from the provider frame.
+Location hits are independent of left, right or double click. Check
+`type_accuracy` and `exact_rate` for action correctness.
+
+### Grounding label ablation
+
+Use `--drop-click-labels` to reproduce the full label-removal setting in
+[the 262K experiment](../docs/V3_EXPERIMENTS.md). This removes labels from
+all click targets, including unboxed examples and clicks inside chunks.
+That run recorded 7/120 bounding-box hits and 221 ms mean latency, compared
+with 8/120 and 259 ms for the 262K run with labels.
+
+Use `--compact --drop-grounding-labels` for a controlled comparison with
+standard compact SFT. For a single click with a bounding box, the assistant
+target changes from `click 50 40 Save` to `click 50 40`. The instruction,
+source files, unboxed clicks and action chunks stay unchanged. The training
+summary includes `grounding_labels_dropped`. Choose separate output paths
+for the two runs and keep the seed, dataset, training budget and evaluation
+subset fixed.
+
+In the 20 saved [GroundCUA focus examples](results/v3_eval_groundcua_focus_strat120.json),
+19 predictions reproduced the target label exactly, while zero hit the
+bounding box. The aggregate result on all 120 examples was 4 hits. These
+examples motivate the narrower ablation. Its effect on latency and accuracy
+still requires paired training and evaluation. Both options are off by default
+and mutually exclusive.
+
+---
 
 ## 4. Evaluation
 

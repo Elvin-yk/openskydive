@@ -199,3 +199,30 @@ def test_iter_sse_data_handles_split_lines():
         assert out == ["one", "two", "[DONE]"]
 
     asyncio.run(main())
+
+def test_native_realtime_factory_uses_ws_base_url():
+    from openskydive.config import Settings
+    from openskydive.gateway.adapters import build_default_registry
+
+    reg = build_default_registry(
+        Settings(
+            provider="gemini",
+            api_key="test-key",
+            model="gemini-2.5-flash",
+            base_url="ws://127.0.0.1:9999/ws",
+        )
+    )
+    adapter = reg.resolve(mode="realtime", profile="realtime")[0]
+    s = adapter._factory(type("Cfg", (), {"task": "t", "instructions": ""})())
+    assert s.url == "ws://127.0.0.1:9999/ws"
+
+    oa = build_default_registry(
+        Settings(
+            provider="openai",
+            api_key="test-key",
+            model="gpt-realtime",
+            base_url="ws://127.0.0.1:9998/realtime",
+        )
+    ).resolve(mode="realtime", profile="realtime")[0]
+    osess = oa._factory(type("Cfg", (), {"task": "t", "instructions": ""})())
+    assert osess.url == "ws://127.0.0.1:9998/realtime"

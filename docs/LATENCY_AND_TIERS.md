@@ -72,6 +72,17 @@ occur in the middle of a word. The virtual desktop can still dispatch a click
 early because the simulator identifies the control at the target coordinates.
 Keep this difference in mind when comparing simulated and real click latency.
 
+The engine, local vLLM gateway and `training/eval_l2_server.py` reuse HTTP
+connections across turns on the same OpenAI-compatible provider. A server
+that rejects `stream_options` with a 400 or 422 gets one retry with the same
+encoded images, audio and prompt. After a successful retry, later turns omit
+the unsupported option for that endpoint and model until the session closes.
+After a streamed `done`, the engine allows up to 250 ms for final token
+usage before checking the budget. Ordinary input actions have no such wait.
+Late or missing usage can leave totals incomplete. Standalone callers
+can opt in with `reuse_connections=True` and must await `provider.aclose()`
+at teardown. Requests for the text safety monitor use separate connections.
+
 ---
 
 ## 2. Making L2 fit in ≤ 500 ms
@@ -357,6 +368,18 @@ Server facts: architecture `Qwen2_5OmniThinkerForConditionalGeneration`,
 FlashAttention v2, torch.compile (~12.5 s first boot, cached), 8.84 GiB model,
 3.65 GiB KV cache, max 2048 tokens. First load from the Windows 9P mount took
 59 s; copying the checkpoint to WSL ext4 (or a Linux host) avoids that.
+
+Serving-boundary optimization: `training/serve_l2_vllm.sh <model_dir>` launches
+vLLM in the background, waits for `/v1/models`, runs
+`training/warmup_l2.py` (one vision-only request and one vision+audio request in
+training order) and cleans up with a trap. This removes the cold audio-encoder
+penalty (~1.7 s on the first audio request) before real traffic; it requires
+`uv pip install 'vllm[audio]'` and keeps the `{"image": 2, "audio": 1}`
+multimodal limit. Task-scoped OpenAI-compatible L2/L3 providers already reuse
+the HTTP connection pool across turns (see §1).
+On the RTX 5060 Ti run the script logged vision 449 ms, first audio+vision
+1209 ms during startup warm-up; a follow-up client run measured vision 239 ms
+and audio+vision **177 ms** warm.
 
 ### 5.3 Measured end-to-end results (vLLM, compact v1 & v2)
 

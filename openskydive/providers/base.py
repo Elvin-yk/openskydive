@@ -5,14 +5,25 @@ from __future__ import annotations
 import base64
 import json
 from abc import ABC, abstractmethod
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any, AsyncIterator
 
 from PIL import Image
 
-from ..actions import ParsedPlan, parse_plan, parse_plans
+from ..actions import (
+    MODEL_SCREEN_MAX_WIDTH,
+    ParsedPlan,
+    model_screen_size,
+    parse_plan,
+    parse_plans,
+    rescale_action_to_screen,
+)
 from ..json_stream import JsonObjectStream
+
+# Usage can arrive in a final event after the model has emitted a terminal action.
+USAGE_DRAIN_TIMEOUT_S = 0.25
 
 
 class ProviderError(RuntimeError):
@@ -124,8 +135,18 @@ Rules:
 - Reply with JSON only — no markdown fences, no extra text."""
 
 
+def model_frame_size_for_context(ctx: PlanContext) -> tuple[int, int]:
+    """Canonical pixel frame the model actually sees (matches provider image downscale)."""
+    try:
+        if ctx.screen is not None:
+            return model_screen_size(ctx.screen.size)
+    except Exception:  # noqa: BLE001
+        pass
+    return model_screen_size(ctx.screen_size)
+
+
 def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bool = False) -> str:
-    w, h = ctx.screen_size
+    w, h = model_frame_size_for_context(ctx)
     if compact or training:
         if compact:
             from ..compact import SYSTEM_PROMPT_COMPACT
@@ -168,7 +189,7 @@ def build_history_text(ctx: PlanContext, *, compact: bool = False, training: boo
     if compact or training:
         # Match training/omni_common.user_text(): task, screen size,
         # "- <step> -> ok: ..." history lines and instruction footer.
-        w, h = ctx.screen_size
+        w, h = model_frame_size_for_context(ctx)
         lines_c: list[str] = []
         if ctx.prev_screen is not None:
             lines_c.append("You see two screenshots in order: the previous observation, then the current observation.")
@@ -234,7 +255,7 @@ def build_history_text(ctx: PlanContext, *, compact: bool = False, training: boo
     return "\n".join(lines)
 
 
-def prepare_screen_jpeg(image: Image.Image, *, max_width: int = 1280, quality: int = 72) -> bytes:
+def prepare_screen_jpeg(image: Image.Image, *, max_width: int = MODEL_SCREEN_MAX_WIDTH, quality: int = 72) -> bytes:
     img = image.convert("RGB")
     if img.width > max_width:
         ratio = max_width / float(img.width)
@@ -244,7 +265,7 @@ def prepare_screen_jpeg(image: Image.Image, *, max_width: int = 1280, quality: i
     return buf.getvalue()
 
 
-def image_data_url(image: Image.Image, *, max_width: int = 1280, quality: int = 72) -> str:
+def image_data_url(image: Image.Image, *, max_width: int = MODEL_SCREEN_MAX_WIDTH, quality: int = 72) -> str:
     data = prepare_screen_jpeg(image, max_width=max_width, quality=quality)
     return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
 
@@ -270,7 +291,15 @@ class Provider(ABC):
         chunks: list[str] = []
         async for chunk in self.stream_raw(ctx):
             chunks.append(chunk)
-        return parse_plan("".join(chunks), *ctx.screen_size)
+        model_size = model_frame_size_for_context(ctx)
+        plan = parse_plan("".join(chunks), *model_size)
+        if tuple(model_size) != (int(ctx.screen_size[0]), int(ctx.screen_size[1])):
+            plan = ParsedPlan(
+                action=rescale_action_to_screen(plan.action, model_size, ctx.screen_size),
+                thought=plan.thought,
+                message=plan.message,
+            )
+        return plan
 
     async def complete_text(self, system: str, user: str, max_tokens: int = 256) -> str:
         """Text-only completion used by the tier-2 reasoning safety monitor."""
@@ -278,3 +307,16 @@ class Provider(ABC):
 
     async def aclose(self) -> None:
         return None
+
+
+@asynccontextmanager
+async def open_provider_stream(provider: Provider, ctx: PlanContext) -> AsyncIterator[AsyncIterator[str]]:
+    """Release an interrupted response before another turn can use the provider."""
+    stream = provider.stream_raw(ctx)
+    try:
+        yield stream
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            with suppress(Exception):
+                await close()

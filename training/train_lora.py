@@ -21,6 +21,7 @@ import os
 import random
 import sys
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,8 @@ if sys.platform == "win32":
 
 # Allow running from repository root or training/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl  # noqa: E402
+from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
+from optimizer_step import apply_gradients  # noqa: E402
 
 # Heavy training dependencies are optional at import time so `--help` works in a
 # base install; `main()` reports a clear install hint if they are missing.
@@ -60,15 +62,15 @@ def encode_conversation(processor, messages: list[dict[str, Any]], *, add_genera
     return {k: v for k, v in enc.items()}
 
 
-def encode_sample(record: dict[str, Any], data_dir: Path, processor, *, compact: bool = False, compact_thought: bool = False) -> dict[str, Any]:
+def encode_sample(record: dict[str, Any], data_dir: Path, processor, *, compact: bool = False, compact_thought: bool = False, drop_click_labels: bool = False) -> dict[str, Any]:
     prompt = encode_conversation(
         processor,
-        build_messages(record, data_dir, include_target=False, compact=compact, compact_thought=compact_thought),
+        build_messages(record, data_dir, include_target=False, compact=compact, compact_thought=compact_thought, drop_click_labels=drop_click_labels),
         add_generation_prompt=True,
     )
     full = encode_conversation(
         processor,
-        build_messages(record, data_dir, include_target=True, compact=compact, compact_thought=compact_thought),
+        build_messages(record, data_dir, include_target=True, compact=compact, compact_thought=compact_thought, drop_click_labels=drop_click_labels),
         add_generation_prompt=False,
     )
     prompt_ids = prompt["input_ids"]
@@ -120,7 +122,13 @@ def main() -> int:
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--max-records", type=int, default=0)
+    parser.add_argument("--encoding-cache-size", type=int, default=128,
+                        help="Maximum CPU-encoded records cached across epochs (0 disables caching)")
     parser.add_argument("--include-chunks", action="store_true", help="Also train on target_kind=chunk (batched 2-action) records")
+    parser.add_argument("--stage", choices=["midtrain", "sft", "rft"], default="sft", help="Training stage metadata (midtrain / sft / rft)")
+    parser.add_argument("--reward-weighting", action="store_true", help="Weight each RL-rollout record loss by rl_total_reward (RFT / rejection-sampling post-training)")
+    labels = parser.add_mutually_exclusive_group()
+    labels.add_argument("--drop-click-labels", action="store_true", help="Omit click labels from all training targets, including chunks")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
@@ -129,9 +137,17 @@ def main() -> int:
     parser.add_argument("--keep-frozen-towers", action="store_true", help="Do not apply LoRA to vision/audio tower attention layers (default: they are excluded anyway)")
     parser.add_argument("--compact", action="store_true", help="Train the low-latency compact command DSL target instead of verbose JSON")
     parser.add_argument("--compact-thought", action="store_true", help="With --compact, prepend one short 'think:' line to targets")
+    labels.add_argument("--drop-grounding-labels", action="store_true",
+                        help="With --compact, omit the label from boxed single-click answers while retaining the instruction")
     parser.add_argument("--swa-window", type=int, default=0, help="Hybrid sliding-window attention: window size (0 = model default full attention)")
     parser.add_argument("--swa-global-every", type=int, default=6, help="With --swa-window: one full-attention layer every N+1 layers (MiMo-style periodic global)")
     args = parser.parse_args()
+    if args.encoding_cache_size < 0:
+        parser.error("--encoding-cache-size must be non-negative")
+    if args.drop_grounding_labels and not args.compact:
+        parser.error("--drop-grounding-labels requires --compact")
+    if args.grad_accum < 1 or args.epochs < 1 or args.max_steps < 0 or args.max_records < 0:
+        parser.error("epochs and grad-accum must be positive, steps and record limits non-negative")
     if _IMPORT_ERROR is not None:
         print(
             "error: training dependencies are missing (torch/peft/transformers). "
@@ -157,9 +173,31 @@ def main() -> int:
         train = [r for r in train if r.get("target_kind", "single") == "single"]
     if args.max_records:
         train = train[: args.max_records]
+    if not train:
+        log(f"ERROR: no training records after filtering {data_dir / 'train.jsonl'}")
+        return 2
+    dropped_labels = 0
+    if args.drop_grounding_labels:
+        for i, record in enumerate(train):
+            train[i] = without_grounding_label(record)
+            dropped_labels += train[i] is not record
+        log(f"compact grounding ablation: dropped {dropped_labels} answer labels")
     chunk_n = sum(1 for r in train if r.get("target_kind") == "chunk")
     prev_n = sum(1 for r in train if r.get("prev_image"))
-    log(f"train records: {len(train)} (available {total_available}, chunks={chunk_n}, prev_frame={prev_n})")
+    sample_weights: list[float] = [1.0] * len(train)
+    if args.reward_weighting:
+        raw_weights = []
+        for r in train:
+            reward = r.get("rl_total_reward", r.get("reward"))
+            if reward is None:
+                reward = 1.0 if r.get("rl_success", True) else 0.0
+            if not math.isfinite(float(reward)):
+                raise ValueError(f"non-finite reward for {r.get('id')}")
+            raw_weights.append(max(0.05, min(5.0, float(reward))))
+        mean_w = sum(raw_weights) / max(1, len(raw_weights))
+        sample_weights = [w / mean_w if mean_w > 0 else 1.0 for w in raw_weights]
+        log(f"reward weighting: min={min(sample_weights):.3f} max={max(sample_weights):.3f} mean=1.000")
+    log(f"train records: {len(train)} (available {total_available}, chunks={chunk_n}, prev_frame={prev_n}, stage={args.stage})")
 
     log(f"loading processor: {args.model}")
     processor = Qwen2_5OmniProcessor.from_pretrained(args.model)
@@ -171,15 +209,14 @@ def main() -> int:
             log(f"warn: could not set max_pixels: {exc}")
 
     log(f"output format: {'compact' + ('+thought' if args.compact_thought else '') if args.compact else 'json'}")
-    log("pre-encoding samples ...")
-    t0 = time.time()
-    encoded: list[dict[str, Any]] = []
-    for i, rec in enumerate(train):
-        encoded.append(encode_sample(rec, data_dir, processor, compact=args.compact, compact_thought=args.compact_thought))
-        if (i + 1) % 25 == 0 or i + 1 == len(train):
-            log(f"  encoded {i + 1}/{len(train)} ({time.time() - t0:.1f}s)")
-    keys = sorted(encoded[0].keys())
-    log(f"encoded tensor keys: {keys}")
+    # Full multimodal tensors can be much larger than their on-disk JPEGs.
+    # Encode in seeded training order so short runs never process unused rows.
+    @lru_cache(maxsize=args.encoding_cache_size if args.epochs > 1 else 0)
+    def encoded_sample(index: int) -> dict[str, Any]:
+        return encode_sample(
+            train[index], data_dir, processor, compact=args.compact,
+            compact_thought=args.compact_thought, drop_click_labels=args.drop_click_labels,
+        )
 
     log(f"loading thinker model: {args.model} ({args.dtype}, sdpa{', 4-bit QLoRA' if args.load_in_4bit else ''})")
     model_config = None
@@ -248,7 +285,7 @@ def main() -> int:
     log(f"trainable params: {trainable:,} / {total_params:,} ({100 * trainable / total_params:.3f}%)")
 
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.0)
-    steps_per_epoch = max(1, math.ceil(len(encoded) / args.grad_accum))
+    steps_per_epoch = math.ceil(len(train) / args.grad_accum)
     total_steps = steps_per_epoch * args.epochs
     if args.max_steps:
         total_steps = min(total_steps, args.max_steps)
@@ -270,74 +307,66 @@ def main() -> int:
 
     losses: list[float] = []
     global_step = 0
-    micro = 0
+    skipped_updates = 0
+    last_loss = None
     optimizer.zero_grad(set_to_none=True)
     start = time.time()
     log(f"training: epochs={args.epochs} grad_accum={args.grad_accum} lr={args.lr} planned_opt_steps={total_steps}")
     for epoch in range(args.epochs):
-        order = list(range(len(encoded)))
+        order = list(range(len(train)))
         random.Random(args.seed + epoch).shuffle(order)
-        for idx in order:
-            batch = move_batch(encoded[idx], device, compute_dtype)
-            try:
-                outputs = model(**batch)
-                loss = outputs.loss
-            except torch.cuda.OutOfMemoryError:
-                log("CUDA out of memory during forward — clearing cache and returning")
-                torch.cuda.empty_cache()
-                return 3
-            if loss is None or not torch.isfinite(loss):
-                log(f"warn: non-finite loss at record {idx}, skipping")
-                optimizer.zero_grad(set_to_none=True)
-                micro = 0
+        for offset in range(0, len(order), args.grad_accum):
+            group = order[offset : offset + args.grad_accum]
+            group_losses: list[float] = []
+            for idx in group:
+                try:
+                    batch = move_batch(encoded_sample(idx), device, compute_dtype)
+                    outputs = model(**batch)
+                    loss = outputs.loss * sample_weights[idx] if outputs.loss is not None else None
+                    if loss is None or not torch.isfinite(loss):
+                        log(f"warn: non-finite loss at record {idx}, skipping")
+                        del batch, outputs, loss
+                        continue
+                    scaled_loss = loss / len(group)
+                    if scaler is not None:
+                        scaler.scale(scaled_loss).backward()
+                    else:
+                        scaled_loss.backward()
+                    group_losses.append(float(loss.detach().item()))
+                    del batch, outputs, loss, scaled_loss
+                except torch.cuda.OutOfMemoryError:
+                    log("CUDA out of memory during training")
+                    optimizer.zero_grad(set_to_none=True)
+                    torch.cuda.empty_cache()
+                    return 3
+            reason = apply_gradients(optimizer, scheduler, scaler, valid=len(group_losses), divisor=len(group))
+            if reason:
+                skipped_updates += 1
+                log(f"skipping optimizer and scheduler: {reason}")
                 continue
-            scaled_loss = loss / args.grad_accum
-            if scaler is not None:
-                scaler.scale(scaled_loss).backward()
-            else:
-                scaled_loss.backward()
-            losses.append(float(loss.detach().item()))
-            micro += 1
-            if micro % args.grad_accum == 0:
-                if scaler is not None:
-                    scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-                if scaler is not None:
-                    scaler.step(optimizer)
-                    scaler.update()
-                else:
-                    optimizer.step()
-                scheduler.step()
-                optimizer.zero_grad(set_to_none=True)
-                global_step += 1
-                mean_loss = sum(losses[-args.grad_accum:]) / len(losses[-args.grad_accum:])
-                elapsed = time.time() - start
-                mem = torch.cuda.max_memory_allocated() / 1e9
-                row = {
-                    "step": global_step,
-                    "epoch": epoch + 1,
-                    "loss": round(mean_loss, 4),
-                    "lr": round(scheduler.get_last_lr()[0], 8),
-                    "elapsed_s": round(elapsed, 1),
-                    "max_vram_gb": round(mem, 2),
-                }
-                with log_path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(row) + "\n")
-                log(f"step {global_step}/{total_steps} epoch {epoch + 1} loss {mean_loss:.4f} lr {row['lr']:.2e} elapsed {elapsed:.0f}s vram {mem:.1f}GB")
-                if args.max_steps and global_step >= args.max_steps:
-                    break
+            global_step += 1
+            losses.extend(group_losses)
+            last_loss = sum(group_losses) / len(group_losses)
+            elapsed = time.time() - start
+            mem = torch.cuda.max_memory_allocated() / 1e9
+            row = {
+                "step": global_step,
+                "epoch": epoch + 1,
+                "records": len(group_losses),
+                "loss": round(last_loss, 4),
+                "lr": round(scheduler.get_last_lr()[0], 8),
+                "elapsed_s": round(elapsed, 1),
+                "max_vram_gb": round(mem, 2),
+            }
+            with log_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+            log(f"step {global_step}/{total_steps} epoch {epoch + 1} loss {last_loss:.4f} lr {row['lr']:.2e} elapsed {elapsed:.0f}s vram {mem:.1f}GB")
+            if args.max_steps and global_step >= args.max_steps:
+                break
         if args.max_steps and global_step >= args.max_steps:
             break
-    # Flush any partial accumulated gradients.
-    if micro % args.grad_accum != 0:
-        if scaler is not None:
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-            scaler.step(optimizer)
-            scaler.update()
-        else:
-            optimizer.step()
-        optimizer.zero_grad(set_to_none=True)
+    cache_info = encoded_sample.cache_info()
+    encoded_sample.cache_clear()
 
     log(f"saving LoRA adapter -> {out_dir}")
     model.save_pretrained(out_dir)
@@ -346,7 +375,11 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         pass
     summary = {
-        "status": "ok",
+        "status": "ok" if global_step else "no_updates",
+        "skipped_updates": skipped_updates,
+        "samples_encoded": cache_info.misses,
+        "encoding_cache_hits": cache_info.hits,
+        "encoding_cache_size": cache_info.maxsize,
         "base_model": args.model,
         "dataset": str(data_dir),
         "train_records": len(train),
@@ -358,6 +391,11 @@ def main() -> int:
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "include_chunks": bool(args.include_chunks),
+        "stage": args.stage,
+        "reward_weighting": bool(args.reward_weighting),
+        "drop_click_labels": bool(args.drop_click_labels),
+        "drop_grounding_labels": bool(args.drop_grounding_labels),
+        "grounding_labels_dropped": dropped_labels,
         "output_format": ("compact" + ("+thought" if args.compact_thought else "")) if args.compact else "json",
         "swa": swa_info,
         "chunk_records": chunk_n,
@@ -366,7 +404,7 @@ def main() -> int:
         "trainable_params": trainable,
         "total_params": total_params,
         "loss_first": round(losses[0], 4) if losses else None,
-        "loss_last": round(sum(losses[-args.grad_accum:]) / max(1, len(losses[-args.grad_accum:])), 4) if losses else None,
+        "loss_last": round(last_loss, 4) if last_loss is not None else None,
         "loss_mean": round(sum(losses) / len(losses), 4) if losses else None,
         "elapsed_s": round(time.time() - start, 1),
         "max_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2),

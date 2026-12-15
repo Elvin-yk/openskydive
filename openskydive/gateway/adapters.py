@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
-from ..actions import ActionError, parse_plans
+from ..actions import ActionError, model_screen_size, parse_plans
 from ..config import Settings
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -28,7 +28,7 @@ from ..protocol import (
     action_pixel_to_norm1000,
     validate_norm1000_action,
 )
-from ..providers.base import PlanContext, Provider, ProviderError, Usage
+from ..providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
 
@@ -198,8 +198,9 @@ class _StepAdapterSession(AdapterSession):
         terminated = False
         parse_errors: list[str] = []
 
-        parse_w = None if self._model_coord_space == COORDINATE_SPACE else frame.screen_width
-        parse_h = None if self._model_coord_space == COORDINATE_SPACE else frame.screen_height
+        model_w, model_h = model_screen_size(screen_img.size)
+        parse_w = None if self._model_coord_space == COORDINATE_SPACE else model_w
+        parse_h = None if self._model_coord_space == COORDINATE_SPACE else model_h
 
         def emit_from_objects(objects: list[str]) -> list[AdapterEvent]:
             nonlocal action_count, finish_reason, terminated
@@ -216,9 +217,7 @@ class _StepAdapterSession(AdapterSession):
                     if terminated:
                         break
                     try:
-                        norm_action = self._normalize_parsed_action(
-                            plan.action, frame.screen_width, frame.screen_height
-                        )
+                        norm_action = self._normalize_parsed_action(plan.action, model_w, model_h)
                     except ProtocolError as exc:
                         parse_errors.append(str(exc))
                         continue
@@ -247,19 +246,20 @@ class _StepAdapterSession(AdapterSession):
             return out
 
         try:
-            async for chunk in self.provider.stream_raw(ctx):
-                if req.turn_id in self._cancelled_turns:
-                    raise asyncio.CancelledError()
-                if terminated:
-                    # Keep draining trailing chunks so provider.last_usage is populated.
-                    continue
-                text = str(chunk)
-                if len(preview) < 160:
-                    preview += text[: 160 - len(preview)]
-                objects = scanner.feed(text)
-                if objects:
-                    for ev in emit_from_objects(objects):
-                        yield ev
+            async with open_provider_stream(self.provider, ctx) as stream:
+                async for chunk in stream:
+                    if req.turn_id in self._cancelled_turns:
+                        raise asyncio.CancelledError()
+                    if terminated:
+                        # Keep draining trailing chunks so provider.last_usage is populated.
+                        continue
+                    text = str(chunk)
+                    if len(preview) < 160:
+                        preview += text[: 160 - len(preview)]
+                    objects = scanner.feed(text)
+                    if objects:
+                        for ev in emit_from_objects(objects):
+                            yield ev
             if req.turn_id in self._cancelled_turns:
                 raise asyncio.CancelledError()
         except asyncio.CancelledError:
@@ -391,12 +391,12 @@ class _RealtimeAdapterSession(AdapterSession):
             if etype == "text_delta":
                 for obj_text in scanner.feed(str(ev.get("text") or "")):
                     try:
-                        plans = parse_plans(obj_text, req.frame.screen_width, req.frame.screen_height)
+                        plans = parse_plans(obj_text, req.frame.width, req.frame.height)
                     except ActionError:
                         continue
                     for plan in plans:
                         try:
-                            norm = action_pixel_to_norm1000(plan.action, req.frame.screen_width, req.frame.screen_height)
+                            norm = action_pixel_to_norm1000(plan.action, req.frame.width, req.frame.height)
                         except ProtocolError:
                             continue
                         if plan.thought:
@@ -648,6 +648,10 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         from ..providers.realtime import GeminiLiveSession, OpenAIRealtimeSession
 
         provider_name = settings.provider
+        raw_base = (settings.base_url or "").strip()
+        # A ws:// / wss:// base_url points native realtime adapters at a custom
+        # duplex endpoint or local test/proxy server instead of the vendor default.
+        ws_url = raw_base if raw_base.startswith(("ws://", "wss://")) else None
 
         def _native_factory(cfg: SessionConfig) -> Any:
             prompt = "\n".join(
@@ -664,11 +668,17 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
                     model=settings.effective_model,
                     api_key=settings.effective_api_key,
                     instructions=prompt,
+                    url=ws_url,
                 )
             model = settings.effective_model
             if "realtime" not in model.lower():
                 model = "gpt-realtime"
-            return OpenAIRealtimeSession(model=model, api_key=settings.effective_api_key, instructions=prompt)
+            return OpenAIRealtimeSession(
+                model=model,
+                api_key=settings.effective_api_key,
+                instructions=prompt,
+                url=ws_url,
+            )
 
         registry.register(
             RealtimeProviderAdapter(

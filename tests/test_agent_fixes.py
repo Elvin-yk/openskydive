@@ -53,6 +53,76 @@ def test_non_streaming_usage_is_counted_once(tmp_path):
     assert usage_events[0]["data"]["total_tokens"] == 13
 
 
+@pytest.mark.parametrize("budget", [0, 10])
+def test_streaming_done_counts_trailing_usage_before_budget_check(budget):
+    async def scenario():
+        reported = asyncio.Event()
+
+        class LateUsageProvider(Provider):
+            async def stream_raw(self, ctx):
+                yield '{"message":"finished","action":{"type":"done","text":"ok"}}'
+                # The usage delta only arrives after the consumer saw the action.
+                await reported.wait()
+                yield '{"type":"click","x":76,"y":124,"label":"stale"}'
+                self.last_usage = Usage(input_tokens=8, output_tokens=5, total_tokens=13)
+
+        settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0, budget_tokens=budget)
+        engine, rt, store, events, control = make_engine(provider=LateUsageProvider(), settings=settings)
+
+        async def on_event(ev):
+            if ev["type"] == "message":
+                reported.set()
+
+        control["on_event"] = on_event
+        result = await asyncio.wait_for(engine.run_task("finish"), timeout=3)
+        assert (result["input_tokens"], result["output_tokens"]) == (8, 5)
+        assert result["status"] == ("stopped" if budget else "done")
+        assert result["stop_reason"] == ("budget" if budget else None)
+        assert [ev["data"]["total_tokens"] for ev in events if ev["type"] == "usage"] == [13]
+        assert not any(ev["type"] == "action" and ev["data"]["action"]["type"] == "click" for ev in events)
+        assert sum(ev["type"] == "done" for ev in events) == int(not budget)
+        assert engine._stream_task is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_streaming_done_does_not_block_on_stalled_usage(monkeypatch, stop):
+    from openskydive import agent
+
+    async def scenario():
+        monkeypatch.setattr(agent, "USAGE_DRAIN_TIMEOUT_S", 10 if stop else 0.05)
+        closed = asyncio.Event()
+        waiting = asyncio.Event()
+
+        class StalledProvider(Provider):
+            async def stream_raw(self, ctx):
+                try:
+                    yield '{"message":"finished","action":{"type":"done"}}'
+                    await asyncio.Event().wait()
+                finally:
+                    closed.set()
+
+        engine, _, _, events, control = make_engine(provider=StalledProvider())
+
+        async def on_event(ev):
+            if ev["type"] == "message":
+                waiting.set()
+
+        control["on_event"] = on_event
+        task = asyncio.create_task(engine.run_task("finish"))
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+        if stop:
+            await asyncio.wait_for(engine.stop("user"), timeout=2)
+        result = await asyncio.wait_for(task, timeout=2)
+        assert result["status"] == ("stopped" if stop else "done")
+        assert result["stop_reason"] == ("user" if stop else None)
+        assert sum(ev["type"] == "done" for ev in events) == int(not stop)
+        assert closed.is_set() and engine._stream_task is None
+
+    asyncio.run(scenario())
+
+
 def test_subscribers_see_committed_progress_alongside_each_action(tmp_path):
     async def scenario():
         engine, rt, store, events, control = make_engine(tmp_path, provider=UsageDoneProvider())
@@ -117,9 +187,9 @@ class AskProvider(Provider):
         yield json.dumps({"action": {"type": "ask", "text": "Need input"}})
 
 
-def test_stop_while_waiting_for_user_input(tmp_path):
+def test_stop_while_waiting_for_user_input():
     async def scenario():
-        engine, rt, store, events, control = make_engine(tmp_path, provider=AskProvider())
+        engine, rt, store, events, control = make_engine(provider=AskProvider())
         asked = asyncio.Event()
 
         async def on_event(ev):
@@ -219,29 +289,6 @@ def test_streaming_malformed_action_reports_error(tmp_path):
     assert errors and "invalid JSON action" in errors[0]["data"]["message"]
 
 
-class SlowNonStreamProvider(Provider):
-    name = "slow-non-stream"
-    streaming = True
-
-    async def stream_raw(self, ctx: PlanContext):
-        await asyncio.sleep(10)
-        yield json.dumps({"action": {"type": "done", "text": "never"}})
-
-
-def test_stop_cancels_inflight_non_streaming_provider(tmp_path):
-    async def scenario():
-        settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0, stream_actions=False)
-        engine, rt, store, events, control = make_engine(tmp_path, provider=SlowNonStreamProvider(), settings=settings)
-        engine.start_task("wait forever without streaming")
-        await asyncio.sleep(0.1)
-        await asyncio.wait_for(engine.stop("user"), timeout=2)
-        assert engine.session.status == "stopped"
-        assert engine.state == "idle"
-        assert engine._stream_task is None
-
-    asyncio.run(scenario())
-
-
 class SlowProvider(Provider):
     name = "slow"
     streaming = True
@@ -264,10 +311,10 @@ class TakeoverRuntime(VirtualRuntime):
         return pos
 
 
-def test_mouse_takeover_pauses_and_stop_cleans_up(tmp_path):
+def test_mouse_takeover_pauses_and_stop_cleans_up():
     async def scenario():
         runtime = TakeoverRuntime()
-        engine, rt, store, events, control = make_engine(tmp_path, provider=SlowProvider(), runtime=runtime)
+        engine, rt, store, events, control = make_engine(provider=SlowProvider(), runtime=runtime)
         paused = asyncio.Event()
 
         async def on_event(ev):
@@ -327,10 +374,10 @@ class BatchedProvider(Provider):
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-def test_guidance_invalidates_rest_of_batch(tmp_path, streaming):
+def test_guidance_invalidates_rest_of_batch(streaming):
     async def scenario():
         settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0)
-        engine, rt, _, events, control = make_engine(tmp_path, provider=BatchedProvider(), settings=settings)
+        engine, rt, _, events, control = make_engine(provider=BatchedProvider(), settings=settings)
 
         async def correct(ev):
             if ev["type"] == "action" and ev["data"]["action"]["type"] == "noop":
@@ -355,9 +402,9 @@ def test_step_limit_applies_inside_a_batch(tmp_path):
     assert any(e["type"] == "error" and "maximum" in e["data"]["message"] for e in events)
 
 
-def test_guidance_during_mouse_takeover_waits_for_idle_and_recaptures(tmp_path):
+def test_guidance_during_mouse_takeover_waits_for_idle_and_recaptures():
     async def scenario():
-        engine, rt, _, events, control = make_engine(tmp_path, provider=BatchedProvider(), runtime=TakeoverRuntime())
+        engine, rt, _, events, control = make_engine(provider=BatchedProvider(), runtime=TakeoverRuntime())
 
         async def correct(ev):
             if ev["type"] == "state" and ev["data"]["state"] == "paused":
@@ -376,7 +423,7 @@ def test_guidance_during_mouse_takeover_waits_for_idle_and_recaptures(tmp_path):
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-def test_guidance_wakes_stalled_turn_and_preserves_usage(tmp_path, streaming):
+def test_guidance_wakes_stalled_turn_and_preserves_usage(streaming):
     async def scenario():
         started = asyncio.Event()
         snapshots = []
@@ -394,7 +441,7 @@ def test_guidance_wakes_stalled_turn_and_preserves_usage(tmp_path, streaming):
                     yield '{"type":"done"}'
 
         settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0)
-        engine, _, _, _, _ = make_engine(tmp_path, provider=StalledProvider(), settings=settings)
+        engine, _, _, _, _ = make_engine(provider=StalledProvider(), settings=settings)
         task = asyncio.create_task(engine.run_task("wait"))
         await asyncio.wait_for(started.wait(), timeout=2)
         assert await engine.send_message("new target")

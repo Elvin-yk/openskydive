@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -196,24 +197,32 @@ def test_l1_keeps_the_offline_demo_local():
     asyncio.run(main())
 
 
-def test_l2_stream_closed_if_consumer_stops_after_first_action():
+@pytest.mark.parametrize("route", ["local", "compact", "fallback", "external"])
+def test_stream_closed_if_consumer_stops_after_first_action(route):
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+
     async def main():
         closed = asyncio.Event()
 
-        class Local(FakeProvider):
+        class Observed(FakeProvider):
             async def stream_raw(self, plan_ctx):
                 try:
-                    yield "first"
+                    yield "done first\n"
                     yield "second"
                 finally:
                     closed.set()
 
-        tp = TieredProvider(l2=Local(), l3=FakeProvider("external"))
+        if route in {"local", "compact"}:
+            local = Observed() if route == "local" else CompactAdapterProvider(Observed())
+            tp = TieredProvider(l2=local, l3=FakeProvider("external"))
+        else:
+            tp = TieredProvider(l2=FakeProvider(fail=True) if route == "fallback" else None, l3=Observed())
         stream = tp.stream_raw(ctx())
-        assert await stream.__anext__() == "first"
+        assert "first" in await stream.__anext__()
         await stream.aclose()
         assert closed.is_set()
-        assert tp.l3.calls == 0
+        if route in {"local", "compact"}:
+            assert tp.l3.calls == 0
 
     asyncio.run(main())
 
@@ -412,3 +421,37 @@ def test_l2_format_selects_compact_or_json_provider():
     assert isinstance(p_json, TieredProvider) and isinstance(p_json.l2, OpenAICompatProvider)
     assert p_json.l2.compact is False and p_json.l2.training_prompt is True
     assert "JSON" in p_json.l2._payload(ctx("Click OK"))["messages"][0]["content"]
+
+def test_build_messages_drop_click_labels_for_coordinate_focus(tmp_path):
+    import sys
+    training_dir = Path(__file__).resolve().parents[1] / "training"
+    if str(training_dir) not in sys.path:
+        sys.path.insert(0, str(training_dir))
+    from omni_common import build_messages, strip_click_labels
+
+    img = tmp_path / "shot.jpg"
+    Image.new("RGB", (64, 48), (10, 20, 30)).save(img)
+    record = {
+        "id": "t",
+        "task": "Click Save",
+        "image": "shot.jpg",
+        "screen_size": [64, 48],
+        "target": {"action": {"type": "click", "x": 10, "y": 20, "label": "Save button"}},
+    }
+    normal = build_messages(record, tmp_path, include_target=True, compact=True)
+    focused = build_messages(record, tmp_path, include_target=True, compact=True, drop_click_labels=True)
+    normal_target = normal[-1]["content"][0]["text"]
+    focused_target = focused[-1]["content"][0]["text"]
+    assert "Save button" in normal_target
+    assert focused_target == "click 10 20"
+    chunk = {
+        "actions": [
+            {"type": "click", "x": 1, "y": 2, "label": "A"},
+            {"type": "type", "text": "hi"},
+        ]
+    }
+    stripped = strip_click_labels(chunk)
+    assert "label" not in stripped["actions"][0]
+    assert chunk["actions"][0]["label"] == "A"  # original untouched
+    assert strip_click_labels({"action": {"type": "type", "text": "hi", "label": "x"}})["action"]["label"] == "x"
+

@@ -15,8 +15,9 @@ import json
 import re
 from typing import Any, AsyncIterator
 
+from ..actions import model_screen_size
 from ..compact import parse_compact_commands
-from .base import PlanContext, Provider, ProviderError, Usage
+from .base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
 
 
 _EARLY_POINTER_RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+\s+[^\s\d;]")
@@ -47,40 +48,44 @@ class CompactAdapterProvider(Provider):
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()
-        width, height = int(ctx.screen_size[0]), int(ctx.screen_size[1])
+        try:
+            width, height = model_screen_size(ctx.screen.size)
+        except Exception:  # noqa: BLE001
+            width, height = model_screen_size((int(ctx.screen_size[0]), int(ctx.screen_size[1])))
         buf = ""
         yielded = 0
         discarding = False
-        async for chunk in self.inner.stream_raw(ctx):
-            buf += str(chunk)
-            while True:
-                if discarding:
-                    # Discard only the already emitted command's label, not a
-                    # following semicolon-delimited command in the same line.
-                    separator = _NEXT_COMMAND_RE.search(buf)
-                    if separator is None:
+        async with open_provider_stream(self.inner, ctx) as stream:
+            async for chunk in stream:
+                buf += str(chunk)
+                while True:
+                    if discarding:
+                        # Discard only the already emitted command's label, not a
+                        # following semicolon-delimited command in the same line.
+                        separator = _NEXT_COMMAND_RE.search(buf)
+                        if separator is None:
+                            buf = ""
+                            break
+                        buf = buf[separator.end():]
+                        discarding = False
+                        continue
+                    if "\n" in buf:
+                        line, buf = buf.split("\n", 1)
+                        for obj in self._lines_to_objects(line, width, height):
+                            yielded += 1
+                            yield obj
+                        continue
+                    # The real desktop may have no other source of button text.
+                    # Safety review must see a complete label. The simulator has
+                    # its own hit test, and move commands do not consume labels.
+                    early = _EARLY_POINTER_RE.match(buf) if self.early_stream and ";" not in buf else None
+                    if early and (ctx.mode == "virtual" or early[1] == "move"):
+                        for obj in self._lines_to_objects(buf, width, height):
+                            yielded += 1
+                            yield obj
                         buf = ""
-                        break
-                    buf = buf[separator.end():]
-                    discarding = False
-                    continue
-                if "\n" in buf:
-                    line, buf = buf.split("\n", 1)
-                    for obj in self._lines_to_objects(line, width, height):
-                        yielded += 1
-                        yield obj
-                    continue
-                # The real desktop may have no other source of button text.
-                # Safety review must see a complete label. The simulator has
-                # its own hit test, and move commands do not consume labels.
-                early = _EARLY_POINTER_RE.match(buf) if self.early_stream and ";" not in buf else None
-                if early and (ctx.mode == "virtual" or early[1] == "move"):
-                    for obj in self._lines_to_objects(buf, width, height):
-                        yielded += 1
-                        yield obj
-                    buf = ""
-                    discarding = True
-                break
+                        discarding = True
+                    break
         if not discarding and buf.strip():
             for obj in self._lines_to_objects(buf, width, height):
                 yielded += 1

@@ -150,6 +150,24 @@ Importer details:
   4-bit QLoRA; GroundNext and NightWatch can be plugged in as grounding tool and
   fast watcher hook respectively.
 
+### v3 curated mixtures and post-training pipeline
+
+- **Weighted mixer**: `training/build_mix.py` + recipes under
+  `training/mix_recipes/`. Recommended 100K-step reference ratio: 40%
+  open-source real trajectories (VideoCUA 18% + AgentNet 14% + ProCUA-SFT 8%),
+  15% GroundCUA grounding, 15% real desktop self-collected 4K/1080p/DPI data,
+  20% verified strong-teacher distillation, 10% synthetic/format coverage.
+- **Stage 0 mid-training**: `v3_midtrain_3b.json` grounding-heavy mixture.
+- **Stage 1 SFT**: `v3_l2_3b_pilot.json` (30K) → `v3_l2_3b_scale.json` (100K)
+  for compact L2; `v3_7b_qlora.json` (60K) for the 7B accuracy path.
+- **Stage 2 post-training**: verifiable RL environment `training/rl_env.py`,
+  rollout/preference collector `training/collect_rollouts.py`, reward-weighted
+  RFT via `train_lora.py --stage rft --reward-weighting`, DeepSeek-style online
+  GRPO via `training/train_grpo.py`, and teacher voting via
+  `distill_teacher.py --votes`.
+- Full staged commands, parity rules and evaluation gates:
+  [TRAINING_PLAN.md](TRAINING_PLAN.md).
+
 ### Licenses & attribution
 
 - **VideoCUA** — MIT; CUA-Suite / arXiv:2603.24440. Cite CUA-Suite when publishing results.

@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
-from .providers.base import PlanContext, Provider, ProviderError, Usage
+from .providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
 
 TIER_MODES = ("auto", "L1", "L2", "L3")
 
@@ -229,23 +229,6 @@ class TieredProvider(Provider):
         self.last_decision = decision
         return decision
 
-    async def _stream_from(self, provider: Provider, ctx: PlanContext) -> AsyncIterator[str]:
-        gen = provider.stream_raw(ctx)
-        try:
-            while True:
-                try:
-                    chunk = await gen.__anext__()
-                except StopAsyncIteration:
-                    break
-                yield chunk
-        finally:
-            aclose = getattr(gen, "aclose", None)
-            if aclose is not None:
-                try:
-                    await aclose()
-                except Exception:  # noqa: BLE001
-                    pass
-
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()
         decision = self.choose_tier(ctx)
@@ -259,92 +242,64 @@ class TieredProvider(Provider):
                     "L1 requires a local action model.",
                     hint="Set the L2 URL or select a tier mode that allows an external provider.",
                 )
-            gen = self.l2.stream_raw(ctx)
+            async with open_provider_stream(self.l2, ctx) as gen:
+                async def first_content() -> str:
+                    # The same deadline covers all empty deltas and whitespace.
+                    async for chunk in gen:
+                        if chunk.strip():
+                            return chunk
+                    raise StopAsyncIteration
 
-            async def first_content() -> str:
-                # The same deadline covers all empty deltas and whitespace.
-                async for chunk in gen:
-                    if chunk.strip():
-                        return chunk
-                raise StopAsyncIteration
-
-            try:
-                first_chunk = await asyncio.wait_for(first_content(), timeout=max(0.001, budget_ms / 1000.0))
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                aclose = getattr(gen, "aclose", None)
-                if aclose is not None:
-                    try:
-                        await aclose()
-                    except Exception:  # noqa: BLE001
-                        pass
-                self.failures += 1
-                if isinstance(exc, asyncio.TimeoutError):
-                    reason = f"L2 exceeded {budget_ms} ms latency budget"
-                elif isinstance(exc, StopAsyncIteration):
-                    reason = "L2 returned an empty stream"
+                try:
+                    first_chunk = await asyncio.wait_for(first_content(), timeout=max(0.001, budget_ms / 1000.0))
+                except Exception as exc:  # noqa: BLE001
+                    self.failures += 1
+                    if isinstance(exc, asyncio.TimeoutError):
+                        reason = f"L2 exceeded {budget_ms} ms latency budget"
+                    elif isinstance(exc, StopAsyncIteration):
+                        reason = "L2 returned an empty stream"
+                    else:
+                        reason = f"L2 error ({type(exc).__name__}: {str(exc)[:120]})"
+                    decision = dict(decision)
+                    if decision["mode"] == "L1":
+                        decision.update(fallback=False, reason=reason)
+                        self.last_decision = decision
+                        raise ProviderError(f"{reason}. L1 does not allow external action fallback.") from exc
+                    decision.update(
+                        requested_tier="L2", tier="L3", used_tier="L3", fallback=True,
+                        reason=f"{reason}; escalated to L3",
+                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                    )
                 else:
-                    reason = f"L2 error ({type(exc).__name__}: {str(exc)[:120]})"
-                decision = dict(decision)
-                if decision["mode"] == "L1":
-                    decision.update(fallback=False, reason=reason)
-                    self.last_decision = decision
-                    raise ProviderError(f"{reason}. L1 does not allow external action fallback.") from exc
-                decision.update(
-                    {
-                        "requested_tier": "L2",
-                        "tier": "L3",
-                        "used_tier": "L3",
-                        "fallback": True,
-                        "reason": f"{reason}; escalated to L3",
-                        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                    }
-                )
-                self.last_decision = decision
-                async for chunk in self._stream_from(self.l3, ctx):
-                    yield chunk
-                self._copy_usage(self.l3)
-                decision["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
-                return
-            # L2 produced its first token within budget: stream the rest.
-            decision.update(
-                {
-                    "requested_tier": "L2",
-                    "used_tier": "L2",
-                    "fallback": False,
-                    "first_token_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                }
-            )
-            self.last_decision = decision
-            self.failures = 0
+                    # Once output is visible, a failure must never replay the turn on L3.
+                    decision.update(
+                        requested_tier="L2", used_tier="L2", fallback=False,
+                        first_token_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                    )
+                    self.failures = 0
+                    try:
+                        yield first_chunk
+                        async for chunk in gen:
+                            yield chunk
+                    finally:
+                        self._copy_usage(self.l2)
+                        decision["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+                    return
+        else:
+            decision = dict(decision)
+            decision.update(requested_tier=tier, used_tier="L3", fallback=False)
+
+        # Direct L3 and pre-content fallback share the same response lifetime.
+        self.last_decision = decision
+        async with open_provider_stream(self.l3, ctx) as gen:
             try:
-                yield first_chunk
                 async for chunk in gen:
+                    if "first_token_ms" not in decision:
+                        decision["first_token_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
                     yield chunk
             finally:
-                aclose = getattr(gen, "aclose", None)
-                if aclose is not None:
-                    try:
-                        await aclose()
-                    except Exception:  # noqa: BLE001
-                        pass
-            self._copy_usage(self.l2)
-            decision["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
-            return
-
-        # L3 (or no L2 available).
-        decision = dict(decision)
-        decision.update({"requested_tier": tier, "used_tier": "L3", "fallback": False})
-        self.last_decision = decision
-        first = True
-        async for chunk in self._stream_from(self.l3, ctx):
-            if first:
-                decision["first_token_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
-                first = False
-            yield chunk
-        self._copy_usage(self.l3)
-        decision["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+                self._copy_usage(self.l3)
+                decision["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
 
     def _copy_usage(self, provider: Provider) -> None:
         u = getattr(provider, "last_usage", None)

@@ -173,6 +173,8 @@ Static console assets (`openskydive/web/`) are served with zero build step.
 - Omni model distillation & LoRA training: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md)
 - CUA datasets & models catalog (VideoCUA + GroundCUA + NightWatch + AgentNet + ProCUA): [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md)
 - Three-tier latency architecture (L1/L2/L3, compact DSL, hybrid SWA, 500 ms budget): [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md)
+- v3 staged training plan (data mixtures, mid-training, verifiable RL env, RFT/GRPO post-training): [docs/TRAINING_PLAN.md](docs/TRAINING_PLAN.md)
+- v3 real-data experiment log (VideoCUA + GroundCUA + teacher distillation + GRPO/grounding results): [docs/V3_EXPERIMENTS.md](docs/V3_EXPERIMENTS.md)
 - Full-duplex inference architecture (gateway WS, native duplex adapters, local vLLM realtime session): [docs/FULL_DUPLEX.md](docs/FULL_DUPLEX.md)
 
 ## Skydive teardown highlights
@@ -291,7 +293,7 @@ Additional model runs (all on one 16 GB RTX 5060 Ti; full tables in
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 210 unit/integration tests
+python -m pytest                 # 297 unit/integration tests, including optional PyTorch/CUDA checks
 python -m openskydive bench      # virtual desktop benchmark
 ```
 

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from .actions import Action, ActionError, ParsedPlan, parse_plans
+from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .config import Settings
@@ -35,7 +35,7 @@ from .protocol import (
     action_pixel_to_norm1000,
     now_ms,
 )
-from .providers.base import PlanContext, Provider, ProviderError, Usage
+from .providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from .providers.factory import create_provider
 from .safety import SafetyPolicy, Verdict
 from .store import Store
@@ -1036,10 +1036,11 @@ class AgentEngine:
             chunks: list[str] = []
 
             async def collect() -> None:
-                async for chunk in provider.stream_raw(ctx):
-                    if self._cancel.is_set():
-                        return
-                    chunks.append(chunk)
+                async with open_provider_stream(provider, ctx) as stream:
+                    async for chunk in stream:
+                        if self._cancel.is_set():
+                            return
+                        chunks.append(chunk)
 
             collector = asyncio.create_task(collect(), name="openskydive-stream")
             self._stream_task = collector
@@ -1080,10 +1081,11 @@ class AgentEngine:
 
         async def produce() -> None:
             try:
-                async for chunk in provider.stream_raw(ctx):
-                    if self._cancel.is_set():
-                        break
-                    await queue.put(("chunk", chunk))
+                async with open_provider_stream(provider, ctx) as stream:
+                    async for chunk in stream:
+                        if self._cancel.is_set():
+                            break
+                        await queue.put(("chunk", chunk))
                 await queue.put(("end", None))
             except asyncio.CancelledError:
                 raise
@@ -1180,7 +1182,22 @@ class AgentEngine:
 
     def _parse_objects(self, obj_text: str, ctx: PlanContext, errors: list[str] | None = None) -> list[ParsedPlan]:
         try:
-            return parse_plans(obj_text, *ctx.screen_size)
+            try:
+                model_size = model_screen_size(ctx.screen.size)
+            except Exception:  # noqa: BLE001
+                model_size = model_screen_size(ctx.screen_size)
+            native_size = (int(ctx.screen_size[0]), int(ctx.screen_size[1]))
+            plans = parse_plans(obj_text, *model_size)
+            if model_size != native_size:
+                plans = [
+                    ParsedPlan(
+                        action=rescale_action_to_screen(plan.action, model_size, native_size),
+                        thought=plan.thought,
+                        message=plan.message,
+                    )
+                    for plan in plans
+                ]
+            return plans
         except ActionError as exc:
             if errors is not None:
                 errors.append(str(exc))
@@ -1319,6 +1336,13 @@ class AgentEngine:
 
         if action.type == "done":
             summary = action.text or plan.message or "Task complete."
+            # A streaming provider can report usage just after the final action.
+            # Wait for its producer without dispatching any more queued commands.
+            producer = self._stream_task
+            if ctx is not None and producer is not None and not producer.done():
+                await asyncio.wait({producer}, timeout=USAGE_DRAIN_TIMEOUT_S)
+                if self._interrupted(session, ctx):
+                    return "replan"
             if self._provider is not None and self._provider.last_usage:
                 await self._apply_usage(session, self._provider.last_usage)
                 self._provider.last_usage = Usage()

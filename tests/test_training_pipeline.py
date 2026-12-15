@@ -19,6 +19,7 @@ for _path in (REPO_ROOT, TRAINING_DIR):
 
 import distill_teacher  # noqa: E402
 import import_public_dataset  # noqa: E402
+from omni_common import build_messages, without_grounding_label  # noqa: E402
 from openskydive.actions import ActionError  # noqa: E402
 
 FAKE_TEACHER = r'''
@@ -39,6 +40,20 @@ print(json.dumps({
     "action": {"type": "type", "text": "hello"},
 }))
 '''
+
+
+def test_grounding_ablation_changes_only_boxed_compact_answers(tmp_path):
+    click = dict(type="click", x=50, y=40, label="Save")
+    row = dict(task="Click Save", image="screen.jpg", bbox=[40, 30, 60, 50], target={"action": click})
+    before = build_messages(row, tmp_path, compact=True)
+    after = build_messages(without_grounding_label(row), tmp_path, compact=True)
+    assert before[:-1] == after[:-1]
+    assert before[-1]["content"][0]["text"] == "click 50 40 Save"
+    assert after[-1]["content"][0]["text"] == "click 50 40"
+    assert row["target"]["action"]["label"] == "Save"
+    for other in (dict(row, bbox=None), dict(row, target_kind="chunk", target={"actions": [click, click]}),
+                  dict(row, target={"action": {"type": "type", "text": "Save"}})):
+        assert without_grounding_label(other) is other
 
 
 def test_import_public_dataset_self_test(capsys):
