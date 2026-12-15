@@ -513,6 +513,64 @@ def test_sglang_qwen3_norm1000_prompt_alignment_and_open_app():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("model", "model_info", "override", "fmt", "normalized"),
+    [
+        ("qwen", {"model_type": "qwen3_vl"}, "auto", "compact", True),
+        ("Hcompany/Holo-3.1-4B", None, "auto", "compact", True),
+        ("Qwen3-VL-2B", {}, "pixels", "compact", False),
+        ("omni", {"model_type": "qwen2_5_omni"}, "auto", "compact", False),
+        ("local", {}, "norm1000", "ui-tars", True),
+        ("local", {}, "pixels", "json", False),
+    ],
+)
+def test_sglang_coordinate_contract_across_formats(model, model_info, override, fmt, normalized):
+    async def scenario():
+        captured = []
+
+        async def info(_request):
+            return web.json_response(model_info, status=404 if model_info is None else 200)
+
+        async def chat(request):
+            captured.append(await request.json())
+            if fmt == "compact":
+                cmd = "click 750 1000 Target" if normalized else "click 1279 799 Target"
+            elif fmt == "ui-tars":
+                cmd = "Thought: pick\nAction: click(start_box='(750,1000)')"
+            else:
+                cmd = json.dumps({"action": {"type": "click", "x": 1279, "y": 799, "label": "Target"}})
+            return web.Response(body=_sse_line(cmd) + b"data: [DONE]\n\n", content_type="text/event-stream")
+
+        app = web.Application()
+        app.router.add_get("/get_model_info", info)
+        app.router.add_post("/v1/chat/completions", chat)
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(
+                model=model, format=fmt, coord_space=override, base_url=str(server.make_url("/v1"))
+            )
+            sess = await adapter.open(SessionConfig(session_id="grid", mode="realtime", task="Select target"))
+            try:
+                for i in range(1, 3 if fmt == "compact" else 2):
+                    req = TurnRequest(session_id="grid", turn_id=f"t{i}", obs_seq=i, step=i, frame=_make_frame("grid", i))
+                    acts = [e.data["action"] async for e in sess.infer(req) if e.kind == "action"]
+                    assert [(a["x"], a["y"]) for a in acts] == ([(749, 999)] if normalized else [(999, 999)])
+                    turns = captured[-1]["messages"]
+                    user = next(t["text"] for t in turns[-1]["content"] if t["type"] == "text")
+                    if normalized:
+                        assert "[0, 1000]" in user and "exact pixels" not in user
+                        if fmt == "compact":
+                            assert "[0, 1000]" in turns[0]["content"]
+                            assert "screen pixels" not in turns[0]["content"]
+                    else:
+                        assert "1280x800 pixels" in user
+                        if fmt == "json":
+                            assert "[0, 1279] x [0, 799]" in user
+            finally:
+                await sess.close()
+
+    asyncio.run(scenario())
+
+
 def test_sglang_ui_tars_autodetect_and_parser():
     """Verify UI-TARS-1.5 auto-detection and Thought/Action parsing across click/type/hotkey/scroll/finished."""
     from openskydive.gateway.sglang_realtime import parse_ui_tars_response

@@ -60,8 +60,9 @@ def normalize_target_name(raw: str) -> str:
 
 def parse_norm1000_point(content: str) -> tuple[int, int] | None:
     """Extract one normalized ``[x, y]`` coordinate pair in ``0..1000``."""
-    match = _POINT_RE.search((content or "").strip())
-    if not match:
+    points = _POINT_RE.finditer((content or "").strip())
+    match = next(points, None)
+    if match is None or next(points, None) is not None:
         return None
     x = int(match.group(1) or match.group(3))
     y = int(match.group(2) or match.group(4))
@@ -130,27 +131,35 @@ def find_local_anchor(
     if not candidates:
         return None
 
-    hits: list[tuple[int, int]] = []
+    center: tuple[int, int] | None = None
     for item in candidates:
         if not isinstance(item, dict):
             continue
         raw_name = item.get("label") or item.get("name") or item.get("text") or ""
         if normalize_target_name(str(raw_name)) != needle:
             continue
-        box = item.get("box") or item.get("rect") or item.get("bounds")
-        if isinstance(box, (list, tuple)) and len(box) == 4:
-            x1, y1, x2, y2 = (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
-            if x2 > x1 and y2 > y1:
-                hits.append(((x1 + x2) // 2, (y1 + y2) // 2))
-        elif all(k in item for k in ("x", "y", "w", "h")):
-            x, y, w, h = int(item["x"]), int(item["y"]), int(item["w"]), int(item["h"])
-            if w > 0 and h > 0:
-                hits.append((x + w // 2, y + h // 2))
-        elif "x" in item and "y" in item:
-            hits.append((int(item["x"]), int(item["y"])))
-    if len(hits) == 1:
-        return hits[0]
-    return None
+        # A second match is ambiguous even if its geometry is unusable.
+        if center is not None:
+            return None
+        try:
+            box = item.get("box") or item.get("rect") or item.get("bounds")
+            if box is not None:
+                if not isinstance(box, (list, tuple)) or len(box) != 4:
+                    return None
+                x1, y1, x2, y2 = map(int, box)
+                if x2 <= x1 or y2 <= y1:
+                    return None
+                center = ((x1 + x2) // 2, (y1 + y2) // 2)
+            elif "w" in item or "h" in item:
+                x, y, w, h = (int(item[k]) for k in ("x", "y", "w", "h"))
+                if w <= 0 or h <= 0:
+                    return None
+                center = (x + w // 2, y + h // 2)
+            else:
+                center = (int(item["x"]), int(item["y"]))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+    return center
 
 
 @dataclass
@@ -236,14 +245,18 @@ class GroundingRefiner:
         # neighborhood or when no coordinate was supplied.
         if self.anchor_enabled:
             anchor = find_local_anchor(target, runtime_metadata)
-            if anchor is not None:
+            if anchor is not None and 0 <= anchor[0] < screen_size[0] and 0 <= anchor[1] < screen_size[1]:
+                if anchor == orig_xy:
+                    # The local match already confirms this click. Do not let
+                    # another model move it or spend a round trip on it.
+                    return RefinementResult(action=action)
                 allow = action.type == "annotate" or orig_xy is None
                 if not allow and orig_xy is not None:
                     dx = anchor[0] - orig_xy[0]
                     dy = anchor[1] - orig_xy[1]
                     # Only apply click anchor when within 140px of the planner's intent.
                     allow = (dx * dx + dy * dy) <= (140 * 140)
-                if allow and anchor != orig_xy:
+                if allow:
                     updated = replace(action, x=anchor[0], y=anchor[1])
                     return RefinementResult(
                         action=updated,
@@ -345,10 +358,13 @@ class GroundingRefiner:
         if not isinstance(data, dict):
             return None
         if is_ollama:
-            content = (data.get("message") or {}).get("content")
+            message = data.get("message")
         else:
-            choices = data.get("choices") or []
-            content = (choices[0].get("message") or {}).get("content") if choices and isinstance(choices[0], dict) else None
+            choices = data.get("choices")
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                return None
+            message = choices[0].get("message")
+        content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str):
             return None
         return parse_norm1000_point(content)

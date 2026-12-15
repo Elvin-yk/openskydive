@@ -198,6 +198,32 @@ def test_grounding_local_anchor_and_crop_math() -> None:
     assert abs(mapped[0] - 960) <= 2 and abs(mapped[1] - 540) <= 2
     assert parse_norm1000_point("[(724, 900)]") == (724, 900)
     assert parse_norm1000_point("[1200, 500]") is None
+    assert parse_norm1000_point("[500, 500] or [600, 450]") is None
+
+
+def test_grounding_rejects_bad_geometry_and_keeps_confirmed_click(monkeypatch) -> None:
+    action = Action(type="click", x=50, y=60, label="Export")
+    valid = {"name": "Export", "box": [40, 40, 60, 80]}
+    for bad in ({"box": [0, None, 80, 40]}, {"x": float("inf"), "y": 1}, {"x": 0, "y": 0, "w": 4}):
+        item = {"name": "Export", **bad}
+        assert find_local_anchor("Export", {"elements": [item]}) is None
+        assert find_local_anchor("Export", {"elements": [item, valid]}) is None
+
+    async def fail(*_args):
+        raise AssertionError("already verified locally")
+
+    refiner = GroundingRefiner(base_url="http://127.0.0.1:11434", model="fake")
+    monkeypatch.setattr(refiner, "_query_grounder", fail)
+    result = asyncio.run(refiner.refine(
+        action, screen=Image.new("RGB", (100, 100)), screen_size=(100, 100), runtime_metadata={"elements": [valid]}
+    ))
+    assert not result.refined and result.action == action
+    for x in (-1, 100):
+        result = asyncio.run(GroundingRefiner().refine(
+            action, screen=None, screen_size=(100, 100),
+            runtime_metadata={"elements": [{"name": "Export", "x": x, "y": 60}]},
+        ))
+        assert not result.refined and result.action == action
 
 
 def test_grounding_zoom_remote_grounder_and_engine_integration(tmp_path: Path) -> None:

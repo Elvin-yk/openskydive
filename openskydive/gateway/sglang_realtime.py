@@ -77,6 +77,11 @@ DEFAULT_SGLANG_BASE_URL = "http://127.0.0.1:30000/v1"
 DEFAULT_SGLANG_MODEL = "local-omni"
 VALID_SGLANG_KV_MODES = ("auto", "stateful", "single")
 VALID_SGLANG_COORD_SPACES = ("auto", "norm1000", "pixels")
+_NORM_HINT = "Coordinate space: normalized integers in [0, 1000] on each axis, origin top-left."
+_COMPACT_NORM_PROMPT = SYSTEM_PROMPT_COMPACT.replace(
+    "Coordinates are screen pixels in the screenshot resolution stated in the user message.",
+    _NORM_HINT,
+)
 
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_CHANNELS = 1
@@ -359,6 +364,8 @@ def _infer_coord_space_from_model_info(info: dict[str, Any]) -> str:
         or "qwen3vl" in archs
         or "qwen3-vl" in model_path
         or "qwen3_vl" in model_path
+        or "holo-3.1-" in model_path
+        or "holo3.1-" in model_path
         or "norm1000" in model_path
     ):
         return "norm1000"
@@ -569,8 +576,10 @@ class SGLangRealtimeSession(AdapterSession):
 
     def _select_system_prompt(self, coord_space: str) -> str:
         if self.fmt == "compact":
-            return SYSTEM_PROMPT_COMPACT
+            return _COMPACT_NORM_PROMPT if coord_space == "norm1000" else SYSTEM_PROMPT_COMPACT
         if self.fmt == "ui-tars":
+            if coord_space == "norm1000":
+                return UI_TARS_COMPUTER_PROMPT.replace("Coordinates are exact pixels of the screenshot.", _NORM_HINT)
             return UI_TARS_COMPUTER_PROMPT
         if coord_space == "norm1000":
             return SGLANG_JSON_NORM1000_SYSTEM_PROMPT
@@ -589,16 +598,16 @@ class SGLangRealtimeSession(AdapterSession):
                     if isinstance(info, dict):
                         if info.get("has_audio_understanding") is False:
                             self._allow_audio = False
-                        model_path = str(info.get("model_path") or "").lower()
+                        model_path = str(info.get("model_path") or self.model).lower()
                         if self.fmt == "json" and "ui-tars" in model_path:
                             self.fmt = "ui-tars"
                             self._allow_constrained = False
                         if self._resolved_coord_space is None:
-                            self._resolved_coord_space = _infer_coord_space_from_model_info(info)
+                            self._resolved_coord_space = _infer_coord_space_from_model_info({**info, "model_path": model_path})
         except Exception:  # noqa: BLE001
             pass
         if self._resolved_coord_space is None:
-            self._resolved_coord_space = "pixels"
+            self._resolved_coord_space = _infer_coord_space_from_model_info({"model_path": self.model})
         # Align pinned system prompt with resolved coordinate space and model format
         # before any turn is committed (prevents pixel-vs-norm1000 prompt contradiction).
         desired_prompt = self._select_system_prompt(self._resolved_coord_space)
@@ -655,7 +664,7 @@ class SGLangRealtimeSession(AdapterSession):
                 if latest_um:
                     earlier_ctx = self.cfg.task
                     effective_task = latest_um
-            ut_lines = [UI_TARS_COMPUTER_PROMPT, "", "## User Instruction", effective_task]
+            ut_lines = [self._select_system_prompt(coord_space), "", "## User Instruction", effective_task]
             if earlier_ctx and earlier_ctx != effective_task:
                 ut_lines.append(f"(Previous context: {earlier_ctx})")
             if len(user_messages) > 1:
@@ -682,10 +691,12 @@ class SGLangRealtimeSession(AdapterSession):
             content.append({"type": "input_audio", "input_audio": {"data": audio_wav_b64, "format": "wav"}})
 
         lines: list[str] = []
+        coordinate_hint = _NORM_HINT if coord_space == "norm1000" else f"Screen size: {frame.width}x{frame.height} pixels."
         if is_incremental:
             if audio_wav_b64 and self._allow_audio:
                 lines.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
             lines.append(f"Task: {self.cfg.task}")
+            lines.append(coordinate_hint)
             if active_window:
                 lines.append(f"Active window: {active_window}")
             if history_lines:
@@ -701,10 +712,7 @@ class SGLangRealtimeSession(AdapterSession):
             if audio_wav_b64 and self._allow_audio:
                 lines.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
             lines.append(f"Task: {self.cfg.task}")
-            if coord_space == "norm1000":
-                lines.append("Coordinate space: normalized [0, 1000] x [0, 1000] (origin top-left; 0..1000 for x and y).")
-            else:
-                lines.append(f"Screen size: {frame.width}x{frame.height} pixels.")
+            lines.append(coordinate_hint)
             if active_window:
                 lines.append(f"Active window: {active_window}")
                 if "openskydive" in active_window.lower():
@@ -719,7 +727,7 @@ class SGLangRealtimeSession(AdapterSession):
                     lines.append("Output x, y in normalized [0, 1000] coordinates (NOT raw pixels).")
                 else:
                     lines.append(
-                        f"Use image pixel coordinates in [0, {frame.width}] x [0, {frame.height}] (origin top-left)."
+                        f"Use image pixel coordinates in [0, {frame.width - 1}] x [0, {frame.height - 1}] (origin top-left)."
                     )
                 if is_real_desktop:
                     lines.append(
@@ -930,7 +938,9 @@ class SGLangRealtimeSession(AdapterSession):
         coord_space = await self._resolve_server_profile()
         # Qwen3-VL / Qwen2-VL ground natively in [0, 1000] normalized space (resolution-
         # independent); Qwen2.5-VL / Qwen2.5-Omni ground in transmitted image pixels.
-        w, h = (1000, 1000) if coord_space == "norm1000" else (frame.width, frame.height)
+        # The model can report both 0 and 1000. Pixel conversion divides by
+        # extent - 1 before mapping to the wire protocol's 0..999 integer grid.
+        w, h = (1001, 1001) if coord_space == "norm1000" else (frame.width, frame.height)
 
         hist_lines: list[str] = []
         for item in req.history[-10:]:
