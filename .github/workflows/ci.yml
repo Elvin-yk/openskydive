@@ -32,7 +32,8 @@ jobs:
       - name: Demo CLI doctor
         run: python -m openskydive doctor --demo
       - name: Demo CLI task run
-        run: python -m openskydive run "Write a note: ci smoke test" --demo --yes
+        run: |
+          python -m openskydive run "Write a note: ci smoke test" --demo --yes
       - name: Virtual desktop benchmark
         run: python -m openskydive bench --repeat 1
       - name: Dataset and training CLI help
