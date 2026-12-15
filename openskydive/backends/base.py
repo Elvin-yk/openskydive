@@ -53,6 +53,10 @@ class Runtime(ABC):
         """Current physical cursor position, if observable (used for takeover)."""
         return None
 
+    def human_keyboard_active(self) -> bool:
+        """Return True if a physical non-Esc key is currently pressed (best-effort takeover guard)."""
+        return False
+
     def metadata(self) -> dict:
         """Extra state handed to the planner (virtual desktop state, targets...)."""
         return {}

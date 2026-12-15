@@ -216,6 +216,25 @@ async def _run_headless(args: argparse.Namespace) -> int:
                 engine.resolve_confirmation(approved, rid)
 
     watcher = asyncio.create_task(approval_watcher())
+    stop_esc = None
+    esc_tasks: set[asyncio.Task] = set()
+    if runtime.mode == "real":
+        loop = asyncio.get_running_loop()
+        starter = getattr(runtime, "start_esc_watcher", None)
+        if starter is not None:
+            def _schedule_esc_stop() -> None:
+                t = asyncio.create_task(engine.stop("esc_twice"))
+                esc_tasks.add(t)
+                t.add_done_callback(esc_tasks.discard)
+
+            def _on_double_esc() -> None:
+                if engine.active:
+                    loop.call_soon_threadsafe(_schedule_esc_stop)
+
+            try:
+                stop_esc = starter(_on_double_esc)
+            except Exception:  # noqa: BLE001
+                stop_esc = None
     try:
         try:
             result = await engine.run_task(args.task)
@@ -223,6 +242,16 @@ async def _run_headless(args: argparse.Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 2
     finally:
+        if stop_esc is not None:
+            try:
+                stop_esc()
+            except Exception:  # noqa: BLE001
+                pass
+        for t in list(esc_tasks):
+            if not t.done():
+                t.cancel()
+        if esc_tasks:
+            await asyncio.gather(*list(esc_tasks), return_exceptions=True)
         if watcher:
             watcher.cancel()
             try:

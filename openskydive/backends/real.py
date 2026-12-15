@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import ctypes.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +33,8 @@ from .overlay import ScreenOverlay
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
+_X11_THREADS_INIT = False
+_X11_INIT_LOCK = threading.Lock()
 
 if IS_WIN:
     from ctypes import wintypes
@@ -228,6 +232,11 @@ class RealRuntime(Runtime):
         self._thread_local = threading.local()
         self._overlay: ScreenOverlay | None = None
         self._overlay_lock = threading.Lock()
+        self._x11_lock = threading.Lock()
+        self._x11: Any = None
+        self._x11_dpy: Any = None
+        self._x11_esc_keycode: int = 9
+        self._injecting_input = threading.Event()
         self._size = self._detect_size()
         self._esc_stop: threading.Event | None = None
 
@@ -311,43 +320,70 @@ class RealRuntime(Runtime):
 
     def _capture_linux(self) -> Image.Image:
         errors: list[str] = []
-        grim = shutil.which("grim")
-        if grim:
+        has_display = bool(os.environ.get("DISPLAY"))
+        has_wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
+
+        def _try_grim() -> Image.Image | None:
+            grim = shutil.which("grim")
+            if not grim:
+                return None
             try:
                 data = subprocess.check_output([grim, "-t", "jpeg", "-"], timeout=10, stderr=subprocess.DEVNULL)
                 with Image.open(BytesIO(data)) as im:
                     return im.convert("RGB")
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"grim: {exc}")
+                return None
+
+        if has_wayland:
+            img = _try_grim()
+            if img is not None:
+                return img
+
+        if has_display:
+            self._load_libx11()
+            try:
+                import mss  # type: ignore
+
+                mss_obj = getattr(self._thread_local, "mss", None)
+                if mss_obj is None:
+                    mss_obj = mss.mss()
+                    self._thread_local.mss = mss_obj
+                mon = mss_obj.monitors[1] if len(mss_obj.monitors) > 1 else mss_obj.monitors[0]
+                shot = mss_obj.grab(mon)
+                return Image.frombytes("RGB", shot.size, shot.rgb)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"mss: {exc}")
+
         for tool, args in (
-            ("gnome-screenshot", ["-f"]),
-            ("scrot", ["-t", "jpg"]),
             ("import", ["-window", "root", "jpg:-"]),
+            ("scrot", []),
+            ("gnome-screenshot", ["-f"]),
         ):
             exe = shutil.which(tool)
             if not exe:
                 continue
-            tmp: str | None = None
             try:
                 if tool == "import":
-                    data = subprocess.check_output([exe, "-window", "root", "jpg:-"], timeout=10, stderr=subprocess.DEVNULL)
+                    data = subprocess.check_output([exe, *args], timeout=10, stderr=subprocess.DEVNULL)
                     with Image.open(BytesIO(data)) as im:
                         return im.convert("RGB")
-                fd, tmp = tempfile.mkstemp(suffix=".jpg")
-                os.close(fd)
-                subprocess.run([exe, *args, tmp], check=True, timeout=10, capture_output=True)
-                with Image.open(tmp) as im:
-                    return im.convert("RGB")
+                with tempfile.TemporaryDirectory(prefix="openskydive-shot-") as tmpdir:
+                    # Use a non-existent filename inside a fresh directory so scrot 1.10+ writes cleanly.
+                    tmp = os.path.join(tmpdir, "shot.jpg")
+                    subprocess.run([exe, *args, tmp], check=True, timeout=10, capture_output=True)
+                    with Image.open(tmp) as im:
+                        return im.convert("RGB")
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{tool}: {exc}")
-            finally:
-                if tmp:
-                    try:
-                        os.unlink(tmp)
-                    except OSError:
-                        pass
+
+        if not has_wayland:
+            img = _try_grim()
+            if img is not None:
+                return img
+
         raise RuntimeError(
-            "No supported screen-capture tool found on Linux (install grim, gnome-screenshot, scrot or ImageMagick import)."
+            "No supported screen-capture tool found on Linux (install mss/X11, ImageMagick import, scrot, gnome-screenshot or grim)."
             + (f" Tried: {'; '.join(errors)}" if errors else "")
         )
 
@@ -382,7 +418,203 @@ class RealRuntime(Runtime):
     def cursor_pos(self) -> tuple[int, int] | None:
         if IS_WIN:
             return self._cursor_pos_win()
+        if not IS_MAC:
+            return self._cursor_pos_linux()
         return None
+
+    # ------------------------------------------------------- Linux X11 helpers
+    @staticmethod
+    def _load_libx11() -> Any | None:
+        global _X11_THREADS_INIT
+        if IS_WIN or IS_MAC or not os.environ.get("DISPLAY"):
+            return None
+        lib_name = ctypes.util.find_library("X11") or "libX11.so.6"
+        try:
+            x11 = ctypes.CDLL(lib_name)
+        except OSError:
+            return None
+        if not _X11_THREADS_INIT:
+            with _X11_INIT_LOCK:
+                if not _X11_THREADS_INIT:
+                    try:
+                        x11.XInitThreads.argtypes = []
+                        x11.XInitThreads.restype = ctypes.c_int
+                        x11.XInitThreads()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    _X11_THREADS_INIT = True
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        x11.XCloseDisplay.restype = ctypes.c_int
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XQueryPointer.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        x11.XQueryPointer.restype = ctypes.c_int
+        x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char * 32]
+        x11.XQueryKeymap.restype = ctypes.c_int
+        x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        return x11
+
+    def _ensure_x11_locked(self) -> tuple[Any, Any] | None:
+        if self._x11_dpy is not None and self._x11 is not None:
+            return self._x11, self._x11_dpy
+        x11 = self._x11 or self._load_libx11()
+        if x11 is None:
+            return None
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return None
+        self._x11 = x11
+        self._x11_dpy = dpy
+        try:
+            kc = int(x11.XKeysymToKeycode(dpy, 0xFF1B))
+            if kc > 0:
+                self._x11_esc_keycode = kc
+        except Exception:  # noqa: BLE001
+            pass
+        return x11, dpy
+
+    def _x11_query_pointer(self) -> tuple[int, int] | None:
+        if not os.environ.get("DISPLAY"):
+            return None
+        with self._x11_lock:
+            pair = self._ensure_x11_locked()
+            if pair is None:
+                return None
+            x11, dpy = pair
+            try:
+                root = x11.XDefaultRootWindow(dpy)
+                root_ret = ctypes.c_ulong()
+                child_ret = ctypes.c_ulong()
+                root_x = ctypes.c_int()
+                root_y = ctypes.c_int()
+                win_x = ctypes.c_int()
+                win_y = ctypes.c_int()
+                mask = ctypes.c_uint()
+                ok = x11.XQueryPointer(
+                    dpy,
+                    root,
+                    ctypes.byref(root_ret),
+                    ctypes.byref(child_ret),
+                    ctypes.byref(root_x),
+                    ctypes.byref(root_y),
+                    ctypes.byref(win_x),
+                    ctypes.byref(win_y),
+                    ctypes.byref(mask),
+                )
+                if ok:
+                    return (int(root_x.value), int(root_y.value))
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def _x11_query_keymap(self) -> bytes | None:
+        if not os.environ.get("DISPLAY"):
+            return None
+        with self._x11_lock:
+            pair = self._ensure_x11_locked()
+            if pair is None:
+                return None
+            x11, dpy = pair
+            try:
+                buf = (ctypes.c_char * 32)()
+                x11.XQueryKeymap(dpy, buf)
+                return bytes(buf)
+            except Exception:  # noqa: BLE001
+                return None
+
+    def _cursor_pos_linux(self) -> tuple[int, int] | None:
+        if not os.environ.get("DISPLAY"):
+            return None
+        pos = self._x11_query_pointer()
+        if pos is not None:
+            return pos
+        xdotool = shutil.which("xdotool")
+        if not xdotool:
+            return None
+        try:
+            out = subprocess.check_output(
+                [xdotool, "getmouselocation", "--shell"],
+                timeout=2,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            mx = re.search(r"(?:^|\s)X=(-?\d+)", out)
+            my = re.search(r"(?:^|\s)Y=(-?\d+)", out)
+            if mx and my:
+                return (int(mx.group(1)), int(my.group(1)))
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def human_keyboard_active(self) -> bool:
+        if IS_WIN or IS_MAC or self._injecting_input.is_set() or not os.environ.get("DISPLAY"):
+            return False
+        keymap = self._x11_query_keymap()
+        if not keymap or len(keymap) < 32:
+            return False
+        esc_kc = int(getattr(self, "_x11_esc_keycode", 9) or 9)
+        esc_byte = esc_kc >> 3
+        esc_mask = ~(1 << (esc_kc & 7)) & 0xFF
+        for idx, b in enumerate(keymap[:32]):
+            val = b & esc_mask if idx == esc_byte else b
+            if val != 0:
+                return True
+        return False
+
+    def _active_window_linux(self) -> str | None:
+        if not os.environ.get("DISPLAY"):
+            return None
+        xdotool = shutil.which("xdotool")
+        if not xdotool:
+            return None
+        try:
+            out = subprocess.check_output(
+                [xdotool, "getactivewindow", "getwindowname"],
+                timeout=1.5,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            title = out.strip()
+            return title or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _make_linux_esc_poller(self) -> tuple[Callable[[], bool], Callable[[], None]] | None:
+        x11 = self._load_libx11()
+        if x11 is None:
+            return None
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return None
+        kc = int(x11.XKeysymToKeycode(dpy, 0xFF1B)) or 9
+        byte_idx = kc >> 3
+        bit_mask = 1 << (kc & 7)
+        buf = (ctypes.c_char * 32)()
+
+        def is_esc_down() -> bool:
+            x11.XQueryKeymap(dpy, buf)
+            return bool(bytes(buf)[byte_idx] & bit_mask)
+
+        def cleanup() -> None:
+            try:
+                x11.XCloseDisplay(dpy)
+            except Exception:  # noqa: BLE001
+                pass
+
+        return is_esc_down, cleanup
 
     def _move_to_win(self, x: int, y: int, speed: int) -> None:
         x, y = int(x), int(y)
@@ -654,8 +886,86 @@ class RealRuntime(Runtime):
             script = f'tell application "System Events" to keystroke "{escaped_key}"' + (f" using {{{', '.join(using)}}}" if using else "")
         self._run(["osascript", "-e", script])
 
+    @staticmethod
+    def _is_terminal_window(title: str | None) -> bool:
+        if not title:
+            return False
+        low = title.lower()
+        return any(tok in low for tok in ("terminal", "xterm", "konsole", "alacritty", "kitty", "wezterm", "urxvt", "tmux"))
+
+    def _type_linux(self, xdotool: str, text: str) -> str:
+        if not text:
+            return "Typed 0 characters."
+        if text.isascii():
+            self._run([xdotool, "type", "--clearmodifiers", "--delay", "12", "--", text], timeout=30)
+            return f"Typed {len(text)} characters."
+        # Non-ASCII / CJK (e.g. Chinese) on X11 is unreliable with xdotool type; use clipboard paste when available.
+        xclip = shutil.which("xclip")
+        xsel = shutil.which("xsel")
+        if xclip or xsel:
+            cmd = [xclip, "-selection", "clipboard", "-in"] if xclip else [xsel, "--clipboard", "--input"]
+            # Redirect stdout/stderr to DEVNULL so xclip's background selection owner never hangs subprocess.run.
+            subprocess.run(
+                cmd,
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                timeout=5,
+            )
+            time.sleep(0.04)
+            paste_chord = "ctrl+shift+v" if self._is_terminal_window(self._active_window_linux()) else "ctrl+v"
+            self._run([xdotool, "key", "--clearmodifiers", paste_chord], timeout=10)
+            time.sleep(0.04)
+            return f"Pasted {len(text)} Unicode characters via clipboard ({paste_chord})."
+        self._run([xdotool, "type", "--clearmodifiers", "--delay", "20", "--", text], timeout=30)
+        return f"Typed {len(text)} characters (xclip/xsel missing; fallback xdotool type)."
+
+    def _press_chord_linux(self, xdotool: str, raw_keys: str) -> None:
+        tokens = [tok.strip().lower() for tok in raw_keys.replace(" ", "+").split("+") if tok.strip()]
+        alias = {
+            "ctrl": "ctrl",
+            "control": "ctrl",
+            "alt": "Alt_L",
+            "option": "Alt_L",
+            "shift": "Shift_L",
+            "super": "Super_L",
+            "meta": "Super_L",
+            "win": "Super_L",
+            "cmd": "Super_L",
+            "command": "Super_L",
+            "enter": "Return",
+            "return": "Return",
+            "esc": "Escape",
+            "escape": "Escape",
+            "delete": "Delete",
+            "del": "Delete",
+            "backspace": "BackSpace",
+            "bksp": "BackSpace",
+            "tab": "Tab",
+            "space": "space",
+            "up": "Up",
+            "down": "Down",
+            "left": "Left",
+            "right": "Right",
+            "home": "Home",
+            "end": "End",
+            "pageup": "Page_Up",
+            "pgup": "Page_Up",
+            "pagedown": "Page_Down",
+            "pgdn": "Page_Down",
+            "insert": "Insert",
+            "ins": "Insert",
+        }
+        for i in range(1, 13):
+            alias[f"f{i}"] = f"F{i}"
+        combo = "+".join(alias.get(tok, tok) for tok in tokens)
+        if combo:
+            self._run([xdotool, "key", "--clearmodifiers", combo])
+
     def _execute_linux(self, action: Action, speed: int) -> ActionResult:
         t = action.type
+        self._injecting_input.set()
         try:
             xdotool = self._require("xdotool")
             if t in {"click", "double_click", "right_click"}:
@@ -697,18 +1007,15 @@ class RealRuntime(Runtime):
                     self._run([xdotool, "click", str(button)])
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
-                text = action.text or ""
-                if text:
-                    self._run([xdotool, "type", "--clearmodifiers", "--delay", "3", "--", text], timeout=30)
-                return ActionResult(True, f"Typed {len(text)} characters.")
+                detail = self._type_linux(xdotool, action.text or "")
+                return ActionResult(True, detail)
             if t == "key":
-                tokens = [tok.strip().lower() for tok in (action.keys or "").replace(" ", "+").split("+") if tok.strip()]
-                alias = {"ctrl": "ctrl", "control": "ctrl", "enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escape", "delete": "Delete", "del": "Delete", "backspace": "BackSpace", "tab": "Tab", "space": "space", "up": "Up", "down": "Down", "left": "Left", "right": "Right"}
-                combo = "+".join(alias.get(tok, tok) for tok in tokens)
-                self._run([xdotool, "key", "--clearmodifiers", combo])
+                self._press_chord_linux(xdotool, action.keys or "")
                 return ActionResult(True, f"Pressed {action.keys}.")
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
+        finally:
+            self._injecting_input.clear()
         return ActionResult(False, f"Unsupported action: {t}")
 
     # ------------------------------------------------------- overlay & utils
@@ -739,13 +1046,52 @@ class RealRuntime(Runtime):
                     info["active_window"] = buf.value
             except Exception:  # noqa: BLE001
                 pass
+        elif not IS_MAC:
+            title = self._active_window_linux()
+            if title:
+                info["active_window"] = title
         return info
 
     # ------------------------------------------------- global double-Esc stop
     def start_esc_watcher(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Call *callback* (from a watcher thread) when Esc is pressed twice within 1s."""
-        if not IS_WIN:
+        if IS_MAC:
             return lambda: None
+        if not IS_WIN:
+            poller = self._make_linux_esc_poller()
+            if poller is None:
+                return lambda: None
+            is_esc_down, cleanup = poller
+            stop = threading.Event()
+
+            def run_linux() -> None:
+                presses: list[float] = []
+                prev_down = False
+                try:
+                    while not stop.wait(0.03):
+                        try:
+                            down = bool(is_esc_down())
+                        except Exception:  # noqa: BLE001
+                            return
+                        if down and not prev_down:
+                            now = time.monotonic()
+                            presses = [t for t in presses if now - t <= 1.0]
+                            presses.append(now)
+                            if len(presses) >= 2:
+                                presses.clear()
+                                try:
+                                    callback()
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        prev_down = down
+                finally:
+                    cleanup()
+
+            thread = threading.Thread(target=run_linux, name="openskydive-esc-watcher", daemon=True)
+            thread.start()
+            self._esc_stop = stop
+            return stop.set
+
         stop = threading.Event()
 
         def run() -> None:
@@ -783,3 +1129,11 @@ class RealRuntime(Runtime):
         if self._overlay is not None:
             self._overlay.close()
             self._overlay = None
+        if hasattr(self, "_x11_lock"):
+            with self._x11_lock:
+                if self._x11_dpy is not None and self._x11 is not None:
+                    try:
+                        self._x11.XCloseDisplay(self._x11_dpy)
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._x11_dpy = None

@@ -663,6 +663,80 @@ class AgentEngine:
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
 
+    @staticmethod
+    def _action_moves_pointer(action: Action) -> bool:
+        if action.type in {"click", "double_click", "right_click", "move", "drag"}:
+            return True
+        return action.type == "scroll" and action.x is not None and action.y is not None
+
+    def _safe_cursor_pos(self) -> tuple[int, int] | None:
+        if not (self.settings.takeover_guard and self.runtime.mode == "real"):
+            return None
+        try:
+            return self.runtime.cursor_pos()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _safe_keyboard_active(self) -> bool:
+        if not (self.settings.takeover_guard and self.runtime.mode == "real"):
+            return False
+        checker = getattr(self.runtime, "human_keyboard_active", None)
+        if not callable(checker):
+            return False
+        try:
+            return bool(checker())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _detect_takeover(self, baseline: tuple[int, int] | None) -> tuple[str | None, tuple[int, int] | None]:
+        pos = self._safe_cursor_pos()
+        if self._safe_keyboard_active():
+            return "keyboard_takeover", pos
+        if baseline is not None and pos is not None:
+            if abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16:
+                return "mouse_takeover", pos
+        return None, pos
+
+    async def _handle_takeover(
+        self,
+        session: SessionInfo,
+        reason: str,
+        start_pos: tuple[int, int] | None,
+        *,
+        invalidate: Callable[[], Awaitable[None]] | None = None,
+    ) -> str:
+        """Pause on human mouse/keyboard takeover, invalidate stale in-flight plan, and replan after idle."""
+        self.state = "paused"
+        await self._emit("state", {"state": "paused", "reason": reason, "session_id": session.id})
+        # Let any immediately queued cancellation/event handlers run, then abort in-flight request/turn.
+        await asyncio.sleep(0.05)
+        if invalidate is not None:
+            try:
+                await invalidate()
+            except Exception:  # noqa: BLE001
+                pass
+        last_pos = start_pos
+        settled_since: float | None = None
+        while True:
+            if self._cancel.is_set():
+                return "stopped"
+            pos = self._safe_cursor_pos()
+            kbd = self._safe_keyboard_active()
+            if kbd:
+                settled_since = None
+                if pos is not None:
+                    last_pos = pos
+            elif pos is not None and last_pos is not None and (abs(pos[0] - last_pos[0]) > 3 or abs(pos[1] - last_pos[1]) > 3):
+                last_pos = pos
+                settled_since = None
+            elif settled_since is None:
+                settled_since = time.monotonic()
+            elif time.monotonic() - settled_since >= 0.7:
+                self.state = "running"
+                await self._emit("state", {"state": "running", "reason": "user_idle", "session_id": session.id})
+                return "replan"
+            await asyncio.sleep(0.05)
+
     async def _consume_gateway_turn(
         self,
         session: SessionInfo,
@@ -673,17 +747,17 @@ class AgentEngine:
         pump_allowed: asyncio.Event | None = None,
         idle_timeout_s: float = 90.0,
     ) -> str:
-        baseline: tuple[int, int] | None = None
-        if self.settings.takeover_guard and self.runtime.mode == "real":
-            try:
-                baseline = self.runtime.cursor_pos()
-            except Exception:  # noqa: BLE001
-                baseline = None
-        got_first_event = False
+        baseline = self._safe_cursor_pos()
+        watch_takeover = self.settings.takeover_guard and self.runtime.mode == "real"
         outcome = "continue"
         pending_stop_turn = False
         last_event_at = time.monotonic()
         reconnect_attempts = 0
+
+        async def _invalidate_gw_turn(reason: str) -> None:
+            if pump_allowed is not None:
+                pump_allowed.clear()
+            await gateway.cancel_turn(turn_id, reason=reason)
 
         while True:
             if self._cancel.is_set():
@@ -692,31 +766,27 @@ class AgentEngine:
             if session.corrections:
                 return "guidance"
 
-            watch_mouse = not got_first_event and baseline is not None
-            if watch_mouse:
-                try:
-                    pos = self.runtime.cursor_pos()
-                except Exception:  # noqa: BLE001
-                    pos = None
-                if pos is not None and (abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16):
-                    if pump_allowed is not None:
-                        pump_allowed.clear()
-                    await gateway.cancel_turn(turn_id, reason="mouse_takeover")
-                    await self._wait_for_mouse_idle(session, pos)
-                    return "replan"
+            takeover_reason, pos = self._detect_takeover(baseline)
+            if takeover_reason is not None:
+                return await self._handle_takeover(
+                    session,
+                    takeover_reason,
+                    pos,
+                    invalidate=lambda r=takeover_reason: _invalidate_gw_turn(r),
+                )
 
             # Stop and guidance cancel just the pending read, never the
             # WebSocket reader or an action that's already being dispatched.
             read = asyncio.create_task(gateway.next_event(), name="openskydive-gateway-event")
             self._stream_task = read
             try:
-                ev = await asyncio.wait_for(read, timeout=0.05 if watch_mouse else idle_timeout_s)
+                ev = await asyncio.wait_for(read, timeout=0.05 if watch_takeover else idle_timeout_s)
             except asyncio.CancelledError:
                 if self._interrupted(session, None):
                     continue
                 raise
             except asyncio.TimeoutError:
-                if not watch_mouse or time.monotonic() - last_event_at >= idle_timeout_s:
+                if not watch_takeover or time.monotonic() - last_event_at >= idle_timeout_s:
                     await gateway.cancel_turn(turn_id, reason="timeout")
                     await self._emit(
                         "error",
@@ -764,9 +834,6 @@ class AgentEngine:
                 if pump_allowed is not None:
                     pump_allowed.set()
                 continue
-
-            if etype in {"thought", "message", "action"}:
-                got_first_event = True
 
             if etype == "thought":
                 text = str(ev.get("text") or "")
@@ -837,6 +904,15 @@ class AgentEngine:
                     continue
                 norm_action = ev.get("action")
                 pixel_action = action_norm1000_to_pixel(norm_action, *self.runtime.size)
+                if pixel_action.type not in {"done", "ask", "noop"}:
+                    takeover_reason, pos = self._detect_takeover(baseline)
+                    if takeover_reason is not None:
+                        return await self._handle_takeover(
+                            session,
+                            takeover_reason,
+                            pos,
+                            invalidate=lambda r=takeover_reason: _invalidate_gw_turn(r),
+                        )
                 plan = ParsedPlan(
                     action=pixel_action,
                     thought=str(ev.get("thought") or ""),
@@ -850,7 +926,19 @@ class AgentEngine:
                     gateway_action_id=action_id,
                     gateway_turn_id=turn_id,
                     emit_thought_message=False,
+                    takeover_baseline=baseline,
                 )
+                if res_outcome == "takeover":
+                    takeover_reason, pos = self._detect_takeover(baseline)
+                    reason = takeover_reason or "mouse_takeover"
+                    return await self._handle_takeover(
+                        session,
+                        reason,
+                        pos,
+                        invalidate=lambda r=reason: _invalidate_gw_turn(r),
+                    )
+                if self._action_moves_pointer(pixel_action):
+                    baseline = self._safe_cursor_pos()
                 if action_id:
                     executed_action_ids.add(action_id)
                 if self._interrupted(session, None):
@@ -973,6 +1061,7 @@ class AgentEngine:
 
     # -------------------------------------------------------------- model turn
     async def _consume_model_turn(self, session: SessionInfo, ctx: PlanContext, provider: Provider) -> str:
+        baseline = self._safe_cursor_pos()
         if not self.settings.stream_actions or not getattr(provider, "streaming", True):
             chunks: list[str] = []
 
@@ -984,19 +1073,52 @@ class AgentEngine:
 
             collector = asyncio.create_task(collect(), name="openskydive-stream")
             self._stream_task = collector
+
+            async def _cancel_collector() -> None:
+                if not collector.done():
+                    collector.cancel()
+
             try:
-                await collector
-            except asyncio.CancelledError:
+                while not collector.done():
+                    if self._cancel.is_set():
+                        return "stopped"
+                    if self._interrupted(session, ctx):
+                        await _cancel_collector()
+                        return "replan"
+                    takeover_reason, pos = self._detect_takeover(baseline)
+                    if takeover_reason is not None:
+                        return await self._handle_takeover(
+                            session,
+                            takeover_reason,
+                            pos,
+                            invalidate=_cancel_collector,
+                        )
+                    await asyncio.wait({collector}, timeout=0.05)
+                if self._cancel.is_set():
+                    return "stopped"
                 if self._interrupted(session, ctx):
                     return "replan"
-                raise
-            except ProviderError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                raise ProviderError(f"Model stream failed: {type(exc).__name__}: {exc}") from exc
+                try:
+                    collector.result()
+                except asyncio.CancelledError:
+                    if self._cancel.is_set():
+                        return "stopped"
+                    if self._interrupted(session, ctx):
+                        return "replan"
+                    raise
+                except ProviderError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    raise ProviderError(f"Model stream failed: {type(exc).__name__}: {exc}") from exc
             finally:
                 if self._stream_task is collector:
                     self._stream_task = None
+                if not collector.done():
+                    collector.cancel()
+                try:
+                    await collector
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
             if self._interrupted(session, ctx):
                 return "replan"
             raw = "".join(chunks)
@@ -1012,7 +1134,16 @@ class AgentEngine:
                 )
             for obj_text in objects:
                 for p in self._parse_objects(obj_text, ctx):
-                    outcome = await self._handle_plan(session, ctx, p)
+                    if p.action.type not in {"done", "ask", "noop"}:
+                        takeover_reason, pos = self._detect_takeover(baseline)
+                        if takeover_reason is not None:
+                            return await self._handle_takeover(session, takeover_reason, pos)
+                    outcome = await self._handle_plan(session, ctx, p, takeover_baseline=baseline)
+                    if outcome == "takeover":
+                        takeover_reason, pos = self._detect_takeover(baseline)
+                        return await self._handle_takeover(session, takeover_reason or "mouse_takeover", pos)
+                    if self._action_moves_pointer(p.action):
+                        baseline = self._safe_cursor_pos()
                     if outcome in {"done", "stopped", "replan", "safety_denied"}:
                         return "replan" if outcome == "safety_denied" else outcome
             return "continue"
@@ -1042,40 +1173,35 @@ class AgentEngine:
         scanner = JsonObjectStream()
         preview = ""
         parse_errors: list[str] = []
-        got_any_chunk = False
         had_valid = False
-        baseline: tuple[int, int] | None = None
-        if self.settings.takeover_guard and self.runtime.mode == "real":
-            try:
-                baseline = self.runtime.cursor_pos()
-            except Exception:  # noqa: BLE001
-                baseline = None
+        async def _cancel_producer() -> None:
+            if not producer.done():
+                producer.cancel()
+
         try:
             while True:
-                if self._interrupted(session, ctx):
-                    return "replan"
-                # Mouse-takeover pause while waiting for the first model tokens.
-                if not got_any_chunk and baseline is not None:
-                    try:
-                        pos = self.runtime.cursor_pos()
-                    except Exception:  # noqa: BLE001
-                        pos = None
-                    if pos is not None and (abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16):
-                        # A response to the pre-takeover screenshot is stale,
-                        # even if tokens arrive while the user is moving.
-                        producer.cancel()
-                        await self._wait_for_mouse_idle(session, pos)
-                        return "replan"
-                    try:
-                        kind, payload = await asyncio.wait_for(queue.get(), timeout=0.05)
-                    except asyncio.TimeoutError:
-                        continue
-                else:
-                    kind, payload = await queue.get()
-                if self._interrupted(session, ctx):
-                    return "replan"
-                if kind == "cancelled":
+                if self._cancel.is_set():
                     return "stopped"
+                if self._interrupted(session, ctx):
+                    return "replan"
+                # Continuous mouse/keyboard takeover guard across the entire turn:
+                # never resume and execute stale actions on tokens_arrived; invalidate & replan after idle.
+                takeover_reason, pos = self._detect_takeover(baseline)
+                if takeover_reason is not None:
+                    return await self._handle_takeover(
+                        session,
+                        takeover_reason,
+                        pos,
+                        invalidate=_cancel_producer,
+                    )
+                try:
+                    kind, payload = await asyncio.wait_for(queue.get(), timeout=0.05)
+                except asyncio.TimeoutError:
+                    continue
+                if self._interrupted(session, ctx):
+                    return "stopped" if self._cancel.is_set() else "replan"
+                if kind == "cancelled":
+                    return "stopped" if self._cancel.is_set() else "replan"
                 if kind == "error":
                     if isinstance(payload, ProviderError):
                         raise payload
@@ -1097,14 +1223,36 @@ class AgentEngine:
                         )
                     return "continue"
                 # kind == "chunk"
-                got_any_chunk = True
                 chunk = str(payload)
                 if len(preview) < 160:
                     preview += chunk[: 160 - len(preview)]
                 for obj_text in scanner.feed(chunk):
                     for p in self._parse_objects(obj_text, ctx, parse_errors):
+                        if self._cancel.is_set():
+                            return "stopped"
+                        if self._interrupted(session, ctx):
+                            return "replan"
+                        if p.action.type not in {"done", "ask", "noop"}:
+                            takeover_reason, pos = self._detect_takeover(baseline)
+                            if takeover_reason is not None:
+                                return await self._handle_takeover(
+                                    session,
+                                    takeover_reason,
+                                    pos,
+                                    invalidate=_cancel_producer,
+                                )
                         had_valid = True
-                        outcome = await self._handle_plan(session, ctx, p)
+                        outcome = await self._handle_plan(session, ctx, p, takeover_baseline=baseline)
+                        if outcome == "takeover":
+                            takeover_reason, pos = self._detect_takeover(baseline)
+                            return await self._handle_takeover(
+                                session,
+                                takeover_reason or "mouse_takeover",
+                                pos,
+                                invalidate=_cancel_producer,
+                            )
+                        if self._action_moves_pointer(p.action):
+                            baseline = self._safe_cursor_pos()
                         if outcome == "done":
                             # Allow the SSE producer a brief window to read trailing usage chunks (include_usage).
                             if not producer.done():
@@ -1251,6 +1399,7 @@ class AgentEngine:
         gateway_action_id: str | None = None,
         gateway_turn_id: str | None = None,
         emit_thought_message: bool = True,
+        takeover_baseline: tuple[int, int] | None = None,
     ) -> str:
         # A single model response or gateway turn can contain multiple plans.
         if self._interrupted(session, ctx) or session.step >= self.settings.max_steps:
@@ -1461,11 +1610,28 @@ class AgentEngine:
             return "replan"
 
         # ---- Execute ------------------------------------------------------
+        takeover_interrupted = False
+
+        def _sleep_interrupted() -> bool:
+            nonlocal takeover_interrupted
+            if self._interrupted(session, ctx):
+                return True
+            reason, _ = self._detect_takeover(takeover_baseline)
+            if reason is not None:
+                takeover_interrupted = True
+                return True
+            return False
+
         started = time.perf_counter()
         if action.type == "wait":
             wait_ms = action.duration_ms if action.duration_ms is not None else 500
-            cancelled = await self.runtime.sleep_interruptible(wait_ms, lambda: self._interrupted(session, ctx))
-            result = ActionResult(ok=not cancelled, detail="Waited." if not cancelled else "Interrupted while waiting.", cancelled=cancelled)
+            cancelled = await self.runtime.sleep_interruptible(wait_ms, _sleep_interrupted)
+            detail = (
+                "Interrupted by human takeover while waiting."
+                if takeover_interrupted and not self._cancel.is_set()
+                else ("Waited." if not cancelled else "Interrupted while waiting.")
+            )
+            result = ActionResult(ok=not cancelled, detail=detail, cancelled=cancelled)
         else:
             try:
                 result = await self.runtime.execute(
@@ -1525,12 +1691,22 @@ class AgentEngine:
 
         if self._cancel.is_set():
             return "stopped"
+        if takeover_interrupted:
+            return "takeover"
         if self._interrupted(session, ctx):
             return "replan"
         if result.cancelled:
             return "stopped"
+        if result.ok and self._action_moves_pointer(action):
+            # Align baseline with the assistant's own pointer movement before step_delay_ms
+            # so legitimate clicks/drags never false-trigger takeover during the inter-step delay.
+            takeover_baseline = self._safe_cursor_pos()
         if self.settings.step_delay_ms > 0:
-            if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session, ctx)):
+            if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, _sleep_interrupted):
+                if self._cancel.is_set():
+                    return "stopped"
+                if takeover_interrupted:
+                    return "takeover"
                 return "replan"
         return "continue"
 
