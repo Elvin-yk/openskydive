@@ -34,12 +34,12 @@ import json
 import math
 import os
 import random
-import shutil
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 if sys.platform == "win32":
     os.environ.setdefault("USE_HUB_KERNELS", "NO")
@@ -51,10 +51,11 @@ for _path in (REPO_ROOT, TRAINING_DIR):
         sys.path.insert(0, str(_path))
 
 from omni_common import build_messages  # noqa: E402
+from optimizer_step import apply_gradients  # noqa: E402
 from openskydive.actions import ActionError, parse_plans  # noqa: E402
 from openskydive.compact import parse_compact_commands  # noqa: E402
 from openskydive.json_stream import JsonObjectStream  # noqa: E402
-from rl_env import EnvTask, VerifiableDesktopEnv, generate_tasks, verify_desktop  # noqa: E402
+from rl_env import EnvTask, VerifiableDesktopEnv, load_tasks as load_task_suite, verify_desktop  # noqa: E402
 
 _IMPORT_ERROR: Exception | None = None
 try:
@@ -131,13 +132,7 @@ def history_to_strings(history: list[dict[str, Any]]) -> list[str]:
 
 
 def load_tasks(path: Path | None, *, n_tasks: int, seed: int, max_episode_steps: int) -> list[EnvTask]:
-    if path is not None and path.exists():
-        tasks: list[EnvTask] = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                tasks.append(EnvTask.from_dict(json.loads(line)))
-        return tasks
-    return generate_tasks(n_tasks, seed=seed, max_steps=max_episode_steps)
+    return load_task_suite(path, n_tasks=n_tasks, seed=seed, max_steps=max_episode_steps)
 
 
 # --------------------------------------------------------------- model helpers
@@ -345,41 +340,39 @@ def grpo_update(
 ) -> dict[str, Any]:
     """One GRPO optimizer step over collected rollout turns (gradient accumulation)."""
     turns: list[tuple[float, dict[str, Any]]] = []
+    sampled = parsed = 0
     for rollout, advantage in rollouts:
         for step in rollout["steps"]:
+            sampled += 1
+            parsed += bool(step.get("parse_ok"))
             if abs(float(advantage)) > 1e-8 or args.smoke_force_update:
                 turns.append((float(advantage), step))
     stats: dict[str, Any] = {
         "turns": len(turns),
+        "valid_turns": 0,
         "updated": False,
         "loss": 0.0,
         "policy_loss": 0.0,
         "kl": 0.0,
         "ratio_mean": 1.0,
         "clip_fraction": 0.0,
-        "parse_rate": 0.0,
+        "parse_rate": round(parsed / max(1, sampled), 4),
     }
     if not turns:
+        stats["skip_reason"] = "no_active_turns"
         return stats
-    parse_rate = sum(1 for _, step in turns if step.get("parse_ok")) / len(turns)
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    total_loss = 0.0
-    total_policy_loss = 0.0
-    total_kl = 0.0
-    total_ratio = 0.0
-    total_clip = 0.0
+    totals = torch.zeros(5, device=device, dtype=torch.float32)
+    valid = 0
     for advantage, step in turns:
         completion_ids = step["completion_ids"].to(device)
         prompt_inputs = encode_prompt(
             processor, step["record"], work_dir, compact=args.compact, device=device, dtype=dtype
         )
         batch, plen, clen = extend_inputs(prompt_inputs, completion_ids)
-        try:
-            outputs = model(**batch)
-            new_lp = completion_logprobs(outputs.logits, completion_ids, plen, clen)
-        except torch.cuda.OutOfMemoryError:
-            raise
+        outputs = model(**batch)
+        new_lp = completion_logprobs(outputs.logits, completion_ids, plen, clen)
         old_lp = step["old_logprobs"].to(device)
         # Numerical stability: clamp log-ratio before exponentiation.
         log_ratio = torch.clamp(new_lp - old_lp, min=-20.0, max=20.0)
@@ -398,44 +391,42 @@ def grpo_update(
             loss = loss + float(args.kl_coef) * kl_value
         if not torch.isfinite(loss):
             log(f"warn: non-finite GRPO loss at task {step['record'].get('task')!r}, skipping turn")
-            del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss
+            del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, batch, prompt_inputs
             continue
         scaled = loss / float(len(turns))
         if scaler is not None:
             scaler.scale(scaled).backward()
         else:
             scaled.backward()
+        valid += 1
         with torch.no_grad():
-            total_loss += float(loss.detach().item())
-            total_policy_loss += float(policy_loss.detach().item())
-            total_kl += float(kl_value.detach().item())
-            total_ratio += float(ratio.detach().mean().item())
             clipped = (ratio < 1.0 - args.clip_eps) | (ratio > 1.0 + args.clip_eps)
-            total_clip += float(clipped.float().mean().item())
+            totals += torch.stack((loss, policy_loss, kl_value, ratio.mean(), clipped.float().mean()))
         del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, batch, prompt_inputs
-    if scaler is not None:
-        scaler.unscale_(optimizer)
-    torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-    if scaler is not None:
-        scaler.step(optimizer)
-        scaler.update()
-    else:
-        optimizer.step()
-    scheduler.step()
-    optimizer.zero_grad(set_to_none=True)
+
+    stats["valid_turns"] = valid
+    if valid:
+        metrics = ("loss", "policy_loss", "kl", "ratio_mean", "clip_fraction")
+        stats.update({k: round(v, 6) for k, v in zip(metrics, (totals / valid).tolist())})
+    reason = apply_gradients(optimizer, scheduler, scaler, valid=valid, divisor=len(turns))
     model.eval()
-    stats.update(
-        {
-            "updated": True,
-            "loss": round(total_loss / len(turns), 6),
-            "policy_loss": round(total_policy_loss / len(turns), 6),
-            "kl": round(total_kl / len(turns), 6),
-            "ratio_mean": round(total_ratio / len(turns), 6),
-            "clip_fraction": round(total_clip / len(turns), 6),
-            "parse_rate": round(parse_rate, 4),
-        }
-    )
+    stats["updated"] = reason is None
+    if reason:
+        stats["skip_reason"] = reason
     return stats
+
+
+@contextmanager
+def rollout_directory(directory: str, *, keep: bool) -> Iterator[Path]:
+    """Only remove scratch space created for this invocation."""
+    parent = Path(directory) if directory else None
+    if parent is not None:
+        parent.mkdir(parents=True, exist_ok=True)
+    if keep:
+        yield parent if parent is not None else Path(tempfile.mkdtemp(prefix="openskydive_grpo_"))
+    else:
+        with tempfile.TemporaryDirectory(prefix="openskydive_grpo_", dir=parent) as scratch:
+            yield Path(scratch)
 
 
 async def train(args: argparse.Namespace) -> int:
@@ -465,11 +456,13 @@ async def train(args: argparse.Namespace) -> int:
     if not tasks:
         fail("no RL tasks available")
         return 2
-    if args.tasks_per_iter > len(tasks):
-        pass  # tasks can be revisited across iterations with fresh rollouts
+    with rollout_directory(args.work_dir, keep=args.keep_work_dir) as work_dir:
+        return await _train(args, tasks, work_dir, device, dtype)
 
-    work_dir = Path(args.work_dir) if args.work_dir else Path(tempfile.mkdtemp(prefix="openskydive_grpo_"))
-    work_dir.mkdir(parents=True, exist_ok=True)
+
+async def _train(
+    args: argparse.Namespace, tasks: list[EnvTask], work_dir: Path, device: Any, dtype: Any
+) -> int:
     (work_dir / "images").mkdir(parents=True, exist_ok=True)
     image_cache: dict[str, str] = {}
 
@@ -556,7 +549,7 @@ async def train(args: argparse.Namespace) -> int:
     all_rewards: list[float] = []
     all_success: list[bool] = []
     iteration_rows: list[dict[str, Any]] = []
-    global_turns = 0
+    global_turns = optimizer_steps = 0
     start = time.time()
 
     for iteration in range(int(args.iterations)):
@@ -606,7 +599,11 @@ async def train(args: argparse.Namespace) -> int:
             log("CUDA out of memory during GRPO update — clearing cache and returning")
             torch.cuda.empty_cache()
             return 3
-        global_turns += int(stats.get("turns", 0))
+        if stats["updated"]:
+            optimizer_steps += 1
+            global_turns += stats["valid_turns"]
+        else:
+            log(f"skipping optimizer and scheduler: {stats['skip_reason']}")
         el = time.time() - start
         row = {
             "iteration": iteration + 1,
@@ -643,7 +640,7 @@ async def train(args: argparse.Namespace) -> int:
     except Exception:  # noqa: BLE001
         pass
     summary = {
-        "status": "ok",
+        "status": "ok" if optimizer_steps else "no_updates",
         "stage": "grpo",
         "method": "deepseek-grpo",
         "base_model": args.model,
@@ -663,7 +660,7 @@ async def train(args: argparse.Namespace) -> int:
         "temperature": args.temperature,
         "max_new_tokens": args.max_new_tokens,
         "image_max_pixels": args.image_max_pixels,
-        "optimizer_steps": args.iterations,
+        "optimizer_steps": optimizer_steps,
         "update_turns": global_turns,
         "rollouts": len(all_success),
         "successes": sum(1 for x in all_success if x),
@@ -679,8 +676,6 @@ async def train(args: argparse.Namespace) -> int:
     }
     results_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     log(json.dumps({k: v for k, v in summary.items() if k != "iterations_log"}, ensure_ascii=False))
-    if not args.keep_work_dir:
-        shutil.rmtree(work_dir, ignore_errors=True)
     return 0
 
 
@@ -709,8 +704,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16")
     parser.add_argument("--image-max-pixels", type=int, default=65536)
     parser.add_argument("--load-in-4bit", action="store_true")
-    parser.add_argument("--work-dir", default="")
-    parser.add_argument("--keep-work-dir", action="store_true")
+    parser.add_argument("--work-dir", default="", help="Parent for per-run scratch space, or image root with --keep-work-dir")
+    parser.add_argument("--keep-work-dir", action="store_true", help="Keep rollout images after training")
     parser.add_argument("--output", default=str(TRAINING_DIR / "outputs" / "qwen25-omni-3b-grpo"))
     parser.add_argument("--results", default=str(TRAINING_DIR / "results" / "grpo_train_summary.json"))
     parser.add_argument(

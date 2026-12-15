@@ -148,17 +148,17 @@ def rescale_action_to_screen(action: Action, from_size: tuple[int, int], to_size
     sx = float(tw) / float(fw)
     sy = float(th) / float(fh)
 
-    def _scale(value: int | None, extent: int) -> int | None:
+    def _scale(value: int | None, extent: int, factor: float) -> int | None:
         if value is None:
             return None
-        return max(0, min(extent - 1, int(round(float(value) * (sx if extent == tw else sy)))))
+        return max(0, min(extent - 1, round(value * factor)))
 
     scaled = replace(
         action,
-        x=_scale(action.x, tw) if action.x is not None else None,
-        y=_scale(action.y, th) if action.y is not None else None,
-        to_x=_scale(action.to_x, tw) if action.to_x is not None else None,
-        to_y=_scale(action.to_y, th) if action.to_y is not None else None,
+        x=_scale(action.x, tw, sx),
+        y=_scale(action.y, th, sy),
+        to_x=_scale(action.to_x, tw, sx),
+        to_y=_scale(action.to_y, th, sy),
     )
     if action.path:
         scaled.path = [
@@ -323,6 +323,15 @@ def normalize_action(raw: dict[str, Any], width: int | None = None, height: int 
         action.to_y = opt_int("to_y", "end_y", "y2", "target_y")
         if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
             raise ActionError("drag requires x, y, to_x and to_y")
+        path = data.get("path")
+        if path is not None:
+            if not isinstance(path, list) or not 2 <= len(path) <= 64:
+                raise ActionError("drag.path must contain 2..64 points")
+            action.path = []
+            for i, pt in enumerate(path):
+                if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                    raise ActionError(f"drag.path[{i}] must be [x, y]")
+                action.path.append([_coerce_int(pt[0], f"path[{i}].x"), _coerce_int(pt[1], f"path[{i}].y")])
 
     if raw_type in {"click", "double_click", "right_click", "move"}:
         if action.x is None or action.y is None:
@@ -389,6 +398,8 @@ def normalize_action(raw: dict[str, Any], width: int | None = None, height: int 
         action.y = clamp_y(action.y)
         action.to_x = clamp_x(action.to_x)
         action.to_y = clamp_y(action.to_y)
+        if action.path:
+            action.path = [[clamp_x(x), clamp_y(y)] for x, y in action.path]
 
     return action
 

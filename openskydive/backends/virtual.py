@@ -29,6 +29,7 @@ WIN_B = WIN_Y + WIN_H
 SIDEBAR_W = 190
 
 APPS = ["notes", "files", "messages", "photos", "browser"]
+INITIAL_FILES = ("roadmap.md", "expenses.csv", "photo.png", "notes.txt")
 APP_TITLES = {"notes": "Notes", "files": "Files", "messages": "Messages", "photos": "Photos", "browser": "Browser"}
 APP_COLORS = {
     "notes": (245, 158, 11),
@@ -208,7 +209,7 @@ class VirtualDesktop:
     active_app: str | None = None
     focus: str | None = None
     notes_text: str = ""
-    files: list[str] = field(default_factory=lambda: ["roadmap.md", "expenses.csv", "photo.png", "notes.txt"])
+    files: list[str] = field(default_factory=lambda: list(INITIAL_FILES))
     selected_file: str | None = None
     messages: list[str] = field(default_factory=list)
     draft: str = ""

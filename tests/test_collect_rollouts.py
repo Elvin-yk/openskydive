@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
@@ -64,6 +65,57 @@ def rl_categories():
     from rl_env import TASK_CATEGORIES
 
     return TASK_CATEGORIES
+
+
+def test_collection_respects_limits_and_does_not_substitute_a_missing_suite(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        collect_rollouts.load_tasks(tmp_path / "missing", n_tasks=6, seed=0, max_steps=8)
+
+    async def scenario():
+        task = generate_tasks(1, max_steps=8)[0]
+        result = await collect_rollouts.collect_rollouts(
+            [task], collect_rollouts.ScriptedPolicy(), out_dir=tmp_path, max_steps=1,
+        )
+        row = result["rollouts"][0]
+        assert row["steps_count"] == 1 and not row["success"]
+        assert row["termination"] == "max_steps"
+
+    asyncio.run(scenario())
+
+
+def test_scripted_expert_keeps_payload_and_action_consistent(tmp_path):
+    async def scenario():
+        text = "Send at 10:30 and delete the old draft."
+        tasks = [
+            EnvTask("n", f"在笔记里写下：{text}", "notes", "notes_exact", {"text": text}),
+            EnvTask("m", "Send a message: Star the repo", "message", "message_exact", {"text": "Star the repo"}),
+            EnvTask("a", "Open Files", "open_app", "app_open", {"app": "files"}),
+        ]
+        result = await collect_rollouts.collect_rollouts(tasks, collect_rollouts.ScriptedPolicy(), out_dir=tmp_path)
+        assert result["meta"]["successes"] == 3
+        for row in result["rollouts"]:
+            for step in row["steps"]:
+                assert json.loads(step["raw_output"])["action"] == step["action"]
+
+    asyncio.run(scenario())
+
+
+def test_sft_skips_failed_actions_and_groups_repeated_instructions(tmp_path):
+    Image.new("RGB", (32, 24)).save(tmp_path / "screen.jpg")
+    bad = dict(step=1, image="screen.jpg", action_ok=False, action={"type": "invalid"})
+    good = dict(step=2, image="screen.jpg", action_ok=True, action={"type": "type", "text": "hello"},
+                history=[{"describe": "bad action", "ok": False}])
+    rows = [dict(task="Write a note: hello", task_id=tid, rollout_id=tid + "-g0",
+                 success=True, screen_size=[32, 24], steps=[bad, good]) for tid in ("a", "b", "c", "d")]
+    out = tmp_path / "sft"
+    meta = collect_rollouts.export_sft_dataset(rows, rollouts_dir=tmp_path, out_dir=out, eval_ratio=0.5)
+    assert meta["skipped_failed_actions"] == 4
+    assert sorted([meta["train_records"], meta["eval_records"]]) == [0, 4]
+    assert not check_dataset(out, strict_splits=True)[1]
+    for split in ("train", "eval"):
+        for line in (out / f"{split}.jsonl").read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            assert record["step"] == 2 and "FAILED" in record["history"][0]
 
 
 def test_extract_preference_pairs_from_same_state():
@@ -151,15 +203,23 @@ def test_provider_policy_compact_parse_and_temperature():
                 api_key="local",
                 fmt="compact",
                 temperature=0.7,
+                max_tokens=48,
             )
             try:
                 action, raw = await policy.act(obs, task)
+                next_obs, _, _, _ = await env.step(action)
+                next_obs["prev_screen"] = obs["screen"]
+                await policy.act(next_obs, task)
             finally:
                 await policy.aclose()
             assert action == {"type": "click", "x": 76, "y": 124, "label": "Notes app icon"}
             assert "click 76 124" in raw
             body = seen[0]
             assert body["temperature"] == 0.7
+            assert body["max_tokens"] == 48
+            second_blocks = seen[1]["messages"][1]["content"]
+            assert sum(b.get("type") == "image_url" for b in second_blocks) == 2
+            assert "previous observation" in next(b["text"] for b in second_blocks if b.get("type") == "text")
             assert body["model"] == "local-omni"
             user_blocks = body["messages"][1]["content"]
             text = "".join(b.get("text", "") for b in user_blocks if b.get("type") == "text")

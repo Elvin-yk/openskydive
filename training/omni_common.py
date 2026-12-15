@@ -103,6 +103,18 @@ def strip_click_labels(target: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def without_grounding_label(record: dict[str, Any]) -> dict[str, Any]:
+    """Drop the answer label only for boxed, single-click training targets."""
+    bbox = record.get("bbox")
+    if record.get("target_kind", "single") != "single" or not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return record
+    target = record["target"]
+    action = target.get("action") or {}
+    if str(action.get("type") or "").lower() not in _CLICK_TARGET_TYPES or not action.get("label"):
+        return record
+    return {**record, "target": strip_click_labels(target)}
+
+
 def build_messages(
     record: dict[str, Any],
     dataset_dir: str | Path,

@@ -14,6 +14,7 @@ from PIL import Image
 from openskydive.actions import (
     Action,
     model_screen_size,
+    parse_plan,
     rescale_action_to_screen,
 )
 from openskydive.agent import AgentEngine
@@ -95,6 +96,17 @@ def test_prompts_and_openai_payload_use_model_frame_for_4k():
     raw = base64.b64decode(image_block["image_url"]["url"].split(",", 1)[1])
     with Image.open(io.BytesIO(raw)) as im:
         assert im.size == (1280, 720)
+
+
+def test_square_desktop_and_drag_path_use_independent_axis_scales():
+    # The encoded aspect ratio may differ slightly due to rounding.
+    raw = '{"type":"drag","x":500,"y":499,"to_x":750,"to_y":998,"path":[[500,499],[750,998]]}'
+    action = parse_plan(raw, 1000, 998).action
+    assert action.path == [[500, 499], [750, 997]]
+    scaled = rescale_action_to_screen(action, (1000, 998), (2000, 2000))
+    assert (scaled.x, scaled.y, scaled.to_x, scaled.to_y) == (1000, 1000, 1500, 1998)
+    assert scaled.path == [[1000, 1000], [1500, 1998]]
+    assert action.path == [[500, 499], [750, 997]]
 
 
 class FakeInner(Provider):

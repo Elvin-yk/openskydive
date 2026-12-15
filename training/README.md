@@ -369,9 +369,8 @@ Key entry points:
   (100K), `v3_7b_qlora.json` (60K).
 - `training/train_lora.py --stage midtrain|sft|rft` — mid-training / SFT /
   reward-weighted rejection-sampling post-training (`--reward-weighting` uses
-  `rl_total_reward` from rollouts). `--drop-click-labels` removes click labels
-  from compact grounding targets so loss concentrates on x/y coordinates
-  (coordinate-focused grounding; avoids the label-copy shortcut).
+  `rl_total_reward` from rollouts). See the grounding options below for
+  coordinate-focused training.
 - `training/rl_env.py` — verifiable virtual-desktop RL environment
   (`reset/step`, task generators, programmatic rewards, `--export` tasks,
   `--smoke` scripted expert check).
@@ -388,12 +387,89 @@ Key entry points:
 - `training/distill_teacher.py --votes N --vote-threshold T` — teacher
   self-consistency filter for high-quality distillation labels.
 
+Build a demo from the bundled data without downloading any external sources.
+The checked-in sample yields 457 training records and 139 evaluation records.
+
+```bash
+python training/build_mix.py --recipe training/mix_recipes/v3_local_demo.json --out training/data/mixed_v3_demo
+python training/check_dataset.py --strict-splits training/data/mixed_v3_demo
+```
+
+The checker reports `input_overlap` for identical training prompts plus identical
+media bytes, including previous frames and audio. IDs, filenames and teacher
+answers do not affect this comparison. Re-encoded and near-duplicate media
+need a separate review. Use `--strict-splits` to fail on a match. The mixer
+always runs this check and excludes the whole training task when it shares an
+input with any source's evaluation set or an evaluation task ID in its own source.
+
+The larger recipes specify targets. Check `shortfall`, each source's `missing`
+and `achieved_ratio`, and `filtered.excluded_eval_overlap` in `meta.json` before
+training. Missing sources redistribute their budget. An omitted weight defaults
+to 1 and an explicit zero reserves the source for evaluation only. Rebuilds
+validate a staged copy before replacing a generated mix. Use a dedicated
+output directory. GRPO deletes only its temporary subdirectory under
+`--work-dir` unless you request persistent images with `--keep-work-dir`.
+
 ```bash
 python training/build_mix.py --recipe training/mix_recipes/v3_l2_3b_pilot.json   --out training/data/mixed_v3_pilot
 python training/rl_env.py --export training/data/rl_tasks_v3.jsonl --n 256 --seed 7
 python training/collect_rollouts.py --policy scripted --n-tasks 6 --seed 3   --out-dir training/data/rl_rollouts_demo --sft-out training/data/rl_sft_demo
 python training/train_grpo.py --help
 ```
+
+Both collectors load the requested `--tasks` JSONL file and fail on missing,
+empty or duplicate task IDs. Omit the file to generate seeded tasks. The
+smaller of the task budget and the command-line step limit applies. In the
+unattended environment, a premature `done` or `ask` ends the episode without a
+success reward. `rl_env.py --smoke` exits nonzero if any category fails.
+
+Provider rollouts include the previous observation from step two onward.
+Use `collect_rollouts.py --max-tokens N` to bound each provider response.
+SFT export keeps failed actions in the history of later steps and skips them
+as targets. With `--sft-eval-ratio`, identical instructions stay in one split,
+including repeated tasks generated with different seeds.
+
+The GRPO summary counts actual `optimizer_steps` and `update_turns` separately
+from requested iterations. Skipped iterations record `skip_reason` in the log
+and leave the learning-rate schedule unchanged. A run with no updates reports
+`status: no_updates`.
+
+LoRA encodes records as they are used. A short `--max-steps` run can stop
+without encoding the rest of the dataset. Multi-epoch runs cache up to 128
+encoded samples in CPU memory by default. Set `--encoding-cache-size 0` to
+disable the cache, or increase it for a small dataset that fits in memory.
+Each epoch ends with a correctly averaged update for any remaining records.
+The summary reports `samples_encoded`, `encoding_cache_hits`, `optimizer_steps`
+and `skipped_updates`.
+
+In `eval_real_l2.py`, parse failures and out-of-frame predictions count as
+misses. Click tolerance and bounding-box margin are measured in the target
+screen's pixels after mapping predictions back from the provider frame.
+Location hits are independent of left, right or double click. Check
+`type_accuracy` and `exact_rate` for action correctness.
+
+### Grounding label ablation
+
+Use `--drop-click-labels` to reproduce the full label-removal setting in
+[the 262K experiment](../docs/V3_EXPERIMENTS.md). This removes labels from
+all click targets, including unboxed examples and clicks inside chunks.
+That run recorded 7/120 bounding-box hits and 221 ms mean latency, compared
+with 8/120 and 259 ms for the 262K run with labels.
+
+Use `--compact --drop-grounding-labels` for a controlled comparison with
+standard compact SFT. For a single click with a bounding box, the assistant
+target changes from `click 50 40 Save` to `click 50 40`. The instruction,
+source files, unboxed clicks and action chunks stay unchanged. The training
+summary includes `grounding_labels_dropped`. Choose separate output paths
+for the two runs and keep the seed, dataset, training budget and evaluation
+subset fixed.
+
+In the 20 saved [GroundCUA focus examples](results/v3_eval_groundcua_focus_strat120.json),
+19 predictions reproduced the target label exactly, while zero hit the
+bounding box. The aggregate result on all 120 examples was 4 hits. These
+examples motivate the narrower ablation. Its effect on latency and accuracy
+still requires paired training and evaluation. Both options are off by default
+and mutually exclusive.
 
 ---
 

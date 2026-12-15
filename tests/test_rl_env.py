@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRAINING_DIR = REPO_ROOT / "training"
 for _path in (REPO_ROOT, TRAINING_DIR):
@@ -29,6 +31,48 @@ def test_generate_tasks_is_deterministic_and_diverse():
     assert all(t.max_steps >= 6 for t in a)
     c = rl_env.generate_tasks(12, seed=6, max_steps=7)
     assert [t.instruction for t in a] != [t.instruction for t in c]
+
+
+def test_generated_tasks_respect_budget_and_random_access():
+    tasks = rl_env.generate_tasks(6, seed=11, max_steps=1)
+    assert [t.max_steps for t in tasks] == [1] * 6
+    assert rl_env.generate_tasks(0) == []
+
+    async def scenario():
+        env = rl_env.VerifiableDesktopEnv(max_steps=1)
+        obs = await env.reset(seed=11, task_index=3)
+        assert obs["task_id"] == tasks[3].task_id
+        external = rl_env.generate_tasks(1, max_steps=6)[0]
+        obs = await env.reset(external)
+        assert obs["metadata"]["env"]["max_steps"] == 1 and external.max_steps == 6
+        _, _, done, info = await env.step({"type": "invalid"})
+        assert done and info["termination"] == "max_steps"
+        for kind in ("done", "ask"):
+            env = rl_env.VerifiableDesktopEnv()
+            await env.reset(external)
+            _, reward, done, info = await env.step({"type": kind, "text": "Finished?"})
+            assert done and reward < 0 and not info["success"] and info["termination"] == kind
+            _, reward, done, info = await env.step({"type": "type", "text": "too late"})
+            assert done and reward == 0.0 and info["error"] == "already_done"
+
+    asyncio.run(scenario())
+
+
+def test_verifier_rejects_missing_targets_and_collateral_effects():
+    desktop = rl_env.VirtualDesktop()
+    task = rl_env.EnvTask("d", "Delete file", "delete", "file_deleted", {"file": "missing"})
+    assert not rl_env.verify_desktop(task, desktop)[0]
+    task.params["file"] = "notes.txt"
+    desktop.files.remove("photo.png")
+    desktop.files.remove("notes.txt")
+    assert not rl_env.verify_desktop(task, desktop)[0]
+    task = rl_env.EnvTask("n", "Write note", "notes", "notes_exact")
+    assert not rl_env.verify_desktop(task, desktop)[0]
+    task = rl_env.EnvTask("m", "Send message", "message", "message_exact", {"text": "ok"})
+    desktop.messages = ["wrong", "ok"]
+    assert not rl_env.verify_desktop(task, desktop)[0]
+    with pytest.raises(ValueError, match="max_steps"):
+        rl_env.VerifiableDesktopEnv(max_steps=0)
 
 
 def test_env_notes_success_and_invalid_action_penalty():
@@ -205,3 +249,8 @@ def test_export_tasks_jsonl_and_smoke_cli(tmp_path, capsys):
     result = json.loads(out.read_text(encoding="utf-8"))
     assert len(result["episodes"]) >= 6
     assert all(e["success"] for e in result["episodes"])
+
+
+def test_smoke_cli_reports_unsolved_tasks(monkeypatch):
+    monkeypatch.setattr(rl_env.VirtualDesktop, "render", lambda self: rl_env.Image.new("RGB", (1, 1)))
+    assert rl_env.main(["--smoke", "--max-steps", "1"]) == 1

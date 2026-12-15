@@ -187,7 +187,7 @@ def _parse_int(tok: str) -> int:
         raise ActionError(f"expected a number, got {tok!r}") from exc
 
 
-def _parse_line(line: str, width: int, height: int) -> Action | None:
+def _parse_line(line: str, width: int | None, height: int | None) -> Action | None:
     raw = line.strip()
     if not raw:
         return None
@@ -282,8 +282,8 @@ def _parse_line(line: str, width: int, height: int) -> Action | None:
     raise ActionError(f"unsupported compact command {cmd!r}")
 
 
-def parse_compact_commands(text: str, width: int = 1280, height: int = 800) -> list[Action]:
-    """Parse compact command lines into OpenSkydive Actions (tolerant)."""
+def parse_compact_commands(text: str, width: int | None = 1280, height: int | None = 800) -> list[Action]:
+    """Parse compact commands. Pass None for both extents to inspect unclamped coordinates."""
     if not isinstance(text, str) or not text.strip():
         raise ActionError("empty compact output")
     actions: list[Action] = []
