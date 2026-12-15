@@ -8,6 +8,23 @@ from dataclasses import is_dataclass, replace
 from typing import Any
 
 
+def omni_image_token_id(processor: Any, config: Any) -> int:
+    """Find the actual Omni image placeholder on legacy and current layouts."""
+    for source, name in (
+        (processor, "image_token_id"), (config, "image_token_id"), (config, "image_token_index"),
+    ):
+        value = getattr(source, name, None)
+        if isinstance(value, int) and value >= 0:
+            return value
+    tokenizer = getattr(processor, "tokenizer", None)
+    token = getattr(processor, "image_token", None)
+    if tokenizer is not None and token:
+        value = tokenizer.convert_tokens_to_ids(token)
+        if isinstance(value, int) and value >= 0 and value != getattr(tokenizer, "unk_token_id", None):
+            return value
+    raise ValueError("Omni processor and model config do not define an image token")
+
+
 def configure_image_pixels(processor: Any, max_pixels: int) -> None:
     """Apply the Qwen pixel budget to both current and legacy processor layouts."""
     if max_pixels == 0:

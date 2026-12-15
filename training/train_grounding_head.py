@@ -46,7 +46,7 @@ for _p in (REPO_ROOT, TRAINING_DIR):
         sys.path.insert(0, str(_p))
 
 from omni_common import build_messages, canonical_grounding_record  # noqa: E402
-from openskydive.omni_images import configure_image_pixels  # noqa: E402
+from openskydive.omni_images import configure_image_pixels, omni_image_token_id  # noqa: E402
 
 try:
     import torch
@@ -59,6 +59,7 @@ try:
         extract_prompt_features,
         make_head,
         point_hit,
+        prepare_grounding_backbone,
         spatial_loss,
     )
 except Exception as _exc:  # noqa: BLE001
@@ -180,7 +181,7 @@ def _cache_key(records: list[dict[str, Any]], data_dir: Path, model: str, max_pi
         digest.update(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8") + b"\n")
 
     model_dir = Path(model)
-    add(["omni-last-v1-text-prefix", SHARD_SIZE, max_pixels, str(model), int(text_max_tokens), bool(use_prefix_cache)])
+    add(["omni-last-v2-visual-prefix", SHARD_SIZE, max_pixels, str(model), int(text_max_tokens), bool(use_prefix_cache)])
     if model_dir.is_dir():
         add(str(model_dir.resolve()))
         for path in sorted(model_dir.iterdir()):
@@ -260,7 +261,7 @@ def _split_features(valid: list[dict[str, Any]], data_dir: Path, features_dir: P
     shard_size = SHARD_SIZE
     total = len(valid)
     merge_size = int(model.config.vision_config.spatial_merge_size)
-    image_id = int(processor.image_token_id)
+    image_id = omni_image_token_id(processor, model.config)
     prefix_state: dict[str, Any] = {}
     t0 = time.time()
     monitor.update(stage=f"extract:{split_name}", split=split_name, done=0, total=total,
@@ -515,9 +516,11 @@ def train_head(args: argparse.Namespace) -> int:
             log(f"loading backbone {args.model} for extraction ...")
             processor = Qwen2_5OmniProcessor.from_pretrained(args.model)
             configure_image_pixels(processor, int(args.image_max_pixels))
-            model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+            thinker = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
                 args.model, torch_dtype=torch.bfloat16, attn_implementation="sdpa", low_cpu_mem_usage=True
-            ).to(device).eval()
+            )
+            model = prepare_grounding_backbone(thinker).to(device)
+            del thinker
             for name in missing:
                 _split_features(
                     splits[name], data_dir, folders[name], model=model, processor=processor,

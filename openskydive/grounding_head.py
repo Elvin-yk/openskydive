@@ -80,6 +80,33 @@ def post_image_tokens(
     return hidden.index_select(1, keep_idx)
 
 
+def _vision_core(thinker: Any) -> Any:
+    # On some releases .model is the text decoder and accepts unused pixel
+    # arguments via **kwargs. Only descend into an actual multimodal model.
+    nested = getattr(thinker, "model", None)
+    return nested if callable(getattr(nested, "get_image_features", None)) else thinker
+
+
+def prepare_grounding_backbone(thinker: Any) -> Any:
+    """Consume a private, freshly loaded Thinker for feature extraction only.
+
+    The returned module cannot generate text. Never use a shared planner here.
+    Newer releases provide a multimodal backbone without a vocabulary head.
+    Older Thinkers fuse the image in the generation wrapper, so keep that
+    wrapper and replace just its output projection before moving it to GPU.
+    """
+    core = _vision_core(thinker)
+    if core is thinker and isinstance(getattr(core, "lm_head", None), nn.Linear):
+        core.lm_head = nn.Identity()
+    return core.eval()
+
+
+def _prompt_forward(base: Any, **kwargs: Any) -> tuple[Any, torch.Tensor]:
+    direct = isinstance(getattr(base, "lm_head", None), nn.Identity)
+    out = base(**kwargs, return_dict=True, output_hidden_states=not direct)
+    return out, out.logits if direct else out.hidden_states[-1]
+
+
 def extract_prompt_features(
     thinker: Any,
     enc: dict[str, Any],
@@ -91,115 +118,80 @@ def extract_prompt_features(
     image_key: str | None = None,
     prefix_state: dict[str, Any] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, tuple[int, int], torch.Tensor]:
-    """Run a Qwen2.5-Omni thinker prompt and return (query, patches, shape, text).
+    """Extract the query, current-frame patches, grid shape and instruction tokens.
 
-    Uses a shared visual prefix KV cache for repeated instructions on the same
-    screenshot.  In these prompts all image placeholders precede the instruction
-    text, so the image patch hidden states are identical across instructions and
-    the suffix can be evaluated against the cached visual prefix.  Numerically
-    this is equivalent within bf16 kernel rounding (query cosine > 0.9999).
-    Falls back to a full forward for multi-frame, audio, or malformed inputs.
+    Only split the prompt when a caller supplies a reusable state and frame
+    identity. The key must identify the processed image. Check the actual
+    prefix tokens too, since the same frame can have a different system prompt.
     """
-    base = getattr(thinker, "model", thinker)
+    base = _vision_core(thinker)
     ids = enc["input_ids"]
     grid = enc.get("image_grid_thw")
-    if ids.ndim != 2 or ids.size(0) != 1:
+    mask = enc.get("attention_mask")
+    if ids.ndim != 2 or ids.size(0) != 1 or (mask is not None and not mask.all()):
         raise ValueError("expected one unpadded prompt")
-    can_prefix = bool(
-        use_prefix_cache
-        and hasattr(base, "get_rope_index")
-        and grid is not None
-        and "input_features" not in enc
-        and "pixel_values" in enc
-        and len(grid.tolist()) == 1
+    if grid is None or enc.get("pixel_values") is None:
+        raise ValueError("grounding features require a screenshot and its grid")
+
+    def full():
+        _, hidden = _prompt_forward(base, **enc, use_cache=False)
+        query, patches, shape = current_frame(hidden, ids, grid, image_id, merge_size)
+        text = post_image_tokens(hidden, ids, image_id, max_tokens=int(text_max_tokens))
+        return query, patches, shape, text
+
+    if (
+        not use_prefix_cache or prefix_state is None or image_key is None
+        or not callable(getattr(base, "get_rope_index", None)) or len(grid) != 1
+        or enc.get("input_features") is not None or enc.get("pixel_values_videos") is not None
+    ):
+        return full()
+
+    sizes = grid.tolist()
+    frames, height, width = sizes[0]
+    if frames != 1 or min(height, width) <= 0 or height % merge_size or width % merge_size:
+        return full()
+    shape = height // merge_size, width // merge_size
+    indexes = torch.where(ids[0] == image_id)[0]
+    if indexes.numel() != shape[0] * shape[1]:
+        raise ValueError("image placeholder count disagrees with processor grid")
+    prefix_len = int(indexes[-1]) + 1
+    if prefix_len >= ids.size(1):
+        raise ValueError("expected prompt token after the image")
+
+    mask = torch.ones_like(ids) if mask is None else mask
+    positions, _ = base.get_rope_index(ids, grid, None, mask, False, None, None)
+    prefix_ids = ids[:, :prefix_len]
+    key = (id(base), str(image_key), shape, ids.device)
+    entry = prefix_state.get("entry")
+    if entry is None or entry.get("key") != key or not torch.equal(entry["ids"], prefix_ids):
+        prefix_state.clear()
+        prefix, hidden = _prompt_forward(
+            base, input_ids=prefix_ids, attention_mask=mask[:, :prefix_len],
+            position_ids=positions[:, :, :prefix_len], pixel_values=enc["pixel_values"],
+            image_grid_thw=grid, use_cache=True,
+        )
+        # Both cache APIs occur within Transformers 5.x. Follow the actual
+        # return field so the older decoder never silently drops the prefix.
+        arg = "cache" if getattr(prefix, "cache", None) is not None else "past_key_values"
+        cache = getattr(prefix, arg, None)
+        if cache is None:
+            return full()
+        entry = {
+            "key": key, "ids": prefix_ids.clone(), "patches": hidden.index_select(1, indexes),
+            "cache": cache, "arg": arg,
+        }
+        prefix_state["entry"] = entry
+        del prefix, hidden
+
+    # The decoder may append suffix states to its input cache. Isolate each
+    # instruction, and give it the attention mask for the whole sequence.
+    _, hidden = _prompt_forward(
+        base, input_ids=ids[:, prefix_len:], attention_mask=mask,
+        position_ids=positions[:, :, prefix_len:], use_cache=False,
+        **{entry["arg"]: deepcopy(entry["cache"])},
     )
-    if can_prefix:
-        sizes = grid.tolist()
-        if sizes and sizes[0][0] == 1 and min(sizes[0][1], sizes[0][2]) > 0:
-            _, h, w = sizes[0]
-            if h % merge_size == 0 and w % merge_size == 0:
-                rows, cols = h // merge_size, w // merge_size
-                indexes = torch.where(ids[0] == image_id)[0]
-                if indexes.numel() == rows * cols and indexes.numel() > 0:
-                    mask = enc.get("attention_mask")
-                    if mask is None:
-                        mask = torch.ones_like(ids)
-                    positions, _ = base.get_rope_index(ids, grid, None, mask, False, None, None)
-                    last_img = int(indexes[-1])
-                    prefix_len = last_img + 1
-                    if prefix_len < ids.size(1):
-                        try:
-                            from transformers import __version__ as _tf_version
-                            _tf_major = int(str(_tf_version).split(".")[0])
-                        except Exception:
-                            _tf_major = 5
-                        state = prefix_state if prefix_state is not None else {}
-                        key = str(image_key) if image_key is not None else None
-                        cached = state.get("entry") if key is not None else None
-                        if (
-                            cached is not None
-                            and cached.get("key") == key
-                            and cached.get("prefix_len") == prefix_len
-                            and tuple(cached.get("shape")) == (rows, cols)
-                            and cached.get("grid") == sizes
-                        ):
-                            patches = cached["patches"]
-                            prefix_cache = cached["cache"]
-                        else:
-                            prefix = base(
-                                input_ids=ids[:, :prefix_len],
-                                attention_mask=mask[:, :prefix_len],
-                                position_ids=positions[:, :, :prefix_len],
-                                pixel_values=enc["pixel_values"],
-                                image_grid_thw=grid,
-                                use_cache=True,
-                                output_hidden_states=True,
-                            )
-                            prefix_hidden = prefix.hidden_states[-1]
-                            patches = prefix_hidden.index_select(1, indexes[-rows * cols:])
-                            prefix_cache = getattr(prefix, "cache", None)
-                            if prefix_cache is None:
-                                prefix_cache = getattr(prefix, "past_key_values", None)
-                            if prefix_cache is None:
-                                raise RuntimeError("thinker forward did not return a KV cache")
-                            if key is not None:
-                                # Drop any previous entry before storing the new one.
-                                state.clear()
-                                state["entry"] = {
-                                    "key": key,
-                                    "prefix_len": prefix_len,
-                                    "shape": (rows, cols),
-                                    "grid": sizes,
-                                    "patches": patches,
-                                    "cache": prefix_cache,
-                                }
-                            del prefix, prefix_hidden
-                        suffix_ids = ids[:, prefix_len:]
-                        suffix_positions = positions[:, :, prefix_len:]
-                        cache = deepcopy(prefix_cache)
-                        suffix_kwargs = dict(
-                            input_ids=suffix_ids,
-                            position_ids=suffix_positions,
-                            use_cache=False,
-                            output_hidden_states=True,
-                        )
-                        if _tf_major >= 5:
-                            suffix_kwargs["cache"] = cache
-                        else:
-                            suffix_kwargs["past_key_values"] = cache
-                        suffix = base(**suffix_kwargs)
-                        hidden = suffix.hidden_states[-1]
-                        query = hidden[:, -1]
-                        text = hidden
-                        if text_max_tokens and text.size(1) > int(text_max_tokens):
-                            text = text[:, -int(text_max_tokens):]
-                        del cache, suffix
-                        return query, patches, (rows, cols), text
-    out = base(**enc, output_hidden_states=True, use_cache=False)
-    hidden = out.hidden_states[-1]
-    query, patches, shape = current_frame(hidden, ids, grid, image_id, merge_size)
-    text = post_image_tokens(hidden, ids, image_id, max_tokens=int(text_max_tokens))
-    return query, patches, shape, text
+    text = hidden[:, -int(text_max_tokens):] if text_max_tokens else hidden
+    return hidden[:, -1], entry["patches"], shape, text
 
 
 def cells(rows: int, cols: int, device: torch.device) -> torch.Tensor:

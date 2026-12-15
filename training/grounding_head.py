@@ -16,6 +16,7 @@ from openskydive.grounding_head import (  # noqa: F401
     make_head,
     point_hit,
     post_image_tokens,
+    prepare_grounding_backbone,
     spatial_loss,
 )
 
@@ -35,5 +36,6 @@ __all__ = [
     "make_head",
     "point_hit",
     "post_image_tokens",
+    "prepare_grounding_backbone",
     "spatial_loss",
 ]

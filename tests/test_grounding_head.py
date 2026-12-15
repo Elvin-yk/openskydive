@@ -13,6 +13,78 @@ if str(TRAINING_DIR) not in sys.path:
     sys.path.insert(0, str(TRAINING_DIR))
 
 
+@pytest.mark.parametrize("nested,cache_name", [(False, "past_key_values"), (True, "cache")])
+def test_grounding_features_use_visual_backbone_and_reuse_only_matching_prefixes(nested, cache_name):
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    import grounding_head as gh
+
+    class Vision(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.images = 0
+            if not nested:
+                # On the legacy Thinker this is the text-only decoder.
+                self.model = torch.nn.Identity()
+                self.lm_head = torch.nn.Linear(1, 23)
+
+        def get_image_features(self, pixels):
+            self.images += 1
+            return pixels.float().sum()
+
+        def get_rope_index(self, ids, *args):
+            return torch.arange(ids.size(1)).view(1, 1, -1).expand(3, -1, -1), None
+
+        def forward(self, input_ids, attention_mask, pixel_values=None, **kwargs):
+            if pixel_values is not None:
+                base = self.get_image_features(pixel_values) + input_ids[0, 0]
+            else:
+                state = kwargs[cache_name]
+                assert state["used"] is False
+                state["used"] = True
+                base = state["base"]
+                assert attention_mask.shape == (1, 5)
+            hidden = input_ids.unsqueeze(-1).float() + base
+            result = SimpleNamespace(hidden_states=[hidden], logits=hidden)
+            if kwargs["use_cache"]:
+                setattr(result, cache_name, {"base": base, "used": False})
+            return result
+
+    visual = Vision()
+    wrapper = SimpleNamespace(model=visual) if nested else visual
+    model = gh.prepare_grounding_backbone(wrapper)
+    assert model is visual and not model.training
+    if not nested:
+        assert isinstance(model.lm_head, torch.nn.Identity)
+    state = {}
+
+    def extract(prefix=1, suffix=5, frame="a", value=8, use_cache=True):
+        enc = {
+            "input_ids": torch.tensor([[prefix, 9, 9, 2, suffix]]),
+            "attention_mask": torch.ones((1, 5)),
+            "image_grid_thw": torch.tensor([[1, 2, 4]]),
+            "pixel_values": torch.tensor([[value]]),
+        }
+        return gh.extract_prompt_features(
+            model, enc, image_id=9, merge_size=2, text_max_tokens=1,
+            image_key=frame, prefix_state=state, use_prefix_cache=use_cache,
+        )
+
+    q, p, shape, text = extract()
+    assert q.item() == 14 and text.item() == 14 and shape == (1, 2)
+    assert p[0, :, 0].tolist() == [18, 18]
+    assert extract(suffix=6)[0].item() == 15
+    assert extract(suffix=7)[0].item() == 16 and visual.images == 1
+    assert extract(prefix=3)[0].item() == 16 and visual.images == 2
+    assert extract(prefix=3, frame="b", value=2)[0].item() == 10 and visual.images == 3
+    uncached = extract(use_cache=False)
+    assert visual.images == 4
+    torch.testing.assert_close(uncached[0], q)
+    torch.testing.assert_close(uncached[1], p)
+    torch.testing.assert_close(uncached[3], text)
+
+
 def test_grounding_head_targets_decode_and_loss_are_geometrically_consistent():
     torch = pytest.importorskip("torch")
     import grounding_head as gh
@@ -221,9 +293,39 @@ def test_grounding_provider_counts_prompt_tokens_without_fake_decoding():
     provider._model = lambda **kw: SimpleNamespace(hidden_states=[torch.ones(1, 3, 4)])
     provider._head = lambda *a: (torch.zeros(1, 1), torch.full((1, 1, 2), 0.5))
     ctx = PlanContext(task="save", step=1, screen=Image.new("RGB", (100, 80)), screen_size=(100, 80))
+    with pytest.raises(ValueError, match="require a screenshot"):
+        provider._plan_json(ctx)
+    enc["pixel_values"] = torch.ones(4, 8)
     result = json.loads(provider._plan_json(ctx))
     assert (result["action"]["x"], result["action"]["y"]) == (50, 40)
     assert provider.last_usage == Usage(input_tokens=3, output_tokens=0, total_tokens=3)
+
+
+@pytest.mark.parametrize("stored,override,expected", [
+    (524288, None, 524288), (524288, 65536, 65536), (None, None, 262144),
+])
+def test_grounding_provider_uses_checkpoint_resolution(tmp_path, monkeypatch, stored, override, expected):
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    import openskydive.grounding_head as gh
+    from openskydive.providers.grounding_head import GroundingHeadProvider
+
+    path = tmp_path / "mock.pt"
+    ckpt = {"hidden_size": 4, "latent": 4, "state_dict": gh.make_head("v1", 4, latent=4).state_dict()}
+    if stored is not None:
+        ckpt["image_max_pixels"] = stored
+    torch.save(ckpt, path)
+    proc = SimpleNamespace(image_processor=SimpleNamespace(max_pixels=100))
+    model = torch.nn.Identity()
+    model.config = SimpleNamespace(vision_config=SimpleNamespace(spatial_merge_size=2), image_token_index=42)
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(
+        Qwen2_5OmniProcessor=SimpleNamespace(from_pretrained=lambda path: proc),
+        Qwen2_5OmniThinkerForConditionalGeneration=SimpleNamespace(from_pretrained=lambda *a, **kw: model),
+    ))
+    provider = GroundingHeadProvider(head_path=str(path), device="cpu", image_max_pixels=override)
+    provider._load()
+    assert provider._image_id == 42 and proc.image_processor.max_pixels == expected
 
 
 def test_sharded_grounding_training_weights_short_batches_by_sample_count(tmp_path, monkeypatch):

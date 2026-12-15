@@ -22,11 +22,11 @@ for _p in (REPO_ROOT, TRAINING_DIR):
         sys.path.insert(0, str(_p))
 
 from omni_common import build_messages, canonical_grounding_record  # noqa: E402
-from openskydive.omni_images import configure_image_pixels  # noqa: E402
+from openskydive.omni_images import configure_image_pixels, omni_image_token_id  # noqa: E402
 
 try:
     import torch
-    from grounding_head import decode, extract_prompt_features, make_head, point_hit
+    from grounding_head import decode, extract_prompt_features, make_head, point_hit, prepare_grounding_backbone
     from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
@@ -78,11 +78,13 @@ def main(argv: list[str] | None = None) -> int:
     head.eval()
     processor = Qwen2_5OmniProcessor.from_pretrained(model_path)
     configure_image_pixels(processor, int(max_pixels))
-    model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+    thinker = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
         model_path, torch_dtype=torch.bfloat16, attn_implementation="sdpa", low_cpu_mem_usage=True
-    ).to(device).eval()
+    )
+    model = prepare_grounding_backbone(thinker).to(device)
+    del thinker
     merge_size = int(model.config.vision_config.spatial_merge_size)
-    image_id = int(processor.image_token_id)
+    image_id = omni_image_token_id(processor, model.config)
     latencies: list[float] = []
     hits = center_hits = strict_hits = 0
     errs: list[float] = []

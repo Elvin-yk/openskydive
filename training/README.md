@@ -345,6 +345,15 @@ Use a fresh cache after updating a remote model in place or changing the
 processor implementation. Old unkeyed shards are left intact. Run extraction
 once without `--skip-extract` to build a verified cache for them.
 
+Rebuild older visual prefix shards after upgrading. The cache key now uses
+`omni-last-v2-visual-prefix` because some Omni releases place a text-only
+decoder under `.model`. The extractor uses the multimodal module and the
+cache argument returned by that module. It only splits prompts when given
+both a reusable state and an image key. The dedicated feature loader discards
+the vocabulary projection, so keep the planner on a separate model instance.
+The standalone `GroundingHeadProvider` also uses the checkpoint pixel budget
+unless explicitly overridden. Older checkpoints without that field use 262144.
+
 For cached evaluation `bbox_hit` allows a four-pixel margin on each side.
 `strict_bbox_hit` uses the original box. `predicted_cell_center_bbox_hit`
 scores the center of the predicted cell. `grid_center_oracle_bbox_hit`

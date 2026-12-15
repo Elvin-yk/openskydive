@@ -590,6 +590,10 @@ class _LocalOmniRuntime:
             kwargs["audio"] = audio_list
         enc = self._processor(**kwargs)
         base = self._base_model
+        # The multimodal module moved inside the generation wrapper in newer
+        # Transformers. Keep the cached path available on both layouts.
+        if not callable(getattr(base, "get_placeholder_mask", None)):
+            base = getattr(base, "model", base)
         pixels, grid = enc.get("pixel_values"), enc.get("image_grid_thw")
         if image_bytes and (pixels is None or grid is None):
             raise ValueError("Omni processor omitted image pixels or grid")

@@ -6,7 +6,20 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from openskydive.omni_images import configure_image_pixels, image_grid_info
+from openskydive.omni_images import configure_image_pixels, image_grid_info, omni_image_token_id
+
+
+def test_image_token_id_supports_config_and_processor_layouts():
+    p = SimpleNamespace(image_token="<|IMAGE|>")
+    assert omni_image_token_id(p, SimpleNamespace(image_token_index=11)) == 11
+    assert omni_image_token_id(p, SimpleNamespace(image_token_id=12)) == 12
+    p.tokenizer = SimpleNamespace(convert_tokens_to_ids=lambda token: 13, unk_token_id=0)
+    assert omni_image_token_id(p, None) == 13
+    p.tokenizer.unk_token_id = 13
+    with pytest.raises(ValueError, match="image token"):
+        omni_image_token_id(p, None)
+    p.image_token_id = 14
+    assert omni_image_token_id(p, None) == 14
 
 
 @dataclass(frozen=True)

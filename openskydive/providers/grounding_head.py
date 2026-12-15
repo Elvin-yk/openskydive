@@ -16,7 +16,7 @@ from typing import Any, AsyncIterator
 
 from ..actions import ParsedPlan
 from ..compact import SYSTEM_PROMPT_COMPACT
-from ..omni_images import configure_image_pixels
+from ..omni_images import configure_image_pixels, omni_image_token_id
 from .base import PlanContext, Provider, ProviderError, Usage, model_frame_size_for_context
 
 
@@ -29,13 +29,13 @@ class GroundingHeadProvider(Provider):
         *,
         model_path: str = "training/cache/Qwen2.5-Omni-3B",
         head_path: str,
-        image_max_pixels: int = 262144,
+        image_max_pixels: int | None = None,
         device: str = "cuda",
     ) -> None:
         super().__init__()
         self.model_path = str(model_path)
         self.head_path = str(head_path)
-        self.image_max_pixels = int(image_max_pixels)
+        self.image_max_pixels = int(image_max_pixels) if image_max_pixels is not None else None
         self.device_name = device
         self._loaded = False
         self._torch: Any = None
@@ -52,7 +52,7 @@ class GroundingHeadProvider(Provider):
         try:
             import torch
             from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
-            from ..grounding_head import make_head
+            from ..grounding_head import make_head, prepare_grounding_backbone
         except Exception as exc:  # noqa: BLE001
             raise ProviderError(
                 f"grounding-head provider requires torch/transformers: {exc}",
@@ -65,13 +65,17 @@ class GroundingHeadProvider(Provider):
         self._torch = torch
         self._device = torch.device(self.device_name if torch.cuda.is_available() else "cpu")
         self._processor = Qwen2_5OmniProcessor.from_pretrained(self.model_path)
+        if self.image_max_pixels is None:
+            self.image_max_pixels = int(ckpt.get("image_max_pixels", 262144))
         configure_image_pixels(self._processor, self.image_max_pixels)
-        self._model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+        thinker = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
             self.model_path,
             torch_dtype=torch.bfloat16,
             attn_implementation="sdpa",
             low_cpu_mem_usage=True,
-        ).to(self._device).eval()
+        )
+        self._model = prepare_grounding_backbone(thinker).to(self._device)
+        del thinker
         self._head = make_head(
             str(ckpt.get("arch", "v1")),
             int(ckpt["hidden_size"]),
@@ -82,7 +86,7 @@ class GroundingHeadProvider(Provider):
         self._head.load_state_dict(ckpt["state_dict"])
         self._head.eval()
         self._merge_size = int(self._model.config.vision_config.spatial_merge_size)
-        self._image_id = int(self._processor.image_token_id)
+        self._image_id = omni_image_token_id(self._processor, self._model.config)
         self._loaded = True
 
     def locate(self, ctx: PlanContext) -> tuple[float, float, tuple[int, int]]:

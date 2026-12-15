@@ -31,7 +31,8 @@ def test_old_thinker_gets_pixels_and_audio_instead_of_an_unused_extra_kwarg(monk
         rt._prepare_multimodal("task", [frame(2)], None, _SessionKVState())
 
 
-def test_cache_inserts_frame_features_in_order_on_every_turn():
+@pytest.mark.parametrize("nested", [False, True])
+def test_cache_inserts_frame_features_in_order_on_every_turn(nested):
     torch = pytest.importorskip("torch")
     calls = []
     batches = []
@@ -66,6 +67,8 @@ def test_cache_inserts_frame_features_in_order_on_every_turn():
         get_input_embeddings=lambda: (lambda ids: ids.unsqueeze(-1).repeat(1, 1, 2).float()),
         get_placeholder_mask=mask, get_image_features=image_features,
     )
+    if nested:
+        rt._base_model = SimpleNamespace(model=rt._base_model)
     session = _SessionKVState()
     a, b = frame(22), frame(77)
     for images, expected, count in [
