@@ -1,0 +1,149 @@
+"""Unit and WebSocket integration tests for sherpa-onnx true-streaming ASR + Silero VAD."""
+
+from __future__ import annotations
+
+import asyncio
+import struct
+from typing import Any
+
+import aiohttp
+from aiohttp.test_utils import TestServer
+
+from openskydive.config import Settings, gateway_stt_ws_url
+from openskydive.gateway import AdapterRegistry, create_gateway_app
+from openskydive.gateway.streaming_asr import (
+    SherpaStreamingASR,
+    StreamingASRSession,
+    sherpa_onnx_installed,
+)
+from openskydive.gateway.stt import GatewaySTT
+
+
+class _FakeStream:
+    def __init__(self) -> None:
+        self.samples_fed = 0
+
+    def accept_waveform(self, _sr: int, samples: Any) -> None:
+        self.samples_fed += len(samples)
+
+
+class _FakeRecognizer:
+    def __init__(self, texts: list[str], endpoint_at: int = 2) -> None:
+        self._texts = texts
+        self._endpoint_at = endpoint_at
+        self._calls = 0
+
+    def create_stream(self) -> _FakeStream:
+        return _FakeStream()
+
+    def is_ready(self, _stream: _FakeStream) -> bool:
+        return False
+
+    def decode_stream(self, _stream: _FakeStream) -> None:
+        pass
+
+    def get_result(self, _stream: _FakeStream) -> str:
+        idx = min(self._calls, len(self._texts) - 1)
+        self._calls += 1
+        return self._texts[idx]
+
+    def is_endpoint(self, _stream: _FakeStream) -> bool:
+        return self._calls >= self._endpoint_at
+
+    def reset(self, stream: _FakeStream) -> None:
+        stream.samples_fed = 0
+
+
+def test_gateway_stt_ws_url_derivation():
+    assert gateway_stt_ws_url("http://127.0.0.1:9999") == "ws://127.0.0.1:9999/gateway/v1/audio/stream"
+    assert gateway_stt_ws_url("ws://127.0.0.1:9999/gateway/v1/ws") == "ws://127.0.0.1:9999/gateway/v1/audio/stream"
+    assert gateway_stt_ws_url("https://gw.example.com") == "wss://gw.example.com/gateway/v1/audio/stream"
+
+
+def test_streaming_asr_session_emits_partial_and_final():
+    rec = _FakeRecognizer(["打开", "打开浏览器", "打开浏览器"], endpoint_at=2)
+    sess = StreamingASRSession(rec, vad=None)
+    chunk = struct.pack("<" + "h" * 512, *([1000] * 512))
+
+    evs1 = sess.feed_pcm16(chunk)
+    assert any(e["type"] == "vad" and e["speaking"] is True for e in evs1)
+    assert any(e["type"] == "partial" and e["text"] == "打开" for e in evs1)
+
+    evs2 = sess.feed_pcm16(chunk)
+    assert any(e["type"] == "partial" and e["text"] == "打开浏览器" for e in evs2)
+    assert any(e["type"] == "final" and e["text"] == "打开浏览器" for e in evs2)
+
+
+def test_gateway_audio_stream_websocket_and_health():
+    async def scenario():
+        stt = GatewaySTT(backend="off")
+        reg = AdapterRegistry()
+        app = create_gateway_app(Settings(), registry=reg, stt=stt)
+
+        async with TestServer(app) as server:
+            async with aiohttp.ClientSession() as http:
+                async with http.get(server.make_url("/gateway/v1/health")) as resp:
+                    data = await resp.json()
+                    assert data["ok"] is True
+                    assert data["stt_streaming"] is False
+
+                async with http.ws_connect(server.make_url("/gateway/v1/audio/stream")) as ws:
+                    msg = await ws.receive_json()
+                    assert msg["type"] == "unavailable"
+                    assert msg["streaming_unavailable"] is True
+
+    asyncio.run(scenario())
+
+
+def test_gateway_audio_stream_live_sherpa_websocket():
+    """End-to-end real sherpa-onnx Streaming Paraformer + Silero VAD WebSocket handshake & feed."""
+    if not sherpa_onnx_installed():
+        return
+
+    async def scenario():
+        stt = GatewaySTT(backend="sherpa")
+        assert stt.supports_streaming is True
+        reg = AdapterRegistry()
+        app = create_gateway_app(Settings(), registry=reg, stt=stt)
+
+        async with TestServer(app) as server:
+            async with aiohttp.ClientSession() as http:
+                async with http.get(server.make_url("/gateway/v1/health")) as resp:
+                    data = await resp.json()
+                    assert data["stt_streaming"] is True
+                    assert "sensevoice" in data["stt_backend"]
+
+                async with http.ws_connect(server.make_url("/gateway/v1/audio/stream")) as ws:
+                    ready = await ws.receive_json()
+                    assert ready["type"] == "ready"
+                    assert ready["sample_rate"] == 16000
+                    # Send adaptive mode toggle + 64ms of silence + ping/flush.
+                    await ws.send_json({"type": "mode", "active": True})
+                    await ws.send_bytes(b"\x00\x00" * 1024)
+                    await ws.send_json({"type": "ping"})
+                    pong = await ws.receive_json()
+                    assert pong["type"] == "pong"
+                    await ws.send_json({"type": "flush"})
+                    await ws.close()
+
+    asyncio.run(scenario())
+
+
+def test_sensevoice_clean_transcript_strips_tags_and_fillers():
+    from openskydive.gateway.streaming_asr import _clean_transcript
+    from openskydive.local_commands import LocalCommandRouter
+
+    assert _clean_transcript("<|zh|><|NEUTRAL|><|Speech|>打开2048游戏") == "打开2048游戏"
+    assert _clean_transcript("呃。") == ""
+    assert _clean_transcript("嗯") == ""
+    assert _clean_transcript("H.") == ""
+    assert _clean_transcript("打开fif。") == "打开Firefox。"
+    assert _clean_transcript("打开 fire force。") == "打开 Firefox。"
+    assert _clean_transcript("打开 file source.") == "打开 Firefox."
+    assert _clean_transcript("  打开   Chrome  ") == "打开 Chrome"
+
+    router = LocalCommandRouter()
+    m1 = router.match("打开Firefox。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m1 and m1[0].action.type == "open_app" and m1[0].action.text == "firefox"
+    m2 = router.match("点开微信。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m2 and m2[0].action.type == "open_app" and m2[0].action.text == "wechat"

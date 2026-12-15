@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator
 import aiohttp
 from PIL import Image
 
+from ..config import gateway_health_url, normalize_gateway_url
 from ..protocol import (
     DEFAULT_JPEG_QUALITY,
     DEFAULT_MAX_MESSAGE_BYTES,
@@ -68,7 +69,7 @@ class GatewayClient:
         max_width: int = DEFAULT_MAX_WIDTH,
         jpeg_quality: int = DEFAULT_JPEG_QUALITY,
     ) -> None:
-        self.gateway_url = gateway_url.strip()
+        self.gateway_url = normalize_gateway_url(gateway_url)
         self.token = token.strip()
         self.client_name = client_name
         self.max_width = max_width
@@ -450,3 +451,93 @@ class GatewayClient:
     async def close(self) -> None:
         await self.close_session()
         await self._close_transport()
+
+
+async def probe_gateway(
+    gateway_url: str,
+    *,
+    token: str = "",
+    timeout_s: float = 8.0,
+) -> dict[str, Any]:
+    """Check gateway reachability, HTTP health metadata, and WS handshake/auth."""
+    ws_url = normalize_gateway_url(gateway_url)
+    if not ws_url:
+        return {
+            "ok": False,
+            "latency_ms": 0,
+            "gateway_url": "",
+            "modes": [],
+            "error": "Gateway URL is empty.",
+        }
+    health_url = gateway_health_url(ws_url)
+    t0 = time.monotonic()
+    version = ""
+    modes: list[str] = []
+    active_sessions = 0
+    health_ok = False
+
+    timeout = aiohttp.ClientTimeout(total=timeout_s, sock_connect=min(5.0, timeout_s))
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as http:
+            if health_url:
+                try:
+                    async with http.get(health_url) as resp:
+                        if resp.status == 200:
+                            data = await resp.json(content_type=None)
+                            if isinstance(data, dict) and data.get("ok"):
+                                health_ok = True
+                                version = str(data.get("version") or "")
+                                raw_modes = data.get("modes")
+                                if isinstance(raw_modes, list):
+                                    modes = [str(m) for m in raw_modes]
+                                active_sessions = int(data.get("active_sessions") or 0)
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    client = GatewayClient(ws_url, token=token, client_name="openskydive-probe")
+    try:
+        welcome = await asyncio.wait_for(client.connect(), timeout=timeout_s)
+        latency_ms = int(round((time.monotonic() - t0) * 1000))
+        caps = welcome.get("capabilities") if isinstance(welcome, dict) else {}
+        if isinstance(caps, dict) and isinstance(caps.get("modes"), list) and not modes:
+            modes = [str(m) for m in caps["modes"]]
+        return {
+            "ok": True,
+            "latency_ms": latency_ms,
+            "gateway_url": ws_url,
+            "health_url": health_url,
+            "health_ok": health_ok,
+            "version": version,
+            "modes": modes,
+            "active_sessions": active_sessions,
+            "capabilities": caps if isinstance(caps, dict) else {},
+        }
+    except GatewayConnectionError as exc:
+        latency_ms = int(round((time.monotonic() - t0) * 1000))
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "gateway_url": ws_url,
+            "health_url": health_url,
+            "health_ok": health_ok,
+            "version": version,
+            "modes": modes,
+            "code": exc.code,
+            "error": str(exc),
+        }
+    except asyncio.TimeoutError:
+        latency_ms = int(round((time.monotonic() - t0) * 1000))
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "gateway_url": ws_url,
+            "health_url": health_url,
+            "health_ok": health_ok,
+            "modes": modes,
+            "code": "timeout",
+            "error": f"Gateway connection timed out after {int(timeout_s)}s.",
+        }
+    finally:
+        await client.close()

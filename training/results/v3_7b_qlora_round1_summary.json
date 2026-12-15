@@ -1,7 +1,7 @@
 {
   "status": "ok",
   "base_model": "training/cache/Qwen2.5-Omni-7B",
-  "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_v3_full",
+  "dataset": "<temp>/openskydive_v3\\data\\mixed_v3_full",
   "train_records": 400,
   "epochs": 1,
   "grad_accum": 8,
@@ -26,5 +26,5 @@
   "loss_mean": 1.2216,
   "elapsed_s": 538.3,
   "max_vram_gb": 11.21,
-  "output_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_7b_qlora_round1"
+  "output_dir": "<temp>/openskydive_v3\\models\\v3_7b_qlora_round1"
 }

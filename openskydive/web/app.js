@@ -101,6 +101,10 @@ function handleMessage(msg) {
       renderStatus();
       renderSettingsForm(false);
       return;
+    case "status":
+      state.status = { ...(state.status || {}), ...(msg.data || {}) };
+      renderStatus();
+      return;
     case "memories":
       state.memories = msg.data || [];
       renderMemories();
@@ -630,6 +634,15 @@ function renderSettingsForm(fill = true) {
   if (!fill) return;
   buildProviderOptions();
   const s = state.settings;
+  $("set-gateway-url").value = s.gateway_url || "";
+  $("set-gateway-profile").value = s.gateway_profile || "auto";
+  $("set-gateway-token").value = "";
+  const gwStatus = $("gateway-status");
+  if (gwStatus) {
+    gwStatus.textContent = s.gateway_url
+      ? `Gateway mode active → ${s.gateway_url}` + (s.has_gateway_token ? " (token saved)" : "")
+      : "Direct mode (set Gateway URL above to route via gateway).";
+  }
   $("set-provider").value = s.provider || "openai";
   $("set-model").value = s.model || "";
   $("set-base-url").value = s.base_url || "";
@@ -651,6 +664,7 @@ function renderSettingsForm(fill = true) {
   $("set-stream-actions").checked = s.stream_actions !== false;
   $("set-memory").checked = s.memory_enabled !== false;
   $("set-takeover").checked = s.takeover_guard !== false;
+  if ($("set-local-fast")) $("set-local-fast").checked = s.local_fast_commands !== false;
   $("set-temporal").checked = s.temporal_context === true;
   const status = $("api-key-status");
   if (s.has_api_key) {
@@ -678,12 +692,47 @@ function closeSettings() {
   $("settings-modal").classList.add("hidden");
 }
 
+async function testGateway() {
+  const rawUrl = $("set-gateway-url").value.trim();
+  const statusEl = $("gateway-status");
+  if (!rawUrl) {
+    if (statusEl) statusEl.textContent = "Enter a Gateway URL first (e.g. 127.0.0.1:8780).";
+    return;
+  }
+  const btn = $("gateway-test-btn");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Testing gateway handshake…";
+  try {
+    const body = { gateway_url: rawUrl };
+    const tok = $("set-gateway-token").value.trim();
+    if (tok) body.gateway_token = tok;
+    const r = await fetch("/api/gateway/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await r.json();
+    if (data.gateway_url) $("set-gateway-url").value = data.gateway_url;
+    if (data.ok) {
+      const modes = (data.modes || []).join(" / ") || "step";
+      if (statusEl) statusEl.textContent = `Connected (${data.latency_ms} ms) · modes: ${modes}`;
+      toast("Gateway connected", "ok");
+    } else {
+      if (statusEl) statusEl.textContent = `Connection failed: ${data.error || "unreachable"}`;
+      toast(data.error || "Gateway connection failed", "err");
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Test error: ${err.message || err}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function saveSettings() {
+  const gwUrl = $("set-gateway-url").value.trim();
   const patch = {
-    provider: $("set-provider").value,
-    model: $("set-model").value.trim(),
-    base_url: $("set-base-url").value.trim(),
-    api_key_env: $("set-api-key-env").value.trim(),
+    gateway_url: gwUrl,
+    gateway_profile: $("set-gateway-profile").value || "auto",
     policy: $("set-policy").value,
     monitor: $("set-monitor").value,
     cursor_speed: Number($("set-speed").value),
@@ -699,10 +748,20 @@ async function saveSettings() {
     stream_actions: $("set-stream-actions").checked,
     memory_enabled: $("set-memory").checked,
     takeover_guard: $("set-takeover").checked,
+    local_fast_commands: $("set-local-fast") ? $("set-local-fast").checked : true,
     temporal_context: $("set-temporal").checked,
   };
-  const key = $("set-api-key").value.trim();
-  if (key) patch.api_key = key;
+  if (!gwUrl) {
+    patch.provider = $("set-provider").value;
+    patch.model = $("set-model").value.trim();
+    patch.base_url = $("set-base-url").value.trim();
+    patch.api_key_env = $("set-api-key-env").value.trim();
+    const key = $("set-api-key").value.trim();
+    if (key) patch.api_key = key;
+  } else {
+    const gwTok = $("set-gateway-token").value.trim();
+    if (gwTok) patch.gateway_token = gwTok;
+  }
   const btn = $("settings-save");
   btn.disabled = true;
   try {
@@ -1050,6 +1109,7 @@ function bindEvents() {
   $("settings-close").addEventListener("click", closeSettings);
   $("settings-cancel").addEventListener("click", closeSettings);
   $("settings-save").addEventListener("click", saveSettings);
+  if ($("gateway-test-btn")) $("gateway-test-btn").addEventListener("click", testGateway);
   $("set-provider").addEventListener("change", updateProviderPlaceholders);
   $("settings-modal").addEventListener("mousedown", (e) => { if (e.target === $("settings-modal")) closeSettings(); });
 

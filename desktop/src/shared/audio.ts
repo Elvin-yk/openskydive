@@ -7,21 +7,36 @@
 export interface AudioPipelineCallbacks {
   onPcmChunk?: (chunk: ArrayBuffer) => void;
   onLevel?: (level: number, speaking: boolean) => void;
+  /** Fired as soon as sustained speech onset is detected (for instant TTS mute / barge-in). */
+  onSpeechStart?: () => void;
+  /** Fired in continuous mode after each finished utterance without closing the microphone. */
+  onUtterance?: (wav: Blob, durationMs: number) => void;
+  /** Fired in one-shot mode when silence or maxDuration auto-stops recording. */
   onAutoStop?: (wav: Blob | null, durationMs: number) => void;
   onError?: (msg: string) => void;
 }
 
 export interface AudioCaptureOptions {
-  /** Stop automatically after this many ms of silence following detected speech (0 = manual stop only). */
+  /** Stream raw 16kHz PCM16 frames directly to server-side VAD/ASR without client WAV buffering. */
+  streamOnly?: boolean;
+  /** Keep microphone open across utterances and emit each phrase via `onUtterance`. */
+  continuous?: boolean;
+  /** Silence duration (ms) after speech before emitting an utterance in continuous mode. */
+  utteranceSilenceMs?: number;
+  /** Pre-roll audio kept before VAD speech onset so initial syllables are never clipped. */
+  preRollMs?: number;
+  /** Max length of a single utterance in continuous mode before force-flushing. */
+  maxUtteranceMs?: number;
+  /** Stop automatically after this many ms of silence following detected speech (one-shot mode). */
   autoStopSilenceMs?: number;
-  /** Maximum recording length in ms before auto-stopping. */
+  /** Maximum recording length in ms before auto-stopping (one-shot mode). */
   maxDurationMs?: number;
 }
 
 const TARGET_SAMPLE_RATE = 16000;
-const VAD_THRESHOLD = 0.018;
-const MIN_SPEECH_MS = 140;
-const MIN_VALID_AUDIO_MS = 250;
+const BASE_VAD_THRESHOLD = 0.016;
+const MIN_SPEECH_MS = 120;
+const MIN_VALID_AUDIO_MS = 260;
 
 function resampleTo16kPcm16(input: Float32Array, srcRate: number): ArrayBuffer {
   if (srcRate === TARGET_SAMPLE_RATE) {
@@ -32,17 +47,18 @@ function resampleTo16kPcm16(input: Float32Array, srcRate: number): ArrayBuffer {
     }
     return out.buffer;
   }
+  // Linear-interpolated anti-aliased resampling (avoids 44.1kHz -> 16kHz boxcar jitter
+  // that distorts high-frequency fricatives like 'f', 's', 'x' in "Firefox").
   const ratio = srcRate / TARGET_SAMPLE_RATE;
-  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const outLen = Math.max(1, Math.round(input.length / ratio));
   const out = new Int16Array(outLen);
+  const lastIdx = input.length - 1;
   for (let i = 0; i < outLen; i += 1) {
-    const start = Math.floor(i * ratio);
-    const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
-    let acc = 0;
-    for (let j = start; j < end; j += 1) {
-      acc += input[j];
-    }
-    const sample = acc / Math.max(1, end - start);
+    const pos = i * ratio;
+    const i0 = Math.min(lastIdx, Math.floor(pos));
+    const i1 = Math.min(lastIdx, i0 + 1);
+    const frac = pos - i0;
+    const sample = input[i0] * (1 - frac) + input[i1] * frac;
     const clamped = Math.max(-1, Math.min(1, sample));
     out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
   }
@@ -90,10 +106,20 @@ export class VoiceAudioPipeline {
 
   private pcmChunks: ArrayBuffer[] = [];
   private totalBytes = 0;
+  private preRollChunks: ArrayBuffer[] = [];
+  private preRollBytes = 0;
+  private maxPreRollBytes = Math.round(TARGET_SAMPLE_RATE * 2 * 0.35);
   private startedAt = 0;
+  private utteranceStartedAt = 0;
   private speechMs = 0;
   private lastVoiceAt = 0;
   private hasSpoken = false;
+  private inSpeech = false;
+  private noiseFloor = 0.008;
+  private streamOnly = false;
+  private continuous = false;
+  private utteranceSilenceMs = 550;
+  private maxUtteranceMs = 15000;
   private autoStopSilenceMs = 1500;
   private maxDurationMs = 30000;
 
@@ -111,13 +137,24 @@ export class VoiceAudioPipeline {
       this.callbacks.onError?.("当前环境不支持麦克风录音。");
       return;
     }
+    this.streamOnly = Boolean(opts?.streamOnly);
+    this.continuous = Boolean(opts?.continuous);
+    this.utteranceSilenceMs = opts?.utteranceSilenceMs ?? 550;
+    this.maxUtteranceMs = opts?.maxUtteranceMs ?? 15000;
+    const preRollMs = opts?.preRollMs ?? 350;
+    this.maxPreRollBytes = Math.max(0, Math.round((TARGET_SAMPLE_RATE * 2 * preRollMs) / 1000));
     this.autoStopSilenceMs = opts?.autoStopSilenceMs ?? 1500;
     this.maxDurationMs = opts?.maxDurationMs ?? 30000;
     this.pcmChunks = [];
     this.totalBytes = 0;
+    this.preRollChunks = [];
+    this.preRollBytes = 0;
     this.speechMs = 0;
     this.hasSpoken = false;
+    this.inSpeech = false;
+    this.noiseFloor = 0.008;
     this.startedAt = performance.now();
+    this.utteranceStartedAt = this.startedAt;
     this.lastVoiceAt = this.startedAt;
 
     const gen = ++this.generation;
@@ -166,17 +203,91 @@ export class VoiceAudioPipeline {
           sumSq += input[i] * input[i];
         }
         const rms = Math.sqrt(sumSq / Math.max(1, input.length));
-        const speaking = rms >= VAD_THRESHOLD;
+        const onsetThresh = Math.max(BASE_VAD_THRESHOLD, this.noiseFloor * 2.4);
+        const holdThresh = Math.max(BASE_VAD_THRESHOLD * 0.72, onsetThresh * 0.72);
+        const speaking = this.inSpeech ? rms >= holdThresh : rms >= onsetThresh;
         const now = performance.now();
+
+        if (!this.inSpeech && rms < onsetThresh * 1.1) {
+          this.noiseFloor = Math.max(0.004, Math.min(0.032, this.noiseFloor * 0.94 + rms * 0.06));
+        }
+
+        this.callbacks.onLevel?.(Math.min(1, rms * 10), speaking || this.inSpeech);
+        const pcm = resampleTo16kPcm16(input, srcRate);
+
+        if (this.streamOnly) {
+          this.callbacks.onPcmChunk?.(pcm);
+          return;
+        }
+
+        if (this.continuous) {
+          if (!this.inSpeech) {
+            this.preRollChunks.push(pcm);
+            this.preRollBytes += pcm.byteLength;
+            while (this.preRollBytes > this.maxPreRollBytes && this.preRollChunks.length > 1) {
+              const dropped = this.preRollChunks.shift();
+              if (dropped) this.preRollBytes -= dropped.byteLength;
+            }
+            if (speaking) {
+              this.speechMs += frameDurationMs;
+              this.lastVoiceAt = now;
+              if (this.speechMs >= MIN_SPEECH_MS) {
+                this.inSpeech = true;
+                this.hasSpoken = true;
+                this.utteranceStartedAt = now;
+                this.pcmChunks = this.preRollChunks.slice();
+                this.totalBytes = this.preRollBytes;
+                this.preRollChunks = [];
+                this.preRollBytes = 0;
+                for (const pre of this.pcmChunks) {
+                  this.callbacks.onPcmChunk?.(pre);
+                }
+                this.callbacks.onSpeechStart?.();
+              }
+            } else {
+              // Reset transient clicks/noise bursts before reaching MIN_SPEECH_MS.
+              this.speechMs = 0;
+            }
+            return;
+          }
+
+          // Currently inside an active spoken utterance.
+          this.pcmChunks.push(pcm);
+          this.totalBytes += pcm.byteLength;
+          this.callbacks.onPcmChunk?.(pcm);
+          if (speaking) {
+            this.lastVoiceAt = now;
+          }
+          const silentFor = now - this.lastVoiceAt;
+          const uttElapsed = now - this.utteranceStartedAt;
+          const hitSilence = this.utteranceSilenceMs > 0 && silentFor >= this.utteranceSilenceMs;
+          const hitMax = this.maxUtteranceMs > 0 && uttElapsed >= this.maxUtteranceMs;
+          if (hitSilence || hitMax) {
+            const chunks = this.pcmChunks;
+            const totalBytes = this.totalBytes;
+            const durationMs = Math.round((totalBytes / (TARGET_SAMPLE_RATE * 2)) * 1000);
+            this.pcmChunks = [];
+            this.totalBytes = 0;
+            this.inSpeech = false;
+            this.speechMs = 0;
+            if (chunks.length > 0 && durationMs >= MIN_VALID_AUDIO_MS) {
+              const wav = encodePcm16Wav(chunks, TARGET_SAMPLE_RATE);
+              this.callbacks.onUtterance?.(wav, durationMs);
+            }
+          }
+          return;
+        }
+
+        // Legacy one-shot capture mode.
         if (speaking) {
           this.speechMs += frameDurationMs;
           this.lastVoiceAt = now;
-          if (this.speechMs >= MIN_SPEECH_MS) {
+          if (!this.hasSpoken && this.speechMs >= MIN_SPEECH_MS) {
             this.hasSpoken = true;
+            this.inSpeech = true;
+            this.callbacks.onSpeechStart?.();
           }
         }
-        this.callbacks.onLevel?.(Math.min(1, rms * 10), speaking);
-        const pcm = resampleTo16kPcm16(input, srcRate);
         this.pcmChunks.push(pcm);
         this.totalBytes += pcm.byteLength;
         this.callbacks.onPcmChunk?.(pcm);
@@ -206,11 +317,14 @@ export class VoiceAudioPipeline {
   }
 
   stopAndExportWav(): { wav: Blob | null; durationMs: number } {
-    const chunks = this.pcmChunks;
-    const totalBytes = this.totalBytes;
+    const chunks = this.inSpeech || !this.continuous ? this.pcmChunks : [];
+    const totalBytes = this.inSpeech || !this.continuous ? this.totalBytes : 0;
     const durationMs = Math.round((totalBytes / (TARGET_SAMPLE_RATE * 2)) * 1000);
     this.pcmChunks = [];
     this.totalBytes = 0;
+    this.preRollChunks = [];
+    this.preRollBytes = 0;
+    this.inSpeech = false;
     this.stop();
     if (chunks.length === 0 || durationMs < MIN_VALID_AUDIO_MS) {
       return { wav: null, durationMs };

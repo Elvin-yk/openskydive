@@ -380,6 +380,8 @@ def action_pixel_to_norm1000(action: Action, width: int, height: int) -> dict[st
         if ("x" in raw) != ("y" in raw):
             raw.pop("x", None)
             raw.pop("y", None)
+    elif action.type == "open_app":
+        raw["text"] = (action.text or "").strip()[:MAX_TYPE_TEXT_LEN]
     elif action.type == "type":
         raw["text"] = (action.text or "")[:MAX_TYPE_TEXT_LEN]
     elif action.type == "key":

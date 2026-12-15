@@ -22,6 +22,10 @@ MODEL_DIR="$(cd "$(dirname "$MODEL_DIR")" && pwd)/$(basename "$MODEL_DIR")"
 if [ -z "${VLLM_BIN:-}" ]; then
   if command -v vllm >/dev/null 2>&1; then
     VLLM_BIN="$(command -v vllm)"
+  elif [ -x "$HOME/.venv-vllm/bin/vllm" ]; then
+    VLLM_BIN="$HOME/.venv-vllm/bin/vllm"
+  elif [ -x "$HOME/vllm-env/bin/vllm" ]; then
+    VLLM_BIN="$HOME/vllm-env/bin/vllm"
   elif [ -x /root/vllm-env/bin/vllm ]; then
     VLLM_BIN=/root/vllm-env/bin/vllm
   else
@@ -30,10 +34,11 @@ if [ -z "${VLLM_BIN:-}" ]; then
   fi
 fi
 PY_BIN="${PY_BIN:-$(dirname "$VLLM_BIN")/python}"
+HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8000}"
-# An explicit IMAGE_MAX_PIXELS wins over the exported adapter budget. Legacy
-# exports without a budget retain the original low-latency setting.
-MM_KWARGS="$("$PY_BIN" - "$MODEL_DIR" "${IMAGE_MAX_PIXELS:-}" <<'PY'
+# An explicit IMAGE_MAX_PIXELS (or MAX_PIXELS) wins over the exported adapter budget.
+# Legacy exports without a budget retain the original low-latency setting.
+MM_KWARGS="$("$PY_BIN" - "$MODEL_DIR" "${IMAGE_MAX_PIXELS:-${MAX_PIXELS:-}}" "${MIN_PIXELS:-}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -43,9 +48,36 @@ meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() 
 pixels = int(sys.argv[2]) if sys.argv[2] else (meta.get("image_max_pixels") or 65536)
 if type(pixels) is not int or pixels <= 0:
     raise SystemExit("IMAGE_MAX_PIXELS must be a positive integer")
-print(json.dumps({"max_pixels": pixels, "min_pixels": min(4096, pixels)}))
+min_pixels = int(sys.argv[3]) if sys.argv[3] else min(4096, pixels)
+print(json.dumps({"max_pixels": pixels, "min_pixels": min(min_pixels, pixels)}))
 PY
 )"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-2048}"
+GPU_MEM_UTIL="${GPU_MEM_UTIL:-}"
+MAX_NUM_SEQS="${MAX_NUM_SEQS:-}"
+QUANTIZATION="${QUANTIZATION:-}"
+EXTRA_ARGS=()
+
+# Auto-detect GPU VRAM: on 12 GB GPUs (e.g. RTX 4070) fp16 weights (~8.84 GiB)
+# leave too little headroom alongside Windows WDDM (~2 GiB), so enable online
+# FP8 weight quantization and conservative utilization automatically.
+if command -v nvidia-smi >/dev/null 2>&1; then
+  VRAM_MIB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -dc '0-9' || true)"
+  if [ -n "$VRAM_MIB" ] && [ "$VRAM_MIB" -le 13312 ]; then
+    GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.74}"
+    MAX_NUM_SEQS="${MAX_NUM_SEQS:-1}"
+    QUANTIZATION="${QUANTIZATION:-fp8}"
+    EXTRA_ARGS+=(--enforce-eager)
+  fi
+fi
+GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.82}"
+MAX_NUM_SEQS="${MAX_NUM_SEQS:-2}"
+if [ -n "$QUANTIZATION" ] && [ "$QUANTIZATION" != "none" ]; then
+  EXTRA_ARGS+=(--quantization "$QUANTIZATION")
+fi
+
+# Ensure exported Thinker safetensors have the `thinker.` prefix vLLM expects.
+"$PY_BIN" "$SCRIPT_DIR/fix_vllm_omni_weights.py" "$MODEL_DIR" >/dev/null || true
 
 cleanup() {
   if [ -n "${VPID:-}" ] && kill -0 "$VPID" 2>/dev/null; then
@@ -58,13 +90,15 @@ trap cleanup EXIT INT TERM
 "$VLLM_BIN" serve "$MODEL_DIR" \
   --served-model-name local-omni \
   --dtype float16 \
-  --max-model-len 2048 \
-  --gpu-memory-utilization 0.82 \
-  --max-num-seqs 2 \
-  --port "$PORT" --host 0.0.0.0 \
+  --max-model-len "$MAX_MODEL_LEN" \
+  --gpu-memory-utilization "$GPU_MEM_UTIL" \
+  --max-num-seqs "$MAX_NUM_SEQS" \
+  --enable-prefix-caching \
+  --port "$PORT" --host "$HOST" \
   --disable-log-requests \
   --mm-processor-kwargs "$MM_KWARGS" \
   --limit-mm-per-prompt '{"image": 2, "audio": 1}' \
+  "${EXTRA_ARGS[@]}" \
   "$@" &
 VPID=$!
 

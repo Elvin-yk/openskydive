@@ -19,7 +19,7 @@ from .agent import AgentEngine, BusyError
 from .backends import Runtime, create_runtime
 from .backends.base import encode_jpeg
 from .client import list_recordings
-from .config import Settings, db_path, load_settings, save_settings
+from .config import Settings, db_path, gateway_stt_url, gateway_stt_ws_url, load_settings, save_settings
 from .gateway import GatewayServer, build_default_registry, mount_gateway
 from .store import Store
 from .streaming import FastUICheckHook, StreamingVideoMonitor, apply_fast_ui_hook
@@ -344,6 +344,12 @@ def create_app(
             save_settings(settings)
         data = settings.public_dict(gateway_mode=engine.using_gateway)
         await hub.publish({"type": "settings", "data": data})
+        await hub.publish(
+            {
+                "type": "status",
+                "data": engine.status(),
+            }
+        )
         return web.json_response(data)
 
     async def api_task_start(request: web.Request) -> web.Response:
@@ -402,6 +408,22 @@ def create_app(
         result = await probe_openai_compat(base_url=base_url, api_key=api_key)
         return web.json_response(result)
 
+    async def api_gateway_test(request: web.Request) -> web.Response:
+        from .client.gateway_client import probe_gateway
+
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
+        raw_url = str(body.get("gateway_url") or settings.gateway_url or "").strip()
+        raw_tok = body.get("gateway_token")
+        if isinstance(raw_tok, str) and raw_tok.strip() and not (set(raw_tok.strip()) <= {"*", "•"}):
+            token = raw_tok.strip()
+        else:
+            token = settings.gateway_token
+        result = await probe_gateway(raw_url, token=token)
+        return web.json_response(result)
+
     async def api_audio_transcribe(request: web.Request) -> web.Response:
         from .providers.openai_compat import transcribe_openai_compat
 
@@ -454,6 +476,37 @@ def create_app(
                 filename = "voice.ogg"
             elif "mpeg" in content_type.lower() or "mp3" in content_type.lower():
                 filename = "voice.mp3"
+
+        # In Gateway mode without a dedicated client-side STT override, proxy
+        # voice transcription to the gateway's /gateway/v1/audio/transcriptions
+        # so clients only ever need to configure the gateway URL.
+        has_custom_stt = bool(settings.stt_base_url.strip() or settings.stt_api_key.strip())
+        if engine.using_gateway and not has_custom_stt and settings.gateway_url.strip():
+            import aiohttp
+
+            gw_stt = gateway_stt_url(settings.gateway_url)
+            form = aiohttp.FormData()
+            form.add_field("file", audio_bytes, filename=filename, content_type=content_type)
+            if language:
+                form.add_field("language", language)
+            headers: dict[str, str] = {}
+            if settings.gateway_token.strip():
+                headers["Authorization"] = f"Bearer {settings.gateway_token.strip()}"
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as sess:
+                    async with sess.post(gw_stt, data=form, headers=headers) as resp:
+                        data = await resp.json(content_type=None)
+                        if isinstance(data, dict):
+                            return web.json_response(data, status=resp.status)
+                        return web.json_response(
+                            {"ok": False, "error": f"Gateway STT returned HTTP {resp.status}", "status": resp.status},
+                            status=resp.status,
+                        )
+            except Exception as exc:  # noqa: BLE001
+                return web.json_response(
+                    {"ok": False, "status": 502, "text": "", "error": f"Could not reach gateway STT {gw_stt}: {exc}"},
+                    status=502,
+                )
 
         result = await transcribe_openai_compat(
             audio_bytes=audio_bytes,
@@ -828,6 +881,66 @@ def create_app(
         except Exception:  # noqa: BLE001
             pass
 
+    async def ws_audio_handler(request: web.Request) -> web.StreamResponse:
+        """Bidirectional streaming ASR WebSocket proxy (HUD <-> Gateway /gateway/v1/audio/stream)."""
+        ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=2 * 1024 * 1024)
+        await ws.prepare(request)
+
+        has_custom_stt = bool(settings.stt_base_url.strip() or settings.stt_api_key.strip())
+        if not (engine.using_gateway and not has_custom_stt and settings.gateway_url.strip()):
+            await ws.send_json({"type": "unavailable", "reason": "not_gateway_mode"})
+            await ws.close()
+            return ws
+
+        import aiohttp
+
+        gw_ws_url = gateway_stt_ws_url(settings.gateway_url)
+        headers: dict[str, str] = {}
+        if settings.gateway_token.strip():
+            headers["Authorization"] = f"Bearer {settings.gateway_token.strip()}"
+
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=6.0)) as client_sess:
+                async with client_sess.ws_connect(gw_ws_url, headers=headers, heartbeat=20.0) as gw_ws:
+
+                    async def client_to_gw() -> None:
+                        async for msg in ws:
+                            if msg.type == WSMsgType.BINARY and msg.data:
+                                await gw_ws.send_bytes(bytes(msg.data))
+                            elif msg.type == WSMsgType.TEXT:
+                                await gw_ws.send_str(msg.data)
+                            elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                                break
+
+                    async def gw_to_client() -> None:
+                        async for msg in gw_ws:
+                            if msg.type == WSMsgType.TEXT:
+                                if not ws.closed:
+                                    await ws.send_str(msg.data)
+                            elif msg.type == WSMsgType.BINARY and msg.data:
+                                if not ws.closed:
+                                    await ws.send_bytes(bytes(msg.data))
+                            elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                                break
+
+                    t_up = asyncio.create_task(client_to_gw())
+                    t_dn = asyncio.create_task(gw_to_client())
+                    done, pending = await asyncio.wait({t_up, t_dn}, return_when=asyncio.FIRST_COMPLETED)
+                    for task in pending:
+                        task.cancel()
+                    for task in (*done, *pending):
+                        try:
+                            await task
+                        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                            pass
+        except Exception as exc:  # noqa: BLE001
+            if not ws.closed:
+                await ws.send_json({"type": "unavailable", "error": f"Could not reach gateway streaming ASR {gw_ws_url}: {exc}"})
+        finally:
+            if not ws.closed:
+                await ws.close()
+        return ws
+
     # ------------------------------------------------------------------ routes
     app.router.add_get("/", index)
     app.router.add_get("/api/health", api_health)
@@ -835,6 +948,7 @@ def create_app(
     app.router.add_get("/api/settings", api_settings_get)
     app.router.add_put("/api/settings", api_settings_put)
     app.router.add_post("/api/provider/test", api_provider_test)
+    app.router.add_post("/api/gateway/test", api_gateway_test)
     app.router.add_post("/api/audio/transcribe", api_audio_transcribe)
     app.router.add_post("/api/session/start", api_task_start)
     app.router.add_post("/api/session/message", api_task_message)
@@ -853,6 +967,7 @@ def create_app(
     app.router.add_post("/api/recording", api_recording_toggle)
     app.router.add_get("/api/frame.jpg", api_frame)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/ws/audio", ws_audio_handler)
     if embed_gateway:
         gw_registry = build_default_registry(settings)
         mount_gateway(app, GatewayServer(gw_registry, auth_tokens=gateway_auth_tokens))

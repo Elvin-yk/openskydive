@@ -27,7 +27,9 @@ from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_p
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .config import Settings
+from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
+from .local_commands import LocalCommandRouter
 from .monitor import TwoTierSafety
 from .protocol import (
     ProtocolError,
@@ -37,7 +39,7 @@ from .protocol import (
 )
 from .providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from .providers.factory import create_provider
-from .safety import SafetyPolicy, Verdict
+from .safety import SafetyPolicy, Verdict, downgrade_for_guide
 from .store import Store
 
 logger = logging.getLogger("openskydive.agent")
@@ -132,6 +134,12 @@ class AgentEngine:
         # Optional callable returning the latest L1 FrameAnalysis (set by server.py).
         self.stream_provider: Any = None
         self.last_tier: dict[str, Any] | None = None
+        self._local_router = LocalCommandRouter()
+        self._grounder: GroundingRefiner | None = None
+        # Pre-session PCM16 16kHz mono ring (max 6s, memory only) so users can speak
+        # before a gateway session opens and have the full clip flushed to native-audio models.
+        self._pending_audio = bytearray()
+        self._max_pending_audio_bytes = 16000 * 2 * 6
 
     # ------------------------------------------------------------------ status
     @property
@@ -371,11 +379,18 @@ class AgentEngine:
         """Forward raw PCM16 16kHz mono microphone audio to gateway or realtime hook."""
         if not pcm16:
             return
-        if self._gateway is not None and self._gateway.connected:
+        if self._gateway is not None and self._gateway.connected and self._gateway.session_id:
             try:
                 await self._gateway.send_audio(pcm16)
             except Exception:  # noqa: BLE001
                 logger.debug("gateway audio forwarding failed", exc_info=True)
+            return
+        if self.using_gateway:
+            self._pending_audio.extend(pcm16)
+            if len(self._pending_audio) > self._max_pending_audio_bytes:
+                overflow = len(self._pending_audio) - self._max_pending_audio_bytes
+                overflow += overflow % 2
+                del self._pending_audio[:overflow]
             return
         if self.realtime is not None:
             try:
@@ -384,7 +399,7 @@ class AgentEngine:
                 logger.debug("realtime audio forwarding failed", exc_info=True)
 
     async def end_audio(self) -> None:
-        if self._gateway is not None and self._gateway.connected:
+        if self._gateway is not None and self._gateway.connected and self._gateway.session_id:
             try:
                 await self._gateway.end_audio()
             except Exception:  # noqa: BLE001
@@ -406,6 +421,66 @@ class AgentEngine:
                 await self._provider.aclose()
             except Exception:  # noqa: BLE001
                 pass
+        if self._grounder is not None:
+            try:
+                await self._grounder.aclose()
+            except Exception:  # noqa: BLE001
+                pass
+            self._grounder = None
+
+    def _get_grounder(self) -> GroundingRefiner:
+        if (
+            self._grounder is None
+            or self._grounder.anchor_enabled != bool(self.settings.grounding_anchor)
+            or self._grounder.base_url != self.settings.grounder_base_url
+            or self._grounder.model != self.settings.grounder_model
+            or self._grounder.zoom_crop != bool(self.settings.grounder_zoom_crop)
+        ):
+            self._grounder = GroundingRefiner(
+                anchor_enabled=bool(self.settings.grounding_anchor),
+                base_url=self.settings.grounder_base_url,
+                model=self.settings.grounder_model,
+                api_key=self.settings.effective_grounder_api_key,
+                zoom_crop=bool(self.settings.grounder_zoom_crop),
+            )
+        return self._grounder
+
+    async def _try_l0_local_commands(self, session: SessionInfo) -> str | None:
+        """L0 zero-screenshot deterministic fast path (still runs full safety & audit)."""
+        if not getattr(self.settings, "local_fast_commands", True):
+            return None
+        plans = self._local_router.match(
+            session.task,
+            screen_size=self.runtime.size,
+            runtime_mode=self.runtime.mode,
+        )
+        if not plans:
+            return None
+        tier_info = {
+            "tier": "L0",
+            "action_tier": "L0",
+            "reason": "L0 zero-screenshot local command bypass",
+            "complexity": 0,
+            "budget_ms": 0,
+            "mode": self.settings.tier_mode,
+        }
+        self.last_tier = tier_info
+        await self._emit("tier", tier_info)
+        for plan in plans:
+            if self._cancel.is_set():
+                return "stopped"
+            outcome = await self._handle_plan(session, None, plan)
+            if outcome == "continue":
+                self._local_router.record_completed(plan.action)
+                continue
+            if outcome == "safety_denied":
+                await self._emit("done", {"step": session.step, "session_id": session.id, "text": "Action was blocked or denied."})
+                return "done"
+            if outcome in {"done", "stopped", "error"}:
+                return outcome
+            # User sent mid-task guidance -> hand over to full model loop.
+            return None
+        return "done"
 
     # ------------------------------------------------------------- session loop
     async def _run_session(self, session: SessionInfo) -> None:
@@ -425,7 +500,10 @@ class AgentEngine:
                 },
             )
             await self._emit("task", {"text": session.task, "source": session.source})
-            if self._gateway is not None:
+            l0_status = await self._try_l0_local_commands(session)
+            if l0_status is not None:
+                status = l0_status
+            elif self._gateway is not None:
                 status = await self._gateway_loop(session)
             else:
                 status = await self._loop(session)
@@ -507,17 +585,25 @@ class AgentEngine:
         if "targets" in meta:
             meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
 
+        profile = (self.settings.gateway_profile or "auto").strip()
+        has_pending_audio = bool(self._pending_audio)
+        want_realtime = bool(
+            self.settings.realtime
+            or profile in {"realtime", "local-realtime"}
+            or (session.source == "voice" and has_pending_audio)
+        )
+        want_audio = bool(want_realtime or session.source == "voice" or has_pending_audio)
         created = await gateway.create_session(
             task=session.task,
-            mode="realtime" if self.settings.realtime else "step",
+            mode="realtime" if want_realtime else "step",
             instructions=self.settings.custom_instructions,
-            profile=self.settings.gateway_profile,
+            profile=profile,
             temporal_frames=2 if self.settings.temporal_context else 1,
             streaming_actions=self.settings.stream_actions,
-            audio=self.settings.realtime,
+            audio=want_audio,
             metadata=meta,
         )
-        negotiated_mode = str(created.get("mode") or ("realtime" if self.settings.realtime else "step"))
+        negotiated_mode = str(created.get("mode") or ("realtime" if want_realtime else "step"))
         negotiated_caps = dict(created.get("capabilities") or {})
         await self._emit(
             "gateway_session",
@@ -528,6 +614,17 @@ class AgentEngine:
                 "capabilities": negotiated_caps,
             },
         )
+        # Flush any pre-session PCM16 recording captured while the user was speaking
+        # before starting the task (native-audio gateway mode, no external STT needed).
+        if self._pending_audio:
+            pending_bytes = bytes(self._pending_audio)
+            self._pending_audio.clear()
+            if negotiated_caps.get("audio"):
+                try:
+                    await gateway.send_audio(pending_bytes)
+                    await gateway.end_audio()
+                except Exception:  # noqa: BLE001
+                    logger.debug("failed to flush pending pre-session audio to gateway", exc_info=True)
 
         executed_action_ids: set[str] = set()
         last_action_done_ms = 0
@@ -568,7 +665,7 @@ class AgentEngine:
                     except Exception:  # noqa: BLE001
                         logger.debug("realtime background frame push skipped", exc_info=True)
 
-        if negotiated_mode == "realtime":
+        if negotiated_mode == "realtime" and self.settings.temporal_context:
             pump_task = asyncio.create_task(_realtime_frame_pump(), name=f"openskydive-rt-frames-{session.id}")
 
         try:
@@ -625,10 +722,15 @@ class AgentEngine:
                     self._prev_frame_rel = self._last_frame_rel
                     self._last_frame_seq = obs_seq
                     self._last_recorded_frame_seq = obs_seq
+                    rec_save_task = None
                     if self._recorder is not None:
-                        self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, obs_seq, raw_jpeg)
+                        rec_save_task = asyncio.create_task(
+                            asyncio.to_thread(self._recorder.save_frame, obs_seq, raw_jpeg)
+                        )
 
                     if self._cancel.is_set():
+                        if rec_save_task is not None:
+                            rec_save_task.cancel()
                         return "stopped"
                     corrections = list(session.corrections)
                     session.corrections.clear()
@@ -642,6 +744,11 @@ class AgentEngine:
                         metadata=meta,
                     )
                     self._active_turn_id = turn_id
+                    if rec_save_task is not None:
+                        try:
+                            self._last_frame_rel = await rec_save_task
+                        except Exception:  # noqa: BLE001
+                            self._last_frame_rel = None
 
                 await self._emit(
                     "observation",
@@ -651,7 +758,7 @@ class AgentEngine:
                         "screen": list(self.runtime.size),
                         "mode": self.runtime.mode,
                         "realtime": negotiated_mode == "realtime",
-                        "active_app": meta.get("active_app"),
+                        "active_app": meta.get("active_window") or meta.get("active_app"),
                     },
                 )
 
@@ -1408,6 +1515,47 @@ class AgentEngine:
             )
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message})
             return "continue"
+
+        # ---- Guide mode read-only code-level downgrade --------------------
+        if self.settings.policy == "guide":
+            downgraded = downgrade_for_guide(action, screen_size=self.runtime.size)
+            if downgraded is not action:
+                action = downgraded
+                try:
+                    canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
+                except Exception:  # noqa: BLE001
+                    canonical_action = action.to_dict()
+
+        # ---- Precision grounding refinement (anchor + optional zoom grounder)
+        grounder = self._get_grounder()
+        if grounder.anchor_enabled or grounder.has_remote_grounder:
+            try:
+                rt_meta = self.runtime.metadata()
+            except Exception:  # noqa: BLE001
+                rt_meta = None
+            ref_screen = ctx.screen if (ctx is not None and ctx.screen is not None) else self._prev_frame
+            ref = await grounder.refine(
+                action,
+                screen=ref_screen,
+                screen_size=self.runtime.size,
+                runtime_metadata=rt_meta,
+            )
+            if ref.refined:
+                action = ref.action
+                try:
+                    canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
+                except Exception:  # noqa: BLE001
+                    canonical_action = action.to_dict()
+                await self._emit(
+                    "grounding",
+                    {
+                        "step": step_no,
+                        "source": ref.source,
+                        "original": list(ref.original_xy) if ref.original_xy else None,
+                        "refined": list(ref.refined_xy) if ref.refined_xy else None,
+                        "crop_box": list(ref.crop_box) if ref.crop_box else None,
+                    },
+                )
 
         # ---- Safety review ------------------------------------------------
         point_ctx = None

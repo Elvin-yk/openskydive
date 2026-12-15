@@ -13,6 +13,7 @@ import tempfile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "openai": {
@@ -59,8 +60,90 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     },
 }
 
-POLICIES = ("strict", "balanced", "permissive")
+POLICIES = ("strict", "balanced", "permissive", "guide")
 MUTATING_ACTIONS = {"click", "double_click", "right_click", "drag", "type", "key"}
+GATEWAY_DEFAULT_WS_PATH = "/gateway/v1/ws"
+GATEWAY_DEFAULT_HEALTH_PATH = "/gateway/v1/health"
+
+
+def normalize_gateway_url(raw: str) -> str:
+    """Normalize user-entered gateway addresses into a valid ``ws(s)://.../gateway/v1/ws`` URL.
+
+    Accepts shorthand such as ``127.0.0.1:8780``, ``http://127.0.0.1:8780``,
+    ``https://gw.example.com``, ``ws://127.0.0.1:8780``, or full WS URLs.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    candidate = text if "://" in text else f"ws://{text}"
+    parsed = urlsplit(candidate)
+    scheme = (parsed.scheme or "ws").lower()
+    if scheme == "http":
+        scheme = "ws"
+    elif scheme == "https":
+        scheme = "wss"
+    elif scheme not in {"ws", "wss"}:
+        return text
+    netloc = parsed.netloc
+    path = parsed.path or ""
+    if not netloc:
+        return text
+    trimmed = path.rstrip("/")
+    if not trimmed:
+        path = GATEWAY_DEFAULT_WS_PATH
+    elif trimmed == "/gateway/v1/health":
+        path = GATEWAY_DEFAULT_WS_PATH
+    elif trimmed == "/gateway/v1":
+        path = GATEWAY_DEFAULT_WS_PATH
+    elif trimmed == "/gateway":
+        path = GATEWAY_DEFAULT_WS_PATH
+    else:
+        path = trimmed
+    return urlunsplit((scheme, netloc, path, parsed.query, ""))
+
+
+def gateway_health_url(raw: str) -> str:
+    """Derive the HTTP(S) ``/gateway/v1/health`` URL from any gateway address."""
+    ws_url = normalize_gateway_url(raw)
+    if not ws_url:
+        return ""
+    parsed = urlsplit(ws_url)
+    scheme = "https" if parsed.scheme == "wss" else "http"
+    path = parsed.path or GATEWAY_DEFAULT_WS_PATH
+    if path.endswith("/ws"):
+        health_path = path[:-3] + "/health"
+    else:
+        health_path = GATEWAY_DEFAULT_HEALTH_PATH
+    return urlunsplit((scheme, parsed.netloc, health_path, "", ""))
+
+
+def gateway_stt_url(raw: str) -> str:
+    """Derive the HTTP(S) ``/gateway/v1/audio/transcriptions`` URL from any gateway address."""
+    ws_url = normalize_gateway_url(raw)
+    if not ws_url:
+        return ""
+    parsed = urlsplit(ws_url)
+    scheme = "https" if parsed.scheme == "wss" else "http"
+    path = parsed.path or GATEWAY_DEFAULT_WS_PATH
+    if path.endswith("/ws"):
+        stt_path = path[:-3] + "/audio/transcriptions"
+    else:
+        stt_path = "/gateway/v1/audio/transcriptions"
+    return urlunsplit((scheme, parsed.netloc, stt_path, "", ""))
+
+
+def gateway_stt_ws_url(raw: str) -> str:
+    """Derive the WS(S) ``/gateway/v1/audio/stream`` streaming ASR URL from any gateway address."""
+    ws_url = normalize_gateway_url(raw)
+    if not ws_url:
+        return ""
+    parsed = urlsplit(ws_url)
+    path = parsed.path or GATEWAY_DEFAULT_WS_PATH
+    if path.endswith("/ws"):
+        stream_path = path[:-3] + "/audio/stream"
+    else:
+        stream_path = "/gateway/v1/audio/stream"
+    return urlunsplit((parsed.scheme, parsed.netloc, stream_path, "", ""))
 
 
 def _safe_int(value: Any, default: int) -> int:
@@ -94,7 +177,7 @@ class Settings:
     policy: str = "balanced"
     fps: int = 4
     max_steps: int = 40
-    step_delay_ms: int = 120
+    step_delay_ms: int = 40
     cursor_speed: int = 0  # pixels per second; 0 = instant teleport + restore (overlay animates)
     annotate_ttl_ms: int = 4000
     takeover_guard: bool = True
@@ -129,6 +212,16 @@ class Settings:
     l2_api_key: str = ""
     l2_api_key_env: str = "OPENSKYDIVE_L2_API_KEY"
     l2_format: str = "compact"  # "compact" DSL or "json" (training-aligned JSON omni-VLA)
+    l2_compact_thought: bool = False  # prepend a short `think:` line in compact mode (Light CoT)
+    l2_kv_mode: str = "single"  # "single" (system APC, respects vLLM mm limits) | "stateful" (multi-turn APC) | "auto"
+    # L0 fast commands & precision grounding --------------------------------
+    local_fast_commands: bool = True  # L0 zero-screenshot deterministic bypass (still safety-checked)
+    grounding_anchor: bool = True  # local exact-label anchor calibration (annotate + opt-in click)
+    grounder_base_url: str = ""  # optional high-res visual grounder endpoint (e.g. Ollama qwen3-vl)
+    grounder_model: str = ""  # e.g. qwen3-vl:2b-instruct
+    grounder_api_key: str = ""
+    grounder_api_key_env: str = "OPENSKYDIVE_GROUNDER_API_KEY"
+    grounder_zoom_crop: bool = True  # crop around coarse L2 coordinates before calling grounder
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -160,7 +253,7 @@ class Settings:
         self.realtime = _safe_bool(self.realtime)
         self.temporal_context = _safe_bool(self.temporal_context)
         self.budget_tokens = max(0, _safe_int(self.budget_tokens or 0, 0))
-        self.gateway_url = str(self.gateway_url or "").strip()
+        self.gateway_url = normalize_gateway_url(str(self.gateway_url or ""))
         self.gateway_token = str(self.gateway_token or "").strip()
         self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
         self.auto_overlay = _safe_bool(self.auto_overlay)
@@ -175,6 +268,17 @@ class Settings:
             self.l2_base_url = ""
         if not isinstance(self.l2_format, str) or self.l2_format not in {"compact", "json"}:
             self.l2_format = "compact"
+        self.l2_compact_thought = _safe_bool(self.l2_compact_thought)
+        if not isinstance(self.l2_kv_mode, str) or self.l2_kv_mode not in {"auto", "stateful", "single"}:
+            self.l2_kv_mode = "auto"
+        self.local_fast_commands = _safe_bool(self.local_fast_commands)
+        self.grounding_anchor = _safe_bool(self.grounding_anchor)
+        self.grounder_zoom_crop = _safe_bool(self.grounder_zoom_crop)
+        for attr in ("grounder_base_url", "grounder_model", "grounder_api_key", "grounder_api_key_env"):
+            val = getattr(self, attr)
+            setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))
+        if not self.grounder_base_url:
+            self.grounder_base_url = ""
 
     # ------------------------------------------------------------------ resolve
     @property
@@ -208,6 +312,13 @@ class Settings:
         return os.environ.get(env_name, "").strip() if env_name else ""
 
     @property
+    def effective_grounder_api_key(self) -> str:
+        if self.grounder_api_key.strip():
+            return self.grounder_api_key.strip()
+        env_name = self.grounder_api_key_env.strip()
+        return os.environ.get(env_name, "").strip() if env_name else ""
+
+    @property
     def effective_stt_base_url(self) -> str:
         return (self.stt_base_url or self.effective_base_url or "https://api.openai.com/v1").strip().rstrip("/")
 
@@ -226,10 +337,12 @@ class Settings:
         data = asdict(self)
         data["api_key"] = ""
         data["l2_api_key"] = ""
+        data["grounder_api_key"] = ""
         data["gateway_token"] = ""
         data["stt_api_key"] = ""
         data["has_gateway_token"] = bool(self.gateway_token.strip())
         data["has_l2_api_key"] = bool(self.effective_l2_api_key)
+        data["has_grounder_api_key"] = bool(self.effective_grounder_api_key)
         data["has_stt_api_key"] = bool(self.stt_api_key.strip())
         data["effective_stt_base_url"] = self.effective_stt_base_url
         data["effective_stt_model"] = self.effective_stt_model
@@ -281,7 +394,7 @@ class Settings:
             else:
                 value = str(value)
                 stripped = value.strip()
-                if key in {"api_key", "l2_api_key", "gateway_token"} and stripped and set(stripped) <= {"*", "•"}:
+                if key in {"api_key", "l2_api_key", "grounder_api_key", "gateway_token"} and stripped and set(stripped) <= {"*", "•"}:
                     # Masked value echoed back from the UI: keep the existing secret.
                     continue
             setattr(self, key, value)

@@ -548,6 +548,22 @@ class RealRuntime(Runtime):
                 return False
         return False
 
+    def user_typing_win(self) -> bool:
+        """Return True if a physical keyboard key is held, ignoring Windows gamepad VK states (0xC3..0xDA)."""
+        fn = getattr(_user32, "GetAsyncKeyState", None)
+        if fn is None:
+            return False
+        for vk in range(0x08, 0xDF):
+            if 0xC3 <= vk <= 0xDA:
+                # VK_GAMEPAD_A .. VK_GAMEPAD_RIGHT_THUMBSTICK_LEFT: avoid controller drift false positives.
+                continue
+            try:
+                if int(fn(vk)) & 0x8000:
+                    return True
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
     def cursor_pos(self) -> tuple[int, int] | None:
         if IS_WIN:
             return self._cursor_pos_win()
@@ -759,7 +775,21 @@ class RealRuntime(Runtime):
                 raise release_error
 
     def _type_win(self, text: str) -> None:
-        for ch in text:
+        get_fg = getattr(_user32, "GetForegroundWindow", None)
+        start_hwnd = 0
+        if callable(get_fg):
+            try:
+                start_hwnd = int(get_fg() or 0)
+            except Exception:  # noqa: BLE001
+                start_hwnd = 0
+        for idx, ch in enumerate(text):
+            if start_hwnd and idx > 0 and idx % 8 == 0 and callable(get_fg):
+                try:
+                    cur_hwnd = int(get_fg() or 0)
+                except Exception:  # noqa: BLE001
+                    cur_hwnd = start_hwnd
+                if cur_hwnd and cur_hwnd != start_hwnd:
+                    raise RuntimeError("Foreground window changed while typing; aborted to prevent stray input.")
             if ch == "\n":
                 self._press_vk_win(0x0D)
                 continue
@@ -878,33 +908,47 @@ class RealRuntime(Runtime):
                 except OSError:
                     pass
 
-        # 6. Search Start Menu shortcuts (.lnk) and common Program Files executables
+        # 6. Search Start Menu shortcuts (.lnk) (cached 60s; Desktop scanned top-level only so
+        # large folders on Desktop never cause multi-second stalls).
         search_tokens = [tok for tok in "".join(c if c.isalnum() else " " for c in low).split() if tok]
-        start_dirs = [
-            Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-            Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming"))) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-            home / "Desktop",
-        ]
+        now_t = time.monotonic()
+        cached_lnks: list[Path] | None = getattr(self, "_win_lnk_cache", None)
+        cache_ts: float = float(getattr(self, "_win_lnk_cache_ts", 0.0) or 0.0)
+        if cached_lnks is None or (now_t - cache_ts) > 60.0:
+            found_lnks: list[Path] = []
+            start_dirs = [
+                Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+                Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming"))) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            ]
+            for root in start_dirs:
+                if not root.exists():
+                    continue
+                try:
+                    found_lnks.extend(root.rglob("*.lnk"))
+                except OSError:
+                    continue
+            desktop_dir = home / "Desktop"
+            if desktop_dir.exists():
+                try:
+                    found_lnks.extend(desktop_dir.glob("*.lnk"))
+                except OSError:
+                    pass
+            self._win_lnk_cache = found_lnks
+            self._win_lnk_cache_ts = now_t
+            cached_lnks = found_lnks
+
         best_lnk: tuple[int, Path] | None = None
-        for root in start_dirs:
-            if not root.exists():
+        for lnk in cached_lnks:
+            stem_low = lnk.stem.lower()
+            if "uninstall" in stem_low or "卸载" in stem_low:
                 continue
-            try:
-                for lnk in root.rglob("*.lnk"):
-                    stem_low = lnk.stem.lower()
-                    if "uninstall" in stem_low or "卸载" in stem_low:
-                        continue
-                    if stem_low == low:
-                        best_lnk = (100, lnk)
-                        break
-                    if search_tokens and all(tok in stem_low for tok in search_tokens):
-                        score = 80 - abs(len(stem_low) - len(low))
-                        if best_lnk is None or score > best_lnk[0]:
-                            best_lnk = (score, lnk)
-                if best_lnk and best_lnk[0] >= 100:
-                    break
-            except OSError:
-                continue
+            if stem_low == low:
+                best_lnk = (100, lnk)
+                break
+            if search_tokens and all(tok in stem_low for tok in search_tokens):
+                score = 80 - abs(len(stem_low) - len(low))
+                if best_lnk is None or score > best_lnk[0]:
+                    best_lnk = (score, lnk)
         if best_lnk is not None:
             os.startfile(str(best_lnk[1]))
             time.sleep(0.45)

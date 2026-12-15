@@ -10,6 +10,24 @@ import type {
   TranscribeResult,
 } from "./types";
 
+export interface StreamingAudioHandlers {
+  onReady?: (backend: string) => void;
+  onVad?: (speaking: boolean) => void;
+  onPartial?: (text: string) => void;
+  onFinal?: (text: string, latencyMs: number) => void;
+  onUnavailable?: (reason: string) => void;
+  onClose?: () => void;
+}
+
+export interface StreamingAudioHandle {
+  sendPcm: (pcm16: ArrayBuffer) => void;
+  setAgentActive: (active: boolean) => void;
+  flush: () => void;
+  reset: () => void;
+  close: () => void;
+  isOpen: () => boolean;
+}
+
 export interface DaemonClientHandlers {
   onConnectionChange: (connected: boolean) => void;
   onSnapshot: (status: DaemonStatus, settings: ClientSettings) => void;
@@ -99,6 +117,107 @@ export class DaemonClient {
 
   endAudio(): void {
     this.send({ type: "audio_end" });
+  }
+
+  openStreamingAudio(handlers: StreamingAudioHandlers): StreamingAudioHandle {
+    const audioWsUrl = this.wsUrl.replace(/\/ws(\?.*)?$/, "/ws/audio$1");
+    const ws = new WebSocket(audioWsUrl);
+    ws.binaryType = "arraybuffer";
+    let settled = false;
+    let ready = false;
+
+    const failTimer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        handlers.onUnavailable?.("streaming_timeout");
+      }
+    }, 2500);
+
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== "string") return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(ev.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const mtype = String(msg.type || "");
+      if (mtype === "ready") {
+        window.clearTimeout(failTimer);
+        settled = true;
+        ready = true;
+        handlers.onReady?.(String(msg.backend || "sherpa-onnx"));
+      } else if (mtype === "unavailable" || mtype === "error") {
+        window.clearTimeout(failTimer);
+        if (!settled) {
+          settled = true;
+          handlers.onUnavailable?.(String(msg.error || msg.reason || "unavailable"));
+        }
+      } else if (mtype === "vad") {
+        handlers.onVad?.(Boolean(msg.speaking));
+      } else if (mtype === "partial") {
+        handlers.onPartial?.(String(msg.text || ""));
+      } else if (mtype === "final") {
+        handlers.onFinal?.(String(msg.text || ""), Number(msg.latency_ms || 0));
+      }
+    };
+
+    ws.onerror = () => {
+      window.clearTimeout(failTimer);
+      if (!settled) {
+        settled = true;
+        handlers.onUnavailable?.("ws_error");
+      }
+    };
+
+    ws.onclose = () => {
+      window.clearTimeout(failTimer);
+      if (!settled) {
+        settled = true;
+        handlers.onUnavailable?.("ws_closed");
+      } else if (ready) {
+        handlers.onClose?.();
+      }
+    };
+
+    return {
+      sendPcm: (pcm16: ArrayBuffer) => {
+        if (ready && ws.readyState === WebSocket.OPEN) {
+          ws.send(pcm16);
+        }
+      },
+      setAgentActive: (active: boolean) => {
+        if (ready && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "mode", active: Boolean(active) }));
+        }
+      },
+      flush: () => {
+        if (ready && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "flush" }));
+        }
+      },
+      reset: () => {
+        if (ready && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "reset" }));
+        }
+      },
+      close: () => {
+        window.clearTimeout(failTimer);
+        settled = true;
+        ready = false;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      },
+      isOpen: () => ready && ws.readyState === WebSocket.OPEN,
+    };
   }
 
   async updateSettings(patch: Record<string, unknown>): Promise<ClientSettings> {

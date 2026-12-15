@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import type { ClientSettings, ProviderTestResult } from "../shared/types";
+import type { ClientSettings, GatewayTestResult, ProviderTestResult } from "../shared/types";
 
-const DEFAULT_HTTP = "http://127.0.0.1:8765";
+const DEFAULT_HTTP = "http://127.0.0.1:9998";
 
 const LLM_PRESETS = [
   { label: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-flash" },
@@ -51,9 +51,14 @@ export function SettingsApp() {
   const [focusGuardWindows, setFocusGuardWindows] = useState("");
   const [autoOverlay, setAutoOverlay] = useState(true);
   const [recordTrajectory, setRecordTrajectory] = useState(false);
+  const [localFastCommands, setLocalFastCommands] = useState(true);
   const [useGateway, setUseGateway] = useState(false);
   const [gatewayUrl, setGatewayUrl] = useState("");
   const [gatewayToken, setGatewayToken] = useState("");
+  const [gatewayProfile, setGatewayProfile] = useState("auto");
+  const [gwTesting, setGwTesting] = useState(false);
+  const [gwTestMsg, setGwTestMsg] = useState("");
+  const [gwTestOk, setGwTestOk] = useState<boolean | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
@@ -74,8 +79,10 @@ export function SettingsApp() {
     setFocusGuardWindows(s.focus_guard_windows || "");
     setAutoOverlay(s.auto_overlay !== false);
     setRecordTrajectory(Boolean(s.record_trajectory));
+    setLocalFastCommands(s.local_fast_commands !== false);
     setUseGateway(Boolean(s.gateway_url));
     setGatewayUrl(s.gateway_url || "");
+    setGatewayProfile(s.gateway_profile || "auto");
   };
 
   useEffect(() => {
@@ -138,17 +145,57 @@ export function SettingsApp() {
     }
   };
 
+  const handleTestGateway = async () => {
+    if (gwTesting) return;
+    const raw = gatewayUrl.trim();
+    if (!raw) {
+      setGwTestOk(false);
+      setGwTestMsg("请先输入网关地址（如 127.0.0.1:8780）");
+      return;
+    }
+    setGwTesting(true);
+    setGwTestOk(null);
+    setGwTestMsg("正在检测网关连通性与握手...");
+    try {
+      const res = await fetch(`${daemonHttp}/api/gateway/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          gateway_url: raw,
+          gateway_token: gatewayToken.trim() || undefined,
+        }),
+      });
+      const data = (await res.json()) as GatewayTestResult;
+      setGwTestOk(Boolean(data.ok));
+      if (data.gateway_url) {
+        setGatewayUrl(data.gateway_url);
+      }
+      if (data.ok) {
+        const modes = (data.modes || []).join(" / ") || "step";
+        setGwTestMsg(`网关连接成功 · ${data.latency_ms} ms · 模式: ${modes}`);
+      } else {
+        setGwTestMsg(data.error || "网关连接失败，请确认网关已启动");
+      }
+    } catch (err) {
+      setGwTestOk(false);
+      setGwTestMsg(err instanceof Error ? err.message : "无法连接到本地客户端服务");
+    } finally {
+      setGwTesting(false);
+    }
+  };
+
   const handleSave = async () => {
     if (saving) return;
+    if (useGateway && !gatewayUrl.trim()) {
+      setSaveErr(true);
+      setSaveMsg("请填写网关地址（例如 127.0.0.1:8780）");
+      return;
+    }
     setSaving(true);
     setSaveErr(false);
     setSaveMsg("保存中...");
     try {
       const patch: Record<string, unknown> = {
-        provider: "openai",
-        base_url: baseUrl.trim(),
-        model: model.trim(),
-        openai_tool_calling: true,
         stt_base_url: sttBaseUrl.trim(),
         stt_model: sttModel.trim() || "whisper-1",
         voice_lang: voiceLang.trim(),
@@ -160,12 +207,21 @@ export function SettingsApp() {
         focus_guard_windows: focusGuardWindows.trim(),
         auto_overlay: autoOverlay,
         record_trajectory: recordTrajectory,
-        realtime: false,
-        gateway_url: tab === "safety" && useGateway ? gatewayUrl.trim() : (useGateway && tab !== "llm" ? gatewayUrl.trim() : ""),
+        local_fast_commands: localFastCommands,
+        gateway_url: useGateway ? gatewayUrl.trim() : "",
+        gateway_profile: gatewayProfile || "auto",
       };
-      if (apiKey.trim()) patch.api_key = apiKey.trim();
+      if (!useGateway) {
+        patch.provider = "openai";
+        patch.base_url = baseUrl.trim();
+        patch.model = model.trim();
+        patch.openai_tool_calling = true;
+        patch.realtime = false;
+        if (apiKey.trim()) patch.api_key = apiKey.trim();
+      } else if (gatewayToken.trim()) {
+        patch.gateway_token = gatewayToken.trim();
+      }
       if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
-      if (patch.gateway_url && gatewayToken.trim()) patch.gateway_token = gatewayToken.trim();
 
       const res = await fetch(`${daemonHttp}/api/settings`, {
         method: "PUT",
@@ -181,7 +237,7 @@ export function SettingsApp() {
       setApiKey("");
       setSttApiKey("");
       setGatewayToken("");
-      setSaveMsg("设置已保存并立即生效");
+      setSaveMsg(useGateway ? "网关配置已保存并立即生效" : "设置已保存并立即生效");
       window.setTimeout(() => setSaveMsg(""), 2600);
     } catch (err) {
       setSaveErr(true);
@@ -226,7 +282,7 @@ export function SettingsApp() {
             className={`st-nav-item ${tab === "llm" ? "active" : ""}`}
             onClick={() => setTab("llm")}
           >
-            大模型 API
+            网关与模型
           </button>
           <button
             type="button"
@@ -259,89 +315,171 @@ export function SettingsApp() {
             <>
               {tab === "llm" && (
                 <section className="st-section">
-                  <h2>OpenAI-Compatible 模型配置</h2>
-                  <p className="st-desc">
-                    填入任意<strong>支持视觉识图（Vision）</strong>的 OpenAI-Compatible API 地址与 Key（如 GPT-4.1、Claude、Gemini、Qwen-VL 中转或本地 Ollama）即可操控桌面。
-                    {useGateway && (
-                      <>
-                        {" "}
-                        <strong style={{ color: "#fbbf24" }}>
-                          当前处于 Gateway 转发模式，点击下方「保存并生效」将自动切回直连此 API。
-                        </strong>
-                      </>
-                    )}
-                  </p>
-
-                  <div className="st-presets">
-                    {LLM_PRESETS.map((p) => (
-                      <button
-                        key={p.label}
-                        type="button"
-                        className="st-chip"
-                        onClick={() => {
-                          setBaseUrl(p.base_url);
-                          setModel(p.model);
-                        }}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="st-field">
-                    <label>API Base URL</label>
-                    <input
-                      value={baseUrl}
-                      onChange={(e) => setBaseUrl(e.target.value)}
-                      placeholder="https://api.openai.com/v1"
-                    />
-                  </div>
-
-                  <div className="st-field">
-                    <label>
-                      API Key{" "}
-                      <span className="st-badge">
-                        {settings?.has_api_key ? "已保存" : "未设置（本地模型可留空）"}
-                      </span>
-                    </label>
-                    <input
-                      type="password"
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      placeholder={settings?.has_api_key ? "••••••••（留空保持不变）" : "sk-..."}
-                    />
-                  </div>
-
-                  <div className="st-field">
-                    <label>视觉模型 Model ID</label>
-                    <input
-                      list="st-model-list"
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="gpt-4.1 / claude-sonnet-4 / gemini-2.5-flash"
-                    />
-                    <datalist id="st-model-list">
-                      {availableModels.map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
-                  </div>
-
-                  <div className="st-test-row">
+                  <h2>连接方式</h2>
+                  <div className="st-presets" style={{ marginBottom: 14 }}>
                     <button
                       type="button"
-                      className="st-btn secondary"
-                      onClick={handleTest}
-                      disabled={testing}
+                      className={`st-btn ${useGateway ? "primary" : "secondary"}`}
+                      onClick={() => {
+                        setUseGateway(true);
+                        if (!gatewayUrl.trim()) setGatewayUrl("ws://127.0.0.1:8780/gateway/v1/ws");
+                      }}
                     >
-                      {testing ? "测试中..." : "测试连接并拉取模型"}
+                      推理网关（只需填地址）
                     </button>
-                    {testMsg && (
-                      <span className={`st-hint ${testOk === true ? "ok" : testOk === false ? "err" : ""}`}>
-                        {testMsg}
-                      </span>
-                    )}
+                    <button
+                      type="button"
+                      className={`st-btn ${!useGateway ? "primary" : "secondary"}`}
+                      onClick={() => setUseGateway(false)}
+                    >
+                      直连大模型 API
+                    </button>
                   </div>
+
+                  {useGateway ? (
+                    <>
+                      <p className="st-desc">
+                        启动好推理网关（如 SGLang / vLLM / 云端路由网关）后，<strong>只需填写网关地址并保存</strong>即可，客户端无需配置任何模型 API Key。支持简写如 <code>127.0.0.1:8780</code> 或 <code>http://127.0.0.1:8780</code>，会自动补全为 <code>/gateway/v1/ws</code>。
+                      </p>
+
+                      <div className="st-presets">
+                        <button
+                          type="button"
+                          className="st-chip"
+                          onClick={() => setGatewayUrl("ws://127.0.0.1:8780/gateway/v1/ws")}
+                        >
+                          本机默认 (127.0.0.1:8780)
+                        </button>
+                      </div>
+
+                      <div className="st-field">
+                        <label>网关地址 (Gateway URL)</label>
+                        <input
+                          value={gatewayUrl}
+                          onChange={(e) => setGatewayUrl(e.target.value)}
+                          placeholder="127.0.0.1:8780 或 ws://127.0.0.1:8780/gateway/v1/ws"
+                        />
+                      </div>
+
+                      <div className="st-grid-2">
+                        <div className="st-field">
+                          <label>
+                            Gateway Token（可选）{" "}
+                            {settings?.has_gateway_token && <span className="st-badge">已保存</span>}
+                          </label>
+                          <input
+                            type="password"
+                            value={gatewayToken}
+                            onChange={(e) => setGatewayToken(e.target.value)}
+                            placeholder={settings?.has_gateway_token ? "••••••••（留空保持不变）" : "网关未设鉴权可留空"}
+                          />
+                        </div>
+                        <div className="st-field">
+                          <label>路由模式 (Profile)</label>
+                          <select value={gatewayProfile} onChange={(e) => setGatewayProfile(e.target.value)}>
+                            <option value="auto">auto — 自动选择最优路由</option>
+                            <option value="realtime">realtime — 全双工实时优先</option>
+                            <option value="local-realtime">local-realtime — 本地低延迟优先</option>
+                            <option value="low-latency">low-latency — 极速优先</option>
+                            <option value="step">step — 常规分步模式</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="st-test-row">
+                        <button
+                          type="button"
+                          className="st-btn secondary"
+                          onClick={handleTestGateway}
+                          disabled={gwTesting}
+                        >
+                          {gwTesting ? "检测中..." : "测试网关连接"}
+                        </button>
+                        {gwTestMsg && (
+                          <span className={`st-hint ${gwTestOk === true ? "ok" : gwTestOk === false ? "err" : ""}`}>
+                            {gwTestMsg}
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className="st-desc">
+                        填入任意<strong>支持视觉识图（Vision）</strong>的 OpenAI-Compatible API 地址与 Key（如 GPT-4.1、Claude、Gemini、Qwen-VL 中转或本地 Ollama）即可操控桌面。
+                      </p>
+
+                      <div className="st-presets">
+                        {LLM_PRESETS.map((p) => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            className="st-chip"
+                            onClick={() => {
+                              setBaseUrl(p.base_url);
+                              setModel(p.model);
+                            }}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="st-field">
+                        <label>API Base URL</label>
+                        <input
+                          value={baseUrl}
+                          onChange={(e) => setBaseUrl(e.target.value)}
+                          placeholder="https://api.openai.com/v1"
+                        />
+                      </div>
+
+                      <div className="st-field">
+                        <label>
+                          API Key{" "}
+                          <span className="st-badge">
+                            {settings?.has_api_key ? "已保存" : "未设置（本地模型可留空）"}
+                          </span>
+                        </label>
+                        <input
+                          type="password"
+                          value={apiKey}
+                          onChange={(e) => setApiKey(e.target.value)}
+                          placeholder={settings?.has_api_key ? "••••••••（留空保持不变）" : "sk-..."}
+                        />
+                      </div>
+
+                      <div className="st-field">
+                        <label>视觉模型 Model ID</label>
+                        <input
+                          list="st-model-list"
+                          value={model}
+                          onChange={(e) => setModel(e.target.value)}
+                          placeholder="gpt-4.1 / claude-sonnet-4 / gemini-2.5-flash"
+                        />
+                        <datalist id="st-model-list">
+                          {availableModels.map((m) => (
+                            <option key={m} value={m} />
+                          ))}
+                        </datalist>
+                      </div>
+
+                      <div className="st-test-row">
+                        <button
+                          type="button"
+                          className="st-btn secondary"
+                          onClick={handleTest}
+                          disabled={testing}
+                        >
+                          {testing ? "测试中..." : "测试连接并拉取模型"}
+                        </button>
+                        {testMsg && (
+                          <span className={`st-hint ${testOk === true ? "ok" : testOk === false ? "err" : ""}`}>
+                            {testMsg}
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </section>
               )}
 
@@ -458,6 +596,7 @@ export function SettingsApp() {
                       <option value="strict">strict — 严格确认敏感操作</option>
                       <option value="balanced">balanced — 平衡模式（推荐）</option>
                       <option value="permissive">permissive — 宽松模式</option>
+                      <option value="guide">guide — 只读指导模式（仅画标注不操控）</option>
                     </select>
                   </div>
 
@@ -489,6 +628,14 @@ export function SettingsApp() {
                     <label className="st-toggle">
                       <input
                         type="checkbox"
+                        checked={localFastCommands}
+                        onChange={(e) => setLocalFastCommands(e.target.checked)}
+                      />
+                      <span>L0 零截图本地快指令（滚屏/快捷键/标注等高频指令毫秒级直出）</span>
+                    </label>
+                    <label className="st-toggle">
+                      <input
+                        type="checkbox"
                         checked={recordTrajectory}
                         onChange={(e) => setRecordTrajectory(e.target.checked)}
                       />
@@ -504,41 +651,6 @@ export function SettingsApp() {
                       placeholder="例如：1Password, Keepass（留空仅保护 OpenSkydive）"
                     />
                   </div>
-
-                  <div className="st-divider" />
-
-                  <div className="st-toggles">
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        checked={useGateway}
-                        onChange={(e) => setUseGateway(e.target.checked)}
-                      />
-                      <span>启用高级 Gateway WebSocket 转发（开启后将绕过「大模型 API」直连配置）</span>
-                    </label>
-                  </div>
-
-                  {useGateway && (
-                    <div className="st-grid-2">
-                      <div className="st-field">
-                        <label>Gateway WebSocket URL</label>
-                        <input
-                          value={gatewayUrl}
-                          onChange={(e) => setGatewayUrl(e.target.value)}
-                          placeholder="ws://127.0.0.1:8780/gateway/v1/ws"
-                        />
-                      </div>
-                      <div className="st-field">
-                        <label>Gateway Token</label>
-                        <input
-                          type="password"
-                          value={gatewayToken}
-                          onChange={(e) => setGatewayToken(e.target.value)}
-                          placeholder={settings?.has_gateway_token ? "••••••••" : "可选"}
-                        />
-                      </div>
-                    </div>
-                  )}
                 </section>
               )}
             </>

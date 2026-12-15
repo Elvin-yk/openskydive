@@ -1,7 +1,7 @@
 {
   "status": "ok",
-  "base_model": "C:/Users/lucien/AppData/Local/Temp/openskydive_v3/models/v3_7b_qlora_round1_merged",
-  "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_round2_7b",
+  "base_model": "<temp>/openskydive_v3/models/v3_7b_qlora_round1_merged",
+  "dataset": "<temp>/openskydive_v3\\data\\mixed_round2_7b",
   "train_records": 640,
   "epochs": 1,
   "grad_accum": 8,
@@ -26,5 +26,5 @@
   "loss_mean": 1.1094,
   "elapsed_s": 900.9,
   "max_vram_gb": 11.21,
-  "output_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_7b_qlora_round2"
+  "output_dir": "<temp>/openskydive_v3\\models\\v3_7b_qlora_round2"
 }

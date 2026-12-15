@@ -330,6 +330,7 @@ class OpenAICompatProvider(Provider):
     def __init__(
         self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "",
         timeout: float = 120.0, compact: bool = False, training_prompt: bool = False,
+        compact_thought: bool = False, kv_mode: str = "single", max_prefix_turns: int = 8,
         reuse_connections: bool = False, temperature: float | None = None, max_tokens: int | None = None,
         tool_calling: bool = False,
     ) -> None:
@@ -340,6 +341,9 @@ class OpenAICompatProvider(Provider):
         self.timeout = timeout
         self.compact = bool(compact)
         self.training_prompt = bool(training_prompt)
+        self.compact_thought = bool(compact_thought) and self.compact
+        self.kv_mode = kv_mode if kv_mode in {"auto", "stateful", "single"} else "single"
+        self.max_prefix_turns = max(2, int(max_prefix_turns))
         self.tool_calling = bool(tool_calling) and not (self.compact or self.training_prompt)
         self._tools_supported = self.tool_calling
         self.temperature = None if temperature is None else float(temperature)
@@ -354,6 +358,10 @@ class OpenAICompatProvider(Provider):
         self._conv_task: str = ""
         self._last_tool_call_id: str | None = None
         self._last_history_len: int = 0
+        # Append-only APC prefix state for local vLLM / SGLang compact multi-turn caching.
+        self._apc_messages: list[dict[str, Any]] = []
+        self._apc_task: str = ""
+        self._apc_turns: int = 0
 
     async def aclose(self) -> None:
         session, self._session = self._session, None
@@ -361,6 +369,9 @@ class OpenAICompatProvider(Provider):
         self._conv_messages.clear()
         self._last_tool_call_id = None
         self._last_history_len = 0
+        self._apc_messages.clear()
+        self._apc_task = ""
+        self._apc_turns = 0
         if session is not None:
             await session.close()
 
@@ -370,9 +381,20 @@ class OpenAICompatProvider(Provider):
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
+    def _use_stateful_apc(self) -> bool:
+        return self.kv_mode == "stateful"
+
     def _payload(self, ctx: PlanContext, *, stream: bool = True, stream_options: bool = True) -> dict[str, Any]:
         aligned = self.compact or self.training_prompt
-        text_item = {"type": "text", "text": build_history_text(ctx, compact=self.compact, training=self.training_prompt)}
+        text_item = {
+            "type": "text",
+            "text": build_history_text(
+                ctx,
+                compact=self.compact,
+                training=self.training_prompt,
+                compact_thought=self.compact_thought,
+            ),
+        }
         images: list[dict[str, Any]] = []
         if ctx.prev_screen is not None:
             images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
@@ -387,12 +409,25 @@ class OpenAICompatProvider(Provider):
         user_content: list[dict[str, Any]] = (
             (images + audio_items + [text_item]) if aligned else ([text_item] + images)
         )
+        sys_prompt = build_system_prompt(ctx, compact=self.compact, training=self.training_prompt)
+        user_msg = {"role": "user", "content": user_content}
+        if aligned and self._use_stateful_apc():
+            if (
+                ctx.step <= 1
+                or ctx.task != self._apc_task
+                or not self._apc_messages
+                or self._apc_messages[0].get("content") != sys_prompt
+                or self._apc_turns >= self.max_prefix_turns
+            ):
+                self._apc_task = ctx.task
+                self._apc_messages = [{"role": "system", "content": sys_prompt}]
+                self._apc_turns = 0
+            messages = [*self._apc_messages, user_msg]
+        else:
+            messages = [{"role": "system", "content": sys_prompt}, user_msg]
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": build_system_prompt(ctx, compact=self.compact, training=self.training_prompt)},
-                {"role": "user", "content": user_content},
-            ],
+            "messages": messages,
             "stream": stream,
         }
         if self.max_tokens is not None:
@@ -667,7 +702,9 @@ class OpenAICompatProvider(Provider):
 
         # Path B: Classic streaming JSON-text prompt (used for compact/local models or non-tool fallback).
         payload = self._payload(ctx, stream_options=self._without_stream_options != endpoint)
+        use_apc = (self.compact or self.training_prompt) and self._use_stateful_apc()
         retry = False
+        collected_apc: list[str] = []
         try:
             while True:
                 async with session.post(url, headers=self._headers(), json=payload) as resp:
@@ -682,9 +719,19 @@ class OpenAICompatProvider(Provider):
                     async for chunk in self._read_response(resp):
                         if retry and not received_content and chunk.strip():
                             received_content = True
+                        if use_apc:
+                            collected_apc.append(chunk)
                         yield chunk
                     if retry and received_content and self._session is session:
                         self._without_stream_options = endpoint
+                    if use_apc and collected_apc:
+                        asst_text = "".join(collected_apc).strip()
+                        if asst_text:
+                            self._apc_messages = [
+                                *payload["messages"],
+                                {"role": "assistant", "content": asst_text},
+                            ]
+                            self._apc_turns += 1
                     return
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc

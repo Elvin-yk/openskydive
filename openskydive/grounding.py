@@ -1,0 +1,354 @@
+"""Precision grounding layer: local exact-label anchors + zoom-in visual grounder.
+
+Combines the best precision tricks from Opensky and native macOS agents while
+preserving OpenSkydive's safety-first architecture:
+
+1. **Local exact-label anchor** (0 ms, 0 model calls):
+   Matches a requested target label against unambiguous UI elements exposed by
+   the runtime (virtual desktop targets or optional UIA/OCR elements). Accepts
+   only a **unique exact normalized match** to avoid ambiguous jumps.
+2. **Zoom-in high-res crop + dedicated Grounder** (optional, e.g. local Ollama
+   ``qwen3-vl:2b-instruct`` or vLLM/SGLang):
+   Given a coarse coordinate from a fast low-res L2 omni model (e.g. 65k px),
+   crops a high-resolution window around the coarse point on the native frame,
+   sends an ultra-minimal zero-history ``[x, y]`` grounding prompt, and maps
+   the normalized ``0..1000`` point back to full-screen pixel coordinates.
+   Any timeout or malformed output fails safe to the original action.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import logging
+import re
+from dataclasses import dataclass, replace
+from typing import Any
+
+import aiohttp
+from PIL import Image
+
+from .actions import Action
+
+logger = logging.getLogger("openskydive.grounding")
+
+_POINT_RE = re.compile(
+    r"\[\s*(?:\(\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\)|(\d{1,4})\s*,\s*(\d{1,4}))\s*\]"
+)
+_GENERIC_LABELS = {
+    "",
+    "ui element",
+    "button",
+    "element",
+    "target",
+    "icon",
+    "link",
+    "input",
+    "field",
+    "area",
+    "screen",
+}
+
+
+def normalize_target_name(raw: str) -> str:
+    """Normalize a UI element label for unambiguous exact matching."""
+    text = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", (raw or "").lower()).strip()
+    text = re.sub(r"^(?:the|a|an)\s+", "", text)
+    text = re.sub(r"\s+(?:button|tab|link|icon|checkbox|field|box|item|menu)$", "", text)
+    return text.strip()
+
+
+def parse_norm1000_point(content: str) -> tuple[int, int] | None:
+    """Extract one normalized ``[x, y]`` coordinate pair in ``0..1000``."""
+    match = _POINT_RE.search((content or "").strip())
+    if not match:
+        return None
+    x = int(match.group(1) or match.group(3))
+    y = int(match.group(2) or match.group(4))
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        return None
+    return (x, y)
+
+
+def compute_zoom_crop(
+    screen_size: tuple[int, int],
+    coarse_xy: tuple[int, int] | None,
+    *,
+    crop_ratio: float = 0.45,
+    min_width: int = 480,
+    min_height: int = 360,
+) -> tuple[int, int, int, int]:
+    """Compute a clamped ``(left, top, right, bottom)`` crop around *coarse_xy*."""
+    w, h = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
+    if coarse_xy is None:
+        return (0, 0, w, h)
+    cx = max(0, min(w - 1, int(coarse_xy[0])))
+    cy = max(0, min(h - 1, int(coarse_xy[1])))
+    cw = min(w, max(min_width, int(round(w * crop_ratio))))
+    ch = min(h, max(min_height, int(round(h * crop_ratio))))
+    left = max(0, min(w - cw, cx - cw // 2))
+    top = max(0, min(h - ch, cy - ch // 2))
+    return (left, top, left + cw, top + ch)
+
+
+def map_crop_norm1000_to_screen(
+    norm_xy: tuple[int, int],
+    crop_box: tuple[int, int, int, int],
+    screen_size: tuple[int, int],
+) -> tuple[int, int]:
+    """Map a normalized ``0..1000`` coordinate inside *crop_box* to full screen pixels."""
+    left, top, right, bottom = crop_box
+    cw = max(1, right - left)
+    ch = max(1, bottom - top)
+    w, h = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
+    px = left + int(round(norm_xy[0] * max(1, cw - 1) / 1000.0))
+    py = top + int(round(norm_xy[1] * max(1, ch - 1) / 1000.0))
+    return (max(0, min(w - 1, px)), max(0, min(h - 1, py)))
+
+
+def find_local_anchor(
+    target_label: str,
+    runtime_metadata: dict[str, Any] | None,
+) -> tuple[int, int] | None:
+    """Find a unique exact-label UI element center from runtime metadata.
+
+    Accepts ``targets`` or ``elements`` lists where each entry provides a text
+    label (``label`` / ``name`` / ``text``) and bounds (``rect`` / ``box`` as
+    ``[x1, y1, x2, y2]`` or ``x, y, w, h``). Returns ``None`` when there are 0
+    or >1 matches.
+    """
+    needle = normalize_target_name(target_label)
+    if len(needle) < 2 or needle in _GENERIC_LABELS:
+        return None
+    if not isinstance(runtime_metadata, dict):
+        return None
+    candidates: list[Any] = []
+    for key in ("elements", "targets", "ui_elements"):
+        val = runtime_metadata.get(key)
+        if isinstance(val, list):
+            candidates.extend(val)
+    if not candidates:
+        return None
+
+    hits: list[tuple[int, int]] = []
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        raw_name = item.get("label") or item.get("name") or item.get("text") or ""
+        if normalize_target_name(str(raw_name)) != needle:
+            continue
+        box = item.get("box") or item.get("rect") or item.get("bounds")
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            x1, y1, x2, y2 = (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
+            if x2 > x1 and y2 > y1:
+                hits.append(((x1 + x2) // 2, (y1 + y2) // 2))
+        elif all(k in item for k in ("x", "y", "w", "h")):
+            x, y, w, h = int(item["x"]), int(item["y"]), int(item["w"]), int(item["h"])
+            if w > 0 and h > 0:
+                hits.append((x + w // 2, y + h // 2))
+        elif "x" in item and "y" in item:
+            hits.append((int(item["x"]), int(item["y"])))
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+@dataclass
+class RefinementResult:
+    action: Action
+    refined: bool = False
+    source: str = ""
+    original_xy: tuple[int, int] | None = None
+    refined_xy: tuple[int, int] | None = None
+    crop_box: tuple[int, int, int, int] | None = None
+
+
+def _encode_png_b64(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _grounding_prompt(target: str) -> str:
+    return (
+        f"Point to the center of the {target} in this screenshot. "
+        "Return only one [x,y] pair, normalized from 0 to 1000 with origin at the top left. "
+        "No explanation or markdown."
+    )
+
+
+class GroundingRefiner:
+    """Precision coordinate refiner combining local anchors and an optional visual grounder."""
+
+    def __init__(
+        self,
+        *,
+        anchor_enabled: bool = True,
+        base_url: str = "",
+        model: str = "",
+        api_key: str = "",
+        zoom_crop: bool = True,
+        timeout_s: float = 8.0,
+    ) -> None:
+        self.anchor_enabled = bool(anchor_enabled)
+        self.base_url = (base_url or "").strip().rstrip("/")
+        self.model = (model or "").strip()
+        self.api_key = (api_key or "").strip()
+        self.zoom_crop = bool(zoom_crop)
+        self.timeout_s = max(1.0, float(timeout_s))
+        self._session: aiohttp.ClientSession | None = None
+
+    @property
+    def has_remote_grounder(self) -> bool:
+        return bool(self.base_url and self.model)
+
+    async def aclose(self) -> None:
+        session, self._session = self._session, None
+        if session is not None and not session.closed:
+            await session.close()
+
+    def _target_label_for(self, action: Action) -> str:
+        raw = action.label or (action.text if action.type == "annotate" else "") or ""
+        raw = raw.strip()
+        return raw if normalize_target_name(raw) not in _GENERIC_LABELS else ""
+
+    async def refine(
+        self,
+        action: Action,
+        *,
+        screen: Image.Image | None,
+        screen_size: tuple[int, int],
+        runtime_metadata: dict[str, Any] | None = None,
+    ) -> RefinementResult:
+        """Refine pointer/annotation coordinates when a clean anchor or grounder is available."""
+        if action.type not in {"click", "double_click", "right_click", "annotate"}:
+            return RefinementResult(action=action)
+        if action.type == "annotate" and action.shape == "arrow":
+            return RefinementResult(action=action)
+        target = self._target_label_for(action)
+        if not target:
+            return RefinementResult(action=action)
+
+        orig_xy = (action.x, action.y) if action.x is not None and action.y is not None else None
+
+        # 1) Fast local exact-label anchor (zero latency, zero model calls).
+        # Safe for annotate by default; for clicks only nudge if within a tight
+        # neighborhood or when no coordinate was supplied.
+        if self.anchor_enabled:
+            anchor = find_local_anchor(target, runtime_metadata)
+            if anchor is not None:
+                allow = action.type == "annotate" or orig_xy is None
+                if not allow and orig_xy is not None:
+                    dx = anchor[0] - orig_xy[0]
+                    dy = anchor[1] - orig_xy[1]
+                    # Only apply click anchor when within 140px of the planner's intent.
+                    allow = (dx * dx + dy * dy) <= (140 * 140)
+                if allow and anchor != orig_xy:
+                    updated = replace(action, x=anchor[0], y=anchor[1])
+                    return RefinementResult(
+                        action=updated,
+                        refined=True,
+                        source="local_anchor",
+                        original_xy=orig_xy,
+                        refined_xy=anchor,
+                    )
+
+        # 2) Optional high-res zoom-in visual grounder (e.g. Ollama qwen3-vl:2b-instruct).
+        if not self.has_remote_grounder or screen is None:
+            return RefinementResult(action=action)
+
+        img_w, img_h = screen.size
+        if img_w <= 0 or img_h <= 0:
+            return RefinementResult(action=action)
+        coarse_on_img: tuple[int, int] | None = None
+        if orig_xy is not None:
+            sx, sy = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
+            coarse_on_img = (
+                int(round(orig_xy[0] * (img_w - 1) / max(1, sx - 1))),
+                int(round(orig_xy[1] * (img_h - 1) / max(1, sy - 1))),
+            )
+
+        crop_box = (
+            compute_zoom_crop((img_w, img_h), coarse_on_img)
+            if (self.zoom_crop and coarse_on_img is not None)
+            else (0, 0, img_w, img_h)
+        )
+        crop_img = screen.crop(crop_box)
+        norm_pt = await self._query_grounder(crop_img, target)
+        if norm_pt is None:
+            return RefinementResult(action=action)
+
+        # Map crop-normalized coordinates -> image pixels -> native screen pixels.
+        img_pt = map_crop_norm1000_to_screen(norm_pt, crop_box, (img_w, img_h))
+        sx, sy = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
+        final_x = int(round(img_pt[0] * max(1, sx - 1) / max(1, img_w - 1)))
+        final_y = int(round(img_pt[1] * max(1, sy - 1) / max(1, img_h - 1)))
+        final_xy = (max(0, min(sx - 1, final_x)), max(0, min(sy - 1, final_y)))
+        if final_xy == orig_xy:
+            return RefinementResult(action=action)
+        updated = replace(action, x=final_xy[0], y=final_xy[1])
+        return RefinementResult(
+            action=updated,
+            refined=True,
+            source="zoom_grounder" if crop_box != (0, 0, img_w, img_h) else "full_grounder",
+            original_xy=orig_xy,
+            refined_xy=final_xy,
+            crop_box=crop_box,
+        )
+
+    async def _query_grounder(self, img: Image.Image, target: str) -> tuple[int, int] | None:
+        prompt = _grounding_prompt(target)
+        png_b64 = _encode_png_b64(img)
+        base = self.base_url
+        is_ollama = base.endswith("/api/chat") or ":11434" in base and not base.endswith("/v1")
+        if is_ollama:
+            url = base if base.endswith("/api/chat") else base + "/api/chat"
+            payload: dict[str, Any] = {
+                "model": self.model,
+                "stream": False,
+                "messages": [{"role": "user", "content": prompt, "images": [png_b64]}],
+                "options": {"temperature": 0, "num_predict": 48},
+            }
+        else:
+            url = base if base.endswith("/chat/completions") else (base + "/chat/completions" if base.endswith("/v1") else base + "/v1/chat/completions")
+            payload = {
+                "model": self.model,
+                "stream": False,
+                "temperature": 0.0,
+                "max_tokens": 48,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png_b64}"}},
+                            {"type": "text", "text": prompt},
+                        ],
+                    }
+                ],
+            }
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        try:
+            if self._session is None or self._session.closed:
+                self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self.timeout_s))
+            async with self._session.post(url, headers=headers, json=payload) as resp:
+                if resp.status >= 400:
+                    logger.debug("grounder HTTP %s for target %r", resp.status, target)
+                    return None
+                data = await resp.json(content_type=None)
+        except Exception:  # noqa: BLE001
+            logger.debug("grounder request failed for target %r", target, exc_info=True)
+            return None
+
+        if not isinstance(data, dict):
+            return None
+        if is_ollama:
+            content = (data.get("message") or {}).get("content")
+        else:
+            choices = data.get("choices") or []
+            content = (choices[0].get("message") or {}).get("content") if choices and isinstance(choices[0], dict) else None
+        if not isinstance(content, str):
+            return None
+        return parse_norm1000_point(content)

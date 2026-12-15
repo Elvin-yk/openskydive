@@ -22,7 +22,7 @@ def _add_common_provider_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", help="Model name (overrides saved settings for this run)")
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
     p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
-    p.add_argument("--policy", choices=["strict", "balanced", "permissive"], help="Safety confirmation policy")
+    p.add_argument("--policy", choices=["strict", "balanced", "permissive", "guide"], help="Safety confirmation policy")
     p.add_argument("--fps", type=int, help="Screen stream frames per second (1-15)")
 
 
@@ -46,6 +46,15 @@ async def _run_server(args: argparse.Namespace) -> int:
         settings.cursor_speed = 0
         settings.step_delay_ms = 120
     _apply_overrides(settings, args)
+    if getattr(args, "l2_base_url", None):
+        settings.l2_base_url = args.l2_base_url.strip()
+    if getattr(args, "l2_model", None):
+        settings.l2_model = args.l2_model.strip()
+    if getattr(args, "l2_format", None):
+        settings.l2_format = args.l2_format.strip()
+    if getattr(args, "l2_compact_thought", False):
+        settings.l2_compact_thought = True
+    settings.normalize()
     if args.demo:
         settings.provider = "mock"
     mode = "virtual" if (demo or settings.provider == "mock") else "real"
@@ -119,6 +128,15 @@ async def _run_headless(args: argparse.Namespace) -> int:
         settings.provider = "mock"
         settings.cursor_speed = 0
     _apply_overrides(settings, args)
+    if getattr(args, "l2_base_url", None):
+        settings.l2_base_url = args.l2_base_url.strip()
+    if getattr(args, "l2_model", None):
+        settings.l2_model = args.l2_model.strip()
+    if getattr(args, "l2_format", None):
+        settings.l2_format = args.l2_format.strip()
+    if getattr(args, "l2_compact_thought", False):
+        settings.l2_compact_thought = True
+    settings.normalize()
     if settings.provider == "mock":
         settings.cursor_speed = 0
     mode = "virtual" if (args.demo or settings.provider == "mock") else "real"
@@ -290,11 +308,21 @@ def _connectable_host(host: str) -> str:
 async def _run_gateway(args: argparse.Namespace) -> int:
     from aiohttp import web
     from .gateway import build_default_registry, create_gateway_app
+    from .gateway.stt import GatewaySTT
 
     settings = load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
+    if getattr(args, "l2_base_url", None):
+        settings.l2_base_url = args.l2_base_url.strip()
+    if getattr(args, "l2_model", None):
+        settings.l2_model = args.l2_model.strip()
+    if getattr(args, "l2_format", None):
+        settings.l2_format = args.l2_format.strip()
+    if getattr(args, "l2_compact_thought", False):
+        settings.l2_compact_thought = True
+    settings.normalize()
     if getattr(args, "adapter", None) is not None:
         os.environ["OPENSKYDIVE_OMNI_ADAPTER"] = args.adapter.strip()
     if getattr(args, "no_4bit", False):
@@ -329,7 +357,20 @@ async def _run_gateway(args: argparse.Namespace) -> int:
 
     raw_token = (getattr(args, "token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
     tokens = {raw_token} if raw_token else set()
-    app = create_gateway_app(settings, registry=registry, auth_tokens=tokens)
+    stt_backend = "off" if getattr(args, "no_stt", False) else (
+        getattr(args, "stt_backend", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_BACKEND") or "auto"
+    )
+    stt = GatewaySTT(
+        backend=stt_backend,
+        model=(getattr(args, "stt_model", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_MODEL") or "small"),
+        device=(getattr(args, "stt_device", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_DEVICE") or "cpu"),
+        base_url=(getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
+        api_key=(getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
+    )
+    if getattr(args, "preload", False) and stt.mode in {"sensevoice", "paraformer", "local"}:
+        print(f"Preloading gateway STT ({stt.backend_name})...", flush=True)
+        await asyncio.to_thread(stt.preload)
+    app = create_gateway_app(settings, registry=registry, auth_tokens=tokens, stt=stt)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
@@ -352,6 +393,12 @@ async def _run_gateway(args: argparse.Namespace) -> int:
             f"(max_turns={os.environ.get('OPENSKYDIVE_SGLANG_MAX_TURNS', '4')}), "
             f"constrained={os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}"
         )
+    if settings.l2_base_url:
+        print(
+            f"  vllm l2 url     : {settings.l2_base_url} "
+            f"(model={settings.l2_model or 'local-omni'}, format={settings.l2_format}, audio=native)"
+        )
+    print(f"  stt             : {stt.backend_name}")
     print(f"  auth            : {'Bearer token required' if tokens else 'open (local dev)'}")
     print("  press Ctrl+C to stop")
     try:
@@ -373,6 +420,15 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     if args.demo:
         settings.cursor_speed = 0
     _apply_overrides(settings, args)
+    if getattr(args, "l2_base_url", None):
+        settings.l2_base_url = args.l2_base_url.strip()
+    if getattr(args, "l2_model", None):
+        settings.l2_model = args.l2_model.strip()
+    if getattr(args, "l2_format", None):
+        settings.l2_format = args.l2_format.strip()
+    if getattr(args, "l2_compact_thought", False):
+        settings.l2_compact_thought = True
+    settings.normalize()
 
     embedded = bool(getattr(args, "embedded_gateway", False))
     gw_url = (getattr(args, "gateway_url", "") or os.environ.get("OPENSKYDIVE_GATEWAY_URL") or "").strip()
@@ -434,13 +490,13 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="Run the local console against your real desktop (default)")
     serve.add_argument("--demo", action="store_true", help="Use the virtual demo desktop + scripted planner")
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--port", type=int, default=9998)
     serve.add_argument("--no-open", action="store_true", help="Do not open the browser")
     _add_common_provider_args(serve)
 
     demo = sub.add_parser("demo", help="Run the virtual demo desktop (no screen permissions, no API key)")
     demo.add_argument("--host", default="127.0.0.1")
-    demo.add_argument("--port", type=int, default=8765)
+    demo.add_argument("--port", type=int, default=9998)
     demo.add_argument("--no-open", action="store_true")
     _add_common_provider_args(demo)
 
@@ -479,15 +535,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gw.add_argument("--max-kv-turns", type=int, default=None, help="Max visual turns in session KV/Radix before rebase (default 4)")
     gw.add_argument("--swa-window", type=int, default=None, help="Optional hybrid sliding-window attention size for local-omni")
-    gw.add_argument("--sglang-format", choices=["compact", "json"], default=None, help="Output format for --provider sglang (default: compact)")
+    gw.add_argument("--sglang-format", choices=["compact", "json", "ui-tars"], default=None, help="Output format for --provider sglang (default: compact)")
     gw.add_argument("--sglang-constrained", action="store_true", help="Enable XGrammar regex/json_schema constrained decoding for --provider sglang")
+    gw.add_argument("--l2-base-url", default=None, help="Local vLLM/L2 OpenAI-compatible URL with native audio (e.g. http://127.0.0.1:8000/v1)")
+    gw.add_argument("--l2-model", default=None, help="Model name served by --l2-base-url (default: local-omni)")
+    gw.add_argument("--l2-format", choices=["compact", "json"], default=None, help="Output format for local vLLM L2 (default: compact)")
+    gw.add_argument("--l2-compact-thought", action="store_true", help="Enable short 'think:' line in compact mode (Light CoT)")
+    gw.add_argument(
+        "--stt-backend",
+        choices=["auto", "sensevoice", "paraformer", "sherpa", "whisper", "remote", "off"],
+        default=None,
+        help="Gateway STT backend (default: auto = SenseVoice-Small + Silero VAD if sherpa-onnx is installed)",
+    )
+    gw.add_argument("--stt-model", default=None, help="Gateway STT model (default: small for faster-whisper, or whisper-1 for remote)")
+    gw.add_argument("--stt-device", default=None, help="Local faster-whisper device: cpu (default, 0 VRAM) or cuda")
+    gw.add_argument("--stt-base-url", default=None, help="Optional remote OpenAI-compatible STT base URL for the gateway")
+    gw.add_argument("--stt-api-key", default=None, help="Optional API key for --stt-base-url")
+    gw.add_argument("--no-stt", action="store_true", help="Disable gateway-side /gateway/v1/audio/transcriptions")
     gw.add_argument("--preload", action="store_true", help="Load local model onto GPU at startup before accepting clients")
     _add_common_provider_args(gw)
 
     daemon = sub.add_parser("daemon", help="Run the decoupled desktop client daemon for the Electron HUD shell")
     daemon.add_argument("--demo", action="store_true", help="Run against the virtual demo desktop")
     daemon.add_argument("--host", default="127.0.0.1")
-    daemon.add_argument("--port", type=int, default=8765)
+    daemon.add_argument("--port", type=int, default=9998)
     daemon.add_argument("--gateway-url", default="", help="Inference gateway WSS URL (e.g. ws://127.0.0.1:8780/gateway/v1/ws)")
     daemon.add_argument("--gateway-token", default="", help="Bearer token for the inference gateway")
     daemon.add_argument("--profile", default="auto", help="Opaque gateway routing profile")

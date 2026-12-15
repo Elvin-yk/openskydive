@@ -185,7 +185,13 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
     return "\n".join(parts)
 
 
-def build_history_text(ctx: PlanContext, *, compact: bool = False, training: bool = False) -> str:
+def build_history_text(
+    ctx: PlanContext,
+    *,
+    compact: bool = False,
+    training: bool = False,
+    compact_thought: bool = False,
+) -> str:
     if compact or training:
         # Match training/omni_common.user_text(): task, screen size,
         # "- <step> -> ok: ..." history lines and instruction footer.
@@ -223,9 +229,13 @@ def build_history_text(ctx: PlanContext, *, compact: bool = False, training: boo
             for text in ctx.corrections:
                 lines_c.append(f"- {text}")
         lines_c.append(
-            "What is the next action? Reply with one compact command line only."
-            if compact
-            else "What is the next action? Reply with the JSON object only."
+            "Start with one short 'think:' line (<=12 words), then reply with the compact command line."
+            if (compact and compact_thought)
+            else (
+                "What is the next action? Reply with one compact command line only."
+                if compact
+                else "What is the next action? Reply with the JSON object only."
+            )
         )
         return "\n".join(lines_c)
     lines = [f"Task: {ctx.task}", ""]

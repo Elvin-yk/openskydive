@@ -2,7 +2,7 @@
   "status": "ok",
   "stage": "grpo",
   "method": "deepseek-grpo",
-  "base_model": "C:/Users/lucien/AppData/Local/Temp/openskydive_v3/models/v3_sft_pilot_merged",
+  "base_model": "<temp>/openskydive_v3/models/v3_sft_pilot_merged",
   "init_adapter": null,
   "tasks": 24,
   "group_size": 4,
@@ -115,6 +115,6 @@
   ],
   "elapsed_s": 303.0,
   "max_vram_gb": 10.61,
-  "output_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_grpo_pilot",
+  "output_dir": "<temp>/openskydive_v3\\models\\v3_grpo_pilot",
   "work_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_grpo_qgcyyhc5"
 }

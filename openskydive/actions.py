@@ -7,6 +7,7 @@ around the object, stringified numbers and a few common aliases.
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import re
@@ -284,6 +285,15 @@ def _extract_json_object(text: str) -> dict[str, Any]:
                 data = json.loads(fixed)
                 if isinstance(data, dict):
                     return data
+            except Exception:  # noqa: BLE001
+                pass
+            # Single-quoted / Python-literal dict slip (common in small VLMs).
+            try:
+                lit = ast.literal_eval(
+                    re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", re.sub(r"\bnull\b", "None", fixed)))
+                )
+                if isinstance(lit, dict):
+                    return lit
             except Exception:  # noqa: BLE001
                 pass
     raise ActionError(f"model response is not valid JSON ({last_err})")

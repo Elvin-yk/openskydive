@@ -48,7 +48,7 @@ import wave
 
 import aiohttp
 
-from ..actions import ActionError, parse_plans
+from ..actions import Action, ActionError, ParsedPlan, parse_plans
 from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -101,6 +101,200 @@ _CMD_PATTERN = (
 )
 SGLANG_COMPACT_REGEX = rf"(think:\s+[^\n]+\n)?{_CMD_PATTERN}(\n{_CMD_PATTERN})?"
 
+SGLANG_JSON_NORM1000_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
+You see the current desktop screenshot (and sometimes the previous screenshot for temporal context).
+Reply with exactly ONE JSON object and nothing else:
+{"thought": "<1 concise sentence>", "message": "<short user update or empty>", "action": {...}}
+Optional batched form when the next two steps are deterministic (e.g. click an input then type):
+{"thought": "<1 concise sentence>", "message": "", "actions": [{...}, {...}]}
+
+Coordinate system:
+- ALL coordinates (x, y, to_x, to_y) MUST be normalized integers in [0, 1000] x [0, 1000] (origin top-left; (0,0) is top-left corner, (1000,1000) is bottom-right corner, (500,500) is screen center). NEVER output raw screen pixels.
+
+Action objects:
+- {"type":"open_app","text":"<AppName or URL>"}  (launch or switch to an app/URL directly)
+- {"type":"click","x":int,"y":int,"label":"<what you click>"}
+- {"type":"double_click","x":int,"y":int,"label":"..."}
+- {"type":"right_click","x":int,"y":int,"label":"..."}
+- {"type":"move","x":int,"y":int}
+- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
+- {"type":"scroll","x":int,"y":int,"amount":int}  (positive scrolls DOWN, negative scrolls UP; use small steps like 3..6 or -3..-6)
+- {"type":"type","text":"..."}
+- {"type":"key","keys":"ctrl+s"}  (e.g. "enter", "ctrl+l", "alt+tab", "win")
+- {"type":"wait","duration_ms":int}
+- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
+- {"type":"ask","text":"..."}
+- {"type":"done","text":"..."}
+
+Rules:
+- Keep "thought" brief (1 sentence) so your JSON is never truncated.
+- Aim at the EXACT geometric center of the target icon/button/link in [0, 1000] space and always include a concise "label".
+- Prefer "open_app" or keyboard shortcuts when opening apps or focusing address bars (e.g. ctrl+l).
+- If "open_app" fails because a game/site/tool is NOT a local installed app (e.g. 2048, YouTube, GitHub), do NOT retry open_app or keep searching Start Menu — open a browser (or focus the open browser's address bar with ctrl+l) and navigate/search there instead.
+- If follow-up user instructions are provided, treat them as clarifications or updates to the task and act immediately rather than asking again.
+- Return "done" as soon as the requested goal is achieved on screen."""
+
+SGLANG_JSON_PIXELS_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
+You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
+Reply with exactly ONE JSON object and nothing else:
+{"thought": "<1 concise sentence>", "message": "<short user update or empty>", "action": {...}}
+Optional batched form when the next two steps are deterministic:
+{"thought": "<1 concise sentence>", "message": "", "actions": [{...}, {...}]}
+
+Action objects (image pixel coordinates matching the screenshot resolution, origin top-left):
+- {"type":"open_app","text":"<AppName or URL>"}
+- {"type":"click","x":int,"y":int,"label":"<what you click>"}
+- {"type":"double_click","x":int,"y":int,"label":"..."}
+- {"type":"right_click","x":int,"y":int,"label":"..."}
+- {"type":"move","x":int,"y":int}
+- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
+- {"type":"scroll","x":int,"y":int,"amount":int}  (positive scrolls DOWN, negative scrolls UP; use 3..6 or -3..-6)
+- {"type":"type","text":"..."}
+- {"type":"key","keys":"ctrl+s"}
+- {"type":"wait","duration_ms":int}
+- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
+- {"type":"ask","text":"..."}
+- {"type":"done","text":"..."}
+
+Rules:
+- Keep "thought" brief (1 sentence).
+- Prefer "open_app" or keyboard shortcuts when reliable.
+- Return "done" as soon as the task is complete."""
+
+UI_TARS_COMPUTER_PROMPT = """You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task.
+
+## Output Format
+```
+Thought: ...
+Action: ...
+```
+
+## Action Space
+click(start_box='(x1,y1)')
+left_double(start_box='(x1,y1)')
+right_single(start_box='(x1,y1)')
+drag(start_box='(x1,y1)', end_box='(x2,y2)')
+hotkey(key='ctrl c') # Split keys with a space and use lowercase. Also, do not use more than 3 keys in one hotkey action.
+type(content='xxx') # Use escape characters \\', \\", and \\n in content part to ensure we can parse the content in normal python string format. If you want to submit your input, use \\n at the end of content.
+scroll(start_box='(x1,y1)', direction='down or up or right or left') # Show more information on the `direction` side.
+wait() #Sleep for 5s and take a screenshot to check for any changes.
+finished(content='xxx') # Use escape characters \\', \\", and \\n in content part to ensure we can parse the content in normal python string format.
+
+## Note
+- Thought 必须极简（不超过 15 个字），直接说明下一步目标，禁止复述历史步骤。
+- 如果目标软件不在当前屏幕，优先按 hotkey(key='win') 后输入软件名并回车，不要乱点无关图标。
+- 任务完成后立刻调用 finished(content='...')。
+- Coordinates are exact pixels of the screenshot."""
+
+_UITARS_POINT_RE = re.compile(
+    r"(?:<point>\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*</point>"
+    r"|\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\))"
+)
+_UITARS_KEY_MAP = {
+    "return": "enter",
+    "escape": "esc",
+    "page_up": "pageup",
+    "page_down": "pagedown",
+    "arrowup": "up",
+    "arrowdown": "down",
+    "arrowleft": "left",
+    "arrowright": "right",
+}
+
+
+def _extract_uitars_points(text: str) -> list[tuple[int, int]]:
+    pts: list[tuple[int, int]] = []
+    for m in _UITARS_POINT_RE.finditer(text):
+        x_s = m.group(1) if m.group(1) is not None else m.group(3)
+        y_s = m.group(2) if m.group(2) is not None else m.group(4)
+        if x_s is not None and y_s is not None:
+            pts.append((int(round(float(x_s))), int(round(float(y_s)))))
+    return pts
+
+
+def _extract_uitars_arg(args_str: str, name: str) -> str:
+    m = re.search(rf"{name}\s*=\s*(['\"])((?:\\.|(?!\1).)*)\1", args_str, flags=re.S)
+    if not m:
+        return ""
+    raw = m.group(2)
+    return raw.replace("\\n", "\n").replace("\\'", "'").replace('\\"', '"').replace("\\\\", "\\")
+
+
+def parse_ui_tars_response(text: str, width: int, height: int) -> list[ParsedPlan]:
+    """Parse UI-TARS-1.5 Thought/Action output into OpenSkydive ParsedPlan objects."""
+    if not text or not text.strip():
+        raise ActionError("empty UI-TARS response")
+    thought = ""
+    tm = re.search(r"Thought:\s*(.+?)(?=\nAction:|\Z)", text, flags=re.S | re.I)
+    if tm:
+        thought = tm.group(1).strip()
+    am = re.search(r"Action:\s*(.+)", text, flags=re.S | re.I)
+    action_str = (am.group(1).strip() if am else text.strip()).splitlines()[0].strip()
+    fn_m = re.match(r"([a-zA-Z_]+)\s*\((.*)\)\s*$", action_str)
+    if not fn_m:
+        raise ActionError(f"cannot parse UI-TARS action: {action_str!r}")
+    fn = fn_m.group(1).strip().lower()
+    args = fn_m.group(2).strip()
+    pts = _extract_uitars_points(args)
+
+    def _clamp(x: int, y: int) -> tuple[int, int]:
+        return max(0, min(width, x)), max(0, min(height, y))
+
+    if fn in {"click", "left_single"}:
+        if not pts:
+            raise ActionError(f"UI-TARS {fn} missing coordinates: {args!r}")
+        x, y = _clamp(*pts[0])
+        return [ParsedPlan(Action(type="click", x=x, y=y), thought=thought)]
+    if fn in {"left_double", "double_click"}:
+        if not pts:
+            raise ActionError(f"UI-TARS {fn} missing coordinates: {args!r}")
+        x, y = _clamp(*pts[0])
+        return [ParsedPlan(Action(type="double_click", x=x, y=y), thought=thought)]
+    if fn in {"right_single", "right_click"}:
+        if not pts:
+            raise ActionError(f"UI-TARS {fn} missing coordinates: {args!r}")
+        x, y = _clamp(*pts[0])
+        return [ParsedPlan(Action(type="right_click", x=x, y=y), thought=thought)]
+    if fn == "drag":
+        if len(pts) < 2:
+            raise ActionError(f"UI-TARS drag requires 2 points: {args!r}")
+        x1, y1 = _clamp(*pts[0])
+        x2, y2 = _clamp(*pts[1])
+        return [ParsedPlan(Action(type="drag", x=x1, y=y1, to_x=x2, to_y=y2), thought=thought)]
+    if fn == "scroll":
+        x, y = _clamp(*pts[0]) if pts else (width // 2, height // 2)
+        direction = _extract_uitars_arg(args, "direction").lower() or "down"
+        amount = -5 if direction == "up" else 5
+        return [ParsedPlan(Action(type="scroll", x=x, y=y, amount=amount), thought=thought)]
+    if fn == "type":
+        content = _extract_uitars_arg(args, "content")
+        press_enter = content.endswith("\n")
+        clean_text = content[:-1] if press_enter else content
+        plans: list[ParsedPlan] = []
+        if clean_text:
+            plans.append(ParsedPlan(Action(type="type", text=clean_text), thought=thought))
+        if press_enter:
+            plans.append(ParsedPlan(Action(type="key", keys="enter"), thought="" if plans else thought))
+        if not plans:
+            raise ActionError("UI-TARS type action had empty content")
+        return plans
+    if fn == "hotkey":
+        key_raw = _extract_uitars_arg(args, "key")
+        parts = [_UITARS_KEY_MAP.get(tok.strip().lower(), tok.strip().lower()) for tok in re.split(r"[\s+]+", key_raw) if tok.strip()]
+        if not parts:
+            raise ActionError(f"UI-TARS hotkey missing key: {args!r}")
+        return [ParsedPlan(Action(type="key", keys="+".join(parts)), thought=thought)]
+    if fn == "wait":
+        return [ParsedPlan(Action(type="wait", duration_ms=1500), thought=thought)]
+    if fn == "finished":
+        content = _extract_uitars_arg(args, "content") or "Task completed."
+        return [ParsedPlan(Action(type="done", text=content), thought=thought, message=content)]
+    if fn == "call_user":
+        content = _extract_uitars_arg(args, "content") or "Please take over or clarify."
+        return [ParsedPlan(Action(type="ask", text=content), thought=thought, message=content)]
+    raise ActionError(f"unsupported UI-TARS action: {fn}")
+
+
 SGLANG_ACTION_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -112,6 +306,7 @@ SGLANG_ACTION_JSON_SCHEMA: dict[str, Any] = {
                 "type": {
                     "type": "string",
                     "enum": [
+                        "open_app",
                         "click",
                         "double_click",
                         "right_click",
@@ -259,7 +454,7 @@ class SGLangRealtimeSession(AdapterSession):
         self.model = model or DEFAULT_SGLANG_MODEL
         self.base_url = base_url or DEFAULT_SGLANG_BASE_URL
         self.api_key = api_key or "local"
-        self.fmt = "json" if fmt == "json" else "compact"
+        self.fmt = fmt if fmt in {"json", "ui-tars"} else "compact"
         req_kv = kv_mode if kv_mode in VALID_SGLANG_KV_MODES else "auto"
         self.kv_mode = ("stateful" if self.fmt == "compact" else "single") if req_kv == "auto" else req_kv
         self.max_radix_turns = max(1, int(max_radix_turns))
@@ -267,11 +462,12 @@ class SGLangRealtimeSession(AdapterSession):
         self.early_stream = bool(early_stream)
         self._coord_space_cfg = coord_space if coord_space in VALID_SGLANG_COORD_SPACES else "auto"
         self._resolved_coord_space: str | None = None if self._coord_space_cfg == "auto" else self._coord_space_cfg
+        self._profile_probed = False
         self.timeout = float(timeout)
         self.audio_rms_threshold = float(audio_rms_threshold)
 
         # RadixAttention append-only message history (system prompt pinned at index 0).
-        self._system_prompt = SYSTEM_PROMPT_COMPACT if self.fmt == "compact" else LOCAL_OMNI_JSON_SYSTEM_PROMPT
+        self._system_prompt = self._select_system_prompt(self._resolved_coord_space or "pixels")
         self._messages: list[dict[str, Any]] = [{"role": "system", "content": self._system_prompt}]
         self._turns_in_radix = 0
         self.rebase_count = 0
@@ -280,6 +476,9 @@ class SGLangRealtimeSession(AdapterSession):
         self._allow_stream_options = True
         self._allow_constrained = self.constrained
         self._allow_audio = True
+        # Persistent session-level user clarifications/guidance so single-turn KV mode
+        # never forgets mid-task voice/text instructions on step 3+.
+        self._session_user_messages: list[str] = []
 
         # Continuous media state (memory only).
         self._latest_frame: FramePacket | None = None
@@ -369,10 +568,20 @@ class SGLangRealtimeSession(AdapterSession):
             frame = self._latest_frame
         return frame, prev
 
+    def _select_system_prompt(self, coord_space: str) -> str:
+        if self.fmt == "compact":
+            return SYSTEM_PROMPT_COMPACT
+        if self.fmt == "ui-tars":
+            return UI_TARS_COMPUTER_PROMPT
+        if coord_space == "norm1000":
+            return SGLANG_JSON_NORM1000_SYSTEM_PROMPT
+        return SGLANG_JSON_PIXELS_SYSTEM_PROMPT
+
     async def _resolve_server_profile(self) -> str:
-        """Probe SGLang /get_model_info once to detect native coordinate space (norm1000 vs pixels)."""
-        if self._resolved_coord_space is not None:
+        """Probe SGLang /get_model_info once to detect native coordinate space & model family."""
+        if self._profile_probed and self._resolved_coord_space is not None:
             return self._resolved_coord_space
+        self._profile_probed = True
         http = self._ensure_http()
         try:
             async with http.get(_model_info_url(self.base_url), timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
@@ -381,11 +590,25 @@ class SGLangRealtimeSession(AdapterSession):
                     if isinstance(info, dict):
                         if info.get("has_audio_understanding") is False:
                             self._allow_audio = False
-                        self._resolved_coord_space = _infer_coord_space_from_model_info(info)
-                        return self._resolved_coord_space
+                        model_path = str(info.get("model_path") or "").lower()
+                        if self.fmt == "json" and "ui-tars" in model_path:
+                            self.fmt = "ui-tars"
+                            self._allow_constrained = False
+                        if self._resolved_coord_space is None:
+                            self._resolved_coord_space = _infer_coord_space_from_model_info(info)
         except Exception:  # noqa: BLE001
             pass
-        self._resolved_coord_space = "pixels"
+        if self._resolved_coord_space is None:
+            self._resolved_coord_space = "pixels"
+        # Align pinned system prompt with resolved coordinate space and model format
+        # before any turn is committed (prevents pixel-vs-norm1000 prompt contradiction).
+        desired_prompt = self._select_system_prompt(self._resolved_coord_space)
+        if desired_prompt != self._system_prompt:
+            self._system_prompt = desired_prompt
+            if self._turns_in_radix == 0:
+                self._messages = [{"role": "system", "content": self._system_prompt}]
+            elif self._messages:
+                self._messages[0] = {"role": "system", "content": self._system_prompt}
         return self._resolved_coord_space
 
     def _build_user_message(
@@ -402,6 +625,36 @@ class SGLangRealtimeSession(AdapterSession):
         repeat_warning: str = "",
         coord_space: str = "pixels",
     ) -> dict[str, Any]:
+        if self.fmt == "ui-tars":
+            # UI-TARS-1.5 obeys `## User Instruction` strictly; when the user speaks a
+            # follow-up correction or new goal mid-session, promote it directly into
+            # `## User Instruction` so the model immediately pivots instead of obsessing
+            # over the stale initial task.
+            effective_task = self.cfg.task
+            earlier_ctx = ""
+            if user_messages:
+                latest_um = user_messages[-1].strip()
+                if latest_um:
+                    earlier_ctx = self.cfg.task
+                    effective_task = latest_um
+            ut_lines = [UI_TARS_COMPUTER_PROMPT, "", "## User Instruction", effective_task]
+            if earlier_ctx and earlier_ctx != effective_task:
+                ut_lines.append(f"(Previous context: {earlier_ctx})")
+            if len(user_messages) > 1:
+                ut_lines.append("Earlier clarifications: " + " | ".join(user_messages[:-1][-3:]))
+            if active_window:
+                ut_lines.append(f"Active window: {active_window}")
+            if history_lines:
+                ut_lines.append("\n## Action History")
+                ut_lines.extend(f"- {h}" for h in history_lines[-6:])
+            if repeat_warning:
+                ut_lines.append(f"\n{repeat_warning}")
+            ut_content: list[dict[str, Any]] = [{"type": "text", "text": "\n".join(ut_lines)}]
+            if not is_incremental and prev_frame is not None:
+                ut_content.append({"type": "image_url", "image_url": {"url": _frame_data_url(prev_frame), "detail": "high"}})
+            ut_content.append({"type": "image_url", "image_url": {"url": _frame_data_url(frame), "detail": "high"}})
+            return {"role": "user", "content": ut_content}
+
         content: list[dict[str, Any]] = []
         # Training-aligned order: images -> audio -> text.
         if not is_incremental and prev_frame is not None:
@@ -445,8 +698,8 @@ class SGLangRealtimeSession(AdapterSession):
                     )
                 if is_real_desktop:
                     lines.append(
-                        'If the target app is not visible or not focused, press {"type":"key","keys":"win"}, '
-                        'type the app name, and press enter instead of guessing coordinates.'
+                        'If the target app is not visible or not focused, use {"type":"open_app","text":"<AppName>"} '
+                        '(or press key "win", type the app name, and press enter) instead of guessing coordinates.'
                     )
             if self.cfg.instructions.strip():
                 lines.append(f"Custom instructions: {self.cfg.instructions.strip()}")
@@ -462,6 +715,8 @@ class SGLangRealtimeSession(AdapterSession):
 
         if self.fmt == "compact":
             lines.append("What is the next action? Reply with one compact command line only.")
+        elif self.fmt == "ui-tars":
+            lines.append("What is the next action? Reply with Thought: and Action: only.")
         else:
             lines.append("What is the next action? Reply with the JSON object only.")
 
@@ -506,18 +761,20 @@ class SGLangRealtimeSession(AdapterSession):
         )
 
     def _build_payload(self, messages: list[dict[str, Any]], *, temperature: float = 0.0) -> dict[str, Any]:
+        is_compact = self.fmt == "compact"
+        max_tok = 48 if is_compact else (128 if self.fmt == "ui-tars" else 384)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "stream": True,
             "temperature": float(temperature),
-            "max_tokens": 36 if self.fmt == "compact" else 160,
-            "stop": ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"],
+            "max_tokens": max_tok,
+            "stop": ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"] if is_compact else ["\nHuman:", "\nUser:", "\nAssistant:"],
         }
         if self._allow_stream_options:
             payload["stream_options"] = {"include_usage": True}
-        if self._allow_constrained:
-            if self.fmt == "compact":
+        if self._allow_constrained and self.fmt != "ui-tars":
+            if is_compact:
                 # SGLang native XGrammar regex constraint.
                 payload["regex"] = SGLANG_COMPACT_REGEX
             else:
@@ -661,6 +918,16 @@ class SGLangRealtimeSession(AdapterSession):
             rebased = True
 
         is_incremental = use_stateful and self._turns_in_radix > 0
+        for raw_um in req.user_messages:
+            um = str(raw_um).strip()
+            if um and (not self._session_user_messages or self._session_user_messages[-1] != um):
+                self._session_user_messages.append(um)
+        # In stateful Radix mode only send the incremental new messages; in single-turn
+        # mode pass the accumulated session user instructions so the model never forgets
+        # what the user clarified in earlier turns.
+        effective_user_messages = (
+            list(req.user_messages) if is_incremental else list(self._session_user_messages[-6:])
+        )
         active_window = str(req.metadata.get("active_window") or "").strip()
         mode_name = str(req.metadata.get("mode") or self.cfg.metadata.get("mode") or "").lower()
         is_real_desktop = mode_name == "real"
@@ -670,7 +937,7 @@ class SGLangRealtimeSession(AdapterSession):
             frame=frame,
             prev_frame=(prev_frame if (req.include_prev and not is_incremental) else None),
             history_lines=hist_lines,
-            user_messages=list(req.user_messages),
+            user_messages=effective_user_messages,
             audio_wav_b64=audio_wav_b64,
             active_window=active_window,
             is_real_desktop=is_real_desktop,
@@ -680,7 +947,10 @@ class SGLangRealtimeSession(AdapterSession):
 
         # Build candidate message list without mutating self._messages until turn succeeds
         # (transactional Radix prefix protection: cancelled/failed turns never poison history).
-        req_messages = [*self._messages, user_msg] if use_stateful else [self._messages[0], user_msg]
+        if self.fmt == "ui-tars":
+            req_messages = [user_msg]
+        else:
+            req_messages = [*self._messages, user_msg] if use_stateful else [self._messages[0], user_msg]
 
         full_text_parts: list[str] = []
         usage_dict: dict[str, Any] | None = None
@@ -765,6 +1035,9 @@ class SGLangRealtimeSession(AdapterSession):
                             compact_buf = ""
                             discarding_label = True
                         break
+                elif self.fmt == "ui-tars":
+                    # UI-TARS-1.5 emits Thought: ...\nAction: ...; parsed on completion below.
+                    pass
                 else:
                     for obj_text in json_scanner.feed(chunk):
                         if terminated:
@@ -797,6 +1070,35 @@ class SGLangRealtimeSession(AdapterSession):
                                 finish_reason = "noop"
                 if terminated:
                     break
+
+            # Parse UI-TARS Thought/Action output once stream completes.
+            if self.fmt == "ui-tars" and not terminated:
+                raw_text = "".join(full_text_parts).strip()
+                if raw_text:
+                    try:
+                        plans = parse_ui_tars_response(raw_text, w, h)
+                    except ActionError as exc:
+                        parse_errors.append(str(exc))
+                        plans = []
+                    for plan in plans:
+                        try:
+                            norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
+                        except ProtocolError as exc:
+                            parse_errors.append(str(exc))
+                            continue
+                        if plan.thought:
+                            yield AdapterEvent("thought", {"text": plan.thought})
+                        if plan.message:
+                            yield AdapterEvent("message", {"text": plan.message})
+                        yield AdapterEvent(
+                            "action",
+                            {"action": norm, "thought": plan.thought, "message": plan.message},
+                        )
+                        action_count += 1
+                        if norm["type"] in TERMINAL_ACTION_TYPES:
+                            finish_reason = str(norm["type"])
+                            terminated = True
+                            break
 
             # Flush trailing compact line if stream ended without a trailing newline.
             if self.fmt == "compact" and not terminated and not discarding_label and compact_buf.strip():
@@ -855,6 +1157,68 @@ class SGLangRealtimeSession(AdapterSession):
                     {"input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": tot_tok},
                 )
 
+        # If a JSON/UI-TARS turn produced 0 parseable actions (e.g. occasional syntax slip),
+        # retry once immediately instead of terminating the whole user session.
+        if action_count == 0 and self.fmt in {"json", "ui-tars"} and not cancel_ev.is_set():
+            retry_prompt = (
+                "Your previous output could not be parsed. Reply with ONE strictly valid JSON object "
+                'matching {"thought":"...","message":"","action":{"type":"..."}} and nothing else.'
+                if self.fmt == "json"
+                else "Your previous output could not be parsed. Reply with Thought: ... and Action: ... only."
+            )
+            retry_messages = [*req_messages, {"role": "user", "content": retry_prompt}]
+            retry_text_parts: list[str] = []
+            retry_stream = self._stream_sglang(retry_messages, cancel_ev, temperature=0.15)
+            try:
+                async for kind, payload in retry_stream:
+                    if req.turn_id in self._cancelled_turns or cancel_ev.is_set():
+                        raise asyncio.CancelledError()
+                    if kind == "usage":
+                        usage_dict = payload
+                        continue
+                    retry_text_parts.append(str(payload))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                parse_errors.append(str(exc))
+            finally:
+                aclose = getattr(retry_stream, "aclose", None)
+                if aclose is not None:
+                    try:
+                        await aclose()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            retry_raw = "".join(retry_text_parts).strip()
+            if retry_raw:
+                try:
+                    plans = (
+                        parse_ui_tars_response(retry_raw, w, h)
+                        if self.fmt == "ui-tars"
+                        else parse_plans(retry_raw, w, h)
+                    )
+                except ActionError as exc:
+                    parse_errors.append(str(exc))
+                    plans = []
+                for plan in plans:
+                    try:
+                        norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
+                    except ProtocolError as exc:
+                        parse_errors.append(str(exc))
+                        continue
+                    if plan.thought:
+                        yield AdapterEvent("thought", {"text": plan.thought})
+                    if plan.message:
+                        yield AdapterEvent("message", {"text": plan.message})
+                    yield AdapterEvent(
+                        "action",
+                        {"action": norm, "thought": plan.thought, "message": plan.message},
+                    )
+                    action_count += 1
+                    if norm["type"] in TERMINAL_ACTION_TYPES:
+                        finish_reason = str(norm["type"])
+                        break
+
         if action_count == 0:
             yield AdapterEvent(
                 "error",
@@ -899,7 +1263,7 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         format: str = "compact",
         kv_mode: str = "auto",
         max_radix_turns: int = 4,
-        constrained: bool = False,
+        constrained: bool | None = None,
         early_stream: bool = True,
         coord_space: str = "auto",
         route: str = "sglang-realtime",
@@ -911,10 +1275,12 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         self.model = model or DEFAULT_SGLANG_MODEL
         self.base_url = base_url or DEFAULT_SGLANG_BASE_URL
         self.api_key = api_key or "local"
-        self.format = "json" if format == "json" else "compact"
+        self.format = format if format in {"json", "ui-tars"} else "compact"
         self.kv_mode = kv_mode if kv_mode in VALID_SGLANG_KV_MODES else "auto"
         self.max_radix_turns = max(1, int(max_radix_turns))
-        self.constrained = bool(constrained)
+        # Enable XGrammar json_schema constrained decoding by default in JSON mode to
+        # eliminate malformed-JSON crashes (auto-falls back on HTTP 400 if unsupported).
+        self.constrained = (self.format == "json") if constrained is None else bool(constrained)
         self.early_stream = bool(early_stream)
         self.coord_space = coord_space if coord_space in VALID_SGLANG_COORD_SPACES else "auto"
         self.route = route
@@ -927,7 +1293,7 @@ class SGLangRealtimeAdapter(InferenceAdapter):
             audio=audio,
             coordinate_space=COORDINATE_SPACE,
             max_fps=max(1, min(10, int(max_fps or 8))),
-            max_frame_width=1600 if self.format == "json" else 1280,
+            max_frame_width=1440 if self.format == "json" else 1280,
             modes=("step", "realtime"),
         )
 

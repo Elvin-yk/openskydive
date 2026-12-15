@@ -19,7 +19,7 @@ const {
 } = require("electron");
 
 const DAEMON_HOST = process.env.OPENSKYDIVE_DAEMON_HOST || "127.0.0.1";
-const DAEMON_PORT = Number(process.env.OPENSKYDIVE_DAEMON_PORT || 8765);
+const DAEMON_PORT = Number(process.env.OPENSKYDIVE_DAEMON_PORT || 9998);
 const DAEMON_HTTP = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
 const DAEMON_WS = `ws://${DAEMON_HOST}:${DAEMON_PORT}/ws`;
 const RUN_MODE = (process.env.OPENSKYDIVE_MODE || "real").toLowerCase();

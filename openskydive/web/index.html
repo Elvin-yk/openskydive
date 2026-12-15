@@ -178,6 +178,28 @@
       </div>
       <div class="settings-body">
         <div class="settings-grid">
+          <label class="field span-2">
+            <span>Gateway URL（填此项即启用网关模式，客户端无需配置 API Key）</span>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input id="set-gateway-url" type="text" placeholder="127.0.0.1:8780 或 ws://127.0.0.1:8780/gateway/v1/ws（留空为直连模式）" autocomplete="off" style="flex:1;">
+              <button id="gateway-test-btn" type="button" class="btn subtle small">Test</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Gateway profile</span>
+            <select id="set-gateway-profile">
+              <option value="auto">auto</option>
+              <option value="realtime">realtime</option>
+              <option value="local-realtime">local-realtime</option>
+              <option value="low-latency">low-latency</option>
+              <option value="step">step</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Gateway token (optional)</span>
+            <input id="set-gateway-token" type="password" placeholder="leave blank if no auth" autocomplete="new-password">
+          </label>
+          <div class="field span-2" id="gateway-status">Direct mode (set Gateway URL above to route via gateway).</div>
           <label class="field">
             <span>Provider</span>
             <select id="set-provider"></select>
@@ -205,6 +227,7 @@
               <option value="permissive">Permissive</option>
               <option value="balanced">Balanced</option>
               <option value="strict">Strict</option>
+              <option value="guide">Guide (read-only annotations)</option>
             </select>
           </label>
           <label class="field">
@@ -271,6 +294,7 @@
             <label class="toggle"><input id="set-stream-actions" type="checkbox"><span>Execute actions while tokens stream</span></label>
             <label class="toggle"><input id="set-memory" type="checkbox"><span>Remember user preferences ("Remember that…")</span></label>
             <label class="toggle"><input id="set-takeover" type="checkbox"><span>Mouse-takeover pause (real desktop)</span></label>
+            <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 zero-screenshot local fast commands</span></label>
             <label class="toggle"><input id="set-temporal" type="checkbox"><span>Include previous frame (two-frame temporal context)</span></label>
           </div>
         </div>

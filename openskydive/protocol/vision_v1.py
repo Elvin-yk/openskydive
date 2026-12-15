@@ -99,7 +99,7 @@ def encode_frame_message(
         scale = max_width / float(rgb.width)
         target_w = max_width
         target_h = max(1, int(round(rgb.height * scale)))
-        rgb = rgb.resize((target_w, target_h), Image.LANCZOS)
+        rgb = rgb.resize((target_w, target_h), Image.BILINEAR)
 
     check_aspect_ratio(rgb.width, rgb.height, screen_w, screen_h)
 

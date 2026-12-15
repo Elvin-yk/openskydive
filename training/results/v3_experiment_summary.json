@@ -96,7 +96,7 @@
     "sft_pilot": {
       "status": "ok",
       "base_model": "training/outputs/qwen25-omni-3b-compact-v2-thinker-fp16",
-      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_v3_pilot",
+      "dataset": "<temp>/openskydive_v3\\data\\mixed_v3_pilot",
       "train_records": 800,
       "epochs": 1,
       "grad_accum": 8,
@@ -113,7 +113,7 @@
     "grpo_pilot": {
       "status": "ok",
       "method": "deepseek-grpo",
-      "base_model": "C:/Users/lucien/AppData/Local/Temp/openskydive_v3/models/v3_sft_pilot_merged",
+      "base_model": "<temp>/openskydive_v3/models/v3_sft_pilot_merged",
       "tasks": 24,
       "group_size": 4,
       "tasks_per_iter": 2,
@@ -133,7 +133,7 @@
     "groundcua_focus_sft": {
       "status": "ok",
       "base_model": "training/outputs/qwen25-omni-3b-compact-v2-thinker-fp16",
-      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_groundcua_focus",
+      "dataset": "<temp>/openskydive_v3\\data\\mixed_groundcua_focus",
       "train_records": 800,
       "epochs": 1,
       "grad_accum": 8,
@@ -150,7 +150,7 @@
     "groundcua_focus_262k_sft": {
       "status": "ok",
       "base_model": "training/outputs/qwen25-omni-3b-compact-v2-thinker-fp16",
-      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_groundcua_focus",
+      "dataset": "<temp>/openskydive_v3\\data\\mixed_groundcua_focus",
       "train_records": 400,
       "epochs": 1,
       "grad_accum": 8,
@@ -167,7 +167,7 @@
     "groundcua_focus_coord262k_sft": {
       "status": "ok",
       "base_model": "training/outputs/qwen25-omni-3b-compact-v2-thinker-fp16",
-      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_groundcua_focus",
+      "dataset": "<temp>/openskydive_v3\\data\\mixed_groundcua_focus",
       "train_records": 400,
       "epochs": 1,
       "grad_accum": 8,
@@ -185,7 +185,7 @@
     "7b_qlora_round1": {
       "status": "ok",
       "base_model": "training/cache/Qwen2.5-Omni-7B",
-      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_v3_full",
+      "dataset": "<temp>/openskydive_v3\\data\\mixed_v3_full",
       "train_records": 400,
       "epochs": 1,
       "grad_accum": 8,
@@ -204,8 +204,8 @@
     },
     "7b_qlora_round2": {
       "status": "ok",
-      "base_model": "C:/Users/lucien/AppData/Local/Temp/openskydive_v3/models/v3_7b_qlora_round1_merged",
-      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_round2_7b",
+      "base_model": "<temp>/openskydive_v3/models/v3_7b_qlora_round1_merged",
+      "dataset": "<temp>/openskydive_v3\\data\\mixed_round2_7b",
       "train_records": 640,
       "epochs": 1,
       "grad_accum": 8,

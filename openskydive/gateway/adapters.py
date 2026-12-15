@@ -583,7 +583,12 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         fmt = (os.environ.get("OPENSKYDIVE_SGLANG_FORMAT", "compact") or "compact").strip().lower()
         kv_mode = (os.environ.get("OPENSKYDIVE_SGLANG_KV_MODE", "auto") or "auto").strip().lower()
         max_turns = int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TURNS", "4") or "4")
-        constrained = os.environ.get("OPENSKYDIVE_SGLANG_CONSTRAINED", "0").strip().lower() in {"1", "true", "yes"}
+        raw_constrained = os.environ.get("OPENSKYDIVE_SGLANG_CONSTRAINED")
+        constrained: bool | None = (
+            raw_constrained.strip().lower() in {"1", "true", "yes"}
+            if raw_constrained is not None and raw_constrained.strip()
+            else None
+        )
         registry.register(
             SGLangRealtimeAdapter(
                 model=settings.effective_model or DEFAULT_SGLANG_MODEL,
@@ -637,6 +642,8 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
                 base_url=settings.l2_base_url,
                 api_key=settings.effective_l2_api_key or "local",
                 format=settings.l2_format,
+                compact_thought=bool(getattr(settings, "l2_compact_thought", False)),
+                kv_mode=str(getattr(settings, "l2_kv_mode", "auto") or "auto"),
                 max_fps=max(2, min(10, int(settings.fps or 4))),
                 profiles=("auto", "realtime", "low-latency", "balanced", "local-realtime", "vllm"),
                 priority=12,

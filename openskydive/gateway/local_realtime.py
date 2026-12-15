@@ -32,6 +32,7 @@ from __future__ import annotations
 import array
 import asyncio
 import base64
+import hashlib
 import io
 import math
 import time
@@ -66,6 +67,7 @@ from .adapters import (
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_CHANNELS = 1
 AUDIO_SAMPLE_BYTES = 2
+AUDIO_SILENCE_RMS_THRESHOLD = 0.0001  # drop digital-silence clips so vLLM audio_tower isn't wasted
 
 
 def _pcm16_rms(pcm16: bytes) -> float:
@@ -112,11 +114,15 @@ class LocalVllmRealtimeSession(AdapterSession):
         base_url: str = "http://127.0.0.1:8000/v1",
         api_key: str = "local",
         fmt: str = "compact",
+        compact_thought: bool = False,
+        kv_mode: str = "single",
+        silence_rms_threshold: float = AUDIO_SILENCE_RMS_THRESHOLD,
         timeout: float = 30.0,
         max_audio_seconds: float = 6.0,
     ) -> None:
         self.cfg = cfg
         self._fmt = "json" if fmt == "json" else "compact"
+        self._silence_rms_threshold = max(0.0, float(silence_rms_threshold))
         self._inner = OpenAICompatProvider(
             model=model,
             base_url=base_url,
@@ -124,6 +130,8 @@ class LocalVllmRealtimeSession(AdapterSession):
             timeout=timeout,
             compact=(self._fmt == "compact"),
             training_prompt=(self._fmt == "json"),
+            compact_thought=bool(compact_thought),
+            kv_mode=kv_mode,
             reuse_connections=True,
         )
         self.provider = (
@@ -133,7 +141,9 @@ class LocalVllmRealtimeSession(AdapterSession):
         )
         self._latest_frame: FramePacket | None = None
         self._prev_frame: FramePacket | None = None
+        self._last_frame_digest: bytes | None = None
         self._frames_received = 0
+        self._frames_deduped = 0
         self._frame_times: deque[float] = deque(maxlen=30)
         self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._active_turn_id: str | None = None
@@ -142,13 +152,23 @@ class LocalVllmRealtimeSession(AdapterSession):
         self._audio_buf = bytearray()
         self._audio_chunks = 0
         self._audio_bytes = 0
+        self._audio_silence_dropped = 0
         self._last_audio_rms = 0.0
+        self._sticky_audio_wav_b64: str | None = None
+        self._session_user_messages: list[str] = []
         self.closed = False
 
     # ------------------------------------------------------------- media input
     async def push_frame(self, frame: FramePacket) -> None:
         if self.closed:
             return
+        digest = hashlib.blake2b(frame.data, digest_size=16).digest()
+        if self._last_frame_digest is not None and digest == self._last_frame_digest:
+            # Skip identical frames (Opensky-style frame dedup) while keeping latest seq.
+            self._frames_deduped += 1
+            self._latest_frame = frame
+            return
+        self._last_frame_digest = digest
         if self._latest_frame is not None:
             self._prev_frame = self._latest_frame
         self._latest_frame = frame
@@ -217,8 +237,24 @@ class LocalVllmRealtimeSession(AdapterSession):
         # Consume this clip once. A split PCM16 sample belongs to the next clip.
         complete = len(self._audio_buf) // AUDIO_SAMPLE_BYTES * AUDIO_SAMPLE_BYTES
         if complete:
-            meta["audio_wav_b64"] = _pcm16_to_wav_b64(bytes(self._audio_buf[:complete]))
+            clip = bytes(self._audio_buf[:complete])
             del self._audio_buf[:complete]
+            clip_rms = _pcm16_rms(clip)
+            if clip_rms >= self._silence_rms_threshold:
+                wav_b64 = _pcm16_to_wav_b64(clip)
+                meta["audio_wav_b64"] = wav_b64
+                if self.cfg.task.startswith("Listen to the spoken instruction"):
+                    self._sticky_audio_wav_b64 = wav_b64
+            else:
+                self._audio_silence_dropped += 1
+        elif self._sticky_audio_wav_b64 and self.cfg.task.startswith("Listen to the spoken instruction"):
+            # Preserve the original spoken goal on step 2+ so voice-only tasks never lose context.
+            meta["audio_wav_b64"] = self._sticky_audio_wav_b64
+
+        for raw_um in req.user_messages:
+            um = str(raw_um).strip()
+            if um and (not self._session_user_messages or self._session_user_messages[-1] != um):
+                self._session_user_messages.append(um)
 
         ctx = PlanContext(
             task=self.cfg.task,
@@ -226,7 +262,7 @@ class LocalVllmRealtimeSession(AdapterSession):
             screen=screen,
             screen_size=(frame.screen_width, frame.screen_height),
             history=list(req.history[-18:]),
-            corrections=list(req.user_messages),
+            corrections=list(self._session_user_messages[-6:]),
             instructions=self.cfg.instructions,
             memories=list(req.memories[-20:]),
             metadata=meta,
@@ -331,6 +367,8 @@ class LocalVllmRealtimeAdapter(InferenceAdapter):
         base_url: str = "http://127.0.0.1:8000/v1",
         api_key: str = "local",
         format: str = "compact",
+        compact_thought: bool = False,
+        kv_mode: str = "single",
         route: str = "local-vllm-realtime",
         profiles: tuple[str, ...] = ("auto", "realtime", "low-latency", "balanced", "local-realtime", "vllm"),
         priority: int = 12,
@@ -341,6 +379,8 @@ class LocalVllmRealtimeAdapter(InferenceAdapter):
         self.base_url = base_url
         self.api_key = api_key
         self.format = format if format in {"compact", "json"} else "compact"
+        self.compact_thought = bool(compact_thought)
+        self.kv_mode = kv_mode if kv_mode in {"auto", "stateful", "single"} else "auto"
         self.route = route
         self.profiles = profiles
         self.priority = priority
@@ -365,4 +405,6 @@ class LocalVllmRealtimeAdapter(InferenceAdapter):
             base_url=self.base_url,
             api_key=self.api_key,
             fmt=self.format,
+            compact_thought=self.compact_thought,
+            kv_mode=self.kv_mode,
         )

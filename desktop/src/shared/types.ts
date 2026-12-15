@@ -110,7 +110,8 @@ export interface ClientSettings {
   gateway_url: string;
   has_gateway_token: boolean;
   gateway_profile: string;
-  policy: "strict" | "balanced" | "permissive";
+  local_fast_commands?: boolean;
+  policy: "strict" | "balanced" | "permissive" | "guide";
   auto_overlay: boolean;
   record_trajectory: boolean;
   takeover_guard: boolean;
@@ -128,6 +129,19 @@ export interface ProviderTestResult {
   models: string[];
   error?: string;
   url?: string;
+}
+
+export interface GatewayTestResult {
+  ok: boolean;
+  latency_ms: number;
+  gateway_url: string;
+  health_url?: string;
+  health_ok?: boolean;
+  version?: string;
+  modes: string[];
+  active_sessions?: number;
+  code?: string;
+  error?: string;
 }
 
 export interface TranscribeResult {

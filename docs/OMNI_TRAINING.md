@@ -412,8 +412,8 @@ require SWA-aware kernels and training; the local Qwen2.5-Omni default has
 The same v2 omni-VLA recipe ran on Kaggle on a single Tesla T4 (16 GB; T4×2 is
 two separate cards, not 32 GB):
 
-- Kernel: `https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora`
-  (private), dataset `r0gerth4t/openskydive-omni-bundle`.
+- Kernel: private Kaggle T4 notebook (`openskydive-omni-v2-fp16-lora`) and
+  dataset bundle (`openskydive-omni-bundle`).
 - Config: `--dtype fp16 --lora-r 32 --lora-alpha 64 --epochs 3 --include-chunks
   --image-max-pixels 262144`, GradScaler enabled. Kaggle torch 2.11.0+cu130,
   transformers 5.20.2, peft 0.21.2; preinstalled `torchao` 0.10 was uninstalled

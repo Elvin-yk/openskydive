@@ -412,7 +412,7 @@ def test_sglang_active_window_and_repeat_loop_guard():
                 base_url=str(server.make_url("/v1")),
                 format="json",
             )
-            assert adapter.capabilities().max_frame_width == 1600
+            assert adapter.capabilities().max_frame_width == 1440
             sess = await adapter.open(
                 SessionConfig(session_id="s_loop", mode="realtime", task="Open Sublime Text", metadata={"mode": "real"})
             )
@@ -440,6 +440,211 @@ def test_sglang_active_window_and_repeat_loop_guard():
             assert "Active window: Desktop" in user_text
             assert "WARNING: You repeated" in user_text
             assert captured[0]["temperature"] == 0.25
+            await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_sglang_qwen3_norm1000_prompt_alignment_and_open_app():
+    """Verify Qwen3-VL norm1000 updates system prompt (no pixel contradiction), raises max_tokens, and allows open_app."""
+
+    async def scenario():
+        captured: list[dict[str, Any]] = []
+
+        async def handle_model_info(_request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "model_path": "/models/Qwen3-VL-4B-Instruct-FP8",
+                    "model_type": "qwen3_vl",
+                    "architectures": ["Qwen3VLForConditionalGeneration"],
+                    "has_audio_understanding": False,
+                }
+            )
+
+        async def handle_chat(request: web.Request) -> web.StreamResponse:
+            body = await request.json()
+            captured.append(body)
+            resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            payload = json.dumps(
+                {
+                    "thought": "Launch Sublime Text directly.",
+                    "message": "Opening Sublime Text",
+                    "action": {"type": "open_app", "text": "Sublime Text"},
+                }
+            )
+            await resp.write(_sse_line(payload))
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
+
+        app = web.Application()
+        app.router.add_get("/get_model_info", handle_model_info)
+        app.router.add_post("/v1/chat/completions", handle_chat)
+
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(
+                model="qwen3-vl",
+                base_url=str(server.make_url("/v1")),
+                format="json",
+            )
+            sess = await adapter.open(
+                SessionConfig(session_id="s_q3", mode="realtime", task="Open Sublime Text", metadata={"mode": "real"})
+            )
+            f1 = _make_frame("s_q3", 1)
+            evs = [
+                e
+                async for e in sess.infer(
+                    TurnRequest(session_id="s_q3", turn_id="t1", obs_seq=1, step=1, frame=f1, metadata={"mode": "real"})
+                )
+            ]
+            actions = [e.data["action"] for e in evs if e.kind == "action"]
+            assert len(actions) == 1
+            assert actions[0] == {"type": "open_app", "text": "Sublime Text"}
+            sys_prompt = captured[0]["messages"][0]["content"]
+            assert "[0, 1000]" in sys_prompt
+            assert "pixel coordinates" not in sys_prompt.lower()
+            assert captured[0]["max_tokens"] >= 300
+            assert "\n\n" not in captured[0]["stop"]
+            await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_sglang_ui_tars_autodetect_and_parser():
+    """Verify UI-TARS-1.5 auto-detection and Thought/Action parsing across click/type/hotkey/scroll/finished."""
+    from openskydive.gateway.sglang_realtime import parse_ui_tars_response
+
+    p_click = parse_ui_tars_response("Thought: Click the search bar.\nAction: click(point='<point>640 400</point>')", 1280, 800)
+    assert len(p_click) == 1 and p_click[0].action.type == "click" and p_click[0].action.x == 640 and p_click[0].action.y == 400
+
+    p_type = parse_ui_tars_response("Thought: Search openskydive.\nAction: type(content='openskydive\\n')", 1280, 800)
+    assert [p.action.type for p in p_type] == ["type", "key"]
+    assert p_type[0].action.text == "openskydive"
+    assert p_type[1].action.keys == "enter"
+
+    p_hot = parse_ui_tars_response("Thought: Focus address bar.\nAction: hotkey(key='ctrl l')", 1280, 800)
+    assert p_hot[0].action.type == "key" and p_hot[0].action.keys == "ctrl+l"
+
+    p_scroll = parse_ui_tars_response("Thought: Scroll down.\nAction: scroll(point='<point>640 400</point>', direction='down')", 1280, 800)
+    assert p_scroll[0].action.type == "scroll" and (p_scroll[0].action.amount or 0) > 0
+
+    p_done = parse_ui_tars_response("Thought: Done.\nAction: finished(content='Opened the link')", 1280, 800)
+    assert p_done[0].action.type == "done" and p_done[0].action.text == "Opened the link"
+
+    async def scenario():
+        async def handle_model_info(_request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "model_path": "/models/UI-TARS-1.5-7B-AWQ",
+                    "model_type": "qwen2_5_vl",
+                    "has_audio_understanding": False,
+                }
+            )
+
+        async def handle_chat(request: web.Request) -> web.StreamResponse:
+            resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            await resp.write(_sse_line("Thought: Click center.\nAction: click(point='<point>640 400</point>')"))
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
+
+        app = web.Application()
+        app.router.add_get("/get_model_info", handle_model_info)
+        app.router.add_post("/v1/chat/completions", handle_chat)
+
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(model="ui-tars", base_url=str(server.make_url("/v1")), format="json")
+            sess = await adapter.open(SessionConfig(session_id="s_ut", mode="realtime", task="Click center"))
+            f1 = _make_frame("s_ut", 1)
+            evs = [e async for e in sess.infer(TurnRequest(session_id="s_ut", turn_id="t1", obs_seq=1, step=1, frame=f1))]
+            actions = [e.data["action"] for e in evs if e.kind == "action"]
+            assert len(actions) == 1
+            assert actions[0]["type"] == "click"
+            assert actions[0]["x"] == 500 and actions[0]["y"] == 500
+            await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_gateway_stt_wav_float32_decoder():
+    """Verify PCM16 WAV bytes decode cleanly to 16kHz float32 without PyAV."""
+    import io
+    import wave
+    from openskydive.gateway.stt import _wav_bytes_to_float32_16k
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(struct.pack("<" + "h" * 1600, *([4000, -4000] * 800)))
+    arr = _wav_bytes_to_float32_16k(buf.getvalue())
+    assert arr is not None
+    assert len(arr) == 1600
+    assert abs(float(arr[0]) - (4000 / 32768.0)) < 1e-3
+
+
+def test_sglang_persistent_user_messages_and_json_retry():
+    """Verify mid-task user_messages persist across turns (no amnesia) and malformed JSON auto-retries once."""
+    from openskydive.actions import parse_plans
+
+    # Single-quoted JSON slip is recovered directly by ast.literal_eval fallback.
+    plans = parse_plans("{'thought': 'ok', 'message': '', 'action': {'type': 'done', 'text': 'hi'}}", 1000, 1000)
+    assert len(plans) == 1 and plans[0].action.type == "done"
+
+    async def scenario():
+        captured: list[dict[str, Any]] = []
+        call_idx = 0
+
+        async def handle_chat(request: web.Request) -> web.StreamResponse:
+            nonlocal call_idx
+            body = await request.json()
+            captured.append(body)
+            call_idx += 1
+            resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            if call_idx == 1:
+                await resp.write(_sse_line('{"thought":"Click Firefox","message":"","action":{"type":"click","x":100,"y":200}}'))
+            elif call_idx == 2:
+                # Broken JSON on first attempt of turn 2 -> triggers automatic retry!
+                await resp.write(_sse_line('{"thought": broken unquoted'))
+            else:
+                await resp.write(_sse_line('{"thought":"Retry succeeded","message":"","action":{"type":"done","text":"Opened Firefox"}}'))
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handle_chat)
+
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(model="qwen3", base_url=str(server.make_url("/v1")), format="json")
+            assert adapter.constrained is True
+            sess = await adapter.open(SessionConfig(session_id="s_mem", mode="realtime", task="打开"))
+            f1 = _make_frame("s_mem", 1)
+            f2 = _make_frame("s_mem", 2)
+
+            # Turn 1 receives mid-task clarification "打开 Firefox"
+            evs1 = [
+                e
+                async for e in sess.infer(
+                    TurnRequest(session_id="s_mem", turn_id="t1", obs_seq=1, step=1, frame=f1, user_messages=["打开 Firefox"])
+                )
+            ]
+            assert any(e.kind == "action" and e.data["action"]["type"] == "click" for e in evs1)
+
+            # Turn 2 has empty req.user_messages, yet MUST still retain "打开 Firefox" AND recover via auto-retry!
+            evs2 = [
+                e
+                async for e in sess.infer(
+                    TurnRequest(session_id="s_mem", turn_id="t2", obs_seq=2, step=2, frame=f2, user_messages=[])
+                )
+            ]
+            assert any(e.kind == "action" and e.data["action"]["type"] == "done" for e in evs2)
+            turn2_user_text = "\n".join(c["text"] for c in captured[1]["messages"][-1]["content"] if c.get("type") == "text")
+            assert "打开 Firefox" in turn2_user_text
             await sess.close()
 
     asyncio.run(scenario())

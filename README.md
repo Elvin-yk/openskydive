@@ -66,7 +66,7 @@ python -m pip install -e .
 
 ```bash
 python -m openskydive demo
-# opens http://127.0.0.1:8765
+# opens http://127.0.0.1:9998
 ```
 
 The virtual desktop is a 1280×800 rendered workspace with Notes, Files, Messages,

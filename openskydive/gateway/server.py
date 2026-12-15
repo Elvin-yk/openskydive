@@ -60,6 +60,7 @@ from .adapters import (
     TurnRequest,
     build_default_registry,
 )
+from .stt import GatewaySTT
 
 logger = logging.getLogger("openskydive.gateway")
 
@@ -165,12 +166,14 @@ class GatewayServer:
         resume_window_s: float = DEFAULT_RESUME_WINDOW_S,
         max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES,
         heartbeat_ms: int = DEFAULT_HEARTBEAT_MS,
+        stt: GatewaySTT | None = None,
     ) -> None:
         self.registry = registry
         self.auth_tokens = {t.strip() for t in (auth_tokens or set()) if t and t.strip()}
         self.resume_window_s = float(resume_window_s)
         self.max_frame_bytes = int(max_frame_bytes)
         self.heartbeat_ms = int(heartbeat_ms)
+        self.stt = stt if stt is not None else GatewaySTT()
         self.sessions: dict[str, GatewaySessionState] = {}
 
     def _authenticate(self, request: web.Request) -> str | None:
@@ -856,7 +859,7 @@ class GatewayServer:
 
 
 def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer:
-    """Attach the openskydive.gateway.v1 WS & health endpoints to an aiohttp app."""
+    """Attach the openskydive.gateway.v1 WS, STT & health endpoints to an aiohttp app."""
 
     async def health(request: web.Request) -> web.Response:
         return web.json_response(
@@ -866,14 +869,153 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
                 "protocol": GATEWAY_SUBPROTOCOL,
                 "modes": gateway.registry.supported_modes(),
                 "active_sessions": len(gateway.sessions),
+                "stt": gateway.stt.available,
+                "stt_streaming": gateway.stt.supports_streaming,
+                "stt_backend": gateway.stt.backend_name,
             }
         )
+
+    async def audio_transcribe(request: web.Request) -> web.Response:
+        if gateway._authenticate(request) is None:
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        max_bytes = 15 * 1024 * 1024
+        audio_bytes = b""
+        filename = "voice.wav"
+        content_type = request.content_type or "audio/wav"
+        language = str(request.query.get("language") or "").strip()
+        model = str(request.query.get("model") or "").strip()
+
+        if "multipart/form-data" in content_type.lower():
+            try:
+                reader = await request.multipart()
+                while True:
+                    part = await reader.next()
+                    if part is None:
+                        break
+                    if part.name == "file":
+                        filename = part.filename or filename
+                        content_type = part.headers.get("Content-Type") or "audio/wav"
+                        chunks: list[bytes] = []
+                        total = 0
+                        while True:
+                            chunk = await part.read_chunk(65536)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > max_bytes:
+                                return web.json_response({"ok": False, "error": "Audio file too large (max 15 MB)."}, status=413)
+                            chunks.append(chunk)
+                        audio_bytes = b"".join(chunks)
+                    elif part.name == "language":
+                        val = (await part.text()).strip()
+                        if val:
+                            language = val
+                    elif part.name == "model":
+                        val = (await part.text()).strip()
+                        if val:
+                            model = val
+            except Exception as exc:  # noqa: BLE001
+                return web.json_response({"ok": False, "error": f"Invalid multipart audio payload: {exc}"}, status=400)
+        else:
+            raw = await request.read()
+            if len(raw) > max_bytes:
+                return web.json_response({"ok": False, "error": "Audio payload too large (max 15 MB)."}, status=413)
+            audio_bytes = raw
+
+        result = await gateway.stt.transcribe(
+            audio_bytes,
+            filename=filename,
+            content_type=content_type,
+            language=language,
+            model=model,
+        )
+        return web.json_response(result, status=200 if result.get("ok") else (result.get("status") or 502))
+
+    async def audio_stream(request: web.Request) -> web.StreamResponse:
+        if gateway._authenticate(request) is None:
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=2 * 1024 * 1024)
+        await ws.prepare(request)
+        if not gateway.stt.supports_streaming:
+            await ws.send_json(
+                {
+                    "type": "unavailable",
+                    "streaming_unavailable": True,
+                    "backend": gateway.stt.backend_name,
+                    "error": "Gateway streaming ASR is not enabled (install sherpa-onnx).",
+                }
+            )
+            await ws.close()
+            return ws
+
+        try:
+            asr_session = await asyncio.to_thread(gateway.stt.create_stream_session)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to initialize streaming ASR session: %s", exc)
+            await ws.send_json(
+                {
+                    "type": "error",
+                    "streaming_unavailable": True,
+                    "error": f"Streaming ASR init failed: {type(exc).__name__}: {exc}",
+                }
+            )
+            await ws.close()
+            return ws
+
+        await ws.send_json(
+            {
+                "type": "ready",
+                "backend": gateway.stt.backend_name,
+                "sample_rate": AUDIO_SAMPLE_RATE,
+            }
+        )
+
+        try:
+            async for msg in ws:
+                if msg.type == WSMsgType.BINARY and msg.data:
+                    events = await asyncio.to_thread(asr_session.feed_pcm16, bytes(msg.data))
+                    for ev in events:
+                        if not ws.closed:
+                            await ws.send_json(ev)
+                elif msg.type == WSMsgType.TEXT:
+                    try:
+                        payload = json.loads(msg.data)
+                    except ValueError:
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    cmd = str(payload.get("type") or "").strip().lower()
+                    if cmd == "flush":
+                        events = await asyncio.to_thread(asr_session.flush)
+                        for ev in events:
+                            if not ws.closed:
+                                await ws.send_json(ev)
+                    elif cmd == "reset":
+                        await asyncio.to_thread(asr_session.reset)
+                    elif cmd == "mode":
+                        setter = getattr(asr_session, "set_agent_active", None)
+                        if callable(setter):
+                            setter(bool(payload.get("active", False)))
+                    elif cmd == "ping":
+                        await ws.send_json({"type": "pong", "ts": now_ms()})
+                elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Streaming ASR websocket error: %s", exc)
+        finally:
+            if not ws.closed:
+                await ws.close()
+        return ws
 
     async def on_cleanup(_app: web.Application) -> None:
         await gateway.close_all()
 
     app.router.add_get(GATEWAY_WS_PATH, gateway.ws_handler)
     app.router.add_get("/gateway/v1/health", health)
+    app.router.add_post("/gateway/v1/audio/transcriptions", audio_transcribe)
+    app.router.add_get("/gateway/v1/audio/stream", audio_stream)
     app.on_cleanup.append(on_cleanup)
     return gateway
 
@@ -887,11 +1029,12 @@ def create_gateway_app(
     registry: AdapterRegistry | None = None,
     auth_tokens: set[str] | None = None,
     resume_window_s: float = DEFAULT_RESUME_WINDOW_S,
+    stt: GatewaySTT | None = None,
 ) -> web.Application:
     """Create a standalone Inference Gateway aiohttp application."""
     cfg = settings or load_settings()
     reg = registry or build_default_registry(cfg)
-    gateway = GatewayServer(reg, auth_tokens=auth_tokens, resume_window_s=resume_window_s)
+    gateway = GatewayServer(reg, auth_tokens=auth_tokens, resume_window_s=resume_window_s, stt=stt)
     app = web.Application(client_max_size=DEFAULT_MAX_MESSAGE_BYTES)
     app[GATEWAY_APP_KEY] = gateway
     mount_gateway(app, gateway)

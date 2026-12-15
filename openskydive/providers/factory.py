@@ -52,6 +52,8 @@ def create_provider(settings: Settings) -> Provider:
             api_key=settings.effective_l2_api_key or "local",
             compact=is_compact,
             training_prompt=not is_compact,
+            compact_thought=bool(getattr(settings, "l2_compact_thought", False)),
+            kv_mode=str(getattr(settings, "l2_kv_mode", "auto") or "auto"),
             reuse_connections=True,
         )
         l2 = CompactAdapterProvider(raw_l2) if is_compact else raw_l2

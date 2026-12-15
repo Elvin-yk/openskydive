@@ -1,7 +1,7 @@
 {
   "status": "ok",
   "base_model": "training/outputs/qwen25-omni-3b-compact-v2-thinker-fp16",
-  "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_groundcua_focus",
+  "dataset": "<temp>/openskydive_v3\\data\\mixed_groundcua_focus",
   "train_records": 400,
   "epochs": 1,
   "grad_accum": 8,
@@ -25,5 +25,5 @@
   "loss_mean": 1.0173,
   "elapsed_s": 467.7,
   "max_vram_gb": 12.93,
-  "output_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_groundcua_focus_262k"
+  "output_dir": "<temp>/openskydive_v3\\models\\v3_groundcua_focus_262k"
 }

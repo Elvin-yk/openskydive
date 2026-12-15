@@ -98,6 +98,45 @@ KEY_RISK = re.compile(r"^(alt\+f4|(?:ctrl|control)\+alt\+(?:delete|del)|win\+l|c
 
 NEVER_ASK = {"move", "scroll", "wait", "annotate", "done", "ask", "noop"}
 POINTER_ACTIONS = {"click", "double_click", "right_click", "drag"}
+GUIDE_BLOCKED_INPUTS = {"click", "double_click", "right_click", "drag", "type", "key", "scroll", "open_app"}
+
+
+def downgrade_for_guide(action: Action, *, screen_size: tuple[int, int] = (1280, 800)) -> Action:
+    """Force read-only Guide mode: convert any mutating desktop input into an annotation.
+
+    Even if a model ignores prompt instructions, this native code-level guard
+    guarantees zero clicks, drags, keystrokes, or app launches in Guide mode.
+    """
+    t = action.type
+    if t not in GUIDE_BLOCKED_INPUTS:
+        return action
+    w, h = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
+    cx, cy = w // 2, int(h * 0.4)
+    if t == "drag" and action.x is not None and action.y is not None and action.to_x is not None and action.to_y is not None:
+        return Action(
+            type="annotate",
+            shape="arrow",
+            x=action.x,
+            y=action.y,
+            to_x=action.to_x,
+            to_y=action.to_y,
+            text=action.label or action.describe(),
+        )
+    if action.x is not None and action.y is not None and t in {"click", "double_click", "right_click"}:
+        return Action(
+            type="annotate",
+            shape="circle",
+            x=action.x,
+            y=action.y,
+            text=action.label or action.describe(),
+        )
+    return Action(
+        type="annotate",
+        shape="text",
+        x=action.x if action.x is not None else cx,
+        y=action.y if action.y is not None else cy,
+        text=f"Guide: {action.describe()}",
+    )
 
 # Apps where automation deserves extra care (mirrors the sensitive-app classes
 # found in Skydive's client: password managers, terminals, system settings).
@@ -124,7 +163,7 @@ class SafetyPolicy:
     """Risk classifier implementing the three confirmation policies."""
 
     def __init__(self, policy: str = "balanced") -> None:
-        self.policy = policy if policy in {"strict", "balanced", "permissive"} else "balanced"
+        self.policy = policy if policy in {"strict", "balanced", "permissive", "guide"} else "balanced"
 
     def assess(
         self,
@@ -135,6 +174,14 @@ class SafetyPolicy:
         active_window: str | None = None,
     ) -> Verdict:
         t = action.type
+        if self.policy == "guide":
+            if t in GUIDE_BLOCKED_INPUTS:
+                return Verdict(
+                    "block",
+                    "guide_readonly",
+                    f"Blocked in read-only Guide mode: '{t}' cannot send desktop input.",
+                )
+            return Verdict("allow")
         if t in NEVER_ASK:
             return Verdict("allow")
 
