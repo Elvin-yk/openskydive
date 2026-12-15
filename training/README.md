@@ -283,15 +283,27 @@ training/.venv-train/Scripts/python.exe training/train_lora.py \
   --epochs 3 --grad-accum 8 --lr 1e-4
 ```
 
-- Trains only LoRA adapters (attention + MLP projections of the thinker's
-  language model; audio/vision towers frozen) with response-only loss masking,
-  bf16, gradient checkpointing, cosine schedule.
+- By default, LoRA trains the thinker's language attention and MLP projections
+  with response-only loss masking, bf16, gradient checkpointing and a cosine
+  schedule. Frozen vision and audio towers receive no new adapters. GRPO also
+  uses this language-only scope for its policy adapter.
+- For an SFT grounding comparison, use `--tower-lora vision` to include matching
+  vision projections while keeping audio frozen. Check `trainable_by_branch`
+  in the training summary. This requires PEFT with `exclude_modules` support
+  and can increase memory use. Keep the data, seed and pixel budget fixed.
+  `--keep-frozen-towers` now matches its help and the default. Older versions
+  accidentally enabled both towers with this flag. Use `--tower-lora both`
+  to reproduce that adapter scope.
 - Add `--include-chunks` to train on batched action-chunk records too;
   `build_messages()` automatically adds `prev_image` and the chunk prompt when
   the record carries them.
-- On a 16 GB card (e.g. RTX 5060 Ti) pass `--image-max-pixels 262144` (caps the
-  vision encoder to ~512 px longest edge; Qwen2.5-Omni-3B bf16 + LoRA peaks at
-  ~13.4 GB VRAM). Pass the same value to `evaluate_omni.py` for consistency.
+- Match `--image-max-pixels` across LoRA, GRPO and `evaluate_omni.py`. This
+  limits the pixel area per image. For example, a 1280×800 frame processed by
+  Qwen2-VL with a budget of 262144 pixels yields a 644×392 image and 322
+  visual tokens. At 65536 it yields 308×196 and 77 tokens. The click labels
+  remain in the 1280×800 frame. Training and local evaluation report
+  `first_image_batch` with the observed patch grid, dimensions and token counts.
+  Check these against the serving configuration before comparing resolutions.
 - On T4 GPUs without fast bf16, pass `--dtype fp16` (GradScaler enabled); on
   Kaggle remove the preinstalled `torchao` 0.10 (`pip uninstall -y torchao`)
   because current PEFT requires torchao ≥ 0.16 if present.
@@ -468,6 +480,13 @@ misses. Click tolerance and bounding-box margin are measured in the target
 screen's pixels after mapping predictions back from the provider frame.
 Location hits are independent of left, right or double click. Check
 `type_accuracy` and `exact_rate` for action correctness.
+
+To investigate misses, set `--max-records 0 --max-samples 120` for a 120-row
+evaluation file. Check `samples_truncated` before interpreting the saved
+examples. Each sample stores the image, target and provider frame sizes and
+the click error in target pixels. The summary separates missing or invalid
+clicks from clicks outside the box. The P50 and P95 click errors use all valid
+click predictions on click tasks, regardless of the sample limit.
 
 ### Grounding label ablation
 

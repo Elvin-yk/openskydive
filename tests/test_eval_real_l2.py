@@ -69,3 +69,30 @@ def test_real_eval_counts_misses_and_maps_model_coordinates(tmp_path, fmt, reply
     assert result["click_hit_rate"] == result["grounding_bbox_hit_rate"] == 0.3333
     assert result["nonclick_records"] == 1 and result["nonclick_exact_rate"] == 0
     assert len(result["samples"]) == 1 and result["samples"][0]["pred_action"] == target
+    assert result["samples_truncated"]
+    assert result["grounding_no_valid_click"] == 2 and result["grounding_click_outside_bbox"] == 0
+    assert result["samples"][0]["model_frame_size"] == [1280, 800]
+    assert result["samples"][0]["screen_size"] == [2560, 1600]
+    assert result["click_error_p50_px"] == result["samples"][0]["click_error_px"] == 0
+
+
+def test_click_diagnostics_include_unsaved_predictions(tmp_path):
+    Image.new("RGB", (320, 200)).save(tmp_path / "frame.jpg")
+    target = {"type": "click", "x": 100, "y": 100, "label": "Open"}
+    base = dict(image="frame.jpg", task="Open", bbox=[90, 90, 110, 110], target={"action": target})
+    responses = iter(["click 100 100 Open", "click 160 180 Open", "done", "invalid"])
+
+    class Provider:
+        async def stream_raw(self, ctx):
+            yield next(responses)
+
+    output = tmp_path / "metrics.json"
+    args = SimpleNamespace(format="compact", model="test", base_url="local", out=str(output),
+                           tolerance_px=24, bbox_margin=4, max_samples=0, drop_prev_image=False)
+    rows = [dict(base, id=str(i)) for i in range(4)]
+    asyncio.run(eval_real_l2._evaluate(args, Provider(), tmp_path, rows))
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert not result["samples"] and result["samples_truncated"]
+    assert result["grounding_no_valid_click"] == 2
+    assert result["grounding_click_outside_bbox"] == result["grounding_bbox_hit"] == 1
+    assert result["click_error_p50_px"] == 50 and result["click_error_p95_px"] == 100

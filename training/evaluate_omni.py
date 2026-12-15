@@ -32,6 +32,7 @@ from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl  # n
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+from openskydive.omni_images import configure_image_pixels, image_grid_info  # noqa: E402
 
 # Heavy dependencies are optional at import time so `--help` works in a base install.
 _IMPORT_ERROR: Exception | None = None
@@ -140,11 +141,8 @@ class OmniActor:
         compact_minimal: bool = False,
     ) -> None:
         self.processor = Qwen2_5OmniProcessor.from_pretrained(model_id)
-        if image_max_pixels and hasattr(self.processor, "image_processor"):
-            try:
-                self.processor.image_processor.max_pixels = image_max_pixels
-            except Exception:  # noqa: BLE001
-                pass
+        configure_image_pixels(self.processor, image_max_pixels)
+        self.first_image_batch: dict[str, Any] = {}
         self.dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[dtype_name]
         self.compact = bool(compact)
         self.compact_thought = bool(compact_thought)
@@ -213,6 +211,8 @@ class OmniActor:
             return_dict=True,
             return_tensors="pt",
         )
+        if not self.first_image_batch:
+            self.first_image_batch.update(image_grid_info(self.processor, enc))
         return {k: v for k, v in enc.items() if torch.is_tensor(v)}
 
     def generate(self, messages: list[dict[str, Any]]) -> tuple[str, float]:
@@ -542,6 +542,8 @@ async def evaluate(args: argparse.Namespace) -> int:
         "early_click_stop": bool(args.early_click_stop),
         "compact_minimal_prompt": bool(args.compact_minimal),
         "swa": actor.swa_info,
+        "image_max_pixels": args.image_max_pixels,
+        "first_image_batch": actor.first_image_batch,
         "next_action": next_action,
         "rollout": {
             "tasks": len(per_task),

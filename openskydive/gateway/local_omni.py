@@ -48,6 +48,7 @@ from PIL import Image
 
 from ..actions import ActionError, ParsedPlan, parse_plans
 from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
+from ..omni_images import configure_image_pixels
 from ..protocol import (
     COORDINATE_SPACE,
     MODEL_UNAVAILABLE,
@@ -457,20 +458,7 @@ class _LocalOmniRuntime:
                 )
 
             processor = Qwen2_5OmniProcessor.from_pretrained(self.model_id)
-            if self.image_max_pixels > 0 and hasattr(processor, "image_processor"):
-                ip = processor.image_processor
-                try:
-                    size_obj = getattr(ip, "size", None)
-                    if size_obj is not None and hasattr(size_obj, "longest_edge"):
-                        size_obj.longest_edge = self.image_max_pixels
-                    elif isinstance(size_obj, dict):
-                        ip.size = {**size_obj, "longest_edge": self.image_max_pixels}
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    ip.max_pixels = self.image_max_pixels
-                except Exception:  # noqa: BLE001
-                    pass
+            configure_image_pixels(processor, self.image_max_pixels)
 
             model_config = None
             if self.swa_window > 0:

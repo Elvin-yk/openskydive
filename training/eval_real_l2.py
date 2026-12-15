@@ -142,6 +142,8 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
     click_hit = 0
     grounding_records = 0
     grounding_hits = 0
+    grounding_clicks = 0
+    click_errors: list[float] = []
     nonclick_records = 0
     nonclick_exact = 0
     latencies: list[float] = []
@@ -176,10 +178,10 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         raw = "".join(chunks).strip()
         pred = None
         err = ""
+        frame = model_frame_size_for_context(ctx)
         try:
             # The provider downsizes wide frames. Score in the target's pixel
             # space and reject out-of-frame predictions before any clamping.
-            frame = model_frame_size_for_context(ctx)
             action = parse_plan(raw).action if args.format == "json" else parse_compact_commands(raw, None, None)[0]
             error = geometry_error(action, *frame)
             if error:
@@ -211,13 +213,18 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
             tolerance_px=float(args.tolerance_px),
             bbox_margin=float(args.bbox_margin),
         )
+        distance = None
         if target.get("type") in {"click", "double_click", "right_click"}:
             click_records += 1
             click_parsed += int(cm["click_parsed"])
+            if cm["click_parsed"]:
+                distance = math.hypot(pred["x"] - float(target["x"]), pred["y"] - float(target["y"]))
+                click_errors.append(distance)
             click_hit += int(cm["hit_tol"])
             stats["click_hit"] += int(cm["hit_tol"])
             if rec.get("bbox") is not None:
                 grounding_records += 1
+                grounding_clicks += int(cm["click_parsed"])
                 grounding_hits += int(cm["bbox_hit"])
                 stats["grounding_hit"] += int(cm["bbox_hit"])
         else:
@@ -226,6 +233,12 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         if len(samples) < int(args.max_samples):
             samples.append({
                 "id": rec.get("id"),
+                "task_id": rec.get("task_id"),
+                "platform": rec.get("platform"),
+                "image_size": list(screen.size),
+                "screen_size": [sw, sh],
+                "model_frame_size": list(frame),
+                "click_error_px": round(distance, 2) if distance is not None else None,
                 "task": rec.get("task"),
                 "category": cat,
                 "target_action": target,
@@ -256,10 +269,14 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         "exact_rate": round(exact / n, 4) if n else 0.0,
         "click_records": click_records,
         "click_parsed": click_parsed,
+        "click_error_p50_px": round(statistics.median(click_errors), 2) if click_errors else None,
+        "click_error_p95_px": pct(click_errors, 0.95) if click_errors else None,
         "click_hit": click_hit,
         "click_tolerance_px": float(args.tolerance_px),
         "click_hit_rate": round(click_hit / click_records, 4) if click_records else 0.0,
         "grounding_records": grounding_records,
+        "grounding_no_valid_click": grounding_records - grounding_clicks,
+        "grounding_click_outside_bbox": grounding_clicks - grounding_hits,
         "bbox_margin_px": float(args.bbox_margin),
         "grounding_bbox_hit": grounding_hits,
         "grounding_bbox_hit_rate": round(grounding_hits / grounding_records, 4) if grounding_records else 0.0,
@@ -272,6 +289,7 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         "p50_ttft_ms": pct(ttfts, 0.5),
         "p95_ttft_ms": pct(ttfts, 0.95),
         "by_category": by_category,
+        "samples_truncated": len(samples) < n,
         "samples": samples,
         "timestamp": time.time(),
     }
