@@ -85,3 +85,190 @@ def test_v2_head_is_position_aware_and_supports_extra_data_contract():
     assert isinstance(gh.make_head("v2", 16, latent=8, heads=4), gh.GroundingHeadV2)
     with pytest.raises(ValueError, match="shape"):
         head(query, patches, None)
+
+
+def test_head_cli_modes_and_core_import_without_optional_packages():
+    import subprocess
+
+    code = """
+import runpy, sys
+sys.modules['torch'] = None
+sys.modules['transformers'] = None
+from openskydive.providers.grounding_head import GroundingHeadProvider
+for filename in ('train_grounding_head.py', 'eval_grounding_head_live.py'):
+    sys.argv = ['training/' + filename, '--help']
+    try:
+        runpy.run_path(sys.argv[0], run_name='__main__')
+    except SystemExit as e:
+        assert e.code == 0, e.code
+    else:
+        raise AssertionError(filename)
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, check=True, timeout=30)
+
+
+def test_eval_only_reads_exact_test_cache_and_never_writes_weights(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    import train_grounding_head as train
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    ckpt = tmp_path / "test.pt"
+    report = tmp_path / "test.json"
+    # The CLI defaults to a different architecture and pixel budget.
+    head = train.make_head("v2", 4, latent=3, heads=2)
+    for p in head.parameters():
+        p.data.zero_()
+    torch.save(dict(state_dict=head.state_dict(), arch="v2", hidden_size=4, latent=3,
+                    heads=2, epoch=8, image_max_pixels=65536, model="mock"), ckpt)
+    expected = hashlib.sha256(ckpt.read_bytes()).hexdigest()
+    test_file = tmp_path / "eval.jsonl"
+    rec = dict(id="a", image="a.jpg", screen_size=[100, 100],
+               task="Click Save", bbox=[71, 71, 79, 79])
+    (tmp_path / rec["image"]).write_bytes(b"original")
+    test_file.write_text(json.dumps(rec), encoding="utf-8")
+    args = ["--data", str(tmp_path), "--cache-dir", str(tmp_path / "cache"), "--test-file", str(test_file),
+            "--output", str(ckpt), "--results", str(report), "--skip-extract"]
+    cfg = SimpleNamespace(model="mock", image_max_pixels=65536)
+    rows = train._prepare_records([rec], "test")
+    folder = train._feature_dirs(cfg, {"test": rows}, tmp_path, tmp_path / "cache")["test"]
+    folder.mkdir(parents=True)
+    feature = dict(id="a", image="a.jpg", shape=[2, 2], query=torch.zeros(4), patches=torch.zeros(4, 4),
+                   screen_size=rec["screen_size"], box=rows[0]["_box_norm"], box_px=rec["bbox"])
+    shard = folder / "shard_00000.pt"
+    torch.save([feature], shard)
+    # No training file is present. Any optimizer construction would be a bug.
+    monkeypatch.setattr(torch.optim, "AdamW", lambda *a, **kw: pytest.fail("started training"))
+    assert train.main(args + ["--eval-only"]) == 0
+    assert hashlib.sha256(ckpt.read_bytes()).hexdigest() == expected
+    result = json.loads(report.read_text(encoding="utf-8"))
+    assert result["eval_only"] and result["epoch"] == 8 and result["arch"] == "v2"
+    assert result["image_max_pixels"] == 65536
+    sample = result["test"]["samples"][0]
+    assert sample["oracle_cell_center"]["bbox_hit"]
+    assert not sample["top1_cell_center"]["bbox_hit"]
+    assert result["test"]["strict_bbox_hit"] == 0
+    assert result["test"]["predicted_cell_center_bbox_hit"] == 0
+    for flags in (["--train-only", "--eval-only"], ["--extract-only"]):
+        with pytest.raises(SystemExit):
+            train.main(args + flags)
+    with pytest.raises(ValueError, match="different files"):
+        train.main(args + ["--eval-only", "--results", str(ckpt)])
+    for flag in (["--image-max-pixels", "262144"], ["--model", "other"]):
+        with pytest.raises(FileNotFoundError, match="matching feature cache"):
+            train.main(args + ["--eval-only"] + flag)
+    torch.save([dict(feature, id="other")], shard)
+    with pytest.raises(ValueError, match="misaligned"):
+        train.main(args + ["--eval-only"])
+    assert hashlib.sha256(ckpt.read_bytes()).hexdigest() == expected
+
+
+def test_grounding_cache_keys_cover_images_prompts_order_and_targets(tmp_path):
+    pytest.importorskip("torch")
+    import train_grounding_head as train
+
+    first = dict(id="A", task="save", bbox=[0, 0, 20, 20], image="a.jpg", screen_size=[80, 60])
+    second = dict(first, id="B")
+    image = tmp_path / "a.jpg"
+    image.write_bytes(b"v1")
+
+    def key(*records):
+        return train._cache_key(train._prepare_records(list(records), "train"), tmp_path, "mock", 65536, {})
+
+    old = key(first, second)
+    assert old == key(first, second)
+    assert old != key(second, first)
+    assert old != key(first, dict(second, task="open"))
+    assert old != key(first, dict(second, bbox=[1, 1, 10, 20]))
+    image.write_bytes(b"v2")
+    assert old != key(first, second)
+    assert train._shards(tmp_path, 101) == [tmp_path / "shard_00000.pt", tmp_path / "shard_00100.pt"]
+    with pytest.raises(ValueError, match="finite"):
+        train.bbox_to_normalized([0, 0, float("nan"), 10], 10, 10)
+    with pytest.raises(ValueError, match="unsupported"):
+        train.make_head("typo", 4)
+
+
+def test_val_split_groups_duplicate_files_by_content_and_keeps_train():
+    pytest.importorskip("torch")
+    import train_grounding_head as train
+
+    rows = [{"id": i, "image": str(i), "_screen_hash": sha} for i, sha in enumerate(["same", "other", "same"])]
+    fit, val = train._val_test_split(rows, 0.99, 0)
+    assert fit and val
+    assert not {r["_screen_hash"] for r in fit} & {r["_screen_hash"] for r in val}
+
+
+def test_grounding_provider_counts_prompt_tokens_without_fake_decoding():
+    import json
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    from PIL import Image
+    from openskydive.providers.base import PlanContext, Usage
+    from openskydive.providers.grounding_head import GroundingHeadProvider
+
+    enc = {"input_ids": torch.tensor([[1, 9, 2]]), "image_grid_thw": torch.tensor([[1, 2, 2]])}
+    provider = GroundingHeadProvider(head_path="unused")
+    provider._loaded = True
+    provider._torch = torch
+    provider._device = torch.device("cpu")
+    provider._image_id = 9
+    provider._processor = SimpleNamespace(apply_chat_template=lambda *a, **kw: enc)
+    provider._model = lambda **kw: SimpleNamespace(hidden_states=[torch.ones(1, 3, 4)])
+    provider._head = lambda *a: (torch.zeros(1, 1), torch.full((1, 1, 2), 0.5))
+    ctx = PlanContext(task="save", step=1, screen=Image.new("RGB", (100, 80)), screen_size=(100, 80))
+    result = json.loads(provider._plan_json(ctx))
+    assert (result["action"]["x"], result["action"]["y"]) == (50, 40)
+    assert provider.last_usage == Usage(input_tokens=3, output_tokens=0, total_tokens=3)
+
+
+def test_sharded_grounding_training_weights_short_batches_by_sample_count(tmp_path, monkeypatch):
+    import json
+
+    torch = pytest.importorskip("torch")
+    import train_grounding_head as train
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    records = []
+    features = []
+    for i in range(3):
+        rec = dict(id=str(i), image=f"{i}.jpg", task="save", screen_size=[80, 60],
+                   bbox=[5 + 20 * i, 5, 13 + 20 * i, 16])
+        records.append(rec)
+        (tmp_path / rec["image"]).write_bytes(bytes([i]))
+        features.append(dict(id=rec["id"], image=rec["image"], shape=[2, 2],
+                             query=torch.arange(4).float() + i, patches=torch.eye(4),
+                             screen_size=rec["screen_size"], box_px=rec["bbox"],
+                             box=train.bbox_to_normalized(rec["bbox"], *rec["screen_size"])))
+    (tmp_path / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    cache = tmp_path / "cache"
+    rows = train._prepare_records(records, "train")
+    folder = cache / "train" / train._cache_key(rows, tmp_path, "mock", 65536, {})
+    folder.mkdir(parents=True)
+    torch.save(features, folder / "shard_00000.pt")
+    # A tail shard from another experiment cannot silently add a fourth record.
+    torch.save([features[0]], folder / "shard_00100.pt")
+    seen = []
+    clip = torch.nn.utils.clip_grad_norm_
+
+    def capture(parameters, *args, **kwargs):
+        params = list(parameters)
+        seen.append(torch.cat([p.grad.flatten().clone() for p in params]))
+        return clip(params, *args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", capture)
+    for size in (3, 2):
+        model, report = tmp_path / f"head_{size}.pt", tmp_path / f"fit_{size}.json"
+        args = ["--train-only", "--skip-extract", "--model", "mock", "--data", str(tmp_path),
+                "--output", str(model), "--results", str(report), "--cache-dir", str(cache),
+                "--image-max-pixels", "65536", "--epochs", "1", "--val-fraction", "0",
+                "--batch-size", str(size), "--grad-batches", "2", "--latent", "4"]
+        assert train.main(args) == 0
+        assert json.loads(report.read_text(encoding="utf-8"))["train_records"] == 3
+        assert torch.load(model, map_location="cpu", weights_only=True)["epoch"] == 1
+    assert len(seen) == 2 and seen[0].norm().item() > 0
+    torch.testing.assert_close(seen[0], seen[1], rtol=1e-5, atol=1e-6)

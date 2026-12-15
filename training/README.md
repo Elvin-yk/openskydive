@@ -271,6 +271,41 @@ python training/import_agent_trajectories.py --format procua \
 python training/check_dataset.py training/data/agentnet_sample training/data/procua_sample
 ```
 
+### Frozen grounding head
+
+Use the checkpoint saved by `train_grounding_head.py` to score a held-out
+file without opening a training split or saving a new head.
+
+```bash
+python training/train_grounding_head.py --eval-only \
+  --data training/data/groundcua_sample \
+  --test-file training/data/groundcua_sample/eval.jsonl \
+  --cache-dir training/cache/head_features \
+  --output training/results/v3_grounding_head_v5_wide.pt \
+  --results training/cache/head_metrics.json
+```
+
+In this mode `--output` identifies the input checkpoint. Model path and pixel
+budget default to its metadata. Override `--model` for a local backbone copy.
+The script extracts missing test features unless `--skip-extract` is set.
+Use `--train-only` to omit the test split and `--extract-only` to build a cache.
+
+Feature shards live in a separate directory per split and input fingerprint.
+It covers the ordered prompts, labels, media bytes, model path, local model
+file metadata and pixel budget. Pin the backbone to a local copy when possible.
+Use a fresh cache after updating a remote model in place or changing the
+processor implementation. Old unkeyed shards are left intact. Run extraction
+once without `--skip-extract` to build a verified cache for them.
+
+For cached evaluation `bbox_hit` allows a four-pixel margin on each side.
+`strict_bbox_hit` uses the original box. `predicted_cell_center_bbox_hit`
+scores the center of the predicted cell. `grid_center_oracle_bbox_hit`
+uses the cell containing the labeled box center. The latter is a geometry
+diagnostic. Live evaluation also reports strict hits and times through the
+transfer of the decoded point to the CPU.
+
+### Public dataset conversion notes
+
 - GroundCUA preserves the evaluation rows and excludes training rows with
   byte-identical evaluation JPEGs, including duplicates under other source IDs.
   Convert both splits together so the importer can compare them. Check

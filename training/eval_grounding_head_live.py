@@ -21,12 +21,12 @@ for _p in (REPO_ROOT, TRAINING_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from grounding_head import current_frame, decode, make_head, point_hit  # noqa: E402
 from omni_common import build_messages  # noqa: E402
 from openskydive.omni_images import configure_image_pixels  # noqa: E402
 
 try:
     import torch
+    from grounding_head import current_frame, decode, make_head, point_hit
     from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
@@ -61,7 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     records = [json.loads(l) for l in Path(args.eval_file).read_text(encoding="utf-8").splitlines() if l.strip()]
     if args.max_records:
         records = records[: args.max_records]
-    ckpt = torch.load(args.head, map_location="cpu", weights_only=False)
+    if args.out and Path(args.out).resolve() in {Path(args.head).resolve(), Path(args.eval_file).resolve()}:
+        parser.error("--out must differ from the checkpoint and input file")
+    if not records:
+        parser.error("no evaluation records")
+    ckpt = torch.load(args.head, map_location="cpu", weights_only=True)
     model_path = args.model or ckpt.get("model", "training/cache/Qwen2.5-Omni-3B")
     max_pixels = args.image_max_pixels or int(ckpt.get("image_max_pixels", 262144))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -79,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     merge_size = int(model.config.vision_config.spatial_merge_size)
     image_id = int(processor.image_token_id)
     latencies: list[float] = []
-    hits = center_hits = 0
+    hits = center_hits = strict_hits = 0
     errs: list[float] = []
     samples: list[dict[str, Any]] = []
     for i, rec in enumerate(records):
@@ -95,13 +99,16 @@ def main(argv: list[str] | None = None) -> int:
             out = model(**enc, output_hidden_states=True, use_cache=False)
             query, patches, shape = current_frame(out.hidden_states[-1], enc["input_ids"], enc["image_grid_thw"], image_id, merge_size)
             logits, offsets = head(query.to(torch.float32), patches.to(torch.float32), shape)
-            point = decode(logits, offsets, shape)[0]
+            # Complete GPU work before stopping the timer. A click needs CPU coordinates.
+            point = decode(logits, offsets, shape)[0].cpu()
         latency_ms = (time.perf_counter() - t0) * 1000.0
         latencies.append(latency_ms)
         sw, sh = (int(v) for v in rec["screen_size"])
         bbox = rec.get("bbox")
         if bbox:
-            row = point_hit(point.cpu(), bbox, (sw, sh), margin_px=args.bbox_margin, center_tol_px=args.center_tol)
+            row = point_hit(point, bbox, (sw, sh), margin_px=args.bbox_margin, center_tol_px=args.center_tol)
+            row["strict_bbox_hit"] = point_hit(point, bbox, (sw, sh), margin_px=0)["bbox_hit"]
+            strict_hits += int(row["strict_bbox_hit"])
             hits += int(row["bbox_hit"])
             center_hits += int(row["center_hit"])
             errs.append(float(row["center_err_px"]))
@@ -118,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
                 "pred_point_px": row.get("x"),
                 "pred_point_py": row.get("y"),
                 "bbox_hit": row.get("bbox_hit"),
+                "strict_bbox_hit": row.get("strict_bbox_hit", False),
                 "center_hit": row.get("center_hit"),
                 "center_err_px": row.get("center_err_px"),
                 "latency_ms": round(latency_ms, 1),
@@ -133,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         "image_max_pixels": int(max_pixels),
         "records": len(records),
         "bbox_hit": hits,
+        "strict_bbox_hit": strict_hits,
+        "strict_bbox_hit_rate": round(strict_hits / n, 4),
         "bbox_hit_rate": round(hits / n, 4),
         "bbox_margin_px": args.bbox_margin,
         "center_hit": center_hits,

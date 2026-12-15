@@ -16,7 +16,6 @@ from typing import Any, AsyncIterator
 
 from ..actions import ParsedPlan
 from ..compact import SYSTEM_PROMPT_COMPACT
-from ..grounding_head import current_frame, decode, make_head
 from ..omni_images import configure_image_pixels
 from .base import PlanContext, Provider, ProviderError, Usage, model_frame_size_for_context
 
@@ -53,6 +52,7 @@ class GroundingHeadProvider(Provider):
         try:
             import torch
             from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
+            from ..grounding_head import make_head
         except Exception as exc:  # noqa: BLE001
             raise ProviderError(
                 f"grounding-head provider requires torch/transformers: {exc}",
@@ -61,7 +61,7 @@ class GroundingHeadProvider(Provider):
         head_path = Path(self.head_path)
         if not head_path.exists():
             raise ProviderError(f"grounding head checkpoint not found: {head_path}")
-        ckpt = torch.load(head_path, map_location="cpu", weights_only=False)
+        ckpt = torch.load(head_path, map_location="cpu", weights_only=True)
         self._torch = torch
         self._device = torch.device(self.device_name if torch.cuda.is_available() else "cpu")
         self._processor = Qwen2_5OmniProcessor.from_pretrained(self.model_path)
@@ -88,6 +88,8 @@ class GroundingHeadProvider(Provider):
     def locate(self, ctx: PlanContext) -> tuple[float, float, tuple[int, int]]:
         """Return normalized (x, y) in model frame and the model frame size."""
         self._load()
+        from ..grounding_head import current_frame, decode
+
         torch = self._torch
         mw, mh = model_frame_size_for_context(ctx)
         image = ctx.screen.convert("RGB")
@@ -117,7 +119,10 @@ class GroundingHeadProvider(Provider):
             )
             logits, offsets = self._head(query.to(torch.float32), patches.to(torch.float32), shape)
             point = decode(logits, offsets, shape)[0]
-        return float(point[0]), float(point[1]), (mw, mh)
+        tokens = int(enc["input_ids"].size(1))
+        self.last_usage = Usage(input_tokens=tokens, output_tokens=0, total_tokens=tokens)
+        nx, ny = point.tolist()
+        return nx, ny, (mw, mh)
 
     def _plan_json(self, ctx: PlanContext) -> str:
         nx, ny, (mw, mh) = self.locate(ctx)
@@ -129,8 +134,6 @@ class GroundingHeadProvider(Provider):
             "message": "",
             "action": {"type": "click", "x": x, "y": y, "label": label},
         }
-        tokens = int(getattr(getattr(self._model, "config", None), "vocab_size", 0) or 0)
-        self.last_usage = Usage(input_tokens=tokens, output_tokens=8, total_tokens=tokens + 8)
         return json.dumps(plan, ensure_ascii=False, separators=(",", ":"))
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:

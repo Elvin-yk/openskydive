@@ -173,6 +173,8 @@ class GroundingHeadV2(nn.Module):
 def make_head(arch: str, hidden_size: int, latent: int = 128, heads: int = 4, dropout: float = 0.0) -> nn.Module:
     if arch == "v2":
         return GroundingHeadV2(hidden_size, latent=latent, heads=heads, dropout=dropout)
+    if arch != "v1":
+        raise ValueError(f"unsupported grounding head architecture: {arch!r}")
     return GroundingHead(hidden_size, latent=latent, dropout=dropout)
 
 
@@ -203,6 +205,8 @@ def bbox_to_normalized(bbox: Any, width: int, height: int) -> list[float]:
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         raise ValueError(f"invalid bbox {bbox!r}")
     x1, y1, x2, y2 = (float(v) for v in bbox)
+    if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+        raise ValueError("bbox coordinates must be finite")
     if width <= 0 or height <= 0:
         raise ValueError("frame dimensions must be positive")
     out = [max(0.0, min(1.0, x1 / width)), max(0.0, min(1.0, y1 / height)),
