@@ -22,9 +22,10 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from .actions import Action, ActionError, ParsedPlan, parse_plan, parse_plans
+from .actions import Action, ActionError, ParsedPlan, parse_plans
 from .backends.base import ActionResult, Runtime
 from .config import Settings
+from .json_stream import JsonObjectStream
 from .monitor import TwoTierSafety
 from .providers.base import PlanContext, Provider, ProviderError, Usage
 from .providers.factory import create_provider
@@ -60,41 +61,9 @@ def scan_json_objects(buffer: str, start: int = 0) -> tuple[list[str], int]:
     Returns (objects, next_scan_offset). If an object is still incomplete, scanning
     resumes from its opening brace on the next call.
     """
-    objects: list[str] = []
-    i = start
-    n = len(buffer)
-    while i < n:
-        if buffer[i] != "{":
-            i += 1
-            continue
-        depth = 0
-        in_str = False
-        esc = False
-        j = i
-        while j < n:
-            ch = buffer[j]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            elif ch == '"':
-                in_str = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    objects.append(buffer[i : j + 1])
-                    i = j + 1
-                    break
-            j += 1
-        else:
-            # Incomplete object: wait for more data.
-            return objects, i
-    return objects, n
+    scanner = JsonObjectStream()
+    objects = scanner.feed(buffer[start:])
+    return objects, len(buffer) - scanner.pending_length
 
 
 class BusyError(RuntimeError):
@@ -253,16 +222,24 @@ class AgentEngine:
             return None
         return provider
 
-    async def stop(self, reason: str = "user") -> bool:
-        if not self.active:
-            return False
-        self.stop_reason = reason
-        self._cancel.set()
+    def _interrupt_turn(self) -> None:
+        """Wake a blocked turn without cancelling an input already sent to the OS."""
         if self._confirm_future is not None and not self._confirm_future.done():
             self._confirm_future.set_result(False)
         self._ask_event.set()
         if self._stream_task is not None and not self._stream_task.done():
             self._stream_task.cancel()
+
+    def _interrupted(self, session: SessionInfo, ctx: PlanContext) -> bool:
+        # Guidance is append-only for this session. Each turn sees a snapshot.
+        return self._cancel.is_set() or len(session.corrections) != len(ctx.corrections)
+
+    async def stop(self, reason: str = "user") -> bool:
+        if not self.active:
+            return False
+        self.stop_reason = reason
+        self._cancel.set()
+        self._interrupt_turn()
         await self._emit("stop_requested", {"reason": reason})
         assert self._runner is not None
         if asyncio.current_task() is self._runner:
@@ -278,8 +255,11 @@ class AgentEngine:
     async def send_message(self, text: str) -> bool:
         """Mid-task guidance / reply to an ``ask`` action."""
         text = (text or "").strip()
-        if not text or not self.active or self.session is None:
+        if not text or not self.active or self.session is None or self._cancel.is_set():
             return False
+        # Invalidate the old plan before yielding to any event listener.
+        self.session.corrections.append(text)
+        self._interrupt_turn()
         await self._emit("user_message", {"text": text, "source": "text"})
         if self.settings.memory_enabled:
             m = _MEMORY_RE.match(text)
@@ -288,9 +268,6 @@ class AgentEngine:
                 if content:
                     self.store.add_memory(content)
                     await self._emit("memory", {"text": content, "action": "added"})
-        self.session.corrections.append(text)
-        if self.state == "waiting_user":
-            self._ask_event.set()
         return True
 
     def resolve_confirmation(self, approved: bool, request_id: str | None = None) -> bool:
@@ -416,7 +393,6 @@ class AgentEngine:
                 action_speed=speed_name,
                 prev_screen=prev_screen,
             )
-            session.corrections.clear()
             await self._emit(
                 "observation",
                 {
@@ -439,12 +415,21 @@ class AgentEngine:
                     await self._emit("tier", tier_info)
                 except Exception:  # noqa: BLE001
                     tier_info = None
+            if self._interrupted(session, ctx):
+                continue
             try:
                 outcome = await self._consume_model_turn(session, ctx, provider)
             except ActionError as exc:
                 # A single malformed object shouldn't kill the run if the stream is otherwise valid.
                 await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
                 return "error"
+            if outcome == "replan":
+                # Early exit can skip the stream's end marker. Account for any
+                # usage the provider already reported before starting a new turn.
+                await self._apply_usage(session, provider.last_usage)
+                provider.last_usage = Usage()
+                if await self._budget_reached(session):
+                    return "stopped"
             actual = getattr(provider, "last_decision", None)
             if tier_info is not None and isinstance(actual, dict):
                 if actual.get("fallback") or actual.get("used_tier") != tier_info.get("tier"):
@@ -474,35 +459,22 @@ class AgentEngine:
             collector = asyncio.create_task(collect(), name="openskydive-stream")
             self._stream_task = collector
             try:
-                while not collector.done():
-                    if self._cancel.is_set():
-                        return "stopped"
-                    await asyncio.wait({collector}, timeout=0.05)
-                if self._cancel.is_set():
-                    return "stopped"
-                try:
-                    collector.result()
-                except asyncio.CancelledError:
-                    if self._cancel.is_set():
-                        return "stopped"
-                    raise
-                except ProviderError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    raise ProviderError(f"Model stream failed: {type(exc).__name__}: {exc}") from exc
+                await collector
+            except asyncio.CancelledError:
+                if self._interrupted(session, ctx):
+                    return "replan"
+                raise
+            except ProviderError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise ProviderError(f"Model stream failed: {type(exc).__name__}: {exc}") from exc
             finally:
                 if self._stream_task is collector:
                     self._stream_task = None
-                if not collector.done():
-                    collector.cancel()
-                try:
-                    await collector
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+            if self._interrupted(session, ctx):
+                return "replan"
             raw = "".join(chunks)
             objects, _ = scan_json_objects(raw, 0)
-            if self._cancel.is_set():
-                return "stopped"
             await self._apply_usage(session, provider.last_usage)
             provider.last_usage = Usage()
             if await self._budget_reached(session):
@@ -533,10 +505,16 @@ class AgentEngine:
             except Exception as exc:  # noqa: BLE001
                 await queue.put(("error", exc))
 
+        def wake_on_cancel(task: asyncio.Task) -> None:
+            # Also runs when cancelled before produce() starts.
+            if task.cancelled():
+                queue.put_nowait(("cancelled", None))
+
         producer = asyncio.create_task(produce(), name="openskydive-stream")
+        producer.add_done_callback(wake_on_cancel)
         self._stream_task = producer
-        buffer = ""
-        scan_pos = 0
+        scanner = JsonObjectStream()
+        preview = ""
         parse_errors: list[str] = []
         got_any_chunk = False
         had_valid = False
@@ -546,42 +524,30 @@ class AgentEngine:
                 baseline = self.runtime.cursor_pos()
             except Exception:  # noqa: BLE001
                 baseline = None
-        paused_for_takeover = False
-        last_pos: tuple[int, int] | None = None
-        settled_since: float | None = None
         try:
             while True:
-                if self._cancel.is_set():
-                    return "stopped"
+                if self._interrupted(session, ctx):
+                    return "replan"
                 # Mouse-takeover pause while waiting for the first model tokens.
                 if not got_any_chunk and baseline is not None:
                     try:
                         pos = self.runtime.cursor_pos()
                     except Exception:  # noqa: BLE001
                         pos = None
-                    if pos is not None:
-                        moved = abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16
-                        if moved:
-                            if not paused_for_takeover:
-                                paused_for_takeover = True
-                                last_pos = pos
-                                settled_since = None
-                                self.state = "paused"
-                                await self._emit("state", {"state": "paused", "reason": "mouse_takeover", "session_id": session.id})
-                            elif last_pos is not None and (abs(pos[0] - last_pos[0]) > 3 or abs(pos[1] - last_pos[1]) > 3):
-                                last_pos = pos
-                                settled_since = None
-                            elif settled_since is None:
-                                settled_since = time.monotonic()
-                            elif time.monotonic() - settled_since >= 0.7:
-                                paused_for_takeover = False
-                                baseline = pos
-                                self.state = "running"
-                                await self._emit("state", {"state": "running", "reason": "user_idle", "session_id": session.id})
-                try:
-                    kind, payload = await asyncio.wait_for(queue.get(), timeout=0.05)
-                except asyncio.TimeoutError:
-                    continue
+                    if pos is not None and (abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16):
+                        # A response to the pre-takeover screenshot is stale,
+                        # even if tokens arrive while the user is moving.
+                        producer.cancel()
+                        await self._wait_for_mouse_idle(session, pos)
+                        return "replan"
+                    try:
+                        kind, payload = await asyncio.wait_for(queue.get(), timeout=0.05)
+                    except asyncio.TimeoutError:
+                        continue
+                else:
+                    kind, payload = await queue.get()
+                if self._interrupted(session, ctx):
+                    return "replan"
                 if kind == "cancelled":
                     return "stopped"
                 if kind == "error":
@@ -593,13 +559,6 @@ class AgentEngine:
                     provider.last_usage = Usage()
                     if await self._budget_reached(session):
                         return "stopped"
-                    objects, _ = scan_json_objects(buffer, scan_pos)
-                    for obj_text in objects:
-                        for p in self._parse_objects(obj_text, ctx, parse_errors):
-                            had_valid = True
-                            outcome = await self._handle_plan(session, ctx, p)
-                            if outcome in {"done", "stopped", "replan"}:
-                                return outcome
                     if not had_valid:
                         if parse_errors:
                             raise ProviderError(
@@ -607,19 +566,16 @@ class AgentEngine:
                                 hint="Retry or use a stronger vision model.",
                             )
                         raise ProviderError(
-                            f"The model did not return a JSON action (got {buffer[:160]!r}).",
+                            f"The model did not return a JSON action (got {preview!r}).",
                             hint="Retry or use a stronger vision model.",
                         )
                     return "continue"
                 # kind == "chunk"
                 got_any_chunk = True
-                if paused_for_takeover:
-                    paused_for_takeover = False
-                    self.state = "running"
-                    await self._emit("state", {"state": "running", "reason": "tokens_arrived", "session_id": session.id})
-                buffer += str(payload)
-                objects, scan_pos = scan_json_objects(buffer, scan_pos)
-                for obj_text in objects:
+                chunk = str(payload)
+                if len(preview) < 160:
+                    preview += chunk[: 160 - len(preview)]
+                for obj_text in scanner.feed(chunk):
                     for p in self._parse_objects(obj_text, ctx, parse_errors):
                         had_valid = True
                         outcome = await self._handle_plan(session, ctx, p)
@@ -684,6 +640,10 @@ class AgentEngine:
 
     # ------------------------------------------------------------- action loop
     async def _handle_plan(self, session: SessionInfo, ctx: PlanContext, plan: ParsedPlan) -> str:
+        # A single chunk may contain multiple plans. The outer loop enforces
+        # stop and step limits before taking another screenshot.
+        if self._interrupted(session, ctx) or session.step >= self.settings.max_steps:
+            return "replan"
         action = plan.action
         session.step += 1
         step_no = session.step
@@ -691,12 +651,11 @@ class AgentEngine:
             await self._emit("thought", {"step": step_no, "text": plan.thought})
         if plan.message:
             await self._emit("message", {"step": step_no, "text": plan.message})
+        if self._interrupted(session, ctx):
+            return "replan"
 
         if action.type == "done":
             summary = action.text or plan.message or "Task complete."
-            session.history.append(
-                {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary}
-            )
             # Apply any usage reported with this final model turn before closing,
             # so token accounting and the local budget guard see the last turn too.
             if self._provider is not None and self._provider.last_usage:
@@ -704,7 +663,14 @@ class AgentEngine:
                 self._provider.last_usage = Usage()
             if await self._budget_reached(session):
                 return "stopped"
+            if self._interrupted(session, ctx):
+                return "replan"
+            session.history.append(
+                {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary}
+            )
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message})
+            if self._interrupted(session, ctx):
+                return "replan"
             await self._emit("done", {"step": step_no, "session_id": session.id, "text": summary})
             return "done"
 
@@ -757,6 +723,8 @@ class AgentEngine:
                 "tiers": trace,
             },
         )
+        if self._interrupted(session, ctx):
+            return "replan"
         if verdict.decision == "block":
             detail = f"Blocked by the safety layer: {verdict.reason}"
             session.history.append({"step": step_no, "kind": "denied", "action": action.to_dict(), "describe": action.describe(), "ok": False, "detail": detail})
@@ -769,8 +737,11 @@ class AgentEngine:
                 return "stopped"
             await self._emit(
                 "confirm_result",
-                {"step": step_no, "request_id": getattr(self, "_last_confirm_id", None), "approved": approved, "action": action.to_dict(), "describe": action.describe()},
+                {"step": step_no, "request_id": self._last_confirm_id, "approved": approved,
+                 "superseded": self._interrupted(session, ctx), "action": action.to_dict(), "describe": action.describe()},
             )
+            if self._interrupted(session, ctx):
+                return "replan"
             if not approved:
                 detail = "User denied this action."
                 session.history.append({"step": step_no, "kind": "denied", "action": action.to_dict(), "describe": action.describe(), "ok": False, "detail": detail})
@@ -780,7 +751,7 @@ class AgentEngine:
         # ---- Execute ------------------------------------------------------
         started = time.perf_counter()
         if action.type == "wait":
-            cancelled = await self.runtime.sleep_interruptible(action.duration_ms or 500, self._cancel.is_set)
+            cancelled = await self.runtime.sleep_interruptible(action.duration_ms or 500, lambda: self._interrupted(session, ctx))
             result = ActionResult(ok=not cancelled, detail="Waited." if not cancelled else "Interrupted while waiting.", cancelled=cancelled)
         else:
             try:
@@ -814,11 +785,15 @@ class AgentEngine:
             annotation["ttl_ms"] = ttl
             await self._emit("annotation", {"step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0})
 
-        if result.cancelled or self._cancel.is_set():
+        if self._cancel.is_set():
+            return "stopped"
+        if self._interrupted(session, ctx):
+            return "replan"
+        if result.cancelled:
             return "stopped"
         if self.settings.step_delay_ms > 0:
-            if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, self._cancel.is_set):
-                return "stopped"
+            if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session, ctx)):
+                return "replan"
         return "continue"
 
     async def _ask_confirmation(
@@ -851,9 +826,10 @@ class AgentEngine:
             "message": plan.message,
             "tiers": trace,
         }
-        self._pending_confirm_payload = confirm_payload
-        await self._emit("confirm_request", confirm_payload)
         try:
+            if not self._confirm_future.done():
+                self._pending_confirm_payload = confirm_payload
+                await self._emit("confirm_request", confirm_payload)
             approved = await self._confirm_future
         finally:
             self._confirm_future = None
@@ -865,13 +841,26 @@ class AgentEngine:
         await self._emit("state", {"state": "running", "session_id": session.id, "reason": "confirmation_resolved"})
         return bool(approved)
 
-    async def _wait_for_user_input(self, session: SessionInfo) -> bool:
+    async def _wait_for_mouse_idle(self, session: SessionInfo, pos: tuple[int, int]) -> None:
+        self.state = "paused"
+        await self._emit("state", {"state": "paused", "reason": "mouse_takeover", "session_id": session.id})
+        settled_since = time.monotonic()
         while not self._cancel.is_set():
+            await asyncio.sleep(0.05)
             try:
-                await asyncio.wait_for(self._ask_event.wait(), timeout=0.1)
-                break
-            except asyncio.TimeoutError:
-                continue
+                current = self.runtime.cursor_pos()
+            except Exception:  # noqa: BLE001
+                current = None
+            if current is not None and (abs(current[0] - pos[0]) > 3 or abs(current[1] - pos[1]) > 3):
+                pos = current
+                settled_since = time.monotonic()
+            if time.monotonic() - settled_since >= 0.7 and not self._cancel.is_set():
+                self.state = "running"
+                await self._emit("state", {"state": "running", "reason": "user_idle", "session_id": session.id})
+                return
+
+    async def _wait_for_user_input(self, session: SessionInfo) -> bool:
+        await self._ask_event.wait()
         if self._cancel.is_set():
             return False
         self._ask_event.clear()

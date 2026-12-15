@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 from PIL import Image
 
 from ..actions import ParsedPlan, parse_plan, parse_plans
+from ..json_stream import JsonObjectStream
 
 
 class ProviderError(RuntimeError):
@@ -159,7 +160,7 @@ def build_history_text(ctx: PlanContext, *, compact: bool = False) -> str:
             )
         lines.append("")
     if ctx.corrections:
-        lines.append("New instructions from the user (highest priority):")
+        lines.append("User guidance for this task (oldest first, latest takes priority):")
         for text in ctx.corrections:
             lines.append(f"- {text}")
         lines.append("")
@@ -188,40 +189,7 @@ def image_data_url(image: Image.Image, *, max_width: int = 1280, quality: int = 
 
 def summarize_json_objects(text: str) -> list[str]:
     """Extract top-level balanced JSON object strings from arbitrary model text."""
-    objects: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        if text[i] != "{":
-            i += 1
-            continue
-        depth = 0
-        in_str = False
-        esc = False
-        start = i
-        while i < n:
-            ch = text[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            elif ch == '"':
-                in_str = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    objects.append(text[start : i + 1])
-                    i += 1
-                    break
-            i += 1
-        else:
-            break
-    return objects
+    return JsonObjectStream().feed(text)
 
 
 class Provider(ABC):
