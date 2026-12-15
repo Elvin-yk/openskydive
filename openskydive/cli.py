@@ -1,0 +1,321 @@
+"""Command line entry point for OpenSkydive."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .backends import create_runtime, runtime_capabilities
+from .config import Settings, db_path, load_settings, save_settings
+from .store import Store
+
+
+def _add_common_provider_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "mock"], help="Model provider")
+    p.add_argument("--model", help="Model name (overrides saved settings for this run)")
+    p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
+    p.add_argument("--policy", choices=["strict", "balanced", "permissive"], help="Safety confirmation policy")
+    p.add_argument("--fps", type=int, help="Screen stream frames per second (1-15)")
+
+
+def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
+    for attr in ("provider", "model", "base_url", "policy", "fps"):
+        val = getattr(args, attr, None)
+        if val is not None:
+            setattr(settings, attr, val)
+    settings.normalize()
+
+
+async def _run_server(args: argparse.Namespace) -> int:
+    from aiohttp import web
+
+    from .server import create_app
+
+    settings = load_settings()
+    demo = bool(getattr(args, "demo", False))
+    if demo:
+        settings.provider = "mock"
+        settings.cursor_speed = 0
+        settings.step_delay_ms = 120
+    _apply_overrides(settings, args)
+    if args.demo:
+        settings.provider = "mock"
+    mode = "virtual" if (demo or settings.provider == "mock") else "real"
+    try:
+        runtime = create_runtime(mode)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: could not initialize the {mode} desktop runtime: {exc}", file=sys.stderr)
+        if mode == "real":
+            print("tip: run `openskydive demo` to try OpenSkydive on the virtual demo desktop.", file=sys.stderr)
+        return 2
+    store = Store(db_path())
+    store.mark_stale_running()
+    app = create_app(settings, runtime=runtime, store=store)
+    host = args.host
+    port = args.port
+    url = f"http://{host}:{port}"
+    print(
+        "\n".join(
+            [
+                "",
+                f"  OpenSkydive {__version__}",
+                f"  console : {url}",
+                f"  desktop : {mode}" + (" (virtual demo desktop)" if mode == "virtual" else " (live screen)"),
+                f"  provider: {settings.provider} · {settings.effective_model}",
+                f"  safety  : {settings.policy} policy · monitor={settings.monitor}",
+                "",
+                "  Stop a task with the Stop button, Esc twice, or moving the mouse (real desktop).",
+                "  Press Ctrl+C to quit.",
+                "",
+            ]
+        )
+    )
+    if not args.no_open and os.environ.get("OPENSKYDIVE_NO_BROWSER") != "1":
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host, port)
+    try:
+        await site.start()
+    except OSError as exc:
+        print(f"error: could not bind {host}:{port}: {exc}", file=sys.stderr)
+        await runner.cleanup()
+        return 2
+    try:
+        await asyncio.Event().wait()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        await runner.cleanup()
+    return 0
+
+
+async def _run_headless(args: argparse.Namespace) -> int:
+    from .agent import AgentEngine
+    from .providers.factory import create_provider
+
+    settings = load_settings()
+    if args.demo:
+        settings.provider = "mock"
+        settings.cursor_speed = 0
+    _apply_overrides(settings, args)
+    if settings.provider == "mock":
+        settings.cursor_speed = 0
+    mode = "virtual" if (args.demo or settings.provider == "mock") else "real"
+    runtime = create_runtime(mode)
+    store = Store(db_path())
+    settings.step_delay_ms = min(settings.step_delay_ms, 50)
+
+    seen: list[dict[str, Any]] = []
+    interactive = sys.stdin.isatty() and not args.yes and not args.json
+
+    async def on_event(event: dict[str, Any]) -> None:
+        seen.append(event)
+        etype = event["type"]
+        data = event["data"]
+        if args.json:
+            return
+        if etype == "thought":
+            print(f"  · {data.get('text', '')}")
+        elif etype == "message":
+            print(f"  💬 {data.get('text', '')}")
+        elif etype == "action":
+            mark = "✓" if data.get("ok") else "✗"
+            print(f"  {mark} [{data.get('step')}] {data.get('describe')} — {data.get('detail', '')}")
+        elif etype == "confirm_request":
+            print(f"\n  ⚠ approval needed: {data.get('describe')}\n    reason: {data.get('reason')}")
+        elif etype == "done":
+            print(f"  ✅ done: {data.get('text', '')}")
+        elif etype == "stopped":
+            print(f"  ■ stopped ({data.get('reason')})")
+        elif etype == "error":
+            print(f"  ! error: {data.get('message')}" + (f" ({data.get('hint')})" if data.get("hint") else ""))
+        elif etype == "ask":
+            print(f"  ❓ {data.get('text', '')}")
+
+    engine = AgentEngine(settings, runtime, store, broadcaster=on_event)
+
+    # Approval handling: interactive prompt via a background task watching events.
+    async def approval_watcher() -> None:
+        handled: set[str] = set()
+        while True:
+            await asyncio.sleep(0.05)
+            for ev in list(seen):
+                if ev["type"] != "confirm_request":
+                    continue
+                rid = ev["data"].get("request_id", "")
+                if rid in handled:
+                    continue
+                handled.add(rid)
+                if args.yes:
+                    approved = True
+                elif interactive:
+                    prompt = f"  Approve this action? [y/N] "
+                    try:
+                        answer = await asyncio.to_thread(input, prompt)
+                    except EOFError:
+                        answer = ""
+                    approved = answer.strip().lower() in {"y", "yes"}
+                else:
+                    approved = False
+                engine.resolve_confirmation(approved, rid)
+
+    watcher = asyncio.create_task(approval_watcher()) if not args.json else None
+    try:
+        result = await engine.run_task(args.task)
+    finally:
+        if watcher:
+            watcher.cancel()
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"\n  session {result['session_id']}: {result['status']} · {result['steps']} steps · {result['input_tokens']}+{result['output_tokens']} tokens")
+    try:
+        runtime.close()
+    except Exception:  # noqa: BLE001
+        pass
+    store.close()
+    return 0 if result["status"] == "done" else 1
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    caps = runtime_capabilities("virtual" if args.demo else "real")
+    print(f"OpenSkydive {__version__} · Python {caps['python']} · {caps['platform']}")
+    print("\nRuntime:")
+    real = caps.get("real_desktop", {})
+    if args.demo:
+        print("  virtual demo desktop: available (run `openskydive demo`)")
+    else:
+        print(f"  real desktop available : {real.get('available')}")
+        print(f"  screen capture         : {real.get('capture')}")
+        print(f"  input injection        : {real.get('input')}")
+        print(f"  overlay                : {real.get('overlay')}")
+        for note in real.get("notes", []):
+            print(f"  note                   : {note}")
+    print("\nModel provider:")
+    print(f"  provider        : {settings.provider} ({settings.defaults.get('label', '')})")
+    print(f"  model           : {settings.effective_model}")
+    print(f"  base url        : {settings.effective_base_url or '(none)'}")
+    env = settings.effective_api_key_env
+    key_ok = bool(settings.effective_api_key)
+    print(f"  api key         : {'configured' if key_ok else 'MISSING'}" + (f" (from env {env})" if env and os.environ.get(env) else ""))
+    if not key_ok and settings.provider != "mock":
+        print(f"  hint            : export {env or 'OPENAI_API_KEY'}=... or paste a key in the web console Settings")
+    print("\nSafety:")
+    print(f"  policy          : {settings.policy}")
+    print(f"  reasoning monitor: {settings.monitor}")
+    print("\nStorage:")
+    print(f"  data directory  : {Path(db_path()).parent}")
+    print(f"  database        : {db_path()}")
+    print("\nDemo (no API key needed): openskydive demo")
+    return 0
+
+
+async def _run_bench(args: argparse.Namespace) -> int:
+    from .bench import format_summary, run_benchmark
+
+    settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0)
+    if args.provider and args.provider != "mock":
+        settings = load_settings()
+        settings.provider = args.provider
+        if args.model:
+            settings.model = args.model
+        if args.base_url:
+            settings.base_url = args.base_url
+        settings.step_delay_ms = 0
+        settings.cursor_speed = 0
+        settings.normalize()
+    summary = await run_benchmark(repeat=args.repeat, settings=settings)
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    else:
+        print(format_summary(summary))
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        if not args.json:
+            print(f"\nwritten to {out}")
+    return 0 if summary["successes"] == summary["runs"] else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="openskydive", description="Open-source real-time computer-use agent for your desktop.")
+    parser.add_argument("--version", action="version", version=f"openskydive {__version__}")
+    sub = parser.add_subparsers(dest="command")
+
+    serve = sub.add_parser("serve", help="Run the local console against your real desktop (default)")
+    serve.add_argument("--demo", action="store_true", help="Use the virtual demo desktop + scripted planner")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--no-open", action="store_true", help="Do not open the browser")
+    _add_common_provider_args(serve)
+
+    demo = sub.add_parser("demo", help="Run the virtual demo desktop (no screen permissions, no API key)")
+    demo.add_argument("--host", default="127.0.0.1")
+    demo.add_argument("--port", type=int, default=8765)
+    demo.add_argument("--no-open", action="store_true")
+    _add_common_provider_args(demo)
+
+    run = sub.add_parser("run", help="Run one task headlessly and print the action log")
+    run.add_argument("task")
+    run.add_argument("--demo", action="store_true", help="Use the virtual demo desktop + scripted planner")
+    run.add_argument("--yes", action="store_true", help="Auto-approve safety confirmations")
+    run.add_argument("--json", action="store_true", help="Print the session result as JSON")
+    _add_common_provider_args(run)
+
+    doctor = sub.add_parser("doctor", help="Check platform capabilities, permissions and provider config")
+    doctor.add_argument("--demo", action="store_true")
+
+    bench = sub.add_parser("bench", help="Run the virtual-desktop task benchmark and latency report")
+    bench.add_argument("--repeat", type=int, default=1)
+    bench.add_argument("--json", action="store_true")
+    bench.add_argument("--out", help="Write the JSON report to this path")
+    bench.add_argument("--provider", choices=["openai", "anthropic", "gemini", "mock"], help="Evaluate a real model provider instead of the scripted planner")
+    bench.add_argument("--model")
+    bench.add_argument("--base-url")
+
+    version = sub.add_parser("version", help="Print version")
+    version.set_defaults(command="version")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        # Default to serve, wiring defaults for missing attributes.
+        args = parser.parse_args(["serve", *(argv or [])])
+    cmd = args.command
+    if cmd == "version":
+        print(f"openskydive {__version__}")
+        return 0
+    if cmd == "doctor":
+        return _cmd_doctor(args)
+    if cmd == "bench":
+        return asyncio.run(_run_bench(args))
+    if cmd == "run":
+        try:
+            return asyncio.run(_run_headless(args))
+        except KeyboardInterrupt:
+            return 130
+    if cmd in {"serve", "demo"}:
+        if cmd == "demo":
+            args.demo = True
+        try:
+            return asyncio.run(_run_server(args))
+        except KeyboardInterrupt:
+            return 130
+    parser.print_help()
+    return 1

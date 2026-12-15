@@ -1,0 +1,234 @@
+# OpenSkydive
+
+**Open-source real-time computer-use agent for your desktop** — watch, talk,
+interrupt, and let an AI operate your computer with an always-on two-tier safety
+layer. An independent open alternative inspired by OpenAI's Skydive (announced
+14 Dec 2026), built from a static analysis of how Skydive actually works.
+
+[![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](pyproject.toml)
+[![Status](https://img.shields.io/badge/status-alpha-f59e0b.svg)](#limitations--roadmap)
+
+> Independent open-source project. Not affiliated with, endorsed by, or
+> sponsored by OpenAI. “Skydive” is used only to identify the product we studied.
+
+![OpenSkydive web console running the virtual demo desktop](assets/screenshot-demo.png)
+
+## Why this exists
+
+OpenAI's **Skydive** is a real-time computer-use interface inside the ChatGPT
+macOS app: it streams live desktop video and voice to GPT‑6.1 Terra, executes
+actions as it goes, draws annotations on screen, pauses for approval before
+sensitive actions, and lets you interrupt at any time by moving the mouse,
+double-pressing Esc, or hitting Stop.
+
+We downloaded the public ChatGPT macOS bundle (26.1212.21740), verified its
+SHA‑256, and statically dissected the **native Skydive.app**, **SkydiveHelper**,
+**LiveKitWebRTC** transport, and the Electron host to understand the *core
+capabilities* rather than imitate the surface. The findings — ScreenCaptureKit →
+VideoToolbox H.264/HEVC, 48 kHz stereo mic+system audio → Opus over WebRTC, the
+data-channel event protocol and newline command DSL, two-tier synchronous safety,
+interrupt/takeover mechanics, memory/tasks, and the host IPC — are documented in
+[docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md).
+
+**OpenSkydive** turns those findings into a runnable, inspectable open-source
+product you can use today on Windows (plus best-effort macOS/Linux), with a
+zero-permission **virtual demo desktop**, a reproducible **benchmark**, and a
+**distillation / omni fine-tuning pipeline** for open models.
+
+## Quick start
+
+```bash
+git clone https://github.com/wr-web/openskydive
+cd openskydive
+python -m pip install -e .
+```
+
+### Try the virtual demo (no permissions, no API key)
+
+```bash
+python -m openskydive demo
+# opens http://127.0.0.1:8765
+```
+
+The virtual desktop is a 1280×800 rendered workspace with Notes, Files, Messages
+and Photos apps. A scripted demo planner drives the full engine, so you can
+watch the live stream, timeline, annotations, approval modals and audit log:
+
+- **Write a note: …** → opens Notes and types your text
+- **Send a message: …** → types the message, then **pauses for approval** before clicking Send
+- **Delete roadmap.md** → selects the file, then **pauses for approval** before permanent deletion
+- **Annotate the photo** → opens Photos and draws a labelled circle around the sun
+
+![Approval modal for a sensitive Send action](assets/screenshot-approval.png)
+
+### Use your real desktop
+
+```bash
+export OPENAI_API_KEY=sk-...          # or ANTHROPIC_API_KEY / GEMINI_API_KEY
+python -m openskydive serve           # real desktop + local console
+python -m openskydive doctor          # check capture / input / permissions / provider
+```
+
+- **Windows** is first-class: `mss` capture, Win32 `SendInput` mouse/keyboard
+  (Unicode text, chords, drag, scroll), click-through Tk overlay, global
+  `Esc Esc` watcher, active-window sensitive-app detection.
+- **macOS**: `screencapture` + `cliclick`/`osascript` (grant Screen Recording
+  and Accessibility). **Linux**: X11 + `grim`/`scrot` + `xdotool`.
+- Any OpenAI-compatible vision endpoint works (OpenAI, Ollama, LM Studio, vLLM,
+  OpenRouter, …) via **Settings → Base URL**; Anthropic and Google Gemini have
+  native adapters too.
+
+### CLI
+
+```bash
+python -m openskydive demo                       # virtual desktop console
+python -m openskydive serve                      # real desktop console
+python -m openskydive run "Write a note: hi" --demo --yes
+python -m openskydive run "Summarize my screen" --yes --json
+python -m openskydive bench --out benchmarks/latest.json
+python -m openskydive doctor [--demo]
+python -m openskydive version
+```
+
+## What's inside
+
+| Capability | What OpenSkydive does |
+| --- | --- |
+| **Live screen stream** | Configurable 1–15 fps capture streamed to the console over WebSocket as JPEG with capture/encode timing metrics; virtual desktop or real screen. |
+| **Streaming action loop** | Model tokens stream over SSE; each complete JSON action object is safety-reviewed and executed *while the model is still generating*. Multiple actions chain in one turn, and VLA‑style action chunks `{"actions":[…]}` are expanded and executed in order with per-action safety checks. |
+| **Temporal context** | Optional two-frame input (`temporal_context` / Settings toggle): previous observation + current observation are sent together so the model can verify whether the last action worked (dataset v2 supports the same format). |
+| **Realtime omni adapters** | Experimental duplex sessions in `openskydive/providers/realtime.py` for Gemini Live (`BidiGenerateContent`) and OpenAI Realtime (`/v1/realtime`): stream PCM16 audio + JPEG screen frames and consume incremental text/tool events. Tested against a local fake WebSocket in the test suite; wire with `engine.realtime` for live audio. |
+| **Providers** | OpenAI-compatible chat completions (with `stream_options` fallback), Anthropic Messages, Google Gemini, and a deterministic scripted demo planner. Vision screenshots are resized/packed automatically. |
+| **Voice** | Web Speech API transcripts as commands or mid-task guidance, plus raw 16 kHz PCM16 microphone streaming over WebSocket (`AudioContext` + `ScriptProcessor`) with a server-side hook for realtime omni models. Ctrl/⌘+D or the mic button toggles listening; a waveform pill shows background listening. |
+| **Two-tier safety** | Fast deterministic tier‑1 classifier (labels + UI hit-testing + active-window sensitive apps + typed command patterns) followed by an optional tier‑2 LLM reasoning monitor that runs synchronously only for flagged actions and can only escalate — never relax — a decision. |
+| **Human approval** | Console modal shows the action, risk reason and per-tier trace. Deny feeds the refusal back to the model; Stop/Esc×2 cancels pending approvals. Catastrophic shell commands are blocked unconditionally. |
+| **Interruptibility** | Stop button, `Esc` twice within 1 s (console + global Windows watcher), mid-task guidance, `ask`/reply stalls, local token budget stop, and mouse-takeover pause while waiting for the model on the real desktop. |
+| **Annotations / overlay** | `annotate` actions (circle, arrow, rect, highlight, text) with TTL render in the console canvas overlay and on a click-through desktop overlay (Tk) in real mode. Clear from the toolbar. |
+| **Memory & instructions** | Custom instructions, persistent SQLite memory with automatic capture (“Remember that …” / “记住…”), memory editor and reset. |
+| **Audit & usage** | Every thought, action, result, safety decision and confirmation is stored as a structured SQLite event trail. Per-session token accounting, live usage bar, local token budget guard. |
+| **Demo desktop + benchmark** | Deterministic virtual desktop with four apps and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 204 ms** with zero step delay). |
+| **Omni distillation pipeline** | `training/` generates an expert trajectory dataset (screen frames + text and synthesized spoken instructions, 131 train / 49 eval records), and LoRA-trains/evaluates **Qwen2.5‑Omni‑3B** locally on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
+
+## Architecture at a glance
+
+```
+Browser console (live screen · canvas overlay · timeline · approval · settings · voice)
+        │  WebSocket JSON + binary PCM16
+        ▼
+aiohttp server (REST + WS hub + frame loop)  ──►  Static web/ (zero build step)
+        │  engine events
+        ▼
+AgentEngine: capture → PlanContext → streaming provider → incremental JSON parser
+             → TwoTierSafety → confirm / execute / ask / done
+        │                                  │
+        ▼                                  ▼
+Providers (OpenAI-compat / Anthropic /    Runtimes (VirtualRuntime · RealRuntime:
+Gemini / Mock)                             Win32 SendInput/mss/Tk · macOS/Linux tools)
+        │
+        ▼
+SQLite store (sessions · events · memories · usage; no frames or audio on disk)
+```
+
+- Full component/wire-protocol reference: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Safety model and threat assumptions: [docs/SAFETY.md](docs/SAFETY.md)
+- Skydive capability teardown and gap analysis: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)
+- Omni model distillation & LoRA training: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md)
+
+## Skydive teardown highlights
+
+From static analysis of the public ChatGPT 26.1212.21740 bundle and official docs:
+
+- **Realtime media plane**: native `Skydive.app` (`com.openai.sky.dive`, macOS 26+)
+  captures with ScreenCaptureKit, encodes H.264/HEVC via VideoToolbox (real-time
+  low-latency mode), mixes **microphone + system audio** into 48 kHz stereo PCM →
+  Opus, and carries video/audio + an SCTP data channel over **LiveKitWebRTC**.
+  Signaling: `https+skydive-v1://chatgpt.com/realtime/sd`.
+- **Model protocol**: data-channel events (`computer.commands`,
+  `computer.command.results`, `computer.safety.started/finished`,
+  `computer.label.updated`, `tool.result.submit`, …) and a newline command DSL
+  (`move`, `click`, `drag`, `scroll`, `press`, `hotkey`, `text`, `sleep`,
+  `confirm`, `review`, `stop`, `release`, `inspect`, plus drawing/ink commands).
+- **Interrupts**: physical input interrupts commands and releases held inputs;
+  stop reasons include “Escape pressed twice”, stop shortcut `⌘⇧.`, composer, Dock.
+- **Safety**: two-tier synchronous probes → reasoning monitor, auto-review,
+  `GuardianCheck`/`SafetyOutcome`, Touch ID approval, sensitive-app bundle lists
+  (password managers, terminals, browsers), confirmation handshake.
+- **Host integration**: Electron `nightlyCompanionController` gated by Statsig
+  `codex-app-skydive`, stages/codesign-verifies the helper, talks NDJSON over
+  `/tmp/codex-skydive-*/settings.sock`, and hands off to a LaunchAgent
+  `SkydiveHelper` that owns global shortcuts.
+- **`@oai/sky` is a different product** (Codex Computer Use): AX-tree desktop
+  automation APIs on macOS/Windows/Linux, not Skydive's realtime engine.
+
+See [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for evidence,
+limits, sources and the capability-by-capability comparison table.
+
+## Omni model distillation & training
+
+Skydive's interruptibility and speed come from a server-side realtime omni model
+that consumes continuous video + audio tokens. To make an open model competitive
+on the same task distribution, OpenSkydive ships a reproducible pipeline:
+
+1. **Generate trajectories** — `python training/generate_virtual_dataset.py`
+   renders expert trajectories on the virtual desktop (screenshots before every
+   action, recent history, JSON action targets, plus spoken instructions
+   synthesized with Windows SAPI in English and Chinese).
+2. **Distill from a teacher** (optional) — `training/distill_teacher.py` labels
+   additional tasks/frames with any OpenAI-compatible, Anthropic or Gemini vision
+   teacher; `agy` (Antigravity Gemini 4 / Claude 5.5) can be used interactively
+   for high-value samples. Mix in public computer-use datasets
+   (see [training/README.md](training/README.md)).
+3. **LoRA fine-tune** an open omni model on a 16 GB GPU —
+   `python training/train_lora.py --model Qwen/Qwen2.5-Omni-3B`.
+4. **Evaluate** next-action exact match and closed-loop task success on held-out
+   tasks — `python training/evaluate_omni.py` (base vs. LoRA adapter).
+
+Results and exact commands are recorded in [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md).
+
+## Development
+
+```bash
+python -m pip install -e ".[dev]"
+python -m pytest                 # 41 unit/integration tests
+python -m openskydive bench      # virtual desktop benchmark
+```
+
+```
+openskydive/
+  openskydive/
+    agent.py          engine: streaming parse, safety, exec, control
+    actions.py        action schema + tolerant JSON parser
+    safety.py         tier-1 deterministic classifier
+    monitor.py        tier-2 reasoning monitor combiner
+    server.py         aiohttp REST + WS + frame stream
+    store.py          SQLite sessions / events / memories / usage
+    bench.py          virtual desktop benchmark
+    providers/        openai_compat, anthropic, gemini, mock, sse
+    backends/         base, virtual desktop, real runtime, overlay
+    web/              index.html, styles.css, app.js, favicon.svg
+  training/           dataset generator, teacher distillation, LoRA train, evaluate
+  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING
+  tests/              pytest suite
+  benchmarks/         committed benchmark report
+  assets/             screenshots
+```
+
+## Limitations & roadmap
+
+- **Transport**: WebSocket JPEG frames rather than WebRTC + H.264/HEVC + Opus.
+  Fine on localhost; WebRTC is the next milestone for remote/low-bandwidth use.
+- **Realtime omni provider**: the engine currently pairs streaming vision-action
+  turns with browser voice transcripts and a PCM audio hook; a full duplex
+  audio+video-token session adapter is next (see [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md)).
+- **Model parity**: no open model matches GPT‑6.1 Terra out of the box; use a
+  frontier provider or the fine-tuning pipeline.
+- **OS depth**: no accessibility-tree actions, no mid-action physical-input
+  release hook, no system-audio capture, no biometric approval, no remote-desktop
+  relay, no server-side task sync.
+- macOS/Linux real-desktop backends are best-effort compared to Windows.
+
+## License
+
+[Apache-2.0](LICENSE). Contributions welcome — open an issue or PR.

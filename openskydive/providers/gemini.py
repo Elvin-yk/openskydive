@@ -1,0 +1,125 @@
+"""Google Gemini generateContent streaming provider."""
+
+from __future__ import annotations
+
+import base64
+import json
+from typing import AsyncIterator
+
+import aiohttp
+
+from .base import PlanContext, Provider, ProviderError, Usage, build_history_text, build_system_prompt, prepare_screen_jpeg
+from .sse import iter_sse_data, raise_for_status
+
+
+def _stream_url(base_url: str, model: str, key: str) -> str:
+    base = (base_url or "https://generativelanguage.googleapis.com").rstrip("/")
+    if not base.endswith("/v1beta") and not base.endswith("/v1"):
+        base += "/v1beta"
+    return f"{base}/models/{model}:streamGenerateContent?alt=sse&key={key}"
+
+
+def _non_stream_url(base_url: str, model: str, key: str) -> str:
+    base = (base_url or "https://generativelanguage.googleapis.com").rstrip("/")
+    if not base.endswith("/v1beta") and not base.endswith("/v1"):
+        base += "/v1beta"
+    return f"{base}/models/{model}:generateContent?key={key}"
+
+
+class GeminiProvider(Provider):
+    name = "gemini"
+
+    def __init__(self, *, model: str, base_url: str = "https://generativelanguage.googleapis.com", api_key: str = "", timeout: float = 120.0) -> None:
+        super().__init__()
+        self.model = model
+        self.base_url = base_url or "https://generativelanguage.googleapis.com"
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def _payload(self, ctx: PlanContext) -> dict:
+        image_b64 = base64.b64encode(prepare_screen_jpeg(ctx.screen)).decode("ascii")
+        parts: list[dict] = []
+        if ctx.prev_screen is not None:
+            prev_b64 = base64.b64encode(prepare_screen_jpeg(ctx.prev_screen)).decode("ascii")
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": prev_b64}})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": image_b64}})
+        parts.append({"text": build_history_text(ctx)})
+        return {
+            "systemInstruction": {"parts": [{"text": build_system_prompt(ctx)}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"maxOutputTokens": 1024},
+        }
+
+    async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
+        self.last_usage = Usage()
+        if not self.api_key:
+            raise ProviderError("No API key configured for Gemini.", hint="Set GEMINI_API_KEY or paste a key in Settings.")
+        url = _stream_url(self.base_url, self.model, self.api_key)
+        timeout = aiohttp.ClientTimeout(total=self.timeout, sock_connect=20)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(url, json=self._payload(ctx)) as resp:
+                    await raise_for_status(resp, "Gemini")
+                    content_type = (resp.content_type or "").lower()
+                    if "application/json" in content_type:
+                        data = await resp.json(content_type=None)
+                        async for chunk in self._consume(data):
+                            yield chunk
+                        return
+                    saw = False
+                    async for data_raw in iter_sse_data(resp):
+                        if not data_raw:
+                            continue
+                        try:
+                            event = json.loads(data_raw)
+                        except ValueError:
+                            continue
+                        saw = True
+                        async for chunk in self._consume(event):
+                            yield chunk
+                    if not saw:
+                        raise ProviderError("Gemini returned an empty stream.")
+        except aiohttp.ClientError as exc:
+            raise ProviderError(f"Could not reach Gemini: {exc}") from exc
+
+    async def _consume(self, event: dict) -> AsyncIterator[str]:
+        if not isinstance(event, dict):
+            return
+        if event.get("error"):
+            err = event["error"]
+            raise ProviderError(f"Gemini error: {err.get('message', err)}")
+        feedback = event.get("promptFeedback") or {}
+        if feedback.get("blockReason"):
+            raise ProviderError(f"Gemini blocked the prompt: {feedback['blockReason']}")
+        usage = event.get("usageMetadata")
+        if usage:
+            self.last_usage = Usage(
+                input_tokens=int(usage.get("promptTokenCount") or 0),
+                output_tokens=int(usage.get("candidatesTokenCount") or 0),
+                total_tokens=int(usage.get("totalTokenCount") or 0),
+            )
+        for cand in event.get("candidates") or []:
+            content = cand.get("content") or {}
+            for part in content.get("parts") or []:
+                if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"]:
+                    yield part["text"]
+
+    async def complete_text(self, system: str, user: str, max_tokens: int = 256) -> str:
+        if not self.api_key:
+            raise ProviderError("No API key configured for Gemini.")
+        payload = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": user}]}],
+            "generationConfig": {"maxOutputTokens": max_tokens},
+        }
+        timeout = aiohttp.ClientTimeout(total=20, sock_connect=8)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(_non_stream_url(self.base_url, self.model, self.api_key), json=payload) as resp:
+                await raise_for_status(resp, "Gemini")
+                data = await resp.json(content_type=None)
+        out = []
+        for cand in data.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    out.append(part["text"])
+        return "".join(out)

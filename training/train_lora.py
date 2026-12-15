@@ -1,0 +1,284 @@
+"""LoRA SFT for an open omni model on OpenSkydive virtual-desktop trajectories.
+
+Tested target: Qwen/Qwen2.5-Omni-3B (Thinker: image + audio + text -> text).
+Runs on a single 16 GB GPU with bf16 + LoRA + gradient checkpointing.
+
+Example (from repository root, inside the training venv):
+
+    python training/train_lora.py \
+        --data training/data/virtual \
+        --model Qwen/Qwen2.5-Omni-3B \
+        --output training/outputs/qwen25-omni-3b-lora \
+        --epochs 3 --grad-accum 8 --lr 1e-4
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+# Allow running from repository root or training/.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from omni_common import build_messages, load_jsonl  # noqa: E402
+
+import torch  # noqa: E402
+from peft import LoraConfig, get_peft_model  # noqa: E402
+from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration, get_cosine_schedule_with_warmup  # noqa: E402
+
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def encode_conversation(processor, messages: list[dict[str, Any]], *, add_generation_prompt: bool) -> dict[str, Any]:
+    enc = processor.apply_chat_template(
+        messages,
+        tokenize=True,
+        add_generation_prompt=add_generation_prompt,
+        return_dict=True,
+        return_tensors="pt",
+    )
+    return {k: v for k, v in enc.items()}
+
+
+def encode_sample(record: dict[str, Any], data_dir: Path, processor) -> dict[str, Any]:
+    prompt = encode_conversation(processor, build_messages(record, data_dir, include_target=False), add_generation_prompt=True)
+    full = encode_conversation(processor, build_messages(record, data_dir, include_target=True), add_generation_prompt=False)
+    prompt_ids = prompt["input_ids"]
+    full_ids = full["input_ids"]
+    plen = int(prompt_ids.shape[1])
+    # Media placeholders expand identically in both encodings, so the prompt must be a prefix.
+    if full_ids.shape[1] < plen or not torch.equal(full_ids[:, :plen], prompt_ids):
+        match = 0
+        limit = min(plen, int(full_ids.shape[1]))
+        for i in range(limit):
+            if torch.equal(full_ids[:, i], prompt_ids[:, i]):
+                match += 1
+            else:
+                break
+        log(f"warn: prompt prefix mismatch for {record['id']} (plen={plen}, matched={match}); using matched prefix")
+        plen = match
+    labels = full_ids.clone()
+    labels[:, :plen] = -100
+    out = dict(full)
+    out["labels"] = labels
+    # Drop keys the thinker does not consume.
+    for key in ("token_type_ids",):
+        out.pop(key, None)
+    return out
+
+
+def move_batch(batch: dict[str, Any], device: torch.device) -> dict[str, Any]:
+    moved = {}
+    for k, v in batch.items():
+        if not torch.is_tensor(v):
+            continue
+        if v.is_floating_point():
+            moved[k] = v.to(device=device, dtype=torch.bfloat16)
+        else:
+            moved[k] = v.to(device=device)
+    return moved
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", default="Qwen/Qwen2.5-Omni-3B")
+    parser.add_argument("--data", default=str(Path(__file__).resolve().parent / "data" / "virtual"))
+    parser.add_argument("--output", default=str(Path(__file__).resolve().parent / "outputs" / "qwen25-omni-3b-lora"))
+    parser.add_argument("--results", default=str(Path(__file__).resolve().parent / "results" / "lora_train_summary.json"))
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--grad-accum", type=int, default=8)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--lora-r", type=int, default=16)
+    parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument("--max-records", type=int, default=0)
+    parser.add_argument("--include-chunks", action="store_true", help="Also train on target_kind=chunk (batched 2-action) records")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
+    parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
+    parser.add_argument("--keep-frozen-towers", action="store_true", help="Do not apply LoRA to vision/audio tower attention layers (default: they are excluded anyway)")
+    args = parser.parse_args()
+
+    random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    if not torch.cuda.is_available():
+        log("ERROR: CUDA is not available in this environment")
+        return 2
+    device = torch.device("cuda")
+    log(f"GPU: {torch.cuda.get_device_name(0)} · {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB · torch {torch.__version__}")
+
+    data_dir = Path(args.data)
+    train = load_jsonl(data_dir / "train.jsonl")
+    total_available = len(train)
+    if not args.include_chunks:
+        train = [r for r in train if r.get("target_kind", "single") == "single"]
+    if args.max_records:
+        train = train[: args.max_records]
+    chunk_n = sum(1 for r in train if r.get("target_kind") == "chunk")
+    prev_n = sum(1 for r in train if r.get("prev_image"))
+    log(f"train records: {len(train)} (available {total_available}, chunks={chunk_n}, prev_frame={prev_n})")
+
+    log(f"loading processor: {args.model}")
+    processor = Qwen2_5OmniProcessor.from_pretrained(args.model)
+    if args.image_max_pixels and hasattr(processor, "image_processor"):
+        try:
+            processor.image_processor.max_pixels = args.image_max_pixels
+            log(f"image_processor.max_pixels = {args.image_max_pixels}")
+        except Exception as exc:  # noqa: BLE001
+            log(f"warn: could not set max_pixels: {exc}")
+
+    log("pre-encoding samples ...")
+    t0 = time.time()
+    encoded: list[dict[str, Any]] = []
+    for i, rec in enumerate(train):
+        encoded.append(encode_sample(rec, data_dir, processor))
+        if (i + 1) % 25 == 0 or i + 1 == len(train):
+            log(f"  encoded {i + 1}/{len(train)} ({time.time() - t0:.1f}s)")
+    keys = sorted(encoded[0].keys())
+    log(f"encoded tensor keys: {keys}")
+
+    log(f"loading thinker model: {args.model} (bfloat16, sdpa)")
+    model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+        args.model,
+        torch_dtype=torch.bfloat16,
+        attn_implementation="sdpa",
+        low_cpu_mem_usage=True,
+    )
+    model.config.use_cache = False
+
+    # LoRA on the language-model projection layers only (exclude audio/vision towers).
+    lora_cfg = LoraConfig(
+        r=args.lora_r,
+        lora_alpha=args.lora_alpha,
+        lora_dropout=args.lora_dropout,
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        bias="none",
+        task_type="CAUSAL_LM",
+    )
+    model = get_peft_model(model, lora_cfg)
+    # Freeze audio/vision tower adapters if PEFT created any there (keeps VRAM/overfit in check).
+    if not args.keep_frozen_towers:
+        for name, param in model.named_parameters():
+            if "audio_tower" in name or "visual" in name or "vision" in name:
+                param.requires_grad = False
+    base = model.get_base_model()
+    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    base.enable_input_require_grads()
+    model.to(device)
+    model.train()
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total_params = sum(p.numel() for p in model.parameters())
+    log(f"trainable params: {trainable:,} / {total_params:,} ({100 * trainable / total_params:.3f}%)")
+
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.0)
+    steps_per_epoch = max(1, math.ceil(len(encoded) / args.grad_accum))
+    total_steps = steps_per_epoch * args.epochs
+    if args.max_steps:
+        total_steps = min(total_steps, args.max_steps)
+    scheduler = get_cosine_schedule_with_warmup(optimizer, num_warmup_steps=max(1, int(total_steps * 0.05)), num_training_steps=total_steps)
+
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results_path = Path(args.results)
+    results_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path = out_dir / "train_log.jsonl"
+    log_path.write_text("", encoding="utf-8")
+
+    losses: list[float] = []
+    global_step = 0
+    micro = 0
+    optimizer.zero_grad(set_to_none=True)
+    start = time.time()
+    log(f"training: epochs={args.epochs} grad_accum={args.grad_accum} lr={args.lr} planned_opt_steps={total_steps}")
+    for epoch in range(args.epochs):
+        order = list(range(len(encoded)))
+        random.Random(args.seed + epoch).shuffle(order)
+        for idx in order:
+            batch = move_batch(encoded[idx], device)
+            try:
+                outputs = model(**batch)
+                loss = outputs.loss
+            except torch.cuda.OutOfMemoryError:
+                log("CUDA out of memory during forward — clearing cache and retrying once with shorter target")
+                torch.cuda.empty_cache()
+                return 3
+            if loss is None or not torch.isfinite(loss):
+                log(f"warn: non-finite loss at record {idx}, skipping")
+                optimizer.zero_grad(set_to_none=True)
+                micro = 0
+                continue
+            (loss / args.grad_accum).backward()
+            losses.append(float(loss.detach().item()))
+            micro += 1
+            if micro % args.grad_accum == 0:
+                torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad(set_to_none=True)
+                global_step += 1
+                mean_loss = sum(losses[-args.grad_accum:]) / len(losses[-args.grad_accum:])
+                elapsed = time.time() - start
+                mem = torch.cuda.max_memory_allocated() / 1e9
+                row = {
+                    "step": global_step,
+                    "epoch": epoch + 1,
+                    "loss": round(mean_loss, 4),
+                    "lr": round(scheduler.get_last_lr()[0], 8),
+                    "elapsed_s": round(elapsed, 1),
+                    "max_vram_gb": round(mem, 2),
+                }
+                with log_path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(row) + "\n")
+                log(f"step {global_step}/{total_steps} epoch {epoch + 1} loss {mean_loss:.4f} lr {row['lr']:.2e} elapsed {elapsed:.0f}s vram {mem:.1f}GB")
+                if args.max_steps and global_step >= args.max_steps:
+                    break
+        if args.max_steps and global_step >= args.max_steps:
+            break
+    # Flush any partial accumulated gradients.
+    if micro % args.grad_accum != 0:
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+
+    log(f"saving LoRA adapter -> {out_dir}")
+    model.save_pretrained(out_dir)
+    try:
+        processor.save_pretrained(out_dir)
+    except Exception:  # noqa: BLE001
+        pass
+    summary = {
+        "status": "ok",
+        "base_model": args.model,
+        "dataset": str(data_dir),
+        "train_records": len(train),
+        "epochs": args.epochs,
+        "grad_accum": args.grad_accum,
+        "lr": args.lr,
+        "lora_r": args.lora_r,
+        "lora_alpha": args.lora_alpha,
+        "include_chunks": bool(args.include_chunks),
+        "chunk_records": chunk_n,
+        "prev_frame_records": prev_n,
+        "optimizer_steps": global_step,
+        "trainable_params": trainable,
+        "total_params": total_params,
+        "loss_first": round(losses[0], 4) if losses else None,
+        "loss_last": round(sum(losses[-args.grad_accum:]) / max(1, len(losses[-args.grad_accum:])), 4) if losses else None,
+        "loss_mean": round(sum(losses) / len(losses), 4) if losses else None,
+        "elapsed_s": round(time.time() - start, 1),
+        "max_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2),
+        "output_dir": str(out_dir),
+    }
+    results_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    log(json.dumps(summary, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

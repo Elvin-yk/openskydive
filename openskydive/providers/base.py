@@ -1,0 +1,213 @@
+"""Provider interface, shared prompt construction and image packing."""
+
+from __future__ import annotations
+
+import base64
+import json
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from io import BytesIO
+from typing import Any, AsyncIterator
+
+from PIL import Image
+
+from ..actions import ParsedPlan, parse_plan, parse_plans
+
+
+class ProviderError(RuntimeError):
+    """A model provider could not produce a plan."""
+
+    def __init__(self, message: str, *, hint: str = "", status: int | None = None) -> None:
+        super().__init__(message)
+        self.hint = hint
+        self.status = status
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+    def add(self, other: "Usage | None") -> None:
+        if not other:
+            return
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.total_tokens += other.total_tokens or (other.input_tokens + other.output_tokens)
+
+
+@dataclass
+class PlanContext:
+    task: str
+    step: int
+    screen: Image.Image
+    screen_size: tuple[int, int]
+    history: list[dict[str, Any]] = field(default_factory=list)
+    corrections: list[str] = field(default_factory=list)
+    instructions: str = ""
+    memories: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    action_speed: str = "balanced"
+    prev_screen: Image.Image | None = None
+
+    @property
+    def mode(self) -> str:
+        return str(self.metadata.get("mode", "real"))
+
+
+ACTION_SCHEMA_DOC = """\
+Reply with ONE JSON object (no prose outside the JSON):
+{"thought": "<short private reasoning>", "message": "<optional short update for the user>", "action": {...}}
+When the next two actions are deterministic you may instead emit a batched action chunk:
+{"thought": "<short private reasoning>", "message": "", "actions": [{...}, {...}]}
+
+Action objects (screen pixel coordinates, origin top-left):
+- {"type":"click","x":int,"y":int,"label":"<what you are clicking>"}  (optional "mouse_button":"right", "click_count":2)
+- {"type":"double_click","x":int,"y":int,"label":"..."}
+- {"type":"right_click","x":int,"y":int,"label":"..."}
+- {"type":"move","x":int,"y":int}
+- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
+- {"type":"scroll","x":int,"y":int,"amount":int}   (positive scrolls down, negative up)
+- {"type":"type","text":"..."}
+- {"type":"key","keys":"ctrl+s"}   (+ separated chord, e.g. "enter", "ctrl+shift+t")
+- {"type":"wait","duration_ms":int}
+- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"...","ttl_ms":int}
+- {"type":"ask","text":"question for the user"}   (pauses and waits for a reply)
+- {"type":"done","text":"short completion summary"}
+
+Rules:
+- Perform exactly ONE action per object. You may output multiple objects (one per line) to chain steps.
+- Always pass a descriptive "label" on clicks/drags so the safety layer knows what is being activated.
+- Prefer keyboard shortcuts when they are reliable; verify the effect from the next screenshot.
+- A safety layer reviews sensitive actions (send, delete, pay, system changes). If the user denies an action, do not repeat it; ask or stop.
+- Use "ask" only when you cannot proceed without the user; use "done" as soon as the task is complete.
+- Do not claim an action succeeded until the resulting screenshot shows it."""
+
+
+def build_system_prompt(ctx: PlanContext) -> str:
+    w, h = ctx.screen_size
+    parts = [
+        "You are OpenSkydive, a real-time computer-use agent controlling a desktop.",
+        f"Target desktop: {'virtual demo desktop' if ctx.mode == 'virtual' else 'real desktop'}, resolution {w}x{h}. "
+        f"Current step: {ctx.step}. Action speed preset: {ctx.action_speed}.",
+        "",
+        ACTION_SCHEMA_DOC,
+    ]
+    if ctx.prev_screen is not None:
+        parts.append(
+            "\nTwo screenshots are attached in order: the PREVIOUS observation, then the CURRENT observation. "
+            "Use the change between them to verify whether your last action worked."
+        )
+    if ctx.mode == "virtual":
+        state = ctx.metadata.get("virtual_state")
+        if state:
+            parts += ["", "Live virtual desktop state:", json.dumps(state, ensure_ascii=False)]
+    if ctx.instructions.strip():
+        parts += ["", "Custom instructions from the user (follow these):", ctx.instructions.strip()]
+    if ctx.memories:
+        parts += ["", "Things the user asked you to remember:", "\n".join(f"- {m}" for m in ctx.memories[-20:])]
+    return "\n".join(parts)
+
+
+def build_history_text(ctx: PlanContext) -> str:
+    lines = [f"Task: {ctx.task}", ""]
+    recent = ctx.history[-18:]
+    if recent:
+        lines.append("Previous steps:")
+        for item in recent:
+            step = item.get("step", "?")
+            if item.get("kind") == "denied":
+                lines.append(f"#{step} [safety] {item.get('detail', 'action denied')}")
+                continue
+            lines.append(
+                f"#{step} {item.get('action', {}).get('type', '?')}: {item.get('describe', '')} -> "
+                f"{'ok' if item.get('ok') else 'FAILED'}: {item.get('detail', '')}"
+            )
+        lines.append("")
+    if ctx.corrections:
+        lines.append("New instructions from the user (highest priority):")
+        for text in ctx.corrections:
+            lines.append(f"- {text}")
+        lines.append("")
+    lines.append("Given the current screenshot, return the next JSON object.")
+    return "\n".join(lines)
+
+
+def prepare_screen_jpeg(image: Image.Image, *, max_width: int = 1280, quality: int = 72) -> bytes:
+    img = image.convert("RGB")
+    if img.width > max_width:
+        ratio = max_width / float(img.width)
+        img = img.resize((max_width, max(1, int(img.height * ratio))), Image.LANCZOS)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=quality, optimize=False)
+    return buf.getvalue()
+
+
+def image_data_url(image: Image.Image, *, max_width: int = 1280, quality: int = 72) -> str:
+    data = prepare_screen_jpeg(image, max_width=max_width, quality=quality)
+    return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+
+
+def summarize_json_objects(text: str) -> list[str]:
+    """Extract top-level balanced JSON object strings from arbitrary model text."""
+    objects: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] != "{":
+            i += 1
+            continue
+        depth = 0
+        in_str = False
+        esc = False
+        start = i
+        while i < n:
+            ch = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    objects.append(text[start : i + 1])
+                    i += 1
+                    break
+            i += 1
+        else:
+            break
+    return objects
+
+
+class Provider(ABC):
+    name: str = "provider"
+    streaming: bool = True
+
+    def __init__(self) -> None:
+        self.last_usage = Usage()
+
+    @abstractmethod
+    def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
+        """Yield raw text chunks from the model. Implemented as async generator."""
+        raise NotImplementedError
+
+    async def plan(self, ctx: PlanContext) -> ParsedPlan:
+        chunks: list[str] = []
+        async for chunk in self.stream_raw(ctx):
+            chunks.append(chunk)
+        return parse_plan("".join(chunks), *ctx.screen_size)
+
+    async def complete_text(self, system: str, user: str, max_tokens: int = 256) -> str:
+        """Text-only completion used by the tier-2 reasoning safety monitor."""
+        raise ProviderError("This provider does not support text-only safety reviews.")
+
+    async def aclose(self) -> None:
+        return None

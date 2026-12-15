@@ -1,0 +1,211 @@
+# OpenSkydive architecture
+
+OpenSkydive is a single Python package that exposes an open-source, real-time
+computer-use agent through a local web console, REST/WebSocket API and CLI. It
+runs against a **real desktop** (Windows first-class; macOS/Linux best-effort)
+or a deterministic **virtual demo desktop** that requires no permissions and no
+API key.
+
+```
+┌──────────────────────────── Web console (web/index.html, app.js, styles.css) ───────────────────────────┐
+│  command box · mic / PCM16 stream · live screen (WS JPEG) · canvas annotations · approval modal ·       │
+│  activity timeline · settings / memory · sessions history · usage bar                                   │
+└───────────────▲───────────────────────────────────────────────────────────────┬─────────────────────────┘
+                │ WebSocket JSON (snapshot, frame, event, settings, memories)   │ WS JSON commands + binary PCM16
+                ▼                                                               ▼
+┌───────────────────────────────────────────── server.py (aiohttp) ───────────────────────────────────────┐
+│  REST /api/*  ·  WS /ws hub (per-client queues, frame loop @ fps)  ·  static web/  ·  Esc×2 watcher      │
+└───────────────────────────────────────────────┬─────────────────────────────────────────────────────────┘
+                                                │ engine events (wrapped {type:"event", event})
+                                                ▼
+┌───────────────────────────────────────────── agent.py (AgentEngine) ───────────────────────────────────┐
+│  session loop: capture frame → PlanContext → streaming provider → incremental JSON action parser →      │
+│  TwoTierSafety.assess() → confirm / execute / ask / done → events + SQLite audit log                    │
+│  stop (user / Esc×2 / budget) · pause on mouse takeover · mid-task guidance · memory capture            │
+└───────────────┬───────────────────────────────────────────┬──────────────────────────────────┬─────────┘
+                ▼                                           ▼                                  ▼
+┌──── providers/ ─────────────┐            ┌──── backends/ ─────────────┐            ┌──── store.py ──────┐
+│ OpenAI-compatible (SSE)     │            │ Runtime interface          │            │ SQLite (WAL-ish)   │
+│ Anthropic Messages (SSE)    │            │  VirtualRuntime ──► Virtual│            │ sessions, events,  │
+│ Google Gemini (SSE)         │            │   Desktop (Pillow 1280x800)│            │ memories, usage   │
+│ MockProvider (scripted)     │            │  RealRuntime (Win32, mss,  │            └────────────────────┘
+│ factory.py                  │            │   Tk overlay, esc watcher) │
+└─────────────────────────────┘            │  base.py (ActionResult)    │
+                                           └────────────────────────────┘
+```
+
+## Components
+
+### Core state and configuration (`openskydive/config.py`, `store.py`)
+- `Settings` holds provider/model/base URL/API key (or env var), safety policy,
+  reasoning monitor mode, FPS, max steps, step delay, cursor speed, annotation
+  TTL, takeover guard, custom instructions, memory toggle, stream-actions toggle,
+  temporal-context toggle, local token budget. Stored in `~/.openskydive/config.json` (mode 0600); API
+  keys are never returned to the browser (`public_dict()` masks them).
+- `Store` persists sessions, structured events, memories and token usage in
+  `~/.openskydive/openskydive.db`. **No screen frames or audio are written to
+  disk** — only the JSON event audit trail is stored.
+
+### Actions (`openskydive/actions.py`)
+One JSON object per model turn:
+`{"thought": "...", "message": "...", "action": {...}}` with action types:
+
+| Type | Fields | Notes |
+| --- | --- | --- |
+| `click` / `double_click` / `right_click` | `x`, `y`, `label?` | coordinates in screen pixels, clamped to bounds |
+| `move` | `x`, `y` | cursor interpolation respects `cursor_speed` |
+| `drag` | `x`, `y`, `to_x`, `to_y` | |
+| `scroll` | `amount`, `x?`, `y?` | positive = down |
+| `type` | `text` | Unicode |
+| `key` | `keys` | `+`-separated chord, e.g. `ctrl+shift+s` |
+| `wait` | `duration_ms` | interruptible sleep |
+| `annotate` | `shape` (`circle\|arrow\|rect\|highlight\|text`), `x`, `y`, `to_x?`, `to_y?`, `text?`, `ttl_ms?` | overlay + console canvas |
+| `ask` | `text` | pauses until user replies |
+| `done` | `text?` | completes the session |
+| `noop` | `text?` | records an observation without an action |
+
+The parser tolerates fenced JSON, prose around the object, stringified numbers,
+trailing commas and common aliases (`doubleclick`, `finish`, `press`, ...).
+It also accepts VLA-style **action chunks**
+`{"thought": "...", "message": "", "actions": [{...}, {...}]}`: `parse_plans()`
+expands them into sequential actions and the engine safety-checks/executes each
+one in order (a `done`/denial in the batch stops the remaining actions).
+
+### Streaming model loop (`agent.py`, `providers/`)
+- `Provider.stream_raw(ctx)` is an async generator of text chunks.
+- The engine runs the stream in a producer task and **incrementally scans for
+  complete top-level JSON objects**. Each parsed action is safety-checked and
+  executed while the model is still generating the rest of its output (when
+  `stream_actions` is enabled). Multiple JSON objects—or a single batched
+  `{"actions": [...]}` chunk—can be chained per model turn; a
+  `done`/denied/`ask` stops consuming the remaining stream.
+- `providers/realtime.py` provides experimental duplex sessions
+  (`GeminiLiveSession`, `OpenAIRealtimeSession`) that accept PCM16 audio and
+  JPEG screen frames and emit `text_delta` / `turn_complete` / `interrupted`
+  events. The web console already forwards raw microphone PCM16 frames over WS
+  to `engine.realtime.send_audio` when a session is attached.
+- Provider adapters:
+  - `OpenAICompatProvider` — `/chat/completions`, SSE, vision image data URLs,
+    automatic retry without `stream_options` for servers that reject it,
+    `complete_text()` for the safety monitor.
+  - `AnthropicProvider` — `/v1/messages`, SSE, image blocks.
+  - `GeminiProvider` — `streamGenerateContent?alt=sse`, inline image data.
+  - `MockProvider` — deterministic reactive planner for the virtual demo
+    desktop (no API key, no network).
+- Every model turn receives the current screen frame (plus the previous frame
+  as a second image when `temporal_context` is enabled), a compact history of
+  previous actions/results, user corrections, custom instructions and saved
+  memories. `PlanContext.prev_screen` carries the previous observation and all
+  three vision adapters attach it before the current frame.
+
+### Two-tier safety (`safety.py`, `monitor.py`)
+- **Tier 1** (`SafetyPolicy`): fast deterministic classification of every action
+  using the planner's `label`, the backend's description of what sits under the
+  cursor (`VirtualDesktop.describe_point`), the active window title (real
+  desktop sensitive-app detection) and typed-command patterns.
+- **Tier 2** (`TwoTierSafety`): when tier 1 flags `confirm`/`block` and a monitor
+  provider is configured (`monitor=auto`), a text-only reasoning model reviews
+  the action in task context. Tier 2 may **escalate** (allow→confirm, confirm→block)
+  but can never relax a tier-1 decision; failures fail safe to the tier-1 verdict.
+- Confirmation pauses the engine with a `confirm_request` event and an approval
+  modal in the console; denial becomes an observation for the next model turn.
+- See [SAFETY.md](SAFETY.md) for the full model.
+
+### Runtime backends (`backends/`)
+- `base.Runtime` interface: `size`, `capture()`, `execute(action)`,
+  `describe_point(x, y)`, `metadata()`, `clear_annotations()`, `close()`.
+- `VirtualRuntime` wraps `VirtualDesktop`: a 1280×800 Pillow-rendered desktop
+  with Notes, Files, Messages and Photos apps, desktop/taskbar icons, click
+  hit-testing, focus/selection/draft state, typed text, sensitive send/delete
+  targets, and TTL annotations. Used by the demo, tests, benchmark, dataset
+  generator and evaluation.
+- `RealRuntime`:
+  - **Windows**: per-monitor DPI awareness, `mss` capture (Pillow `ImageGrab`
+    fallback), `SendInput` mouse/keyboard (Unicode text, chords, wheel, drag),
+    cursor interpolation by `cursor_speed`, click-through Tk layered overlay,
+    global double-Esc watcher thread, active-window title in `metadata()`.
+  - **macOS**: `screencapture` + `cliclick` / `osascript` (Accessibility and
+    Screen Recording permissions required), Tk semi-transparent overlay.
+  - **Linux**: `grim`/`gnome-screenshot`/`scrot`/`import` + `xdotool`.
+  - `runtime_capabilities()` powers `openskydive doctor`.
+
+### Control plane
+- `start_task(task)` creates a session and runs the loop; `send_message(text)`
+  injects mid-task guidance (or answers `ask`); `resolve_confirmation(bool)`
+  resolves a pending approval; `stop(reason)` cancels model streams, resolves
+  pending confirmations/questions, and releases the session.
+- Stop sources: Stop button, Esc twice within 1s (browser + Windows global
+  watcher), local token budget, API `/api/session/stop`.
+- Mouse-takeover pause: in real mode, while waiting for the first model tokens,
+  a cursor position change >16 px pauses the session, emits `state: paused`,
+  and auto-resumes after the cursor is stable for ~0.7 s.
+- `send_message` also recognizes “Remember (that) …” / “记住…” and stores it in
+  memory when `memory_enabled`.
+
+### Server and wire protocol (`server.py`)
+- REST:
+  - `GET /api/health`, `GET /api/status`, `GET|PUT /api/settings`
+  - `POST /api/session/start` `{text}` → `{session_id}`
+  - `POST /api/session/message` `{text}`, `POST /api/session/stop`,
+    `POST /api/session/confirm` `{approved, request_id}`
+  - `POST /api/annotate`, `POST /api/annotations/clear`
+  - `GET /api/sessions`, `GET /api/sessions/{id}` (session + events)
+  - `GET|POST /api/memories`, `DELETE /api/memories/{id}`, `DELETE /api/memories`
+  - `GET /api/frame.jpg` (latest JPEG)
+- WebSocket `/ws`:
+  - server → client: `snapshot`, `frame` (base64 JPEG + capture/encode timing +
+    seq), `event` (wrapped engine event), `settings`, `memories`, `error`, `pong`
+  - client → server (JSON): `task`, `message`, `stop`, `confirm`,
+    `clear_annotations`, `frames`, `voice_state`, `ping`
+  - binary messages: raw mic PCM16 frames (16 kHz mono), forwarded to a realtime
+    voice session if one is connected (`engine.realtime.send_audio`).
+- A frame loop captures at `settings.fps` (1–15) only while clients are
+  subscribed, encodes JPEG off the event loop with `asyncio.to_thread`, and
+  drops stale frames for slow clients (per-client queues).
+
+### Web console (`web/`)
+- Zero-build ES modules + CSS, no external network dependencies.
+- Live viewport image + `<canvas>` overlay: annotation shapes with enter/expire
+  animations and labels, click ripples, agent cursor ring, narration pill,
+  listening waveform pill.
+- Timeline renders thought / message / action cards (with step, detail, latency,
+  coordinates), safety blocks, approval requests, user messages, done/error/ask
+  states, annotations and memories.
+- Approval modal blocks on sensitive actions with action summary, reason and
+  tier trace; deny/close resolves the confirmation as denied.
+- Settings modal edits provider/model/base URL/API key, policy, monitor, action
+  speed, FPS, steps, budget, custom instructions, toggles, and memories.
+- Voice: Web Speech API transcripts (Chrome/Edge) as commands/guidance + raw
+  PCM16 microphone streaming over WebSocket for realtime/ASR pipelines.
+- Keyboard: `Esc Esc` stop, `Ctrl/⌘+D` voice toggle, `Ctrl/⌘+Space` focus input.
+
+### CLI (`cli.py`)
+`serve` (real desktop console), `demo` (virtual desktop + scripted planner),
+`run "task"` (headless, `--yes`, `--json`), `bench` (virtual suite + latencies),
+`doctor` (capability/permission/provider report), `version`.
+
+## Data flow for one task
+
+1. Browser sends `task` over WS (or REST/CLI).
+2. Engine emits `state: running`, `task`; opens a SQLite session.
+3. Each turn: runtime captures a frame → `PlanContext` → provider stream.
+4. As JSON actions become complete, each is checked by two-tier safety:
+   - allow → executed by runtime; `action` event with latency;
+   - confirm → `state: waiting_confirmation` + `confirm_request`; waits for UI;
+   - block → `safety`/`action` events; skipped and fed back as an observation.
+5. `annotate` actions emit `annotation` events with TTL consumed by the canvas
+   overlay (and the desktop overlay on real mode).
+6. `done` emits `done`, then `state: idle` and `session_end`; the console
+   refreshes session history and the SQLite audit log is complete.
+
+## Performance notes
+
+- Engine overhead per step in the virtual benchmark is well under 5 ms; the
+  reference suite completes 5/5 tasks at ~200 ms p50 end-to-end with zero step
+  delay (dominated by Pillow frame rendering inside each observation).
+- Real capture uses `mss` (~45 ms/frame at 1920×1080 on the test machine),
+  JPEG encoding runs off the event loop, and the stream FPS is configurable.
+- Known performance gaps vs. Skydive: WebSocket/JPEG + browser playback instead
+  of WebRTC/H.264/Opus; no server-side omni model streaming audio+video tokens
+  yet (see [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) §4 and
+  [OMNI_TRAINING.md](OMNI_TRAINING.md)).

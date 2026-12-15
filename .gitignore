@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local state
+.openskydive/
+*.db
+*.sqlite3
+
+# Screenshots & local artefacts
+.env
+.DS_Store
+Thumbs.db
+
+# Training env & heavy outputs
+training/.venv-train/
+training/outputs/
+training/cache/
+training/colab_bundle.zip
+training/results/colab_*.json

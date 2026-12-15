@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openskydive"
+version = "0.1.0"
+description = "Open-source real-time computer-use agent for your desktop — watch, talk, and let an AI operate your computer with an always-on safety layer."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "wr-web" }]
+keywords = ["computer-use", "desktop-agent", "ai", "gui-automation", "safety", "openskydive"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Desktop Environment",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "aiohttp>=3.9",
+  "Pillow>=10.1",
+  "mss>=9.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/wr-web/openskydive"
+Repository = "https://github.com/wr-web/openskydive"
+Issues = "https://github.com/wr-web/openskydive/issues"
+
+[project.scripts]
+openskydive = "openskydive.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["openskydive*"]
+
+[tool.setuptools.package-data]
+openskydive = ["web/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

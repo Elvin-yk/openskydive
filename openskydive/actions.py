@@ -1,0 +1,332 @@
+"""Action schema + robust parsing of model output.
+
+Every model turn must yield a single JSON object describing one action. Models
+are imperfect JSON emitters, so the parser tolerates markdown fences, prose
+around the object, stringified numbers and a few common aliases.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+ACTION_TYPES = {
+    "click",
+    "double_click",
+    "right_click",
+    "move",
+    "drag",
+    "type",
+    "key",
+    "scroll",
+    "wait",
+    "annotate",
+    "done",
+    "ask",
+    "noop",
+}
+
+POINTER_ACTIONS = {"click", "double_click", "right_click", "move", "drag"}
+ANNOTATION_SHAPES = {"circle", "arrow", "rect", "highlight", "text"}
+
+TYPE_ALIASES = {
+    "left_click": "click",
+    "single_click": "click",
+    "doubleclick": "double_click",
+    "double-click": "double_click",
+    "rightclick": "right_click",
+    "right-click": "right_click",
+    "mouse_move": "move",
+    "moveto": "move",
+    "move_to": "move",
+    "keypress": "key",
+    "press": "key",
+    "hotkey": "key",
+    "input": "type",
+    "text": "type",
+    "write": "type",
+    "sleep": "wait",
+    "finish": "done",
+    "complete": "done",
+    "completed": "done",
+    "annotate_screen": "annotate",
+    "draw": "annotate",
+    "clarify": "ask",
+    "none": "noop",
+    "idle": "noop",
+}
+
+
+class ActionError(ValueError):
+    """Raised when a model response cannot be turned into a valid action."""
+
+
+@dataclass
+class Action:
+    type: str
+    x: int | None = None
+    y: int | None = None
+    to_x: int | None = None
+    to_y: int | None = None
+    text: str | None = None
+    keys: str | None = None
+    amount: int | None = None
+    duration_ms: int | None = None
+    shape: str | None = None
+    label: str | None = None
+    ttl_ms: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in self.__dict__.items() if v is not None}
+
+    def describe(self) -> str:
+        t = self.type
+        if t in {"click", "double_click", "right_click"}:
+            suffix = f" ({self.x}, {self.y})"
+            return f"{t.replace('_', ' ')}{suffix}" + (f" — {self.label}" if self.label else "")
+        if t == "move":
+            return f"move cursor to ({self.x}, {self.y})"
+        if t == "drag":
+            return f"drag ({self.x}, {self.y}) → ({self.to_x}, {self.to_y})"
+        if t == "type":
+            snippet = (self.text or "").replace("\n", "\\n")
+            if len(snippet) > 60:
+                snippet = snippet[:57] + "…"
+            return f'type "{snippet}"'
+        if t == "key":
+            return f"press {self.keys}"
+        if t == "scroll":
+            return f"scroll {self.amount or 0:+d}"
+        if t == "wait":
+            return f"wait {self.duration_ms or 0} ms"
+        if t == "annotate":
+            return f"annotate ({self.shape})" + (f' "{self.text}"' if self.text else "")
+        if t == "done":
+            return "done" + (f": {self.text}" if self.text else "")
+        if t == "ask":
+            return f"ask: {self.text or ''}".strip()
+        return t
+
+
+@dataclass
+class ParsedPlan:
+    action: Action
+    thought: str = ""
+    message: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"thought": self.thought, "message": self.message, "action": self.action.to_dict()}
+
+
+def _coerce_int(value: Any, name: str) -> int:
+    if isinstance(value, bool):
+        raise ActionError(f"field '{name}' must be a number")
+    if isinstance(value, (int, float)):
+        return int(round(value))
+    if isinstance(value, str):
+        m = re.search(r"-?\d+(?:\.\d+)?", value)
+        if m:
+            return int(round(float(m.group(0))))
+    raise ActionError(f"field '{name}' must be a number, got {value!r}")
+
+
+def _extract_json_object(text: str) -> dict[str, Any]:
+    """Find and decode the JSON object contained in a model reply."""
+    if not isinstance(text, str) or not text.strip():
+        raise ActionError("model returned an empty response")
+    raw = text.strip()
+    fence = re.search(r"```(?:json|JSON)?\s*(.*?)```", raw, flags=re.S)
+    if fence:
+        raw = fence.group(1).strip()
+    candidates = [raw]
+    start = raw.find("{")
+    if start != -1:
+        depth = 0
+        in_str = False
+        esc = False
+        for i in range(start, len(raw)):
+            ch = raw[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    candidates.append(raw[start : i + 1])
+                    break
+    last_err: Exception | None = None
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+            if isinstance(data, dict):
+                return data
+        except Exception as exc:  # noqa: BLE001 - try next candidate
+            last_err = exc
+            # Common model slip: trailing commas.
+            fixed = re.sub(r",\s*([}\]])", r"\1", candidate)
+            try:
+                data = json.loads(fixed)
+                if isinstance(data, dict):
+                    return data
+            except Exception:  # noqa: BLE001
+                pass
+    raise ActionError(f"model response is not valid JSON ({last_err})")
+
+
+def normalize_action(raw: dict[str, Any], width: int | None = None, height: int | None = None) -> Action:
+    """Validate and normalize a raw action dictionary."""
+    if not isinstance(raw, dict):
+        raise ActionError("action must be a JSON object")
+    data = {str(k).strip().lower(): v for k, v in raw.items()}
+    raw_type = str(data.get("type") or data.get("action_type") or "").strip().lower().replace(" ", "_")
+    raw_type = TYPE_ALIASES.get(raw_type, raw_type)
+    if raw_type not in ACTION_TYPES:
+        raise ActionError(f"unknown action type '{raw_type or '?'}' (expected one of {sorted(ACTION_TYPES)})")
+
+    def opt_str(*names: str) -> str | None:
+        for name in names:
+            v = data.get(name)
+            if v is not None and str(v) != "":
+                return str(v)
+        return None
+
+    def opt_int(*names: str) -> int | None:
+        for name in names:
+            v = data.get(name)
+            if v is not None and v != "":
+                return _coerce_int(v, name)
+        return None
+
+    action = Action(type=raw_type)
+    action.label = opt_str("label", "target", "element", "description")
+
+    if raw_type in POINTER_ACTIONS or raw_type in {"scroll", "annotate"}:
+        if raw_type != "scroll" or ("x" in data and "y" in data):
+            x = opt_int("x")
+            y = opt_int("y")
+            if x is not None:
+                action.x = x
+            if y is not None:
+                action.y = y
+
+    if raw_type == "drag":
+        action.to_x = opt_int("to_x", "end_x", "x2", "target_x")
+        action.to_y = opt_int("to_y", "end_y", "y2", "target_y")
+        if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
+            raise ActionError("drag requires x, y, to_x and to_y")
+
+    if raw_type in {"click", "double_click", "right_click", "move"}:
+        if action.x is None or action.y is None:
+            raise ActionError(f"{raw_type} requires x and y coordinates")
+
+    if raw_type == "type":
+        text = data.get("text")
+        if text is None:
+            text = data.get("content")
+        if text is None:
+            raise ActionError("type requires 'text'")
+        action.text = str(text)
+
+    if raw_type == "key":
+        keys = data.get("keys", data.get("key", data.get("combo")))
+        if isinstance(keys, (list, tuple)):
+            keys = "+".join(str(k).strip() for k in keys if str(k).strip())
+        if keys is None or str(keys).strip() == "":
+            raise ActionError("key requires 'keys' (e.g. \"ctrl+c\")")
+        action.keys = str(keys).strip()
+
+    if raw_type == "scroll":
+        amount = opt_int("amount", "clicks", "delta")
+        action.amount = 3 if amount is None else amount
+        if amount == 0:
+            action.amount = 3
+
+    if raw_type == "wait":
+        ms = opt_int("duration_ms", "ms", "duration")
+        action.duration_ms = max(0, min(30000, 500 if ms is None else ms))
+
+    if raw_type == "annotate":
+        shape = opt_str("shape", "kind") or "circle"
+        shape = shape.lower()
+        if shape == "box":
+            shape = "rect"
+        action.shape = shape if shape in ANNOTATION_SHAPES else "circle"
+        action.text = opt_str("text", "label")
+        action.to_x = opt_int("to_x", "end_x", "x2")
+        action.to_y = opt_int("to_y", "end_y", "y2")
+        action.ttl_ms = opt_int("ttl_ms", "ttl")
+        if action.shape == "text" and not action.text:
+            raise ActionError("text annotation requires 'text'")
+        if action.shape in {"circle", "rect", "highlight", "arrow"} and (action.x is None or action.y is None):
+            raise ActionError(f"{action.shape} annotation requires x and y")
+        if action.shape == "arrow" and (action.to_x is None or action.to_y is None):
+            raise ActionError("arrow annotation requires to_x and to_y")
+
+    if raw_type in {"done", "ask"}:
+        action.text = opt_str("text", "message", "summary", "question")
+
+    if raw_type == "noop":
+        action.text = opt_str("text", "reason")
+
+    # Clamp pointer coordinates to the captured screen.
+    if width and height:
+        def clamp_x(v: int | None) -> int | None:
+            return None if v is None else max(0, min(width - 1, v))
+
+        def clamp_y(v: int | None) -> int | None:
+            return None if v is None else max(0, min(height - 1, v))
+
+        action.x = clamp_x(action.x)
+        action.y = clamp_y(action.y)
+        action.to_x = clamp_x(action.to_x)
+        action.to_y = clamp_y(action.to_y)
+
+    return action
+
+
+def parse_plan(text: str, width: int | None = None, height: int | None = None) -> ParsedPlan:
+    """Parse a full model reply into a :class:`ParsedPlan`."""
+    data = _extract_json_object(text)
+    thought = str(data.get("thought") or data.get("reasoning") or "").strip()
+    message = str(data.get("message") or data.get("say") or "").strip()
+    if isinstance(data.get("action"), dict):
+        raw_action = data["action"]
+    elif "type" in data or "action_type" in data:
+        raw_action = {k: v for k, v in data.items() if k not in {"thought", "reasoning", "message", "say"}}
+    else:
+        raise ActionError("JSON object must contain an 'action' object (or a 'type' field)")
+    action = normalize_action(raw_action, width=width, height=height)
+    return ParsedPlan(action=action, thought=thought, message=message)
+
+
+def parse_plans(text: str, width: int | None = None, height: int | None = None) -> list[ParsedPlan]:
+    """Parse a reply into one or more plans.
+
+    Supports the single-action form ``{"action": {...}}`` as well as the
+    VLA-style action-chunk form ``{"actions": [{...}, {...}]}``, where all
+    actions share the object's ``thought``/``message`` and are executed in order
+    by the agent engine.
+    """
+    data = _extract_json_object(text)
+    if isinstance(data.get("actions"), list):
+        thought = str(data.get("thought") or data.get("reasoning") or "").strip()
+        message = str(data.get("message") or data.get("say") or "").strip()
+        plans: list[ParsedPlan] = []
+        for item in data["actions"]:
+            if not isinstance(item, dict):
+                raise ActionError("every entry in 'actions' must be an action object")
+            plans.append(ParsedPlan(action=normalize_action(item, width=width, height=height), thought=thought, message=message))
+        if not plans:
+            raise ActionError("'actions' list is empty")
+        return plans
+    return [parse_plan(text, width=width, height=height)]

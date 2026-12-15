@@ -1,0 +1,541 @@
+"""Local aiohttp server: web console, REST API, WebSocket event/frame streams."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+from aiohttp import WSMsgType, web
+
+from . import __version__
+from .actions import Action, normalize_action
+from .agent import AgentEngine, BusyError
+from .backends import Runtime, create_runtime
+from .backends.base import encode_jpeg
+from .config import Settings, db_path, load_settings, save_settings
+from .store import Store
+
+logger = logging.getLogger("openskydive.server")
+WEB_DIR = Path(__file__).parent / "web"
+
+
+class WsClient:
+    def __init__(self, ws: web.WebSocketResponse) -> None:
+        self.ws = ws
+        self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=80)
+        self.task: asyncio.Task | None = None
+        self.frames = True
+
+    def enqueue(self, message: dict[str, Any]) -> None:
+        try:
+            self.queue.put_nowait(message)
+            return
+        except asyncio.QueueFull:
+            pass
+        if message.get("type") == "frame":
+            return  # always drop stale frames when the client is slow
+        try:
+            self.queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            self.queue.put_nowait(message)
+        except asyncio.QueueFull:
+            pass
+
+    async def writer(self) -> None:
+        try:
+            while True:
+                msg = await self.queue.get()
+                if msg is None:
+                    break
+                await self.ws.send_json(msg)
+        except (ConnectionResetError, RuntimeError, asyncio.CancelledError):
+            pass
+        except Exception:  # noqa: BLE001
+            logger.debug("ws writer stopped", exc_info=True)
+
+
+class Hub:
+    def __init__(self) -> None:
+        self.clients: set[WsClient] = set()
+
+    def add(self, client: WsClient) -> None:
+        self.clients.add(client)
+
+    def remove(self, client: WsClient) -> None:
+        self.clients.discard(client)
+
+    @property
+    def frame_subscribers(self) -> int:
+        return sum(1 for c in self.clients if c.frames and not c.ws.closed)
+
+    async def publish(self, message: dict[str, Any]) -> None:
+        for client in list(self.clients):
+            client.enqueue(message)
+
+    async def close_all(self) -> None:
+        for client in list(self.clients):
+            try:
+                await client.ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if client.task:
+                client.task.cancel()
+
+
+class ServerContext:
+    def __init__(self, settings: Settings, runtime: Runtime, store: Store, engine: AgentEngine, hub: Hub) -> None:
+        self.settings = settings
+        self.runtime = runtime
+        self.store = store
+        self.engine = engine
+        self.hub = hub
+        self.latest_frame: bytes | None = None
+        self.latest_frame_ts: float = 0.0
+        self.frame_seq: int = 0
+        self.perf = {"capture_ms": 0.0, "encode_ms": 0.0, "fps": 0.0}
+        self.frame_task: asyncio.Task | None = None
+        self.stop_esc: Any = None
+        self.stop_hotkey: Any = None
+        self._capture_errors = 0
+
+
+def _public_runtime_info(runtime: Runtime) -> dict[str, Any]:
+    return {"mode": runtime.mode, "size": list(runtime.size)}
+
+
+async def _engine_event_broadcaster(event: dict[str, Any]) -> None:
+    # Engine events are wrapped so they never collide with transport-level messages.
+    return None
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    runtime: Runtime | None = None,
+    store: Store | None = None,
+    engine: AgentEngine | None = None,
+    mode: str | None = None,
+) -> web.Application:
+    settings = settings or load_settings()
+    if runtime is None:
+        runtime = create_runtime(mode or "real")
+    if store is None:
+        store = Store(db_path())
+    hub = Hub()
+
+    async def broadcast_engine_event(event: dict[str, Any]) -> None:
+        await hub.publish({"type": "event", "event": event})
+
+    if engine is None:
+        engine = AgentEngine(settings, runtime, store, broadcaster=broadcast_engine_event)
+    else:
+        engine.broadcaster = broadcast_engine_event
+    ctx = ServerContext(settings, runtime, store, engine, hub)
+
+    app = web.Application(client_max_size=16 * 1024 * 1024)
+    app["ctx"] = ctx
+
+    # ------------------------------------------------------------------ helpers
+    def build_snapshot() -> dict[str, Any]:
+        active = engine.session
+        sid = active.id if active else None
+        session_payload = None
+        if active:
+            session_payload = {
+                "id": active.id,
+                "task": active.task,
+                "status": active.status,
+                "events": store.get_events(sid, limit=300) if sid else [],
+            }
+        return {
+            "version": __version__,
+            "status": engine.status(),
+            "settings": settings.public_dict(),
+            "runtime": _public_runtime_info(runtime),
+            "session": session_payload,
+            "sessions": store.list_sessions(24),
+            "memories": store.list_memories(60),
+            "usage_total": store.total_usage(),
+            "server_time": time.time(),
+        }
+
+    # ---------------------------------------------------------------- index/api
+    async def index(request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    async def api_status(request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "version": __version__,
+                "status": engine.status(),
+                "runtime": _public_runtime_info(runtime),
+                "settings": settings.public_dict(),
+                "usage_total": store.total_usage(),
+                "perf": {k: round(v, 2) for k, v in ctx.perf.items()},
+            }
+        )
+
+    async def api_settings_get(request: web.Request) -> web.Response:
+        return web.json_response(settings.public_dict())
+
+    async def api_settings_put(request: web.Request) -> web.Response:
+        try:
+            patch = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(patch, dict):
+            return web.json_response({"error": "Expected a JSON object"}, status=400)
+        if "api_key" in patch and (patch["api_key"] in ("", "********", "••••••••") or patch.get("api_key") is None):
+            patch.pop("api_key", None)
+        if patch.pop("clear_api_key", False):
+            settings.api_key = ""
+        settings.update(patch)
+        save_settings(settings)
+        data = settings.public_dict()
+        await hub.publish({"type": "settings", "data": data})
+        return web.json_response(data)
+
+    async def api_task_start(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        task = str(body.get("text") or body.get("task") or "").strip()
+        source = str(body.get("source") or "text")
+        if not task:
+            return web.json_response({"error": "Task text is empty"}, status=400)
+        try:
+            sid = engine.start_task(task, source=source)
+        except BusyError as exc:
+            return web.json_response({"error": str(exc), "code": "busy"}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "session_id": sid})
+
+    async def api_task_message(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return web.json_response({"error": "Message is empty"}, status=400)
+        ok = await engine.send_message(text)
+        if not ok:
+            return web.json_response({"error": "No active task"}, status=409)
+        return web.json_response({"ok": True})
+
+    async def api_task_stop(request: web.Request) -> web.Response:
+        stopped = await engine.stop("user")
+        return web.json_response({"ok": True, "stopped": stopped})
+
+    async def api_confirm(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        ok = engine.resolve_confirmation(bool(body.get("approved")), body.get("request_id"))
+        return web.json_response({"ok": ok})
+
+    async def api_clear_annotations(request: web.Request) -> web.Response:
+        runtime.clear_annotations()
+        ev = {"session_id": engine.session.id if engine.session else "", "ts": time.time(), "type": "annotation_clear", "data": {}}
+        await hub.publish({"type": "event", "event": ev})
+        return web.json_response({"ok": True})
+
+    async def api_annotate(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        try:
+            body.setdefault("type", "annotate")
+            action = normalize_action(body, *runtime.size)
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"error": str(exc)}, status=400)
+        if action.type != "annotate":
+            return web.json_response({"error": "Only annotate actions are accepted here"}, status=400)
+        result = await runtime.execute(action, cursor_speed=0, annotate_ttl_ms=settings.annotate_ttl_ms)
+        ttl = action.ttl_ms or settings.annotate_ttl_ms
+        annotation = action.to_dict()
+        annotation["ttl_ms"] = ttl
+        ev = {
+            "session_id": engine.session.id if engine.session else "",
+            "ts": time.time(),
+            "type": "annotation",
+            "data": {"annotation": annotation, "expires_at": time.time() + ttl / 1000.0, "manual": True},
+        }
+        await hub.publish({"type": "event", "event": ev})
+        return web.json_response({"ok": result.ok, "detail": result.detail})
+
+    async def api_sessions(request: web.Request) -> web.Response:
+        limit = min(100, max(1, int(request.query.get("limit", "30"))))
+        return web.json_response({"sessions": store.list_sessions(limit)})
+
+    async def api_session_detail(request: web.Request) -> web.Response:
+        sid = request.match_info["session_id"]
+        session = store.get_session(sid)
+        if not session:
+            return web.json_response({"error": "Session not found"}, status=404)
+        return web.json_response({"session": session, "events": store.get_events(sid, limit=1000)})
+
+    async def api_memories_get(request: web.Request) -> web.Response:
+        return web.json_response({"memories": store.list_memories(200)})
+
+    async def api_memories_add(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return web.json_response({"error": "Memory text is empty"}, status=400)
+        mem = store.add_memory(text)
+        await hub.publish({"type": "memories", "data": store.list_memories(100)})
+        return web.json_response({"ok": True, "memory": mem})
+
+    async def api_memory_delete(request: web.Request) -> web.Response:
+        mid = int(request.match_info["memory_id"])
+        ok = store.delete_memory(mid)
+        await hub.publish({"type": "memories", "data": store.list_memories(100)})
+        return web.json_response({"ok": ok})
+
+    async def api_memories_clear(request: web.Request) -> web.Response:
+        n = store.clear_memories()
+        await hub.publish({"type": "memories", "data": []})
+        return web.json_response({"ok": True, "cleared": n})
+
+    async def api_frame(request: web.Request) -> web.Response:
+        if ctx.latest_frame is None or time.time() - ctx.latest_frame_ts > 2.0:
+            try:
+                img = await runtime.capture()
+                ctx.latest_frame = await asyncio.to_thread(encode_jpeg, img, 74)
+                ctx.latest_frame_ts = time.time()
+            except Exception as exc:  # noqa: BLE001
+                return web.json_response({"error": f"Capture failed: {exc}"}, status=503)
+        return web.Response(body=ctx.latest_frame, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    async def api_health(request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, "version": __version__})
+
+    # --------------------------------------------------------------- websocket
+    async def ws_handler(request: web.Request) -> web.StreamResponse:
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=8 * 1024 * 1024)
+        await ws.prepare(request)
+        client = WsClient(ws)
+        hub.add(client)
+        client.task = asyncio.create_task(client.writer(), name="openskydive-ws-writer")
+        try:
+            client.enqueue({"type": "snapshot", "data": build_snapshot()})
+            if ctx.latest_frame is not None:
+                client.enqueue(
+                    {
+                        "type": "frame",
+                        "data": {
+                            "jpeg": base64.b64encode(ctx.latest_frame).decode("ascii"),
+                            "w": runtime.size[0],
+                            "h": runtime.size[1],
+                            "seq": ctx.frame_seq,
+                            "ts": ctx.latest_frame_ts,
+                        },
+                    }
+                )
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    await _handle_ws_message(client, msg.data)
+                elif msg.type == WSMsgType.BINARY:
+                    # Raw mic audio (PCM16 16k mono) — forwarded to realtime voice pipeline if active.
+                    await _handle_ws_audio(msg.data)
+                elif msg.type == WSMsgType.ERROR:
+                    break
+        finally:
+            hub.remove(client)
+            client.enqueue(None)
+            if client.task:
+                client.task.cancel()
+        return ws
+
+    async def _handle_ws_message(client: WsClient, raw: str) -> None:
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            client.enqueue({"type": "error", "message": "Invalid JSON message"})
+            return
+        if not isinstance(msg, dict):
+            return
+        mtype = msg.get("type")
+        if mtype == "ping":
+            client.enqueue({"type": "pong", "ts": time.time()})
+            return
+        if mtype == "task":
+            text = str(msg.get("text") or "").strip()
+            source = str(msg.get("source") or "text")
+            if not text:
+                client.enqueue({"type": "error", "message": "Task text is empty"})
+                return
+            try:
+                engine.start_task(text, source=source)
+            except BusyError as exc:
+                client.enqueue({"type": "error", "message": str(exc), "code": "busy"})
+            except ValueError as exc:
+                client.enqueue({"type": "error", "message": str(exc)})
+            return
+        if mtype == "message":
+            text = str(msg.get("text") or "").strip()
+            if not text:
+                return
+            ok = await engine.send_message(text)
+            if not ok:
+                client.enqueue({"type": "error", "message": "No active task to guide.", "code": "no_task"})
+            return
+        if mtype == "stop":
+            await engine.stop(str(msg.get("reason") or "user"))
+            return
+        if mtype == "confirm":
+            ok = engine.resolve_confirmation(bool(msg.get("approved")), msg.get("request_id"))
+            if not ok:
+                client.enqueue({"type": "error", "message": "No pending confirmation."})
+            return
+        if mtype == "clear_annotations":
+            runtime.clear_annotations()
+            ev = {"session_id": engine.session.id if engine.session else "", "ts": time.time(), "type": "annotation_clear", "data": {}}
+            await hub.publish({"type": "event", "event": ev})
+            return
+        if mtype == "frames":
+            client.frames = bool(msg.get("enabled", True))
+            return
+        if mtype == "voice_state":
+            # Background-listening indicator from the console; metered visually in the UI.
+            await hub.publish({"type": "voice_state", "data": {"state": msg.get("state"), "client": True}})
+            return
+        client.enqueue({"type": "error", "message": f"Unknown message type: {mtype}"})
+
+    async def _handle_ws_audio(data: bytes) -> None:
+        # Real-time audio pipeline hook. When a realtime omni provider is connected,
+        # PCM16 chunks are forwarded by the realtime session (see providers/realtime.py).
+        realtime = getattr(engine, "realtime", None)
+        if realtime is not None:
+            await realtime.send_audio(data)
+
+    # -------------------------------------------------------- background loops
+    async def frame_loop() -> None:
+        last_ts = time.monotonic()
+        while True:
+            fps = max(1, min(15, int(settings.fps or 4)))
+            await asyncio.sleep(1.0 / fps)
+            if hub.frame_subscribers == 0:
+                continue
+            t0 = time.perf_counter()
+            try:
+                img = await runtime.capture()
+                t1 = time.perf_counter()
+                jpeg = await asyncio.to_thread(encode_jpeg, img, 72)
+                t2 = time.perf_counter()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                ctx._capture_errors += 1
+                if ctx._capture_errors <= 3 or ctx._capture_errors % 50 == 0:
+                    logger.warning("screen capture failed (%d)", ctx._capture_errors, exc_info=True)
+                await asyncio.sleep(min(2.0, 0.5 * ctx._capture_errors))
+                continue
+            ctx._capture_errors = 0
+            ctx.latest_frame = jpeg
+            ctx.latest_frame_ts = time.time()
+            ctx.frame_seq += 1
+            capture_ms = (t1 - t0) * 1000
+            encode_ms = (t2 - t1) * 1000
+            now = time.monotonic()
+            inst_fps = 1.0 / max(0.001, now - last_ts)
+            last_ts = now
+            ctx.perf["capture_ms"] = capture_ms if ctx.perf["capture_ms"] == 0 else ctx.perf["capture_ms"] * 0.85 + capture_ms * 0.15
+            ctx.perf["encode_ms"] = encode_ms if ctx.perf["encode_ms"] == 0 else ctx.perf["encode_ms"] * 0.85 + encode_ms * 0.15
+            ctx.perf["fps"] = inst_fps
+            await hub.publish(
+                {
+                    "type": "frame",
+                    "data": {
+                        "jpeg": base64.b64encode(jpeg).decode("ascii"),
+                        "w": runtime.size[0],
+                        "h": runtime.size[1],
+                        "seq": ctx.frame_seq,
+                        "ts": ctx.latest_frame_ts,
+                        "capture_ms": round(ctx.perf["capture_ms"], 2),
+                        "encode_ms": round(ctx.perf["encode_ms"], 2),
+                    },
+                }
+            )
+
+    async def on_startup(app: web.Application) -> None:
+        ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
+        if runtime.mode == "real":
+            loop = asyncio.get_running_loop()
+            try:
+                def on_double_esc() -> None:
+                    if engine.active:
+                        loop.call_soon_threadsafe(lambda: asyncio.create_task(engine.stop("esc_twice")))
+                starter = getattr(runtime, "start_esc_watcher", None)
+                if starter is not None:
+                    ctx.stop_esc = starter(on_double_esc)
+            except Exception:  # noqa: BLE001
+                logger.debug("could not start Esc watcher", exc_info=True)
+
+    async def on_cleanup(app: web.Application) -> None:
+        if ctx.stop_esc is not None:
+            try:
+                ctx.stop_esc()
+            except Exception:  # noqa: BLE001
+                pass
+        for task in [ctx.frame_task]:
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
+        await hub.close_all()
+        try:
+            await engine.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            runtime.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            store.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ------------------------------------------------------------------ routes
+    app.router.add_get("/", index)
+    app.router.add_get("/api/health", api_health)
+    app.router.add_get("/api/status", api_status)
+    app.router.add_get("/api/settings", api_settings_get)
+    app.router.add_put("/api/settings", api_settings_put)
+    app.router.add_post("/api/session/start", api_task_start)
+    app.router.add_post("/api/session/message", api_task_message)
+    app.router.add_post("/api/session/stop", api_task_stop)
+    app.router.add_post("/api/session/confirm", api_confirm)
+    app.router.add_post("/api/annotations/clear", api_clear_annotations)
+    app.router.add_post("/api/annotate", api_annotate)
+    app.router.add_get("/api/sessions", api_sessions)
+    app.router.add_get("/api/sessions/{session_id}", api_session_detail)
+    app.router.add_get("/api/memories", api_memories_get)
+    app.router.add_post("/api/memories", api_memories_add)
+    app.router.add_delete("/api/memories/{memory_id}", api_memory_delete)
+    app.router.add_delete("/api/memories", api_memories_clear)
+    app.router.add_get("/api/frame.jpg", api_frame)
+    app.router.add_get("/ws", ws_handler)
+    if WEB_DIR.exists():
+        app.router.add_static("/static", str(WEB_DIR), name="static")
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    return app

@@ -1,0 +1,172 @@
+"""OpenAI-compatible chat-completions provider (OpenAI, Ollama, vLLM, LM Studio, OpenRouter...)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, AsyncIterator
+
+import aiohttp
+
+from .base import PlanContext, Provider, ProviderError, Usage, build_history_text, build_system_prompt, image_data_url
+from .sse import iter_sse_data, raise_for_status
+
+
+def _chat_url(base_url: str) -> str:
+    base = base_url.rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1") or base.endswith("/v1beta") or base.endswith("/api/v1"):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
+
+
+def _is_local(base_url: str) -> bool:
+    return any(host in base_url for host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"))
+
+
+class OpenAICompatProvider(Provider):
+    name = "openai"
+
+    def __init__(self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "", timeout: float = 120.0) -> None:
+        super().__init__()
+        self.model = model
+        self.base_url = base_url or "https://api.openai.com/v1"
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _payload(self, ctx: PlanContext, *, stream: bool = True, stream_options: bool = True) -> dict[str, Any]:
+        user_content: list[dict[str, Any]] = [{"type": "text", "text": build_history_text(ctx)}]
+        if ctx.prev_screen is not None:
+            user_content.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
+        user_content.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.screen), "detail": "high"}})
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": build_system_prompt(ctx)},
+                {"role": "user", "content": user_content},
+            ],
+            "stream": stream,
+        }
+        if stream and stream_options:
+            payload["stream_options"] = {"include_usage": True}
+        return payload
+
+    async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
+        self.last_usage = Usage()
+        if not self.api_key and not _is_local(self.base_url):
+            raise ProviderError(
+                "No API key configured for the OpenAI-compatible provider.",
+                hint="Set OPENAI_API_KEY or paste a key in Settings. Local servers (localhost) do not need a key.",
+            )
+        url = _chat_url(self.base_url)
+        timeout = aiohttp.ClientTimeout(total=self.timeout, sock_connect=20)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async for chunk in self._post(session, url, ctx):
+                    yield chunk
+        except aiohttp.ClientError as exc:
+            raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc
+
+    async def _post(self, session: aiohttp.ClientSession, url: str, ctx: PlanContext) -> AsyncIterator[str]:
+        async with session.post(url, headers=self._headers(), json=self._payload(ctx)) as resp:
+            if resp.status >= 400 and resp.status in (400, 422):
+                body = await resp.text()
+                # Some compatible servers reject stream_options; retry without it.
+                if "stream_options" in body or "include_usage" in body:
+                    async with session.post(url, headers=self._headers(), json=self._payload(ctx, stream_options=False)) as retry:
+                        await raise_for_status(retry, "OpenAI-compatible")
+                        async for chunk in self._read_response(retry):
+                            yield chunk
+                    return
+                await raise_for_status(resp, "OpenAI-compatible")
+            await raise_for_status(resp, "OpenAI-compatible")
+            async for chunk in self._read_response(resp):
+                yield chunk
+
+    async def _read_response(self, resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
+        content_type = (resp.content_type or "").lower()
+        if "text/event-stream" not in content_type and "application/json" in content_type:
+            try:
+                data = await resp.json(content_type=None)
+            except Exception as exc:  # noqa: BLE001
+                raise ProviderError(f"Invalid JSON from provider: {exc}") from exc
+            async for chunk in self._consume_json_response(data, stream=False):
+                yield chunk
+            return
+        saw_data = False
+        async for data in iter_sse_data(resp):
+            if not data:
+                continue
+            if data == "[DONE]":
+                break
+            saw_data = True
+            try:
+                event = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("error"):
+                err = event["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                raise ProviderError(f"Provider stream error: {msg}")
+            async for chunk in self._consume_json_response(event, stream=True):
+                yield chunk
+        if not saw_data:
+            raise ProviderError("Provider returned an empty stream.")
+
+    async def _consume_json_response(self, event: dict[str, Any], *, stream: bool) -> AsyncIterator[str]:
+        if not isinstance(event, dict):
+            return
+        if event.get("error"):
+            err = event["error"]
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            raise ProviderError(f"Provider error: {msg}")
+        usage = event.get("usage")
+        if usage and isinstance(usage, dict):
+            self.last_usage = Usage(
+                input_tokens=int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
+                total_tokens=int(usage.get("total_tokens") or 0),
+            )
+        choices = event.get("choices")
+        if not choices:
+            return
+        choice = choices[0] or {}
+        if stream:
+            delta = choice.get("delta") or {}
+            content = delta.get("content")
+        else:
+            msg = choice.get("message") or {}
+            content = msg.get("content")
+        if isinstance(content, str) and content:
+            yield content
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    yield part["text"]
+                elif isinstance(part, str):
+                    yield part
+
+    async def complete_text(self, system: str, user: str, max_tokens: int = 256) -> str:
+        """Single-shot text completion (used by the tier-2 safety monitor)."""
+        if not self.api_key and not _is_local(self.base_url):
+            raise ProviderError("No API key configured for the safety monitor.")
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        }
+        timeout = aiohttp.ClientTimeout(total=20, sock_connect=8)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(_chat_url(self.base_url), headers=self._headers(), json=payload) as resp:
+                await raise_for_status(resp, "OpenAI-compatible")
+                data = await resp.json(content_type=None)
+        choices = data.get("choices") or []
+        if not choices:
+            raise ProviderError("Safety monitor returned no choices.")
+        content = (choices[0].get("message") or {}).get("content")
+        return content if isinstance(content, str) else ""
