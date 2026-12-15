@@ -28,7 +28,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +91,7 @@ def convert_groundcua(
     max_width: int = 1280,
     eval_ratio: float = 0.15,
     seed: int = 0,
+    unique_instructions: bool = False,
 ) -> dict[str, Any]:
     raw_dir = Path(raw_dir)
     out_dir = Path(out_dir)
@@ -106,6 +109,8 @@ def convert_groundcua(
     processed = 0
     skipped = 0
     skipped_no_image = 0
+    ambiguous_rows = 0
+    duplicate_rows = 0
     platforms_seen: dict[str, int] = {}
     seed_mix = f"{seed}:".encode("utf-8")
 
@@ -152,9 +157,9 @@ def convert_groundcua(
                 continue
             try:
                 x1, y1, x2, y2 = (float(v) for v in bbox)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
-            if x2 <= x1 or y2 <= y1:
+            if not all(math.isfinite(v) for v in (x1, y1, x2, y2)) or x2 <= x1 or y2 <= y1:
                 continue
             valid.append(entry)
         if not valid:
@@ -165,12 +170,18 @@ def convert_groundcua(
             neg, tie = _element_priority(e)
             return (neg, hashlib.sha1(seed_mix + tie.encode("ascii")).hexdigest())
 
-        selected = sorted(valid, key=sort_key)[: max(1, int(max_elements_per_image))]
+        limit = max(1, int(max_elements_per_image))
+        selected = sorted(valid, key=sort_key)
+        # Keep the historical sample (including pre-resize truncation) by default.
+        # In unique mode a conflicting label may occur beyond the sample limit.
+        if not unique_instructions:
+            selected = selected[:limit]
         task_id = f"groundcua_{clean_id(platform)}_{ann_path.stem[:16]}"
         split = split_for(task_id, eval_ratio)
         fx = out_w / float(max(1, orig_w))
         fy = out_h / float(max(1, orig_h))
-        step = 0
+        candidates = []
+        boxes: dict[str, set[tuple[int, int, int, int]]] = defaultdict(set)
         for entry in selected:
             x1, y1, x2, y2 = (float(v) for v in entry["bbox"])
             sx1 = max(0, min(out_w - 1, int(round(x1 * fx))))
@@ -179,13 +190,31 @@ def convert_groundcua(
             sy2 = max(0, min(out_h - 1, int(round(y2 * fy))))
             if sx2 <= sx1 or sy2 <= sy1:
                 continue
-            cx = max(0, min(out_w - 1, int(round((sx1 + sx2) / 2.0))))
-            cy = max(0, min(out_h - 1, int(round((sy1 + sy2) / 2.0))))
             text = str(entry.get("text") or "").strip()
             category = str(entry.get("category") or "").strip()
             label = text or category or "ui element"
             instruction = _instruction_for(text, category)
-            step += 1
+            box = (sx1, sy1, sx2, sy2)
+            candidates.append((instruction, box, label, category))
+            if unique_instructions:
+                boxes[instruction].add(box)
+
+        seen: set[str] = set()
+        # Index before filtering so the same ID still denotes the same element.
+        for step, (instruction, box, label, category) in enumerate(candidates, 1):
+            if unique_instructions:
+                if len(boxes[instruction]) > 1:
+                    ambiguous_rows += 1
+                    continue
+                if instruction in seen:
+                    duplicate_rows += 1
+                    continue
+                seen.add(instruction)
+                if len(seen) > limit:
+                    continue
+            sx1, sy1, sx2, sy2 = box
+            cx = round((sx1 + sx2) / 2.0)
+            cy = round((sy1 + sy2) / 2.0)
             rec: dict[str, Any] = {
                 "id": f"{task_id}-e{step}",
                 "task_id": task_id,
@@ -223,6 +252,8 @@ def convert_groundcua(
         "images_processed": processed,
         "images_skipped": skipped,
         "images_missing_file": skipped_no_image,
+        "ambiguous_annotations_skipped": ambiguous_rows,
+        "duplicate_annotations_skipped": duplicate_rows,
         "platforms": platforms_seen,
         "config": {
             "max_images": max_images,
@@ -230,6 +261,7 @@ def convert_groundcua(
             "max_width": max_width,
             "eval_ratio": eval_ratio,
             "seed": seed,
+            "unique_instructions": unique_instructions,
             "platforms": sorted(platforms) if platforms else [],
         },
     }
@@ -247,6 +279,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-width", type=int, default=1280)
     parser.add_argument("--eval-ratio", type=float, default=0.15)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--unique-instructions", action="store_true",
+        help="Before sampling, drop instructions with multiple resized boxes on a screenshot and deduplicate identical targets.",
+    )
     args = parser.parse_args(argv)
     platforms = {p.strip().lower() for p in args.platforms.split(",") if p.strip()} or None
     meta = convert_groundcua(
@@ -258,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         max_width=args.max_width,
         eval_ratio=args.eval_ratio,
         seed=args.seed,
+        unique_instructions=args.unique_instructions,
     )
     print(json.dumps({k: meta[k] for k in ("train", "eval", "images_processed", "images_skipped", "images_missing_file", "platforms")}, ensure_ascii=False))
     return 0

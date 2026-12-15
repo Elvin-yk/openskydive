@@ -237,6 +237,10 @@ python training/import_groundcua.py --raw-dir training/data/groundcua_raw \
   --out training/data/groundcua_sample --platforms Blender,GIMP --max-images 40
 python training/check_dataset.py training/data/groundcua_sample
 
+# For a new single-target training set, exclude ambiguous click instructions.
+python training/import_groundcua.py --raw-dir training/data/groundcua_raw \
+  --out training/data/groundcua_unique --unique-instructions
+
 # NightWatch-Data (Apache-2.0, 16,205 desktop decision points) -> wait/continue/cancel
 python training/import_nightwatch.py --raw-dir training/data/nightwatch_raw/desktop \
   --out training/data/nightwatch_sample --copy-images --max-train 200 --max-eval 80
@@ -253,6 +257,12 @@ python training/import_agent_trajectories.py --format procua \
 python training/check_dataset.py training/data/agentnet_sample training/data/procua_sample
 ```
 
+- GroundCUA's optional `--unique-instructions` checks every valid annotation
+  on a screenshot before applying the element limit. It excludes instructions
+  that identify several distinct resized boxes and keeps one copy of identical
+  targets. `meta.json` counts both kinds of exclusions across all candidates.
+  IDs retain their original ranks and can have gaps. Omit the flag to reproduce
+  existing evaluations.
 - GroundCUA records keep the scaled element `bbox`, `element_category` and click
   label for grounding-focused training; NightWatch records keep `questions`,
   `labels`, `soft` and a derived `decision` (`wait`/`continue`/`cancel` with

@@ -89,6 +89,57 @@ def test_groundcua_importer_builds_click_grounding_dataset(tmp_path):
     assert not errors
 
 
+def test_groundcua_unique_checks_unsampled_targets_and_preserves_ids(tmp_path):
+    raw = tmp_path / "raw"
+    make_png(raw / "images" / "App" / "shot.png")
+    ann = raw / "data" / "App" / "shot.json"
+    ann.parent.mkdir(parents=True)
+    # Both buttons outrank the uncategorized entry, but only one fits the limit.
+    entries = [
+        {"bbox": [10, 10, 40, 40], "text": "Close", "category": "Button"},
+        {"bbox": [110, 10, 140, 40], "text": " Close ", "category": "button"},
+        {"bbox": [50, 60, 80, 90], "text": "Save"},
+    ]
+    ann.write_text(json.dumps(entries), encoding="utf-8")
+    legacy, unique = tmp_path / "legacy", tmp_path / "unique"
+    opts = dict(eval_ratio=1.0, max_elements_per_image=1)
+    convert_groundcua(raw, legacy, **opts)
+    first = json.loads((legacy / "eval.jsonl").read_text(encoding="utf-8"))
+    assert first["target"]["action"]["label"] == "Close"
+    meta = convert_groundcua(raw, unique, unique_instructions=True, **opts)
+    row = json.loads((unique / "eval.jsonl").read_text(encoding="utf-8"))
+    assert row["target"]["action"]["label"] == "Save"
+    assert row["id"].endswith("-e3") and row["task_id"] == first["task_id"]
+    assert meta["ambiguous_annotations_skipped"] == 2
+    assert meta["config"]["unique_instructions"] is True
+    assert meta["eval"] == 1 and not check_dataset(unique)[1]
+
+
+def test_groundcua_unique_uses_resized_geometry_and_is_local_to_each_screen(tmp_path):
+    raw = tmp_path / "raw"
+    ann = raw / "data" / "App"
+    ann.mkdir(parents=True)
+    for name in ("first", "second"):
+        make_png(raw / "images" / "App" / f"{name}.png")
+        entries = [
+            {"text": "Save", "bbox": [20, 20, 40, 40]},
+            {"text": "Save", "bbox": [20.1, 20, 40, 40]},
+            {"text": "Save", "bbox": [100, 100, 100.1, 101]},
+            {"text": "Save", "bbox": [0, 0, float("inf"), 10]},
+            {"text": "Save", "bbox": [0, 0, float("nan"), 10]},
+            {"text": "Save", "category": "Button", "bbox": [110, 110, 150, 130]},
+        ]
+        (ann / f"{name}.json").write_text(json.dumps(entries), encoding="utf-8")
+    out = tmp_path / "out"
+    meta = convert_groundcua(raw, out, eval_ratio=0, max_width=200, unique_instructions=True)
+    assert meta["train"] == 4 and meta["duplicate_annotations_skipped"] == 2
+    assert meta["ambiguous_annotations_skipped"] == 0
+    rows = [json.loads(line) for line in (out / "train.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len({(row["task_id"], row["task"]) for row in rows}) == 4
+    assert {tuple(row["bbox"]) for row in rows} == {(10, 10, 20, 20), (55, 55, 75, 65)}
+    assert not check_dataset(out)[1]
+
+
 def test_nightwatch_importer_derives_decisions_and_extracts_safely(tmp_path):
     raw = tmp_path / "nightwatch" / "desktop"
     for name in ("a", "b", "c", "d"):
