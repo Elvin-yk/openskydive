@@ -225,9 +225,41 @@ def test_compact_adapter_streams_json_actions_and_falls_back_on_bad_output():
         assert "Reply with ONE JSON object" not in system_text
         assert "compact command line" in user_text
         assert "stop" in payload and len(payload["stop"]) >= 1
+        assert payload.get("temperature") == 0.0
         assert "compact command" in build_system_prompt(ctx("Click OK"), compact=True).lower()
         assert build_history_text(ctx("Click OK"), compact=True).endswith("Reply with one compact command line only.")
         plain = OpenAICompatProvider(model="gpt", base_url="http://127.0.0.1:1/v1")
         assert "JSON object" in plain._payload(ctx("Click OK"))["messages"][0]["content"]
+
+    asyncio.run(main())
+
+
+def test_compact_adapter_streams_early_click_without_duplicate():
+    from openskydive.actions import parse_plan
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+
+    class ChunkedCompact(FakeProvider):
+        def __init__(self, chunks):
+            super().__init__("local-omni", chunks)
+
+    async def main():
+        c = PlanContext(task="Click Notes", step=1, screen=Image.new("RGB", (1280, 800)), screen_size=(1280, 800))
+        # Coordinate digits are split across chunks; early action must fire once when label starts.
+        inner = ChunkedCompact(["click 76", " 1", "24 Notes", " app", " icon"])
+        adapter = CompactAdapterProvider(inner)
+        raw = await collect(adapter, c)
+        objs = [line for line in raw.splitlines() if line.strip()]
+        plans = [parse_plan(o, 1280, 800) for o in objs]
+        assert len(plans) == 1
+        a = plans[0].action
+        assert a.type == "click" and (a.x, a.y) == (76, 124)
+        assert a.label == "Notes"
+
+        # A non-click command still completes at end of stream.
+        inner2 = ChunkedCompact(["type hello", " world"])
+        adapter2 = CompactAdapterProvider(inner2)
+        raw2 = await collect(adapter2, c)
+        plans2 = [parse_plan(o, 1280, 800) for o in raw2.splitlines() if o.strip()]
+        assert len(plans2) == 1 and plans2[0].action.type == "type" and plans2[0].action.text == "hello world"
 
     asyncio.run(main())

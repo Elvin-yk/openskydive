@@ -12,19 +12,24 @@ fall back to L3.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, AsyncIterator
 
 from ..compact import parse_compact_commands
 from .base import PlanContext, Provider, ProviderError, Usage
 
 
+_EARLY_CLICK_RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+\s+\D")
+
+
 class CompactAdapterProvider(Provider):
     streaming = True
 
-    def __init__(self, inner: Provider) -> None:
+    def __init__(self, inner: Provider, *, early_stream: bool = True) -> None:
         super().__init__()
         self.inner = inner
         self.name = inner.name
+        self.early_stream = bool(early_stream)
 
     def _lines_to_objects(self, line: str, width: int, height: int) -> list[str]:
         stripped = line.strip()
@@ -44,14 +49,34 @@ class CompactAdapterProvider(Provider):
         width, height = int(ctx.screen_size[0]), int(ctx.screen_size[1])
         buf = ""
         yielded = 0
+        discarding = False
         async for chunk in self.inner.stream_raw(ctx):
             buf += str(chunk)
-            while "\n" in buf:
-                line, buf = buf.split("\n", 1)
-                for obj in self._lines_to_objects(line, width, height):
-                    yielded += 1
-                    yield obj
-        if buf.strip():
+            while True:
+                if discarding:
+                    # We already emitted an early click/move action from this line;
+                    # ignore the remaining label tokens up to the next newline.
+                    if "\n" in buf:
+                        _, buf = buf.split("\n", 1)
+                        discarding = False
+                        continue
+                    break
+                if "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    for obj in self._lines_to_objects(line, width, height):
+                        yielded += 1
+                        yield obj
+                    continue
+                # Emit streamed clicks/moves as soon as coordinates + a label token
+                # arrive, so execution can start while the model finishes the label.
+                if self.early_stream and _EARLY_CLICK_RE.match(buf):
+                    for obj in self._lines_to_objects(buf, width, height):
+                        yielded += 1
+                        yield obj
+                    buf = ""
+                    discarding = True
+                break
+        if not discarding and buf.strip():
             for obj in self._lines_to_objects(buf, width, height):
                 yielded += 1
                 yield obj
