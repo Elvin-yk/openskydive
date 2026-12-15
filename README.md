@@ -17,20 +17,18 @@ layer. An independent open alternative inspired by OpenAI's Skydive (announced
 
 ## Demo
 
-![OpenSkydive demo: write a note, approve a message send, annotate a photo, deny a permanent delete](assets/demo.gif)
+![OpenSkydive demo: the agent opens Messages, types a message, pauses for approval before clicking Send, then sends it](assets/demo.gif)
 
-[**▶ Watch the 36 s demo in full quality (MP4)**](assets/demo.mp4)
+[**▶ Watch the demo in full quality (MP4)**](assets/demo.mp4)
 
-The demo runs entirely on the zero-permission **virtual desktop**
-(`python -m openskydive demo`) — no API key, no screen-recording permission:
+Everything runs on the zero-permission **virtual desktop**
+(`python -m openskydive demo`) — no API key, no screen-recording permission.
+The agent opens Messages, streams its actions into the live timeline, types a
+message, then **pauses for approval** before the external Send click; approve
+and the message goes out.
 
-1. **Write a note** — live screen stream, streaming action timeline and the agent typing into Notes.
-2. **Send a message** — the two-tier safety layer pauses for human approval before clicking Send.
-3. **Annotate the photo** — a labelled circle is drawn as an on-screen overlay.
-4. **Delete a file** — permanent deletion triggers another approval prompt; deny it and the agent adapts and stops cleanly.
-
-Static screenshot: [assets/screenshot-demo.png](assets/screenshot-demo.png) ·
-approval modal: [assets/screenshot-approval.png](assets/screenshot-approval.png)
+Static screenshots: [assets/screenshot-demo.png](assets/screenshot-demo.png) ·
+[assets/screenshot-approval.png](assets/screenshot-approval.png)
 
 ## Why this exists
 
