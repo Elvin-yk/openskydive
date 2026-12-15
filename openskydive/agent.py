@@ -132,6 +132,7 @@ class AgentEngine:
         self._safety: TwoTierSafety | None = None
         self._current_source = "text"
         self._prev_frame: Any = None
+        self._pending_confirm_payload: dict[str, Any] | None = None
         # Optional duplex realtime session (see providers/realtime.py); when set,
         # binary microphone frames from the console are forwarded via send_audio().
         self.realtime: Any = None
@@ -157,6 +158,7 @@ class AgentEngine:
             "input_tokens": s.input_tokens if s else 0,
             "output_tokens": s.output_tokens if s else 0,
             "budget_tokens": self.settings.budget_tokens,
+            "confirmation": self._pending_confirm_payload,
         }
 
     # ---------------------------------------------------------------- emitting
@@ -760,26 +762,26 @@ class AgentEngine:
             "state",
             {"state": "waiting_confirmation", "session_id": session.id, "reason": verdict.reason},
         )
-        await self._emit(
-            "confirm_request",
-            {
-                "request_id": request_id,
-                "step": step_no,
-                "action": action.to_dict(),
-                "describe": action.describe(),
-                "decision": verdict.decision,
-                "category": verdict.category,
-                "reason": verdict.reason,
-                "thought": plan.thought,
-                "message": plan.message,
-                "tiers": trace,
-            },
-        )
+        confirm_payload = {
+            "request_id": request_id,
+            "step": step_no,
+            "action": action.to_dict(),
+            "describe": action.describe(),
+            "decision": verdict.decision,
+            "category": verdict.category,
+            "reason": verdict.reason,
+            "thought": plan.thought,
+            "message": plan.message,
+            "tiers": trace,
+        }
+        self._pending_confirm_payload = confirm_payload
+        await self._emit("confirm_request", confirm_payload)
         try:
             approved = await self._confirm_future
         finally:
             self._confirm_future = None
             self._confirm_id = None
+            self._pending_confirm_payload = None
         if self._cancel.is_set():
             return None
         self.state = "running"

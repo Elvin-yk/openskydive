@@ -122,6 +122,7 @@ def create_app(
     store: Store | None = None,
     engine: AgentEngine | None = None,
     mode: str | None = None,
+    persist_settings: bool = True,
 ) -> web.Application:
     settings = settings or load_settings()
     if runtime is None:
@@ -140,7 +141,6 @@ def create_app(
     ctx = ServerContext(settings, runtime, store, engine, hub)
 
     app = web.Application(client_max_size=16 * 1024 * 1024)
-    app["ctx"] = ctx
 
     # ------------------------------------------------------------------ helpers
     def build_snapshot() -> dict[str, Any]:
@@ -197,7 +197,8 @@ def create_app(
         if patch.pop("clear_api_key", False):
             settings.api_key = ""
         settings.update(patch)
-        save_settings(settings)
+        if persist_settings:
+            save_settings(settings)
         data = settings.public_dict()
         await hub.publish({"type": "settings", "data": data})
         return web.json_response(data)

@@ -130,12 +130,19 @@ function applySnapshot(data) {
   };
   if (data.session) {
     state.viewingSessionId = data.session.id;
-    state.viewingHistory = !state.status.active && state.status.session_id !== data.session.id ? false : false;
+    state.viewingHistory = false;
     state.events = data.session.events || [];
   } else {
     state.viewingSessionId = state.liveSessionId;
     state.viewingHistory = false;
     state.events = [];
+  }
+  if (state.status && state.status.confirmation) {
+    state.confirm = state.status.confirmation;
+    showConfirm(state.status.confirmation);
+  } else {
+    state.confirm = null;
+    hideConfirm();
   }
   if ($("version-badge") && data.version) $("version-badge").textContent = "v" + data.version;
   buildProviderOptions();

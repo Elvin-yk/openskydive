@@ -57,7 +57,7 @@ async def _run_server(args: argparse.Namespace) -> int:
         return 2
     store = Store(db_path())
     store.mark_stale_running()
-    app = create_app(settings, runtime=runtime, store=store)
+    app = create_app(settings, runtime=runtime, store=store, persist_settings=not demo)
     host = args.host
     port = args.port
     url = f"http://{host}:{port}"
@@ -159,7 +159,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
                 handled.add(rid)
                 if args.yes:
                     approved = True
-                elif interactive:
+                elif interactive and not args.json:
                     prompt = f"  Approve this action? [y/N] "
                     try:
                         answer = await asyncio.to_thread(input, prompt)
@@ -170,7 +170,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     approved = False
                 engine.resolve_confirmation(approved, rid)
 
-    watcher = asyncio.create_task(approval_watcher()) if not args.json else None
+    watcher = asyncio.create_task(approval_watcher())
     try:
         result = await engine.run_task(args.task)
     finally:

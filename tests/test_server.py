@@ -15,7 +15,7 @@ def test_http_and_websocket_flow(tmp_path):
         settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0, fps=10)
         runtime = VirtualRuntime()
         store = Store(tmp_path / "server.db")
-        app = create_app(settings, runtime=runtime, store=store)
+        app = create_app(settings, runtime=runtime, store=store, persist_settings=False)
         async with TestClient(TestServer(app)) as client:
             r = await client.get("/api/health")
             assert r.status == 200 and (await r.json())["ok"] is True
