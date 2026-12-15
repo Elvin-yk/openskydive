@@ -59,6 +59,11 @@ def parse_location(raw: str) -> tuple[int, int] | None:
     return point["x"], point["y"]
 
 
+def location_pixels(point: tuple[int, int], size: tuple[int, int]) -> tuple[int, int]:
+    """Map a validated Holo point to the input image, using the native floor convention."""
+    return int(point[0] / 1000 * size[0]), int(point[1] / 1000 * size[1])
+
+
 def _generation_end_ids(model: Any, tokenizer: Any) -> list[int]:
     # Holo's checkpoint and chat tokenizer can have different end tokens.
     # Both terminate the point, otherwise generate can continue into another turn.
@@ -210,6 +215,7 @@ class HoloLocator:
         self._processor: Any = None
         self._graph: _Graph | None = None
         self._limit = 1600
+        self.last_decoder: str | None = None
 
     def _load(self) -> None:
         if self._model is not None:
@@ -255,6 +261,7 @@ class HoloLocator:
             self._lock.release()
 
     def _predict(self, torch: Any, image: Image.Image, target: str) -> tuple[int, int] | None:
+        self.last_decoder = None
         messages = [{"role": "user", "content": [
             {"type": "image", "image": image.convert("RGB")},
             {"type": "text", "text": location_prompt(target)},
@@ -270,7 +277,9 @@ class HoloLocator:
         if self._graph is not None and length + 20 <= self._limit:
             prefill = self._model.model(**enc, use_cache=True, return_dict=True)
             try:
-                return self._graph.locate(prefill, length)
+                point = self._graph.locate(prefill, length)
+                self.last_decoder = "graph"
+                return point
             except (RuntimeError, AttributeError, TypeError, ValueError) as exc:
                 self._graph = None
                 logger.warning("Holo graph failed (%s), using generate", type(exc).__name__)
@@ -282,4 +291,5 @@ class HoloLocator:
             eos_token_id=_generation_end_ids(self._model, tok), pad_token_id=tok.pad_token_id,
         )
         raw = tok.decode(out[0, length:], skip_special_tokens=True)
+        self.last_decoder = "generate"
         return parse_location(raw)

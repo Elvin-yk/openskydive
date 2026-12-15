@@ -327,12 +327,10 @@ class GroundingRefiner:
 
         # Map crop-normalized coordinates -> image pixels -> native screen pixels.
         if self.base_url == "local://holo":
-            # Match Holo's native floor(x / 1000 * width) convention. The
-            # locator rejects the exclusive 1000 endpoint before conversion.
-            img_pt = (
-                crop_box[0] + int(norm_pt[0] / 1000 * crop_img.width),
-                crop_box[1] + int(norm_pt[1] / 1000 * crop_img.height),
-            )
+            from .holo_grounding import location_pixels
+
+            x, y = location_pixels(norm_pt, crop_img.size)
+            img_pt = (crop_box[0] + x, crop_box[1] + y)
         else:
             img_pt = map_crop_norm1000_to_screen(norm_pt, crop_box, (img_w, img_h))
         sx, sy = max(1, int(screen_size[0])), max(1, int(screen_size[1]))

@@ -302,13 +302,13 @@ To locate a described element on a saved screenshot without executing clicks:
 
 ```python
 from PIL import Image
-from openskydive.holo_grounding import HoloLocator
+from openskydive.holo_grounding import HoloLocator, location_pixels
 
 locator = HoloLocator("/absolute/path/to/Holo-3.1-0.8B")
 with Image.open("screen.png") as image:
     point = locator.locate(image, "the minimize button")
     if point is not None:
-        print(tuple(int(v / 1000 * size) for v, size in zip(point, image.size)))
+        print(location_pixels(point, image.size))
 ```
 
 The fast path uses a 1,048,576 pixel budget and CUDA Graph replay for batch one
@@ -318,6 +318,31 @@ compatible versions use regular generation. Pass `use_graph=False` to
 `HoloLocator` to compare. BF16 decoding can differ by a few pixels or select
 a different target. The locator supplies a single point and needs a separate
 planner to choose the next action.
+
+#### Benchmark a local checkpoint
+
+Run the same locator on boxed single-step GroundCUA or ScreenSpot JSONL records
+from the importers. Only the screenshot and the task description reach Holo.
+The command makes no desktop calls. The image dimensions must match the
+recorded screen size.
+
+```bash
+python training/eval_holo.py \
+  --model /absolute/path/to/Holo-3.1-0.8B \
+  --data training/data/groundcua_sample \
+  --eval-file training/data/groundcua_sample/eval.jsonl \
+  --budget-ms 500 --out training/cache/holo.json
+```
+
+Use a new output filename for each run. For a quick check, add
+`--max-records 10`. Repeat with `--no-graph` to measure regular generation.
+Check `decoder_counts` for automatic fallbacks. The first request loads the
+model and warms up the decoder. Its time is reported as `cold_ms`, then the
+first example is scored again. Warm timings include preprocessing and
+decoding from an RGB image in memory. Disk reads and desktop actions are
+excluded. `strict_bbox_hit` counts integer points in the original box,
+`bbox_hit` allows a four-pixel margin, and `strict_within_budget_rate`
+divides timely strict hits by **all** examples, including invalid responses.
 
 ### Frozen grounding head
 
