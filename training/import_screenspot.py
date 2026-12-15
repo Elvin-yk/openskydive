@@ -11,6 +11,7 @@ an OpenSkydive dataset directory (``train.jsonl`` / ``eval.jsonl`` / ``images/``
 
 ScreenSpot v2 (OS-Copilot/ScreenSpot-v2, Apache-2.0) annotations are JSON lists of
 ``{"img_filename", "bbox": [x, y, w, h], "instruction", "data_type", "data_source"}``.
+The output stores scaled pixel corners [left, top, right, bottom] (xyxy).
 Images may live in a directory (searched by basename/relative path) or inside a zip.
 """
 
@@ -21,6 +22,7 @@ import collections
 import hashlib
 import io
 import json
+import math
 import sys
 import zipfile
 from pathlib import Path
@@ -143,10 +145,10 @@ def convert(
             continue
         try:
             bx, by, bw, bh = (float(v) for v in bbox)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             skipped["bad_bbox"] += 1
             continue
-        if bw <= 0 or bh <= 0:
+        if bw <= 0 or bh <= 0 or not all(math.isfinite(v) for v in (bx, by, bx + bw, by + bh)):
             skipped["bad_bbox"] += 1
             continue
         raw = src.read_bytes(filename)
@@ -182,6 +184,10 @@ def convert(
         x1, y1 = (bx + bw) * sx, (by + bh) * sy
         x0, x1 = sorted((max(0.0, min(w - 1.0, x0)), max(0.0, min(w - 1.0, x1))))
         y0, y1 = sorted((max(0.0, min(h - 1.0, y0)), max(0.0, min(h - 1.0, y1))))
+        corners = [round(v, 2) for v in (x0, y0, x1, y1)]
+        if corners[2] <= corners[0] or corners[3] <= corners[1]:
+            skipped["bad_bbox"] += 1
+            continue
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         label = instruction if len(instruction) <= 90 else instruction[:87] + "..."
         try:
@@ -210,7 +216,8 @@ def convert(
             "target": {"thought": "", "message": "", "action": action.to_dict()},
             "step": 1,
             "screen_size": [w, h],
-            "bbox": [round(x0, 2), round(y0, 2), round(x1 - x0, 2), round(y1 - y0, 2)],
+            "bbox": corners,
+            "bbox_format": "xyxy",
             "source": "screenspot_v2",
             "source_file": row.get("annotation_file"),
         }
@@ -223,6 +230,7 @@ def convert(
     meta = {
         "name": "openskydive-screenspot-v2",
         "source": "OS-Copilot/ScreenSpot-v2 (Apache-2.0)",
+        "bbox_format": "xyxy",
         "annotations": [str(p) for p in annotations],
         "images": list(images),
         "max_records": max_records,

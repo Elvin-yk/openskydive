@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -101,6 +102,26 @@ def strip_click_labels(target: dict[str, Any]) -> dict[str, Any]:
             if isinstance(action, dict) and str(action.get("type") or "").lower() in _CLICK_TARGET_TYPES:
                 action.pop("label", None)
     return out
+
+
+def canonical_grounding_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Return pixel xyxy for model supervision and hit testing.
+
+    Historical ScreenSpot-v2 imports stored xywh with no format tag. Identify
+    them by source, never by comparing coordinates (both can look valid).
+    """
+    box = record.get("bbox")
+    if box is None:
+        return record
+    fmt = record.get("bbox_format") or ("xywh" if record.get("source") == "screenspot_v2" else "xyxy")
+    if fmt == "xyxy":
+        return record
+    if fmt != "xywh" or not isinstance(box, (list, tuple)) or len(box) != 4:
+        raise ValueError(f"invalid bounding box format for {record.get('id')!r}: {fmt!r}")
+    x, y, w, h = map(float, box)
+    if w <= 0 or h <= 0 or not all(math.isfinite(v) for v in (x, y, x + w, y + h)):
+        raise ValueError("xywh boxes must be finite with positive area")
+    return {**record, "bbox": [x, y, x + w, y + h], "bbox_format": "xyxy"}
 
 
 def without_grounding_label(record: dict[str, Any]) -> dict[str, Any]:

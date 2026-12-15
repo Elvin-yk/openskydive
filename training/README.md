@@ -306,6 +306,11 @@ transfer of the decoded point to the CPU.
 
 ### Public dataset conversion notes
 
+- ScreenSpot-v2 input boxes use `[x, y, width, height]`. The importer writes
+  `bbox_format="xyxy"` with scaled pixel corners. Both head scripts and
+  `eval_real_l2.py` convert untagged legacy `source="screenspot_v2"` records
+  once on read. Keep the tag when merging data. For benchmark-only desktop
+  conversion pass `--eval-ratio 1` and only the desktop annotation file.
 - GroundCUA preserves the evaluation rows and excludes training rows with
   byte-identical evaluation JPEGs, including duplicates under other source IDs.
   Convert both splits together so the importer can compare them. Check

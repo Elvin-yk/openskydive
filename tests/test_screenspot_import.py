@@ -17,6 +17,8 @@ for _path in (REPO_ROOT, TRAINING_DIR):
 
 import import_screenspot  # noqa: E402
 from check_dataset import check_dataset  # noqa: E402
+from training.eval_real_l2 import click_metrics  # noqa: E402
+from training.omni_common import canonical_grounding_record  # noqa: E402
 
 
 def test_convert_screenspot_annotations_dir_and_zip(tmp_path):
@@ -37,6 +39,8 @@ def test_convert_screenspot_annotations_dir_and_zip(tmp_path):
         {"img_filename": "mobile.png", "bbox": [100, 300, 120, 60], "instruction": "open the menu", "data_type": "icon", "data_source": "android"},
         {"img_filename": "missing.png", "bbox": [0, 0, 10, 10], "instruction": "missing image", "data_type": "icon", "data_source": "windows"},
         {"img_filename": "desk.png", "bbox": [0, 0, -5, 10], "instruction": "bad bbox", "data_type": "icon", "data_source": "windows"},
+        {"img_filename": "desk.png", "bbox": [10, 0, float("nan"), 10], "instruction": "not finite"},
+        {"img_filename": "desk.png", "bbox": [1800, 20, 50, 10], "instruction": "fully clipped"},
     ]
     ann_path = tmp_path / "screenspot_test.json"
     ann_path.write_text(json.dumps(annotations), encoding="utf-8")
@@ -45,7 +49,7 @@ def test_convert_screenspot_annotations_dir_and_zip(tmp_path):
     assert meta["records"] == 4
     assert meta["train_records"] == 4 and meta["eval_records"] == 0
     assert meta["skipped"].get("missing_image") == 1
-    assert meta["skipped"].get("bad_bbox") == 1
+    assert meta["skipped"].get("bad_bbox") == 3
     rows = [json.loads(l) for l in (out / "train.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     first = rows[0]
     # Original 1600x900 resized to 1280x720: click center scales by 0.8 -> (656, 8)
@@ -54,9 +58,27 @@ def test_convert_screenspot_annotations_dir_and_zip(tmp_path):
     assert abs(first["target"]["action"]["x"] - 656) <= 1
     assert abs(first["target"]["action"]["y"] - 8) <= 2
     assert first["target"]["action"]["label"] == "close this window"
+    assert first["bbox"] == [640, 0, 672, 16]
+    assert meta["bbox_format"] == "xyxy"
+    for row in rows:
+        assert row["bbox_format"] == "xyxy"
+        assert canonical_grounding_record(row) is row
+        action = row["target"]["action"]
+        assert click_metrics(action, action, bbox=row["bbox"], bbox_margin=0)["bbox_hit"]
     assert all(r["source"] == "screenspot_v2" for r in rows)
     _, errors = check_dataset(out)
     assert errors == []
+
+
+def test_screenspot_legacy_boxes_are_converted_exactly_once():
+    # A box close to the origin also looks like a valid xyxy rectangle.
+    old = {"source": "screenspot_v2", "bbox": [20, 10, 40, 20]}
+    converted = canonical_grounding_record(old)
+    assert converted["bbox"] == [20, 10, 60, 30]
+    assert old["bbox"] == [20, 10, 40, 20]
+    assert canonical_grounding_record(converted) is converted
+    assert canonical_grounding_record({**old, "source": "groundcua"})["bbox"] == old["bbox"]
+    assert canonical_grounding_record({**old, "bbox_format": "xyxy"})["bbox"] == old["bbox"]
 
 
 def test_screenspot_split_disjoint_by_task_id(tmp_path):

@@ -21,7 +21,7 @@ for _p in (REPO_ROOT, TRAINING_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from omni_common import build_messages  # noqa: E402
+from omni_common import build_messages, canonical_grounding_record  # noqa: E402
 from openskydive.omni_images import configure_image_pixels  # noqa: E402
 
 try:
@@ -58,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"missing deps: {_IMPORT_ERROR}", file=sys.stderr)
         return 2
     data_dir = Path(args.data).resolve()
-    records = [json.loads(l) for l in Path(args.eval_file).read_text(encoding="utf-8").splitlines() if l.strip()]
+    records = [canonical_grounding_record(json.loads(l))
+               for l in Path(args.eval_file).read_text(encoding="utf-8").splitlines() if l.strip()]
     if args.max_records:
         records = records[: args.max_records]
     if args.out and Path(args.out).resolve() in {Path(args.head).resolve(), Path(args.eval_file).resolve()}:

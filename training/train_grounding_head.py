@@ -45,7 +45,7 @@ for _p in (REPO_ROOT, TRAINING_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from omni_common import build_messages  # noqa: E402
+from omni_common import build_messages, canonical_grounding_record  # noqa: E402
 from openskydive.omni_images import configure_image_pixels  # noqa: E402
 
 try:
@@ -155,6 +155,7 @@ def _prepare_records(records: list[dict[str, Any]], split: str) -> list[dict[str
     valid = []
     for rec in records:
         try:
+            rec = canonical_grounding_record(rec)
             sw, sh = (int(v) for v in rec["screen_size"])
             box = bbox_to_normalized(rec.get("bbox"), sw, sh)
             task = rec.get("task") or rec.get("instruction")

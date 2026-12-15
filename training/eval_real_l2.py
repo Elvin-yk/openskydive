@@ -39,6 +39,7 @@ if str(REPO_ROOT) not in sys.path:
 from openskydive.providers.base import PlanContext, model_frame_size_for_context  # noqa: E402
 from openskydive.providers.openai_compat import OpenAICompatProvider  # noqa: E402
 from training.action_eval import first_action, norm  # noqa: E402
+from training.omni_common import canonical_grounding_record  # noqa: E402
 
 
 def pct(vals: list[float], p: float) -> float:
@@ -86,7 +87,8 @@ def click_metrics(
 async def main_async(args: argparse.Namespace) -> int:
     data_dir = Path(args.data)
     eval_path = Path(args.eval_file) if args.eval_file else (data_dir / "eval.jsonl")
-    records = [json.loads(l) for l in eval_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    records = [canonical_grounding_record(json.loads(l))
+               for l in eval_path.read_text(encoding="utf-8").splitlines() if l.strip()]
     records = [r for r in records if r.get("target_kind", "single") == "single" and (r.get("target") or {}).get("action")]
     if args.max_records:
         records = records[: args.max_records]
