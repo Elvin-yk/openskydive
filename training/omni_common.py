@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from openskydive.compact import SYSTEM_PROMPT_COMPACT, encode_plan_compact  # noqa: E402
+from openskydive.compact import SYSTEM_PROMPT_COMPACT, SYSTEM_PROMPT_COMPACT_MIN, encode_plan_compact  # noqa: E402
 
 SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
 You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
@@ -93,6 +93,7 @@ def build_messages(
     include_audio: bool | None = None,
     compact: bool = False,
     compact_thought: bool = False,
+    compact_minimal: bool = False,
 ) -> list[dict[str, Any]]:
     data_dir = Path(dataset_dir)
     content: list[dict[str, Any]] = []
@@ -105,7 +106,7 @@ def build_messages(
         audio_path = str((data_dir / record["audio"]).resolve())
         content.append({"type": "audio", "audio": audio_path})
     content.append({"type": "text", "text": user_text(record, task=task, history=history, compact=compact)})
-    system_text = SYSTEM_PROMPT_COMPACT if compact else SYSTEM_PROMPT
+    system_text = (SYSTEM_PROMPT_COMPACT_MIN if compact_minimal else SYSTEM_PROMPT_COMPACT) if compact else SYSTEM_PROMPT
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": [{"type": "text", "text": system_text}]},
         {"role": "user", "content": content},

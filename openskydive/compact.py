@@ -164,6 +164,21 @@ For clicks always add a short label (e.g. "click 76 124 Notes icon").
 Use done as soon as the task is complete; ask only when blocked."""
 
 
+SYSTEM_PROMPT_COMPACT_MIN = """Computer-use agent. Reply with ONLY compact commands, one per line:
+click X Y [label]
+double_click X Y [label]
+right_click X Y [label]
+move X Y
+drag X Y TO_X TO_Y
+scroll AMOUNT
+type TEXT
+key KEYS
+wait MS
+done TEXT
+ask TEXT
+Coordinates are screen pixels. Optional short "think: " line allowed."""
+
+
 def _parse_int(tok: str) -> int:
     try:
         return int(round(float(tok)))

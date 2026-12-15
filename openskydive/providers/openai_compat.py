@@ -48,10 +48,14 @@ class OpenAICompatProvider(Provider):
         return headers
 
     def _payload(self, ctx: PlanContext, *, stream: bool = True, stream_options: bool = True) -> dict[str, Any]:
-        user_content: list[dict[str, Any]] = [{"type": "text", "text": build_history_text(ctx, compact=self.compact)}]
+        text_item = {"type": "text", "text": build_history_text(ctx, compact=self.compact)}
+        images: list[dict[str, Any]] = []
         if ctx.prev_screen is not None:
-            user_content.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
-        user_content.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.screen), "detail": "high"}})
+            images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
+        images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.screen), "detail": "high"}})
+        # Compact L2 models are trained with images BEFORE the text prompt (see
+        # training/omni_common.build_messages); keep that order for local serving.
+        user_content: list[dict[str, Any]] = (images + [text_item]) if self.compact else ([text_item] + images)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [
@@ -63,8 +67,9 @@ class OpenAICompatProvider(Provider):
         if stream and stream_options:
             payload["stream_options"] = {"include_usage": True}
         if self.compact:
-            # One compact command per line; stop before the model hallucinates a
-            # follow-up dialogue turn (local/self-hosted servers honor stop).
+            # One compact command per line; greedy decoding and stop before the
+            # model hallucinates a follow-up dialogue turn.
+            payload["temperature"] = 0.0
             payload["stop"] = ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"]
         return payload
 

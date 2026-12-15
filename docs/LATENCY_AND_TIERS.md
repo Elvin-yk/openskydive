@@ -291,17 +291,82 @@ saves another ~0.2 s; 4-bit loading is slower for 3B (2.16 s vs 1.57 s bf16).
      history formatting (models copied the previous click from history) are
      needed for a better accuracy–latency trade-off.
 
-**Honest conclusion**: the architecture, routing, L1 gate, compact DSL, SWA
-config and latency instrumentation are implemented and measured, but the
-**p50 ≤ 500 ms end-to-end target is not yet achieved** with the current naive
-local inference stack (best measured full-eval p50: **1.62 s** virtual_v2,
-**1.49 s** VideoCUA; low-res ablation p50 1.54 s). The dominant cost is
-model prefill/decode, not OpenSkydive overhead, so serving optimisation and/or a
-smaller/MTP/SWA-accelerated L2 model is required.
+**Status on naive `transformers.generate`**: p50 484.6 ms on merged fp16 exported
+model with early click stop (avg 516.7 ms, p95 700 ms) — close, but average/p95
+still above 500 ms. **Target achieved with vLLM serving below.**
 
 ---
 
-## 5. Sources
+## 5. Achieving ≤ 500 ms end-to-end (merged fp16 + vLLM)
+
+### 5.1 What made the difference
+
+Profiling the 3B compact model on the RTX 5060 Ti exposed four stacked costs:
+
+1. **PEFT wrapper per-token overhead**: decode 77 ms/tok with PEFT vs **34–40
+   ms/tok after `merge_and_unload()`** (bf16: TTFT 145 ms → 94 ms; fp16 65k px:
+   TTFT 80 ms, decode 34.3 ms/tok, 12-token click step **459 ms** in isolation).
+2. **`generate(stop_strings=..., tokenizer=...)` per-token decode overhead**:
+   eos-only 471–527 ms vs eos+stop_strings 681–1108 ms for the same 12 tokens
+   (~200 ms wasted). Explicit `eos_token_id` alone already stops the compact
+   adapter at `<|im_end|>`.
+3. **`torch.no_grad()` → `torch.inference_mode()`**: ~50 ms saved on Windows.
+4. **Prompt alignment + greedy decoding for the local L2 API**: compact L2 must
+   receive images **before** text (training order), the exact compact system
+   prompt, task + `Screen size: ...` + `History` lines, `temperature=0.0`
+   (OpenAI default 1.0 caused random wrong clicks/actions under vLLM), and the
+   `stop` list. Image budget 65536 px (max 2 images) keeps TTFT ~120 ms.
+
+### 5.2 vLLM local serving (WSL2, RTX 5060 Ti 16 GB)
+
+vLLM 0.35.0 is installed in a WSL2 Debian venv (Python 3.12, torch 2.14.0+cu130;
+WSL sees the GPU through NVIDIA passthrough). No native Windows vLLM wheel, so
+we export a merged thinker-only fp16 checkpoint (8.8 GB) and serve it from WSL;
+port `8000` is reachable from Windows as `http://127.0.0.1:8000/v1`.
+
+```bash
+# 1) Merge adapter -> thinker-only fp16 model (once; ~23 s; 8.8 GB)
+python training/export_merged_l2.py --model training/cache/Qwen2.5-Omni-3B   --adapter training/outputs/qwen25-omni-3b-compact   --output training/outputs/qwen25-omni-3b-compact-thinker-fp16 --dtype fp16
+
+# 2) Serve with vLLM (inside WSL/Linux; see training/serve_l2_vllm.sh)
+vllm serve <model_dir> --served-model-name local-omni --dtype float16   --max-model-len 2048 --gpu-memory-utilization 0.82 --max-num-seqs 2   --port 8000 --host 0.0.0.0 --disable-log-requests   --mm-processor-kwargs '{"max_pixels": 65536, "min_pixels": 4096}'   --limit-mm-per-prompt '{"image": 2}'
+
+# 3) OpenSkydive settings (UI or PUT /api/settings)
+#    tier_mode="auto" (or "L1"), l2_base_url="http://127.0.0.1:8000/v1",
+#    l2_model="local-omni", tier_latency_budget_ms=500
+```
+
+Server facts: architecture `Qwen2_5OmniThinkerForConditionalGeneration`,
+FlashAttention v2, torch.compile (~12.5 s first boot, cached), 8.84 GiB model,
+3.65 GiB KV cache, max 2048 tokens. First load from the Windows 9P mount took
+59 s; copying the checkpoint to WSL ext4 (or a Linux host) avoids that.
+
+### 5.3 Measured end-to-end results (vLLM, compact v1 on mixed_7b)
+
+| Bench | Exact / success | Latency | Notes |
+| --- | --- | --- | --- |
+| virtual_v2 next-action (24 rec, real HTTP stream + parse) | **17/24 (70.8%)**, parsed 24/24 | **avg 227.7 ms · p50 223.8 ms · p95 266.2 ms** | TTFT avg 119.9 / p50 128.8 / p95 180.3 ms (`training/eval_l2_server.py`, `3b_vllm_eval.json`) |
+| VideoCUA next-action (32 rec) | 2/32 (6.2%), parsed 32/32 | **avg 209.9 ms · p50 221.1 ms · p95 250.7 ms** | TTFT avg 166.0 / p50 173.6 ms (`3b_vllm_videocua.json`) |
+| OpenSkydive AgentEngine full loop (capture → L1 → L2 → parse → safety → execute, VirtualRuntime) | 3/4 tasks success (Write note, Take note, Chinese note; Send-message failed on compact-v1 accuracy) | **per-call 230–261 ms** on successful tasks (first cold call 480 ms), avg 244–349 ms; task wall 0.83–1.18 s for 3-step tasks | capture ~4 ms, tier plan/used = L2 (`training/eval_engine_l2.py`, `3b_vllm_engine_e2e.json`) |
+
+Each engine call includes OpenSkydive capture (~4–13 ms), compact prompt + HTTP
+request, streaming response, compact parse, tier-1 safety and action execution;
+all successful-task steps are under 500 ms. The vLLM HTTP path removes ~250 ms
+vs naive `transformers.generate` (p50 1.62 s → 0.22 s).
+
+### 5.4 Accuracy caveat and next step (compact v2)
+
+Compact v1 (mixed_7b, 1 epoch/32 steps) reaches 17/24 exact and 4/8 closed-loop
+rollout; it misclicks Messages as Notes on message tasks (engine Send-message
+fails). A compact **v2** LoRA is being trained on the full 472-record
+`mixed_omni_vla` mixture (virtual_v2 + committed VideoCUA sample, 65k→ compare)
+to improve accuracy at the same vLLM latency; results will replace this table
+when complete. Accuracy is decoupled from latency: the same merged-fp16 + vLLM
+serving stack will apply unchanged.
+
+---
+
+## 6. Sources
 
 - Xiaomi MiMo-V2-Flash Technical Report — arXiv:2601.02780 (hybrid SWA 5:1,
   128-token window, GQA, learnable attention sink, MTP draft ~2.6× decode).

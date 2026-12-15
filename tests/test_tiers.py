@@ -217,14 +217,16 @@ def test_compact_adapter_streams_json_actions_and_falls_back_on_bad_output():
         provider = OpenAICompatProvider(model="local-omni", base_url="http://127.0.0.1:1/v1", compact=True)
         payload = provider._payload(ctx("Click OK"))
         system_text = payload["messages"][0]["content"]
-        user_text = payload["messages"][1]["content"][0]["text"]
+        text_items = [c for c in payload["messages"][1]["content"] if c.get("type") == "text"]
+        assert payload["messages"][1]["content"][0]["type"] == "image_url"  # images first for compact
+        user_text = text_items[0]["text"]
         assert "compact command" in system_text.lower()
         assert "Reply with ONLY one compact command" in system_text
         assert "Reply with ONE JSON object" not in system_text
         assert "compact command line" in user_text
         assert "stop" in payload and len(payload["stop"]) >= 1
         assert "compact command" in build_system_prompt(ctx("Click OK"), compact=True).lower()
-        assert build_history_text(ctx("Click OK"), compact=True).endswith("return one compact command line.")
+        assert build_history_text(ctx("Click OK"), compact=True).endswith("Reply with one compact command line only.")
         plain = OpenAICompatProvider(model="gpt", base_url="http://127.0.0.1:1/v1")
         assert "JSON object" in plain._payload(ctx("Click OK"))["messages"][0]["content"]
 

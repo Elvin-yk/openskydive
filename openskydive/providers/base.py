@@ -100,21 +100,9 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False) -> str:
     if compact:
         from ..compact import SYSTEM_PROMPT_COMPACT
 
-        parts = [
-            f"Target desktop: {'virtual demo desktop' if ctx.mode == 'virtual' else 'real desktop'}, resolution {w}x{h}. "
-            f"Current step: {ctx.step}. Action speed preset: {ctx.action_speed}.",
-            "",
-            SYSTEM_PROMPT_COMPACT,
-        ]
-        if ctx.prev_screen is not None:
-            parts.append(
-                "\nTwo screenshots are attached in order: the PREVIOUS observation, then the CURRENT observation. "
-                "Use the change between them to verify whether your last action worked."
-            )
-        if ctx.mode == "virtual":
-            state = ctx.metadata.get("virtual_state")
-            if state:
-                parts += ["", "Live virtual desktop state:", json.dumps(state, ensure_ascii=False)]
+        # Match training/omni_common.py's compact system prompt exactly so local
+        # L2 adapters see the distribution they were trained on.
+        parts = [SYSTEM_PROMPT_COMPACT]
         if ctx.instructions.strip():
             parts += ["", "Custom instructions from the user (follow these):", ctx.instructions.strip()]
         if ctx.memories:
@@ -144,6 +132,39 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False) -> str:
 
 
 def build_history_text(ctx: PlanContext, *, compact: bool = False) -> str:
+    if compact:
+        # Match training/omni_common.user_text(compact=True): task, screen size,
+        # "- <step> -> ok: ..." history lines and compact instruction footer.
+        w, h = ctx.screen_size
+        lines_c: list[str] = []
+        if ctx.prev_screen is not None:
+            lines_c.append("You see two screenshots in order: the previous observation, then the current observation.")
+        lines_c.append(f"Task: {ctx.task}")
+        lines_c.append(f"Screen size: {w}x{h} pixels.")
+        recent_c = ctx.history[-10:]
+        if recent_c:
+            lines_c.append("Previous steps:")
+            for item in recent_c:
+                if isinstance(item, str):
+                    lines_c.append(f"- {item}")
+                    continue
+                if item.get("kind") == "denied":
+                    lines_c.append(f"- [safety] {item.get('detail', 'action denied')}")
+                    continue
+                act = item.get("action") or {}
+                t = str(act.get("type") or "?")
+                label = str(act.get("label") or "").strip()
+                if t in {"click", "double_click", "right_click"} and label:
+                    desc = f"{t} {label}"
+                else:
+                    desc = str(item.get("describe") or t)
+                lines_c.append(f"- {desc} -> {'ok' if item.get('ok') else 'FAILED'}: {item.get('detail', '')}")
+        if ctx.corrections:
+            lines_c.append("New instructions from the user (highest priority):")
+            for text in ctx.corrections:
+                lines_c.append(f"- {text}")
+        lines_c.append("What is the next action? Reply with one compact command line only.")
+        return "\n".join(lines_c)
     lines = [f"Task: {ctx.task}", ""]
     recent = ctx.history[-18:]
     if recent:
