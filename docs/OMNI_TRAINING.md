@@ -272,6 +272,94 @@ on Hugging Face as
 [`rui232/openskydive-omni-3b-lora-v2`](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
 (non-commercial research/evaluation only; upload with `training/push_to_hf.py`).
 
+### 7B QLoRA run (Qwen2.5-Omni-7B, ~11B total, 4-bit NF4, mixed VideoCUA + virtual)
+
+```bash
+training/.venv-train/Scripts/python.exe training/train_lora.py   --model training/cache/Qwen2.5-Omni-7B --data training/data/mixed_7b --include-chunks   --load-in-4bit --dtype bf16 --image-max-pixels 262144 --epochs 1 --grad-accum 8   --lora-r 16 --lora-alpha 32 --lr 1e-4   --output training/outputs/qwen25-omni-7b-qlora   --results training/results/7b_qlora_train_summary.json
+```
+
+Training summary (`training/results/7b_qlora_train_summary.json`): 256 train
+records (128 virtual_v2 + 128 VideoCUA sample; 104 chunks; 165 temporal
+`prev_image`), 32 optimizer steps, 40.37M trainable params / 5.066B thinker
+(0.797%; ≈11B total with audio/vision towers), loss 1.5803 → 0.3111 (mean
+0.5156), 1000 s, peak VRAM 13.6 GB (NF4 QLoRA fits the 16 GB RTX 5060 Ti).
+
+Evaluation (`training/results/7b_eval_base.json`, `7b_eval_lora.json`,
+`7b_videocua_base.json`, `7b_videocua_lora.json`; explicit `eos_token_id` passed
+so generation stops at `<|im_end|>`):
+
+| Eval set | Model | Next-action exact | Parsed | Avg latency | Closed-loop |
+| --- | --- | --- | --- | --- | --- |
+| virtual_v2 (24 records / 8 tasks) | 7B base (4-bit) | 5/24 (20.8%) | 20/24 (83.3%) | 2.35 s (prep 28 ms, gen 2326 ms, 37.5 tok, 16.1 tok/s) | 0/8 (0%) |
+| virtual_v2 | + 7B QLoRA (1 epoch) | 10/24 (41.7%) | 24/24 (100%) | 3.43 s (prep 27 ms, gen 3401 ms, 30.4 tok, 8.9 tok/s) | 1/8 (12.5%) |
+| VideoCUA held-out (32 records) | 7B base (4-bit) | 1/32 (3.1%) | 27/32 (84.4%) | 2.69 s (prep 20 ms, gen 2672 ms, 46.0 tok, 17.2 tok/s) | — |
+| VideoCUA held-out | + 7B QLoRA (1 epoch) | 2/32 (6.2%) | 32/32 (100%) | 3.19 s (prep 17 ms, gen 3168 ms, 28.3 tok, 8.9 tok/s) | — |
+
+Interpretation: the 7B QLoRA adapter raises virtual_v2 exact match from 20.8% to
+41.7% and makes parsing 100% (and improves VideoCUA 3.1% → 6.2%), but **1 epoch /
+32 optimizer steps on the 256-record mixture is clearly undertrained** compared
+with the 3B v2 adapter (2 epochs / 56 steps, loss 0.068, mean 0.331): errors are
+mostly coordinate grounding (e.g. predicted click 48,64 vs target 76,124) and
+real-app generalization (VideoCUA). PEFT 4-bit decode is also slower per token
+(8.9 vs 16.1 tok/s base). Next run should use more epochs (3–6), larger rank
+(r=32/64), and/or a virtual_v2-only stage before mixing VideoCUA. Published as
+[`rui232/openskydive-omni-7b-qlora`](https://huggingface.co/rui232/openskydive-omni-7b-qlora).
+
+### Compact L2 run (Qwen2.5-Omni-3B + compact command DSL, latency-focused)
+
+```bash
+training/.venv-train/Scripts/python.exe training/train_lora.py   --model training/cache/Qwen2.5-Omni-3B --data training/data/mixed_7b --include-chunks   --compact --epochs 1 --grad-accum 8 --lr 1e-4 --image-max-pixels 262144   --output training/outputs/qwen25-omni-3b-compact   --results training/results/3b_compact_train_summary.json
+```
+
+Training summary: 256 records (compact targets, 104 chunks, 165 `prev_image`),
+29.93M trainable / 4.744B thinker (0.631%), 32 steps, loss 1.8541 → 0.7030 (mean
+0.9996), 465 s, peak VRAM 12.96 GB. Target token count (Qwen tokenizer): virtual_v2
+eval JSON mean 35.4 → compact 11.7 (**3.0× fewer**), VideoCUA 26.7 → 8.3 (**3.2×
+fewer**); compact+optional-thought 18.6 / 8.3.
+
+| Run | Format | Next-action exact | Parsed | Latency (prep + gen) | Closed-loop |
+| --- | --- | --- | --- | --- | --- |
+| virtual_v2, v1 (max_new_tokens 40, no EOS/stop) | compact | 17/24 (70.8%) | 24/24 | 3.77 s avg / p50 3.84 / p95 4.00 (prep 28 ms, gen 3744 ms, 40.0 tok, 10.7 tok/s) | 4/8 (50%) |
+| VideoCUA, v1 | compact | 2/32 (6.2%) | 32/32 | 3.60 s (prep 22 ms, gen 3576 ms, 40.0 tok, 11.2 tok/s) | — |
+| virtual_v2, stop-fix + max_new_tokens 12 (8 rec) | compact | 6/8 (75.0%) | 8/8 | 1.81 s avg / p50 1.78 (prep 40 ms, gen 1772 ms, 11.5 tok) | — |
+| virtual_v2, stop-fix + `--image-max-pixels 65536` (8 rec) | compact | 7/8 (87.5%) | 8/8 | **1.57 s avg / p50 1.54** (prep 30 ms, gen 1541 ms, 12.0 tok) | — |
+| virtual_v2, stop-fix + 4-bit load (4 rec) | compact | 4/4 (100%) | 4/4 | 2.16 s (prep 22 ms, gen 2138 ms, 12.0 tok) | — |
+| virtual_v2, v2 full stop-fix | compact | 17/24 (70.8%) | 24/24 | **1.77 s avg / p50 1.62 / p95 2.52** (prep 70 ms, gen 1697 ms, 11.8 tok, 6.9 tok/s) | 4/8 (50%) |
+| VideoCUA, v2 full stop-fix | compact | 2/32 (6.2%) | 32/32 | **1.42 s avg / p50 1.49 / p95 1.68** (prep 16 ms, gen 1406 ms, 8.8 tok, 6.3 tok/s) | — |
+
+**v1 latency root cause**: `generation_config.json` for the base checkpoints does
+not carry `eos_token_id`, and the model kept writing a hallucinated `Human: ...`
+turn after the compact line until `max_new_tokens=40` (exactly 40 output tokens).
+Passing `eos_token_id` explicitly plus compact stop strings
+(`
+Human:`, `
+User:`, `
+Assistant:`, `
+
+`) cut output to ~12 tokens and
+latency from 3.77 s to 1.77 s (virtual_v2 full eval; VideoCUA v1 3.60 s → v2
+1.42 s) on naive `transformers.generate`. Rollout stayed 4/8: t009 audio typed
+9:30 vs nine-thirty, t019/t023 clicked the Notes icon instead of Messages, t027
+audio message hit max_steps. This is still above the 500 ms target; see [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md) for the
+measured budget, bottleneck decomposition (prefill/vision vs decode) and serving
+roadmap (vLLM/llama.cpp, lower image tokens, hybrid SWA/MTP). The adapter is
+published as
+[`rui232/openskydive-omni-3b-compact-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-lora).
+
+### Hybrid SWA configuration smoke test
+
+`--swa-window 128 --swa-global-every 6` on the 36-layer 3B sets 30
+`sliding_attention` layers and 6 `full_attention` layers (layer 0 + every 7th),
+`sliding_window=128`, `use_sliding_window=True` (recorded in
+`training/results/3b_swa_smoke.json`: `{"window":128,"layers":36,
+"sliding_layers":30,"global_layers":6}`). The non-SWA-trained compact adapter
+loads/runs under this config (2 records, 0/2 exact as expected from the attention
+distribution shift). Analytical `training/swa_bench.py` shows attention-pair
+reduction vs full attention of 1.88× at 512 tokens, 3.74× at 2K, 5.19× at 8K and
+5.77× at 32K for this 36-layer 30-SWA/6-global pattern (window 128). Real speedups
+require SWA-aware kernels and training; the local Qwen2.5-Omni default has
+`layer_types` all full_attention with `sliding_window=32768`.
+
 ### Kaggle T4 experiment (fp16, r=32, 3 epochs) — completed
 
 The same v2 omni-VLA recipe ran on Kaggle on a single Tesla T4 (16 GB; T4×2 is

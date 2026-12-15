@@ -222,6 +222,7 @@ def test_compact_adapter_streams_json_actions_and_falls_back_on_bad_output():
         assert "Reply with ONLY one compact command" in system_text
         assert "Reply with ONE JSON object" not in system_text
         assert "compact command line" in user_text
+        assert "stop" in payload and len(payload["stop"]) >= 1
         assert "compact command" in build_system_prompt(ctx("Click OK"), compact=True).lower()
         assert build_history_text(ctx("Click OK"), compact=True).endswith("return one compact command line.")
         plain = OpenAICompatProvider(model="gpt", base_url="http://127.0.0.1:1/v1")

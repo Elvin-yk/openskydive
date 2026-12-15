@@ -80,13 +80,36 @@ python training/evaluate_omni.py --model Qwen/Qwen2.5-Omni-3B \
   --data training/data/videocua_sample --image-max-pixels 262144
 ```
 
+## Evaluation
+
+virtual_v2 held-out (24 single-action records / 8 closed-loop tasks) and
+VideoCUA held-out (32 records), evaluated on the RTX 5060 Ti 16 GB:
+
+| Eval | Next-action exact | Parsed | Rollout | Latency |
+| --- | --- | --- | --- | --- |
+| virtual_v2 (v1, no stop strings, 40 tokens) | 17/24 (70.8%) | 24/24 | 4/8 (50%) | 3.77 s (prep 28 ms, gen 3744 ms, 40 tok) |
+| virtual_v2 (stop-fix, explicit EOS + stop strings) | 17/24 (70.8%) | 24/24 | 4/8 (50%) | **1.77 s** (prep ~30 ms, gen ~1.74 s, ~12 tok) |
+| VideoCUA (v1) | 2/32 (6.2%) | 32/32 | — | 3.60 s |
+| VideoCUA (stop-fix, explicit EOS + stop strings) | 2/32 (6.2%) | 32/32 | — | **1.42 s** (p50 1.49; prep 16 ms, gen 1406 ms, 8.8 tok) |
+| Ablation: `--image-max-pixels 65536`, 8 rec | 7/8 (87.5%) | 8/8 | — | 1.57 s (p50 1.54) |
+| Ablation: 4-bit load, 4 rec | 4/4 (100%) | 4/4 | — | 2.16 s |
+
+The v1 latency was caused by the base checkpoints' missing `eos_token_id` /
+stop handling: the model wrote a trailing hallucinated "Human:" turn until the
+40-token cap. Explicit `eos_token_id` + compact stop strings in
+`evaluate_omni.py` and the OpenAI-compatible L2 payload cut output to ~12 tokens
+and latency to ~1.6–1.8 s. This is still above the 500 ms target with naive
+`transformers.generate`; see
+[docs/LATENCY_AND_TIERS.md](https://github.com/wr-web/openskydive/blob/main/docs/LATENCY_AND_TIERS.md)
+for the bottleneck decomposition and serving roadmap.
+
 ## Latency note (honest)
 
 `evaluate_omni.py` reports preprocess + generate latency, p50/p95, output token
 count and decode tokens/s. On the local RTX 5060 Ti with naive unbatched
-`transformers.generate`, a single compact action is still several seconds
-dominated by prefill/vision tokens and per-token decode — **not** yet the
-500 ms target. The 500 ms path requires serving optimisations described in
+`transformers.generate`, a single compact action is ~1.4–1.8 s (12-token
+output; prefill/vision + per-token decode dominate) — **not** yet the 500 ms
+target. The 500 ms path requires serving optimisations described in
 [docs/LATENCY_AND_TIERS.md](https://github.com/wr-web/openskydive/blob/main/docs/LATENCY_AND_TIERS.md):
 reduced image-token budget, paged-attention serving (vLLM / TensorRT-LLM /
 llama.cpp), cached/KV reuse across frames, and a hybrid-SWA/MTP backbone. The

@@ -218,7 +218,90 @@ screen/history). It does not need a GPU and does not claim kernel speedups.
 
 ---
 
-## 4. Sources
+## 4. Measured results (RTX 5060 Ti 16 GB) and 500 ms assessment
+
+All numbers below are real measurements committed in `training/results/`
+(`training/latency_report.py` summarizes accuracy + latency from the eval JSONs
+and runs the L1 microbenchmark). L1 costs are microseconds-to-milliseconds; L2
+latency is `prep + gen` from `evaluate_omni.py` with unbatched
+`transformers.generate` (no vLLM / llama.cpp / TensorRT).
+
+### L1 microbenchmark (1280×800 synthetic frame)
+
+| Operation | Measured |
+| --- | --- |
+| `ScreenDiffDetector.analyze` (tile diff/regions/UI state) | p50 **1.78 ms**, p95 **1.91 ms** |
+| `watcher_decision()` (NightWatch question probabilities → wait/continue/cancel) | **0.005 ms** |
+| `parse_compact_commands()` (3-line compact response) | **0.015 ms** |
+| `TierPolicy.choose_action_tier()` | **0.001 ms** |
+
+L1 is comfortably inside its 50 ms budget; the 500 ms question is entirely L2.
+
+### L2 compact DSL measurements
+
+| Run | Next-action exact | Rollout | Avg / p50 / p95 latency | Prep | Gen | Output tokens | Tok/s (out/gen) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 3B compact v1 (no EOS/stop) virtual_v2 | 17/24 (70.8%) | 4/8 | 3.77 / 3.84 / 4.00 s | 28 ms | 3744 ms | 40.0 | 10.7 |
+| 3B compact v1 VideoCUA | 2/32 (6.2%) | — | 3.60 / 3.79 / 3.98 s | 22 ms | 3576 ms | 40.0 | 11.2 |
+| stop-fix + max_new_tokens 12 (8 rec) | 6/8 | — | 1.81 / 1.78 / 2.57 s | 40 ms | 1772 ms | 11.5 | 6.5 |
+| stop-fix + image-max-pixels 65536 (8 rec) | 7/8 | — | **1.57 / 1.54** / 2.51 s | 30 ms | 1541 ms | 12.0 | 7.8 |
+| stop-fix + 4-bit load (4 rec) | 4/4 | — | 2.16 / 2.26 / 2.75 s | 22 ms | 2138 ms | 12.0 | 5.6 |
+| **3B compact v2 full stop-fix** virtual_v2 | 17/24 (70.8%) | 4/8 | **1.77 / 1.62 / 2.52 s** | 70 ms | 1697 ms | 11.8 | 6.9 |
+| **3B compact v2 full stop-fix** VideoCUA | 2/32 (6.2%) | — | **1.42 / 1.49 / 1.68 s** | 16 ms | 1406 ms | 8.8 | 6.3 |
+
+JSON baselines for comparison (same 24-record virtual_v2 subset):
+3B base 4.39 s (8.3% exact) → 3B v2 JSON LoRA 8.52 s (95.8% exact, 7/8 rollout);
+7B base 2.35 s (20.8%, 0/8) → 7B QLoRA 3.43 s (41.7%, 1/8); T4 Kaggle v2 LoRA
+10.30 s (95.8%, 7/8). Explicit `eos_token_id` also cut 7B base from 6.21 s
+(before the fix) to 2.35 s.
+
+**Root cause of the v1 compact latency**: `generation_config.json` has no
+`eos_token_id`, so the model emitted the compact command and then continued with
+a hallucinated `Human: ...` turn until `max_new_tokens=40` — exactly 40 output
+tokens every step. Passing `eos_token_id` explicitly and adding compact stop
+strings cut output to **~12 tokens** and latency from 3.77 s to **1.77 s
+(virtual_v2 full eval, p50 1.62 s)**. Lowering `image-max-pixels` 262144 → 65536
+saves another ~0.2 s; 4-bit loading is slower for 3B (2.16 s vs 1.57 s bf16).
+
+### Progress toward ≤500 ms
+
+- **What works**: L1 gate is <2 ms; compact output is now near the token floor
+  (~12 tokens including 4–7-token click commands); accuracy is preserved
+  (17/24, rollout 4/8; 7/8 at low-res on the 8-record ablation); stop sequences
+  are also sent by the OpenAI-compatible L2 payload (`"stop"` field).
+- **What is still missing**: on naive unbatched `transformers.generate`, **gen
+  time (prefill of screenshot/vision tokens + 12-token decode) dominates (~1.5–2.6 s)**;
+  prep is only ~30–70 ms. Decode/forward throughput is ~7–11 output tok/s
+  including prefill on this stack — roughly **3–4× short of 500 ms**.
+- **Levers to reach ≤500 ms** (in order of expected impact):
+  1. **Serving runtime**: paged-attention/continuous-batching server (vLLM,
+     TensorRT-LLM, or llama.cpp for the 3B/Qwen2.5-Omni vision model) and
+     prefix/KV reuse for unchanged screens (L1 diff gives changed regions);
+     target >50–100 tok/s with 1–2 image frames and <150 ms vision prefill.
+  2. **Image token budget**: 65536 pixels already helps; crop to changed regions
+     from L1 (local-change boxes) or 2×2 pooling of visual tokens for mostly
+     static desktops.
+  3. **Hybrid SWA backbone / MTP draft**: MiMo-style 6:1 SWA:global cuts long
+     history attention pairs 5.8× at 32K (analytical, `training/swa_bench.py`);
+     MTP/speculative decode of compact action tokens can turn 12-token decode
+     into ~1 verification pass. Requires a hybrid-SWA-trained checkpoint and
+     SWA-aware kernels (not available on this Windows HF stack yet).
+  4. **Accuracy**: 3B compact was trained only 1 epoch / 32 steps (17/24 vs
+     23/24 for the 2-epoch JSON 3B adapter); 2+ epochs and cleaner VideoCUA
+     history formatting (models copied the previous click from history) are
+     needed for a better accuracy–latency trade-off.
+
+**Honest conclusion**: the architecture, routing, L1 gate, compact DSL, SWA
+config and latency instrumentation are implemented and measured, but the
+**p50 ≤ 500 ms end-to-end target is not yet achieved** with the current naive
+local inference stack (best measured full-eval p50: **1.62 s** virtual_v2,
+**1.49 s** VideoCUA; low-res ablation p50 1.54 s). The dominant cost is
+model prefill/decode, not OpenSkydive overhead, so serving optimisation and/or a
+smaller/MTP/SWA-accelerated L2 model is required.
+
+---
+
+## 5. Sources
 
 - Xiaomi MiMo-V2-Flash Technical Report — arXiv:2601.02780 (hybrid SWA 5:1,
   128-token window, GQA, learnable attention sink, MTP draft ~2.6× decode).

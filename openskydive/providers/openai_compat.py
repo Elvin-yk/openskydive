@@ -62,6 +62,10 @@ class OpenAICompatProvider(Provider):
         }
         if stream and stream_options:
             payload["stream_options"] = {"include_usage": True}
+        if self.compact:
+            # One compact command per line; stop before the model hallucinates a
+            # follow-up dialogue turn (local/self-hosted servers honor stop).
+            payload["stop"] = ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"]
         return payload
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:

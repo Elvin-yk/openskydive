@@ -45,6 +45,7 @@ def _resolve_image(raw_dir: Path, image_path: str, platform: str, stem: str) -> 
     candidates = [
         raw_dir / "images" / image_path,
         raw_dir / image_path,
+        raw_dir.parent / "images" / image_path,
         raw_dir / "images" / platform / Path(image_path).name,
         raw_dir / platform / Path(image_path).name,
     ]

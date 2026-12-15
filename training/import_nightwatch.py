@@ -99,14 +99,29 @@ def convert_nightwatch(
     raw_dir = Path(raw_dir)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    if extract_images:
-        extract_image_tars(raw_dir)
     if jsonl is None:
-        candidates = [raw_dir / "examples.jsonl", raw_dir / "desktop" / "examples.jsonl", raw_dir / "examples_nosettled.jsonl"]
-        jsonl = next((c for c in candidates if c.exists()), None)
+        # Accept either the split folder itself (desktop/) or the dataset root.
+        for sub in (Path(""), Path("desktop"), Path("settledness"), Path("synthweb")):
+            folder = raw_dir / sub
+            for name in ("examples.jsonl", "examples_nosettled.jsonl"):
+                cand = folder / name
+                if cand.exists():
+                    jsonl = cand
+                    raw_dir = folder
+                    break
+            if jsonl is not None:
+                break
+    else:
+        jsonl = Path(jsonl)
+        if not jsonl.is_absolute():
+            jsonl = raw_dir / jsonl if not jsonl.exists() else jsonl
+        if jsonl.parent.exists() and (jsonl.parent / "images").exists():
+            raw_dir = jsonl.parent
     if jsonl is None or not Path(jsonl).exists():
         raise FileNotFoundError(f"NightWatch examples.jsonl not found under {raw_dir}; pass --jsonl")
     jsonl = Path(jsonl)
+    if extract_images:
+        extract_image_tars(raw_dir)
 
     train: list[dict[str, Any]] = []
     eval_rows: list[dict[str, Any]] = []

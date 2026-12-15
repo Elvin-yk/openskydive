@@ -57,9 +57,23 @@ two-action chunk `{"actions":[...]}` — the same schema as the earlier 3B adapt
 - **Outcome:** loss 1.5803 → 0.3111 (mean 0.5156), 1000 s on one NVIDIA RTX
   5060 Ti 16 GB, peak VRAM 13.6 GB. Summary:
   [`results/7b_qlora_train_summary.json`](results/7b_qlora_train_summary.json).
-- Evaluation JSONs on the virtual-desktop held-out subset and VideoCUA 32-record
-  held-out set are added to `results/` as they complete; see
-  [docs/OMNI_TRAINING.md](https://github.com/wr-web/openskydive/blob/main/docs/OMNI_TRAINING.md).
+## Evaluation
+
+On-device greedy decoding on one RTX 5060 Ti 16 GB (4-bit NF4 base, bf16
+compute, `--image-max-pixels 262144`, explicit `eos_token_id`):
+
+| Eval set | Model | Next-action exact | Parsed | Avg latency | Closed-loop |
+| --- | --- | --- | --- | --- | --- |
+| virtual_v2 (24 records / 8 tasks) | 7B base | 5/24 (20.8%) | 20/24 (83.3%) | 2.35 s | 0/8 |
+| virtual_v2 | + this QLoRA (1 epoch) | **10/24 (41.7%)** | **24/24 (100%)** | 3.43 s | **1/8 (12.5%)** |
+| VideoCUA held-out (32 records) | 7B base | 1/32 (3.1%) | 27/32 (84.4%) | 2.69 s | — |
+| VideoCUA held-out | + this QLoRA (1 epoch) | **2/32 (6.2%)** | **32/32 (100%)** | 3.19 s | — |
+
+The adapter improves exact match and parsing over base but is clearly
+undertrained at 1 epoch / 32 steps on 256 mixed records (loss 1.58 → 0.31);
+errors are mostly coordinate grounding. See `results/` and
+[docs/OMNI_TRAINING.md](https://github.com/wr-web/openskydive/blob/main/docs/OMNI_TRAINING.md)
+for full details and the 3B v2 comparison (2 epochs, 95.8% exact, 7/8 rollout).
 
 ## Usage (4-bit QLoRA inference)
 

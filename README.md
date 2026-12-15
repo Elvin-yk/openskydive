@@ -245,12 +245,34 @@ coordinate bins, chunk framing in `openskydive/action_codec.py`):
 
 Local RTX 5060 Ti result (v2 adapter, 24-record / 8-task eval subset): next-action
 exact match **8.3% → 95.8%** (parsed 50% → 100%), closed-loop task success
-**0/8 → 7/8** (text 6/6, audio 1/2). A Kaggle T4 fp16/r=32 run is in progress at
-<https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora>. The v2
-LoRA adapter is published on Hugging Face:
+**0/8 → 7/8** (text 6/6, audio 1/2). The same run on a Kaggle T4 (fp16, r=32,
+3 epochs, 85 steps) replicated it: base **1/24 exact, 0/8 rollout** → LoRA
+**23/24 exact, 7/8 rollout** (`v2_kaggle_*` result JSONs in `training/results/`).
+The v2 LoRA adapter is published on Hugging Face as
 [`rui232/openskydive-omni-3b-lora-v2`](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
-(Qwen Research License — non-commercial research/evaluation only). Full
-metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md).
+(Qwen Research License — non-commercial research/evaluation only).
+
+Additional model runs (all on one 16 GB RTX 5060 Ti; full tables in
+[docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md) and
+[docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md)):
+
+- **Qwen2.5-Omni-7B QLoRA (~11B total, 4-bit NF4, mixed virtual+VideoCUA)**:
+  32 steps, 40.37M trainable params, peak 13.6 GB VRAM →
+  [`rui232/openskydive-omni-7b-qlora`](https://huggingface.co/rui232/openskydive-omni-7b-qlora).
+  virtual_v2 next-action 5/24 → **10/24 exact** (parsed 83.3% → **100%**, rollout
+  0/8 → 1/8); clearly undertrained at 1 epoch — more epochs/rank needed.
+- **3B compact low-latency L2 adapter (compact command DSL, ~3× fewer output
+  tokens)**: 29.93M trainable params →
+  [`rui232/openskydive-omni-3b-compact-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-lora).
+  virtual_v2 17/24 exact, rollout 4/8; measured single-step latency 3.77 s
+  before EOS/stop fix (40 tokens @10.7 tok/s) and **~1.6–1.8 s** after explicit
+  `eos_token_id` + compact stop strings + lower image pixels (12 tokens). Still
+  above the **≤500 ms** target with naive `transformers.generate`; the measured
+  bottleneck and serving roadmap (vLLM/llama.cpp, image-token reduction,
+  hybrid SWA/MTP) are documented in
+  [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md). Hybrid SWA config
+  (`--swa-window 128 --swa-global-every 6` → 30 sliding + 6 global layers on 3B)
+  loads and runs; analytical 32K-token attention-pair reduction 5.77×.
 
 ## Development
 
