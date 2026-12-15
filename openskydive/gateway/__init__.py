@@ -13,6 +13,7 @@ from .adapters import (
     build_default_registry,
 )
 from .deepseek_realtime import DeepSeekRealtimeSimAdapter
+from .local_omni import DEFAULT_OMNI_ADAPTER, DEFAULT_OMNI_BASE_MODEL, LocalOmniAdapter
 from .server import GatewayServer, create_gateway_app, mount_gateway
 
 __all__ = [
@@ -20,9 +21,12 @@ __all__ = [
     "AdapterEvent",
     "AdapterRegistry",
     "AdapterSession",
+    "DEFAULT_OMNI_ADAPTER",
+    "DEFAULT_OMNI_BASE_MODEL",
     "DeepSeekRealtimeSimAdapter",
     "GatewayServer",
     "InferenceAdapter",
+    "LocalOmniAdapter",
     "RealtimeProviderAdapter",
     "SessionConfig",
     "StepProviderAdapter",

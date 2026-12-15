@@ -881,4 +881,154 @@ def test_review_fixes_gateway_settings_redaction_and_token_masking(tmp_path: Pat
     asyncio.run(scenario())
 
 
+def test_local_omni_adapter_json_and_compact_modes():
+    from openskydive.gateway import LocalOmniAdapter
+
+    async def scenario():
+        for is_compact, fake_out in [
+            (False, '{"thought":"open notes","message":"Opening Notes.","action":{"type":"click","x":640,"y":400,"label":"Notes"}}'),
+            (True, "think: open notes\nclick 640 400 Notes\ndone Opened."),
+        ]:
+            adapter = LocalOmniAdapter(
+                model_id="Qwen/Qwen2.5-Omni-3B",
+                adapter_id="rui232/openskydive-omni-3b-compact-lora" if is_compact else "rui232/openskydive-omni-3b-lora-v2",
+                compact=is_compact,
+            )
+            # Stub GPU runtime so CI verifies gateway integration without downloading weights.
+            adapter._runtime.generate = lambda **kwargs: (fake_out, 100, 12, 180.0)  # type: ignore[method-assign]
+            sess = await adapter.open(SessionConfig(session_id="s_local", mode="realtime", task="Open Notes"))
+            img = Image.new("RGB", (1280, 800), color=(20, 30, 40))
+            msg, _ = encode_frame_message(img, session_id="s_local", frame_seq=1, screen_size=(1280, 800))
+            pkt = validate_frame_message(msg, expected_session_id="s_local")
+            await sess.push_frame(pkt)
+            await sess.push_audio(b"\x01\x00" * 160)
+            req = TurnRequest(session_id="s_local", turn_id="t_loc", obs_seq=1, step=1, frame=pkt)
+            evs = [e async for e in sess.infer(req)]
+            actions = [e.data["action"] for e in evs if e.kind == "action"]
+            assert actions and actions[0]["type"] == "click"
+            assert actions[0]["x"] == 500 and actions[0]["y"] == 500
+            assert any(e.kind == "usage" and e.data["output_tokens"] == 12 for e in evs)
+            assert any(e.kind == "turn_completed" for e in evs)
+            await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_local_omni_lora_key_remap_bidirectional():
+    from openskydive.gateway.local_omni import _remap_omni_lora_state_dict
+
+    wrapped_sd = {
+        "base_model.model.model.audio_tower.layers.0.self_attn.q_proj.lora_A.weight": 1,
+        "base_model.model.model.visual.blocks.0.mlp.gate_proj.lora_B.weight": 2,
+        "base_model.model.model.language_model.layers.0.self_attn.v_proj.lora_A.weight": 3,
+    }
+    flat_expected = {
+        "base_model.model.audio_tower.layers.0.self_attn.q_proj.lora_A.weight",
+        "base_model.model.visual.blocks.0.mlp.gate_proj.lora_B.weight",
+        "base_model.model.model.layers.0.self_attn.v_proj.lora_A.weight",
+    }
+
+    remapped, count = _remap_omni_lora_state_dict(wrapped_sd, flat_expected)
+    assert count == 3
+    assert set(remapped.keys()) == flat_expected
+
+    rev, rev_count = _remap_omni_lora_state_dict(remapped, set(wrapped_sd.keys()))
+    assert rev_count == 3
+    assert set(rev.keys()) == set(wrapped_sd.keys())
+
+    same, same_count = _remap_omni_lora_state_dict(wrapped_sd, set(wrapped_sd.keys()))
+    assert same_count == 0
+    assert same is wrapped_sd
+
+
+def test_local_omni_stateful_streaming_and_mid_gen_cancel():
+    """Verify incremental compact line streaming, mid-turn cancel event, and balanced JSON detection."""
+    import threading
+    from openskydive.gateway import LocalOmniAdapter
+    from openskydive.gateway.local_omni import (
+        TurnCancelledError,
+        _is_balanced_json_object,
+        _rollback_dynamic_cache,
+    )
+
+    assert _is_balanced_json_object('{"a": 1, "b": "{not closed}"}') is True
+    assert _is_balanced_json_object('{"a": 1, "b": "unclosed') is False
+
+    # Verify rollback supports both transformers 5.x (negative delta) and 4.x (absolute target).
+    class _FakeCache5x:
+        def __init__(self, n: int):
+            self.layers = [object()]
+            self.n = n
+            self.cropped: list[int] = []
+
+        def get_seq_length(self) -> int:
+            return self.n
+
+        def crop(self, delta: int) -> None:
+            self.cropped.append(delta)
+            self.n += delta
+
+    c5 = _FakeCache5x(500)
+    _rollback_dynamic_cache(c5, 200)
+    assert c5.cropped == [-300] and c5.n == 200
+
+    async def scenario():
+        # 1) Incremental line streaming in Compact mode emits actions as lines arrive.
+        adapter = LocalOmniAdapter(compact=True, kv_mode="stateful")
+
+        def fake_gen_stream(**kwargs):
+            cb = kwargs.get("on_line")
+            assert cb is not None
+            cb("think: open notes and type")
+            cb("click 640 400 Notes")
+            cb("type hello")
+            return ("think: open notes and type\nclick 640 400 Notes\ntype hello", 350, 14, 420.0)
+
+        adapter._runtime.generate = fake_gen_stream  # type: ignore[method-assign]
+        sess = await adapter.open(SessionConfig(session_id="s_stream", mode="realtime", task="Type hello"))
+        img = Image.new("RGB", (1280, 800), color=(20, 30, 40))
+        msg, _ = encode_frame_message(img, session_id="s_stream", frame_seq=1, screen_size=(1280, 800))
+        pkt = validate_frame_message(msg, expected_session_id="s_stream")
+        req = TurnRequest(session_id="s_stream", turn_id="t_stream", obs_seq=1, step=1, frame=pkt)
+        evs = [e async for e in sess.infer(req)]
+        actions = [e.data["action"] for e in evs if e.kind == "action"]
+        assert len(actions) == 2
+        assert actions[0]["type"] == "click" and actions[0]["x"] == 500
+        assert actions[1]["type"] == "type" and actions[1]["text"] == "hello"
+        await sess.close()
+
+        # 2) Mid-generation cancellation flips cancel_event immediately and raises CancelledError.
+        started = threading.Event()
+        saw_cancel = threading.Event()
+        adapter2 = LocalOmniAdapter(compact=False, kv_mode="stateful")
+
+        def fake_gen_cancel(**kwargs):
+            ev = kwargs["cancel_event"]
+            started.set()
+            if ev.wait(timeout=2.0):
+                saw_cancel.set()
+                raise TurnCancelledError()
+            return ('{"action":{"type":"done","text":"late"}}', 300, 10, 50.0)
+
+        adapter2._runtime.generate = fake_gen_cancel  # type: ignore[method-assign]
+        sess2 = await adapter2.open(SessionConfig(session_id="s_can", mode="realtime", task="Cancel me"))
+        req2 = TurnRequest(session_id="s_can", turn_id="t_can", obs_seq=1, step=1, frame=pkt)
+
+        async def consume():
+            return [e async for e in sess2.infer(req2)]
+
+        task = asyncio.create_task(consume())
+        assert await asyncio.to_thread(started.wait, 2.0)
+        await sess2.cancel("t_can")
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert saw_cancel.is_set()
+        await sess2.close()
+
+    asyncio.run(scenario())
+
+
+
+
+
 

@@ -18,7 +18,7 @@ from .store import Store
 
 
 def _add_common_provider_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "deepseek", "mock"], help="Model provider")
+    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "deepseek", "local-omni", "mock"], help="Model provider")
     p.add_argument("--model", help="Model name (overrides saved settings for this run)")
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
     p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
@@ -289,15 +289,38 @@ def _connectable_host(host: str) -> str:
 
 async def _run_gateway(args: argparse.Namespace) -> int:
     from aiohttp import web
-    from .gateway import create_gateway_app
+    from .gateway import build_default_registry, create_gateway_app
 
     settings = load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
+    if getattr(args, "adapter", None) is not None:
+        os.environ["OPENSKYDIVE_OMNI_ADAPTER"] = args.adapter.strip()
+    if getattr(args, "no_4bit", False):
+        os.environ["OPENSKYDIVE_OMNI_4BIT"] = "0"
+    if getattr(args, "compact", False):
+        os.environ["OPENSKYDIVE_OMNI_COMPACT"] = "1"
+    if getattr(args, "image_max_pixels", None):
+        os.environ["OPENSKYDIVE_OMNI_MAX_PIXELS"] = str(args.image_max_pixels)
+    if getattr(args, "kv_mode", None):
+        os.environ["OPENSKYDIVE_OMNI_KV_MODE"] = args.kv_mode
+    if getattr(args, "max_kv_turns", None):
+        os.environ["OPENSKYDIVE_OMNI_MAX_KV_TURNS"] = str(args.max_kv_turns)
+    if getattr(args, "swa_window", None):
+        os.environ["OPENSKYDIVE_OMNI_SWA_WINDOW"] = str(args.swa_window)
+
+    registry = build_default_registry(settings)
+    if getattr(args, "preload", False):
+        for adapter in registry.adapters:
+            loader = getattr(adapter, "preload", None)
+            if callable(loader):
+                print(f"Preloading adapter '{adapter.route}' onto GPU...", flush=True)
+                await asyncio.to_thread(loader)
+
     raw_token = (getattr(args, "token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
     tokens = {raw_token} if raw_token else set()
-    app = create_gateway_app(settings, auth_tokens=tokens)
+    app = create_gateway_app(settings, registry=registry, auth_tokens=tokens)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
@@ -305,6 +328,13 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     ws_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
     print(f"OpenSkydive Gateway {__version__} listening on {ws_url}")
     print(f"  backend route   : {settings.provider} ({settings.effective_model})")
+    if settings.provider == "local-omni":
+        print(f"  omni adapter    : {os.environ.get('OPENSKYDIVE_OMNI_ADAPTER', 'rui232/openskydive-omni-3b-lora-v2')}")
+        print(f"  4-bit NF4       : {os.environ.get('OPENSKYDIVE_OMNI_4BIT', '1') != '0'}")
+        print(
+            f"  kv cache        : {os.environ.get('OPENSKYDIVE_OMNI_KV_MODE', 'auto')} "
+            f"(max_turns={os.environ.get('OPENSKYDIVE_OMNI_MAX_KV_TURNS', '4')})"
+        )
     print(f"  auth            : {'Bearer token required' if tokens else 'open (local dev)'}")
     print("  press Ctrl+C to stop")
     try:
@@ -420,6 +450,19 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--host", default="127.0.0.1")
     gw.add_argument("--port", type=int, default=8780)
     gw.add_argument("--token", default="", help="Optional Bearer token required by clients")
+    gw.add_argument("--adapter", default=None, help="HF repo or local path for LoRA adapter (used with --provider local-omni)")
+    gw.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization for --provider local-omni")
+    gw.add_argument("--compact", action="store_true", help="Force compact DSL output mode for --provider local-omni")
+    gw.add_argument("--image-max-pixels", type=int, default=None, help="Max vision encoder pixels (default 262144)")
+    gw.add_argument(
+        "--kv-mode",
+        choices=["auto", "stateful", "prefix", "stateless"],
+        default=None,
+        help="KV cache mode for --provider local-omni (default: auto -> stateful for compact, prefix for JSON v2)",
+    )
+    gw.add_argument("--max-kv-turns", type=int, default=None, help="Max visual turns in session KV before clean rebase (default 4)")
+    gw.add_argument("--swa-window", type=int, default=None, help="Optional hybrid sliding-window attention size for local-omni")
+    gw.add_argument("--preload", action="store_true", help="Load local model onto GPU at startup before accepting clients")
     _add_common_provider_args(gw)
 
     daemon = sub.add_parser("daemon", help="Run the decoupled desktop client daemon for the Electron HUD shell")

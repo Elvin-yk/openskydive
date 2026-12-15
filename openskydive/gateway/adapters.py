@@ -8,6 +8,7 @@ pixel->norm1000 normalization, SSE/realtime wire formats) live strictly behind
 from __future__ import annotations
 
 import asyncio
+import os
 from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass, field
@@ -549,6 +550,34 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
                 priority=10,
                 temporal_frames=2,
                 max_fps=10,
+            )
+        )
+        return registry
+
+    if settings.provider == "local-omni":
+        from .local_omni import DEFAULT_OMNI_ADAPTER, LocalOmniAdapter
+
+        adapter_id = os.environ.get("OPENSKYDIVE_OMNI_ADAPTER", DEFAULT_OMNI_ADAPTER)
+        load_4bit = os.environ.get("OPENSKYDIVE_OMNI_4BIT", "1") != "0"
+        compact_env = os.environ.get("OPENSKYDIVE_OMNI_COMPACT", "").strip().lower()
+        compact_flag = None if not compact_env else (compact_env in {"1", "true", "yes"})
+        max_px = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS", "262144") or "262144")
+        kv_mode = os.environ.get("OPENSKYDIVE_OMNI_KV_MODE", "auto").strip().lower() or "auto"
+        max_kv_turns = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TURNS", "4") or "4")
+        swa_window = int(os.environ.get("OPENSKYDIVE_OMNI_SWA_WINDOW", "0") or "0")
+        registry.register(
+            LocalOmniAdapter(
+                model_id=settings.effective_model,
+                adapter_id=adapter_id,
+                load_in_4bit=load_4bit,
+                image_max_pixels=max_px,
+                compact=compact_flag,
+                kv_mode=kv_mode,
+                max_kv_turns=max_kv_turns,
+                swa_window=swa_window,
+                route="local-omni-4bit" if load_4bit else "local-omni",
+                profiles=("auto", "local", "realtime", "low-latency"),
+                priority=10,
             )
         )
         return registry
