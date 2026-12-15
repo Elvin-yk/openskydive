@@ -78,6 +78,7 @@ class Action:
     shape: str | None = None
     label: str | None = None
     ttl_ms: int | None = None
+    path: list[list[int]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}

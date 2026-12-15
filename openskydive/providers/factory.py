@@ -21,7 +21,7 @@ def create_provider(settings: Settings) -> Provider:
     api_key = settings.effective_api_key
     if name == "mock":
         return MockProvider()
-    if name == "openai":
+    if name in {"openai", "deepseek"}:
         return OpenAICompatProvider(model=model, base_url=base_url, api_key=api_key)
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url, api_key=api_key)

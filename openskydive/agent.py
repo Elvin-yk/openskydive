@@ -20,12 +20,20 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .actions import Action, ActionError, ParsedPlan, parse_plan, parse_plans
-from .backends.base import ActionResult, Runtime
+from .backends.base import ActionResult, Runtime, encode_jpeg
+from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .config import Settings
 from .monitor import TwoTierSafety
+from .protocol import (
+    ProtocolError,
+    action_norm1000_to_pixel,
+    action_pixel_to_norm1000,
+    now_ms,
+)
 from .providers.base import PlanContext, Provider, ProviderError, Usage
 from .providers.factory import create_provider
 from .safety import SafetyPolicy, Verdict
@@ -111,6 +119,8 @@ class AgentEngine:
         broadcaster: Broadcaster | None = None,
         provider: Provider | None = None,
         monitor_provider: Provider | None = None,
+        gateway_client: GatewayClient | None = None,
+        recordings_dir: Path | None = None,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
@@ -118,6 +128,8 @@ class AgentEngine:
         self.broadcaster = broadcaster
         self._provider_override = provider
         self._monitor_override = monitor_provider
+        self._gateway_override = gateway_client
+        self._recordings_dir = recordings_dir
 
         self.session: SessionInfo | None = None
         self.state: str = "idle"
@@ -129,6 +141,12 @@ class AgentEngine:
         self._ask_event = asyncio.Event()
         self._stream_task: asyncio.Task | None = None
         self._provider: Provider | None = None
+        self._gateway: GatewayClient | None = None
+        self._active_turn_id: str | None = None
+        self._recorder: TrajectoryRecorder | None = None
+        self._last_frame_seq: int | None = None
+        self._last_frame_rel: str | None = None
+        self._prev_frame_rel: str | None = None
         self._safety: TwoTierSafety | None = None
         self._current_source = "text"
         self._prev_frame: Any = None
@@ -143,8 +161,15 @@ class AgentEngine:
     def active(self) -> bool:
         return bool(self._runner and not self._runner.done())
 
+    @property
+    def using_gateway(self) -> bool:
+        if self._provider_override is not None:
+            return False
+        return bool(self._gateway_override is not None or self.settings.gateway_url.strip())
+
     def status(self) -> dict[str, Any]:
         s = self.session
+        gateway_mode = self.using_gateway
         return {
             "state": self.state,
             "active": self.active,
@@ -154,8 +179,13 @@ class AgentEngine:
             "stop_reason": self.stop_reason,
             "runtime": self.runtime.mode,
             "screen": list(self.runtime.size),
-            "provider": self._provider.name if self._provider else self.settings.provider,
-            "model": self.settings.effective_model,
+            "provider": "gateway" if gateway_mode else (self._provider.name if self._provider else self.settings.provider),
+            "model": (self._gateway.route if self._gateway else self.settings.gateway_profile) if gateway_mode else self.settings.effective_model,
+            "gateway_mode": gateway_mode,
+            "gateway_url": self.settings.gateway_url if gateway_mode else "",
+            "route": self._gateway.route if self._gateway else None,
+            "recording": bool(self.settings.record_trajectory),
+            "auto_overlay": bool(self.settings.auto_overlay),
             "input_tokens": s.input_tokens if s else 0,
             "output_tokens": s.output_tokens if s else 0,
             "budget_tokens": self.settings.budget_tokens,
@@ -197,19 +227,49 @@ class AgentEngine:
         self._ask_event = asyncio.Event()
         self._stream_task = None
         self._prev_frame = None
-        self._provider = self._make_provider()
-        monitor = self._make_monitor_provider()
-        self._safety = TwoTierSafety(
-            SafetyPolicy(self.settings.policy),
-            monitor_provider=monitor,
-            mode=self.settings.monitor if self._provider.name != "mock" else "off",
-        )
+        self._active_turn_id = None
+        self._last_frame_seq = None
+        self._last_frame_rel = None
+        self._prev_frame_rel = None
+        self._recorder = None
+        if self.settings.record_trajectory:
+            self._recorder = TrajectoryRecorder(
+                session.id,
+                task=task,
+                mode=self.runtime.mode,
+                screen_size=self.runtime.size,
+                root=self._recordings_dir,
+            )
+        if self.using_gateway:
+            self._provider = None
+            self._gateway = self._gateway_override or GatewayClient(
+                self.settings.gateway_url,
+                token=self.settings.gateway_token,
+            )
+            self._safety = TwoTierSafety(
+                SafetyPolicy(self.settings.policy),
+                monitor_provider=None,
+                mode="off",
+            )
+            store_provider = "gateway"
+            store_model = self.settings.gateway_profile
+        else:
+            self._gateway = None
+            self._provider = self._make_provider()
+            monitor = self._make_monitor_provider()
+            self._safety = TwoTierSafety(
+                SafetyPolicy(self.settings.policy),
+                monitor_provider=monitor,
+                mode=self.settings.monitor if self._provider.name != "mock" else "off",
+            )
+            store_provider = self._provider.name
+            store_model = self.settings.effective_model
         self.store.create_session(
             session.id,
             task,
             mode=self.runtime.mode,
-            provider=self._provider.name,
-            model=self.settings.effective_model,
+            provider=store_provider,
+            model=store_model,
             started_at=session.started_at,
         )
         self._runner = asyncio.create_task(self._run_session(session), name=f"openskydive-{session.id}")
@@ -259,6 +319,11 @@ class AgentEngine:
         self._ask_event.set()
         if self._stream_task is not None and not self._stream_task.done():
             self._stream_task.cancel()
+        if self._gateway is not None and self._active_turn_id:
+            try:
+                await self._gateway.cancel_turn(self._active_turn_id, reason=reason)
+            except Exception:  # noqa: BLE001
+                pass
         await self._emit("stop_requested", {"reason": reason})
         assert self._runner is not None
         if asyncio.current_task() is self._runner:
@@ -285,9 +350,37 @@ class AgentEngine:
                     self.store.add_memory(content)
                     await self._emit("memory", {"text": content, "action": "added"})
         self.session.corrections.append(text)
+        if self._gateway is not None and self._gateway.connected:
+            try:
+                await self._gateway.send_user_message(text)
+            except Exception:  # noqa: BLE001
+                pass
         if self.state == "waiting_user":
             self._ask_event.set()
         return True
+
+    async def send_audio(self, pcm16: bytes) -> None:
+        """Forward raw PCM16 16kHz mono microphone audio to gateway or realtime hook."""
+        if not pcm16:
+            return
+        if self._gateway is not None and self._gateway.connected:
+            try:
+                await self._gateway.send_audio(pcm16)
+            except Exception:  # noqa: BLE001
+                logger.debug("gateway audio forwarding failed", exc_info=True)
+            return
+        if self.realtime is not None:
+            try:
+                await self.realtime.send_audio(pcm16)
+            except Exception:  # noqa: BLE001
+                logger.debug("realtime audio forwarding failed", exc_info=True)
+
+    async def end_audio(self) -> None:
+        if self._gateway is not None and self._gateway.connected:
+            try:
+                await self._gateway.end_audio()
+            except Exception:  # noqa: BLE001
+                pass
 
     def resolve_confirmation(self, approved: bool, request_id: str | None = None) -> bool:
         if self._confirm_future is None or self._confirm_future.done():
@@ -316,20 +409,26 @@ class AgentEngine:
                     "session_id": session.id,
                     "task": session.task,
                     "runtime": self.runtime.mode,
-                    "provider": self._provider.name if self._provider else self.settings.provider,
-                    "model": self.settings.effective_model,
+                    "provider": "gateway" if self._gateway is not None else (self._provider.name if self._provider else self.settings.provider),
+                    "model": self.settings.gateway_profile if self._gateway is not None else self.settings.effective_model,
+                    "gateway_mode": self._gateway is not None,
                     "policy": self.settings.policy,
+                    "recording": self._recorder is not None,
                 },
             )
             await self._emit("task", {"text": session.task, "source": session.source})
-            status = await self._loop(session)
+            if self._gateway is not None:
+                status = await self._gateway_loop(session)
+            else:
+                status = await self._loop(session)
             session.status = status
         except asyncio.CancelledError:
             session.status = "stopped"
             self.stop_reason = self.stop_reason or "cancelled"
-        except ProviderError as exc:
+        except (ProviderError, GatewayConnectionError, ProtocolError) as exc:
             session.status = "error"
-            await self._emit("error", {"message": str(exc), "hint": exc.hint})
+            hint = getattr(exc, "hint", "")
+            await self._emit("error", {"message": str(exc), "hint": hint})
         except Exception as exc:  # noqa: BLE001
             session.status = "error"
             logger.exception("agent session crashed")
@@ -362,15 +461,347 @@ class AgentEngine:
                     "output_tokens": session.output_tokens,
                 },
             )
+            if self._recorder is not None:
+                try:
+                    rec_path = self._recorder.finish(session.status)
+                    await self._emit(
+                        "recording_saved",
+                        {
+                            "session_id": session.id,
+                            "path": str(rec_path),
+                            "steps": self._recorder.step_count,
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("failed to finalize trajectory recording", exc_info=True)
+                self._recorder = None
             if self._provider is not None and self._provider_override is None:
                 try:
                     await self._provider.aclose()
                 except Exception:  # noqa: BLE001
                     pass
+            if self._gateway is not None and self._gateway_override is None:
+                try:
+                    await self._gateway.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._gateway = None
+
+    async def _gateway_loop(self, session: SessionInfo) -> str:
+        """Decoupled client orchestration over openskydive.gateway.v1."""
+        assert self._gateway is not None
+        gateway = self._gateway
+        if not gateway.connected:
+            await gateway.connect()
+
+        meta = dict(self.runtime.metadata())
+        meta.setdefault("mode", self.runtime.mode)
+        if "targets" in meta:
+            meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
+
+        created = await gateway.create_session(
+            task=session.task,
+            mode="realtime" if self.settings.realtime else "step",
+            instructions=self.settings.custom_instructions,
+            profile=self.settings.gateway_profile,
+            temporal_frames=2 if self.settings.temporal_context else 1,
+            streaming_actions=self.settings.stream_actions,
+            audio=self.settings.realtime,
+            metadata=meta,
+        )
+        negotiated_mode = str(created.get("mode") or ("realtime" if self.settings.realtime else "step"))
+        negotiated_caps = dict(created.get("capabilities") or {})
+        await self._emit(
+            "gateway_session",
+            {
+                "gateway_session_id": created.get("session_id"),
+                "mode": negotiated_mode,
+                "route": created.get("route"),
+                "capabilities": negotiated_caps,
+            },
+        )
+
+        executed_action_ids: set[str] = set()
+        last_action_done_ms = 0
+        frame_send_lock = asyncio.Lock()
+        pump_task: asyncio.Task | None = None
+
+        async def _realtime_frame_pump() -> None:
+            """Continuously stream screen frames while realtime mode is active."""
+            max_fps = max(1, int(negotiated_caps.get("max_fps") or 4))
+            target_fps = max(1, min(max_fps, int(self.settings.fps or 2)))
+            interval = 1.0 / float(target_fps)
+            while not self._cancel.is_set() and gateway.connected:
+                await asyncio.sleep(interval)
+                if self._cancel.is_set() or not gateway.connected:
+                    break
+                if frame_send_lock.locked():
+                    continue
+                async with frame_send_lock:
+                    try:
+                        t0 = time.perf_counter()
+                        img = await self.runtime.capture()
+                        cap_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                        seq, _, _ = await gateway.send_frame(
+                            img,
+                            screen_size=self.runtime.size,
+                            capture_ts_ms=now_ms(),
+                            telemetry={"capture_ms": cap_ms, "stream": True},
+                        )
+                        self._last_frame_seq = seq
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        logger.debug("realtime background frame push skipped", exc_info=True)
+
+        if negotiated_mode == "realtime":
+            pump_task = asyncio.create_task(_realtime_frame_pump(), name=f"openskydive-rt-frames-{session.id}")
+
+        try:
+            while True:
+                if self._cancel.is_set():
+                    return "stopped"
+                if session.step >= self.settings.max_steps:
+                    await self._emit(
+                        "error",
+                        {
+                            "message": f"Reached the maximum of {self.settings.max_steps} steps.",
+                            "hint": "Raise 'Max steps' in Settings if this task legitimately needs more actions.",
+                        },
+                    )
+                    return "error"
+
+                # Protocol vision.v1 §1.4: capture fresh observation AFTER previous action result.
+                async with frame_send_lock:
+                    t_cap0 = time.perf_counter()
+                    frame = await self.runtime.capture()
+                    capture_ms = round((time.perf_counter() - t_cap0) * 1000.0, 2)
+                    cap_ts_ms = max(now_ms(), last_action_done_ms + 1)
+
+                    meta = dict(self.runtime.metadata())
+                    meta.setdefault("mode", self.runtime.mode)
+                    if "targets" in meta:
+                        meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
+
+                    obs_seq, _, raw_jpeg = await gateway.send_frame(
+                        frame,
+                        screen_size=self.runtime.size,
+                        capture_ts_ms=cap_ts_ms,
+                        prev_frame_seq=self._last_frame_seq if self.settings.temporal_context else None,
+                        telemetry={"capture_ms": capture_ms},
+                    )
+                    self._prev_frame_rel = self._last_frame_rel
+                    self._last_frame_seq = obs_seq
+                    if self._recorder is not None:
+                        self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, obs_seq, raw_jpeg)
+
+                await self._emit(
+                    "observation",
+                    {
+                        "step": session.step + 1,
+                        "obs_seq": obs_seq,
+                        "screen": list(self.runtime.size),
+                        "mode": self.runtime.mode,
+                        "realtime": negotiated_mode == "realtime",
+                        "active_app": meta.get("active_app"),
+                    },
+                )
+
+                corrections = list(session.corrections)
+                session.corrections.clear()
+                turn_id = await gateway.request_turn(
+                    obs_seq=obs_seq,
+                    step=session.step + 1,
+                    include_prev=self.settings.temporal_context,
+                    history=list(session.history[-18:]),
+                    user_messages=corrections,
+                    memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
+                    metadata=meta,
+                )
+                self._active_turn_id = turn_id
+
+                turn_outcome = await self._consume_gateway_turn(session, gateway, turn_id, executed_action_ids)
+                last_action_done_ms = now_ms()
+                self._active_turn_id = None
+                if turn_outcome in {"done", "stopped", "error"}:
+                    return turn_outcome
+        finally:
+            if pump_task is not None and not pump_task.done():
+                pump_task.cancel()
+                try:
+                    await pump_task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
+
+    async def _consume_gateway_turn(
+        self,
+        session: SessionInfo,
+        gateway: GatewayClient,
+        turn_id: str,
+        executed_action_ids: set[str],
+    ) -> str:
+        baseline: tuple[int, int] | None = None
+        if self.settings.takeover_guard and self.runtime.mode == "real":
+            try:
+                baseline = self.runtime.cursor_pos()
+            except Exception:  # noqa: BLE001
+                baseline = None
+        paused_for_takeover = False
+        last_pos: tuple[int, int] | None = None
+        settled_since: float | None = None
+        got_first_event = False
+        outcome = "continue"
+        pending_stop_turn = False
+
+        while True:
+            if self._cancel.is_set():
+                await gateway.cancel_turn(turn_id, reason=self.stop_reason or "user")
+                return "stopped"
+
+            if not got_first_event and baseline is not None:
+                try:
+                    pos = self.runtime.cursor_pos()
+                except Exception:  # noqa: BLE001
+                    pos = None
+                if pos is not None:
+                    moved = abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16
+                    if moved:
+                        if not paused_for_takeover:
+                            paused_for_takeover = True
+                            last_pos = pos
+                            settled_since = None
+                            self.state = "paused"
+                            await self._emit("state", {"state": "paused", "reason": "mouse_takeover", "session_id": session.id})
+                        elif last_pos is not None and (abs(pos[0] - last_pos[0]) > 3 or abs(pos[1] - last_pos[1]) > 3):
+                            last_pos = pos
+                            settled_since = None
+                        elif settled_since is None:
+                            settled_since = time.monotonic()
+                        elif time.monotonic() - settled_since >= 0.7:
+                            paused_for_takeover = False
+                            baseline = pos
+                            self.state = "running"
+                            await self._emit("state", {"state": "running", "reason": "user_idle", "session_id": session.id})
+
+            try:
+                ev = await gateway.next_event(timeout=0.05)
+            except asyncio.TimeoutError:
+                continue
+
+            if ev is None:
+                raise GatewayConnectionError("Gateway connection closed mid-turn")
+
+            etype = ev.get("type")
+            ev_turn = ev.get("turn_id")
+            if ev_turn and ev_turn != turn_id:
+                continue
+
+            if etype == "turn.started":
+                continue
+
+            got_first_event = True
+            if paused_for_takeover:
+                paused_for_takeover = False
+                self.state = "running"
+                await self._emit("state", {"state": "running", "reason": "tokens_arrived", "session_id": session.id})
+
+            if etype == "thought":
+                text = str(ev.get("text") or "")
+                if text:
+                    await self._emit("thought", {"step": session.step + 1, "text": text})
+                continue
+
+            if etype == "message":
+                text = str(ev.get("text") or "")
+                if text:
+                    await self._emit("message", {"step": session.step + 1, "text": text})
+                continue
+
+            if etype == "usage":
+                usage = Usage(
+                    input_tokens=int(ev.get("input_tokens") or 0),
+                    output_tokens=int(ev.get("output_tokens") or 0),
+                    total_tokens=int(ev.get("total_tokens") or 0),
+                )
+                await self._apply_usage(session, usage)
+                if await self._budget_reached(session):
+                    await gateway.cancel_turn(turn_id, reason="budget")
+                    return "stopped"
+                continue
+
+            if etype == "interrupted":
+                await self._emit("interrupted", {"turn_id": turn_id, "reason": ev.get("reason", "interrupted")})
+                return "replan"
+
+            if etype == "turn.cancelled":
+                return "stopped" if self._cancel.is_set() else "replan"
+
+            if etype == "turn.failed":
+                err = ev.get("error") or {}
+                await self._emit(
+                    "error",
+                    {
+                        "message": str(err.get("message") or "Gateway turn failed"),
+                        "code": err.get("code", "internal"),
+                    },
+                )
+                return "error"
+
+            if etype == "error":
+                err = ev.get("error") or {}
+                await self._emit(
+                    "error",
+                    {
+                        "message": str(err.get("message") or "Gateway protocol error"),
+                        "code": err.get("code", "internal"),
+                    },
+                )
+                return "error"
+
+            if etype == "turn.completed":
+                return outcome
+
+            if etype == "action":
+                if pending_stop_turn:
+                    continue
+                action_id = str(ev.get("action_id") or "")
+                if action_id and action_id in executed_action_ids:
+                    # Idempotency on reconnect/replay (openskydive.actions.v2 §2.3).
+                    continue
+                norm_action = ev.get("action")
+                pixel_action = action_norm1000_to_pixel(norm_action, *self.runtime.size)
+                plan = ParsedPlan(
+                    action=pixel_action,
+                    thought=str(ev.get("thought") or ""),
+                    message=str(ev.get("message") or ""),
+                )
+                res_outcome = await self._handle_plan(
+                    session,
+                    None,
+                    plan,
+                    norm_action=norm_action,
+                    gateway_action_id=action_id,
+                    gateway_turn_id=turn_id,
+                    emit_thought_message=False,
+                )
+                if action_id:
+                    executed_action_ids.add(action_id)
+                if res_outcome in {"done", "stopped"}:
+                    outcome = res_outcome
+                    pending_stop_turn = True
+                    if res_outcome == "stopped":
+                        await gateway.cancel_turn(turn_id, reason=self.stop_reason or "user")
+                        return "stopped"
+                elif res_outcome == "replan":
+                    outcome = "replan"
+                    pending_stop_turn = True
+                    await gateway.cancel_turn(turn_id, reason="safety_denied")
+                    return "replan"
 
     async def _loop(self, session: SessionInfo) -> str:
         assert self._provider is not None
         provider = self._provider
+        frame_seq_local = 0
         while True:
             if self._cancel.is_set():
                 return "stopped"
@@ -384,6 +815,12 @@ class AgentEngine:
                 )
                 return "error"
             frame = await self.runtime.capture()
+            frame_seq_local += 1
+            self._prev_frame_rel = self._last_frame_rel
+            self._last_frame_seq = frame_seq_local
+            if self._recorder is not None:
+                jpeg = await asyncio.to_thread(encode_jpeg, frame, 72)
+                self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, frame_seq_local, jpeg)
             prev_screen = self._prev_frame if self.settings.temporal_context else None
             self._prev_frame = frame
             meta = dict(self.runtime.metadata())
@@ -653,34 +1090,133 @@ class AgentEngine:
         return True
 
     # ------------------------------------------------------------- action loop
-    async def _handle_plan(self, session: SessionInfo, ctx: PlanContext, plan: ParsedPlan) -> str:
+    async def _emit_auto_overlay(
+        self,
+        step_no: int,
+        action: Action,
+        norm_action: dict[str, Any],
+    ) -> None:
+        if not self.settings.auto_overlay:
+            return
+        if action.type not in {"click", "double_click", "right_click", "drag", "scroll"}:
+            return
+        if action.x is None or action.y is None:
+            return
+        ttl = min(1800, max(600, int(self.settings.annotate_ttl_ms // 2)))
+        shape = "arrow" if action.type == "drag" else "circle"
+        payload: dict[str, Any] = {
+            "step": step_no,
+            "action_type": action.type,
+            "shape": shape,
+            "x": action.x,
+            "y": action.y,
+            "to_x": action.to_x,
+            "to_y": action.to_y,
+            "norm": {
+                k: norm_action[k]
+                for k in ("x", "y", "to_x", "to_y", "path", "amount")
+                if k in norm_action
+            },
+            "label": action.label or action.describe(),
+            "ttl_ms": ttl,
+            "expires_at": time.time() + ttl / 1000.0,
+        }
+        await self._emit("auto_overlay", payload)
+
+    async def _report_gateway_result(
+        self,
+        *,
+        gateway_turn_id: str | None,
+        gateway_action_id: str | None,
+        ok: bool,
+        detail: str,
+        latency_ms: float = 0.0,
+        denied: bool = False,
+        blocked: bool = False,
+    ) -> None:
+        if self._gateway is None or not gateway_turn_id or not gateway_action_id:
+            return
+        try:
+            await self._gateway.send_action_result(
+                turn_id=gateway_turn_id,
+                action_id=gateway_action_id,
+                ok=ok,
+                detail=detail,
+                latency_ms=latency_ms,
+                denied=denied,
+                blocked=blocked,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("failed to report action.result to gateway", exc_info=True)
+
+    async def _handle_plan(
+        self,
+        session: SessionInfo,
+        ctx: PlanContext | None,
+        plan: ParsedPlan,
+        *,
+        norm_action: dict[str, Any] | None = None,
+        gateway_action_id: str | None = None,
+        gateway_turn_id: str | None = None,
+        emit_thought_message: bool = True,
+    ) -> str:
         action = plan.action
+        canonical_action = norm_action
+        if canonical_action is None:
+            try:
+                canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
+            except Exception:  # noqa: BLE001
+                canonical_action = action.to_dict()
+
         session.step += 1
         step_no = session.step
-        if plan.thought:
-            await self._emit("thought", {"step": step_no, "text": plan.thought})
-        if plan.message:
-            await self._emit("message", {"step": step_no, "text": plan.message})
+        if emit_thought_message:
+            if plan.thought:
+                await self._emit("thought", {"step": step_no, "text": plan.thought})
+            if plan.message:
+                await self._emit("message", {"step": step_no, "text": plan.message})
 
         if action.type == "done":
             summary = action.text or plan.message or "Task complete."
             session.history.append(
                 {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary}
             )
-            # Apply any usage reported with this final model turn before closing,
-            # so token accounting and the local budget guard see the last turn too.
             if self._provider is not None and self._provider.last_usage:
                 await self._apply_usage(session, self._provider.last_usage)
                 self._provider.last_usage = Usage()
             if await self._budget_reached(session):
                 return "stopped"
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message})
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id,
+                gateway_action_id=gateway_action_id,
+                ok=True,
+                detail=summary,
+            )
+            if self._recorder is not None:
+                self._recorder.record_step(
+                    step=step_no,
+                    frame_seq=self._last_frame_seq,
+                    frame_rel=self._last_frame_rel,
+                    prev_frame_rel=self._prev_frame_rel,
+                    action_norm1000=canonical_action,
+                    thought=plan.thought,
+                    message=plan.message,
+                    ok=True,
+                    detail=summary,
+                )
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message})
             await self._emit("done", {"step": step_no, "session_id": session.id, "text": summary})
             return "done"
 
         if action.type == "ask":
             question = action.text or "The agent needs more information to continue."
             session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": "Waiting for user reply."})
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id,
+                gateway_action_id=gateway_action_id,
+                ok=True,
+                detail="Waiting for user reply.",
+            )
             self.state = "waiting_user"
             self._ask_event.clear()
             await self._emit("state", {"state": "waiting_user", "session_id": session.id})
@@ -690,8 +1226,15 @@ class AgentEngine:
             return "replan"
 
         if action.type == "noop":
-            session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": action.text or "noop"})
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": action.text or "No-op", "thought": plan.thought, "message": plan.message})
+            detail = action.text or "No-op"
+            session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": detail})
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id,
+                gateway_action_id=gateway_action_id,
+                ok=True,
+                detail=detail,
+            )
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message})
             return "continue"
 
         # ---- Safety review ------------------------------------------------
@@ -715,11 +1258,17 @@ class AgentEngine:
             recent_history=session.history[-6:],
             active_window=active_window,
         )
+        safety_summary = {
+            "decision": verdict.decision,
+            "category": verdict.category,
+            "reason": verdict.reason,
+        }
         await self._emit(
             "safety",
             {
                 "step": step_no,
                 "action": action.to_dict(),
+                "norm_action": canonical_action,
                 "describe": action.describe(),
                 "decision": verdict.decision,
                 "category": verdict.category,
@@ -730,12 +1279,40 @@ class AgentEngine:
         if verdict.decision == "block":
             detail = f"Blocked by the safety layer: {verdict.reason}"
             session.history.append({"step": step_no, "kind": "denied", "action": action.to_dict(), "describe": action.describe(), "ok": False, "detail": detail})
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message})
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id,
+                gateway_action_id=gateway_action_id,
+                ok=False,
+                detail=detail,
+                blocked=True,
+                denied=True,
+            )
+            if self._recorder is not None:
+                self._recorder.record_step(
+                    step=step_no,
+                    frame_seq=self._last_frame_seq,
+                    frame_rel=self._last_frame_rel,
+                    prev_frame_rel=self._prev_frame_rel,
+                    action_norm1000=canonical_action,
+                    thought=plan.thought,
+                    message=plan.message,
+                    ok=False,
+                    detail=detail,
+                    safety=safety_summary,
+                )
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message})
             return "replan"
 
         if verdict.decision == "confirm":
             approved = await self._ask_confirmation(session, step_no, action, verdict, plan, trace)
             if approved is None:
+                await self._report_gateway_result(
+                    gateway_turn_id=gateway_turn_id,
+                    gateway_action_id=gateway_action_id,
+                    ok=False,
+                    detail="Session stopped while awaiting confirmation.",
+                    denied=True,
+                )
                 return "stopped"
             await self._emit(
                 "confirm_result",
@@ -744,8 +1321,31 @@ class AgentEngine:
             if not approved:
                 detail = "User denied this action."
                 session.history.append({"step": step_no, "kind": "denied", "action": action.to_dict(), "describe": action.describe(), "ok": False, "detail": detail})
-                await self._emit("action", {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
+                await self._report_gateway_result(
+                    gateway_turn_id=gateway_turn_id,
+                    gateway_action_id=gateway_action_id,
+                    ok=False,
+                    detail=detail,
+                    denied=True,
+                )
+                if self._recorder is not None:
+                    self._recorder.record_step(
+                        step=step_no,
+                        frame_seq=self._last_frame_seq,
+                        frame_rel=self._last_frame_rel,
+                        prev_frame_rel=self._prev_frame_rel,
+                        action_norm1000=canonical_action,
+                        thought=plan.thought,
+                        message=plan.message,
+                        ok=False,
+                        detail=detail,
+                        safety=safety_summary,
+                    )
+                await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
                 return "replan"
+
+        # ---- Auto-derived overlay -----------------------------------------
+        await self._emit_auto_overlay(step_no, action, canonical_action)
 
         # ---- Execute ------------------------------------------------------
         started = time.perf_counter()
@@ -764,11 +1364,34 @@ class AgentEngine:
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
 
         session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": result.ok, "detail": result.detail})
+        await self._report_gateway_result(
+            gateway_turn_id=gateway_turn_id,
+            gateway_action_id=gateway_action_id,
+            ok=result.ok,
+            detail=result.detail,
+            latency_ms=latency_ms,
+        )
+        if self._recorder is not None:
+            self._recorder.record_step(
+                step=step_no,
+                frame_seq=self._last_frame_seq,
+                frame_rel=self._last_frame_rel,
+                prev_frame_rel=self._prev_frame_rel,
+                action_norm1000=canonical_action,
+                thought=plan.thought,
+                message=plan.message,
+                ok=result.ok,
+                detail=result.detail,
+                latency_ms=latency_ms,
+                safety=safety_summary,
+                interrupted=result.cancelled or self._cancel.is_set(),
+            )
         await self._emit(
             "action",
             {
                 "step": step_no,
                 "action": action.to_dict(),
+                "norm_action": canonical_action,
                 "describe": action.describe(),
                 "ok": result.ok,
                 "detail": result.detail,
@@ -782,6 +1405,7 @@ class AgentEngine:
             ttl = action.ttl_ms or self.settings.annotate_ttl_ms
             annotation = action.to_dict()
             annotation["ttl_ms"] = ttl
+            annotation["norm"] = {k: canonical_action[k] for k in ("x", "y", "to_x", "to_y") if k in canonical_action}
             await self._emit("annotation", {"step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0})
 
         if result.cancelled or self._cancel.is_set():

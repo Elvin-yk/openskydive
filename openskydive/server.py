@@ -18,7 +18,9 @@ from .actions import Action, normalize_action
 from .agent import AgentEngine, BusyError
 from .backends import Runtime, create_runtime
 from .backends.base import encode_jpeg
+from .client import list_recordings
 from .config import Settings, db_path, load_settings, save_settings
+from .gateway import GatewayServer, build_default_registry, mount_gateway
 from .store import Store
 
 logger = logging.getLogger("openskydive.server")
@@ -39,8 +41,18 @@ def _parse_bool(value: Any, default: bool = False) -> bool:
     return bool(value)
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def _host_only(netloc: str) -> str:
+    if netloc.startswith("["):
+        end = netloc.find("]")
+        return netloc[: end + 1] if end != -1 else netloc
+    return netloc.split(":", 1)[0]
+
+
 def _same_origin_ok(request: web.Request) -> bool:
-    """Reject cross-site browser requests while allowing non-browser local clients."""
+    """Reject cross-site browser requests while allowing local loopback shells."""
     site = request.headers.get("Sec-Fetch-Site")
     if site and site.strip().lower() == "cross-site":
         return False
@@ -54,7 +66,10 @@ def _same_origin_ok(request: web.Request) -> bool:
         host = request.host.lower()
     except Exception:  # noqa: BLE001
         return False
-    return origin_netloc == host
+    if origin_netloc == host:
+        return True
+    # Allow local Electron / Vite dev shells on loopback ports when server is on loopback.
+    return _host_only(origin_netloc) in _LOOPBACK_HOSTS and _host_only(host) in _LOOPBACK_HOSTS
 
 
 async def _read_json_object(request: web.Request) -> tuple[dict[str, Any] | None, web.Response | None]:
@@ -187,6 +202,8 @@ def create_app(
     engine: AgentEngine | None = None,
     mode: str | None = None,
     persist_settings: bool = True,
+    embed_gateway: bool = False,
+    gateway_auth_tokens: set[str] | None = None,
 ) -> web.Application:
     settings = settings or load_settings()
     if runtime is None:
@@ -208,7 +225,20 @@ def create_app(
     async def origin_guard(request: web.Request, handler):
         if not _same_origin_ok(request):
             return web.json_response({"error": "Cross-origin request rejected"}, status=403)
-        return await handler(request)
+        origin = request.headers.get("Origin")
+        if request.method == "OPTIONS" and origin:
+            return web.Response(
+                status=204,
+                headers={
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+                },
+            )
+        resp = await handler(request)
+        if origin and isinstance(resp, web.StreamResponse) and not isinstance(resp, web.WebSocketResponse):
+            resp.headers["Access-Control-Allow-Origin"] = origin
+        return resp
 
     app = web.Application(client_max_size=16 * 1024 * 1024, middlewares=[origin_guard])
 
@@ -410,7 +440,23 @@ def create_app(
         return web.Response(body=ctx.latest_frame, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     async def api_health(request: web.Request) -> web.Response:
-        return web.json_response({"ok": True, "version": __version__})
+        return web.json_response({"ok": True, "version": __version__, "gateway_mode": engine.using_gateway})
+
+    async def api_recording_toggle(request: web.Request) -> web.Response:
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
+        enabled = _parse_bool(body.get("enabled"), not settings.record_trajectory)
+        settings.record_trajectory = enabled
+        if persist_settings:
+            save_settings(settings)
+        data = settings.public_dict()
+        await hub.publish({"type": "settings", "data": data})
+        return web.json_response({"ok": True, "recording": enabled})
+
+    async def api_recordings_list(request: web.Request) -> web.Response:
+        return web.json_response({"recordings": list_recordings()})
 
     # --------------------------------------------------------------- websocket
     async def ws_handler(request: web.Request) -> web.StreamResponse:
@@ -517,17 +563,21 @@ def create_app(
             # Background-listening indicator from the console; metered visually in the UI.
             await hub.publish({"type": "voice_state", "data": {"state": msg.get("state"), "client": True}})
             return
+        if mtype == "recording":
+            enabled = _parse_bool(msg.get("enabled"), not settings.record_trajectory)
+            settings.record_trajectory = enabled
+            if persist_settings:
+                save_settings(settings)
+            await hub.publish({"type": "settings", "data": settings.public_dict()})
+            return
+        if mtype == "audio_end":
+            await engine.end_audio()
+            return
         client.enqueue({"type": "error", "message": f"Unknown message type: {mtype}"})
 
     async def _handle_ws_audio(data: bytes) -> None:
-        # Real-time audio pipeline hook. When a realtime omni provider is connected,
-        # PCM16 chunks are forwarded by the realtime session (see providers/realtime.py).
-        realtime = getattr(engine, "realtime", None)
-        if realtime is not None:
-            try:
-                await realtime.send_audio(data)
-            except Exception:  # noqa: BLE001
-                logger.debug("realtime audio forwarding failed", exc_info=True)
+        # Real-time audio pipeline hook: forwards PCM16 16k mono to gateway or realtime session.
+        await engine.send_audio(data)
 
     # -------------------------------------------------------- background loops
     async def frame_loop() -> None:
@@ -651,8 +701,13 @@ def create_app(
     app.router.add_post("/api/memories", api_memories_add)
     app.router.add_delete("/api/memories/{memory_id}", api_memory_delete)
     app.router.add_delete("/api/memories", api_memories_clear)
+    app.router.add_get("/api/recordings", api_recordings_list)
+    app.router.add_post("/api/recording", api_recording_toggle)
     app.router.add_get("/api/frame.jpg", api_frame)
     app.router.add_get("/ws", ws_handler)
+    if embed_gateway:
+        gw_registry = build_default_registry(settings)
+        mount_gateway(app, GatewayServer(gw_registry, auth_tokens=gateway_auth_tokens))
     if WEB_DIR.exists():
         app.router.add_static("/static", str(WEB_DIR), name="static")
     app.on_startup.append(on_startup)

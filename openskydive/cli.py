@@ -18,15 +18,16 @@ from .store import Store
 
 
 def _add_common_provider_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "mock"], help="Model provider")
+    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "deepseek", "mock"], help="Model provider")
     p.add_argument("--model", help="Model name (overrides saved settings for this run)")
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
+    p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
     p.add_argument("--policy", choices=["strict", "balanced", "permissive"], help="Safety confirmation policy")
     p.add_argument("--fps", type=int, help="Screen stream frames per second (1-15)")
 
 
 def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
-    for attr in ("provider", "model", "base_url", "policy", "fps"):
+    for attr in ("provider", "model", "base_url", "api_key", "policy", "fps"):
         val = getattr(args, attr, None)
         if val is not None:
             setattr(settings, attr, val)
@@ -275,6 +276,93 @@ async def _run_bench(args: argparse.Namespace) -> int:
     return 0 if summary["successes"] == summary["runs"] else 1
 
 
+async def _run_gateway(args: argparse.Namespace) -> int:
+    from aiohttp import web
+    from .gateway import create_gateway_app
+
+    settings = load_settings()
+    if args.demo:
+        settings.provider = "mock"
+    _apply_overrides(settings, args)
+    tokens = {args.token.strip()} if getattr(args, "token", None) and args.token.strip() else set()
+    app = create_gateway_app(settings, auth_tokens=tokens)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, args.host, args.port)
+    await site.start()
+    ws_url = f"ws://{args.host}:{args.port}/gateway/v1/ws"
+    print(f"OpenSkydive Gateway {__version__} listening on {ws_url}")
+    print(f"  backend route   : {settings.provider} ({settings.effective_model})")
+    print(f"  auth            : {'Bearer token required' if tokens else 'open (local dev)'}")
+    print("  press Ctrl+C to stop")
+    try:
+        await asyncio.Event().wait()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        await runner.cleanup()
+    return 0
+
+
+async def _run_daemon(args: argparse.Namespace) -> int:
+    from aiohttp import web
+    from .server import create_app
+
+    settings = load_settings()
+    if args.demo and not getattr(args, "provider", None):
+        settings.provider = "mock"
+    if args.demo:
+        settings.cursor_speed = 0
+    _apply_overrides(settings, args)
+
+    embedded = bool(getattr(args, "embedded_gateway", False))
+    gw_url = (getattr(args, "gateway_url", "") or "").strip()
+    if not gw_url and embedded:
+        gw_url = f"ws://{args.host}:{args.port}/gateway/v1/ws"
+    if gw_url:
+        settings.gateway_url = gw_url
+    if getattr(args, "gateway_token", None):
+        settings.gateway_token = args.gateway_token.strip()
+    if getattr(args, "profile", None):
+        settings.gateway_profile = args.profile.strip()
+    if getattr(args, "record", False):
+        settings.record_trajectory = True
+    if getattr(args, "realtime", False):
+        settings.realtime = True
+
+    mode = "virtual" if args.demo else "real"
+    runtime = create_runtime(mode)
+    store = Store(db_path())
+    tokens = {settings.gateway_token} if embedded and settings.gateway_token else set()
+    app = create_app(
+        settings,
+        runtime=runtime,
+        store=store,
+        persist_settings=not args.demo,
+        embed_gateway=embedded,
+        gateway_auth_tokens=tokens,
+    )
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, args.host, args.port)
+    await site.start()
+    url = f"http://{args.host}:{args.port}"
+    print(f"OpenSkydive Client Daemon {__version__} ({mode}) listening on {url}")
+    print(f"  gateway_url     : {settings.gateway_url or '(direct local provider)'}")
+    print(f"  embedded_gateway: {embedded}")
+    print(f"  realtime_stream : {settings.realtime}")
+    print(f"  auto_overlay    : {settings.auto_overlay}")
+    print(f"  recording       : {settings.record_trajectory}")
+    print("  press Ctrl+C to stop")
+    try:
+        await asyncio.Event().wait()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        await runner.cleanup()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="openskydive", description="Open-source real-time computer-use agent for your desktop.")
     parser.add_argument("--version", action="version", version=f"openskydive {__version__}")
@@ -311,6 +399,25 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--model")
     bench.add_argument("--base-url")
 
+    gw = sub.add_parser("gateway", help="Run the standalone openskydive.gateway.v1 inference gateway")
+    gw.add_argument("--demo", action="store_true", help="Serve the scripted mock adapter (no API key)")
+    gw.add_argument("--host", default="127.0.0.1")
+    gw.add_argument("--port", type=int, default=8780)
+    gw.add_argument("--token", default="", help="Optional Bearer token required by clients")
+    _add_common_provider_args(gw)
+
+    daemon = sub.add_parser("daemon", help="Run the decoupled desktop client daemon for the Electron HUD shell")
+    daemon.add_argument("--demo", action="store_true", help="Run against the virtual demo desktop")
+    daemon.add_argument("--host", default="127.0.0.1")
+    daemon.add_argument("--port", type=int, default=8765)
+    daemon.add_argument("--gateway-url", default="", help="Inference gateway WSS URL (e.g. ws://127.0.0.1:8780/gateway/v1/ws)")
+    daemon.add_argument("--gateway-token", default="", help="Bearer token for the inference gateway")
+    daemon.add_argument("--profile", default="auto", help="Opaque gateway routing profile")
+    daemon.add_argument("--embedded-gateway", action="store_true", help="Mount a local /gateway/v1/ws on this same port for one-command demos")
+    daemon.add_argument("--realtime", action="store_true", help="Enable continuous background frame streaming + realtime audio/interruption mode")
+    daemon.add_argument("--record", action="store_true", help="Enable opt-in norm1000 trajectory recording")
+    _add_common_provider_args(daemon)
+
     version = sub.add_parser("version", help="Print version")
     version.set_defaults(command="version")
     return parser
@@ -341,6 +448,16 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "run":
         try:
             return asyncio.run(_run_headless(args))
+        except KeyboardInterrupt:
+            return 130
+    if cmd == "gateway":
+        try:
+            return asyncio.run(_run_gateway(args))
+        except KeyboardInterrupt:
+            return 130
+    if cmd == "daemon":
+        try:
+            return asyncio.run(_run_daemon(args))
         except KeyboardInterrupt:
             return 130
     if cmd in {"serve", "demo"}:

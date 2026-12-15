@@ -139,6 +139,13 @@ class ScreenOverlay:
             set_long.restype = wintypes.LONG
             ex = get_long(hwnd, GWL_EXSTYLE)
             set_long(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+            # Exclude the overlay window from desktop capture (openskydive.vision.v1 §1.3).
+            WDA_EXCLUDEFROMCAPTURE = 0x00000011
+            set_affinity = getattr(user32, "SetWindowDisplayAffinity", None)
+            if set_affinity is not None:
+                set_affinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+                set_affinity.restype = wintypes.BOOL
+                set_affinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
         except Exception:  # noqa: BLE001
             pass
 

@@ -33,6 +33,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "GEMINI_API_KEY",
         "label": "Google Gemini",
     },
+    "deepseek": {
+        "model": "deepseek-chat",
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "label": "DeepSeek (simulated realtime)",
+    },
     "mock": {
         "model": "mock-scripted",
         "base_url": "",
@@ -89,6 +95,12 @@ class Settings:
     realtime: bool = False  # use a streaming omni model (audio + video) when available
     temporal_context: bool = False  # send previous observation alongside current (two-frame temporal input)
     budget_tokens: int = 0  # 0 = unlimited; local usage guard-rail
+    # Decoupled gateway client & demo controls ------------------------------
+    gateway_url: str = ""  # e.g. ws://127.0.0.1:8780/gateway/v1/ws (empty = legacy direct provider)
+    gateway_token: str = ""
+    gateway_profile: str = "auto"
+    auto_overlay: bool = True  # derive overlay highlights automatically from action coordinates
+    record_trajectory: bool = False  # opt-in local norm1000 trajectory recording (off by default)
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -111,6 +123,11 @@ class Settings:
         self.realtime = _safe_bool(self.realtime)
         self.temporal_context = _safe_bool(self.temporal_context)
         self.budget_tokens = max(0, _safe_int(self.budget_tokens or 0, 0))
+        self.gateway_url = str(self.gateway_url or "").strip()
+        self.gateway_token = str(self.gateway_token or "").strip()
+        self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
+        self.auto_overlay = _safe_bool(self.auto_overlay)
+        self.record_trajectory = _safe_bool(self.record_trajectory)
 
     # ------------------------------------------------------------------ resolve
     @property
@@ -140,6 +157,8 @@ class Settings:
         """Serializable view safe to send to the browser (API key masked)."""
         data = asdict(self)
         data["api_key"] = ""
+        data["gateway_token"] = ""
+        data["has_gateway_token"] = bool(self.gateway_token.strip())
         effective_key = self.effective_api_key
         data["has_api_key"] = bool(effective_key)
         data["api_key_source"] = (
@@ -171,8 +190,8 @@ class Settings:
             else:
                 value = str(value)
                 stripped = value.strip()
-                if key == "api_key" and stripped and set(stripped) <= {"*", "•"}:
-                    # Masked value echoed back from the UI: keep the existing key.
+                if key in {"api_key", "gateway_token"} and stripped and set(stripped) <= {"*", "•"}:
+                    # Masked value echoed back from the UI: keep the existing secret.
                     continue
             setattr(self, key, value)
         self.normalize()
