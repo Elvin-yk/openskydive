@@ -95,13 +95,14 @@ def test_press_chord_presses_and_releases_in_order(monkeypatch):
     rt = make_runtime()
     rt._press_chord_win("ctrl+shift+s")
     flat = [item for call in calls for item in call]
+    scan = lambda vk: int(real._user32.MapVirtualKeyW(vk, 0))
     assert flat == [
-        ("key", 0x11, 0, 0),
-        ("key", 0x10, 0, 0),
-        ("key", 0x53, 0, 0),
-        ("key", 0x53, 0, real.KEYEVENTF_KEYUP),
-        ("key", 0x10, 0, real.KEYEVENTF_KEYUP),
-        ("key", 0x11, 0, real.KEYEVENTF_KEYUP),
+        ("key", 0x11, scan(0x11), 0),
+        ("key", 0x10, scan(0x10), 0),
+        ("key", 0x53, scan(0x53), 0),
+        ("key", 0x53, scan(0x53), real.KEYEVENTF_KEYUP),
+        ("key", 0x10, scan(0x10), real.KEYEVENTF_KEYUP),
+        ("key", 0x11, scan(0x11), real.KEYEVENTF_KEYUP),
     ]
 
 
@@ -124,9 +125,10 @@ def test_type_win_unicode_bmp_and_surrogate_pairs(monkeypatch):
     flat = [item for call in calls for item in call]
     scans = [item[2] for item in flat if item[0] == "key" and item[1] == 0]
     assert scans == [65, 65, 0x4E2D, 0x4E2D, 0xD83D, 0xD83D, 0xDE00, 0xDE00]
+    enter_scan = int(real._user32.MapVirtualKeyW(0x0D, 0))
     assert flat[-2:] == [
-        ("key", 0x0D, 0, 0),
-        ("key", 0x0D, 0, real.KEYEVENTF_KEYUP),
+        ("key", 0x0D, enter_scan, 0),
+        ("key", 0x0D, enter_scan, real.KEYEVENTF_KEYUP),
     ]
 
 
