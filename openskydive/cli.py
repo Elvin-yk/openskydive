@@ -18,7 +18,7 @@ from .store import Store
 
 
 def _add_common_provider_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "deepseek", "local-omni", "mock"], help="Model provider")
+    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "deepseek", "local-omni", "sglang", "mock"], help="Model provider")
     p.add_argument("--model", help="Model name (overrides saved settings for this run)")
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
     p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
@@ -305,10 +305,19 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_OMNI_MAX_PIXELS"] = str(args.image_max_pixels)
     if getattr(args, "kv_mode", None):
         os.environ["OPENSKYDIVE_OMNI_KV_MODE"] = args.kv_mode
+        if args.kv_mode in {"auto", "stateful", "single"}:
+            os.environ["OPENSKYDIVE_SGLANG_KV_MODE"] = args.kv_mode
+        elif args.kv_mode in {"prefix", "stateless"}:
+            os.environ["OPENSKYDIVE_SGLANG_KV_MODE"] = "single"
     if getattr(args, "max_kv_turns", None):
         os.environ["OPENSKYDIVE_OMNI_MAX_KV_TURNS"] = str(args.max_kv_turns)
+        os.environ["OPENSKYDIVE_SGLANG_MAX_TURNS"] = str(args.max_kv_turns)
     if getattr(args, "swa_window", None):
         os.environ["OPENSKYDIVE_OMNI_SWA_WINDOW"] = str(args.swa_window)
+    if getattr(args, "sglang_format", None):
+        os.environ["OPENSKYDIVE_SGLANG_FORMAT"] = args.sglang_format
+    if getattr(args, "sglang_constrained", False):
+        os.environ["OPENSKYDIVE_SGLANG_CONSTRAINED"] = "1"
 
     registry = build_default_registry(settings)
     if getattr(args, "preload", False):
@@ -334,6 +343,14 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         print(
             f"  kv cache        : {os.environ.get('OPENSKYDIVE_OMNI_KV_MODE', 'auto')} "
             f"(max_turns={os.environ.get('OPENSKYDIVE_OMNI_MAX_KV_TURNS', '4')})"
+        )
+    elif settings.provider == "sglang":
+        print(f"  sglang url      : {settings.effective_base_url}")
+        print(
+            f"  sglang mode     : format={os.environ.get('OPENSKYDIVE_SGLANG_FORMAT', 'compact')}, "
+            f"kv={os.environ.get('OPENSKYDIVE_SGLANG_KV_MODE', 'auto')} "
+            f"(max_turns={os.environ.get('OPENSKYDIVE_SGLANG_MAX_TURNS', '4')}), "
+            f"constrained={os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}"
         )
     print(f"  auth            : {'Bearer token required' if tokens else 'open (local dev)'}")
     print("  press Ctrl+C to stop")
@@ -456,12 +473,14 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--image-max-pixels", type=int, default=None, help="Max vision encoder pixels (default 262144)")
     gw.add_argument(
         "--kv-mode",
-        choices=["auto", "stateful", "prefix", "stateless"],
+        choices=["auto", "stateful", "prefix", "single", "stateless"],
         default=None,
-        help="KV cache mode for --provider local-omni (default: auto -> stateful for compact, prefix for JSON v2)",
+        help="KV cache mode for local-omni / sglang (default: auto)",
     )
-    gw.add_argument("--max-kv-turns", type=int, default=None, help="Max visual turns in session KV before clean rebase (default 4)")
+    gw.add_argument("--max-kv-turns", type=int, default=None, help="Max visual turns in session KV/Radix before rebase (default 4)")
     gw.add_argument("--swa-window", type=int, default=None, help="Optional hybrid sliding-window attention size for local-omni")
+    gw.add_argument("--sglang-format", choices=["compact", "json"], default=None, help="Output format for --provider sglang (default: compact)")
+    gw.add_argument("--sglang-constrained", action="store_true", help="Enable XGrammar regex/json_schema constrained decoding for --provider sglang")
     gw.add_argument("--preload", action="store_true", help="Load local model onto GPU at startup before accepting clients")
     _add_common_provider_args(gw)
 

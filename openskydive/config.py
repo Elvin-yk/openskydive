@@ -45,6 +45,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "",
         "label": "Local Qwen2.5-Omni 4-bit (GPU)",
     },
+    "sglang": {
+        "model": "local-omni",
+        "base_url": "http://127.0.0.1:30000/v1",
+        "api_key_env": "SGLANG_API_KEY",
+        "label": "SGLang (RadixAttention realtime)",
+    },
     "mock": {
         "model": "mock-scripted",
         "base_url": "",
@@ -89,9 +95,11 @@ class Settings:
     fps: int = 4
     max_steps: int = 40
     step_delay_ms: int = 120
-    cursor_speed: int = 1800  # pixels per second; 0 = instant
+    cursor_speed: int = 0  # pixels per second; 0 = instant teleport + restore (overlay animates)
     annotate_ttl_ms: int = 4000
     takeover_guard: bool = True
+    focus_guard: bool = True  # block typing/keys into OpenSkydive's own console window
+    focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     voice_lang: str = ""
     # Skydive-parity features ------------------------------------------------
     custom_instructions: str = ""
@@ -130,6 +138,8 @@ class Settings:
         self.cursor_speed = max(0, min(20000, _safe_int(self.cursor_speed or 0, 0)))
         self.annotate_ttl_ms = max(500, min(60000, _safe_int(self.annotate_ttl_ms or 4000, 4000)))
         self.takeover_guard = _safe_bool(self.takeover_guard)
+        self.focus_guard = _safe_bool(self.focus_guard)
+        self.focus_guard_windows = str(self.focus_guard_windows or "").strip()
         if not isinstance(self.monitor, str) or self.monitor not in {"auto", "off"}:
             self.monitor = "auto"
         self.memory_enabled = _safe_bool(self.memory_enabled)

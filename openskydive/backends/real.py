@@ -59,6 +59,26 @@ if IS_WIN:
     class HARDWAREINPUT(ctypes.Structure):
         _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
 
+    class MSLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("pt", wintypes.POINT),
+            ("mouseData", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    WH_MOUSE_LL = 14
+    LLMHF_INJECTED = 0x00000001
+    LLMHF_LOWER_IL_INJECTED = 0x00000002
+    WM_QUIT = 0x0012
+    WM_MOUSEMOVE = 0x0200
+    WM_LBUTTONDOWN = 0x0201
+    WM_RBUTTONDOWN = 0x0204
+    WM_MBUTTONDOWN = 0x0207
+    WM_MOUSEWHEEL = 0x020A
+    _HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
     class _INPUTUNION(ctypes.Union):
         _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
 
@@ -85,6 +105,19 @@ if IS_WIN:
     _user32.GetWindowTextLengthW.restype = ctypes.c_int
     _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     _user32.GetWindowTextW.restype = ctypes.c_int
+    _user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+    _user32.SetWindowsHookExW.restype = wintypes.HANDLE
+    _user32.UnhookWindowsHookEx.argtypes = [wintypes.HANDLE]
+    _user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+    _user32.CallNextHookEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+    _user32.CallNextHookEx.restype = ctypes.c_ssize_t
+    _user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    _user32.GetMessageW.restype = wintypes.BOOL
+    _user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _user32.PostThreadMessageW.restype = wintypes.BOOL
+    _kernel32 = ctypes.windll.kernel32
+    _kernel32.GetCurrentThreadId.argtypes = []
+    _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
     MOUSEEVENTF_LEFTDOWN = 0x0002
     MOUSEEVENTF_LEFTUP = 0x0004
@@ -220,8 +253,110 @@ def _enable_dpi_awareness() -> None:
         pass
 
 
+class _MouseTakeoverError(RuntimeError):
+    """Raised when the physical user moves or presses the mouse during injection."""
+
+
+class _PhysicalMouseHook:
+    """Low-level Windows mouse hook distinguishing hardware input from LLMHF_INJECTED."""
+
+    def __init__(self, move_deadzone: int = 6) -> None:
+        self._deadzone = max(1, int(move_deadzone))
+        self.seq = 0
+        self.last_pos: tuple[int, int] | None = None
+        self.active = False
+        self._anchor: tuple[int, int] | None = None
+        self._thread: threading.Thread | None = None
+        self._thread_id: int | None = None
+        self._ready = threading.Event()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def start(self) -> bool:
+        if not IS_WIN:
+            return False
+        with self._lock:
+            if self._closed:
+                return False
+            if self._thread is not None and self._thread.is_alive():
+                return self.active
+            self._ready.clear()
+            self._thread = threading.Thread(
+                target=self._run,
+                name="openskydive-mouse-hook",
+                daemon=True,
+            )
+            self._thread.start()
+        self._ready.wait(timeout=0.5)
+        return self.active
+
+    def _run(self) -> None:
+        hhook = None
+        try:
+            self._thread_id = int(_kernel32.GetCurrentThreadId())
+
+            def _proc(n_code: int, w_param: int, l_param: int) -> int:
+                if n_code == 0 and l_param:
+                    try:
+                        ms = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                        # Ignore events injected by OpenSkydive SendInput / SetCursorPos.
+                        if not (int(ms.flags) & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)):
+                            pos = (int(ms.pt.x), int(ms.pt.y))
+                            if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL):
+                                self.seq += 1
+                                self.last_pos = pos
+                                self._anchor = pos
+                            elif w_param == WM_MOUSEMOVE:
+                                if self._anchor is None:
+                                    self._anchor = pos
+                                    self.last_pos = pos
+                                elif (
+                                    abs(pos[0] - self._anchor[0]) >= self._deadzone
+                                    or abs(pos[1] - self._anchor[1]) >= self._deadzone
+                                ):
+                                    self.seq += 1
+                                    self.last_pos = pos
+                                    self._anchor = pos
+                    except Exception:  # noqa: BLE001
+                        pass
+                return int(_user32.CallNextHookEx(hhook, n_code, w_param, l_param))
+
+            cb = _HOOKPROC(_proc)
+            hhook = _user32.SetWindowsHookExW(WH_MOUSE_LL, cb, None, 0)
+            if not hhook:
+                self.active = False
+                self._ready.set()
+                return
+            self.active = True
+            self._ready.set()
+            msg = wintypes.MSG()
+            while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                pass
+        except Exception:  # noqa: BLE001
+            self.active = False
+            self._ready.set()
+        finally:
+            self.active = False
+            if hhook:
+                try:
+                    _user32.UnhookWindowsHookEx(hhook)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            tid = self._thread_id
+        if IS_WIN and tid:
+            try:
+                _user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 class RealRuntime(Runtime):
     mode = "real"
+    supports_takeover_abort = True
 
     def __init__(self) -> None:
         _enable_dpi_awareness()
@@ -230,6 +365,8 @@ class RealRuntime(Runtime):
         self._overlay_lock = threading.Lock()
         self._size = self._detect_size()
         self._esc_stop: threading.Event | None = None
+        self._mouse_hook: _PhysicalMouseHook | None = None
+        self._mouse_hook_lock = threading.Lock()
 
     # ------------------------------------------------------------------ basics
     def _detect_size(self) -> tuple[int, int]:
@@ -352,10 +489,29 @@ class RealRuntime(Runtime):
         )
 
     # ----------------------------------------------------------------- execute
-    async def execute(self, action: Action, *, cursor_speed: int = 1800, annotate_ttl_ms: int = 4000) -> ActionResult:
-        return await asyncio.to_thread(self._execute_sync, action, cursor_speed, annotate_ttl_ms)
+    async def execute(
+        self,
+        action: Action,
+        *,
+        cursor_speed: int = 1800,
+        annotate_ttl_ms: int = 4000,
+        takeover_guard: bool = False,
+    ) -> ActionResult:
+        return await asyncio.to_thread(
+            self._execute_sync,
+            action,
+            cursor_speed,
+            annotate_ttl_ms,
+            takeover_guard,
+        )
 
-    def _execute_sync(self, action: Action, cursor_speed: int, annotate_ttl_ms: int) -> ActionResult:
+    def _execute_sync(
+        self,
+        action: Action,
+        cursor_speed: int,
+        annotate_ttl_ms: int,
+        takeover_guard: bool = False,
+    ) -> ActionResult:
         t = action.type
         if t == "annotate":
             overlay = self._get_overlay()
@@ -367,7 +523,7 @@ class RealRuntime(Runtime):
         if t == "wait":
             return ActionResult(True, "Waited.")
         if IS_WIN:
-            return self._execute_windows(action, cursor_speed)
+            return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard)
         if IS_MAC:
             return self._execute_mac(action, cursor_speed)
         return self._execute_linux(action, cursor_speed)
@@ -379,13 +535,98 @@ class RealRuntime(Runtime):
             return (int(pt.x), int(pt.y))
         return None
 
+    def _mouse_button_down_win(self) -> bool:
+        fn = getattr(_user32, "GetAsyncKeyState", None)
+        if fn is None:
+            return False
+        for vk in (0x01, 0x02, 0x04):  # VK_LBUTTON, VK_RBUTTON, VK_MBUTTON
+            try:
+                if int(fn(vk)) & 0x8000:
+                    return True
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
     def cursor_pos(self) -> tuple[int, int] | None:
         if IS_WIN:
             return self._cursor_pos_win()
         return None
 
-    def _move_to_win(self, x: int, y: int, speed: int) -> None:
+    def mouse_button_down(self) -> bool:
+        if IS_WIN:
+            return self._mouse_button_down_win()
+        return False
+
+    def physical_mouse_seq(self) -> int:
+        if not IS_WIN:
+            return 0
+        # Guard against tests constructing RealRuntime via object.__new__ or patching _user32.
+        lock = getattr(self, "_mouse_hook_lock", None)
+        if lock is None or not hasattr(_user32, "SetWindowsHookExW"):
+            return 0
+        hook = getattr(self, "_mouse_hook", None)
+        if hook is None:
+            with lock:
+                hook = getattr(self, "_mouse_hook", None)
+                if hook is None:
+                    hook = _PhysicalMouseHook()
+                    hook.start()
+                    self._mouse_hook = hook
+        return int(hook.seq) if hook.active else 0
+
+    def foreground_window_title(self) -> str:
+        if IS_WIN:
+            try:
+                hwnd = _user32.GetForegroundWindow()
+                length = _user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    _user32.GetWindowTextW(hwnd, buf, length + 1)
+                    return str(buf.value)
+            except Exception:  # noqa: BLE001
+                return ""
+        return ""
+
+    def _check_cursor_takeover_win(
+        self,
+        expected: tuple[int, int] | None,
+        *,
+        threshold: int = 12,
+        check_buttons: bool = True,
+        start_phys_seq: int | None = None,
+    ) -> None:
+        if start_phys_seq is not None and start_phys_seq >= 0:
+            cur_seq = self.physical_mouse_seq()
+            if cur_seq > start_phys_seq:
+                raise _MouseTakeoverError("Mouse takeover detected (physical mouse input).")
+        if check_buttons and self._mouse_button_down_win():
+            raise _MouseTakeoverError("Mouse takeover detected (physical mouse button held).")
+        if expected is None:
+            return
+        actual = self._cursor_pos_win()
+        if actual is not None and (
+            abs(actual[0] - expected[0]) > threshold or abs(actual[1] - expected[1]) > threshold
+        ):
+            raise _MouseTakeoverError("Mouse takeover detected during cursor movement.")
+
+    def _move_to_win(
+        self,
+        x: int,
+        y: int,
+        speed: int,
+        *,
+        takeover_guard: bool = False,
+        takeover_threshold: int = 12,
+    ) -> None:
         x, y = int(x), int(y)
+        start_seq = self.physical_mouse_seq() if takeover_guard else None
+        if takeover_guard:
+            self._check_cursor_takeover_win(
+                None,
+                threshold=takeover_threshold,
+                check_buttons=True,
+                start_phys_seq=start_seq,
+            )
         if speed <= 0:
             _set_cursor_pos(x, y)
             return
@@ -400,28 +641,68 @@ class RealRuntime(Runtime):
             return
         duration = max(0.02, min(0.45, dist / float(speed)))
         steps = max(1, min(60, int(duration / 0.008)))
+        expected = cur
         for i in range(1, steps + 1):
             frac = i / steps
-            _set_cursor_pos(int(round(cur[0] + dx * frac)), int(round(cur[1] + dy * frac)))
+            tx = int(round(cur[0] + dx * frac))
+            ty = int(round(cur[1] + dy * frac))
+            _set_cursor_pos(tx, ty)
+            expected = (tx, ty)
             time.sleep(duration / steps)
+            if takeover_guard:
+                self._check_cursor_takeover_win(
+                    expected,
+                    threshold=takeover_threshold,
+                    check_buttons=True,
+                    start_phys_seq=start_seq,
+                )
+        if takeover_guard:
+            self._check_cursor_takeover_win(
+                expected,
+                threshold=takeover_threshold,
+                check_buttons=True,
+                start_phys_seq=start_seq,
+            )
         _set_cursor_pos(x, y)
 
-    def _click_win(self, x: int, y: int, button: str, count: int, speed: int) -> None:
-        self._move_to_win(x, y, speed)
+    def _click_win(
+        self,
+        x: int,
+        y: int,
+        button: str,
+        count: int,
+        speed: int,
+        *,
+        takeover_guard: bool = False,
+        restore_cursor: bool = False,
+    ) -> None:
+        saved_pos = self._cursor_pos_win() if restore_cursor else None
+        start_seq = self.physical_mouse_seq() if (takeover_guard or restore_cursor) else 0
+        if takeover_guard:
+            self._move_to_win(x, y, speed, takeover_guard=True)
+        else:
+            self._move_to_win(x, y, speed)
         if button == "right":
             down, up = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
         elif button == "middle":
             down, up = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
         else:
             down, up = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
-        for _ in range(max(1, count)):
-            _send_inputs([_mouse_input(down)])
-            try:
-                time.sleep(0.02)
-            finally:
-                _send_inputs([_mouse_input(up)])
-            if count > 1:
-                time.sleep(0.05)
+        try:
+            for _ in range(max(1, count)):
+                _send_inputs([_mouse_input(down)])
+                try:
+                    time.sleep(0.015)
+                finally:
+                    _send_inputs([_mouse_input(up)])
+                if count > 1:
+                    time.sleep(0.04)
+        finally:
+            if saved_pos is not None and self.physical_mouse_seq() == start_seq:
+                try:
+                    _set_cursor_pos(saved_pos[0], saved_pos[1])
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _resolve_vk(self, token: str) -> tuple[int, bool]:
         """Return (virtual_key, needs_shift) for a chord token."""
@@ -497,7 +778,13 @@ class RealRuntime(Runtime):
                 )
             time.sleep(0.001)
 
-    def _execute_windows(self, action: Action, speed: int) -> ActionResult:
+    def _execute_windows(
+        self,
+        action: Action,
+        speed: int,
+        *,
+        takeover_guard: bool = False,
+    ) -> ActionResult:
         t = action.type
         try:
             if t in {"click", "double_click", "right_click"}:
@@ -505,17 +792,34 @@ class RealRuntime(Runtime):
                     return ActionResult(False, "Missing click coordinates.")
                 button = "right" if t == "right_click" else "left"
                 count = 2 if t == "double_click" else 1
-                self._click_win(action.x, action.y, button, count, speed)
+                # Instant mode (speed <= 0) with takeover_guard teleports for ~15ms
+                # and immediately restores the user's physical cursor position.
+                restore = bool(takeover_guard and speed <= 0)
+                self._click_win(
+                    action.x,
+                    action.y,
+                    button,
+                    count,
+                    speed,
+                    takeover_guard=takeover_guard,
+                    restore_cursor=restore,
+                )
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing move coordinates.")
-                self._move_to_win(action.x, action.y, speed)
+                if takeover_guard:
+                    self._move_to_win(action.x, action.y, speed, takeover_guard=True)
+                else:
+                    self._move_to_win(action.x, action.y, speed)
                 return ActionResult(True, f"Moved cursor to ({action.x}, {action.y}).")
             if t == "drag":
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
                     return ActionResult(False, "Missing drag coordinates.")
-                self._move_to_win(action.x, action.y, speed)
+                if takeover_guard:
+                    self._move_to_win(action.x, action.y, speed, takeover_guard=True)
+                else:
+                    self._move_to_win(action.x, action.y, speed)
                 _send_inputs([_mouse_input(MOUSEEVENTF_LEFTDOWN)])
                 try:
                     cur = self._cursor_pos_win() or (action.x, action.y)
@@ -525,14 +829,25 @@ class RealRuntime(Runtime):
                     steps = max(2, min(60, int(duration / 0.01)))
                     for i in range(1, steps + 1):
                         frac = i / steps
-                        _set_cursor_pos(int(round(cur[0] + dx * frac)), int(round(cur[1] + dy * frac)))
+                        tx = int(round(cur[0] + dx * frac))
+                        ty = int(round(cur[1] + dy * frac))
+                        _set_cursor_pos(tx, ty)
                         time.sleep(duration / steps)
+                        if takeover_guard:
+                            self._check_cursor_takeover_win(
+                                (tx, ty),
+                                threshold=16,
+                                check_buttons=False,
+                            )
                 finally:
                     _send_inputs([_mouse_input(MOUSEEVENTF_LEFTUP)])
                 return ActionResult(True, f"Dragged ({action.x}, {action.y}) → ({action.to_x}, {action.to_y}).")
             if t == "scroll":
                 if action.x is not None and action.y is not None:
-                    self._move_to_win(action.x, action.y, speed)
+                    if takeover_guard:
+                        self._move_to_win(action.x, action.y, speed, takeover_guard=True)
+                    else:
+                        self._move_to_win(action.x, action.y, speed)
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
@@ -547,6 +862,8 @@ class RealRuntime(Runtime):
             if t == "key":
                 self._press_chord_win(action.keys or "")
                 return ActionResult(True, f"Pressed {action.keys}.")
+        except _MouseTakeoverError as exc:
+            return ActionResult(False, str(exc), cancelled=True)
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
         return ActionResult(False, f"Unsupported action: {t}")
@@ -780,6 +1097,10 @@ class RealRuntime(Runtime):
     def close(self) -> None:
         if self._esc_stop is not None:
             self._esc_stop.set()
+        hook = getattr(self, "_mouse_hook", None)
+        if hook is not None:
+            hook.close()
+            self._mouse_hook = None
         if self._overlay is not None:
             self._overlay.close()
             self._overlay = None

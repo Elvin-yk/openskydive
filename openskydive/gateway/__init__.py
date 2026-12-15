@@ -15,6 +15,12 @@ from .adapters import (
 from .deepseek_realtime import DeepSeekRealtimeSimAdapter
 from .local_omni import DEFAULT_OMNI_ADAPTER, DEFAULT_OMNI_BASE_MODEL, LocalOmniAdapter
 from .local_realtime import LocalVllmRealtimeAdapter, LocalVllmRealtimeSession
+from .sglang_realtime import (
+    DEFAULT_SGLANG_BASE_URL,
+    DEFAULT_SGLANG_MODEL,
+    SGLangRealtimeAdapter,
+    SGLangRealtimeSession,
+)
 from .server import GatewayServer, create_gateway_app, mount_gateway
 
 __all__ = [
@@ -24,6 +30,8 @@ __all__ = [
     "AdapterSession",
     "DEFAULT_OMNI_ADAPTER",
     "DEFAULT_OMNI_BASE_MODEL",
+    "DEFAULT_SGLANG_BASE_URL",
+    "DEFAULT_SGLANG_MODEL",
     "DeepSeekRealtimeSimAdapter",
     "LocalVllmRealtimeAdapter",
     "LocalVllmRealtimeSession",
@@ -31,6 +39,8 @@ __all__ = [
     "InferenceAdapter",
     "LocalOmniAdapter",
     "RealtimeProviderAdapter",
+    "SGLangRealtimeAdapter",
+    "SGLangRealtimeSession",
     "SessionConfig",
     "StepProviderAdapter",
     "TurnRequest",

@@ -171,7 +171,8 @@ Static console assets (`openskydive/web/`) are served with zero build step.
 - Safety model and threat assumptions: [docs/SAFETY.md](docs/SAFETY.md)
 - Skydive capability teardown and gap analysis: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)
 - Omni model distillation & LoRA training: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md)
-- CUA datasets & models catalog (VideoCUA + GroundCUA + NightWatch + AgentNet + ProCUA): [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md)
+- CUA datasets & models catalog (VideoCUA + GroundCUA + NightWatch + AgentNet + ProCUA + ScreenSpot / UI-Vision / OSWorld v2 …): [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md)
+- Self-built synthetic multi-scenario UI dataset: [docs/SYNTHETIC_UI_DATASET.md](docs/SYNTHETIC_UI_DATASET.md)
 - Three-tier latency architecture (L1/L2/L3, compact DSL, hybrid SWA, 500 ms budget): [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md)
 - v3 staged training plan (data mixtures, mid-training, verifiable RL env, RFT/GRPO post-training): [docs/TRAINING_PLAN.md](docs/TRAINING_PLAN.md)
 - v3 real-data experiment log (VideoCUA + GroundCUA + teacher distillation + GRPO/grounding results): [docs/V3_EXPERIMENTS.md](docs/V3_EXPERIMENTS.md)
@@ -293,7 +294,7 @@ Additional model runs (all on one 16 GB RTX 5060 Ti; full tables in
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 302 unit/integration tests, including optional PyTorch/CUDA checks
+python -m pytest                 # 317 unit/integration tests, including optional PyTorch/CUDA checks
 python -m openskydive bench      # virtual desktop benchmark
 ```
 
@@ -314,7 +315,7 @@ openskydive/
     backends/         base, virtual desktop, real runtime, overlay
     web/              index.html, styles.css, app.js, favicon.svg
   training/           dataset generator, teacher distillation, LoRA train, evaluate
-  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING, DATASETS_AND_MODELS, LATENCY_AND_TIERS
+  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING, DATASETS_AND_MODELS, SYNTHETIC_UI_DATASET, LATENCY_AND_TIERS
   tests/              pytest suite
   benchmarks/         committed benchmark report
   assets/             demo video/GIF and screenshots

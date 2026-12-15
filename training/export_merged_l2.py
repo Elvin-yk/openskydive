@@ -34,8 +34,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     import torch
-    from peft import PeftModel
     from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from openskydive.gateway.local_omni import _load_peft_adapter
 
     dtype = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[args.dtype]
     out = Path(args.output)
@@ -43,9 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.time()
     proc = Qwen2_5OmniProcessor.from_pretrained(args.model)
     base = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
-        args.model, torch_dtype=dtype, attn_implementation="sdpa", low_cpu_mem_usage=True
+        args.model, dtype=dtype, attn_implementation="sdpa", low_cpu_mem_usage=True
     )
-    model = PeftModel.from_pretrained(base, args.adapter).merge_and_unload()
+    model = _load_peft_adapter(base, args.adapter).merge_and_unload()
     model.save_pretrained(out, safe_serialization=True)
     proc.save_pretrained(out)
     cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))
