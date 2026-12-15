@@ -106,6 +106,36 @@ if IS_WIN:
     _user32.GetWindowTextLengthW.restype = ctypes.c_int
     _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     _user32.GetWindowTextW.restype = ctypes.c_int
+    _ENUMWINDOWSPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    _user32.EnumWindows.argtypes = [_ENUMWINDOWSPROC, wintypes.LPARAM]
+    _user32.EnumWindows.restype = wintypes.BOOL
+    _user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    _user32.IsWindowVisible.restype = wintypes.BOOL
+    _user32.IsIconic.argtypes = [wintypes.HWND]
+    _user32.IsIconic.restype = wintypes.BOOL
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.ShowWindow.restype = wintypes.BOOL
+    _user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    _user32.SetForegroundWindow.restype = wintypes.BOOL
+    _user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    _user32.BringWindowToTop.restype = wintypes.BOOL
+    _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    _user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    _user32.AttachThreadInput.restype = wintypes.BOOL
+    _user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    _user32.WindowFromPoint.restype = wintypes.HWND
+    _user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    _user32.GetAncestor.restype = wintypes.HWND
+    _user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.GetWindowLongW.restype = ctypes.c_long
+    _user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    _user32.SetWindowLongW.restype = ctypes.c_long
+    SW_RESTORE = 9
+    SW_SHOW = 5
+    GA_ROOT = 2
+    GWL_EXSTYLE = -20
+    WS_EX_TRANSPARENT = 0x00000020
     _user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
     _user32.SetWindowsHookExW.restype = wintypes.HANDLE
     _user32.UnhookWindowsHookEx.argtypes = [wintypes.HANDLE]
@@ -726,6 +756,100 @@ class RealRuntime(Runtime):
             )
         _set_cursor_pos(x, y)
 
+    def _window_title_win(self, hwnd: int) -> str:
+        if not hwnd:
+            return ""
+        try:
+            length = int(_user32.GetWindowTextLengthW(hwnd))
+            if length <= 0:
+                return ""
+            buf = ctypes.create_unicode_buffer(length + 1)
+            _user32.GetWindowTextW(hwnd, buf, length + 1)
+            return buf.value
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _focus_window_win(self, query_variants: list[str]) -> str | None:
+        """Find a visible top-level window matching *query_variants* and bring it to foreground."""
+        if not IS_WIN or not query_variants:
+            return None
+        needles = [q.strip().lower() for q in query_variants if q and q.strip()]
+        if not needles:
+            return None
+        matches: list[tuple[int, int, str]] = []
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            try:
+                if not _user32.IsWindowVisible(hwnd):
+                    return True
+                title = self._window_title_win(hwnd).strip()
+                if not title:
+                    return True
+                t_low = title.lower()
+                if "openskydive" in t_low:
+                    return True
+                for n in needles:
+                    if t_low == n:
+                        matches.append((100, int(hwnd), title))
+                        return False
+                    if n in t_low:
+                        score = 80 - min(40, abs(len(t_low) - len(n)))
+                        matches.append((score, int(hwnd), title))
+                        break
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+
+        try:
+            _user32.EnumWindows(_ENUMWINDOWSPROC(_enum_cb), 0)
+        except Exception:  # noqa: BLE001
+            return None
+        if not matches:
+            return None
+        matches.sort(key=lambda item: item[0], reverse=True)
+        _, hwnd, title = matches[0]
+        try:
+            fg = _user32.GetForegroundWindow()
+            cur_tid = int(_kernel32.GetCurrentThreadId())
+            fg_tid = int(_user32.GetWindowThreadProcessId(fg, None)) if fg else 0
+            tgt_tid = int(_user32.GetWindowThreadProcessId(hwnd, None))
+            attached_fg = bool(fg_tid and fg_tid != cur_tid and _user32.AttachThreadInput(cur_tid, fg_tid, True))
+            attached_tgt = bool(tgt_tid and tgt_tid != cur_tid and _user32.AttachThreadInput(cur_tid, tgt_tid, True))
+            try:
+                if _user32.IsIconic(hwnd):
+                    _user32.ShowWindow(hwnd, SW_RESTORE)
+                else:
+                    _user32.ShowWindow(hwnd, SW_SHOW)
+                _user32.BringWindowToTop(hwnd)
+                _user32.SetForegroundWindow(hwnd)
+            finally:
+                if attached_tgt:
+                    _user32.AttachThreadInput(cur_tid, tgt_tid, False)
+                if attached_fg:
+                    _user32.AttachThreadInput(cur_tid, fg_tid, False)
+            time.sleep(0.05)
+            return title
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _hud_hwnd_at_point_win(self, x: int, y: int) -> tuple[int, int] | None:
+        """If OpenSkydive's own HUD/Overlay sits under (x, y), return (hwnd, orig_exstyle)."""
+        if not IS_WIN:
+            return None
+        try:
+            hwnd = _user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+            if not hwnd:
+                return None
+            root = _user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+            title = self._window_title_win(root).lower()
+            if "openskydive" in title and ("hud" in title or "overlay" in title):
+                exstyle = int(_user32.GetWindowLongW(root, GWL_EXSTYLE))
+                if not (exstyle & WS_EX_TRANSPARENT):
+                    return (int(root), exstyle)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
     def _click_win(
         self,
         x: int,
@@ -749,6 +873,14 @@ class RealRuntime(Runtime):
             down, up = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
         else:
             down, up = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
+        # If OpenSkydive's own capture-protected HUD sits physically over (x, y),
+        # temporarily make it click-through so the click reaches the target app underneath.
+        hud_bypass = self._hud_hwnd_at_point_win(x, y)
+        if hud_bypass is not None:
+            try:
+                _user32.SetWindowLongW(hud_bypass[0], GWL_EXSTYLE, hud_bypass[1] | WS_EX_TRANSPARENT)
+            except Exception:  # noqa: BLE001
+                hud_bypass = None
         try:
             for _ in range(max(1, count)):
                 _send_inputs([_mouse_input(down)])
@@ -759,6 +891,11 @@ class RealRuntime(Runtime):
                 if count > 1:
                     time.sleep(0.04)
         finally:
+            if hud_bypass is not None:
+                try:
+                    _user32.SetWindowLongW(hud_bypass[0], GWL_EXSTYLE, hud_bypass[1])
+                except Exception:  # noqa: BLE001
+                    pass
             if saved_pos is not None and self.physical_mouse_seq() == start_seq:
                 try:
                     _set_cursor_pos(saved_pos[0], saved_pos[1])
@@ -887,6 +1024,33 @@ class RealRuntime(Runtime):
             time.sleep(0.35)
             return ActionResult(True, f"Opened {raw}.")
 
+        # 3b. Focus an already-open matching window immediately (<15 ms) instead of
+        # re-launching a single-instance app that Windows foreground lock leaves behind Search/etc.
+        bilingual_synonyms: dict[str, tuple[str, ...]] = {
+            "wechat": ("wechat", "weixin", "微信"),
+            "微信": ("微信", "weixin", "wechat"),
+            "firefox": ("firefox", "mozilla firefox", "火狐"),
+            "火狐": ("火狐", "firefox", "mozilla firefox"),
+            "chrome": ("google chrome", "chrome"),
+            "google chrome": ("google chrome", "chrome"),
+            "browser": ("google chrome", "mozilla firefox", "microsoft edge"),
+            "edge": ("microsoft edge", "edge"),
+            "vscode": ("visual studio code", "vscode"),
+            "vs code": ("visual studio code", "vscode"),
+            "sublime": ("sublime text", "sublime"),
+            "sublime text": ("sublime text", "sublime"),
+            "notepad": ("notepad", "记事本"),
+            "记事本": ("记事本", "notepad"),
+            "calculator": ("calculator", "计算器"),
+            "计算器": ("计算器", "calculator"),
+            "settings": ("settings", "设置"),
+            "设置": ("设置", "settings"),
+        }
+        query_variants = list(bilingual_synonyms.get(low, (low,)))
+        focused_title = self._focus_window_win(query_variants)
+        if focused_title:
+            return ActionResult(True, f"Focused existing window '{focused_title}'.")
+
         # 4. Built-in & popular Windows app aliases
         alias_map: dict[str, list[str]] = {
             "notepad": ["notepad.exe"],
@@ -941,32 +1105,25 @@ class RealRuntime(Runtime):
             found = shutil.which(cand)
             if found:
                 subprocess.Popen([found], close_fds=True)
-                time.sleep(0.4)
+                for _ in range(8):
+                    time.sleep(0.06)
+                    if self._focus_window_win(query_variants):
+                        break
                 return ActionResult(True, f"Launched {raw} ({Path(found).name}).")
             # Try os.startfile for Windows App Paths registry entries (e.g. chrome.exe, notepad.exe, winword.exe)
             if cand.lower().endswith(".exe"):
                 try:
                     os.startfile(cand)
-                    time.sleep(0.4)
+                    for _ in range(8):
+                        time.sleep(0.06)
+                        if self._focus_window_win(query_variants):
+                            break
                     return ActionResult(True, f"Launched {raw} ({cand}).")
                 except OSError:
                     pass
 
         # 6. Search Start Menu shortcuts (.lnk) (cached 60s; Desktop scanned top-level only so
         # large folders on Desktop never cause multi-second stalls).
-        bilingual_synonyms: dict[str, tuple[str, ...]] = {
-            "wechat": ("wechat", "微信"),
-            "微信": ("微信", "wechat"),
-            "firefox": ("firefox", "火狐"),
-            "火狐": ("火狐", "firefox"),
-            "notepad": ("notepad", "记事本"),
-            "记事本": ("记事本", "notepad"),
-            "calculator": ("calculator", "计算器"),
-            "计算器": ("计算器", "calculator"),
-            "settings": ("settings", "设置"),
-            "设置": ("设置", "settings"),
-        }
-        query_variants = list(bilingual_synonyms.get(low, (low,)))
         token_sets = [
             [tok for tok in "".join(c if c.isalnum() else " " for c in q).split() if tok]
             for q in query_variants

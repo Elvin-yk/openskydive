@@ -147,7 +147,7 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
 }
 
 _PREFIX_STRIP_RE = re.compile(
-    r"^(?:(?:hey\s+)?(?:openskydive|opensky|canopy)[,，\s]+|(?:please|can you|could you|帮我|请帮我|麻烦|请)\s*)+",
+    r"^(?:(?:hey\s+)?(?:openskydive|opensky|canopy)[,，\s]+|(?:please|can you|could you|ok|okay|alright|好[的]?|行|嗯|那|现在|帮我|请帮我|麻烦|请|给我|去)[,，\s]*)+",
     re.I,
 )
 _SUFFIX_STRIP_RE = re.compile(r"(?:[,，\s]*(?:please|一下|吧|呀))?\s*[.!?。！？]*$", re.I)
@@ -164,7 +164,9 @@ _FOLLOWUP_RE = re.compile(
     re.I,
 )
 _OPEN_EN_RE = re.compile(r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.-]+)(?:\s+(?:app|folder))?$", re.I)
-_OPEN_ZH_RE = re.compile(r"^(?:打开|启动|点开)\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40})$")
+_OPEN_ZH_RE = re.compile(
+    r"^(?:打开|启动|点开|切换到|切到)\s*(?:(?:任务栏|桌面)(?:里|上|中)?(?:的)?)?\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40})$"
+)
 _PRESS_KEY_RE = re.compile(
     r"^press\s+((?:(?:primary|cmd|ctrl|control|alt|option|shift|win|meta)\s*\+\s*){0,4}"
     r"(?:[a-z0-9,./=-]|space|enter|return|tab|esc|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f[1-9]|f1[0-2]))$",

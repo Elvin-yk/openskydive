@@ -150,3 +150,9 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     m2 = router.match("点开微信。", screen_size=(3840, 2160), runtime_mode="real")
     assert m2 and m2[0].action.type == "open_app" and m2[0].action.text == "wechat"
     assert _clean_transcript("打开filef。") == "打开Firefox。"
+    assert _clean_transcript("在fire force上玩2048游戏。") == "在Firefox上玩2048游戏。"
+    assert _clean_transcript("firerefox.") == "Firefox."
+    m3 = router.match("好，打开Firefox。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m3 and m3[0].action.type == "open_app" and m3[0].action.text == "firefox"
+    m4 = router.match("点开任务栏里的微信。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m4 and m4[0].action.type == "open_app" and m4[0].action.text == "wechat"
