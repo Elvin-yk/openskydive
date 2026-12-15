@@ -229,6 +229,76 @@ def test_monitor_detects_low_signal_and_numerical_issues(tmp_path):
     assert res["control"].get("lr_scale") == 0.5
 
 
+def test_monitor_replaces_complete_snapshots_and_preserves_previous_on_failure(tmp_path, monkeypatch):
+    path = tmp_path / "control.json"
+    old = {"value": 1}
+    new = {"value": 2, "message": "训练"}
+    train_monitor._write_snapshot(path, old)
+    original = Path.replace
+    attempts = []
+
+    def replace(src, destination):
+        assert destination == path
+        assert src.parent == path.parent
+        assert json.loads(src.read_text(encoding="utf-8")) == new
+        assert json.loads(path.read_text(encoding="utf-8")) == old
+        attempts.append(src)
+        if len(attempts) == 1:
+            raise PermissionError("short-lived reader")
+        return original(src, destination)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    train_monitor._write_snapshot(path, new)
+    assert len(attempts) == 2
+    assert json.loads(path.read_text(encoding="utf-8")) == new
+
+    def fail(src, destination):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(Path, "replace", fail)
+    with pytest.raises(OSError, match="no space"):
+        train_monitor._write_snapshot(path, old)
+    assert json.loads(path.read_text(encoding="utf-8")) == new
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_snapshot_reader_retries_only_sharing_errors(tmp_path, monkeypatch):
+    path = tmp_path / "control.json"
+    attempts = []
+
+    def read(src, encoding):
+        attempts.append(src)
+        if len(attempts) == 1:
+            raise PermissionError("destination busy")
+        return '{"rate": 1}' if len(attempts) == 2 else "bad json"
+
+    monkeypatch.setattr(Path, "read_text", read)
+    assert train_monitor.read_monitor_snapshot(path) == {"rate": 1}
+    with pytest.raises(json.JSONDecodeError):
+        train_monitor.read_monitor_snapshot(path)
+    assert attempts == [path] * 3
+
+
+def test_aborted_training_never_publishes_a_finished_status(tmp_path, monkeypatch):
+    status = tmp_path / "status.json"
+    writes = []
+    original = train_monitor._write_snapshot
+
+    def record(path, value):
+        if path == status:
+            writes.append(value["status"])
+        original(path, value)
+
+    monkeypatch.setattr(train_monitor, "_write_snapshot", record)
+    monitor = train_monitor.LiveTrainingMonitor(
+        status_path=status, alerts_path=tmp_path / "alerts.jsonl", control_path=tmp_path / "control.json",
+    )
+    monitor.stop_without_finish(error="no optimizer updates")
+    current = json.loads(status.read_text(encoding="utf-8"))
+    assert current["status"] == "error" and not current["healthy"]
+    assert current["error"] == "no optimizer updates" and writes == ["running", "error"]
+
+
 def test_live_monitor_thread_writes_status_alerts_and_control(tmp_path):
     status = tmp_path / "status.json"
     alerts = tmp_path / "alerts.jsonl"

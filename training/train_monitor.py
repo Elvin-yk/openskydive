@@ -36,6 +36,7 @@ import json
 import math
 from pathlib import Path
 from statistics import pvariance
+import tempfile
 import threading
 import time
 from typing import Any, Iterable, Sequence
@@ -239,6 +240,39 @@ def evaluate_window(
     }
 
 
+def read_monitor_snapshot(path: str | Path) -> dict[str, Any]:
+    """Read a status or control file, retrying transient Windows sharing errors."""
+    for _ in range(5):
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except PermissionError:
+            time.sleep(0.01)
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _write_snapshot(path: Path, value: dict[str, Any]) -> None:
+    """Readers must always see one complete JSON document, including on errors."""
+    text = json.dumps(value, ensure_ascii=False, indent=2)
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False, encoding="utf-8"
+    )
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(text)
+        # Windows readers may briefly hold the destination without delete sharing.
+        for attempt in range(6):
+            try:
+                tmp.replace(path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.01)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 class LiveTrainingMonitor(threading.Thread):
     """Daemon monitor thread with live status/alerts/control files."""
 
@@ -273,30 +307,21 @@ class LiveTrainingMonitor(threading.Thread):
         self._last_alert_keys: set[str] = set()
         self._stop_event = threading.Event()
         self._finished = False
-        self._io_lock = threading.Lock()
         for path in (self.status_path, self.alerts_path, self.control_path):
             path.parent.mkdir(parents=True, exist_ok=True)
-        self.control_path.write_text(
-            json.dumps(self._result["control"], ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        self._last_control = copy.deepcopy(self._result["control"])
+        _write_snapshot(self.control_path, self._last_control)
         self.alerts_path.write_text("", encoding="utf-8")
-        self.status_path.write_text(
-            json.dumps(
-                {
-                    "status": "running",
-                    "updated_at": time.time(),
-                    "healthy": True,
-                    "iteration": None,
-                    "metrics": {},
-                    "alerts": [],
-                    "control": self._result["control"],
-                    "recommendations": [],
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        _write_snapshot(self.status_path, {
+            "status": "running",
+            "updated_at": time.time(),
+            "healthy": True,
+            "iteration": None,
+            "metrics": {},
+            "alerts": [],
+            "control": self._result["control"],
+            "recommendations": [],
+        })
 
     def publish(self, row: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
         """Record one iteration row, update files immediately, return evaluation."""
@@ -305,16 +330,14 @@ class LiveTrainingMonitor(threading.Thread):
             self._history.append(row)
             self._latest = row
             self._last_publish_at = time.time() if now is None else float(now)
-            history = list(self._history)
-        result = evaluate_window(history, thresholds=self.thresholds)
-        self._commit(result, final=False)
-        with self._cond:
-            self._result = result
-            self._cond.notify_all()
-        return result
+            result = evaluate_window(list(self._history), thresholds=self.thresholds)
+            self._commit(result)
+            return result
 
-    def _commit(self, result: dict[str, Any], *, final: bool) -> None:
-        with self._io_lock:
+    def _commit(self, result: dict[str, Any], *, status: str = "running", error: str | None = None) -> None:
+        # Use the same reentrant condition as publish and the heartbeat. A
+        # stale evaluation must never overwrite the result of a newer iteration.
+        with self._cond:
             for alert in result.get("alerts", []):
                 key = f"{alert.get('iteration')}:{alert.get('code')}"
                 if key in self._last_alert_keys:
@@ -322,11 +345,12 @@ class LiveTrainingMonitor(threading.Thread):
                 self._last_alert_keys.add(key)
                 with self.alerts_path.open("a", encoding="utf-8") as f:
                     f.write(json.dumps({**alert, "timestamp": time.time()}, ensure_ascii=False) + "\n")
-            self.control_path.write_text(
-                json.dumps(result.get("control", {}), ensure_ascii=False, indent=2), encoding="utf-8"
-            )
+            control = result.get("control", {})
+            if control != self._last_control or not self.control_path.exists():
+                _write_snapshot(self.control_path, control)
+                self._last_control = copy.deepcopy(control)
             payload = {
-                "status": "finished" if final else "running",
+                "status": status,
                 "updated_at": time.time(),
                 "healthy": result.get("healthy"),
                 "iteration": self._latest.get("iteration"),
@@ -336,23 +360,19 @@ class LiveTrainingMonitor(threading.Thread):
                 "recommendations": result.get("recommendations", []),
                 "history": list(self._history),
             }
-            self.status_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            if error:
+                payload["error"] = error
+            _write_snapshot(self.status_path, payload)
+            self._result = result
+            self._cond.notify_all()
 
     def run(self) -> None:
         while not self._stop_event.wait(self.interval):
             with self._cond:
-                history = list(self._history)
-                last_publish = self._last_publish_at
-            if not history:
-                continue
-            stale = (time.time() - last_publish) if last_publish else None
-            result = evaluate_window(history, thresholds=self.thresholds, stale_for_s=stale)
-            self._commit(result, final=False)
-            with self._cond:
-                self._result = result
-                self._cond.notify_all()
-        if self._finished:
-            self._commit(self._result, final=True)
+                if self._stop_event.is_set() or not self._history:
+                    continue
+                stale = (time.time() - self._last_publish_at) if self._last_publish_at else None
+                self._commit(evaluate_window(list(self._history), thresholds=self.thresholds, stale_for_s=stale))
 
     def control(self) -> dict[str, Any]:
         with self._cond:
@@ -382,9 +402,8 @@ class LiveTrainingMonitor(threading.Thread):
         self._stop_event.set()
         if self.is_alive():
             self.join(timeout=max(1.0, self.interval * 3))
-        final = evaluate_window(list(self._history), thresholds=self.thresholds)
-        self._result = final
-        self._commit(final, final=True)
+        with self._cond:
+            self._commit(evaluate_window(list(self._history), thresholds=self.thresholds), status="finished")
 
     def stop_if_running(self) -> None:
         if self.is_alive():
@@ -396,18 +415,10 @@ class LiveTrainingMonitor(threading.Thread):
         self._stop_event.set()
         if self.is_alive():
             self.join(timeout=max(1.0, self.interval * 3))
-        payload_result = evaluate_window(list(self._history), thresholds=self.thresholds)
-        payload_result["healthy"] = False
-        self._result = payload_result
-        self._commit(payload_result, final=True)
-        if error:
-            try:
-                current = json.loads(self.status_path.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001
-                current = {}
-            current["status"] = "error"
-            current["error"] = error
-            self.status_path.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+        with self._cond:
+            payload_result = evaluate_window(list(self._history), thresholds=self.thresholds)
+            payload_result["healthy"] = False
+            self._commit(payload_result, status="error", error=error)
 
 
 def watch_log_file(
