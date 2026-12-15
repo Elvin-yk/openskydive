@@ -89,6 +89,13 @@ class Settings:
     realtime: bool = False  # use a streaming omni model (audio + video) when available
     temporal_context: bool = False  # send previous observation alongside current (two-frame temporal input)
     budget_tokens: int = 0  # 0 = unlimited; local usage guard-rail
+    # Three-tier latency routing (L1 fast gate, L2 local action, L3 external) --
+    tier_mode: str = "auto"  # auto | L1 | L2 | L3
+    tier_latency_budget_ms: int = 500  # L2 first-token / end-to-end budget
+    l2_model: str = ""  # local L2 model name served by an OpenAI-compatible endpoint
+    l2_base_url: str = ""  # e.g. http://127.0.0.1:8000/v1 (empty = L2 unavailable)
+    l2_api_key: str = ""
+    l2_api_key_env: str = "OPENSKYDIVE_L2_API_KEY"
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -111,6 +118,16 @@ class Settings:
         self.realtime = _safe_bool(self.realtime)
         self.temporal_context = _safe_bool(self.temporal_context)
         self.budget_tokens = max(0, _safe_int(self.budget_tokens or 0, 0))
+        if not isinstance(self.tier_mode, str) or self.tier_mode not in {"auto", "L1", "L2", "L3"}:
+            self.tier_mode = "auto"
+        if not isinstance(self.tier_mode, str):
+            self.tier_mode = "auto"
+        self.tier_latency_budget_ms = max(50, min(60000, _safe_int(self.tier_latency_budget_ms or 500, 500)))
+        for attr in ("l2_model", "l2_base_url", "l2_api_key", "l2_api_key_env"):
+            val = getattr(self, attr)
+            setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))
+        if not self.l2_base_url:
+            self.l2_base_url = ""
 
     # ------------------------------------------------------------------ resolve
     @property
@@ -136,10 +153,19 @@ class Settings:
         env_name = self.effective_api_key_env
         return os.environ.get(env_name, "").strip() if env_name else ""
 
+    @property
+    def effective_l2_api_key(self) -> str:
+        if self.l2_api_key.strip():
+            return self.l2_api_key.strip()
+        env_name = self.l2_api_key_env.strip()
+        return os.environ.get(env_name, "").strip() if env_name else ""
+
     def public_dict(self) -> dict[str, Any]:
-        """Serializable view safe to send to the browser (API key masked)."""
+        """Serializable view safe to send to the browser (API keys masked)."""
         data = asdict(self)
         data["api_key"] = ""
+        data["l2_api_key"] = ""
+        data["has_l2_api_key"] = bool(self.effective_l2_api_key)
         effective_key = self.effective_api_key
         data["has_api_key"] = bool(effective_key)
         data["api_key_source"] = (
@@ -171,7 +197,7 @@ class Settings:
             else:
                 value = str(value)
                 stripped = value.strip()
-                if key == "api_key" and stripped and set(stripped) <= {"*", "•"}:
+                if key in {"api_key", "l2_api_key"} and stripped and set(stripped) <= {"*", "•"}:
                     # Masked value echoed back from the UI: keep the existing key.
                     continue
             setattr(self, key, value)

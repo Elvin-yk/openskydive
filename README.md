@@ -115,6 +115,7 @@ python -m openskydive version
 | --- | --- |
 | **Live screen stream** | Configurable 1–30 fps capture streamed to the console over WebSocket as JPEG with capture/diff/encode timing metrics; virtual desktop or real screen. |
 | **Streaming Video‑to‑Action front-end** | Every captured frame runs through a model-free tile-diff monitor (`openskydive/streaming.py`): 64×40 signature → 16×10 tile diff → connected local-change regions → keyframe policy (first frame, large change ≥6% pixels, periodic heartbeat) → UI readiness state (`initial`/`changing`/`settling`/`ready`). The last 3 keyframes stay in a bounded in-memory ring (never on disk), and an optional 0.5–1B fast-VLM hook can override readiness and return NightWatch-style watcher probabilities, which `watcher_decision()` maps to **wait / continue / cancel** (`wait` / `wake` / `interrupt` / `void`). Analysis is exposed in `/api/status` and each frame payload. |
+| **Three-tier latency routing** | **L1** fast gate (streaming diff/keyframes + watcher wait/continue/cancel, ~4 ms/frame), **L2** local light-thinking action model served via an OpenAI-compatible endpoint with a 500 ms first-token budget and compact command DSL (`click 76 124 Notes icon` instead of verbose JSON, ~3× fewer output tokens), **L3** external large model for complex/long-horizon tasks or L2 timeout/error fallback. Configure `tier_mode` (`auto`/`L1`/`L2`/`L3`), L2 URL/model and budget in Settings; tier decisions appear as `tier` / `tier_result` events. See [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md). |
 | **Streaming action loop** | Model tokens stream over SSE; each complete JSON action object is safety-reviewed and executed *while the model is still generating*. Multiple actions chain in one turn, and VLA‑style action chunks `{"actions":[…]}` are expanded and executed in order with per-action safety checks. |
 | **Temporal context** | Optional two-frame input (`temporal_context` / Settings toggle): previous observation + current observation are sent together so the model can verify whether the last action worked (dataset v2 supports the same format). |
 | **Realtime omni adapters** | Experimental duplex sessions in `openskydive/providers/realtime.py` for Gemini Live (`BidiGenerateContent`) and OpenAI Realtime (`/v1/realtime`): stream PCM16 audio + JPEG screen frames and consume incremental text/tool events. Tested against a local fake WebSocket in the test suite; wire with `engine.realtime` for live audio. |
@@ -164,6 +165,7 @@ Static console assets (`openskydive/web/`) are served with zero build step.
 - Skydive capability teardown and gap analysis: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)
 - Omni model distillation & LoRA training: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md)
 - CUA datasets & models catalog (VideoCUA + GroundCUA + NightWatch + AgentNet + ProCUA): [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md)
+- Three-tier latency architecture (L1/L2/L3, compact DSL, hybrid SWA, 500 ms budget): [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md)
 
 ## Skydive teardown highlights
 
@@ -247,7 +249,7 @@ metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 133 unit/integration tests
+python -m pytest                 # 141 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 
@@ -256,7 +258,9 @@ openskydive/
   openskydive/
     agent.py          engine: streaming parse, safety, exec, control
     actions.py        action schema + tolerant JSON parser
-    streaming.py      Streaming Video-to-Action: diff, keyframes, UI readiness
+    streaming.py      Streaming Video-to-Action: diff, keyframes, UI readiness, watcher policy
+    compact.py        low-latency command DSL for L2 policies
+    tiers.py          L1/L2/L3 routing, 500ms budget, fallback to external model
     safety.py         tier-1 deterministic classifier
     monitor.py        tier-2 reasoning monitor combiner
     server.py         aiohttp REST + WS + frame stream
@@ -266,7 +270,7 @@ openskydive/
     backends/         base, virtual desktop, real runtime, overlay
     web/              index.html, styles.css, app.js, favicon.svg
   training/           dataset generator, teacher distillation, LoRA train, evaluate
-  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING, DATASETS_AND_MODELS
+  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING, DATASETS_AND_MODELS, LATENCY_AND_TIERS
   tests/              pytest suite
   benchmarks/         committed benchmark report
   assets/             demo video/GIF and screenshots

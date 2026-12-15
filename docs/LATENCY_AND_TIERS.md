@@ -1,0 +1,227 @@
+# Three-tier latency architecture (L1 / L2 / L3) and the 500 ms target
+
+OpenSkydive routes every step through three latency tiers so that most actions
+are cheap and local, while hard or long-horizon tasks can still reach a frontier
+model:
+
+| Tier | Role | Where it runs | Latency budget | Model / mechanism |
+| --- | --- | --- | --- | --- |
+| **L1** | Fast reflex + streaming gate | Always on in the frame loop / engine | **< 50 ms** | Tile-diff + keyframes + UI-ready state (`streaming.py`), optional 0.5–1B watcher (NightWatch-0.8B-style) returning `wait` / `continue` / `cancel`; no autoregressive action decoding |
+| **L2** | Light-thinking local action policy | Local GPU / local gateway (OpenAI-compatible) | **≤ 500 ms** end-to-end target | Omni-VLA (Qwen2.5-Omni-3B LoRA or 7B QLoRA) emitting the compact command DSL (`compact.py`), optional hybrid SWA / sparse attention, short action chunks |
+| **L3** | External large-model computer use | OpenAI-compatible / Anthropic / Gemini endpoint | seconds (escalation only) | Frontier model with full reasoning; used for complex, long-horizon, low-confidence or safety-sensitive tasks |
+
+The L1 monitor was measured at **~4 ms/frame** diff cost on a 1280×800 virtual
+frame (`perf.diff_ms`), so L1 never blocks the stream. L2 is the tier that must
+fit the 500 ms budget; L3 is an explicit escalation path, not the hot path.
+
+---
+
+## 1. Routing policy (`openskydive/tiers.py`)
+
+`Settings` fields (also editable through `PUT /api/settings`):
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `tier_mode` | `"auto"` | `auto` (L2 for simple steps, L3 for complex/long), `L1` (local L2 with no external escalation), `L2` (local L2, L3 only on failures), `L3` (external large model only) |
+| `tier_latency_budget_ms` | `500` | L2 first-token / end-to-end budget; timeout before the first chunk falls back to L3 |
+| `l2_base_url` | `""` | OpenAI-compatible local endpoint (e.g. `http://127.0.0.1:8000/v1`); empty = L2 unavailable |
+| `l2_model` | `"local-omni"` | L2 model name served by that endpoint |
+| `l2_api_key` / `l2_api_key_env` | `""` / `OPENSKYDIVE_L2_API_KEY` | Optional local key (localhost usually needs none); masked in public API |
+
+`TierPolicy` computes a deterministic complexity score from the task text
+(length, multi-step and tool keywords in English/Chinese). In `auto` mode:
+
+1. L1 always consumes the streaming monitor verdict first (wait while the UI is
+   changing, cancel/interrupt on stale dialogs/errors, cancel/void when a pending
+   target vanished, wake/continue when settled).
+2. If the task is complex (`complexity >= 2`), the step exceeds `l2_max_steps`
+   (12), or L2 failed twice → **L3**.
+3. Otherwise the short simple step goes to **L2** if configured, else **L3**.
+
+`TieredProvider` wraps the L2 and L3 providers behind the normal `Provider`
+interface:
+
+- L2 first token must arrive within `tier_latency_budget_ms`; a timeout, empty
+  stream or error before the first chunk **falls back to L3** and records
+  `fallback: true` with the reason in `last_decision`.
+- Once L2 starts streaming, its remaining chunks are allowed to finish (the
+  engine's streaming parser can execute the action while tokens continue).
+- `complete_text` (tier-2 safety monitor) always uses the L3 provider.
+- The engine emits `tier` events with the planned route and `tier_result` when a
+  fallback/actual tier differs; `/api/status` exposes `tiers` availability and
+  `status.tier` shows the last decision.
+
+The provider name stays compatible with single-provider setups (`mock` remains
+`mock`, existing OpenAI/Anthropic/Gemini settings remain the L3 provider).
+
+---
+
+## 2. Making L2 fit in ≤ 500 ms
+
+### 2.1 Compact command DSL (`openskydive/compact.py`)
+
+JSON + thought + label is 30–50 output tokens per click. Decode latency on a
+local GPU is proportional to output tokens, so L2 uses a compact newline DSL:
+
+```
+think: open notes                # optional, ignored for execution
+click 76 124 Notes app icon      # 5-7 tokens
+type hello world
+key ctrl+s
+done Saved the note.
+```
+
+- `encode_plan_compact()` / `parse_compact_commands()` round-trip every action
+  type, tolerate markdown fences, uppercase commands, `think:` lines, JSON
+  mixed into the stream and semicolon-separated simple commands.
+- Chunks become multiple command lines executed in order.
+- `training/train_lora.py --compact` and `training/evaluate_omni.py --compact`
+  train/evaluate the compact target (`--compact-thought` optionally prepends one
+  short `think:` line for light reasoning).
+- Less output also means fewer tokens to stream before the first action is
+  executable, which compounds with OpenSkydive's streaming executor.
+
+### 2.2 Output budget and serving
+
+For a click the compact target is ~4–8 tokens. Combined with a screen-size prompt
+that states the resolution once, the 500 ms budget breaks down roughly as:
+
+| Stage | Budget | Notes |
+| --- | --- | --- |
+| Capture | 15–45 ms | virtual Pillow ~12 ms; real `mss` ~45 ms at 1080p |
+| Image preprocess + prompt | 20–80 ms | cap `--image-max-pixels 262144` or lower; reuse image processor |
+| Vision + text prefill | 100–250 ms | smaller image token budget is the main lever; KV/prefix caching for static histories |
+| Decode 4–10 compact tokens | 80–150 ms | ~60–100 tok/s needed; greedy, `max_new_tokens <= 16` |
+| Parse + tier-1 safety | < 5 ms | deterministic regex/classification |
+| Action execution | 10–50 ms | OS input + wait for next observation |
+| **Total** | **~230–580 ms** | target p50 ≤ 500 ms |
+
+`evaluate_omni.py` reports `avg_latency_ms` / `p50_latency_ms` /
+`p95_latency_ms` (preprocess + generate), `avg_prep_ms`, `avg_gen_ms`,
+`avg_out_tokens` and `decode_tokens_per_s` so every change is measured rather
+than assumed. Serving the same weights through a paged-attention runtime
+(vLLM / TensorRT-LLM / llama.cpp) instead of naive `transformers.generate` is
+part of the deployment target; the eval numbers are honest device-side numbers
+for the current harness.
+
+### 2.3 Hybrid SWA / sparse attention for L2 (Xiaomi MiMo & DeepSeek references)
+
+A larger L2 model only helps latency if per-token attention and KV-cache costs
+stay small. The relevant public architectures:
+
+- **Xiaomi MiMo-V2-Flash** (arXiv:2601.02780) uses a **hybrid sliding-window
+  attention** stack: most layers are SWA with a 128-token window (GQA 64 query /
+  8 KV heads), interleaved with a few global-attention layers (GQA 64/4) — the
+  paper describes 5:1 SWA:global, blocks of 8 SWA + 1 global, with the first
+  block global and a learnable attention-sink bias; reported ~6× KV-cache and
+  attention-compute reduction on long contexts. **MiMo-V2.5-Pro** (70 layers:
+  10 full + 60 SWA, window 128) reports ~1/7 attention compute and KV cache, and
+  MTP draft layers give up to ~2.6× decode speedup (technical reports
+  arXiv:2607.13095).
+- **DeepSeek**: **MLA** (Multi-head Latent Attention) compresses KV cache.
+  **DeepSeek-V3.2 DSA** (arXiv:2512.02556) = **MLA (MQA mode) + Lightning
+  Indexer + top-k token selection** (default `index_topk=2048`); it is a learned
+  sparse attention, **not** a fixed sliding window. The earlier **NSA** paper
+  (Native Sparse Attention) has compressed + selected + sliding-window branches.
+
+Design adopted for OpenSkydive L2:
+
+1. **Hybrid SWA backbone**: keep most layers sliding-window (local action/screen
+   tokens) and a small number of global layers (task instructions, long history,
+   memory) — MiMo-style periodicity, e.g. layer 0 + every 7th layer global
+   (6:1 SWA:global) or 8 SWA : 1 global. This lets L2 be larger while keeping
+   attention compute near-linear in streaming context length.
+2. **KV compression** (MLA/GQA-style): share KV across query heads; cache screen
+   frame tokens/KV for unchanged regions identified by the L1 diff monitor so
+   consecutive frames reuse prefix KV instead of re-prefilling the whole screen.
+3. **Learned sparsity for long histories** (DeepSeek DSA/NSA-style): keep a
+   lightweight indexer to select the top-k relevant past screen/text tokens
+   instead of attending to every past frame; global layers keep full task
+   grounding.
+4. **Multi-token prediction / draft action tokens**: a small MTP head proposes
+   the next 3–8 compact command tokens; the main model verifies in one pass
+   (speculative decoding), cutting action decode to essentially one verification
+   forward.
+
+Current implementation status in this repo:
+
+- `training/omni_common.py::apply_hybrid_swa_config()` sets the Qwen2.5-Omni
+  thinker text config's `layer_types` to `["full_attention" at layer 0 and every
+  (swa_global_every+1)-th layer, "sliding_attention" otherwise]`,
+  `sliding_window = --swa-window`, `use_sliding_window = True`.
+- `training/train_lora.py` / `training/evaluate_omni.py` accept `--swa-window N`
+  and `--swa-global-every G` (e.g. `--swa-window 128 --swa-global-every 6` for
+  30 SWA / 6 global layers on Qwen2.5-Omni-3B's 36 layers; 24 SWA / 4 global on
+  the 7B's 28 layers).
+- **Honest scope**: the local Qwen2.5-Omni configs default to all
+  `full_attention` with `sliding_window=32768`. For the short prompts used in
+  current single-step evals (a few hundred tokens) a 128–512 window does not
+  change compute unless the attention kernel actually exploits sparsity
+  (FlashAttention on Linux/L4 or a custom kernel). The real gains come when the
+  model is trained/streamed with long multi-frame history, or on backbones
+  designed for hybrid SWA (MiMo-style) with SWA-aware kernels. MLA/DSA/NSA
+  sparsity and MTP draft decoding are architecture targets for the next L2
+  model, not claimed as implemented here.
+- Available local checkpoints (`Qwen2.5-Omni-3B/7B`) are used as the training
+  vehicle; a compact-target LoRA is the immediate latency experiment on this
+  hardware before moving to a hybrid-SWA backbone.
+
+---
+
+## 3. Training and evaluation protocol for L2
+
+```bash
+# Compact target LoRA (fits 16 GB; JSON format remains default)
+training/.venv-train/Scripts/python.exe training/train_lora.py \
+  --model training/cache/Qwen2.5-Omni-3B \
+  --data training/data/mixed_7b --include-chunks --compact \
+  --epochs 1 --grad-accum 8 --lr 1e-4 --image-max-pixels 262144 \
+  --output training/outputs/qwen25-omni-3b-compact --results training/results/3b_compact_train_summary.json
+
+# Optional hybrid-SWA ablation on the same recipe
+#   ... --swa-window 128 --swa-global-every 6
+
+# Evaluate accuracy + latency (virtual desktop rollout and VideoCUA next-action)
+training/.venv-train/Scripts/python.exe training/evaluate_omni.py \
+  --model training/cache/Qwen2.5-Omni-3B --compact --max-new-tokens 24 \
+  --data training/data/virtual_v2 --prev-frame --audio-rollout \
+  --max-records 24 --max-tasks 8 --rollout-steps 6 --image-max-pixels 262144 \
+  --out training/results/3b_compact_eval.json
+training/.venv-train/Scripts/python.exe training/evaluate_omni.py \
+  --model training/cache/Qwen2.5-Omni-3B --compact --max-new-tokens 24 \
+  --data training/data/videocua_sample --no-rollout --image-max-pixels 262144 \
+  --out training/results/3b_compact_videocua.json
+```
+
+Target acceptance for the L2 path (to be checked against measured JSONs):
+
+- next-action exact match on the 24-record virtual_v2 subset ≥ JSON LoRA baseline
+  (or a documented trade-off);
+- closed-loop virtual task success ≥ 7/8;
+- p50 end-to-end action latency **≤ 500 ms** with compact output; if native
+  `transformers` still exceeds it, the bottleneck (prefill vs decode) is
+  reported with `avg_prep_ms` / `avg_gen_ms` / `decode_tokens_per_s` and the next
+  levers are image-token reduction, paged-attention serving, and MTP/SWA kernels.
+
+### Long-context SWA savings (theoretical, for design reference)
+
+`training/swa_bench.py` computes the attention-pair ratio of full attention vs a
+hybrid pattern for a given sequence length, window and periodic global layers —
+useful when sizing the streaming history budget (e.g. 8K–64K tokens of past
+screen/history). It does not need a GPU and does not claim kernel speedups.
+
+---
+
+## 4. Sources
+
+- Xiaomi MiMo-V2-Flash Technical Report — arXiv:2601.02780 (hybrid SWA 5:1,
+  128-token window, GQA, learnable attention sink, MTP draft ~2.6× decode).
+- MiMo-V2.5 inference system report — arXiv:2607.13095 (70 layers: 10 full +
+  60 SWA, ~1/7 attention compute and KV cache).
+- DeepSeek-V3.2 Technical Report — arXiv:2512.02556 (MLA + Lightning Indexer +
+  top-k token selection, `index_topk=2048`).
+- DeepSeek Native Sparse Attention (NSA) — compressed + selected + sliding
+  window branches, arXiv:2502.11089.
+- NightWatch-Data / NightWatch-0.8B — fast watcher question bank, Apache-2.0,
+  arXiv:2611.28947 (see [DATASETS_AND_MODELS.md](DATASETS_AND_MODELS.md)).
+- GroundNext-7B-V0 — click grounding model, Apache-2.0, arXiv:2511.07332.

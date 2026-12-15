@@ -630,6 +630,10 @@ function renderSettingsForm(fill = true) {
   $("set-speed").value = speeds.includes(String(s.cursor_speed)) ? String(s.cursor_speed) : "1800";
   $("set-fps").value = s.fps ?? 4;
   $("set-max-steps").value = s.max_steps ?? 40;
+  $("set-tier-mode").value = s.tier_mode || "auto";
+  $("set-tier-budget").value = s.tier_latency_budget_ms ?? 500;
+  $("set-l2-url").value = s.l2_base_url || "";
+  $("set-l2-model").value = s.l2_model || "";
   $("set-budget").value = s.budget_tokens ?? 0;
   $("set-instructions").value = s.custom_instructions || "";
   $("set-stream-actions").checked = s.stream_actions !== false;
@@ -673,6 +677,10 @@ async function saveSettings() {
     cursor_speed: Number($("set-speed").value),
     fps: Number($("set-fps").value),
     max_steps: Number($("set-max-steps").value),
+    tier_mode: $("set-tier-mode").value,
+    tier_latency_budget_ms: Number($("set-tier-budget").value),
+    l2_base_url: $("set-l2-url").value.trim(),
+    l2_model: $("set-l2-model").value.trim(),
     budget_tokens: Number($("set-budget").value),
     custom_instructions: $("set-instructions").value,
     stream_actions: $("set-stream-actions").checked,

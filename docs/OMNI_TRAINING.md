@@ -82,6 +82,12 @@ Design implications for OpenSkydive:
   + gradient checkpointing) in `training/train_lora.py` / `evaluate_omni.py`.
   A smoke step on the RTX 5060 Ti 16 GB peaked at 12.9 GB VRAM with 40.4M
   trainable params.
+- **Low-latency L2 variant**: `--compact` trains the compact command DSL
+  (`openskydive/compact.py`; ~3× fewer target tokens than JSON) for a ≤500 ms
+  end-to-end target; `--swa-window N --swa-global-every G` configures hybrid
+  sliding-window attention layers MiMo-style (layer 0 + every G+1-th layer
+  global, rest sliding). See [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md) for
+  the L1/L2/L3 routing and Xiaomi MiMo / DeepSeek MLA-DSA references.
 
 ### Streaming Video-to-Action architecture
 

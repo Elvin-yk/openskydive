@@ -162,6 +162,43 @@ Desktop Capture (1-30 fps in server.frame_loop)
   `regions`, `mean_delta`, `stable_frames`, `ui_ready`, `ui_state`, `reason`).
   Diffing takes ~1–3 ms/frame on a 1280×800 virtual frame (`perf.diff_ms`).
 
+### Three-tier routing and compact actions (`tiers.py`, `compact.py`)
+
+```
+L1  fast gate (always on):  tile diff + keyframes + UI-ready + watcher
+                            wait / continue / cancel (millisecond cost)
+L2  local light-thinking action policy (<=500 ms target):
+                            Qwen2.5-Omni LoRA compact-DSL output, served via
+                            local OpenAI-compatible endpoint
+L3  external large model:   OpenAI-compatible / Anthropic / Gemini provider,
+                            used on complexity, long horizon, failure, timeout
+```
+
+- `TierPolicy` scores task complexity (length, multi-step/tool keywords EN+ZH)
+  and routes `auto` steps to L2 when short/simple or L3 when complex, beyond
+  `l2_max_steps` (12), or after repeated L2 failures. Explicit modes: `L1`
+  (local L2 only, no escalation), `L2` (L2 with L3 failure fallback), `L3`
+  (external only).
+- `TieredProvider` wraps L2 + L3 behind the `Provider` interface: L2's first
+  token must arrive within `tier_latency_budget_ms` (default 500 ms); timeout,
+  empty stream or error before the first chunk falls back to L3; L2 streaming
+  then completes normally; `complete_text` (safety monitor) uses L3. Settings:
+  `tier_mode`, `tier_latency_budget_ms`, `l2_base_url`, `l2_model`, `l2_api_key`
+  (masked publicly), editable through Settings UI and `PUT /api/settings`.
+- The engine attaches the latest L1 `FrameAnalysis` to
+  `PlanContext.metadata["stream"]`, emits `tier` events with the planned route
+  and `tier_result` events when a fallback/actual tier differs; engine status
+  includes the last tier decision and `/api/status` exposes `tiers`.
+- `compact.py` defines the low-latency command DSL (`click X Y [label]`,
+  `type TEXT`, `key KEYS`, `done TEXT`, ... with optional `think:` line). It
+  encodes/parses every action type, supports chunks as multi-line commands, and
+  cuts target tokens ~3x vs verbose JSON on the virtual/VideoCUA eval sets.
+  `training/train_lora.py --compact` / `evaluate_omni.py --compact` train and
+  evaluate it; `--swa-window` / `--swa-global-every` configure hybrid
+  sliding-window attention layers on the thinker config.
+- Design details, 500 ms budget breakdown and MiMo/DeepSeek SWA/MLA/DSA/NSA
+  references: [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md).
+
 ### Control plane
 - `start_task(task)` creates a session and runs the loop; `send_message(text)`
   injects mid-task guidance (or answers `ask`); `resolve_confirmation(bool)`
@@ -187,8 +224,9 @@ Desktop Capture (1-30 fps in server.frame_loop)
   - `GET /api/frame.jpg` (latest JPEG)
 - WebSocket `/ws`:
   - server → client: `snapshot`, `frame` (base64 JPEG + capture/diff/encode
-    timing + seq + `streaming` analysis), `event` (wrapped engine event),
-    `settings`, `memories`, `error`, `pong`
+    timing + seq + `streaming` analysis), `event` (wrapped engine event; engine
+    events include `tier` / `tier_result`), `settings`, `memories`, `error`,
+    `pong`
   - client → server (JSON): `task`, `message`, `stop`, `confirm`,
     `clear_annotations`, `frames`, `voice_state`, `ping`
   - binary messages: raw mic PCM16 frames (16 kHz mono), forwarded to a realtime
@@ -197,7 +235,8 @@ Desktop Capture (1-30 fps in server.frame_loop)
   subscribed, runs the streaming diff/keyframe/UI-ready monitor, encodes JPEG off
   the event loop with `asyncio.to_thread`, and drops stale frames for slow
   clients (per-client queues). `/api/status` exposes `streaming` (last analysis,
-  keyframes buffered, ring capacity) and `perf.diff_ms`.
+  keyframes buffered, ring capacity), `perf.diff_ms`, and `tiers` (L1/L2/L3
+  availability and budgets).
 
 ### Web console (`web/`)
 - Zero-build ES modules + CSS, no external network dependencies.

@@ -137,6 +137,9 @@ class AgentEngine:
         # Optional duplex realtime session (see providers/realtime.py); when set,
         # binary microphone frames from the console are forwarded via send_audio().
         self.realtime: Any = None
+        # Optional callable returning the latest L1 FrameAnalysis (set by server.py).
+        self.stream_provider: Any = None
+        self.last_tier: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------ status
     @property
@@ -160,6 +163,7 @@ class AgentEngine:
             "output_tokens": s.output_tokens if s else 0,
             "budget_tokens": self.settings.budget_tokens,
             "confirmation": self._pending_confirm_payload,
+            "tier": self.last_tier,
         }
 
     # ---------------------------------------------------------------- emitting
@@ -390,6 +394,14 @@ class AgentEngine:
             meta.setdefault("mode", self.runtime.mode)
             if "targets" in meta:
                 meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
+            # Attach the latest L1 streaming analysis (diff/keyframe/UI-ready + watcher decision).
+            if callable(self.stream_provider):
+                try:
+                    analysis = self.stream_provider()
+                    if analysis is not None:
+                        meta["stream"] = analysis.to_dict()
+                except Exception:  # noqa: BLE001
+                    pass
             speed_name = self._speed_name()
             ctx = PlanContext(
                 task=session.task,
@@ -414,12 +426,30 @@ class AgentEngine:
                     "active_app": meta.get("active_app"),
                 },
             )
+            policy = getattr(provider, "policy", None)
+            tier_info = None
+            if policy is not None and hasattr(provider, "choose_tier"):
+                try:
+                    tier_info = policy.route(
+                        ctx,
+                        l2_available=bool(getattr(provider, "l2", None)),
+                        failures=int(getattr(provider, "failures", 0)),
+                    )
+                    self.last_tier = tier_info
+                    await self._emit("tier", tier_info)
+                except Exception:  # noqa: BLE001
+                    tier_info = None
             try:
                 outcome = await self._consume_model_turn(session, ctx, provider)
             except ActionError as exc:
                 # A single malformed object shouldn't kill the run if the stream is otherwise valid.
                 await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
                 return "error"
+            actual = getattr(provider, "last_decision", None)
+            if tier_info is not None and isinstance(actual, dict):
+                if actual.get("fallback") or actual.get("used_tier") != tier_info.get("tier"):
+                    self.last_tier = actual
+                    await self._emit("tier_result", actual)
             if outcome in {"done", "stopped", "error"}:
                 return outcome
             # "continue"/"replan": run another model turn.

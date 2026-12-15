@@ -47,3 +47,4 @@ jobs:
           python training/import_nightwatch.py --help
           python training/import_agent_trajectories.py --help
           python training/merge_datasets.py --help
+          python training/swa_bench.py --help

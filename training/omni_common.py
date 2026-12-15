@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from openskydive.compact import SYSTEM_PROMPT_COMPACT, encode_plan_compact  # noqa: E402
 
 SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
 You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
@@ -42,7 +49,13 @@ def screen_size_of(record: dict[str, Any]) -> tuple[int, int]:
         return 1280, 800
 
 
-def user_text(record: dict[str, Any], *, task: str | None = None, history: list[str] | None = None) -> str:
+def user_text(
+    record: dict[str, Any],
+    *,
+    task: str | None = None,
+    history: list[str] | None = None,
+    compact: bool = False,
+) -> str:
     task_text = record["task"] if task is None else task
     hist = record.get("history", []) if history is None else history
     sw, sh = screen_size_of(record)
@@ -58,9 +71,15 @@ def user_text(record: dict[str, Any], *, task: str | None = None, history: list[
         lines.append("Previous steps:")
         lines.extend(f"- {h}" for h in hist[-10:])
     if record.get("target_kind") == "chunk":
-        lines.append("The next two actions are deterministic. Reply with the batched form {\"thought\":...,\"actions\":[action1,action2]}.")
+        if compact:
+            lines.append("The next two actions are deterministic. Reply with two compact command lines in order.")
+        else:
+            lines.append("The next two actions are deterministic. Reply with the batched form {\"thought\":...,\"actions\":[action1,action2]}.")
     else:
-        lines.append("What is the next action? Reply with the JSON object only.")
+        if compact:
+            lines.append("What is the next action? Reply with one compact command line only.")
+        else:
+            lines.append("What is the next action? Reply with the JSON object only.")
     return "\n".join(lines)
 
 
@@ -72,6 +91,8 @@ def build_messages(
     task: str | None = None,
     history: list[str] | None = None,
     include_audio: bool | None = None,
+    compact: bool = False,
+    compact_thought: bool = False,
 ) -> list[dict[str, Any]]:
     data_dir = Path(dataset_dir)
     content: list[dict[str, Any]] = []
@@ -83,15 +104,48 @@ def build_messages(
     if use_audio:
         audio_path = str((data_dir / record["audio"]).resolve())
         content.append({"type": "audio", "audio": audio_path})
-    content.append({"type": "text", "text": user_text(record, task=task, history=history)})
+    content.append({"type": "text", "text": user_text(record, task=task, history=history, compact=compact)})
+    system_text = SYSTEM_PROMPT_COMPACT if compact else SYSTEM_PROMPT
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+        {"role": "system", "content": [{"type": "text", "text": system_text}]},
         {"role": "user", "content": content},
     ]
     if include_target:
-        target_text = json.dumps(record["target"], ensure_ascii=False, separators=(",", ":"))
+        if compact:
+            target_text = encode_plan_compact(record["target"], include_thought=compact_thought)
+        else:
+            target_text = json.dumps(record["target"], ensure_ascii=False, separators=(",", ":"))
         messages.append({"role": "assistant", "content": [{"type": "text", "text": target_text}]})
     return messages
+
+
+def apply_hybrid_swa_config(config: Any, window: int, global_every: int = 6) -> dict[str, Any]:
+    """Configure hybrid sliding-window attention on a Qwen2.5-Omni thinker config.
+
+    Mirrors the MiMo-style periodic pattern: layer 0 and every (global_every+1)-th
+    layer use full attention; the remaining layers use sliding-window attention
+    with the given window size. ``global_every=6`` gives 6 SWA layers per global
+    layer (5:1); ``global_every=8`` approximates MiMo-V2-Flash's 8 SWA : 1 global.
+    """
+    if not window or int(window) <= 0:
+        return {}
+    text_cfg = getattr(config, "text_config", config)
+    layers = getattr(text_cfg, "layer_types", None)
+    n_layers = int(getattr(text_cfg, "num_hidden_layers", 0) or (len(layers) if layers else 0))
+    if n_layers <= 0:
+        return {}
+    step = max(1, int(global_every) + 1)
+    layer_types = ["full_attention" if i % step == 0 else "sliding_attention" for i in range(n_layers)]
+    text_cfg.layer_types = layer_types
+    text_cfg.sliding_window = int(window)
+    text_cfg.use_sliding_window = True
+    return {
+        "window": int(window),
+        "swa_global_every": int(global_every),
+        "layers": n_layers,
+        "sliding_layers": layer_types.count("sliding_attention"),
+        "global_layers": layer_types.count("full_attention"),
+    }
 
 
 def load_jsonl(path: str | Path) -> list[dict[str, Any]]:

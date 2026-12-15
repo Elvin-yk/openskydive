@@ -21,6 +21,7 @@ from .backends.base import encode_jpeg
 from .config import Settings, db_path, load_settings, save_settings
 from .store import Store
 from .streaming import FastUICheckHook, StreamingVideoMonitor, apply_fast_ui_hook
+from .tiers import tier_status
 
 logger = logging.getLogger("openskydive.server")
 WEB_DIR = Path(__file__).parent / "web"
@@ -207,6 +208,8 @@ def create_app(
     else:
         engine.broadcaster = broadcast_engine_event
     ctx = ServerContext(settings, runtime, store, engine, hub)
+    # Let the engine see the latest L1 streaming analysis (diff/keyframe/watcher state).
+    engine.stream_provider = lambda: ctx.stream.last
 
     @web.middleware
     async def origin_guard(request: web.Request, handler):
@@ -238,6 +241,7 @@ def create_app(
             "memories": store.list_memories(60),
             "usage_total": store.total_usage(),
             "streaming": ctx.stream.snapshot(),
+            "tiers": tier_status(settings),
             "server_time": time.time(),
         }
 
@@ -255,6 +259,7 @@ def create_app(
                 "usage_total": store.total_usage(),
                 "perf": {k: round(v, 2) for k, v in ctx.perf.items()},
                 "streaming": ctx.stream.snapshot(),
+                "tiers": tier_status(settings),
             }
         )
 
@@ -266,14 +271,17 @@ def create_app(
         if err is not None:
             return err
         assert patch is not None
-        api_key = patch.get("api_key")
-        if "api_key" in patch and (
-            api_key is None
-            or (isinstance(api_key, str) and (not api_key.strip() or set(api_key.strip()) <= {"*", "•"}))
-        ):
-            patch.pop("api_key", None)
+        for key in ("api_key", "l2_api_key"):
+            secret = patch.get(key)
+            if key in patch and (
+                secret is None
+                or (isinstance(secret, str) and (not secret.strip() or set(secret.strip()) <= {"*", "•"}))
+            ):
+                patch.pop(key, None)
         if _parse_bool(patch.pop("clear_api_key", False)):
             settings.api_key = ""
+        if _parse_bool(patch.pop("clear_l2_api_key", False)):
+            settings.l2_api_key = ""
         settings.update(patch)
         if persist_settings:
             save_settings(settings)

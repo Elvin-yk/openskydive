@@ -28,7 +28,7 @@ if sys.platform == "win32":
     os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from omni_common import build_messages, load_jsonl  # noqa: E402
+from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -37,12 +37,13 @@ sys.path.insert(0, str(REPO_ROOT))
 _IMPORT_ERROR: Exception | None = None
 try:
     import torch  # noqa: E402
-    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration  # noqa: E402
+    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerConfig, Qwen2_5OmniThinkerForConditionalGeneration  # noqa: E402
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
     _IMPORT_ERROR = _exc
 
 from openskydive.actions import Action, ActionError, _extract_json_object, parse_plan  # noqa: E402
+from openskydive.compact import parse_compact_commands  # noqa: E402
 from openskydive.backends.virtual import VirtualDesktop  # noqa: E402
 
 
@@ -99,6 +100,10 @@ class OmniActor:
         image_max_pixels: int = 0,
         dtype_name: str = "bf16",
         load_in_4bit: bool = False,
+        compact: bool = False,
+        compact_thought: bool = False,
+        swa_window: int = 0,
+        swa_global_every: int = 6,
     ) -> None:
         self.processor = Qwen2_5OmniProcessor.from_pretrained(model_id)
         if image_max_pixels and hasattr(self.processor, "image_processor"):
@@ -107,6 +112,18 @@ class OmniActor:
             except Exception:  # noqa: BLE001
                 pass
         self.dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[dtype_name]
+        self.compact = bool(compact)
+        self.compact_thought = bool(compact_thought)
+        self.last_prep_ms = 0.0
+        self.last_gen_ms = 0.0
+        self.last_out_tokens = 0
+        self.last_in_tokens = 0
+        self.swa_info: dict[str, Any] = {}
+        model_config = None
+        if swa_window:
+            model_config = Qwen2_5OmniThinkerConfig.from_pretrained(model_id)
+            self.swa_info = apply_hybrid_swa_config(model_config, swa_window, swa_global_every)
+            log(f"hybrid SWA config: {self.swa_info}")
         if load_in_4bit:
             from transformers import BitsAndBytesConfig
 
@@ -118,6 +135,7 @@ class OmniActor:
             )
             model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
                 model_id,
+                config=model_config,
                 quantization_config=quant_config,
                 torch_dtype=self.dtype,
                 attn_implementation="sdpa",
@@ -127,6 +145,7 @@ class OmniActor:
         else:
             model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
                 model_id,
+                config=model_config,
                 torch_dtype=self.dtype,
                 attn_implementation="sdpa",
                 low_cpu_mem_usage=True,
@@ -157,7 +176,9 @@ class OmniActor:
 
     def generate(self, messages: list[dict[str, Any]]) -> tuple[str, float]:
         with torch.no_grad():
+            tp = time.perf_counter()
             inputs = move_batch(self._encode(messages), self.device, self.dtype)
+            prep_ms = (time.perf_counter() - tp) * 1000.0
             plen = int(inputs["input_ids"].shape[1])
             t0 = time.perf_counter()
             gen = self.model.generate(
@@ -166,14 +187,40 @@ class OmniActor:
                 do_sample=False,
                 use_cache=True,
             )
-            latency = (time.perf_counter() - t0) * 1000.0
+            gen_ms = (time.perf_counter() - t0) * 1000.0
         tokens = gen[:, plen:]
         text = self.processor.batch_decode(tokens, skip_special_tokens=True)[0]
-        return text.strip(), latency
+        self.last_prep_ms = prep_ms
+        self.last_gen_ms = gen_ms
+        self.last_out_tokens = int(tokens.shape[1])
+        self.last_in_tokens = plen
+        return text.strip(), prep_ms + gen_ms
 
     def predict(self, record: dict[str, Any], data_dir: Path, *, task: str | None = None, history: list[str] | None = None) -> tuple[str, float, dict[str, Any] | None, str]:
-        msgs = build_messages(record, data_dir, include_target=False, task=task, history=history)
+        msgs = build_messages(
+            record,
+            data_dir,
+            include_target=False,
+            task=task,
+            history=history,
+            compact=self.compact,
+            compact_thought=self.compact_thought,
+        )
         raw, latency = self.generate(msgs)
+        if self.compact:
+            size = record.get("screen_size") or [1280, 800]
+            width, height = int(size[0]), int(size[1])
+            try:
+                actions = parse_compact_commands(raw, width, height)
+                payload: dict[str, Any] = {
+                    "thought": "",
+                    "message": "",
+                    "action": actions[0].to_dict(),
+                    "actions": [a.to_dict() for a in actions],
+                }
+                return raw, latency, payload, ""
+            except Exception as exc:  # noqa: BLE001
+                return raw, latency, None, str(exc)
         try:
             plan = parse_plan(raw)
             return raw, latency, plan.to_dict(), ""
@@ -252,17 +299,31 @@ async def evaluate(args: argparse.Namespace) -> int:
         image_max_pixels=args.image_max_pixels,
         dtype_name=args.dtype,
         load_in_4bit=args.load_in_4bit,
+        compact=args.compact,
+        compact_thought=args.compact_thought,
+        swa_window=args.swa_window,
+        swa_global_every=args.swa_global_every,
     )
-    log(f"model={args.model} adapter={args.adapter or 'none'} eval_records={len(records)}")
+    log(
+        f"model={args.model} adapter={args.adapter or 'none'} eval_records={len(records)} "
+        f"format={'compact' + ('+thought' if args.compact_thought else '') if args.compact else 'json'}"
+        + (f" swa_window={args.swa_window}" if args.swa_window else "")
+    )
 
     # 1) Next-action accuracy on eval records.
     exact = 0
     parsed_ok = 0
     latencies: list[float] = []
+    prep_latencies: list[float] = []
+    gen_latencies: list[float] = []
+    out_token_counts: list[int] = []
     samples: list[dict[str, Any]] = []
     for i, rec in enumerate(records):
         raw, lat, pred, err = actor.predict(rec, data_dir)
         latencies.append(lat)
+        prep_latencies.append(actor.last_prep_ms)
+        gen_latencies.append(actor.last_gen_ms)
+        out_token_counts.append(actor.last_out_tokens)
         if pred is None:
             ok = False
         else:
@@ -281,16 +342,34 @@ async def evaluate(args: argparse.Namespace) -> int:
                     "exact": ok,
                     "error": err[:160] if err else "",
                     "latency_ms": round(lat, 1),
+                    "prep_ms": round(actor.last_prep_ms, 1),
+                    "gen_ms": round(actor.last_gen_ms, 1),
+                    "out_tokens": actor.last_out_tokens,
                 }
             )
         if (i + 1) % 5 == 0 or i + 1 == len(records):
             log(f"  record {i + 1}/{len(records)} exact={exact} parsed={parsed_ok} avg_lat={sum(latencies)/len(latencies):.0f}ms")
+
+    def _pct(values: list[float], p: float) -> float:
+        if not values:
+            return 0.0
+        vals = sorted(values)
+        idx = min(len(vals) - 1, max(0, int(round((len(vals) - 1) * p))))
+        return round(vals[idx], 1)
+
+    total_gen_s = sum(gen_latencies) / 1000.0
     next_action = {
         "records": len(records),
         "exact": exact,
         "exact_rate": round(exact / len(records), 4) if records else 0.0,
         "parsed_rate": round(parsed_ok / len(records), 4) if records else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
+        "p50_latency_ms": _pct(latencies, 0.5),
+        "p95_latency_ms": _pct(latencies, 0.95),
+        "avg_prep_ms": round(sum(prep_latencies) / len(prep_latencies), 1) if prep_latencies else 0.0,
+        "avg_gen_ms": round(sum(gen_latencies) / len(gen_latencies), 1) if gen_latencies else 0.0,
+        "avg_out_tokens": round(sum(out_token_counts) / len(out_token_counts), 2) if out_token_counts else 0.0,
+        "decode_tokens_per_s": round(sum(out_token_counts) / total_gen_s, 1) if total_gen_s > 0 else 0.0,
         "samples": samples,
     }
 
@@ -391,6 +470,8 @@ async def evaluate(args: argparse.Namespace) -> int:
         "model": args.model,
         "adapter": args.adapter,
         "data": str(data_dir),
+        "output_format": ("compact" + ("+thought" if args.compact_thought else "")) if args.compact else "json",
+        "swa": actor.swa_info,
         "next_action": next_action,
         "rollout": {
             "tasks": len(per_task),
@@ -426,6 +507,10 @@ def main() -> int:
     parser.add_argument("--audio-rollout", action="store_true", help="Use audio instructions for tasks that have audio")
     parser.add_argument("--prev-frame", action="store_true", help="Include the previous observation in rollout prompts (for temporal models)")
     parser.add_argument("--text-only-rollout", action="store_true")
+    parser.add_argument("--compact", action="store_true", help="Evaluate a compact-command (low-latency L2) model")
+    parser.add_argument("--compact-thought", action="store_true", help="With --compact: target includes an optional short think: line")
+    parser.add_argument("--swa-window", type=int, default=0, help="Hybrid sliding-window attention window (0 = model default)")
+    parser.add_argument("--swa-global-every", type=int, default=6, help="With --swa-window: one full layer every N+1 layers")
     args = parser.parse_args()
     if _IMPORT_ERROR is not None:
         print(

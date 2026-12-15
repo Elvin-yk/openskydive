@@ -1,8 +1,9 @@
-"""Provider construction from Settings."""
+"""Provider construction from Settings (tiered: L2 local + L3 external)."""
 
 from __future__ import annotations
 
 from ..config import PROVIDER_DEFAULTS, Settings
+from ..tiers import TierPolicy, TieredProvider
 from .anthropic import AnthropicProvider
 from .base import Provider, ProviderError
 from .gemini import GeminiProvider
@@ -14,7 +15,7 @@ def provider_label(provider: str) -> str:
     return PROVIDER_DEFAULTS.get(provider, {}).get("label", provider)
 
 
-def create_provider(settings: Settings) -> Provider:
+def _create_external(settings: Settings) -> Provider:
     name = settings.provider
     model = settings.effective_model
     base_url = settings.effective_base_url
@@ -28,3 +29,17 @@ def create_provider(settings: Settings) -> Provider:
     if name == "gemini":
         return GeminiProvider(model=model, base_url=base_url, api_key=api_key)
     raise ProviderError(f"Unknown provider '{name}'")
+
+
+def create_provider(settings: Settings) -> Provider:
+    """Build the L3 external provider and optional L2 local provider, wrapped in TieredProvider."""
+    l3 = _create_external(settings)
+    l2: Provider | None = None
+    if settings.l2_base_url:
+        l2 = OpenAICompatProvider(
+            model=settings.l2_model or "local-omni",
+            base_url=settings.l2_base_url,
+            api_key=settings.effective_l2_api_key or "local",
+        )
+    policy = TierPolicy(mode=settings.tier_mode, latency_budget_ms=settings.tier_latency_budget_ms)
+    return TieredProvider(l2=l2, l3=l3, policy=policy)
