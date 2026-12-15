@@ -88,7 +88,7 @@ class GroundingHeadProvider(Provider):
     def locate(self, ctx: PlanContext) -> tuple[float, float, tuple[int, int]]:
         """Return normalized (x, y) in model frame and the model frame size."""
         self._load()
-        from ..grounding_head import current_frame, decode
+        from ..grounding_head import decode, extract_prompt_features
 
         torch = self._torch
         mw, mh = model_frame_size_for_context(ctx)
@@ -113,11 +113,11 @@ class GroundingHeadProvider(Provider):
             if torch.is_tensor(v) and v.is_floating_point():
                 enc[k] = v.to(torch.bfloat16)
         with torch.inference_mode():
-            out = self._model(**enc, output_hidden_states=True, use_cache=False)
-            query, patches, shape = current_frame(
-                out.hidden_states[-1], enc["input_ids"], enc["image_grid_thw"], self._image_id, self._merge_size
+            query, patches, shape, text = extract_prompt_features(
+                self._model, enc, image_id=self._image_id, merge_size=self._merge_size
             )
-            logits, offsets = self._head(query.to(torch.float32), patches.to(torch.float32), shape)
+            head_kwargs = {"text": text.to(torch.float32)} if hasattr(self._head, "text_mix") else {}
+            logits, offsets = self._head(query.to(torch.float32), patches.to(torch.float32), shape, **head_kwargs)
             point = decode(logits, offsets, shape)[0]
         tokens = int(enc["input_ids"].size(1))
         self.last_usage = Usage(input_tokens=tokens, output_tokens=0, total_tokens=tokens)

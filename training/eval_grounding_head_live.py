@@ -26,7 +26,7 @@ from openskydive.omni_images import configure_image_pixels  # noqa: E402
 
 try:
     import torch
-    from grounding_head import current_frame, decode, make_head, point_hit
+    from grounding_head import decode, extract_prompt_features, make_head, point_hit
     from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
@@ -97,9 +97,11 @@ def main(argv: list[str] | None = None) -> int:
             if torch.is_tensor(v) and v.is_floating_point():
                 enc[k] = v.to(torch.bfloat16)
         with torch.inference_mode():
-            out = model(**enc, output_hidden_states=True, use_cache=False)
-            query, patches, shape = current_frame(out.hidden_states[-1], enc["input_ids"], enc["image_grid_thw"], image_id, merge_size)
-            logits, offsets = head(query.to(torch.float32), patches.to(torch.float32), shape)
+            query, patches, shape, text = extract_prompt_features(
+                model, enc, image_id=image_id, merge_size=merge_size
+            )
+            head_kwargs = {"text": text.to(torch.float32)} if hasattr(head, "text_mix") else {}
+            logits, offsets = head(query.to(torch.float32), patches.to(torch.float32), shape, **head_kwargs)
             # Complete GPU work before stopping the timer. A click needs CPU coordinates.
             point = decode(logits, offsets, shape)[0].cpu()
         latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -132,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
                 "latency_ms": round(latency_ms, 1),
             }
         )
-        del enc, out, query, patches, logits, offsets, point
+        del enc, query, patches, text, logits, offsets, point
         if (i + 1) % 10 == 0 or i + 1 == len(records):
             print(f"record {i+1}/{len(records)} bbox_hit={hits} center_hit={center_hits} last={latency_ms:.1f}ms", flush=True)
     n = max(1, len(records))

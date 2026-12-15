@@ -349,3 +349,68 @@ lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路
 - **跨数据检查**：v5 head 在未见应用的 VideoCUA sample 27 条 click 记录上 center≤24px 命中 1/27（3.7%，生成式模型为 0/27），中位中心误差 114.8px，live 延迟 avg 389.4ms / p95 431.9ms（仍在 500ms 内）；说明 GroundCUA 训练能迁移到一部分未见 UI，但跨应用定位仍需更多真实多样数据/更强 backbone。
 - **距离真正可用仍有差距**：目前 strat120 bbox 31.7%（~38/120）仍不够高；下一步应继续做更好的 query（指令 token pooling / cross-attention）、524K 像素或两阶段 crop-zoom 复核、指令歧义过滤、以及 GUI 专项 backbone（Holo3.1-4B / Qwen3.5-4B）对比；当前 head 推理不包含真实桌面执行安全链路，接入时仍走原有 L2 安全与确认机制。
 - 产物：最佳 head checkpoint 归档于 [training/results/v3_grounding_head_v5_wide.pt](training/results/v3_grounding_head_v5_wide.pt)，结果见 `v3_grounding_head_v5_wide_results.json` / `_live.json`；v6 结果 `v3_grounding_head_v6_wide16_results.json`。
+
+## 11. 真实数据 4× scaling、prefix KV 加速与多 token 指令 grounding head（2026-12-16）
+
+### 11.1 数据 scaling：全 87 平台 GroundCUA
+
+- 从 HF `ServiceNow/GroundCUA` 按 87 个平台各随机抽取 20 张截图（共 1,711 对 annotation/image，排除 strat120 测试图 hash），经 `import_groundcua.py --unique-instructions --max-elements-per-image 8` 导入：
+  - **13,633 条新 GroundCUA 训练记录 / 1,709 张截图 / 87 个平台**（unique instructions 过滤掉同图重复/歧义标签；`Code::Blocks` 通过安全目录名导入）；
+  - 平台覆盖从 12 → 87；新集合有 8,920 条不同 instruction，bbox 中位尺寸 43×21 px（中位面积 1,026 px²），与 strat120 的 38.5×20 px 分布一致；
+  - 与 strat120 在平台+hash 前缀、图像文件名两个层面均验证零重叠。
+- 合并旧 GroundCUA 训练集（去除与新增图像重复的 208 条）、旧 eval 中非测试图（320 条，已剔除 strat120 对应 24 张图）和 VideoCUA/synthetic 单点数据 1,481 条，额外训练集 4,916 条；最终 **18,549 条训练记录 / 3,611 张图像**（新 GroundCUA 13,633 + 额外 4,916），相对旧 head 训练集（4,460 条 / 414 张 GroundCUA 图）约 **4.2× 记录 / 8.7× 图像**。合并平台名称（含大小写变体）约 116。
+- 特征缓存：262,144 px，冻结 Qwen2.5-Omni-3B Thinker，缓存 query、当前帧视觉 patch hidden、以及截图后的 instruction/suffix token hidden（`text`），共 26GB（137 train shards / 2 test / 50 extra）。加载器按 (image, prev_image, shape) 共享同一截图的 patch tensor，将驻留内存从约 28GB 降至约 8–10GB；抽查 shards 无 NaN、字段完整、shape/box 一致。
+
+### 11.2 Prefix KV-cache 特征提取加速与数值一致性
+
+利用 compact prompt 中视觉占位符都在 instruction 之前、同一截图多个指令共享同一视觉 prefix 的结构：
+
+- `extract_prompt_features` 先对 system+image prefix 做一次 `use_cache=True` 前向，得到与完整前向逐位相同的 image patch hidden states；每个 instruction 仅用 suffix（`<|vision_eos|>Task: ...` 等 ~44–50 tokens）在 prefix KV cache 上增量前向，得到 query 与 token-level instruction hidden states。
+- 同一截图连续记录之间复用 prefix cache（MRU，一次保留一个截图），不同截图/多帧/音频自动回退完整前向；提供 `--no-prefix-cache` 回退开关；兼容 transformers 5.x `cache=` 与 4.x `past_key_values=` API。
+- 实测（本地 RTX 5060 Ti）：
+  - 120 条 strat120 测试特征提取：**10.8s**（0.09s/条）vs 旧完整前向约 0.32s/条，约 **3.5× 加速**；
+  - 全量 18,669 条提取：train **17.4min** + test **10.7s** + extra **10.6min**，合计约 **28.4min**；对比按旧 0.32s/条估计约 100min，约 **3.5×**；
+  - 与完整前向特征对比：patches 差异 0；query mean abs diff 0.0295，cosine mean 0.999938 / min 0.999845；**旧 v5 checkpoint 在 120 题上的 bbox 命中预测 120/120 完全一致（38/120）**。
+- Live eval/Provider 复用同一 `extract_prompt_features`，保证训练/推理特征路径一致。
+
+### 11.3 Head 架构迭代：空间卷积、instruction-token 池化与 token-cell 匹配
+
+- `GroundingHeadV3`：非线性 query/key 两层 MLP + 深度可分离 3×3 grid 卷积（空间上下文）+ 位置条件 offset；在旧缓存（262K，4,460 条）上 40 epochs：val 92/328（oracle 165/328），strat120 bbox **37/120 (30.8%)**、center 34/120，中位误差 65.6px；与旧 v5 38/120 持平/略低，说明仅加 head 容量/卷积不能解决数据瓶颈。
+- `GroundingHeadV4`：在 V3 基础上加入截图后 instruction token hidden states（每样本最多 96 tokens）作为 key/value，用 base query 做 masked attention pooling，并把 pooled instruction vector 残差注入 query 与 offset MLP。
+- `GroundingHeadV5`：在 V4 基础上增加 token-level query-cell 匹配：每个 instruction token 与所有 visual cell 计算相似度，取 max over tokens 后再与 pooled query logits 平均，保留具体 label 词的细粒度信息；无 text 时自动回退 V3 行为。
+- 所有版本均保留连续格内偏移；新缓存 262K 的 val grid-center oracle 为 699/1380 (50.65%)，完美同格偏移 oracle 1380/1380。
+
+### 11.4 扩容数据上的 262K 结果（30 epochs，seed42，lr 2e-3，batch32×grad_batches2）
+
+| 模型 | 训练集 | best val bbox (1380) | val oracle | strat120 bbox | strat120 中心≤24 | 中位中心误差 | 平均中心误差 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 旧 v5（V2 8h，旧 4,460 条） | 4,460 | — | — | 38/120 (31.7%) | 38/120 (31.7%) | 69.5 px | 245.3 px |
+| 扩容 V4（instruction 池化） | 17,169 | 383 (27.75%) | 699 (50.65%) | 36/120 (30.0%) | 35/120 (29.2%) | 67.9 px | 226.4 px |
+| 扩容 V5（token-cell 匹配） | 17,169 | 359 (26.0%, epoch13) | 699 (50.65%) | 32/120 (26.7%) | 34/120 (28.3%) | 58.3 px | 169.0 px |
+| 扩容 V2 对照（旧最佳架构） | 17,169 | 415 (30.1%, epoch20) | 699 (50.65%) | 34/120 (28.3%) | 35/120 (29.2%) | 55.1 px | 188.8 px |
+
+结论：**262K 下单纯把平台数从 12 扩到 87、记录从 4,460 扩到 18,549 并不能提高 strat120 精度**；V4/V5 的额外指令 token 分支也没有超过 V2 基线（相对 oracle 选格率仅约 54–59%），说明瓶颈同时在视觉分辨率和冻结 backbone 特征，而不只是数据量或 head 容量。
+
+### 11.5 并发 524K 分辨率实验（Colab L4）
+
+在 Colab L4 24GB（实际 NVIDIA L4 23,034 MiB，transformers 5.24.1）上并发运行同一 13,633 条新 GroundCUA 的 **524,288 px** 特征提取 + V5 head 训练（未混入旧/VideoCUA extra；seed42，30 epochs）：
+
+- 524K 网格约 19×34 = **646 visual cells**（262K 为 13×25=325）；val oracle 升至 **1086/1380 (78.70%)**，test oracle 升至 **94/120 (78.33%)**（262K test oracle 50/120）。
+- 训练 30 epochs（extraction 27.5min + training 21.1min），best epoch23：val **590/1380 (42.75%)** bbox、483/1380 (35.0%) center，median 43.3px；monitor 无告警。
+- **strat120 test（cached 特征）**：
+  - **bbox hit 51/120 (42.5%)**，相对旧 v5 38/120（31.7%）提升 **+13 题 / +10.8 个百分点（1.34×）**，相对 262K 扩容 V4 36/120 提升 +15 题；
+  - **center≤24px 41/120 (34.2%)**（旧 v5 38/120），median center error **51.6 px**（旧 69.5 px），mean 166.4 px（旧 245.3 px）；
+  - 按平台：Chromium 7/10、Arduino IDE 6/10、Nemo 6/10、7-Zip 5/10、Bash 5/10、Signal 5/10、draw.io 5/10、VSCode 4/10、Blender 3/10、GIMP 2/10、LibreOffice Writer 2/10、Krita 1/10。
+  - 诊断：524K 预测点 top1 目标中心格命中仍只有 38/120，说明 bbox 提升很大一部分来自更细网格下偏移点能落入跨格目标框；严格 center 仍受选格瓶颈限制。
+- Colab 会话 `head524-1216-0155` 已校验 checkpoint（45MB，sha256 `6971e0ae...caaa`，45,594,623 bytes，11.6M 参数）与 results JSON 后下载到本地，并立即 `colab stop` 释放；余额 172.17 → 170.14 CU（本次消耗 **2.03 CU**），无残留 session。
+
+### 11.6 Live 延迟与结论
+
+- 用本地 `eval_grounding_head_live.py` 在 strat120 上端到端（processor + 3B backbone + head）评测 524K checkpoint（独占 RTX 5060 Ti）：
+  - **bbox 49/120 (40.8%)**，**center≤24px 39/120 (32.5%)**，mean center err 180.3px；
+  - **live 延迟 avg 421.2ms / p50 407.1ms / p95 422.1ms**，峰值显存 10.16GB——仍在 500ms 预算内，但比 262K v5（237ms avg / 246ms p95）慢约 1.8×；
+  - 与 cached 特征评测（51/120 bbox）的 2 题差异来自 head 在 CPU/GPU float32 下的数值/argmax 边界差异。
+- 归档产物：
+  - 新最佳 head：[training/results/v3_grounding_head_v5_524_scale.pt](training/results/v3_grounding_head_v5_524_scale.pt)，结果 `v3_grounding_head_v5_524_results.json` / `_live.json`；
+  - 262K 扩容对照结果 `v3_grounding_head_scaled_v4_results.json`、`v3_grounding_head_scaled_v5_results.json`、`v3_grounding_head_scaled_v2_results.json`。
+- 当前最佳 524K head 已把 bbox 从 31.7% 提升到 42.5%，中位中心误差降至 51.6px，但 center≤24px 仅 34.2%，距离生产可用仍需继续改进 **选格**（冻结 3B 末层特征的 query/cell 匹配率仍只有 ~54% oracle）：下一步方向为 multi-layer / vision-encoder 特征、两阶段 crop-zoom 复核、以及 GUI 专项 backbone。

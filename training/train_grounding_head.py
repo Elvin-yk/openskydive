@@ -56,6 +56,7 @@ try:
         cells,
         current_frame,
         decode,
+        extract_prompt_features,
         make_head,
         point_hit,
         spatial_loss,
@@ -170,7 +171,8 @@ def _prepare_records(records: list[dict[str, Any]], split: str) -> list[dict[str
 
 
 def _cache_key(records: list[dict[str, Any]], data_dir: Path, model: str, max_pixels: int,
-               media: dict[Path, str]) -> str:
+               media: dict[Path, str], *, text_max_tokens: int = 96,
+               use_prefix_cache: bool = True) -> str:
     """Key each split by actual ordered inputs, prompt, labels and extractor settings."""
     digest = hashlib.sha256()
 
@@ -178,7 +180,7 @@ def _cache_key(records: list[dict[str, Any]], data_dir: Path, model: str, max_pi
         digest.update(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8") + b"\n")
 
     model_dir = Path(model)
-    add(["omni-last-v1", SHARD_SIZE, max_pixels, str(model)])
+    add(["omni-last-v1-text-prefix", SHARD_SIZE, max_pixels, str(model), int(text_max_tokens), bool(use_prefix_cache)])
     if model_dir.is_dir():
         add(str(model_dir.resolve()))
         for path in sorted(model_dir.iterdir()):
@@ -203,6 +205,7 @@ def _shards(folder: Path, count: int) -> list[Path]:
 
 def _read_features(folder: Path, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     features: list[dict[str, Any]] = []
+    patches_by_image: dict[tuple[Any, Any, tuple[int, int]], Any] = {}
     for path in _shards(folder, len(records)):
         if not path.is_file():
             raise FileNotFoundError(f"missing feature shard {path}. Run extraction for these inputs first.")
@@ -216,6 +219,12 @@ def _read_features(folder: Path, records: list[dict[str, Any]]) -> list[dict[str
             raise ValueError(f"misaligned feature shard {path}")
         for row, rec in zip(shard, expected):
             row["_screen_hash"] = rec["_screen_hash"]
+            key = (row.get("image"), row.get("prev_image"), tuple(row.get("shape", ())))
+            shared = patches_by_image.get(key)
+            if shared is not None and shared.shape == row["patches"].shape:
+                row["patches"] = shared
+            else:
+                patches_by_image[key] = row["patches"]
         features.extend(shard)
     return features
 
@@ -225,7 +234,11 @@ def _feature_dirs(args: argparse.Namespace, splits: dict[str, list[dict[str, Any
     media: dict[Path, str] = {}
     folders = {}
     for name, records in splits.items():
-        key = _cache_key(records, data_dir, args.model, args.image_max_pixels, media)
+        key = _cache_key(
+            records, data_dir, args.model, args.image_max_pixels, media,
+            text_max_tokens=int(getattr(args, "text_max_tokens", 96)),
+            use_prefix_cache=not bool(getattr(args, "no_prefix_cache", False)),
+        )
         for row in records:
             row["_screen_hash"] = media[(data_dir / row["image"]).resolve()]
         folders[name] = cache_dir / name / key
@@ -240,13 +253,15 @@ def _feature_dirs(args: argparse.Namespace, splits: dict[str, list[dict[str, Any
 
 
 def _split_features(valid: list[dict[str, Any]], data_dir: Path, features_dir: Path, *, model: Any,
-                    processor: Any, device: Any, monitor: ProgressMonitor, split_name: str) -> None:
+                    processor: Any, device: Any, monitor: ProgressMonitor, split_name: str,
+                    text_max_tokens: int = 96, use_prefix_cache: bool = True) -> None:
     """Extract features for one split into resumable shards."""
     features_dir.mkdir(parents=True, exist_ok=True)
     shard_size = SHARD_SIZE
     total = len(valid)
     merge_size = int(model.config.vision_config.spatial_merge_size)
     image_id = int(processor.image_token_id)
+    prefix_state: dict[str, Any] = {}
     t0 = time.time()
     monitor.update(stage=f"extract:{split_name}", split=split_name, done=0, total=total,
                    shards=0, error=None, done_flag=False, elapsed_s=0.0, eta_min=None)
@@ -272,26 +287,30 @@ def _split_features(valid: list[dict[str, Any]], data_dir: Path, features_dir: P
                 if torch.is_tensor(v) and v.is_floating_point():
                     enc[k] = v.to(torch.bfloat16)
             with torch.inference_mode():
-                out = model(**enc, output_hidden_states=True, use_cache=False)
-            hidden = out.hidden_states[-1]
-            query, patches, shape = current_frame(
-                hidden, enc["input_ids"], enc["image_grid_thw"], image_id, merge_size
-            )
+                query, patches, shape, text_tokens = extract_prompt_features(
+                    model, enc, image_id=image_id, merge_size=merge_size,
+                    text_max_tokens=int(text_max_tokens),
+                    use_prefix_cache=bool(use_prefix_cache),
+                    image_key=str(data_dir_path / str(rec.get("prev_image") or "")) + "|" + str(rec["image"]),
+                    prefix_state=prefix_state,
+                )
             shard.append(
                 {
                     "id": rec["id"],
                     "query": query[0].detach().to("cpu", dtype=torch.float16),
                     "patches": patches[0].detach().to("cpu", dtype=torch.float16),
+                    "text": text_tokens[0].detach().to("cpu", dtype=torch.float16),
                     "shape": list(shape),
                     "box": rec["_box_norm"],
                     "box_px": rec.get("bbox"),
                     "screen_size": rec["_screen"],
                     "image": rec.get("image"),
+                    "prev_image": rec.get("prev_image"),
                     "platform": rec.get("platform"),
                     "instruction": rec.get("instruction") or rec.get("task"),
                 }
             )
-            del enc, out, hidden, query, patches
+            del enc, query, patches, text_tokens
         tmp = shard_path.with_suffix(".tmp")
         torch.save(shard, tmp)
         os.replace(tmp, shard_path)
@@ -328,6 +347,26 @@ def _val_test_split(train_features: list[dict[str, Any]], val_fraction: float, s
             [item for i, item in enumerate(train_features) if i in val_idx])
 
 
+def _collate_batch(features: list[dict[str, Any]], batch: list[int], device: Any):
+    """Collate cached feature records, padding instruction-token states if present."""
+    q = torch.stack([features[i]["query"].to(device=device, dtype=torch.float32) for i in batch])
+    p = torch.stack([features[i]["patches"].to(device=device, dtype=torch.float32) for i in batch])
+    boxes = torch.tensor([features[i]["box"] for i in batch], dtype=torch.float32, device=device)
+    text = None
+    text_mask = None
+    if all("text" in features[i] for i in batch):
+        rows = [features[i]["text"].to(device=device, dtype=torch.float32) for i in batch]
+        max_t = max(int(r.size(0)) for r in rows)
+        hidden = int(rows[0].size(-1))
+        text = torch.zeros((len(rows), max_t, hidden), dtype=torch.float32, device=device)
+        text_mask = torch.zeros((len(rows), max_t), dtype=torch.bool, device=device)
+        for b, row in enumerate(rows):
+            t = int(row.size(0))
+            text[b, :t] = row
+            text_mask[b, :t] = True
+    return q, p, boxes, text, text_mask
+
+
 def _head_metrics(head: GroundingHead, features: list[dict[str, Any]], device: Any) -> dict[str, Any]:
     head.eval()
     hits = center_hits = strict_hits = predicted_center_hits = 0
@@ -345,10 +384,8 @@ def _head_metrics(head: GroundingHead, features: list[dict[str, Any]], device: A
             scale = torch.tensor([cols, rows], device=device, dtype=torch.float32)
             for start in range(0, len(indices), 32):
                 batch = indices[start:start + 32]
-                q = torch.stack([features[i]["query"].to(device=device, dtype=torch.float32) for i in batch])
-                p = torch.stack([features[i]["patches"].to(device=device, dtype=torch.float32) for i in batch])
-                boxes = torch.tensor([features[i]["box"] for i in batch], dtype=torch.float32, device=device)
-                logits, offsets = head(q, p, shape)
+                q, p, boxes, text, text_mask = _collate_batch(features, batch, device)
+                logits, offsets = head(q, p, shape, text=text, text_mask=text_mask)
                 points = decode(logits, offsets, shape).cpu()
                 predicted_centers = ((origin_cells[logits.argmax(-1)] + 0.5) / scale).cpu()
                 target_center = torch.stack(
@@ -485,6 +522,8 @@ def train_head(args: argparse.Namespace) -> int:
                 _split_features(
                     splits[name], data_dir, folders[name], model=model, processor=processor,
                     device=device, monitor=monitor, split_name=name,
+                    text_max_tokens=int(args.text_max_tokens),
+                    use_prefix_cache=not args.no_prefix_cache,
                 )
             del model
             if torch.cuda.is_available():
@@ -545,11 +584,9 @@ def train_head(args: argparse.Namespace) -> int:
             samples_seen = 0
             t0 = time.time()
             for pos, batch_indices in enumerate(batches):
-                q = torch.stack([train_features[i]["query"].to(device=device, dtype=torch.float32) for i in batch_indices])
-                p = torch.stack([train_features[i]["patches"].to(device=device, dtype=torch.float32) for i in batch_indices])
-                boxes = torch.tensor([train_features[i]["box"] for i in batch_indices], dtype=torch.float32, device=device)
+                q, p, boxes, text, text_mask = _collate_batch(train_features, batch_indices, device)
                 shape = tuple(train_features[batch_indices[0]]["shape"])
-                logits, offsets = head(q, p, shape)
+                logits, offsets = head(q, p, shape, text=text, text_mask=text_mask)
                 loss = spatial_loss(logits, offsets, boxes, shape)
                 if not torch.isfinite(loss):
                     raise RuntimeError(f"non-finite loss at epoch {epoch} batch {pos}")
@@ -677,7 +714,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", default="grounding_head.pt", help="Training destination or --eval-only input checkpoint")
     parser.add_argument("--results", default="grounding_head_results.json")
     parser.add_argument("--image-max-pixels", type=int, help="Pixel budget (default: checkpoint value or 262144)")
-    parser.add_argument("--arch", choices=["v1", "v2"], default="v1")
+    parser.add_argument("--arch", choices=["v1", "v2", "v3", "v4", "v5"], default="v1")
+    parser.add_argument("--text-max-tokens", type=int, default=96, help="Post-image prompt token states stored per sample")
+    parser.add_argument("--no-prefix-cache", action="store_true", help="Disable visual prefix KV extraction optimization")
     parser.add_argument("--latent", type=int, default=128)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--dropout", type=float, default=0.0)

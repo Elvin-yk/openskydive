@@ -272,3 +272,51 @@ def test_sharded_grounding_training_weights_short_batches_by_sample_count(tmp_pa
         assert torch.load(model, map_location="cpu", weights_only=True)["epoch"] == 1
     assert len(seen) == 2 and seen[0].norm().item() > 0
     torch.testing.assert_close(seen[0], seen[1], rtol=1e-5, atol=1e-6)
+
+
+def test_post_image_tokens_and_v4_instruction_attention():
+    torch = pytest.importorskip("torch")
+    import grounding_head as gh
+
+    ids = torch.tensor([[1, 9, 9, 9, 9, 2, 9, 9, 9, 9, 3, 4, 5]])
+    hidden = torch.arange(ids.numel(), dtype=torch.float32).view(1, -1, 1).expand(1, -1, 4).clone()
+    tokens = gh.post_image_tokens(hidden, ids, 9, max_tokens=2)
+    assert tokens.shape == (1, 2, 4)
+    assert tokens[0, :, 0].tolist() == [11.0, 12.0]
+
+    head = gh.make_head("v4", 16, latent=8, heads=4)
+    assert isinstance(head, gh.GroundingHeadV4)
+    q = torch.randn(2, 16)
+    p = torch.randn(2, 24, 16)
+    text = torch.randn(2, 5, 16)
+    mask = torch.ones(2, 5, dtype=torch.bool)
+    mask[0, 3:] = False
+    logits, offsets = head(q, p, (4, 6), text=text, text_mask=mask)
+    assert logits.shape == (1 * 2, 24) or logits.shape == (2, 24)
+    loss = gh.spatial_loss(logits, offsets, torch.tensor([[.1, .2, .3, .4], [.2, .3, .4, .5]]), (4, 6))
+    loss.backward()
+    assert all(par.grad is not None and torch.isfinite(par.grad).all() for par in head.parameters() if par.requires_grad)
+    # Fallback without instruction tokens still works.
+    logits2, offsets2 = head(q, p, (4, 6))
+    assert logits2.shape == logits.shape and offsets2.shape == offsets.shape
+    v3 = gh.make_head("v3", 16, latent=8, heads=4)
+    assert torch.isfinite(gh.spatial_loss(*v3(q, p, (4, 6)), torch.tensor([[.1, .2, .3, .4], [.2, .3, .4, .5]]), (4, 6)))
+
+def test_v5_token_cell_matching_with_masked_text():
+    torch = pytest.importorskip("torch")
+    import grounding_head as gh
+
+    head = gh.make_head("v5", 16, latent=8, heads=4)
+    assert isinstance(head, gh.GroundingHeadV5)
+    q = torch.randn(2, 16)
+    p = torch.randn(2, 24, 16)
+    text = torch.randn(2, 6, 16)
+    mask = torch.ones(2, 6, dtype=torch.bool)
+    mask[1, 4:] = False
+    logits, offsets = head(q, p, (4, 6), text=text, text_mask=mask)
+    assert logits.shape == (2, 24) and offsets.shape == (2, 24, 2)
+    loss = gh.spatial_loss(logits, offsets, torch.tensor([[.1, .2, .3, .4], [.2, .3, .4, .5]]), (4, 6))
+    loss.backward()
+    assert all(par.grad is not None and torch.isfinite(par.grad).all() for par in head.parameters() if par.requires_grad)
+    logits2, _ = head(q, p, (4, 6), text=text, text_mask=None)
+    assert torch.isfinite(logits2).all()
