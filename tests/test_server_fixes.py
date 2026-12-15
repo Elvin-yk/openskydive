@@ -1,0 +1,170 @@
+import asyncio
+import json
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from openskydive.backends.virtual import VirtualRuntime
+from openskydive.config import Settings
+from openskydive.server import WsClient, create_app
+from openskydive.store import Store
+
+
+def make_app(tmp_path, **kwargs):
+    settings = kwargs.pop("settings", Settings(provider="mock", step_delay_ms=0, cursor_speed=0, fps=10))
+    runtime = kwargs.pop("runtime", VirtualRuntime())
+    store = kwargs.pop("store", Store(tmp_path / "server.db"))
+    app = create_app(settings, runtime=runtime, store=store, persist_settings=False, **kwargs)
+    return app, settings, runtime
+
+
+def test_rest_rejects_bad_json_shapes_and_invalid_ints(tmp_path):
+    app, settings, runtime = make_app(tmp_path)
+
+    async def main():
+        async with TestClient(TestServer(app)) as client:
+            routes = [
+                ("POST", "/api/session/start"),
+                ("POST", "/api/session/message"),
+                ("POST", "/api/session/confirm"),
+                ("POST", "/api/annotate"),
+                ("POST", "/api/memories"),
+                ("PUT", "/api/settings"),
+            ]
+            for method, path in routes:
+                r = await client.request(method, path, data="{not-json", headers={"Content-Type": "application/json"})
+                assert r.status == 400, (method, path)
+                r = await client.request(method, path, json=["not", "an", "object"])
+                assert r.status == 400, (method, path)
+
+            r = await client.get("/api/sessions?limit=abc")
+            assert r.status == 400
+            r = await client.get("/api/sessions/does-not-exist")
+            assert r.status == 404
+            r = await client.delete("/api/memories/not-an-int")
+            assert r.status == 400
+
+    asyncio.run(main())
+
+
+def test_confirm_string_false_does_not_approve(tmp_path):
+    async def main():
+        app, settings, runtime = make_app(tmp_path)
+        async with TestClient(TestServer(app)) as client:
+            r = await client.post("/api/session/start", json={"text": "Send a message: should not send"})
+            assert r.status == 200
+
+            async def wait_status(predicate, timeout=4.0):
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + timeout
+                while loop.time() < deadline:
+                    r = await client.get("/api/status")
+                    status = (await r.json())["status"]
+                    if predicate(status):
+                        return status
+                    await asyncio.sleep(0.02)
+                raise AssertionError("timed out waiting for session status")
+
+            status = await wait_status(lambda s: s.get("confirmation") is not None)
+            rid = status["confirmation"]["request_id"]
+            r = await client.post("/api/session/confirm", json={"approved": "false", "request_id": rid})
+            assert (await r.json())["ok"] is True
+            await wait_status(lambda s: not s.get("active") and s.get("state") == "idle")
+            assert runtime.desktop.messages == []
+            assert runtime.desktop.draft == "should not send"
+
+    asyncio.run(main())
+
+
+def test_settings_persistence_isolation_and_api_key_mask(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENSKYDIVE_HOME", str(tmp_path / "home"))
+    config_file = tmp_path / "home" / "config.json"
+
+    async def first_app():
+        settings = Settings(provider="mock", api_key="secret-key", step_delay_ms=0, cursor_speed=0)
+        runtime = VirtualRuntime()
+        store = Store(tmp_path / "s1.db")
+        app = create_app(settings, runtime=runtime, store=store, persist_settings=False)
+        async with TestClient(TestServer(app)) as client:
+            r = await client.put("/api/settings", json={"policy": "strict", "api_key": "••••"})
+            data = await r.json()
+            assert data["policy"] == "strict"
+            assert data["api_key"] == ""
+            assert data["has_api_key"] is True
+            assert settings.api_key == "secret-key"
+
+            r = await client.put("/api/settings", json={"clear_api_key": "false"})
+            data = await r.json()
+            assert data["has_api_key"] is True
+            assert not config_file.exists()
+
+            r = await client.put("/api/settings", json={"clear_api_key": True})
+            data = await r.json()
+            assert data["has_api_key"] is False
+
+    async def second_app():
+        settings = Settings(provider="mock", step_delay_ms=0, cursor_speed=0)
+        runtime = VirtualRuntime()
+        store = Store(tmp_path / "s2.db")
+        app = create_app(settings, runtime=runtime, store=store, persist_settings=True)
+        async with TestClient(TestServer(app)) as client:
+            r = await client.put("/api/settings", json={"fps": 7})
+            assert r.status == 200
+        saved = json.loads(config_file.read_text(encoding="utf-8"))
+        assert saved["fps"] == 7
+
+    asyncio.run(first_app())
+    assert not config_file.exists()
+    asyncio.run(second_app())
+    assert config_file.exists()
+
+
+def test_cross_origin_requests_and_websockets_rejected(tmp_path):
+    app, settings, runtime = make_app(tmp_path)
+
+    async def main():
+        async with TestClient(TestServer(app)) as client:
+            r = await client.post(
+                "/api/memories",
+                json={"text": "blocked"},
+                headers={"Origin": "http://evil.example"},
+            )
+            assert r.status == 403
+            r = await client.get("/api/health", headers={"Sec-Fetch-Site": "cross-site"})
+            assert r.status == 403
+            r = await client.get("/api/health", headers={"Origin": "null"})
+            assert r.status == 403
+
+            origin = f"http://{client.host}:{client.port}"
+            r = await client.post(
+                "/api/memories",
+                json={"text": "allowed"},
+                headers={"Origin": origin},
+            )
+            assert r.status == 200
+            r = await client.get("/api/memories")
+            assert [m["text"] for m in (await r.json())["memories"]] == ["allowed"]
+
+            with pytest.raises(Exception):
+                await client.ws_connect("/ws", headers={"Origin": "http://evil.example"})
+
+    asyncio.run(main())
+
+
+def test_ws_client_enqueue_shutdown_when_full_and_drops_frames(tmp_path):
+    class FakeWs:
+        closed = False
+
+    client = WsClient(FakeWs())
+    for i in range(client.queue.maxsize):
+        client.enqueue({"type": "event", "n": i})
+    assert client.queue.qsize() == client.queue.maxsize
+    client.enqueue({"type": "frame", "data": {}})
+    assert client.queue.qsize() == client.queue.maxsize
+    client.enqueue(None)
+    items = []
+    while not client.queue.empty():
+        items.append(client.queue.get_nowait())
+    assert items[-1] is None
+    assert not any(isinstance(item, dict) and item.get("type") == "frame" for item in items)
+    assert items[0] == {"type": "event", "n": 1}

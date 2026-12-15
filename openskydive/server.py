@@ -9,6 +9,7 @@ import logging
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
@@ -23,6 +24,48 @@ from .store import Store
 logger = logging.getLogger("openskydive.server")
 WEB_DIR = Path(__file__).parent / "web"
 
+_TRUE_STRINGS = {"1", "true", "yes", "on", "y"}
+
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUE_STRINGS
+    return bool(value)
+
+
+def _same_origin_ok(request: web.Request) -> bool:
+    """Reject cross-site browser requests while allowing non-browser local clients."""
+    site = request.headers.get("Sec-Fetch-Site")
+    if site and site.strip().lower() == "cross-site":
+        return False
+    origin = request.headers.get("Origin")
+    if not origin:
+        return True
+    if origin.strip().lower() == "null":
+        return False
+    try:
+        origin_netloc = urlsplit(origin).netloc.lower()
+        host = request.host.lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return origin_netloc == host
+
+
+async def _read_json_object(request: web.Request) -> tuple[dict[str, Any] | None, web.Response | None]:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return None, web.json_response({"error": "Invalid JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return None, web.json_response({"error": "Expected a JSON object"}, status=400)
+    return body, None
+
 
 class WsClient:
     def __init__(self, ws: web.WebSocketResponse) -> None:
@@ -31,7 +74,18 @@ class WsClient:
         self.task: asyncio.Task | None = None
         self.frames = True
 
-    def enqueue(self, message: dict[str, Any]) -> None:
+    def enqueue(self, message: dict[str, Any] | None) -> None:
+        if message is None:
+            # Shutdown sentinel must never be lost to a full queue.
+            while True:
+                try:
+                    self.queue.put_nowait(None)
+                    return
+                except asyncio.QueueFull:
+                    try:
+                        self.queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        continue
         try:
             self.queue.put_nowait(message)
             return
@@ -80,13 +134,22 @@ class Hub:
             client.enqueue(message)
 
     async def close_all(self) -> None:
-        for client in list(self.clients):
+        clients = list(self.clients)
+        self.clients.clear()
+        for client in clients:
             try:
                 await client.ws.close()
             except Exception:  # noqa: BLE001
                 pass
-            if client.task:
+        for client in clients:
+            if client.task and not client.task.done():
                 client.task.cancel()
+        for client in clients:
+            if client.task:
+                try:
+                    await client.task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
 
 
 class ServerContext:
@@ -104,6 +167,7 @@ class ServerContext:
         self.stop_esc: Any = None
         self.stop_hotkey: Any = None
         self._capture_errors = 0
+        self.esc_tasks: set[asyncio.Task] = set()
 
 
 def _public_runtime_info(runtime: Runtime) -> dict[str, Any]:
@@ -140,7 +204,13 @@ def create_app(
         engine.broadcaster = broadcast_engine_event
     ctx = ServerContext(settings, runtime, store, engine, hub)
 
-    app = web.Application(client_max_size=16 * 1024 * 1024)
+    @web.middleware
+    async def origin_guard(request: web.Request, handler):
+        if not _same_origin_ok(request):
+            return web.json_response({"error": "Cross-origin request rejected"}, status=403)
+        return await handler(request)
+
+    app = web.Application(client_max_size=16 * 1024 * 1024, middlewares=[origin_guard])
 
     # ------------------------------------------------------------------ helpers
     def build_snapshot() -> dict[str, Any]:
@@ -186,15 +256,17 @@ def create_app(
         return web.json_response(settings.public_dict())
 
     async def api_settings_put(request: web.Request) -> web.Response:
-        try:
-            patch = await request.json()
-        except Exception:  # noqa: BLE001
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        if not isinstance(patch, dict):
-            return web.json_response({"error": "Expected a JSON object"}, status=400)
-        if "api_key" in patch and (patch["api_key"] in ("", "********", "••••••••") or patch.get("api_key") is None):
+        patch, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert patch is not None
+        api_key = patch.get("api_key")
+        if "api_key" in patch and (
+            api_key is None
+            or (isinstance(api_key, str) and (not api_key.strip() or set(api_key.strip()) <= {"*", "•"}))
+        ):
             patch.pop("api_key", None)
-        if patch.pop("clear_api_key", False):
+        if _parse_bool(patch.pop("clear_api_key", False)):
             settings.api_key = ""
         settings.update(patch)
         if persist_settings:
@@ -204,10 +276,10 @@ def create_app(
         return web.json_response(data)
 
     async def api_task_start(request: web.Request) -> web.Response:
-        try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
         task = str(body.get("text") or body.get("task") or "").strip()
         source = str(body.get("source") or "text")
         if not task:
@@ -221,10 +293,10 @@ def create_app(
         return web.json_response({"ok": True, "session_id": sid})
 
     async def api_task_message(request: web.Request) -> web.Response:
-        try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
         text = str(body.get("text") or "").strip()
         if not text:
             return web.json_response({"error": "Message is empty"}, status=400)
@@ -238,11 +310,15 @@ def create_app(
         return web.json_response({"ok": True, "stopped": stopped})
 
     async def api_confirm(request: web.Request) -> web.Response:
-        try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        ok = engine.resolve_confirmation(bool(body.get("approved")), body.get("request_id"))
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
+        request_id = body.get("request_id")
+        ok = engine.resolve_confirmation(
+            _parse_bool(body.get("approved"), False),
+            str(request_id) if request_id is not None else None,
+        )
         return web.json_response({"ok": ok})
 
     async def api_clear_annotations(request: web.Request) -> web.Response:
@@ -252,10 +328,10 @@ def create_app(
         return web.json_response({"ok": True})
 
     async def api_annotate(request: web.Request) -> web.Response:
-        try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
         try:
             body.setdefault("type", "annotate")
             action = normalize_action(body, *runtime.size)
@@ -263,7 +339,10 @@ def create_app(
             return web.json_response({"error": str(exc)}, status=400)
         if action.type != "annotate":
             return web.json_response({"error": "Only annotate actions are accepted here"}, status=400)
-        result = await runtime.execute(action, cursor_speed=0, annotate_ttl_ms=settings.annotate_ttl_ms)
+        try:
+            result = await runtime.execute(action, cursor_speed=0, annotate_ttl_ms=settings.annotate_ttl_ms)
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"error": f"Annotation failed: {exc}"}, status=500)
         ttl = action.ttl_ms or settings.annotate_ttl_ms
         annotation = action.to_dict()
         annotation["ttl_ms"] = ttl
@@ -277,7 +356,11 @@ def create_app(
         return web.json_response({"ok": result.ok, "detail": result.detail})
 
     async def api_sessions(request: web.Request) -> web.Response:
-        limit = min(100, max(1, int(request.query.get("limit", "30"))))
+        try:
+            limit = int(request.query.get("limit", "30"))
+        except (TypeError, ValueError):
+            return web.json_response({"error": "Invalid limit"}, status=400)
+        limit = min(100, max(1, limit))
         return web.json_response({"sessions": store.list_sessions(limit)})
 
     async def api_session_detail(request: web.Request) -> web.Response:
@@ -291,10 +374,10 @@ def create_app(
         return web.json_response({"memories": store.list_memories(200)})
 
     async def api_memories_add(request: web.Request) -> web.Response:
-        try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
         text = str(body.get("text") or "").strip()
         if not text:
             return web.json_response({"error": "Memory text is empty"}, status=400)
@@ -303,7 +386,10 @@ def create_app(
         return web.json_response({"ok": True, "memory": mem})
 
     async def api_memory_delete(request: web.Request) -> web.Response:
-        mid = int(request.match_info["memory_id"])
+        try:
+            mid = int(request.match_info["memory_id"])
+        except (TypeError, ValueError):
+            return web.json_response({"error": "Invalid memory id"}, status=400)
         ok = store.delete_memory(mid)
         await hub.publish({"type": "memories", "data": store.list_memories(100)})
         return web.json_response({"ok": ok})
@@ -328,6 +414,8 @@ def create_app(
 
     # --------------------------------------------------------------- websocket
     async def ws_handler(request: web.Request) -> web.StreamResponse:
+        if not _same_origin_ok(request):
+            return web.Response(status=403, text="Cross-origin WebSocket rejected")
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=8 * 1024 * 1024)
         await ws.prepare(request)
         client = WsClient(ws)
@@ -358,9 +446,18 @@ def create_app(
                     break
         finally:
             hub.remove(client)
-            client.enqueue(None)
-            if client.task:
-                client.task.cancel()
+            try:
+                client.enqueue(None)
+            except Exception:  # noqa: BLE001
+                pass
+            task = client.task
+            if task is not None and not task.done():
+                task.cancel()
+            if task is not None:
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
         return ws
 
     async def _handle_ws_message(client: WsClient, raw: str) -> None:
@@ -400,7 +497,11 @@ def create_app(
             await engine.stop(str(msg.get("reason") or "user"))
             return
         if mtype == "confirm":
-            ok = engine.resolve_confirmation(bool(msg.get("approved")), msg.get("request_id"))
+            request_id = msg.get("request_id")
+            ok = engine.resolve_confirmation(
+                _parse_bool(msg.get("approved"), False),
+                str(request_id) if request_id is not None else None,
+            )
             if not ok:
                 client.enqueue({"type": "error", "message": "No pending confirmation."})
             return
@@ -410,7 +511,7 @@ def create_app(
             await hub.publish({"type": "event", "event": ev})
             return
         if mtype == "frames":
-            client.frames = bool(msg.get("enabled", True))
+            client.frames = _parse_bool(msg.get("enabled", True), True)
             return
         if mtype == "voice_state":
             # Background-listening indicator from the console; metered visually in the UI.
@@ -423,7 +524,10 @@ def create_app(
         # PCM16 chunks are forwarded by the realtime session (see providers/realtime.py).
         realtime = getattr(engine, "realtime", None)
         if realtime is not None:
-            await realtime.send_audio(data)
+            try:
+                await realtime.send_audio(data)
+            except Exception:  # noqa: BLE001
+                logger.debug("realtime audio forwarding failed", exc_info=True)
 
     # -------------------------------------------------------- background loops
     async def frame_loop() -> None:
@@ -459,29 +563,37 @@ def create_app(
             ctx.perf["capture_ms"] = capture_ms if ctx.perf["capture_ms"] == 0 else ctx.perf["capture_ms"] * 0.85 + capture_ms * 0.15
             ctx.perf["encode_ms"] = encode_ms if ctx.perf["encode_ms"] == 0 else ctx.perf["encode_ms"] * 0.85 + encode_ms * 0.15
             ctx.perf["fps"] = inst_fps
-            await hub.publish(
-                {
-                    "type": "frame",
-                    "data": {
-                        "jpeg": base64.b64encode(jpeg).decode("ascii"),
-                        "w": runtime.size[0],
-                        "h": runtime.size[1],
-                        "seq": ctx.frame_seq,
-                        "ts": ctx.latest_frame_ts,
-                        "capture_ms": round(ctx.perf["capture_ms"], 2),
-                        "encode_ms": round(ctx.perf["encode_ms"], 2),
-                    },
-                }
-            )
+            try:
+                await hub.publish(
+                    {
+                        "type": "frame",
+                        "data": {
+                            "jpeg": base64.b64encode(jpeg).decode("ascii"),
+                            "w": runtime.size[0],
+                            "h": runtime.size[1],
+                            "seq": ctx.frame_seq,
+                            "ts": ctx.latest_frame_ts,
+                            "capture_ms": round(ctx.perf["capture_ms"], 2),
+                            "encode_ms": round(ctx.perf["encode_ms"], 2),
+                        },
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("frame publish failed", exc_info=True)
 
     async def on_startup(app: web.Application) -> None:
         ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
         if runtime.mode == "real":
             loop = asyncio.get_running_loop()
             try:
+                def schedule_stop() -> None:
+                    task = asyncio.create_task(engine.stop("esc_twice"))
+                    ctx.esc_tasks.add(task)
+                    task.add_done_callback(ctx.esc_tasks.discard)
+
                 def on_double_esc() -> None:
                     if engine.active:
-                        loop.call_soon_threadsafe(lambda: asyncio.create_task(engine.stop("esc_twice")))
+                        loop.call_soon_threadsafe(schedule_stop)
                 starter = getattr(runtime, "start_esc_watcher", None)
                 if starter is not None:
                     ctx.stop_esc = starter(on_double_esc)
@@ -506,6 +618,12 @@ def create_app(
             await engine.close()
         except Exception:  # noqa: BLE001
             pass
+        for task in list(ctx.esc_tasks):
+            if not task.done():
+                task.cancel()
+        if ctx.esc_tasks:
+            await asyncio.gather(*list(ctx.esc_tasks), return_exceptions=True)
+            ctx.esc_tasks.clear()
         try:
             runtime.close()
         except Exception:  # noqa: BLE001

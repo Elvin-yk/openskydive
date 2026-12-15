@@ -38,6 +38,7 @@ import json
 import time
 from abc import ABC, abstractmethod
 from typing import Any, AsyncIterator
+from urllib.parse import quote
 
 import aiohttp
 
@@ -101,7 +102,7 @@ class RealtimeSession(ABC):
     async def send_text(self, text: str) -> None:
         raise NotImplementedError
 
-    async def close(self) -> None:
+    async def _abort_transport(self) -> None:
         self.connected = False
         if self._reader_task is not None and not self._reader_task.done():
             self._reader_task.cancel()
@@ -109,16 +110,32 @@ class RealtimeSession(ABC):
                 await self._reader_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
-        if self._ws is not None and not self._ws.closed:
-            await self._ws.close()
-        if self._session is not None and not self._session.closed:
-            await self._session.close()
-        try:
-            self._events.put_nowait(None)
-        except asyncio.QueueFull:
-            pass
+        self._reader_task = None
+        ws, session = self._ws, self._session
         self._ws = None
         self._session = None
+        try:
+            if ws is not None and not ws.closed:
+                await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if session is not None and not session.closed:
+                await session.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def close(self) -> None:
+        await self._abort_transport()
+        while True:
+            try:
+                self._events.put_nowait(None)
+                break
+            except asyncio.QueueFull:
+                try:
+                    self._events.get_nowait()
+                except asyncio.QueueEmpty:
+                    continue
 
     async def events(self) -> AsyncIterator[dict[str, Any]]:
         while True:
@@ -158,17 +175,22 @@ class RealtimeSession(ABC):
                         data = json.loads(msg.data)
                     except ValueError:
                         continue
-                    for event in parser(data):
-                        await self._emit(event)
                 elif msg.type == aiohttp.WSMsgType.BINARY:
                     try:
                         data = json.loads(msg.data.decode("utf-8"))
                     except (ValueError, UnicodeDecodeError):
                         continue
-                    for event in parser(data):
-                        await self._emit(event)
                 elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                     break
+                else:
+                    continue
+                try:
+                    events = parser(data)
+                except Exception as exc:  # noqa: BLE001
+                    await self._emit({"type": "error", "message": f"realtime parse error: {exc}"})
+                    continue
+                for event in events:
+                    await self._emit(event)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -201,7 +223,7 @@ class GeminiLiveSession(RealtimeSession):
         if self.url:
             return self.url
         sep = "&" if "?" in self.DEFAULT_HOST else "?"
-        return f"{self.DEFAULT_HOST}?key={self.api_key}"
+        return f"{self.DEFAULT_HOST}{sep}key={quote(str(self.api_key), safe='')}"
 
     def setup_message(self) -> dict[str, Any]:
         setup: dict[str, Any] = {
@@ -213,11 +235,15 @@ class GeminiLiveSession(RealtimeSession):
         return {"setup": setup}
 
     async def connect(self) -> None:
-        self._session = aiohttp.ClientSession()
-        self._ws = await self._session.ws_connect(self._url(), heartbeat=25, max_msg_size=16 * 1024 * 1024)
-        self.connected = True
-        await self._send_json(self.setup_message())
-        await self._start_reader(self.parse_server_message)
+        try:
+            self._session = aiohttp.ClientSession()
+            self._ws = await self._session.ws_connect(self._url(), heartbeat=25, max_msg_size=16 * 1024 * 1024)
+            self.connected = True
+            await self._send_json(self.setup_message())
+            await self._start_reader(self.parse_server_message)
+        except Exception:
+            await self._abort_transport()
+            raise
 
     async def send_audio(self, pcm16: bytes) -> None:
         data = base64.b64encode(pcm16).decode("ascii")
@@ -247,36 +273,45 @@ class GeminiLiveSession(RealtimeSession):
     @staticmethod
     def parse_server_message(data: dict[str, Any]) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
+        if not isinstance(data, dict):
+            return events
         if "setupComplete" in data:
             events.append({"type": "setup_complete"})
         if "error" in data:
-            events.append({"type": "error", "message": str(data["error"].get("message", data["error"]))})
+            raw_err = data["error"]
+            msg = raw_err.get("message", raw_err) if isinstance(raw_err, dict) else raw_err
+            events.append({"type": "error", "message": str(msg)})
         if "goAway" in data:
             events.append({"type": "go_away", "data": data["goAway"]})
         usage = data.get("usageMetadata")
-        if usage:
+        if isinstance(usage, dict) and usage:
             events.append({"type": "usage", "usage": usage})
         sc = data.get("serverContent")
         if isinstance(sc, dict):
             if sc.get("interrupted"):
                 events.append({"type": "interrupted"})
-            model_turn = sc.get("modelTurn") or {}
-            for part in model_turn.get("parts") or []:
-                if isinstance(part, dict):
-                    if isinstance(part.get("text"), str) and part["text"]:
-                        events.append({"type": "text_delta", "text": part["text"]})
-                    if part.get("functionCall"):
-                        events.append({"type": "tool_call", "call": part["functionCall"]})
-            if sc.get("inputTranscription", {}).get("text"):
-                events.append({"type": "input_transcript", "text": sc["inputTranscription"]["text"]})
-            if sc.get("outputTranscription", {}).get("text"):
-                events.append({"type": "output_transcript", "text": sc["outputTranscription"]["text"]})
+            model_turn = sc.get("modelTurn")
+            if isinstance(model_turn, dict):
+                for part in model_turn.get("parts") or []:
+                    if isinstance(part, dict):
+                        if isinstance(part.get("text"), str) and part["text"]:
+                            events.append({"type": "text_delta", "text": part["text"]})
+                        if part.get("functionCall"):
+                            events.append({"type": "tool_call", "call": part["functionCall"]})
+            input_tx = sc.get("inputTranscription")
+            if isinstance(input_tx, dict) and input_tx.get("text"):
+                events.append({"type": "input_transcript", "text": input_tx["text"]})
+            output_tx = sc.get("outputTranscription")
+            if isinstance(output_tx, dict) and output_tx.get("text"):
+                events.append({"type": "output_transcript", "text": output_tx["text"]})
             if sc.get("turnComplete"):
                 events.append({"type": "turn_complete"})
         tc = data.get("toolCall")
         if isinstance(tc, dict):
-            for call in tc.get("functionCalls") or []:
-                events.append({"type": "tool_call", "call": call})
+            calls = tc.get("functionCalls") or []
+            if isinstance(calls, list):
+                for call in calls:
+                    events.append({"type": "tool_call", "call": call})
         return events
 
 
@@ -314,11 +349,15 @@ class OpenAIRealtimeSession(RealtimeSession):
 
     async def connect(self) -> None:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        self._session = aiohttp.ClientSession()
-        self._ws = await self._session.ws_connect(self._url(), headers=headers, heartbeat=25, max_msg_size=16 * 1024 * 1024)
-        self.connected = True
-        await self._send_json(self.session_update_message())
-        await self._start_reader(self.parse_server_message)
+        try:
+            self._session = aiohttp.ClientSession()
+            self._ws = await self._session.ws_connect(self._url(), headers=headers, heartbeat=25, max_msg_size=16 * 1024 * 1024)
+            self.connected = True
+            await self._send_json(self.session_update_message())
+            await self._start_reader(self.parse_server_message)
+        except Exception:
+            await self._abort_transport()
+            raise
 
     async def send_audio(self, pcm16: bytes) -> None:
         audio = pcm16_resample(pcm16, self.input_rate, 24000) if self.input_rate != 24000 else pcm16
@@ -362,6 +401,8 @@ class OpenAIRealtimeSession(RealtimeSession):
     @staticmethod
     def parse_server_message(data: dict[str, Any]) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
+        if not isinstance(data, dict):
+            return events
         t = data.get("type")
         if t == "session.updated":
             events.append({"type": "setup_complete"})
@@ -374,15 +415,17 @@ class OpenAIRealtimeSession(RealtimeSession):
             if data.get("delta"):
                 events.append({"type": "text_delta", "text": str(data["delta"])})
         elif t == "response.done":
-            events.append({"type": "turn_complete", "response": data.get("response")})
-            usage = (data.get("response") or {}).get("usage")
+            response = data.get("response")
+            events.append({"type": "turn_complete", "response": response})
+            usage = response.get("usage") if isinstance(response, dict) else None
             if usage:
                 events.append({"type": "usage", "usage": usage})
         elif t in ("input_audio_buffer.speech_started", "response.cancelled"):
             events.append({"type": "interrupted"})
         elif t == "error":
-            err = data.get("error") or {}
-            events.append({"type": "error", "message": str(err.get("message", err))})
+            err = data.get("error")
+            msg = err.get("message", err) if isinstance(err, dict) else err
+            events.append({"type": "error", "message": str(msg)})
         elif t in ("response.function_call_arguments.delta", "response.output_item.added"):
             events.append({"type": "tool_call_delta", "data": data})
         return events

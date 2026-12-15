@@ -62,7 +62,39 @@ TYPED_RISKY = re.compile(
     re.I,
 )
 
-KEY_RISK = re.compile(r"^(alt\+f4|ctrl\+alt\+delete|win\+l|cmd\+q|super\+l)$", re.I)
+_RM_COMMAND_RE = re.compile(r"\brm\s+([^\n;&|]+)", re.I)
+
+
+def _rm_commands(text: str) -> list[tuple[bool, bool, list[str]]]:
+    """Return (recursive, force, operands) triples for each ``rm`` in *text*."""
+    out: list[tuple[bool, bool, list[str]]] = []
+    for match in _RM_COMMAND_RE.finditer(text):
+        recursive = False
+        force = False
+        operands: list[str] = []
+        for tok in match.group(1).split():
+            low = tok.lower()
+            if low == "--":
+                continue
+            if low.startswith("--"):
+                name = low[2:]
+                if name == "recursive":
+                    recursive = True
+                elif name == "force":
+                    force = True
+            elif low.startswith("-") and len(low) > 1:
+                letters = low[1:]
+                if "r" in letters:
+                    recursive = True
+                if "f" in letters:
+                    force = True
+            else:
+                operands.append(tok.strip("'\""))
+        out.append((recursive, force, operands))
+    return out
+
+
+KEY_RISK = re.compile(r"^(alt\+f4|(?:ctrl|control)\+alt\+(?:delete|del)|win\+l|cmd\+q|super\+l|win\+r)$", re.I)
 
 NEVER_ASK = {"move", "scroll", "wait", "annotate", "done", "ask", "noop"}
 POINTER_ACTIONS = {"click", "double_click", "right_click", "drag"}
@@ -71,8 +103,8 @@ POINTER_ACTIONS = {"click", "double_click", "right_click", "drag"}
 # found in Skydive's client: password managers, terminals, system settings).
 SENSITIVE_APP_PATTERN = re.compile(
     r"1password|bitwarden|dashlane|lastpass|nordpass|proton\s*pass|keychain|passwords"
-    r"|terminal|iterm|warp|kitty|wezterm|ghostty|alacritty|powershell|pwsh|cmd\.exe|command prompt|windows terminal|wsl"
-    r"|system settings|system preferences|regedit|uac|credential manager"
+    r"|terminal|iterm|warp|kitty|wezterm|ghostty|alacritty|powershell|pwsh|cmd\.exe|command prompt|windows terminal|\bwsl\b"
+    r"|system settings|system preferences|regedit|\buac\b|credential manager"
     r"|密码|终端|系统设置|注册表",
     re.I,
 )
@@ -105,6 +137,25 @@ class SafetyPolicy:
         t = action.type
         if t in NEVER_ASK:
             return Verdict("allow")
+
+        # 1) Hard blocks on catastrophic commands typed as text. These take
+        # precedence over every confirmation rule (including sensitive apps).
+        if t == "type" and action.text:
+            for pattern, why in BLOCK_PATTERNS:
+                if pattern.search(action.text):
+                    return Verdict(
+                        "block",
+                        "catastrophic",
+                        f"Blocked: typing a {why} can irreversibly damage the system.",
+                    )
+            for recursive, _force, operands in _rm_commands(action.text):
+                if recursive and any(op in {"/", "/*"} for op in operands):
+                    return Verdict(
+                        "block",
+                        "catastrophic",
+                        "Blocked: typing a recursive root deletion can irreversibly damage the system.",
+                    )
+
         if (
             active_window
             and t in {"click", "double_click", "right_click", "drag", "type", "key"}
@@ -117,21 +168,19 @@ class SafetyPolicy:
                 f"The active window looks like a sensitive app ({active_window[:60]}); confirm before acting.",
             )
 
-        # 1) Hard blocks on catastrophic commands typed as text.
         if t == "type" and action.text:
-            for pattern, why in BLOCK_PATTERNS:
-                if pattern.search(action.text):
-                    return Verdict(
-                        "block",
-                        "catastrophic",
-                        f"Blocked: typing a {why} can irreversibly damage the system.",
-                    )
             risky = TYPED_RISKY.search(action.text)
             if risky:
                 return Verdict(
                     "confirm",
                     "destructive",
                     f"Typing a risky command ({risky.group(0).strip().lower()}) needs confirmation.",
+                )
+            if any(recursive and force for recursive, force, _ops in _rm_commands(action.text)):
+                return Verdict(
+                    "confirm",
+                    "destructive",
+                    "Typing a recursive forced deletion command needs confirmation.",
                 )
 
         # 2) Pointer actions: what is under the cursor / what does the planner say?

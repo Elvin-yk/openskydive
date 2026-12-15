@@ -44,6 +44,7 @@ class ScreenOverlay:
             self._queue.put(("clear", None))
 
     def close(self) -> None:
+        self.available = False
         if self._thread.is_alive():
             self._queue.put(("quit", None))
             self._thread.join(timeout=0.8)
@@ -110,19 +111,34 @@ class ScreenOverlay:
         except Exception:  # noqa: BLE001
             self.available = False
             self._ready.set()
+        finally:
+            self.available = False
+            self._ready.set()
 
     @staticmethod
     def _make_click_through(root) -> None:
         try:
+            from ctypes import wintypes
+
             user32 = ctypes.windll.user32
-            hwnd = user32.GetAncestor(root.winfo_id(), 2) or root.winfo_id()
+            raw_hwnd = int(root.winfo_id())
+            get_ancestor = user32.GetAncestor
+            get_ancestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            get_ancestor.restype = wintypes.HWND
+            hwnd = get_ancestor(wintypes.HWND(raw_hwnd), 2) or raw_hwnd
             GWL_EXSTYLE = -20
             WS_EX_LAYERED = 0x00080000
             WS_EX_TRANSPARENT = 0x00000020
             WS_EX_NOACTIVATE = 0x08000000
             WS_EX_TOOLWINDOW = 0x00000080
-            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+            get_long = user32.GetWindowLongW
+            get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+            get_long.restype = wintypes.LONG
+            set_long = user32.SetWindowLongW
+            set_long.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+            set_long.restype = wintypes.LONG
+            ex = get_long(hwnd, GWL_EXSTYLE)
+            set_long(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
         except Exception:  # noqa: BLE001
             pass
 

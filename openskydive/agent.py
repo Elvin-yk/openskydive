@@ -133,6 +133,7 @@ class AgentEngine:
         self._current_source = "text"
         self._prev_frame: Any = None
         self._pending_confirm_payload: dict[str, Any] | None = None
+        self._last_confirm_id: str | None = None
         # Optional duplex realtime session (see providers/realtime.py); when set,
         # binary microphone frames from the console are forwarded via send_audio().
         self.realtime: Any = None
@@ -191,7 +192,10 @@ class AgentEngine:
         self._cancel = asyncio.Event()
         self._confirm_future = None
         self._confirm_id = None
+        self._pending_confirm_payload = None
+        self._last_confirm_id = None
         self._ask_event = asyncio.Event()
+        self._stream_task = None
         self._prev_frame = None
         self._provider = self._make_provider()
         monitor = self._make_monitor_provider()
@@ -430,13 +434,49 @@ class AgentEngine:
     async def _consume_model_turn(self, session: SessionInfo, ctx: PlanContext, provider: Provider) -> str:
         if not self.settings.stream_actions or not getattr(provider, "streaming", True):
             chunks: list[str] = []
-            async for chunk in provider.stream_raw(ctx):
+
+            async def collect() -> None:
+                async for chunk in provider.stream_raw(ctx):
+                    if self._cancel.is_set():
+                        return
+                    chunks.append(chunk)
+
+            collector = asyncio.create_task(collect(), name="openskydive-stream")
+            self._stream_task = collector
+            try:
+                while not collector.done():
+                    if self._cancel.is_set():
+                        return "stopped"
+                    await asyncio.wait({collector}, timeout=0.05)
                 if self._cancel.is_set():
                     return "stopped"
-                chunks.append(chunk)
+                try:
+                    collector.result()
+                except asyncio.CancelledError:
+                    if self._cancel.is_set():
+                        return "stopped"
+                    raise
+                except ProviderError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    raise ProviderError(f"Model stream failed: {type(exc).__name__}: {exc}") from exc
+            finally:
+                if self._stream_task is collector:
+                    self._stream_task = None
+                if not collector.done():
+                    collector.cancel()
+                try:
+                    await collector
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
             raw = "".join(chunks)
             objects, _ = scan_json_objects(raw, 0)
+            if self._cancel.is_set():
+                return "stopped"
             await self._apply_usage(session, provider.last_usage)
+            provider.last_usage = Usage()
+            if await self._budget_reached(session):
+                return "stopped"
             if not objects:
                 raise ProviderError(
                     f"The model did not return a JSON action (got {raw[:160]!r}).",
@@ -472,7 +512,10 @@ class AgentEngine:
         had_valid = False
         baseline: tuple[int, int] | None = None
         if self.settings.takeover_guard and self.runtime.mode == "real":
-            baseline = self.runtime.cursor_pos()
+            try:
+                baseline = self.runtime.cursor_pos()
+            except Exception:  # noqa: BLE001
+                baseline = None
         paused_for_takeover = False
         last_pos: tuple[int, int] | None = None
         settled_since: float | None = None
@@ -482,7 +525,10 @@ class AgentEngine:
                     return "stopped"
                 # Mouse-takeover pause while waiting for the first model tokens.
                 if not got_any_chunk and baseline is not None:
-                    pos = self.runtime.cursor_pos()
+                    try:
+                        pos = self.runtime.cursor_pos()
+                    except Exception:  # noqa: BLE001
+                        pos = None
                     if pos is not None:
                         moved = abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16
                         if moved:
@@ -514,17 +560,8 @@ class AgentEngine:
                     raise ProviderError(f"Model stream failed: {type(payload).__name__}: {payload}")
                 if kind == "end":
                     await self._apply_usage(session, provider.last_usage)
-                    if self.settings.budget_tokens and (session.input_tokens + session.output_tokens) >= self.settings.budget_tokens:
-                        self.stop_reason = "budget"
-                        await self._emit(
-                            "usage_limit",
-                            {
-                                "message": "Local token budget reached — task stopped.",
-                                "input_tokens": session.input_tokens,
-                                "output_tokens": session.output_tokens,
-                                "budget_tokens": self.settings.budget_tokens,
-                            },
-                        )
+                    provider.last_usage = Usage()
+                    if await self._budget_reached(session):
                         return "stopped"
                     objects, _ = scan_json_objects(buffer, scan_pos)
                     for obj_text in objects:
@@ -577,8 +614,10 @@ class AgentEngine:
                 return []
             raise
 
-    async def _apply_usage(self, session: SessionInfo, usage: Usage) -> None:
-        if not usage:
+    async def _apply_usage(self, session: SessionInfo, usage: Usage | None) -> None:
+        if usage is None or (
+            usage.input_tokens == 0 and usage.output_tokens == 0 and usage.total_tokens == 0
+        ):
             return
         session.input_tokens += usage.input_tokens
         session.output_tokens += usage.output_tokens
@@ -594,6 +633,24 @@ class AgentEngine:
                 "percent": percent,
             },
         )
+
+    async def _budget_reached(self, session: SessionInfo) -> bool:
+        if not self.settings.budget_tokens:
+            return False
+        total = session.input_tokens + session.output_tokens
+        if total < self.settings.budget_tokens:
+            return False
+        self.stop_reason = "budget"
+        await self._emit(
+            "usage_limit",
+            {
+                "message": "Local token budget reached — task stopped.",
+                "input_tokens": session.input_tokens,
+                "output_tokens": session.output_tokens,
+                "budget_tokens": self.settings.budget_tokens,
+            },
+        )
+        return True
 
     # ------------------------------------------------------------- action loop
     async def _handle_plan(self, session: SessionInfo, ctx: PlanContext, plan: ParsedPlan) -> str:
@@ -615,17 +672,7 @@ class AgentEngine:
             if self._provider is not None and self._provider.last_usage:
                 await self._apply_usage(session, self._provider.last_usage)
                 self._provider.last_usage = Usage()
-            if self.settings.budget_tokens and (session.input_tokens + session.output_tokens) >= self.settings.budget_tokens:
-                self.stop_reason = "budget"
-                await self._emit(
-                    "usage_limit",
-                    {
-                        "message": "Local token budget reached — task stopped.",
-                        "input_tokens": session.input_tokens,
-                        "output_tokens": session.output_tokens,
-                        "budget_tokens": self.settings.budget_tokens,
-                    },
-                )
+            if await self._budget_reached(session):
                 return "stopped"
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message})
             await self._emit("done", {"step": step_no, "session_id": session.id, "text": summary})

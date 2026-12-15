@@ -23,6 +23,16 @@ class ProviderError(RuntimeError):
         self.status = status
 
 
+def _to_int(value: Any, default: int = 0) -> int:
+    """Best-effort integer conversion for provider payloads/usage fields."""
+    if isinstance(value, bool):
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 @dataclass
 class Usage:
     input_tokens: int = 0

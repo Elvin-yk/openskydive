@@ -70,14 +70,21 @@ if IS_WIN:
     _user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     _user32.SendInput.restype = wintypes.UINT
     _user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    _user32.SetCursorPos.restype = wintypes.BOOL
     _user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    _user32.GetCursorPos.restype = wintypes.BOOL
+    _user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    _user32.GetSystemMetrics.restype = ctypes.c_int
     _user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
     _user32.VkKeyScanW.restype = ctypes.c_short
     _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     _user32.GetAsyncKeyState.restype = ctypes.c_short
+    _user32.GetForegroundWindow.argtypes = []
     _user32.GetForegroundWindow.restype = wintypes.HWND
     _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    _user32.GetWindowTextLengthW.restype = ctypes.c_int
     _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32.GetWindowTextW.restype = ctypes.c_int
 
     MOUSEEVENTF_LEFTDOWN = 0x0002
     MOUSEEVENTF_LEFTUP = 0x0004
@@ -178,20 +185,33 @@ if IS_WIN:
         if not inputs:
             return
         arr = (INPUT * len(inputs))(*inputs)
-        _user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        sent = _user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        if sent != len(inputs):
+            raise OSError(f"SendInput injected {sent}/{len(inputs)} input events")
+
+    def _set_cursor_pos(x: int, y: int) -> None:
+        result = _user32.SetCursorPos(int(x), int(y))
+        if result == 0:
+            raise OSError(f"SetCursorPos({int(x)}, {int(y)}) failed")
 
 
 def _enable_dpi_awareness() -> None:
     if not IS_WIN:
         return
     try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-        return
+        fn = ctypes.windll.user32.SetProcessDpiAwarenessContext
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = ctypes.c_int
+        if fn(ctypes.c_void_p(-4)):
+            return
     except Exception:  # noqa: BLE001
         pass
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        return
+        fn = ctypes.windll.shcore.SetProcessDpiAwareness
+        fn.argtypes = [ctypes.c_int]
+        fn.restype = ctypes.c_int
+        if fn(2) == 0:
+            return
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -363,24 +383,24 @@ class RealRuntime(Runtime):
     def _move_to_win(self, x: int, y: int, speed: int) -> None:
         x, y = int(x), int(y)
         if speed <= 0:
-            _user32.SetCursorPos(x, y)
+            _set_cursor_pos(x, y)
             return
         cur = self._cursor_pos_win()
         if cur is None:
-            _user32.SetCursorPos(x, y)
+            _set_cursor_pos(x, y)
             return
         dx, dy = x - cur[0], y - cur[1]
         dist = (dx * dx + dy * dy) ** 0.5
         if dist < 2:
-            _user32.SetCursorPos(x, y)
+            _set_cursor_pos(x, y)
             return
         duration = max(0.02, min(0.45, dist / float(speed)))
         steps = max(1, min(60, int(duration / 0.008)))
         for i in range(1, steps + 1):
             frac = i / steps
-            _user32.SetCursorPos(int(round(cur[0] + dx * frac)), int(round(cur[1] + dy * frac)))
+            _set_cursor_pos(int(round(cur[0] + dx * frac)), int(round(cur[1] + dy * frac)))
             time.sleep(duration / steps)
-        _user32.SetCursorPos(x, y)
+        _set_cursor_pos(x, y)
 
     def _click_win(self, x: int, y: int, button: str, count: int, speed: int) -> None:
         self._move_to_win(x, y, speed)
@@ -392,8 +412,10 @@ class RealRuntime(Runtime):
             down, up = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
         for _ in range(max(1, count)):
             _send_inputs([_mouse_input(down)])
-            time.sleep(0.02)
-            _send_inputs([_mouse_input(up)])
+            try:
+                time.sleep(0.02)
+            finally:
+                _send_inputs([_mouse_input(up)])
             if count > 1:
                 time.sleep(0.05)
 
@@ -435,13 +457,20 @@ class RealRuntime(Runtime):
                 pressed.append(0x10)
             flags = KEYEVENTF_EXTENDEDKEY if final_vk in _EXTENDED_VKS else 0
             _send_inputs([_key_input(vk=final_vk, flags=flags)])
+            pressed.append(final_vk)
             time.sleep(0.02)
-            _send_inputs([_key_input(vk=final_vk, flags=flags | KEYEVENTF_KEYUP)])
         finally:
+            release_error: Exception | None = None
             for vk in reversed(pressed):
                 flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
-                _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
+                try:
+                    _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
+                except Exception as exc:  # noqa: BLE001 - keep releasing remaining keys
+                    if release_error is None:
+                        release_error = exc
                 time.sleep(0.008)
+            if release_error is not None and sys.exc_info()[0] is None:
+                raise release_error
 
     def _type_win(self, text: str) -> None:
         for ch in text:
@@ -492,7 +521,7 @@ class RealRuntime(Runtime):
                     steps = max(2, min(60, int(duration / 0.01)))
                     for i in range(1, steps + 1):
                         frac = i / steps
-                        _user32.SetCursorPos(int(round(cur[0] + dx * frac)), int(round(cur[1] + dy * frac)))
+                        _set_cursor_pos(int(round(cur[0] + dx * frac)), int(round(cur[1] + dy * frac)))
                         time.sleep(duration / steps)
                 finally:
                     _send_inputs([_mouse_input(MOUSEEVENTF_LEFTUP)])
@@ -501,8 +530,10 @@ class RealRuntime(Runtime):
                 if action.x is not None and action.y is not None:
                     self._move_to_win(action.x, action.y, speed)
                 amount = int(action.amount or 0)
+                if amount == 0:
+                    return ActionResult(True, "Scrolled 0.")
                 direction = -120 if amount > 0 else 120  # positive action.amount = scroll down
-                for _ in range(max(1, abs(amount))):
+                for _ in range(abs(amount)):
                     _send_inputs([_mouse_input(MOUSEEVENTF_WHEEL, data=direction)])
                     time.sleep(0.012)
                 return ActionResult(True, f"Scrolled {amount:+d}.")
@@ -520,6 +551,16 @@ class RealRuntime(Runtime):
     @staticmethod
     def _run(cmd: list[str], *, timeout: int = 10) -> subprocess.CompletedProcess:
         return subprocess.run(cmd, check=True, timeout=timeout, capture_output=True)
+
+    @staticmethod
+    def _applescript_escape(text: str) -> str:
+        return (
+            text.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\r\n", "\\n")
+            .replace("\r", "\\n")
+            .replace("\n", "\\n")
+        )
 
     def _require(self, tool: str) -> str:
         exe = shutil.which(tool)
@@ -545,33 +586,46 @@ class RealRuntime(Runtime):
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
                 cliclick = self._require("cliclick")
-                self._run([cliclick, f"m:{int(action.x or 0)},{int(action.y or 0)}"])
+                if action.x is None or action.y is None:
+                    return ActionResult(False, "Missing move coordinates.")
+                self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
                 return ActionResult(True, f"Moved cursor to ({action.x}, {action.y}).")
             if t == "drag":
                 cliclick = self._require("cliclick")
-                self._run(
-                    [
-                        cliclick,
-                        f"m:{int(action.x or 0)},{int(action.y or 0)}",
-                        "dd:.",
-                        f"m:{int(action.to_x or 0)},{int(action.to_y or 0)}",
-                        "du:.",
-                    ]
-                )
+                if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
+                    return ActionResult(False, "Missing drag coordinates.")
+                try:
+                    self._run(
+                        [
+                            cliclick,
+                            f"m:{int(action.x)},{int(action.y)}",
+                            "dd:.",
+                            f"m:{int(action.to_x)},{int(action.to_y)}",
+                            "du:.",
+                        ]
+                    )
+                except Exception:
+                    try:
+                        self._run([cliclick, "du:."])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
                 return ActionResult(True, f"Dragged to ({action.to_x}, {action.to_y}).")
             if t == "scroll":
                 cliclick = self._require("cliclick")
                 if action.x is not None and action.y is not None:
                     self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
                 amount = int(action.amount or 0)
+                if amount == 0:
+                    return ActionResult(True, "Scrolled 0.")
                 direction = "d" if amount > 0 else "u"  # cliclick: w: wait, kd/ku; scrolling via "w" unsupported
                 # cliclick has no scroll verb; fall back to System Events arrow/wheel via osascript.
-                script = f'tell application "System Events" to scroll {direction} {max(1, abs(amount))}'
+                script = f'tell application "System Events" to scroll {direction} {abs(amount)}'
                 self._run(["osascript", "-e", script])
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
                 text = action.text or ""
-                escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+                escaped = self._applescript_escape(text)
                 self._run(["osascript", "-e", f'tell application "System Events" to keystroke "{escaped}"'])
                 return ActionResult(True, f"Typed {len(text)} characters.")
             if t == "key":
@@ -592,7 +646,8 @@ class RealRuntime(Runtime):
         if key_name in key_map:
             script = f'tell application "System Events" to key code {key_map[key_name]}' + (f" using {{{', '.join(using)}}}" if using else "")
         else:
-            script = f'tell application "System Events" to keystroke "{key_name}"' + (f" using {{{', '.join(using)}}}" if using else "")
+            escaped_key = self._applescript_escape(key_name)
+            script = f'tell application "System Events" to keystroke "{escaped_key}"' + (f" using {{{', '.join(using)}}}" if using else "")
         self._run(["osascript", "-e", script])
 
     def _execute_linux(self, action: Action, speed: int) -> ActionResult:
@@ -608,20 +663,33 @@ class RealRuntime(Runtime):
                 self._run([xdotool, "click", "--repeat", str(repeat), "--delay", "60", str(button)])
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
-                self._run([xdotool, "mousemove", "--sync", str(int(action.x or 0)), str(int(action.y or 0))])
+                if action.x is None or action.y is None:
+                    return ActionResult(False, "Missing move coordinates.")
+                self._run([xdotool, "mousemove", "--sync", str(int(action.x)), str(int(action.y))])
                 return ActionResult(True, f"Moved cursor to ({action.x}, {action.y}).")
             if t == "drag":
-                self._run([xdotool, "mousemove", "--sync", str(int(action.x or 0)), str(int(action.y or 0))])
+                if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
+                    return ActionResult(False, "Missing drag coordinates.")
+                self._run([xdotool, "mousemove", "--sync", str(int(action.x)), str(int(action.y))])
                 self._run([xdotool, "mousedown", "1"])
-                self._run([xdotool, "mousemove", "--sync", str(int(action.to_x or 0)), str(int(action.to_y or 0))])
+                try:
+                    self._run([xdotool, "mousemove", "--sync", str(int(action.to_x)), str(int(action.to_y))])
+                except Exception:
+                    try:
+                        self._run([xdotool, "mouseup", "1"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
                 self._run([xdotool, "mouseup", "1"])
                 return ActionResult(True, f"Dragged to ({action.to_x}, {action.to_y}).")
             if t == "scroll":
                 if action.x is not None and action.y is not None:
                     self._run([xdotool, "mousemove", "--sync", str(action.x), str(action.y)])
                 amount = int(action.amount or 0)
+                if amount == 0:
+                    return ActionResult(True, "Scrolled 0.")
                 button = 5 if amount > 0 else 4
-                for _ in range(max(1, abs(amount))):
+                for _ in range(abs(amount)):
                     self._run([xdotool, "click", str(button)])
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":

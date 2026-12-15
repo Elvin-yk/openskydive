@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
 
 import aiohttp
 
-from .base import PlanContext, Provider, ProviderError, Usage, build_history_text, build_system_prompt, image_data_url
+from .base import PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt, image_data_url
 from .sse import iter_sse_data, raise_for_status
 
 
@@ -21,7 +23,11 @@ def _chat_url(base_url: str) -> str:
 
 
 def _is_local(base_url: str) -> bool:
-    return any(host in base_url for host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"))
+    try:
+        host = (urlsplit(base_url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 
 
 class OpenAICompatProvider(Provider):
@@ -70,7 +76,7 @@ class OpenAICompatProvider(Provider):
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async for chunk in self._post(session, url, ctx):
                     yield chunk
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc
 
     async def _post(self, session: aiohttp.ClientSession, url: str, ctx: PlanContext) -> AsyncIterator[str]:
@@ -96,6 +102,8 @@ class OpenAICompatProvider(Provider):
                 data = await resp.json(content_type=None)
             except Exception as exc:  # noqa: BLE001
                 raise ProviderError(f"Invalid JSON from provider: {exc}") from exc
+            if not isinstance(data, dict):
+                raise ProviderError("Invalid JSON from provider: expected an object.")
             async for chunk in self._consume_json_response(data, stream=False):
                 yield chunk
             return
@@ -105,12 +113,14 @@ class OpenAICompatProvider(Provider):
                 continue
             if data == "[DONE]":
                 break
-            saw_data = True
             try:
                 event = json.loads(data)
             except ValueError:
                 continue
-            if isinstance(event, dict) and event.get("error"):
+            if not isinstance(event, dict):
+                continue
+            saw_data = True
+            if event.get("error"):
                 err = event["error"]
                 msg = err.get("message") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"Provider stream error: {msg}")
@@ -129,20 +139,22 @@ class OpenAICompatProvider(Provider):
         usage = event.get("usage")
         if usage and isinstance(usage, dict):
             self.last_usage = Usage(
-                input_tokens=int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
-                output_tokens=int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
-                total_tokens=int(usage.get("total_tokens") or 0),
+                input_tokens=_to_int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
+                output_tokens=_to_int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
+                total_tokens=_to_int(usage.get("total_tokens") or 0),
             )
         choices = event.get("choices")
-        if not choices:
+        if not isinstance(choices, list) or not choices:
             return
-        choice = choices[0] or {}
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            return
         if stream:
-            delta = choice.get("delta") or {}
-            content = delta.get("content")
+            delta = choice.get("delta")
+            content = delta.get("content") if isinstance(delta, dict) else None
         else:
-            msg = choice.get("message") or {}
-            content = msg.get("content")
+            msg = choice.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else None
         if isinstance(content, str) and content:
             yield content
         elif isinstance(content, list):
@@ -156,17 +168,27 @@ class OpenAICompatProvider(Provider):
         """Single-shot text completion (used by the tier-2 safety monitor)."""
         if not self.api_key and not _is_local(self.base_url):
             raise ProviderError("No API key configured for the safety monitor.")
+        url = _chat_url(self.base_url)
         payload = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "max_tokens": max_tokens,
         }
         timeout = aiohttp.ClientTimeout(total=20, sock_connect=8)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(_chat_url(self.base_url), headers=self._headers(), json=payload) as resp:
-                await raise_for_status(resp, "OpenAI-compatible")
-                data = await resp.json(content_type=None)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(url, headers=self._headers(), json=payload) as resp:
+                    await raise_for_status(resp, "OpenAI-compatible")
+                    data = await resp.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc
+        except ValueError as exc:
+            raise ProviderError(f"Invalid JSON from provider: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ProviderError("Safety monitor returned an invalid response.")
         choices = data.get("choices") or []
-        if not choices:
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise ProviderError("Safety monitor returned no choices.")
-        content = (choices[0].get("message") or {}).get("content")
+        message = choices[0].get("message")
+        content = message.get("content") if isinstance(message, dict) else None
         return content if isinstance(content, str) else ""

@@ -60,7 +60,16 @@ async def _run_server(args: argparse.Namespace) -> int:
     app = create_app(settings, runtime=runtime, store=store, persist_settings=not demo)
     host = args.host
     port = args.port
-    url = f"http://{host}:{port}"
+    shown_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
+    if ":" in shown_host and not shown_host.startswith("["):
+        shown_host = f"[{shown_host}]"
+    url = f"http://{shown_host}:{port}"
+    loopback = host in {"127.0.0.1", "localhost", "::1"}
+    if not loopback:
+        print(
+            f"warning: binding to {host} exposes unauthenticated desktop control to other machines on the network.",
+            file=sys.stderr,
+        )
     print(
         "\n".join(
             [
@@ -112,7 +121,11 @@ async def _run_headless(args: argparse.Namespace) -> int:
     if settings.provider == "mock":
         settings.cursor_speed = 0
     mode = "virtual" if (args.demo or settings.provider == "mock") else "real"
-    runtime = create_runtime(mode)
+    try:
+        runtime = create_runtime(mode)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: could not initialize the {mode} desktop runtime: {exc}", file=sys.stderr)
+        return 2
     store = Store(db_path())
     settings.step_delay_ms = min(settings.step_delay_ms, 50)
 
@@ -172,19 +185,31 @@ async def _run_headless(args: argparse.Namespace) -> int:
 
     watcher = asyncio.create_task(approval_watcher())
     try:
-        result = await engine.run_task(args.task)
+        try:
+            result = await engine.run_task(args.task)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     finally:
         if watcher:
             watcher.cancel()
+            try:
+                await watcher
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        try:
+            await engine.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            runtime.close()
+        except Exception:  # noqa: BLE001
+            pass
+        store.close()
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"\n  session {result['session_id']}: {result['status']} · {result['steps']} steps · {result['input_tokens']}+{result['output_tokens']} tokens")
-    try:
-        runtime.close()
-    except Exception:  # noqa: BLE001
-        pass
-    store.close()
     return 0 if result["status"] == "done" else 1
 
 
@@ -292,11 +317,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # avoid crashes on legacy code pages (e.g. cp1252)
+        except Exception:  # noqa: BLE001
+            pass
     parser = build_parser()
-    args = parser.parse_args(argv)
-    if args.command is None:
-        # Default to serve, wiring defaults for missing attributes.
-        args = parser.parse_args(["serve", *(argv or [])])
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if not raw_argv:
+        raw_argv = ["serve"]
+    elif raw_argv[0].startswith("-") and raw_argv[0] not in {"-h", "--help", "--version"}:
+        # Allow `openskydive --port 9000` as shorthand for `openskydive serve --port 9000`.
+        raw_argv = ["serve", *raw_argv]
+    args = parser.parse_args(raw_argv)
     cmd = args.command
     if cmd == "version":
         print(f"openskydive {__version__}")

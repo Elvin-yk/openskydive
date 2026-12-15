@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 from typing import AsyncIterator
 
 import aiohttp
@@ -10,20 +11,45 @@ from .base import ProviderError
 
 
 async def iter_sse_data(resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
-    """Yield the payload of each ``data:`` SSE line."""
+    """Yield the payload of each ``data:`` SSE event.
+
+    Supports CRLF line endings, comments, multi-line ``data:`` fields, and
+    UTF-8 sequences split across network chunks.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     buffer = ""
+    data_lines: list[str] = []
+
+    def consume_line(line: str) -> str | None:
+        line = line.rstrip("\r")
+        if not line:
+            if data_lines:
+                payload = "\n".join(data_lines)
+                data_lines.clear()
+                return payload
+            return None
+        if line.startswith(":"):
+            return None
+        if line.startswith("data:"):
+            data_lines.append(line[5:].strip())
+        return None
+
     async for raw in resp.content.iter_any():
-        buffer += raw.decode("utf-8", errors="replace")
+        buffer += decoder.decode(raw)
         while "\n" in buffer:
             line, buffer = buffer.split("\n", 1)
-            line = line.strip("\r")
-            if not line or line.startswith(":"):
-                continue
-            if line.startswith("data:"):
-                yield line[5:].strip()
-    tail = buffer.strip()
-    if tail.startswith("data:"):
-        yield tail[5:].strip()
+            payload = consume_line(line)
+            if payload is not None:
+                yield payload
+    buffer += decoder.decode(b"", final=True)
+    if buffer:
+        payload = consume_line(buffer)
+        if payload is not None:
+            yield payload
+    if data_lines:
+        payload = "\n".join(data_lines)
+        data_lines.clear()
+        yield payload
 
 
 async def raise_for_status(resp: aiohttp.ClientResponse, provider: str, hint: str = "") -> None:

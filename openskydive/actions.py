@@ -8,6 +8,7 @@ around the object, stringified numbers and a few common aliases.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -124,46 +125,97 @@ def _coerce_int(value: Any, name: str) -> int:
     if isinstance(value, bool):
         raise ActionError(f"field '{name}' must be a number")
     if isinstance(value, (int, float)):
-        return int(round(value))
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ActionError(f"field '{name}' must be a finite number, got {value!r}")
+        try:
+            return int(round(value))
+        except (OverflowError, ValueError) as exc:
+            raise ActionError(f"field '{name}' must be a number, got {value!r}") from exc
     if isinstance(value, str):
         m = re.search(r"-?\d+(?:\.\d+)?", value)
         if m:
-            return int(round(float(m.group(0))))
+            try:
+                parsed = float(m.group(0))
+            except ValueError as exc:
+                raise ActionError(f"field '{name}' must be a number, got {value!r}") from exc
+            if not math.isfinite(parsed):
+                raise ActionError(f"field '{name}' must be a finite number, got {value!r}")
+            return int(round(parsed))
     raise ActionError(f"field '{name}' must be a number, got {value!r}")
+
+
+def _strip_trailing_commas(text: str) -> str:
+    """Remove commas that directly precede a closing brace/bracket, outside strings."""
+    out: list[str] = []
+    in_str = False
+    esc = False
+    n = len(text)
+    for i, ch in enumerate(text):
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and text[j].isspace():
+                j += 1
+            if j < n and text[j] in "}]":
+                continue
+        out.append(ch)
+    return "".join(out)
 
 
 def _extract_json_object(text: str) -> dict[str, Any]:
     """Find and decode the JSON object contained in a model reply."""
     if not isinstance(text, str) or not text.strip():
         raise ActionError("model returned an empty response")
-    raw = text.strip()
-    fence = re.search(r"```(?:json|JSON)?\s*(.*?)```", raw, flags=re.S)
-    if fence:
-        raw = fence.group(1).strip()
-    candidates = [raw]
-    start = raw.find("{")
-    if start != -1:
-        depth = 0
-        in_str = False
-        esc = False
-        for i in range(start, len(raw)):
-            ch = raw[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
+    stripped = text.strip()
+    sources: list[str] = []
+    for fence in re.finditer(r"```(?:json)?\s*(.*?)```", stripped, flags=re.S | re.I):
+        block = fence.group(1).strip()
+        if block:
+            sources.append(block)
+    sources.append(stripped)
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for source in sources:
+        items = [source]
+        start = source.find("{")
+        if start != -1:
+            depth = 0
+            in_str = False
+            esc = False
+            for i in range(start, len(source)):
+                ch = source[i]
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        in_str = False
                 elif ch == '"':
-                    in_str = False
-            elif ch == '"':
-                in_str = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    candidates.append(raw[start : i + 1])
-                    break
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        items.append(source[start : i + 1])
+                        break
+        for item in items:
+            if item and item not in seen:
+                seen.add(item)
+                candidates.append(item)
     last_err: Exception | None = None
     for candidate in candidates:
         try:
@@ -173,7 +225,7 @@ def _extract_json_object(text: str) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - try next candidate
             last_err = exc
             # Common model slip: trailing commas.
-            fixed = re.sub(r",\s*([}\]])", r"\1", candidate)
+            fixed = _strip_trailing_commas(candidate)
             try:
                 data = json.loads(fixed)
                 if isinstance(data, dict):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,19 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
 
 POLICIES = ("strict", "balanced", "permissive")
 MUTATING_ACTIONS = {"click", "double_click", "right_click", "drag", "type", "key"}
+
+
+def _safe_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
 
 
 def default_home() -> Path:
@@ -80,23 +94,23 @@ class Settings:
         self.normalize()
 
     def normalize(self) -> None:
-        if self.provider not in PROVIDER_DEFAULTS:
+        if not isinstance(self.provider, str) or self.provider not in PROVIDER_DEFAULTS:
             self.provider = "openai"
-        if self.policy not in POLICIES:
+        if not isinstance(self.policy, str) or self.policy not in POLICIES:
             self.policy = "balanced"
-        self.fps = max(1, min(15, int(self.fps or 4)))
-        self.max_steps = max(1, min(200, int(self.max_steps or 40)))
-        self.step_delay_ms = max(0, min(5000, int(self.step_delay_ms or 0)))
-        self.cursor_speed = max(0, min(20000, int(self.cursor_speed or 0)))
-        self.annotate_ttl_ms = max(500, min(60000, int(self.annotate_ttl_ms or 4000)))
-        self.takeover_guard = bool(self.takeover_guard)
-        if self.monitor not in {"auto", "off"}:
+        self.fps = max(1, min(15, _safe_int(self.fps or 4, 4)))
+        self.max_steps = max(1, min(200, _safe_int(self.max_steps or 40, 40)))
+        self.step_delay_ms = max(0, min(5000, _safe_int(self.step_delay_ms or 0, 0)))
+        self.cursor_speed = max(0, min(20000, _safe_int(self.cursor_speed or 0, 0)))
+        self.annotate_ttl_ms = max(500, min(60000, _safe_int(self.annotate_ttl_ms or 4000, 4000)))
+        self.takeover_guard = _safe_bool(self.takeover_guard)
+        if not isinstance(self.monitor, str) or self.monitor not in {"auto", "off"}:
             self.monitor = "auto"
-        self.memory_enabled = bool(self.memory_enabled)
-        self.stream_actions = bool(self.stream_actions)
-        self.realtime = bool(self.realtime)
-        self.temporal_context = bool(self.temporal_context)
-        self.budget_tokens = max(0, int(self.budget_tokens or 0))
+        self.memory_enabled = _safe_bool(self.memory_enabled)
+        self.stream_actions = _safe_bool(self.stream_actions)
+        self.realtime = _safe_bool(self.realtime)
+        self.temporal_context = _safe_bool(self.temporal_context)
+        self.budget_tokens = max(0, _safe_int(self.budget_tokens or 0, 0))
 
     # ------------------------------------------------------------------ resolve
     @property
@@ -117,7 +131,7 @@ class Settings:
 
     @property
     def effective_api_key(self) -> str:
-        if self.api_key:
+        if self.api_key.strip():
             return self.api_key.strip()
         env_name = self.effective_api_key_env
         return os.environ.get(env_name, "").strip() if env_name else ""
@@ -126,9 +140,10 @@ class Settings:
         """Serializable view safe to send to the browser (API key masked)."""
         data = asdict(self)
         data["api_key"] = ""
-        data["has_api_key"] = bool(self.effective_api_key)
+        effective_key = self.effective_api_key
+        data["has_api_key"] = bool(effective_key)
         data["api_key_source"] = (
-            "config" if self.api_key else ("env:" + self.effective_api_key_env if self.effective_api_key else "none")
+            "config" if self.api_key.strip() else ("env:" + self.effective_api_key_env if effective_key else "none")
         )
         data["effective_model"] = self.effective_model
         data["effective_base_url"] = self.effective_base_url
@@ -155,7 +170,8 @@ class Settings:
                     continue
             else:
                 value = str(value)
-                if key == "api_key" and set(value) == {"*"}:
+                stripped = value.strip()
+                if key == "api_key" and stripped and set(stripped) <= {"*", "•"}:
                     # Masked value echoed back from the UI: keep the existing key.
                     continue
             setattr(self, key, value)
@@ -182,13 +198,22 @@ def load_settings(path: Path | None = None) -> Settings:
 def save_settings(settings: Settings, path: Path | None = None) -> Path:
     path = path or (default_home() / "config.json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(settings.to_file_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
     try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    tmp.replace(path)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(settings.to_file_dict(), handle, indent=2, ensure_ascii=False)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return path
 
 

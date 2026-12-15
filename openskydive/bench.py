@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import statistics
 import tempfile
 import time
@@ -67,6 +68,7 @@ async def run_one(task: BenchTask, *, provider: Provider | None = None, settings
         except Exception:  # noqa: BLE001
             pass
         store.close()
+        shutil.rmtree(tmp, ignore_errors=True)
     ok = result["status"] == "done" and bool(task.check(runtime.desktop))
     return {
         "name": task.name,
