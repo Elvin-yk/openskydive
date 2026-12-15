@@ -42,10 +42,9 @@ for _path in (REPO_ROOT, TRAINING_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from check_dataset import check_dataset, geometry_error  # noqa: E402
+from check_dataset import check_dataset, file_digest, geometry_error, input_fingerprint  # noqa: E402
 from openskydive.actions import ActionError, normalize_action  # noqa: E402
 
-_ACTION_LIST_KEYS = ("actions",)
 _MEDIA_FIELDS = ("image", "prev_image")
 
 
@@ -54,16 +53,17 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
         return []
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as f:
-        for line in f:
+        for line_no, line in enumerate(f, 1):
             line = line.strip()
             if not line:
                 continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}:{line_no}: {exc}") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"{path}:{line_no}: expected a JSON object")
+            rows.append(row)
     return rows
 
 
@@ -74,18 +74,6 @@ def _resolve_dir(raw: str, *, recipe_dir: Path | None = None) -> Path:
     if recipe_dir is not None and (recipe_dir / p).exists():
         return (recipe_dir / p).resolve()
     return (REPO_ROOT / p).resolve()
-
-
-def _file_digest(path: Path, cache: dict[Path, str]) -> str:
-    if path in cache:
-        return cache[path]
-    h = hashlib.sha1()
-    with path.open("rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    digest = h.hexdigest()
-    cache[path] = digest
-    return digest
 
 
 def _action_list(target: Any) -> list[Any]:
@@ -129,6 +117,10 @@ def _target_error(
     return None
 
 
+def _task_id(record: dict[str, Any]) -> str:
+    return str(record.get("task_id") or record.get("id") or "")
+
+
 def filter_records(
     records: list[dict[str, Any]],
     data_dir: Path,
@@ -139,6 +131,8 @@ def filter_records(
     drop_actions: set[str] | None = None,
     max_per_task: int = 0,
     seed: int = 42,
+    digest_cache: dict[Path, str] | None = None,
+    observations: list[tuple[str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Apply deterministic quality gates and return (kept, stats)."""
     drop = set(drop_actions) if drop_actions is not None else {"noop"}
@@ -146,10 +140,10 @@ def filter_records(
     seen_ids: set[str] = set()
     seen_records: set[str] = set()
     image_sizes: dict[str, tuple[int, int] | None] = {}
-    image_digests: dict[Path, str] = {}
+    digests = digest_cache if digest_cache is not None else {}
     kept: list[dict[str, Any]] = []
 
-    for index, rec in enumerate(records):
+    for rec in records:
         rid = str(rec.get("id") or "")
         if not rid:
             stats["missing_id"] += 1
@@ -162,11 +156,14 @@ def filter_records(
         if not task:
             stats["missing_task"] += 1
             continue
+        if not isinstance(rec.get("history", []), list):
+            stats["invalid_history"] += 1
+            continue
 
         missing_media = False
         image_rel = str(rec.get("image") or "")
         img_path = data_dir / image_rel if image_rel else None
-        if img_path is None or not img_path.exists():
+        if img_path is None or not img_path.is_file():
             stats["missing_image"] += 1
             continue
         if image_rel not in image_sizes:
@@ -182,7 +179,7 @@ def filter_records(
 
         for field in ("prev_image", "audio"):
             rel = rec.get(field)
-            if rel and not (data_dir / str(rel)).exists():
+            if rel and not (data_dir / str(rel)).is_file():
                 missing_media = True
                 stats[f"missing_{field}"] += 1
         if missing_media:
@@ -217,16 +214,17 @@ def filter_records(
             stats[err.split(":", 1)[0]] += 1
             continue
 
-        # Deduplicate exact screenshots + task + target (different elements on
-        # the same GroundCUA screenshot remain valid because targets differ).
+        # Keep records with distinct previous frames, audio or prompt history.
         try:
-            digest = _file_digest(img_path, image_digests)
+            observation = input_fingerprint(rec, data_dir, digests)
         except OSError:
             stats["bad_image"] += 1
             continue
+        if observations is not None:
+            observations.append((_task_id(rec), observation))
         key = hashlib.sha1(
             json.dumps(
-                [digest, task, rec.get("target")],
+                [observation, rec.get("target")],
                 sort_keys=True,
                 ensure_ascii=False,
                 default=str,
@@ -241,10 +239,9 @@ def filter_records(
     if max_per_task and max_per_task > 0:
         groups: dict[str, list[tuple[int, dict[str, Any]]]] = collections.defaultdict(list)
         for idx, rec in enumerate(kept):
-            tid = str(rec.get("task_id") or rec.get("id") or idx)
+            tid = _task_id(rec)
             groups[tid].append((idx, rec))
         selected_indices: set[int] = set()
-        rng = random.Random(seed)
         for tid in sorted(groups):
             items = groups[tid]
             if len(items) <= max_per_task:
@@ -256,7 +253,6 @@ def filter_records(
                 selected_indices.add(items[pos][0])
             stats["capped_by_max_per_task"] += len(items) - len(set(positions))
         kept = [rec for idx, rec in enumerate(kept) if idx in selected_indices]
-        _ = rng  # deterministic selection intentionally keeps temporal order
 
     stats["kept"] += len(kept)
     return kept, dict(stats)
@@ -272,57 +268,28 @@ def _allocate_counts(
     Leftover budget from capped sources is redistributed proportionally among
     sources that still have capacity. Never duplicates a record.
     """
-    if total <= 0 or not weights:
-        return {name: 0 for name in weights}
-    total = min(int(total), sum(capacities.values()))
-    active = {name: max(0.0, float(w)) for name, w in weights.items() if capacities.get(name, 0) > 0}
-    remaining = {name: int(capacities[name]) for name in active}
-    counts = {name: 0 for name in weights}
-    left = total
+    counts = dict.fromkeys(weights, 0)
+    active = {n: w for n, w in weights.items() if w > 0 and capacities.get(n, 0) > 0}
+    left = min(int(total), sum(capacities[n] for n in active))
     while left > 0 and active:
-        weight_sum = sum(w for name, w in active.items() if remaining[name] > 0)
-        if weight_sum <= 0:
-            # Equal fallback if all weights are zero.
-            active = {name: 1.0 for name in active if remaining[name] > 0}
-            weight_sum = float(len(active))
-        allocations: list[tuple[float, str, int]] = []
-        for name, w in active.items():
-            if remaining[name] <= 0 or w <= 0:
-                continue
-            exact = left * (w / weight_sum)
-            base = min(remaining[name], int(math.floor(exact)))
-            allocations.append((exact - base, name, base))
-        if not allocations:
-            break
-        # Give each source its floor first, then distribute single remaining
-        # records by largest fractional remainder.
-        for _, name, base in allocations:
-            if base > 0 and left > 0:
-                take = min(base, left, remaining[name])
-                counts[name] += take
-                remaining[name] -= take
-                left -= take
-        if left <= 0:
-            break
-        allocations.sort(key=lambda item: (-item[0], item[1]))
-        progressed = False
-        for _, name, _ in allocations:
-            if left > 0 and remaining[name] > 0:
-                counts[name] += 1
-                remaining[name] -= 1
-                left -= 1
-                progressed = True
-            if left <= 0:
-                break
-        if not progressed:
-            # Any remaining active source with capacity gets one more.
-            for name in sorted(active):
-                if left > 0 and remaining[name] > 0:
-                    counts[name] += 1
-                    remaining[name] -= 1
-                    left -= 1
-            if left > 0 and not any(remaining[n] > 0 for n in active):
-                break
+        denominator = sum(active.values())
+        shares = {n: left * (w / denominator) for n, w in active.items()}
+        # Resolve capacity limits first. Rounding before redistribution can
+        # overfill low-weight sources and even select explicitly disabled ones.
+        capped = [n for n in active if shares[n] >= capacities[n]]
+        if capped:
+            for name in capped:
+                counts[name] = capacities[name]
+                left -= capacities[name]
+                del active[name]
+            continue
+        for name, exact in shares.items():
+            counts[name] = math.floor(exact)
+            left -= counts[name]
+        by_remainder = sorted(shares, key=lambda n: (counts[n] - shares[n], n))
+        for name in by_remainder[:left]:
+            counts[name] += 1
+        break
     return counts
 
 
@@ -332,7 +299,7 @@ def _copy_media(src: Path, out: Path, subdir: str, cache: dict[Path, str], diges
         return cache[key]
     if not src.exists():
         return src.name
-    digest = _file_digest(src, digests)[:16]
+    digest = file_digest(src, digests)[:16]
     rel = f"{subdir}/{digest}{src.suffix.lower()}"
     dest = out / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -357,7 +324,7 @@ def _prepare_records(
     iterable = records if selected_indices is None else [records[i] for i in selected_indices]
     for rec in iterable:
         r = dict(rec)
-        original_task_id = str(r.get("task_id") or r.get("id") or "")
+        original_task_id = _task_id(r)
         original_id = str(r.get("id") or original_task_id)
         r["source_dataset"] = source_name
         r["source_task_id"] = original_task_id
@@ -386,6 +353,10 @@ def _check_previous_mix(out: Path) -> None:
     manifests = {"train.jsonl", "eval.jsonl", "meta.json"}
     if not manifests <= entries or entries - manifests - {"images", "audio"}:
         raise ValueError(f"output contains unrelated files: {out}")
+    for name in entries:
+        path = out / name
+        if path.is_symlink() or path.resolve() != path:
+            raise ValueError(f"output contains a linked path: {path}")
     try:
         meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
         if not isinstance(meta, dict) or not {"sources", "quality_gates", "train_records"} <= meta.keys():
@@ -399,14 +370,10 @@ def _check_previous_mix(out: Path) -> None:
                         media.update(row[k] for k in ("image", "prev_image", "audio") if row.get(k))
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         raise ValueError(f"output is not a recognized mix: {out}") from exc
-    for name in entries:
-        path = out / name
-        if path.is_symlink() or path.resolve() != path:
-            raise ValueError(f"output contains a linked path: {path}")
-        if name in {"images", "audio"}:
-            for file in path.iterdir():
-                if file.is_symlink() or not file.is_file() or f"{name}/{file.name}" not in media:
-                    raise ValueError(f"output contains unrelated files: {file}")
+    for name in entries & {"images", "audio"}:
+        for file in (out / name).iterdir():
+            if file.is_symlink() or not file.is_file() or f"{name}/{file.name}" not in media:
+                raise ValueError(f"output contains unrelated files: {file}")
 
 
 def build_mix(
@@ -476,6 +443,7 @@ def _write_mix(
     weights: dict[str, float] = {}
     capacities: dict[str, int] = {}
     digest_cache: dict[Path, str] = {}
+    eval_inputs: set[str] = set()
 
     for spec in sources:
         name = str(spec.get("name") or "").strip()
@@ -483,10 +451,10 @@ def _write_mix(
             raise ValueError(f"source missing name: {spec!r}")
         if name in prepared:
             raise ValueError(f"duplicate source name: {name}")
-        weight = float(spec.get("weight", 0) or 0)
-        if weight < 0:
-            raise ValueError(f"negative weight for {name}")
-        source_dir = _resolve_dir(str(spec.get("dir") or ""), recipe_dir=recipe_dir)
+        weight = float(spec.get("weight", 1.0))
+        if not math.isfinite(weight) or weight < 0:
+            raise ValueError(f"weight must be finite and non-negative for {name}")
+        source_dir = _resolve_dir(str(spec.get("dir") or ""), recipe_dir=recipe_dir).resolve()
         train_path = source_dir / "train.jsonl"
         eval_path = source_dir / "eval.jsonl"
         if not source_dir.exists() or not train_path.exists():
@@ -506,36 +474,27 @@ def _write_mix(
         train_raw = load_jsonl(train_path)
         max_per_task = int(spec.get("max_per_task", recipe_defaults["max_per_task"]) or 0)
         drop_actions = set(spec.get("drop_actions", recipe_defaults["drop_actions"]) or [])
-        train_filtered, train_stats = filter_records(
-            train_raw,
-            source_dir,
-            source_name=name,
-            require_screen_matches_image=bool(spec.get("require_screen_matches_image", recipe_defaults["require_screen_matches_image"])),
-            require_click_label=bool(spec.get("require_click_label", recipe_defaults["require_click_label"])),
-            drop_actions=drop_actions,
-            max_per_task=max_per_task,
-            seed=recipe_seed,
-        )
-        rng = random.Random(f"{recipe_seed}:{name}")
-        rng.shuffle(train_filtered)
-        max_records = int(spec.get("max_records", 0) or 0)
-        if max_records > 0:
-            train_filtered = train_filtered[:max_records]
+        filters = {
+            "source_name": name,
+            "require_screen_matches_image": bool(spec.get("require_screen_matches_image", recipe_defaults["require_screen_matches_image"])),
+            "require_click_label": bool(spec.get("require_click_label", recipe_defaults["require_click_label"])),
+            "drop_actions": drop_actions,
+            "max_per_task": max_per_task,
+            "seed": recipe_seed,
+            "digest_cache": digest_cache,
+        }
+        train_observations: list[tuple[str, str]] = []
+        train_filtered, train_stats = filter_records(train_raw, source_dir, observations=train_observations, **filters)
 
         eval_filtered: list[dict[str, Any]] = []
         eval_stats: dict[str, Any] = {}
+        eval_task_ids: set[str] = set()
         if eval_path.exists():
             eval_raw = load_jsonl(eval_path)
-            eval_filtered, eval_stats = filter_records(
-                eval_raw,
-                source_dir,
-                source_name=name,
-                require_screen_matches_image=bool(spec.get("require_screen_matches_image", recipe_defaults["require_screen_matches_image"])),
-                require_click_label=bool(spec.get("require_click_label", recipe_defaults["require_click_label"])),
-                drop_actions=drop_actions,
-                max_per_task=max_per_task,
-                seed=recipe_seed,
-            )
+            eval_task_ids = {_task_id(row) for row in eval_raw}
+            eval_observations: list[tuple[str, str]] = []
+            eval_filtered, eval_stats = filter_records(eval_raw, source_dir, observations=eval_observations, **filters)
+            eval_inputs.update(key for _, key in eval_observations)
             eval_cap = int(spec.get("eval_max_records", recipe.get("eval_max_records", 0)) or 0)
             if eval_cap > 0:
                 eval_filtered = eval_filtered[:eval_cap]
@@ -544,7 +503,9 @@ def _write_mix(
             "name": name,
             "dir": str(source_dir),
             "missing": False,
-            "available": len(train_filtered),
+            "max_records": int(spec.get("max_records", 0) or 0),
+            "train_observations": train_observations,
+            "eval_task_ids": eval_task_ids,
             "raw_train": len(train_raw),
             "filtered": train_stats,
             "eval_available": len(eval_filtered),
@@ -557,13 +518,29 @@ def _write_mix(
             "max_per_task": max_per_task,
         }
         weights[name] = weight
-        capacities[name] = len(train_filtered)
 
     available_names = [name for name, item in prepared.items() if not item["missing"]]
     if not available_names:
         raise ValueError("no available sources found for recipe; check dataset directories")
 
-    effective_total = requested_total if requested_total > 0 else sum(capacities.values())
+    # Reserve complete trajectories before shuffling or filling source quotas.
+    # Task IDs are source-local, but identical inputs can cross dataset names.
+    for name in available_names:
+        item = prepared[name]
+        held_out = item.pop("eval_task_ids")
+        held_out.update(tid for tid, key in item.pop("train_observations") if key in eval_inputs)
+        rows = item["train_records"]
+        eligible = [row for row in rows if _task_id(row) not in held_out]
+        item["filtered"]["excluded_eval_overlap"] = len(rows) - len(eligible)
+        item["filtered"]["kept"] = len(eligible)
+        random.Random(f"{recipe_seed}:{name}").shuffle(eligible)
+        if item["max_records"] > 0:
+            eligible = eligible[:item["max_records"]]
+        item["train_records"] = eligible
+        item["available"] = capacities[name] = len(eligible)
+
+    eligible_total = sum(capacities[name] for name in available_names if weights[name] > 0)
+    effective_total = requested_total if requested_total > 0 else eligible_total
     counts = _allocate_counts({n: weights.get(n, 0.0) for n in available_names}, capacities, effective_total)
     if not sum(counts.values()):
         raise ValueError("no usable training records after filtering and allocation")
@@ -647,6 +624,7 @@ def _write_mix(
         "requested_train": requested_total,
         "target_train": effective_total,
         "train_records": len(train_records),
+        "shortfall": max(0, effective_total - len(train_records)),
         "eval_records": len(eval_records),
         "source_train_records": sum(item.get("available", 0) for item in prepared.values() if not item.get("missing")),
         "source_eval_records": sum(item.get("eval_available", 0) for item in prepared.values() if not item.get("missing")),
@@ -656,7 +634,7 @@ def _write_mix(
         "unique_task_ids": len({r["task_id"] for r in train_records}),
         "image_files": len(list((out / "images").glob("*"))) if (out / "images").exists() else 0,
         "audio_files": len(list((out / "audio").glob("*"))) if (out / "audio").exists() else 0,
-        "sources": [_source_report(name) for name in [str(s.get("name")) for s in sources] if name in prepared],
+        "sources": [_source_report(name) for name in prepared],
         "quality_gates": {
             "require_screen_matches_image": recipe_defaults["require_screen_matches_image"],
             "require_click_label": recipe_defaults["require_click_label"],
@@ -665,16 +643,17 @@ def _write_mix(
         },
         "timestamp": time.time(),
     }
-    (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     # Per-source overrides were applied during filtering. Check common gates
     # again on the copied files before publishing the new manifests.
     gates = {
         key: all(spec.get(key, recipe_defaults[key]) for spec in sources)
         for key in ("require_click_label", "require_screen_matches_image")
     }
-    _, errors = check_dataset(out, **gates)
+    report, errors = check_dataset(out, strict_splits=True, **gates)
     if errors:
         raise ValueError(f"mixed dataset failed validation ({len(errors)} errors): " + " | ".join(errors[:5]))
+    meta["input_overlap"] = report["input_overlap"]
+    (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return meta
 
 
@@ -696,6 +675,8 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
     )
     print(json.dumps(meta, indent=2, ensure_ascii=False))
+    if meta["shortfall"]:
+        print(f"Warning: only {meta['train_records']} of {meta['target_train']} requested training records available", file=sys.stderr)
     print("✓ mixed dataset valid (check_dataset)")
     return 0
 

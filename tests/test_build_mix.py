@@ -282,6 +282,79 @@ def test_mixer_refuses_sources_and_unrelated_output_files(tmp_path):
     assert notes.read_text(encoding="utf-8") == "keep"
 
 
+def test_mix_holds_out_entire_tasks_across_sources_before_sampling(tmp_path):
+    train = [
+        _rec("a0", "Open Settings", "a.jpg", task_id="trajectory"),
+        _rec("a1", "Another step", "a.jpg", task_id="trajectory"),
+        _rec("a2", "New screen", "a.jpg", task_id="shared"),
+        _rec("a3", "Safe", "a.jpg", task_id="unique"),
+    ]
+    a = _write_source(tmp_path, "a", train, [_rec("e1", "Same ID", "a.jpg", task_id="shared")])
+    b = _write_source(tmp_path, "b", [_rec("b0", "Disabled source", "renamed.jpg")], [
+        _rec("e2", "Unrelated task", "renamed.jpg", task_id="unique"),
+        _rec("e3", "Open Settings", "renamed.jpg", action={"type": "wait"}),
+    ])
+    _mk_image(a / "a.jpg")
+    _mk_image(b / "renamed.jpg")
+    recipe = {"sources": [
+        {"name": "a", "dir": str(a), "max_records": 1},
+        {"name": "b", "dir": str(b), "weight": 0, "eval_max_records": 1},
+    ]}
+    out = tmp_path / "mixed"
+    meta = build_mix.build_mix(recipe, out, total_train=5)
+    assert meta["input_overlap"] == 0
+    assert meta["shortfall"] == 4
+    assert meta["eval_records"] == 2
+    assert meta["sources"][0]["filtered"]["excluded_eval_overlap"] == 3
+    assert meta["sources"][1]["selected"] == 0
+    assert json.loads((out / "train.jsonl").read_text(encoding="utf-8"))["source_id"] == "a3"
+    assert not check_dataset(out, strict_splits=True)[1]
+
+
+def test_filter_preserves_distinct_temporal_and_audio_inputs(tmp_path):
+    _mk_image(tmp_path / "a.jpg")
+    _mk_image(tmp_path / "prev.jpg", color=(180, 130, 150))
+    (tmp_path / "command.wav").write_bytes(b"sample")
+    base = _rec("a", "Click A", "a.jpg")
+    rows = [base, dict(base, id="b", prev_image="prev.jpg"),
+            dict(base, id="c", audio="command.wav"),
+            dict(base, id="d", history=["old"] + ["same"] * 10),
+            dict(base, id="e", history=["other"] + ["same"] * 10)]
+    kept, stats = build_mix.filter_records(rows, tmp_path, source_name="demo")
+    assert [r["id"] for r in kept] == ["a", "b", "c", "d"]
+    assert stats["duplicate_record"] == 1
+
+
+def test_allocate_counts_redistributes_before_rounding_and_respects_zero():
+    assert build_mix._allocate_counts({"a": 1, "b": 0}, {"a": 1, "b": 20}, 10) == {"a": 1, "b": 0}
+    assert build_mix._allocate_counts(
+        {"a": 0.8, "b": 0.19, "c": 0.01}, {"a": 1, "b": 100, "c": 100}, 10,
+    ) == {"a": 1, "b": 9, "c": 0}
+
+
+def test_malformed_eval_data_aborts_rebuild(tmp_path):
+    source = _write_source(tmp_path, "source", [_rec("a", "Do A", "a.jpg")])
+    _mk_image(source / "a.jpg")
+    recipe = {"sources": [{"name": "a", "dir": str(source)}]}
+    out = tmp_path / "out"
+    build_mix.build_mix(recipe, out)
+    previous = (out / "meta.json").read_bytes()
+    for bad in ("null", "[]", "{broken"):
+        (source / "eval.jsonl").write_text("\n" + bad, encoding="utf-8")
+        with pytest.raises(ValueError, match=r"eval.jsonl:2"):
+            build_mix.build_mix(recipe, out)
+        assert (out / "meta.json").read_bytes() == previous
+
+
+def test_local_demo_recipe_builds_isolated_multimodal_data(tmp_path):
+    path = TRAINING_DIR / "mix_recipes" / "v3_local_demo.json"
+    recipe = json.loads(path.read_text(encoding="utf-8"))
+    meta = build_mix.build_mix(recipe, tmp_path / "demo", recipe_dir=path.parent)
+    assert all(s["selected"] and s["eval_selected"] for s in meta["sources"])
+    assert meta["audio_records"] and meta["prev_frame_records"] and meta["chunk_records"]
+    assert meta["shortfall"] == meta["input_overlap"] == 0
+
+
 def test_v3_recipe_files_have_expected_mix_proportions():
     recipe_dir = TRAINING_DIR / "mix_recipes"
     names = [

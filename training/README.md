@@ -363,6 +363,29 @@ Key entry points:
 - `training/distill_teacher.py --votes N --vote-threshold T` — teacher
   self-consistency filter for high-quality distillation labels.
 
+Build a demo from the bundled data without downloading any external sources.
+The checked-in sample yields 457 training records and 139 evaluation records.
+
+```bash
+python training/build_mix.py --recipe training/mix_recipes/v3_local_demo.json --out training/data/mixed_v3_demo
+python training/check_dataset.py --strict-splits training/data/mixed_v3_demo
+```
+
+The checker reports `input_overlap` for identical training prompts plus identical
+media bytes, including previous frames and audio. IDs, filenames and teacher
+answers do not affect this comparison. Re-encoded and near-duplicate media
+need a separate review. Use `--strict-splits` to fail on a match. The mixer
+always runs this check and excludes the whole training task when it shares an
+input with any source's evaluation set or an evaluation task ID in its own source.
+
+The larger recipes specify targets. Check `shortfall`, each source's `missing`
+and `achieved_ratio`, and `filtered.excluded_eval_overlap` in `meta.json` before
+training. Missing sources redistribute their budget. An omitted weight defaults
+to 1 and an explicit zero reserves the source for evaluation only. Rebuilds
+validate a staged copy before replacing a generated mix. Use a dedicated
+output directory. GRPO deletes only its temporary subdirectory under
+`--work-dir` unless you request persistent images with `--keep-work-dir`.
+
 ```bash
 python training/build_mix.py --recipe training/mix_recipes/v3_l2_3b_pilot.json   --out training/data/mixed_v3_pilot
 python training/rl_env.py --export training/data/rl_tasks_v3.jsonl --n 256 --seed 7

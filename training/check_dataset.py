@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import sys
 import wave
@@ -24,6 +25,26 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from openskydive.actions import Action, normalize_action  # noqa: E402
+from training.omni_common import user_text  # noqa: E402
+
+
+def file_digest(path: Path, cache: dict[Path, str]) -> str:
+    if path not in cache:
+        h = hashlib.sha1()
+        with path.open("rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        cache[path] = h.hexdigest()
+    return cache[path]
+
+
+def input_fingerprint(row: dict[str, Any], data_dir: Path, cache: dict[Path, str]) -> str:
+    """Match training inputs independently of filenames, IDs and teacher answers."""
+    media = [
+        file_digest(data_dir / str(row[k]), cache) if row.get(k) else None
+        for k in ("prev_image", "image", "audio")
+    ]
+    return hashlib.sha256(json.dumps([media, user_text(row)], ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def geometry_error(action: Action, width: int, height: int) -> str | None:
@@ -88,6 +109,8 @@ def check_split(
         for key in ("task", "image", "target"):
             if key not in rec:
                 errors.append(f"{rid}: missing {key}")
+        if not isinstance(rec.get("history", []), list):
+            errors.append(f"{rid}: history must be a list")
         kinds[str(rec.get("target_kind", "single"))] += 1
         categories[str(rec.get("category", "?"))] += 1
         modalities[str(rec.get("modality", "?"))] += 1
@@ -157,10 +180,13 @@ def check_split(
 
 def check_dataset(
     path: Path, *, require_click_label: bool = True, require_screen_matches_image: bool = True,
+    strict_splits: bool = False,
 ) -> tuple[dict[str, Any], list[str]]:
     errors: list[str] = []
     out: dict[str, Any] = {"path": str(path)}
     task_sets: dict[str, set[str]] = {}
+    input_sets: dict[str, set[str]] = {}
+    digests: dict[Path, str] = {}
     for split in ("train", "eval"):
         f = path / f"{split}.jsonl"
         if not f.exists():
@@ -187,11 +213,18 @@ def check_dataset(
         out[split] = report
         errors.extend(f"{split}: {e}" for e in errs)
         task_sets[split] = {str(r.get("task_id") or r.get("id") or "") for r in records}
+        if not errs:
+            input_sets[split] = {input_fingerprint(row, path, digests) for row in records}
     if "train" in task_sets and "eval" in task_sets:
         overlap = task_sets["train"] & task_sets["eval"]
         out["task_id_overlap"] = sorted(overlap)
         if overlap:
             errors.append(f"train/eval task_id overlap: {len(overlap)} task(s): {sorted(overlap)[:5]}")
+    if "train" in input_sets and "eval" in input_sets:
+        common = len(input_sets["train"] & input_sets["eval"])
+        out["input_overlap"] = common
+        if common and strict_splits:
+            errors.append(f"train/eval input overlap: {common} identical model inputs")
     images = list((path / "images").glob("*")) if (path / "images").exists() else []
     audios = list((path / "audio").glob("*.wav")) if (path / "audio").exists() else []
     out["image_files"] = len(images)
@@ -204,11 +237,14 @@ def check_dataset(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("datasets", nargs="+", help="Dataset directories")
+    parser.add_argument("--strict-splits", action="store_true", help="Fail on identical model inputs in train and eval")
     args = parser.parse_args()
     ok = True
     for d in args.datasets:
-        report, errors = check_dataset(Path(d))
+        report, errors = check_dataset(Path(d), strict_splits=args.strict_splits)
         print(json.dumps(report, indent=2, ensure_ascii=False))
+        if report.get("input_overlap") and not args.strict_splits:
+            print(f"  Warning: {report['input_overlap']} model inputs occur in both train and eval")
         if errors:
             ok = False
             print(f"  ✗ {len(errors)} error(s):")
