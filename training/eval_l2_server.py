@@ -16,6 +16,7 @@ import json
 import statistics
 import sys
 import time
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +81,15 @@ async def main_async(args: argparse.Namespace) -> int:
         timeout=args.timeout,
         compact=(args.format == "compact"),
         training_prompt=(args.format == "json"),
+        reuse_connections=True,
     )
+    async with aclosing(provider):
+        return await _evaluate(args, provider, data_dir, records)
+
+
+async def _evaluate(
+    args: argparse.Namespace, provider: OpenAICompatProvider, data_dir: Path, records: list[dict[str, Any]]
+) -> int:
     exact = 0
     parsed_ok = 0
     latencies: list[float] = []
@@ -176,7 +185,6 @@ async def main_async(args: argparse.Namespace) -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print("written", out)
-    await provider.aclose()
     return 0
 
 

@@ -1,13 +1,16 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
 from PIL import Image
 
+from openskydive.config import Settings
 from openskydive.providers.anthropic import AnthropicProvider
-from openskydive.providers.base import PlanContext, ProviderError
+from openskydive.providers.base import PlanContext, ProviderError, image_data_url
+from openskydive.providers.factory import create_provider
 from openskydive.providers.gemini import GeminiProvider, _stream_url
 from openskydive.providers.openai_compat import OpenAICompatProvider, _is_local
 from openskydive.providers.sse import iter_sse_data
@@ -75,6 +78,95 @@ def test_openai_complete_text_passes_max_tokens():
         async with local_app([("POST", "/v1/chat/completions", handler)]) as port:
             provider = OpenAICompatProvider(model="m", base_url=f"http://127.0.0.1:{port}/v1", api_key="k")
             assert await provider.complete_text("sys", "user", max_tokens=32) == "ok"
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_managed_openai_reuses_http_and_negotiates_stream_options_per_session(local):
+    requests = []
+    transports = []
+
+    async def handler(request):
+        body = await request.json()
+        requests.append(body)
+        transports.append(request.transport)
+        if "stream_options" in body:
+            return web.json_response({"error": "unsupported include_usage"}, status=422)
+        return web.json_response({"choices": [{"message": {"content": '{"type":"done"}'}}]})
+
+    async def main():
+        async with local_app([("POST", "/v1/chat/completions", handler)]) as port:
+            url = f"http://127.0.0.1:{port}/v1"
+            settings = (
+                Settings(provider="mock", tier_mode="L1", l2_format="json", l2_base_url=url, l2_api_key="test")
+                if local else Settings(provider="openai", tier_mode="L3", base_url=url, api_key="test")
+            )
+            provider = create_provider(settings)
+            ctx = make_ctx()
+            ctx.prev_screen = Image.new("RGB", ctx.screen.size, "green")
+            ctx.metadata["audio_wav_b64"] = "YWJj"
+            try:
+                with patch("openskydive.providers.openai_compat.image_data_url", wraps=image_data_url) as encode:
+                    assert await collect(provider, ctx) == '{"type":"done"}'
+                    assert encode.call_count == 2  # No second JPEG pass for a 422.
+                    assert requests[0]["messages"] == requests[1]["messages"]
+                    ctx.metadata.clear()
+                    ctx.prev_screen = None
+                    assert await collect(provider, ctx) == '{"type":"done"}'
+                    assert encode.call_count == 3
+                assert ["stream_options" in body for body in requests] == [True, False, False]
+                assert len(set(transports)) == 1
+                blocks = requests[1]["messages"][1]["content"]
+                if local:
+                    assert [b["type"] for b in blocks] == ["image_url", "image_url", "input_audio", "text"]
+                else:
+                    assert all(b["type"] != "input_audio" for b in blocks)
+                assert len(requests[2]["messages"][1]["content"]) == 2
+                await provider.aclose()
+                await provider.aclose()
+                assert await collect(provider, ctx) == '{"type":"done"}'
+                assert ["stream_options" in body for body in requests[3:]] == [True, False]
+                assert len(set(transports)) == 2
+            finally:
+                await provider.aclose()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_failed_stream_options_retry_does_not_disable_usage(partial):
+    attempts = []
+
+    async def handler(request):
+        attempts.append("stream_options" in await request.json())
+        if len(attempts) == 1:
+            return web.json_response({"error": "stream_options not supported"}, status=400)
+        if len(attempts) == 2:
+            if partial:
+                return web.Response(
+                    text='data: {"choices":[{"delta":{"content":"part"}}]}\n\ndata: {"error":"interrupted"}\n\n',
+                    content_type="text/event-stream",
+                )
+            return web.json_response({"error": "unavailable"}, status=503)
+        return web.json_response({"choices": [{"message": {"content": "ok"}}], "usage": {"total_tokens": 5}})
+
+    async def main():
+        async with local_app([("POST", "/v1/chat/completions", handler)]) as port:
+            settings = Settings(provider="openai", tier_mode="L3", base_url=f"http://127.0.0.1:{port}", api_key="test")
+            provider = create_provider(settings)
+            try:
+                with pytest.raises(ProviderError) as error:
+                    await collect(provider, make_ctx())
+                if partial:
+                    assert "interrupted" in str(error.value)
+                else:
+                    assert error.value.status == 503
+                assert await collect(provider, make_ctx()) == "ok"
+                assert provider.last_usage.total_tokens == 5
+                assert attempts == [True, False, True]
+            finally:
+                await provider.aclose()
 
     asyncio.run(main())
 

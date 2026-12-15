@@ -23,7 +23,7 @@ def _create_external(settings: Settings) -> Provider:
     if name == "mock":
         return MockProvider()
     if name in {"openai", "deepseek"}:
-        return OpenAICompatProvider(model=model, base_url=base_url, api_key=api_key)
+        return OpenAICompatProvider(model=model, base_url=base_url, api_key=api_key, reuse_connections=True)
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url, api_key=api_key)
     if name == "gemini":
@@ -46,6 +46,7 @@ def create_provider(settings: Settings) -> Provider:
             api_key=settings.effective_l2_api_key or "local",
             compact=is_compact,
             training_prompt=not is_compact,
+            reuse_connections=True,
         )
         l2 = CompactAdapterProvider(raw_l2) if is_compact else raw_l2
     elif settings.tier_mode == "L1" and settings.provider == "mock":

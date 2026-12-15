@@ -31,9 +31,15 @@ def _is_local(base_url: str) -> bool:
 
 
 class OpenAICompatProvider(Provider):
+    """Set reuse_connections for a task-scoped provider and await aclose at teardown."""
+
     name = "openai"
 
-    def __init__(self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "", timeout: float = 120.0, compact: bool = False, training_prompt: bool = False) -> None:
+    def __init__(
+        self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "",
+        timeout: float = 120.0, compact: bool = False, training_prompt: bool = False,
+        reuse_connections: bool = False,
+    ) -> None:
         super().__init__()
         self.model = model
         self.base_url = base_url or "https://api.openai.com/v1"
@@ -41,6 +47,15 @@ class OpenAICompatProvider(Provider):
         self.timeout = timeout
         self.compact = bool(compact)
         self.training_prompt = bool(training_prompt)
+        self._reuse_connections = reuse_connections
+        self._session: aiohttp.ClientSession | None = None
+        self._without_stream_options: tuple[str, str] | None = None
+
+    async def aclose(self) -> None:
+        session, self._session = self._session, None
+        self._without_stream_options = None
+        if session is not None:
+            await session.close()
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
@@ -90,29 +105,41 @@ class OpenAICompatProvider(Provider):
                 hint="Set OPENAI_API_KEY or paste a key in Settings. Local servers (localhost) do not need a key.",
             )
         url = _chat_url(self.base_url)
-        timeout = aiohttp.ClientTimeout(total=self.timeout, sock_connect=20)
+        endpoint = (url, self.model)
+        payload = self._payload(ctx, stream_options=self._without_stream_options != endpoint)
+        session = self._session
+        if session is None or session.closed:
+            timeout = aiohttp.ClientTimeout(total=self.timeout, sock_connect=20)
+            # Reuse only the transport. Cookies must not carry across turns.
+            cookies = aiohttp.DummyCookieJar() if self._reuse_connections else None
+            session = aiohttp.ClientSession(timeout=timeout, cookie_jar=cookies)
+            if self._reuse_connections:
+                self._session = session
+        retry = False
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async for chunk in self._post(session, url, ctx):
-                    yield chunk
+            while True:
+                async with session.post(url, headers=self._headers(), json=payload) as resp:
+                    if resp.status in (400, 422) and "stream_options" in payload:
+                        body = await resp.text(errors="replace")
+                        if "stream_options" in body or "include_usage" in body:
+                            # Retry once with exactly the same screenshots, audio and text.
+                            del payload["stream_options"]
+                            retry = True
+                            continue
+                    await raise_for_status(resp, "OpenAI-compatible")
+                    received_content = False
+                    async for chunk in self._read_response(resp):
+                        if retry and not received_content and chunk.strip():
+                            received_content = True
+                        yield chunk
+                    if retry and received_content and self._session is session:
+                        self._without_stream_options = endpoint
+                    return
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc
-
-    async def _post(self, session: aiohttp.ClientSession, url: str, ctx: PlanContext) -> AsyncIterator[str]:
-        async with session.post(url, headers=self._headers(), json=self._payload(ctx)) as resp:
-            if resp.status >= 400 and resp.status in (400, 422):
-                body = await resp.text()
-                # Some compatible servers reject stream_options; retry without it.
-                if "stream_options" in body or "include_usage" in body:
-                    async with session.post(url, headers=self._headers(), json=self._payload(ctx, stream_options=False)) as retry:
-                        await raise_for_status(retry, "OpenAI-compatible")
-                        async for chunk in self._read_response(retry):
-                            yield chunk
-                    return
-                await raise_for_status(resp, "OpenAI-compatible")
-            await raise_for_status(resp, "OpenAI-compatible")
-            async for chunk in self._read_response(resp):
-                yield chunk
+        finally:
+            if not self._reuse_connections:
+                await session.close()
 
     async def _read_response(self, resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
         content_type = (resp.content_type or "").lower()

@@ -72,6 +72,15 @@ occur in the middle of a word. The virtual desktop can still dispatch a click
 early because the simulator identifies the control at the target coordinates.
 Keep this difference in mind when comparing simulated and real click latency.
 
+The engine, local vLLM gateway and `training/eval_l2_server.py` reuse HTTP
+connections across turns on the same OpenAI-compatible provider. A server
+that rejects `stream_options` with a 400 or 422 gets one retry with the same
+encoded images, audio and prompt. After a successful retry, later turns omit
+the unsupported option for that endpoint and model until the session closes.
+Servers that require this fallback may omit token usage. Standalone callers
+can opt in with `reuse_connections=True` and must await `provider.aclose()`
+at teardown. Requests for the text safety monitor use separate connections.
+
 ---
 
 ## 2. Making L2 fit in ≤ 500 ms
