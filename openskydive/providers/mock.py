@@ -16,11 +16,11 @@ from typing import Any, AsyncIterator
 from ..backends.virtual import APP_TITLES, INITIAL_FILES
 from .base import PlanContext, Provider, Usage
 
-ANNOTATE_WORDS = ("annotate", "annotation", "circle", "draw", "point out", "teach", "标注", "画", "圈", "教")
+ANNOTATE_WORDS = ("annotate", "annotation", "circle", "draw", "highlight", "point out", "teach", "标注", "画", "圈", "教")
 MESSAGE_WORDS = ("message", "send", "text to", "发消息", "发送", "消息", "告诉")
 DELETE_WORDS = ("delete", "remove", "trash", "删除", "删掉")
 NOTE_WORDS = ("note", "write", "summarize", "笔记", "写")
-STAR_RE = re.compile(r"(?<![a-z])stars?(?![a-z])|⭐|星标", re.I)
+STAR_RE = re.compile(r"(?<![a-z])stars?(?![a-z])|⭐|星标|点星", re.I)
 
 
 def extract_text(task: str, default: str) -> str:
@@ -86,7 +86,12 @@ class MockProvider(Provider):
         focus = state.get("focus")
 
         for app, title in APP_TITLES.items():
-            if t == f"open {title.lower()}":
+            ttl = title.lower()
+            if (
+                t == f"open {ttl}"
+                or re.fullmatch(rf"(?:open|launch|switch to|bring up|go to|start)(?:\s+the)?\s+{re.escape(ttl)}(?:\s+app)?", t)
+                or t in {f"打开{ttl}", f"启动{ttl}", f"切换到{ttl}"}
+            ):
                 if active == app:
                     return done(f"{title} is open.")
                 return click(*targets[f"icon:{app}"], label=f"{title} app icon")

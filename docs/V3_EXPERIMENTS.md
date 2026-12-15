@@ -286,3 +286,66 @@ lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路
 3. 8B QLoRA 同样至少 1–2k steps，避免 FP8 服务时再对照 latency 门槛；
 4. 训练预算扩大前继续保留本轮的 reward-hack / 调度器 / 坐标一致性回归测试，
    防止训练指标虚高。
+
+
+## 10. Scaling 复评与架构改进：intra-cell continuous offset grounding head (2026-12-16)
+
+### 10.1 审计同步与评测清理
+
+- 已 rebase/同步主线 `2a12062`（含 `4ad0c49` 审计修复：额外奖励漏洞、动作评分一致性、adapter 导出依赖、holdout 检查、监控非有限损失/RMS 方差、虚拟桌面 `open_app` 坐标等）；此前本地修复的非零首步学习率调度、越界坐标拒绝与防拖步骤奖励保留。
+- 旧 held-out RL 24 题经审计发现与训练池有重叠，已废弃。新建 `rl_tasks_eval_clean_v2.jsonl`：24 条（6 类各 4 条）、**24 个唯一指纹、与课程池/seed7/seed500 训练集零重叠、全部使用新指令措辞并带随机初始应用**；scripted oracle 验证 **24/24**，`collect_rollouts --require-disjoint-from` 可通过。
+- 所有模型均重新在 clean v2 上评测（旧 5/24 不可作为严格基线）。
+
+### 10.2 真实数据与 RL scaling（Colab L4 24GB + 本地 + Kaggle）
+
+- 构建 `mixed_v3_scale16k`：**16,000 train / 2,723 eval**（VideoCUA 11,875、GroundCUA 3,299、synthetic UI 450、virtual_v2 212、Astra 蒸馏 164；5,222 chunks、8,513 prev-frame、8,951 图像），通过 `build_mix.py` 质量检查；已上传私有 Kaggle dataset `r0gerth4t/openskydive-v3-scale16k`（Kaggle T4 探针验证 16GB/联网/挂载正常，7B QLoRA 作业因 Kaggle 侧取消未产出结果）。
+- **Colab L4 24GB 16K SFT**：`train_lora.py` 从 Qwen2.5-Omni-3B 训练到 step_300（300 optimizer steps × grad_accum16 = 4,800 samples，loss 1.76→约 1.08；之后为转向架构实验在 step_300 保存后停止，未跑满 500 steps）；产出 step_100/200/300 adapter。
+- **本地 GroundCUA 点击专项 scaling**：从 compact-v2 thinker 训练 `mixed_groundcua_focus_large` 1,600 条 / 200 steps @262,144 px（lr 5e-5，bf16，峰值 12.9GB，2,113s）；结果：
+  - GroundCUA strat120 bbox **8/120（6.7%）**、click≤24px **8/120（6.7%）**（此前最好 6/120；本次 4× 数据+步数未突破 bbox 平台）
+  - virtual_v2 **20/24（83.3%，此前 18/24）**；VideoCUA unseen exact 1/32、click 0/27
+  - GroundCUA avg 269.9ms / p95 362.6ms；Video avg 362.0ms / p95 478.7ms。
+- **Colab 60 轮 GRPO**：从 16K SFT step_300 继续，60 iterations × 2 tasks × G=4 = **480 rollouts / 1,807 update turns / 60 optimizer steps**，monitor 线程全程 healthy（parse 100%，KL 0.028，峰值显存 10.56GB，elapsed 3,888s）；训练成功 13/480（2.7%），mean reward 0.0711。会话结束后手动校验并下载 artifacts，余额 178.98→172.39 CU（本任务消耗约 6.59 CU），已 stop 释放，无残留 session。
+- **本地评测汇总**（clean RL v2 为严格不相交新评测）：
+
+| 模型 | clean RL v2 | virtual_v2 | GroundCUA strat120 bbox / click≤24 | VideoCUA unseen exact / click | 延迟 avg / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| compact-v2 baseline | **1/24 (4.2%)** | 18/24 (75%) | 2/120 / 1/120 | 2/32 / 0/27 | 203 / 249 ms |
+| GroundCUA scale1600 @262K | — | 20/24 (83.3%) | **8/120 / 8/120** | 1/32 / 0/27 | 270 / 363 ms |
+| Scripted recovery SFT（480 tasks / 1,120 rec / 140 steps） | **14/24 (58.3%)** | **24/24 (100%)** | 2/120 / 0/120 | 2/32 / 0/27 | 256–282 / 308–374 ms |
+| 16K SFT step_300 | 1/24 (4.2%) | 12/24 (50%) | 6/120 / 7/120 | 2/32 / 0/27 | 250 / 314 ms |
+| 16K SFT step_300 + 60-iter GRPO | 0/24 (0%) | 6/24 (25%) | 6/120 / 6/120 | 0/32 / 0/27 | 251 / 306 ms |
+
+结论：compact-v2 baseline 在 clean v2 上仅 1/24（4.2%，只有 1 个 open_app）；scripted recovery 数据将其提升到 **14/24（58.3%）**、virtual 24/24，同时 GroundCUA/Video 未见应用下降（2/120、2/32），说明虚拟多步点击/选中可显著修复，但不能替代真实 grounding。真实数据 scaling 将 GroundCUA bbox 从 2→6/120、模型规模/数据/SFT/GRPO 放大仍未解决真实界面定位。**这两类实验共同指向定位头架构而非继续堆 Omni 文本坐标 SFT/GRPO**。
+
+### 10.3 真实 3B backbone 的 grounding head（保留格内连续偏移）
+
+审计几何结论：120 题标注中心归一化 0–1000 再还原仍 **120/120 在框内**；而若只能选视觉网格中心，Omni 262K 的严格命中上限只有 **37/120**（审计定义；本实现目标格心诊断 bbox 50/120、中心 24px 76/120，连续格内偏移 oracle **120/120**），因此定位头必须保留格内连续偏移。
+
+实现（仓库新增/扩展）：
+
+- [openskydive/grounding_head.py](openskydive/grounding_head.py)：`GroundingHead`（audit 原型）与 `GroundingHeadV2`（**多头 query/key、显式归一化格中心位置特征、位置条件化 offset MLP**）；`box_targets` 区域重叠质量 + `spatial_loss`（区域 CE + 面积加权 Smooth-L1 格内偏移）；`decode` 输出连续归一化点。
+- [training/train_grounding_head.py](training/train_grounding_head.py)：冻结 Qwen2.5-Omni-3B Thinker 前向只到 assistant prompt（无答案 token），提取最后一层 prompt query + 当前帧所有视觉 patch hidden，按 100 条 shard 缓存（3307 条 ~13min）；GroundCUA 3307 train 按**截图分组**切 90/10 验证，测试 strat120（与 train 图像 0 重叠，24 张未见截图）；支持额外训练 JSONL（VideoCUA/synthetic click 点转小框，1,481 条 / 42 平台）；内置 `ProgressMonitor` 守护线程写状态/告警；支持 checkpoint 保存与任意 head 架构。
+- [training/eval_grounding_head_live.py](training/eval_grounding_head_live.py)：processor + 3B backbone + head 的 live 端到端延迟/精度评测。
+- [openskydive/providers/grounding_head.py](openskydive/providers/grounding_head.py)：可选的单点击定位 Provider（保留系统安全层；只输出 click 建议），把 head 接入 OpenSkydive 推理接口。
+- [tests/test_grounding_head.py](tests/test_grounding_head.py)：格坐标顺序、box target 质量、decode、spatial loss 梯度、current_frame 多帧提取等测试。
+
+实验结果（GroundCUA 3,307 train / strat120，262,144 px，bf16 3B）：
+
+| Head 版本 | 配置 | val bbox (328) | strat120 bbox | strat120 中心≤24 | 中位中心误差 | live 延迟 avg / p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **v1** | audit 原型，12 epochs，3307 条 | 73 (22.3%) | **29/120 (24.2%)** | **31/120 (25.8%)** | 138.7 px | **295.2 / 327.8 ms** (VRAM 9.97GB) |
+| v2 | v1 架构，60 epochs best（epoch23，训练至30轮停止） | 96 (29.3%) | 33/120 (27.5%) | 32/120 (26.7%) | 122.8 px | — |
+| v3 | `GroundingHeadV2` 4 heads + pos，40 epochs | 96 (29.3%) | 28/120 (23.3%) | 30/120 (25.0%) | 102.5 px | — |
+| v4 | V2 4 heads + pos + 1,481 extra VideoCUA/synthetic，30 epochs | 91 (27.7%) | 31/120 (25.8%) | 39/120 (32.5%) | 72.9 px | — |
+| **v5** | **V2 8 heads + pos + extra，40 epochs** | **125 (38.1%)** | **38/120 (31.7%)** | **38/120 (31.7%)** | **69.5 px** | **237.1 / 246.4 ms** (VRAM 9.98GB) |
+| v6 | V2 16 heads + pos + extra，40 epochs（seed 44） | 88/328 (26.8%)* | 32/120 (26.7%) | 34/120 (28.3%) | 86.7 px | — |
+
+关键结果：
+
+- **v1 已经显著超过生成式模型**：bbox 29/120（24.2%） vs 生成式最好 8/120（6.7%），中心≤24px 31/120（25.8%） vs 6/120（5.0%）；live 延迟 295ms/p95328ms、显存 9.97GB，仍在 500ms 预算内。
+- **容量与数据杠杆有效**：4→8 heads 将 val bbox 从 27.7% 推到 38.1%，extra VideoCUA/synthetic 数据将 center≤24 从 26.7% 推到 32.5%（v4）；v5 综合得到 strat120 bbox 38/120（31.7%），相对生成式最佳约 **4.75× bbox / 6.3× center**；live 延迟进一步降到 **237ms avg / 246ms p95**。
+- **格内偏移是关键**：所有版本完美 offset 同格命中 120/120；仅格心在测试诊断中显著低于 head 的连续坐标输出，验证了架构结论与审计的几何分析。
+- **16-head v6 没有超过 v5**：strat120 bbox 32/120（26.7%）、center 34/120（28.3%），说明当前瓶颈不只在 head head 数（且 v6 的 val split 因 seed 不同 grid-center oracle 也不同，标注 *）；v5（8 heads）仍是综合最佳。
+- **跨数据检查**：v5 head 在未见应用的 VideoCUA sample 27 条 click 记录上 center≤24px 命中 1/27（3.7%，生成式模型为 0/27），中位中心误差 114.8px，live 延迟 avg 389.4ms / p95 431.9ms（仍在 500ms 内）；说明 GroundCUA 训练能迁移到一部分未见 UI，但跨应用定位仍需更多真实多样数据/更强 backbone。
+- **距离真正可用仍有差距**：目前 strat120 bbox 31.7%（~38/120）仍不够高；下一步应继续做更好的 query（指令 token pooling / cross-attention）、524K 像素或两阶段 crop-zoom 复核、指令歧义过滤、以及 GUI 专项 backbone（Holo3.1-4B / Qwen3.5-4B）对比；当前 head 推理不包含真实桌面执行安全链路，接入时仍走原有 L2 安全与确认机制。
+- 产物：最佳 head checkpoint 归档于 [training/results/v3_grounding_head_v5_wide.pt](training/results/v3_grounding_head_v5_wide.pt)，结果见 `v3_grounding_head_v5_wide_results.json` / `_live.json`；v6 结果 `v3_grounding_head_v6_wide16_results.json`。
