@@ -16,11 +16,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+if sys.platform == "win32":
+    os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from omni_common import build_messages, load_jsonl  # noqa: E402
@@ -28,8 +33,14 @@ from omni_common import build_messages, load_jsonl  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-import torch  # noqa: E402
-from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration  # noqa: E402
+# Heavy dependencies are optional at import time so `--help` works in a base install.
+_IMPORT_ERROR: Exception | None = None
+try:
+    import torch  # noqa: E402
+    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration  # noqa: E402
+except Exception as _exc:  # noqa: BLE001
+    torch = None  # type: ignore[assignment]
+    _IMPORT_ERROR = _exc
 
 from openskydive.actions import Action, ActionError, _extract_json_object, parse_plan  # noqa: E402
 from openskydive.backends.virtual import VirtualDesktop  # noqa: E402
@@ -79,11 +90,25 @@ def normalize_action(action: dict[str, Any]) -> dict[str, Any]:
 
 
 class OmniActor:
-    def __init__(self, model_id: str, adapter: str | None, device: str = "cuda", max_new_tokens: int = 128) -> None:
+    def __init__(
+        self,
+        model_id: str,
+        adapter: str | None,
+        device: str = "cuda",
+        max_new_tokens: int = 128,
+        image_max_pixels: int = 0,
+        dtype_name: str = "bf16",
+    ) -> None:
         self.processor = Qwen2_5OmniProcessor.from_pretrained(model_id)
+        if image_max_pixels and hasattr(self.processor, "image_processor"):
+            try:
+                self.processor.image_processor.max_pixels = image_max_pixels
+            except Exception:  # noqa: BLE001
+                pass
+        self.dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[dtype_name]
         model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
             model_id,
-            torch_dtype=torch.bfloat16,
+            torch_dtype=self.dtype,
             attn_implementation="sdpa",
             low_cpu_mem_usage=True,
         )
@@ -93,7 +118,6 @@ class OmniActor:
             model = PeftModel.from_pretrained(model, adapter)
             log(f"loaded LoRA adapter from {adapter}")
         self.device = torch.device(device)
-        self.dtype = torch.bfloat16
         model.to(self.device)
         model.eval()
         self.model = model
@@ -109,18 +133,18 @@ class OmniActor:
         )
         return {k: v for k, v in enc.items() if torch.is_tensor(v)}
 
-    @torch.no_grad()
     def generate(self, messages: list[dict[str, Any]]) -> tuple[str, float]:
-        inputs = move_batch(self._encode(messages), self.device, self.dtype)
-        plen = int(inputs["input_ids"].shape[1])
-        t0 = time.perf_counter()
-        gen = self.model.generate(
-            **inputs,
-            max_new_tokens=self.max_new_tokens,
-            do_sample=False,
-            use_cache=True,
-        )
-        latency = (time.perf_counter() - t0) * 1000.0
+        with torch.no_grad():
+            inputs = move_batch(self._encode(messages), self.device, self.dtype)
+            plen = int(inputs["input_ids"].shape[1])
+            t0 = time.perf_counter()
+            gen = self.model.generate(
+                **inputs,
+                max_new_tokens=self.max_new_tokens,
+                do_sample=False,
+                use_cache=True,
+            )
+            latency = (time.perf_counter() - t0) * 1000.0
         tokens = gen[:, plen:]
         text = self.processor.batch_decode(tokens, skip_special_tokens=True)[0]
         return text.strip(), latency
@@ -199,7 +223,13 @@ async def evaluate(args: argparse.Namespace) -> int:
     records = [r for r in all_eval if r.get("target_kind", "single") == "single" and (r.get("target") or {}).get("action")]
     if args.max_records:
         records = records[: args.max_records]
-    actor = OmniActor(args.model, args.adapter, max_new_tokens=args.max_new_tokens)
+    actor = OmniActor(
+        args.model,
+        args.adapter,
+        max_new_tokens=args.max_new_tokens,
+        image_max_pixels=args.image_max_pixels,
+        dtype_name=args.dtype,
+    )
     log(f"model={args.model} adapter={args.adapter or 'none'} eval_records={len(records)}")
 
     # 1) Next-action accuracy on eval records.
@@ -263,58 +293,56 @@ async def evaluate(args: argparse.Namespace) -> int:
         desktop = VirtualDesktop()
         history: list[str] = []
         actions_trace: list[dict[str, Any]] = []
-        frame_paths: list[Path] = []
         model_calls = 0
         t0 = time.perf_counter()
         task_ok = False
         status = "max_steps"
-        for step in range(args.rollout_steps):
-            frame = desktop.render()
-            frame_rel = f"__rollout_{tid}_{step}.jpg"
-            frame_path = data_dir / frame_rel
-            frame.convert("RGB").save(frame_path, format="JPEG", quality=88)
-            frame_paths.append(frame_path)
-            probe = {
-                "task": base_rec["task"],
-                "image": frame_rel,
-                "audio": base_rec.get("audio") if use_audio else None,
-                "history": history,
-            }
-            if args.prev_frame and len(frame_paths) >= 2:
-                probe["prev_image"] = frame_paths[-2].name
-            raw, lat, pred, err = actor.predict(probe, data_dir)
-            model_calls += 1
-            if pred is None:
-                actions_trace.append({"step": step + 1, "raw": raw[:300], "error": err[:200], "latency_ms": round(lat, 1)})
-                status = "parse_error"
-                break
-            if isinstance(pred.get("actions"), list):
-                pred_actions = pred["actions"]
-            else:
-                pred_actions = [pred.get("action") or {}]
-            broke = False
-            for act_dict in pred_actions:
-                actions_trace.append({"step": len(actions_trace) + 1, "action": act_dict, "latency_ms": round(lat, 1)})
-                try:
-                    allowed = {k: v for k, v in act_dict.items() if k in Action.__dataclass_fields__}
-                    action = Action(**allowed)
-                except Exception as exc:  # noqa: BLE001
-                    status = f"bad_action: {exc}"
-                    broke = True
+        # Rollout frames are scratch files: keep them out of the dataset directory.
+        with tempfile.TemporaryDirectory(prefix="openskydive-rollout-") as tmp_dir:
+            frame_dir = Path(tmp_dir)
+            frame_paths: list[Path] = []
+            for step in range(args.rollout_steps):
+                frame = desktop.render()
+                frame_rel = f"__rollout_{tid}_{step}.jpg"
+                frame_path = frame_dir / frame_rel
+                frame.convert("RGB").save(frame_path, format="JPEG", quality=88)
+                frame_paths.append(frame_path)
+                probe = {
+                    "task": base_rec["task"],
+                    "image": frame_rel,
+                    "audio": base_rec.get("audio") if use_audio else None,
+                    "history": history,
+                }
+                if args.prev_frame and len(frame_paths) >= 2:
+                    probe["prev_image"] = frame_paths[-2].name
+                raw, lat, pred, err = actor.predict(probe, frame_dir)
+                model_calls += 1
+                if pred is None:
+                    actions_trace.append({"step": step + 1, "raw": raw[:300], "error": err[:200], "latency_ms": round(lat, 1)})
+                    status = "parse_error"
                     break
-                if action.type == "done":
-                    status = "done"
-                    broke = True
+                if isinstance(pred.get("actions"), list):
+                    pred_actions = pred["actions"]
+                else:
+                    pred_actions = [pred.get("action") or {}]
+                broke = False
+                for act_dict in pred_actions:
+                    actions_trace.append({"step": len(actions_trace) + 1, "action": act_dict, "latency_ms": round(lat, 1)})
+                    try:
+                        allowed = {k: v for k, v in act_dict.items() if k in Action.__dataclass_fields__}
+                        action = Action(**allowed)
+                    except Exception as exc:  # noqa: BLE001
+                        status = f"bad_action: {exc}"
+                        broke = True
+                        break
+                    if action.type == "done":
+                        status = "done"
+                        broke = True
+                        break
+                    detail = run_desktop_action(desktop, action)
+                    history.append(f"{action.describe()} -> {detail}")
+                if broke:
                     break
-                detail = run_desktop_action(desktop, action)
-                history.append(f"{action.describe()} -> {detail}")
-            if broke:
-                break
-        for fp in frame_paths:
-            try:
-                fp.unlink()
-            except OSError:
-                pass
         task_ok = task_success(desktop, exp)
         elapsed = (time.perf_counter() - t0) * 1000.0
         succeeded += int(task_ok)
@@ -366,10 +394,20 @@ def main() -> int:
     parser.add_argument("--max-tasks", type=int, default=0)
     parser.add_argument("--rollout-steps", type=int, default=8)
     parser.add_argument("--max-new-tokens", type=int, default=128)
+    parser.add_argument("--image-max-pixels", type=int, default=0, help="Cap image pixels to match training (e.g. 262144)")
+    parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Model/compute dtype (use fp16 on T4)")
     parser.add_argument("--audio-rollout", action="store_true", help="Use audio instructions for tasks that have audio")
     parser.add_argument("--prev-frame", action="store_true", help="Include the previous observation in rollout prompts (for temporal models)")
     parser.add_argument("--text-only-rollout", action="store_true")
     args = parser.parse_args()
+    if _IMPORT_ERROR is not None:
+        print(
+            "error: training dependencies are missing (torch/transformers). "
+            "Install them first, e.g. `pip install torch transformers peft accelerate qwen-omni-utils soundfile`. "
+            f"Details: {_IMPORT_ERROR}",
+            file=sys.stderr,
+        )
+        return 2
     if args.tag and args.out.endswith("eval.json"):
         args.out = str(Path(args.out).with_name(f"eval_{args.tag}.json"))
     return asyncio.run(evaluate(args))

@@ -27,3 +27,6 @@ training/outputs/
 training/cache/
 training/colab_bundle.zip
 training/results/colab_*.json
+training/results/*.log
+training/results/smoke*.json
+training/data/**/__rollout_*.jpg

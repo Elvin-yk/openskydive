@@ -62,7 +62,12 @@ Design implications for OpenSkydive:
   - batched action chunk (VLA-style): `{"thought":…, "message":"", "actions":[{…},{…}]}`
     — supported both by the training data/scripts and by the runtime
     (`actions.parse_plans` + `AgentEngine` execute each action sequentially with
-    per-action safety checks).
+    per-action safety checks);
+  - **VLA action-token codec** (`openskydive/action_codec.py`): every action can
+    be encoded as special tokens (`<|act_click|>`, `<|act_type|>`, …) with
+    coordinates quantized into 0–999 bins (`<|x_076|>`) plus chunk framing
+    (`<|chunk_bos|> … <|act_sep|> … <|chunk_eos|>`). Round-trip tested; provides
+    the canonical vocabulary for future action-token / action-head training.
 - **Runtime companions**:
   - token streaming + incremental JSON-object parsing (actions execute before the
     model finishes generating);
@@ -93,7 +98,13 @@ python training/generate_virtual_dataset.py                      # v1
 python training/generate_virtual_dataset.py --out training/data/virtual_v2 --prev-frame --chunks
 ```
 
-The dataset JSONL schema is documented in [training/README.md](../training/README.md).
+The dataset JSONL schema is documented in [training/README.md](../training/README.md);
+validate both committed datasets with:
+
+```bash
+python training/check_dataset.py training/data/virtual training/data/virtual_v2
+# both valid: disjoint train/eval task IDs, 39 unique frames, 16 WAVs, 2.5 MB images + 3.0 MB audio each
+```
 
 ### 3.2 Teacher distillation & open datasets
 
@@ -121,32 +132,62 @@ Training/evaluation harness: `training/train_lora.py`,
 
 - **next-action exact match** on held-out single-action eval records (greedy
   decoding; functional action fields compared, labels ignored for clicks);
-- **closed-loop task success** on the 12 held-out tasks: fresh `VirtualDesktop`,
+- **closed-loop task success** on the 13 held-out tasks: fresh `VirtualDesktop`,
   up to 8 model calls per task, success = goal state reached (note text, sent
   message, deleted file, drawn annotation); `--audio-rollout` uses WAV
   instructions for tasks that have them;
 - runtime benchmark (`python -m openskydive bench`): 5/5 tasks, p50 ~204 ms with
   the scripted planner (zero step delay).
 
-### Baseline v1 run (Qwen2.5-Omni-3B LoRA, single frame + audio, 131 train records)
+### Local v2 run (Qwen2.5-Omni-3B LoRA, temporal two-frame + action chunks)
 
-<!-- RESULTS:BASELINE -->
-_Pending completion of the Colab L4 run; numbers will be filled from
-`training/results/*.json`._
-<!-- /RESULTS:BASELINE -->
-
-### v2 (temporal two-frame + action chunks) — planned
+Run on a single local NVIDIA RTX 5060 Ti 16 GB (torch 2.11 cu128, bf16).
+`--image-max-pixels 262144` caps the vision encoder so bf16 + LoRA peaks at
+~13.4 GB VRAM.
 
 ```bash
 python training/train_lora.py --data training/data/virtual_v2 --include-chunks \
-  --output training/outputs/qwen25-omni-3b-lora-v2 --epochs 3 --grad-accum 8 --lr 1e-4
-python training/evaluate_omni.py --data training/data/virtual_v2 --prev-frame \
-  --adapter training/outputs/qwen25-omni-3b-lora-v2 --audio-rollout
+  --output training/outputs/qwen25-omni-3b-lora-v2 --epochs 2 --grad-accum 8 --lr 1e-4 \
+  --image-max-pixels 262144
 ```
 
-Hypotheses: temporal frames improve verification/recovery after actions;
-chunked targets reduce model calls per task; audio-conditioned success tracks
-text-conditioned success as audio share increases.
+Training summary (`training/results/v2_lora_train_summary.json`): 227 train
+records (96 chunk, 157 with `prev_image`), 56 optimizer steps in 993 s (16.5 min),
+trainable params 29.9 M / 4.74 B (0.63%), loss 1.224 → 0.068 (mean 0.331), max
+VRAM 13.44 GB.
+
+Evaluation reproduces with `--audio-rollout --prev-frame --rollout-steps 6
+--max-tasks 8 --image-max-pixels 262144`, evaluating the first 8 of the 13
+held-out tasks (results in `training/results/v2_local_eval_base.json` and
+`v2_local_eval_lora.json`):
+
+```bash
+python training/evaluate_omni.py --data training/data/virtual_v2 --prev-frame \
+  --rollout-steps 6 --max-tasks 8 --audio-rollout --image-max-pixels 262144 \
+  --out training/results/v2_local_eval_base.json
+python training/evaluate_omni.py --data training/data/virtual_v2 --prev-frame \
+  --rollout-steps 6 --max-tasks 8 --audio-rollout --image-max-pixels 262144 \
+  --adapter training/outputs/qwen25-omni-3b-lora-v2 \
+  --out training/results/v2_local_eval_lora.json
+```
+
+| Model | Next-action exact | Parsed JSON | Avg latency | Closed-loop success (8 tasks, ≤6 steps) |
+| --- | --- | --- | --- | --- |
+| Qwen2.5-Omni-3B base | 2/24 (8.3%) | 12/24 (50%) | 4.39 s | 0/8 (0%) |
+| + v2 LoRA adapter | **23/24 (95.8%)** | **24/24 (100%)** | 8.52 s | **7/8 (87.5%)** |
+
+The single closed-loop miss (t009, audio instruction) typed “Meet the team at
+9:30 in the morning.” instead of the requested “nine thirty” and then stopped
+with `done`; every other task finished in 3–5 model calls. Latency is on-device
+bf16 generation with no batching or inference server (not a real-time claim).
+
+### Baseline v1 run (single frame + audio, 131 train records)
+
+<!-- RESULTS:BASELINE -->
+Not run locally; the local v2 run above supersedes it and exercises the same
+base model and LoRA recipe with the richer v2 supervision. Colab L4 bundling
+scripts remain in `training/colab_*.py`.
+<!-- /RESULTS:BASELINE -->
 
 ---
 
@@ -154,7 +195,7 @@ text-conditioned success as audio share increases.
 
 | Layer | Current (v0.1) | Next |
 | --- | --- | --- |
-| **Action representation** | JSON action tokens, pixel coordinates, optional 2-action chunks | Normalized 0–999 coordinate bins, dedicated action tokens (`<|click|>`, `<|type|>`, …), weighted action-token loss, optional flow-matching/diffusion action head for continuous cursor trajectories |
+| **Action representation** | JSON action tokens, pixel coordinates, optional 2-action chunks; `action_codec.py` implements special action tokens + 0–999 coordinate bins + chunk framing | Wire action tokens into the training targets and a dedicated action head / weighted action-token loss; optional flow-matching/diffusion head for continuous cursor trajectories |
 | **Observation** | Single frame (default) or two-frame temporal context; audio WAV instructions | Streaming frames (1–4 fps) + audio chunks via a duplex realtime adapter (Gemini Live / OpenAI Realtime / local omni server), visual-token compression, region-of-interest crops for high-res screens |
 | **Policy learning** | Supervised LoRA SFT on deterministic expert + teacher distillation hooks | Rejection-sampling/RL from the virtual desktop verifier, DAgger-style recovery data, preference data for ask/refuse, co-training with open GUI/robot datasets |
 | **Runtime** | Streaming token parse + immediate execution, per-action safety, Stop/Esc×2/takeover, budget stop | Speculative action chunks with per-action safety gates, server-side realtime session, WebRTC H.264/Opus transport, native Windows UIA/AX grounding |
@@ -162,9 +203,12 @@ text-conditioned success as audio share increases.
 
 ### Hardware & compute notes
 
-- Local GPU: NVIDIA RTX 5060 Ti 16 GB (validated: torch 2.11 cu128, CUDA works).
-- Cloud: Google Colab L4 24 GB (~2.73 CU/hr), used for the Qwen2.5-Omni-3B LoRA
-  experiment; Kaggle T4×2 (16 GB each) is an alternative for ≤16 GB jobs.
+- Local GPU: NVIDIA RTX 5060 Ti 16 GB — the v2 LoRA train and base/LoRA
+  evaluations above ran here (torch 2.11 cu128, bf16, `--image-max-pixels
+  262144`, peak 13.44 GB VRAM).
+- Cloud: Google Colab L4 24 GB (~2.73 CU/hr) and Kaggle T4×2 (16 GB each) are
+  optional alternatives when a 16 GB card is unavailable; `training/colab_*.py`
+  bundle the scripts for those hosts.
 - A 3B student is a feasibility/measurement vehicle, not a claim of parity with
   GPT‑6.1 Terra. Parity requires a larger base model (or frontier API),
   orders-of-magnitude more diverse trajectories, and closed-loop RL.

@@ -397,7 +397,7 @@ removing the turn-based round trips and pushing work out of the critical path
 | Usage guard | ChatGPT/Codex allowance, threshold pause, credits | per-session token accounting, live budget bar, local token budget stops session | 🟡 local accounting only |
 | Voice UI | composer with waveform orb, voice cues, ⌘D | floating console mic with waveform pill, background-listening metering indicator, Ctrl/⌘+D, mic audio visualizer | ✅ core implemented |
 | Cross-platform | macOS only | Windows first-class (SendInput/mss/Tk overlay), macOS/Linux best-effort via OS tools; virtual demo runs anywhere | ✅ broader OS coverage |
-| Onboarding / demo | 8 guided exercises | Virtual demo desktop with 4 reproducible tasks + scripted planner, no permissions or API key needed | ✅ implemented |
+| Onboarding / demo | 8 guided exercises | Virtual demo desktop with 5 benchmark tasks (plus quick-task chips) + scripted planner, no permissions or API key needed | ✅ implemented |
 | Host integration | Electron companion socket, helper agent, workspace staging | local web console + REST/WS API + CLI (`serve`/`demo`/`run`/`doctor`/`bench`), single Python package | ✅ different form, simpler |
 
 ### Honest gaps (what "rivaling" still requires)

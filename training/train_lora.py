@@ -17,19 +17,32 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
+# Windows has no triton; transformers' optional Hub-kernel path (liger-kernels)
+# fails to import there, so disable it unless the caller explicitly configured it.
+if sys.platform == "win32":
+    os.environ.setdefault("USE_HUB_KERNELS", "NO")
+
 # Allow running from repository root or training/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from omni_common import build_messages, load_jsonl  # noqa: E402
 
-import torch  # noqa: E402
-from peft import LoraConfig, get_peft_model  # noqa: E402
-from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration, get_cosine_schedule_with_warmup  # noqa: E402
+# Heavy training dependencies are optional at import time so `--help` works in a
+# base install; `main()` reports a clear install hint if they are missing.
+_IMPORT_ERROR: Exception | None = None
+try:
+    import torch  # noqa: E402
+    from peft import LoraConfig, get_peft_model  # noqa: E402
+    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration, get_cosine_schedule_with_warmup  # noqa: E402
+except Exception as _exc:  # noqa: BLE001
+    torch = None  # type: ignore[assignment]
+    _IMPORT_ERROR = _exc
 
 
 def log(msg: str) -> None:
@@ -74,13 +87,13 @@ def encode_sample(record: dict[str, Any], data_dir: Path, processor) -> dict[str
     return out
 
 
-def move_batch(batch: dict[str, Any], device: torch.device) -> dict[str, Any]:
+def move_batch(batch: dict[str, Any], device: torch.device, dtype: torch.dtype) -> dict[str, Any]:
     moved = {}
     for k, v in batch.items():
         if not torch.is_tensor(v):
             continue
         if v.is_floating_point():
-            moved[k] = v.to(device=device, dtype=torch.bfloat16)
+            moved[k] = v.to(device=device, dtype=dtype)
         else:
             moved[k] = v.to(device=device)
     return moved
@@ -103,8 +116,17 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
+    parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Model/compute dtype (use fp16 on T4 GPUs without bf16)")
     parser.add_argument("--keep-frozen-towers", action="store_true", help="Do not apply LoRA to vision/audio tower attention layers (default: they are excluded anyway)")
     args = parser.parse_args()
+    if _IMPORT_ERROR is not None:
+        print(
+            "error: training dependencies are missing (torch/peft/transformers). "
+            "Install them first, e.g. `pip install torch transformers peft accelerate qwen-omni-utils soundfile`. "
+            f"Details: {_IMPORT_ERROR}",
+            file=sys.stderr,
+        )
+        return 2
 
     random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -112,7 +134,8 @@ def main() -> int:
         log("ERROR: CUDA is not available in this environment")
         return 2
     device = torch.device("cuda")
-    log(f"GPU: {torch.cuda.get_device_name(0)} · {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB · torch {torch.__version__}")
+    compute_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[args.dtype]
+    log(f"GPU: {torch.cuda.get_device_name(0)} · {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB · torch {torch.__version__} · dtype {args.dtype}")
 
     data_dir = Path(args.data)
     train = load_jsonl(data_dir / "train.jsonl")
@@ -144,10 +167,10 @@ def main() -> int:
     keys = sorted(encoded[0].keys())
     log(f"encoded tensor keys: {keys}")
 
-    log(f"loading thinker model: {args.model} (bfloat16, sdpa)")
+    log(f"loading thinker model: {args.model} ({args.dtype}, sdpa)")
     model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
         args.model,
-        torch_dtype=torch.bfloat16,
+        torch_dtype=compute_dtype,
         attn_implementation="sdpa",
         low_cpu_mem_usage=True,
     )
@@ -183,6 +206,13 @@ def main() -> int:
     if args.max_steps:
         total_steps = min(total_steps, args.max_steps)
     scheduler = get_cosine_schedule_with_warmup(optimizer, num_warmup_steps=max(1, int(total_steps * 0.05)), num_training_steps=total_steps)
+    scaler = None
+    if args.dtype == "fp16":
+        try:
+            scaler = torch.amp.GradScaler("cuda")
+        except Exception:  # noqa: BLE001
+            scaler = torch.cuda.amp.GradScaler()
+        log("fp16 training: GradScaler enabled")
 
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -201,12 +231,12 @@ def main() -> int:
         order = list(range(len(encoded)))
         random.Random(args.seed + epoch).shuffle(order)
         for idx in order:
-            batch = move_batch(encoded[idx], device)
+            batch = move_batch(encoded[idx], device, compute_dtype)
             try:
                 outputs = model(**batch)
                 loss = outputs.loss
             except torch.cuda.OutOfMemoryError:
-                log("CUDA out of memory during forward — clearing cache and retrying once with shorter target")
+                log("CUDA out of memory during forward — clearing cache and returning")
                 torch.cuda.empty_cache()
                 return 3
             if loss is None or not torch.isfinite(loss):
@@ -214,12 +244,22 @@ def main() -> int:
                 optimizer.zero_grad(set_to_none=True)
                 micro = 0
                 continue
-            (loss / args.grad_accum).backward()
+            scaled_loss = loss / args.grad_accum
+            if scaler is not None:
+                scaler.scale(scaled_loss).backward()
+            else:
+                scaled_loss.backward()
             losses.append(float(loss.detach().item()))
             micro += 1
             if micro % args.grad_accum == 0:
+                if scaler is not None:
+                    scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-                optimizer.step()
+                if scaler is not None:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
                 scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
                 global_step += 1
@@ -243,7 +283,13 @@ def main() -> int:
             break
     # Flush any partial accumulated gradients.
     if micro % args.grad_accum != 0:
-        optimizer.step()
+        if scaler is not None:
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            optimizer.step()
         optimizer.zero_grad(set_to_none=True)
 
     log(f"saving LoRA adapter -> {out_dir}")
@@ -260,6 +306,7 @@ def main() -> int:
         "epochs": args.epochs,
         "grad_accum": args.grad_accum,
         "lr": args.lr,
+        "dtype": args.dtype,
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "include_chunks": bool(args.include_chunks),

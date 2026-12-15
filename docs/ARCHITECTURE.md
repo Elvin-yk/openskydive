@@ -117,8 +117,8 @@ one in order (a `done`/denial in the batch stops the remaining actions).
 - `VirtualRuntime` wraps `VirtualDesktop`: a 1280×800 Pillow-rendered desktop
   with Notes, Files, Messages and Photos apps, desktop/taskbar icons, click
   hit-testing, focus/selection/draft state, typed text, sensitive send/delete
-  targets, and TTL annotations. Used by the demo, tests, benchmark, dataset
-  generator and evaluation.
+  targets, and TTL annotations. Used by the demo, tests, benchmark and dataset
+  generator; the omni evaluation script drives `VirtualDesktop` directly.
 - `RealRuntime`:
   - **Windows**: per-monitor DPI awareness, `mss` capture (Pillow `ImageGrab`
     fallback), `SendInput` mouse/keyboard (Unicode text, chords, wheel, drag),

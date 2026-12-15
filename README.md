@@ -109,7 +109,7 @@ python -m openskydive version
 | **Memory & instructions** | Custom instructions, persistent SQLite memory with automatic capture (“Remember that …” / “记住…”), memory editor and reset. |
 | **Audit & usage** | Every thought, action, result, safety decision and confirmation is stored as a structured SQLite event trail. Per-session token accounting, live usage bar, local token budget guard. |
 | **Demo desktop + benchmark** | Deterministic virtual desktop with four apps and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 204 ms** with zero step delay). |
-| **Omni distillation pipeline** | `training/` generates an expert trajectory dataset (screen frames + text and synthesized spoken instructions, 131 train / 49 eval records), and LoRA-trains/evaluates **Qwen2.5‑Omni‑3B** locally on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
+| **Omni distillation pipeline** | `training/` generates expert trajectory datasets (v1: 131 train / 49 eval; v2 temporal two-frame + action chunks: 227 train / 85 eval), validates/imports external datasets, distills from API or CLI teachers, and LoRA-trains/evaluates **Qwen2.5‑Omni‑3B** locally on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
 
 ## Architecture at a glance
 
@@ -165,33 +165,43 @@ From static analysis of the public ChatGPT 26.1212.21740 bundle and official doc
 See [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for evidence,
 limits, sources and the capability-by-capability comparison table.
 
-## Omni model distillation & training
+## Omni-VLA model distillation & training
 
 Skydive's interruptibility and speed come from a server-side realtime omni model
-that consumes continuous video + audio tokens. To make an open model competitive
-on the same task distribution, OpenSkydive ships a reproducible pipeline:
+that consumes continuous video + audio tokens. OpenSkydive ships a reproducible
+pipeline for an **omni-VLA hybrid**: an omni backbone (Qwen2.5‑Omni thinker:
+audio + vision + text) trained with VLA traits — temporal two-frame context,
+batched action chunks, and a VLA action-token codec (`<|act_click|>`, 0–999
+coordinate bins, chunk framing in `openskydive/action_codec.py`):
 
 1. **Generate trajectories** — `python training/generate_virtual_dataset.py`
    renders expert trajectories on the virtual desktop (screenshots before every
-   action, recent history, JSON action targets, plus spoken instructions
-   synthesized with Windows SAPI in English and Chinese).
+   action, recent history, JSON action targets, spoken instructions synthesized
+   with Windows SAPI in English and Chinese). Add `--prev-frame --chunks` for
+   the v2 dataset (227 train / 85 eval records, 157 temporal pairs, 96 chunks).
 2. **Distill from a teacher** (optional) — `training/distill_teacher.py` labels
    additional tasks/frames with any OpenAI-compatible, Anthropic or Gemini vision
-   teacher; `agy` (Antigravity Gemini 4 / Claude 5.5) can be used interactively
-   for high-value samples. Mix in public computer-use datasets
+   teacher, or a generic CLI command (`agy` with Gemini 4 / Claude 5.5). Mix in
+   public datasets via `training/import_public_dataset.py`
    (see [training/README.md](training/README.md)).
 3. **LoRA fine-tune** an open omni model on a 16 GB GPU —
-   `python training/train_lora.py --model Qwen/Qwen2.5-Omni-3B`.
+   `python training/train_lora.py --model Qwen/Qwen2.5-Omni-3B --data training/data/virtual_v2 --include-chunks --image-max-pixels 262144`
+   (`--dtype fp16` on T4; 29.9M trainable params, 0.631%).
 4. **Evaluate** next-action exact match and closed-loop task success on held-out
-   tasks — `python training/evaluate_omni.py` (base vs. LoRA adapter).
+   tasks — `python training/evaluate_omni.py --prev-frame --audio-rollout`
+   (base vs. LoRA adapter).
 
-Results and exact commands are recorded in [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md).
+Local RTX 5060 Ti result (v2 adapter, 24-record / 8-task eval subset): next-action
+exact match **8.3% → 95.8%** (parsed 50% → 100%), closed-loop task success
+**0/8 → 7/8** (text 6/6, audio 1/2). A Kaggle T4 fp16/r=32 run is in progress at
+<https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora>. Full
+metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md).
 
 ## Development
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 41 unit/integration tests
+python -m pytest                 # 115 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 
