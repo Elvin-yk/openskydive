@@ -36,10 +36,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from openskydive.actions import parse_plan  # noqa: E402
+from openskydive.actions import parse_plan, rescale_action_to_screen  # noqa: E402
 from openskydive.compact import parse_compact_commands  # noqa: E402
-from openskydive.providers.base import PlanContext  # noqa: E402
+from openskydive.providers.base import PlanContext, model_frame_size_for_context  # noqa: E402
 from openskydive.providers.openai_compat import OpenAICompatProvider  # noqa: E402
+from training.check_dataset import geometry_error  # noqa: E402
 
 ACTION_KEYS = {
     "click": ("type", "x", "y"),
@@ -47,7 +48,8 @@ ACTION_KEYS = {
     "right_click": ("type", "x", "y"),
     "type": ("type", "text"),
     "key": ("type", "keys"),
-    "annotate": ("type", "shape", "x", "y", "text"),
+    "annotate": ("type", "shape", "x", "y", "to_x", "to_y", "text"),
+    "drag": ("type", "x", "y", "to_x", "to_y", "path"),
     "done": ("type", "text"),
     "ask": ("type", "text"),
     "move": ("type", "x", "y"),
@@ -64,9 +66,6 @@ def norm(action: dict[str, Any]) -> dict[str, Any]:
         for k in ("x", "y"):
             if isinstance(out.get(k), (int, float)):
                 out[k] = int(round(out[k]))
-    if t == "annotate":
-        out.pop("to_x", None)
-        out.pop("to_y", None)
     return out
 
 
@@ -119,6 +118,8 @@ async def main_async(args: argparse.Namespace) -> int:
     records = [r for r in records if r.get("target_kind", "single") == "single" and (r.get("target") or {}).get("action")]
     if args.max_records:
         records = records[: args.max_records]
+    if not records:
+        raise ValueError(f"no single-action evaluation records in {eval_path}")
     provider = OpenAICompatProvider(
         model=args.model,
         base_url=args.base_url,
@@ -149,12 +150,14 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
     samples: list[dict[str, Any]] = []
 
     for i, rec in enumerate(records):
-        size = rec.get("screen_size") or [1280, 800]
+        with Image.open(data_dir / rec["image"]) as image:
+            screen = image.convert("RGB")
+        size = rec.get("screen_size") or screen.size
         sw, sh = int(size[0]), int(size[1])
-        screen = Image.open(data_dir / rec["image"]).convert("RGB")
         prev = None
         if rec.get("prev_image") and not args.drop_prev_image:
-            prev = Image.open(data_dir / rec["prev_image"]).convert("RGB")
+            with Image.open(data_dir / rec["prev_image"]) as image:
+                prev = image.convert("RGB")
         ctx = PlanContext(
             task=rec.get("task", ""),
             step=int(rec.get("step") or 1),
@@ -167,19 +170,22 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         chunks: list[str] = []
         ttft = None
         async for chunk in provider.stream_raw(ctx):
-            if ttft is None:
+            if chunk and ttft is None:
                 ttft = (time.perf_counter() - t0) * 1000.0
             chunks.append(chunk)
         raw = "".join(chunks).strip()
         pred = None
         err = ""
         try:
-            if args.format == "json":
-                pred = parse_plan(raw, sw, sh).action.to_dict()
-            else:
-                acts = parse_compact_commands(raw, sw, sh)
-                pred = acts[0].to_dict()
-        except Exception as exc:  # noqa: BLE001
+            # The provider downsizes wide frames. Score in the target's pixel
+            # space and reject out-of-frame predictions before any clamping.
+            frame = model_frame_size_for_context(ctx)
+            action = parse_plan(raw).action if args.format == "json" else parse_compact_commands(raw, None, None)[0]
+            error = geometry_error(action, *frame)
+            if error:
+                raise ValueError(error)
+            pred = rescale_action_to_screen(action, frame, (sw, sh)).to_dict()
+        except (ValueError, TypeError, IndexError, OverflowError) as exc:
             err = str(exc)
         total = (time.perf_counter() - t0) * 1000.0
         latencies.append(total)
@@ -189,18 +195,13 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         cat = str(rec.get("category") or rec.get("source_dataset") or "?")
         stats = by_category.setdefault(cat, {"records": 0, "parsed": 0, "type_ok": 0, "exact": 0, "click_hit": 0, "grounding_hit": 0})
         stats["records"] += 1
-        if pred is None:
-            samples.append({
-                "id": rec.get("id"), "task": rec.get("task"), "target": target,
-                "pred": None, "raw": raw[:300], "error": err[:160], "latency_ms": round(total, 1),
-            })
-            continue
-        parsed_ok += 1
-        stats["parsed"] += 1
-        tmatch = (pred.get("type") == target.get("type"))
+        # Unparseable outputs are misses and stay in the appropriate denominator.
+        parsed_ok += int(pred is not None)
+        stats["parsed"] += int(pred is not None)
+        tmatch = pred is not None and pred.get("type") == target.get("type")
         type_ok += int(tmatch)
         stats["type_ok"] += int(tmatch)
-        exact_match = norm(pred) == norm(target)
+        exact_match = pred is not None and norm(pred) == norm(target)
         exact += int(exact_match)
         stats["exact"] += int(exact_match)
         cm = click_metrics(
@@ -229,6 +230,7 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
                 "category": cat,
                 "target_action": target,
                 "pred_action": pred,
+                "error": err[:160] or None,
                 "bbox": rec.get("bbox"),
                 "exact": exact_match,
                 "click_metrics": cm,
@@ -247,6 +249,7 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         "data": str(data_dir),
         "records": n,
         "parsed": parsed_ok,
+        "parse_failures": n - parsed_ok,
         "parsed_rate": round(parsed_ok / n, 4) if n else 0.0,
         "type_accuracy": round(type_ok / n, 4) if n else 0.0,
         "exact": exact,
@@ -257,6 +260,7 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         "click_tolerance_px": float(args.tolerance_px),
         "click_hit_rate": round(click_hit / click_records, 4) if click_records else 0.0,
         "grounding_records": grounding_records,
+        "bbox_margin_px": float(args.bbox_margin),
         "grounding_bbox_hit": grounding_hits,
         "grounding_bbox_hit_rate": round(grounding_hits / grounding_records, 4) if grounding_records else 0.0,
         "nonclick_records": nonclick_records,
@@ -299,6 +303,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-samples", type=int, default=20)
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
+    if args.max_records < 0 or args.max_samples < 0:
+        parser.error("record and sample limits must be non-negative")
+    if not all(math.isfinite(v) and v >= 0 for v in (args.bbox_margin, args.tolerance_px)):
+        parser.error("pixel margins and tolerances must be finite and non-negative")
     return asyncio.run(main_async(args))
 
 

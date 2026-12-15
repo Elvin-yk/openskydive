@@ -414,6 +414,12 @@ from requested iterations. Skipped iterations record `skip_reason` in the log
 and leave the learning-rate schedule unchanged. A run with no updates reports
 `status: no_updates`.
 
+In `eval_real_l2.py`, parse failures and out-of-frame predictions count as
+misses. Click tolerance and bounding-box margin are measured in the target
+screen's pixels after mapping predictions back from the provider frame.
+Location hits are independent of left, right or double click. Check
+`type_accuracy` and `exact_rate` for action correctness.
+
 ---
 
 ## 4. Evaluation
