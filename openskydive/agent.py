@@ -1529,30 +1529,46 @@ class AgentEngine:
             return "replan"
 
         # ---- Foreground Focus Guard (Route A) -----------------------------
-        # Block stray typing/hotkeys into OpenSkydive's own console window (plus
-        # any user-configured extra keywords in settings.focus_guard_windows).
+        # Block stray typing/editing keys into OpenSkydive's own console window (plus
+        # any user-configured extra keywords in settings.focus_guard_windows), while
+        # always allowing OS-level app-launch and window-switch hotkeys (Win/Meta, Alt+Tab, etc.).
         focus_blocked_detail: str | None = None
         if (
             self.settings.focus_guard
             and self.runtime.mode == "real"
             and action.type in {"type", "key"}
         ):
-            fg_title = self._safe_foreground_window_title()
-            fg_low = fg_title.lower()
-            task_low = (session.task or "").lower()
-            protected_names = ["openskydive"]
-            extra_windows = str(getattr(self.settings, "focus_guard_windows", "") or "")
-            for item in extra_windows.split(","):
-                kw = item.strip().lower()
-                if kw and kw not in protected_names:
-                    protected_names.append(kw)
-            for protected in protected_names:
-                if protected in fg_low and protected not in task_low:
-                    focus_blocked_detail = (
-                        f"Focus guard blocked {action.type} into protected window '{fg_title}'. "
-                        "Click the target application window first."
-                    )
-                    break
+            is_system_nav_key = False
+            if action.type == "key":
+                tokens = [
+                    tok.strip().lower()
+                    for tok in (action.keys or "").replace(" ", "+").split("+")
+                    if tok.strip()
+                ]
+                sys_mods = {"win", "meta", "super", "cmd", "command"}
+                if tokens and (
+                    tokens[0] in sys_mods
+                    or all(tok in sys_mods for tok in tokens)
+                    or (set(tokens) in ({"alt", "tab"}, {"alt", "shift", "tab"}, {"ctrl", "alt", "tab"}))
+                ):
+                    is_system_nav_key = True
+            if not is_system_nav_key:
+                fg_title = self._safe_foreground_window_title()
+                fg_low = fg_title.lower()
+                task_low = (session.task or "").lower()
+                protected_names = ["openskydive"]
+                extra_windows = str(getattr(self.settings, "focus_guard_windows", "") or "")
+                for item in extra_windows.split(","):
+                    kw = item.strip().lower()
+                    if kw and kw not in protected_names:
+                        protected_names.append(kw)
+                for protected in protected_names:
+                    if protected in fg_low and protected not in task_low:
+                        focus_blocked_detail = (
+                            f"Focus guard blocked {action.type} into protected window '{fg_title}'. "
+                            "Click the target application window first."
+                        )
+                        break
 
         # ---- Execute ------------------------------------------------------
         started = time.perf_counter()

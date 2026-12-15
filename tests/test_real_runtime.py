@@ -349,6 +349,8 @@ def test_route_a_focus_guard_blocks_typing_into_protected_window(tmp_path):
         async def stream_raw(self, ctx):
             self.turn += 1
             if self.turn == 1:
+                yield '{"action": {"type": "key", "keys": "meta"}}'
+            elif self.turn == 2:
                 yield '{"action": {"type": "type", "text": "stray text"}}'
             else:
                 yield '{"action": {"type": "done", "text": "stopped cleanly"}}'
@@ -376,6 +378,9 @@ def test_route_a_focus_guard_blocks_typing_into_protected_window(tmp_path):
         )
         res = await asyncio.wait_for(engine.run_task("open notepad and write hello"), timeout=3.0)
         assert res["status"] == "done"
+        key_evs = [e for e in events if e["type"] == "action" and e["data"]["action"]["type"] == "key"]
+        assert len(key_evs) == 1
+        assert key_evs[0]["data"]["ok"] is True
         type_evs = [e for e in events if e["type"] == "action" and e["data"]["action"]["type"] == "type"]
         assert len(type_evs) == 1
         assert type_evs[0]["data"]["ok"] is False
