@@ -33,6 +33,7 @@ if sys.platform == "win32":
 # Allow running from repository root or training/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
+from omni_lora import add_tower_options, lora_targets, trainable_by_branch  # noqa: E402
 from optimizer_step import apply_gradients  # noqa: E402
 from openskydive.omni_images import configure_image_pixels, image_grid_info  # noqa: E402
 
@@ -135,7 +136,7 @@ def main() -> int:
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
     parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Model/compute dtype (use fp16 on T4 GPUs without bf16)")
     parser.add_argument("--load-in-4bit", action="store_true", help="QLoRA: load base weights in 4-bit NF4 (needed for ~7B–11B omni models on 16 GB GPUs)")
-    parser.add_argument("--keep-frozen-towers", action="store_true", help="Do not apply LoRA to vision/audio tower attention layers (default: they are excluded anyway)")
+    add_tower_options(parser)
     parser.add_argument("--compact", action="store_true", help="Train the low-latency compact command DSL target instead of verbose JSON")
     parser.add_argument("--compact-thought", action="store_true", help="With --compact, prepend one short 'think:' line to targets")
     labels.add_argument("--drop-grounding-labels", action="store_true",
@@ -245,7 +246,12 @@ def main() -> int:
             device_map={"": 0},
             low_cpu_mem_usage=True,
         )
-        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+        # Frozen patch embeddings supply no gradient-bearing inputs to the
+        # first vision block. Use non-reentrant checkpointing for tower LoRA.
+        checkpoint_kwargs = {} if args.tower_lora == "none" else {"use_reentrant": False}
+        model = prepare_model_for_kbit_training(
+            model, use_gradient_checkpointing=True, gradient_checkpointing_kwargs=checkpoint_kwargs
+        )
     else:
         model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
             args.model,
@@ -256,21 +262,15 @@ def main() -> int:
         )
     model.config.use_cache = False
 
-    # LoRA on the language-model projection layers only (exclude audio/vision towers).
     lora_cfg = LoraConfig(
         r=args.lora_r,
         lora_alpha=args.lora_alpha,
         lora_dropout=args.lora_dropout,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        **lora_targets(args.tower_lora),
         bias="none",
         task_type="CAUSAL_LM",
     )
     model = get_peft_model(model, lora_cfg)
-    # Freeze audio/vision tower adapters if PEFT created any there (keeps VRAM/overfit in check).
-    if not args.keep_frozen_towers:
-        for name, param in model.named_parameters():
-            if "audio_tower" in name or "visual" in name or "vision" in name:
-                param.requires_grad = False
     base = model.get_base_model()
     if args.load_in_4bit:
         # prepare_model_for_kbit_training already enabled checkpointing / frozen base weights;
@@ -281,7 +281,9 @@ def main() -> int:
         base.enable_input_require_grads()
         model.to(device)
     model.train()
-    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    branches = trainable_by_branch(model, args.tower_lora)
+    trainable = sum(branches.values())
+    log(f"trainable parameters by branch: {branches}")
     total_params = sum(p.numel() for p in model.parameters())
     log(f"trainable params: {trainable:,} / {total_params:,} ({100 * trainable / total_params:.3f}%)")
 
@@ -405,6 +407,8 @@ def main() -> int:
         "prev_frame_records": prev_n,
         "optimizer_steps": global_step,
         "trainable_params": trainable,
+        "tower_lora": args.tower_lora,
+        "trainable_by_branch": branches,
         "total_params": total_params,
         "loss_first": round(losses[0], 4) if losses else None,
         "loss_last": round(last_loss, 4) if last_loss is not None else None,

@@ -294,7 +294,7 @@ Additional model runs (all on one 16 GB RTX 5060 Ti; full tables in
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 317 unit/integration tests, including optional PyTorch/CUDA checks
+python -m pytest                 # 321 unit/integration tests, including optional PyTorch/CUDA checks
 python -m openskydive bench      # virtual desktop benchmark
 ```
 

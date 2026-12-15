@@ -51,6 +51,7 @@ for _path in (REPO_ROOT, TRAINING_DIR):
         sys.path.insert(0, str(_path))
 
 from omni_common import build_messages  # noqa: E402
+from omni_lora import lora_targets, trainable_by_branch  # noqa: E402
 from optimizer_step import apply_gradients  # noqa: E402
 from openskydive.actions import ActionError, parse_plans  # noqa: E402
 from openskydive.compact import parse_compact_commands  # noqa: E402
@@ -514,14 +515,11 @@ async def _train(
         r=args.lora_r,
         lora_alpha=args.lora_alpha,
         lora_dropout=args.lora_dropout,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        **lora_targets(),
         bias="none",
         task_type="CAUSAL_LM",
     )
     model = get_peft_model(model, lora_cfg)
-    for name, param in model.named_parameters():
-        if "audio_tower" in name or "visual" in name or "vision" in name:
-            param.requires_grad = False
     base = model.get_base_model()
     if args.load_in_4bit:
         base.enable_input_require_grads()
@@ -529,7 +527,9 @@ async def _train(
         base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         base.enable_input_require_grads()
         model.to(device)
-    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    branches = trainable_by_branch(model)
+    trainable = sum(branches.values())
+    log(f"trainable parameters by branch: {branches}")
     total_params = sum(p.numel() for p in model.parameters())
     log(f"trainable params: {trainable:,} / {total_params:,} ({100 * trainable / total_params:.3f}%)")
 
@@ -670,6 +670,7 @@ async def _train(
         "success_rate": round(sum(1 for x in all_success if x) / max(1, len(all_success)), 4),
         "mean_reward": round(sum(all_rewards) / max(1, len(all_rewards)), 4),
         "trainable_params": trainable,
+        "trainable_by_branch": branches,
         "total_params": total_params,
         "iterations_log": iteration_rows,
         "elapsed_s": round(time.time() - start, 1),

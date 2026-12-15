@@ -283,9 +283,17 @@ training/.venv-train/Scripts/python.exe training/train_lora.py \
   --epochs 3 --grad-accum 8 --lr 1e-4
 ```
 
-- Trains only LoRA adapters (attention + MLP projections of the thinker's
-  language model; audio/vision towers frozen) with response-only loss masking,
-  bf16, gradient checkpointing, cosine schedule.
+- By default, LoRA trains the thinker's language attention and MLP projections
+  with response-only loss masking, bf16, gradient checkpointing and a cosine
+  schedule. Frozen vision and audio towers receive no new adapters. GRPO also
+  uses this language-only scope for its policy adapter.
+- For an SFT grounding comparison, use `--tower-lora vision` to include matching
+  vision projections while keeping audio frozen. Check `trainable_by_branch`
+  in the training summary. This requires PEFT with `exclude_modules` support
+  and can increase memory use. Keep the data, seed and pixel budget fixed.
+  `--keep-frozen-towers` now matches its help and the default. Older versions
+  accidentally enabled both towers with this flag. Use `--tower-lora both`
+  to reproduce that adapter scope.
 - Add `--include-chunks` to train on batched action-chunk records too;
   `build_messages()` automatically adds `prev_image` and the chunk prompt when
   the record carries them.
