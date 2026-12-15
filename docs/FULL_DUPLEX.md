@@ -7,7 +7,7 @@ supports three distinct levels:
 | Level | Transport | Concurrency semantics | Status |
 | --- | --- | --- | --- |
 | **Client ↔ Gateway** (`openskydive.gateway.v1`) | Persistent WebSocket `/gateway/v1/ws` (subprotocol `openskydive.gateway.v1`) | Continuous uplink: `frame` (JPEG/WebP), `audio` (PCM16 16 kHz binary), `user.message`, `turn.request`, `turn.cancel`, `action.result`. Downlink: `action`, `thought`, `message`, `interrupted`, `turn.completed`, `route.changed`, `welcome.resume`. Socket resume with event replay; frames/audio accepted while a turn is generating. | **Implemented** (`gateway/server.py`, `protocol/`, `client/gateway_client.py`) |
-| **Gateway ↔ Native duplex model** | Provider WebSocket sessions | Model-native duplex: continuous audio/image input while output text/tool events stream; server VAD / model interruption (`interrupted` → `turn_completed`). Adapters: Gemini Live `BidiGenerateContent` (`GeminiLiveSession`) and OpenAI Realtime `/v1/realtime` (`OpenAIRealtimeSession`) wrapped by `RealtimeProviderAdapter`. | **Implemented & wired** for `provider=gemini/openai` with API key + `gateway_profile=realtime` (`native-gemini-realtime` / `native-openai-realtime`), experimental wire coverage |
+| **Gateway ↔ Native duplex model** | Provider WebSocket sessions | Model-native duplex: continuous audio/image input while output text/tool events stream; server VAD / model interruption (`interrupted` → `turn_completed`). Adapters: Gemini Live `BidiGenerateContent` (`GeminiLiveSession`) and OpenAI Realtime `/v1/realtime` (`OpenAIRealtimeSession`) wrapped by `RealtimeProviderAdapter`. A `ws://` / `wss://` `base_url` overrides the vendor endpoint for local proxies or loopback test servers. | **Implemented & wired** for `provider=gemini/openai` with API key + `gateway_profile=realtime` (`native-gemini-realtime` / `native-openai-realtime`), experimental wire coverage + fake Gemini Live end-to-end test |
 | **Gateway ↔ Local vLLM L2** | `LocalVllmRealtimeAdapter` session | Harness-level full-duplex: persistent realtime session, continuous frame/audio ingest in memory, **real WAV audio passed to Qwen2.5-Omni** via `input_audio`, latest-frame-wins, early compact click streaming, pre-emptive cancellation of the in-flight generation on user interruption, next turn uses latest frame + pending audio + guidance. | **Implemented** (`gateway/local_realtime.py`), exposed for `l2_base_url` deployments (profiles `realtime`, `local-realtime`, `low-latency`, `vllm`, `auto`) |
 | **Gateway ↔ DeepSeek** | OpenAI-compatible SSE per turn | Simulated full-duplex (continuous frames/audio telemetry + cancellation/re-request; audio not sent to model). ADAPTER `DeepSeekRealtimeSimAdapter`. | Implemented (`gateway/deepseek_realtime.py`) |
 | **Gateway ↔ Local vLLM model-native duplex** | — | vLLM serves Qwen2.5-Omni Thinker as a turn-based streaming text generator over HTTP/SSE; it has no native duplex decoder/audio-token loop. | **Not possible with vanilla vLLM Qwen2.5-Omni Thinker**; local path is harness-level full-duplex (above) |
@@ -36,6 +36,26 @@ Measured latency remains well under 500 ms per compact step (HTTP p50 ~220 ms,
 AgentEngine per-call ~218–304 ms; see [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md)).
 A true continuous input-token duplex decoder would require a duplex-trained
 model or a native duplex provider (Gemini Live / OpenAI Realtime).
+
+## Boundary optimizations
+
+- **Automatic encoder warm-up** — `training/serve_l2_vllm.sh` backgrounds vLLM,
+  waits for `/v1/models`, then runs `training/warmup_l2.py` (one vision request
+  and one vision+audio request in training order) before serving traffic, so
+  the first real audio turn does not pay the ~1.7 s cold audio-encoder cost.
+  It locates the WSL venv binary (`/root/vllm-env/bin/vllm` fallback or
+  `VLLM_BIN`), cleans up on exit via a trap, and keeps the
+  `--limit-mm-per-prompt '{"image": 2, "audio": 1}'` audio limit.
+- **Persistent HTTP connection pool** — task-scoped OpenAI-compatible L2/L3
+  providers (including `LocalVllmRealtimeSession` and the tiered L2/L3
+  providers) set `reuse_connections=True`, keeping one `aiohttp.ClientSession`
+  and negotiated `stream_options` across turns; see
+  [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md) §1. Early stream close returns
+  the socket to the pool after aborts/pre-emption.
+- **Custom native duplex endpoint** — setting `base_url` to a `ws://` or
+  `wss://` URL is passed to `GeminiLiveSession` / `OpenAIRealtimeSession`,
+  enabling local proxies and deterministic loopback tests without touching the
+  vendor default URLs.
 
 ## Routing / profiles
 
@@ -113,6 +133,12 @@ python -m openskydive daemon --gateway-url ws://127.0.0.1:8780/gateway/v1/ws \
     238.0 / 162.9 / 240.9 ms (avg 213.9 ms), notes text verified.
   - `Take a note: Meet the team at nine thirty in the morning.` — `done`,
     3 steps, wall 0.68 s, per-call 200.3 / 219.4 / 229.1 ms (avg 216.3 ms).
+- **Automatic warm-up verification** (`training/serve_l2_vllm.sh`): with the
+  merged fp16 compact-v2 checkpoint, the script waited for `/v1/models`, then
+  ran `warmup_l2.py`: first vision request 449 ms, first audio+vision request
+  1209 ms (cold encoder/JIT). A subsequent client run from Windows measured
+  vision 239 ms and audio+vision **177 ms** on the warmed server — the cold
+  audio-encoder penalty is paid before traffic. Requires `vllm[audio]`.
 - **Deterministic interruption + audio injection test**:
   `tests/test_gateway_local_realtime.py` runs a slow first turn while the client
   pumps frames and PCM16 audio, interrupts with `user.message`, and verifies the
@@ -123,12 +149,21 @@ python -m openskydive daemon --gateway-url ws://127.0.0.1:8780/gateway/v1/ws \
 ## Tests
 
 - `tests/test_gateway_local_realtime.py` — registry wiring (local + native
-  profiles, `audio=True`, step/auto not silently using native), plus a full
-  loopback gateway + fake vLLM SSE test: slow first turn, continuous frames,
-  binary PCM16 audio, mid-turn guidance interruption, second turn receives
+  profiles, `audio=True`, step/auto not silently using native); full loopback
+  gateway + fake vLLM SSE test (slow first turn, continuous frames, binary
+  PCM16 audio, mid-turn guidance interruption, second turn receives
   `input_audio` (valid WAV) + image + guidance, compact `click/type/done`
   actions execute on `VirtualRuntime`, notes text verified, events
-  `gateway_session(realtime) → interrupted → done`.
+  `gateway_session(realtime) → interrupted → done`); audio clip consumption /
+  session reuse; terminal drain; and a fake Gemini Live WebSocket server test
+  proving native duplex end-to-end (continuous image + PCM16 audio uplink,
+  streamed JSON action chunk downlink, gateway executes `click` / `type` /
+  `done` on the virtual desktop, `route=native-gemini-realtime`,
+  `mode=realtime`).
+- `tests/test_providers.py` — `ws://` `base_url` propagation into native Gemini
+  Live / OpenAI Realtime sessions.
+- `tests/test_warmup.py` — warm-up request order (vision, then images → audio →
+  text with a valid RIFF/WAV `input_audio` clip) and failure reporting.
 - `tests/test_protocol_and_gateway.py` — DeepSeek simulated realtime test and
   protocol strictness.
 - `tests/test_gateway_interrupts.py` — gateway guidance retirement on

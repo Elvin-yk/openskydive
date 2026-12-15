@@ -625,6 +625,10 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         from ..providers.realtime import GeminiLiveSession, OpenAIRealtimeSession
 
         provider_name = settings.provider
+        raw_base = (settings.base_url or "").strip()
+        # A ws:// / wss:// base_url points native realtime adapters at a custom
+        # duplex endpoint or local test/proxy server instead of the vendor default.
+        ws_url = raw_base if raw_base.startswith(("ws://", "wss://")) else None
 
         def _native_factory(cfg: SessionConfig) -> Any:
             prompt = "\n".join(
@@ -641,11 +645,17 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
                     model=settings.effective_model,
                     api_key=settings.effective_api_key,
                     instructions=prompt,
+                    url=ws_url,
                 )
             model = settings.effective_model
             if "realtime" not in model.lower():
                 model = "gpt-realtime"
-            return OpenAIRealtimeSession(model=model, api_key=settings.effective_api_key, instructions=prompt)
+            return OpenAIRealtimeSession(
+                model=model,
+                api_key=settings.effective_api_key,
+                instructions=prompt,
+                url=ws_url,
+            )
 
         registry.register(
             RealtimeProviderAdapter(

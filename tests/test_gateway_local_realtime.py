@@ -244,3 +244,139 @@ def test_realtime_terminal_drain_ignores_actions_and_closes_stalled_stream(termi
             await session.close()
 
     asyncio.run(scenario())
+
+def test_native_gemini_live_gateway_full_duplex_actions():
+    """Native Gemini Live duplex session through the gateway (fake Live server)."""
+
+    async def scenario():
+        state = {"video": 0, "audio": 0, "texts": [], "setup": None}
+        video_seen = asyncio.Event()
+        audio_seen = asyncio.Event()
+        pending: set[asyncio.Task] = set()
+
+        async def gemini_ws(request: web.Request) -> web.WebSocketResponse:
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            turn_no = 0
+
+            async def respond(turn: int) -> None:
+                try:
+                    if turn == 1:
+                        try:
+                            await asyncio.wait_for(audio_seen.wait(), timeout=5.0)
+                        except asyncio.TimeoutError:
+                            pass
+                        payload = {
+                            "thought": "native duplex plan",
+                            "actions": [
+                                {"type": "click", "x": 76, "y": 124, "label": "Notes app icon"},
+                                {"type": "type", "text": "gemini ok"},
+                                {"type": "done", "text": "Saved the note."},
+                            ],
+                        }
+                    else:
+                        payload = {"thought": "already done", "action": {"type": "done", "text": "Saved the note."}}
+                    raw = json.dumps(payload, ensure_ascii=False)
+                    mid = len(raw) // 2
+                    if not ws.closed:
+                        await ws.send_json({"serverContent": {"modelTurn": {"parts": [{"text": raw[:mid]}]}}})
+                        await asyncio.sleep(0.01)
+                        await ws.send_json(
+                            {
+                                "serverContent": {
+                                    "modelTurn": {"parts": [{"text": raw[mid:]}]},
+                                    "turnComplete": True,
+                                }
+                            }
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+
+            try:
+                async for msg in ws:
+                    if msg.type != web.WSMsgType.TEXT:
+                        continue
+                    data = json.loads(msg.data)
+                    if "setup" in data:
+                        state["setup"] = data["setup"]
+                        await ws.send_json({"setupComplete": {}})
+                    elif "realtimeInput" in data:
+                        ri = data["realtimeInput"]
+                        if "video" in ri:
+                            state["video"] += 1
+                            video_seen.set()
+                        elif "audio" in ri:
+                            state["audio"] += 1
+                            audio_seen.set()
+                    elif "clientContent" in data:
+                        turns = data["clientContent"]["turns"]
+                        text = turns[0]["parts"][0]["text"]
+                        state["texts"].append(text)
+                        turn_no += 1
+                        task = asyncio.create_task(respond(turn_no))
+                        pending.add(task)
+                        task.add_done_callback(pending.discard)
+            finally:
+                for task in list(pending):
+                    task.cancel()
+            return ws
+
+        gemini_app = web.Application()
+        gemini_app.router.add_get("/ws", gemini_ws)
+        async with TestServer(gemini_app) as gemini_server:
+            ws_url = str(gemini_server.make_url("/ws")).replace("http://", "ws://")
+            gw_settings = Settings(
+                provider="gemini",
+                api_key="test-key",
+                model="gemini-2.5-flash",
+                base_url=ws_url,
+            )
+            registry = build_default_registry(gw_settings)
+            gw_app = create_gateway_app(registry=registry)
+            async with TestServer(gw_app) as gw_server:
+                gw_url = str(gw_server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+                settings = Settings(
+                    provider="mock",
+                    gateway_url=gw_url,
+                    gateway_profile="realtime",
+                    realtime=True,
+                    fps=5,
+                    cursor_speed=0,
+                    step_delay_ms=0,
+                    max_steps=8,
+                )
+                runtime = VirtualRuntime()
+                store = Store(":memory:")
+                events: list[dict] = []
+
+                async def on_event(ev: dict) -> None:
+                    events.append(ev)
+
+                engine = AgentEngine(settings, runtime, store, broadcaster=on_event)
+                try:
+                    engine.start_task("Write a note: gemini ok")
+                    runner = engine._runner
+                    assert runner is not None
+                    await asyncio.wait_for(video_seen.wait(), timeout=5.0)
+                    await engine.send_audio(bytes([16, 0]) * 320)
+                    await asyncio.wait_for(runner, timeout=10.0)
+                    assert engine.session is not None
+                    assert engine.session.status == "done"
+                    assert runtime.desktop.notes_text == "gemini ok"
+                finally:
+                    await engine.close()
+                    runtime.close()
+                    store.close()
+
+        assert state["setup"]["model"] == "models/gemini-2.5-flash"
+        assert "Reply with ONE JSON action object" in state["setup"]["systemInstruction"]["parts"][0]["text"]
+        assert state["video"] >= 1
+        assert state["audio"] >= 1
+        assert any("Write a note: gemini ok" in t for t in state["texts"])
+        etypes = [e["type"] for e in events]
+        assert "gateway_session" in etypes and "done" in etypes
+        gs = next(e["data"] for e in events if e["type"] == "gateway_session")
+        assert gs["route"] == "native-gemini-realtime"
+        assert gs["mode"] == "realtime"
+
+    asyncio.run(scenario())

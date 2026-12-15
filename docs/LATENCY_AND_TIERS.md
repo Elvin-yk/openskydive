@@ -369,6 +369,18 @@ FlashAttention v2, torch.compile (~12.5 s first boot, cached), 8.84 GiB model,
 3.65 GiB KV cache, max 2048 tokens. First load from the Windows 9P mount took
 59 s; copying the checkpoint to WSL ext4 (or a Linux host) avoids that.
 
+Serving-boundary optimization: `training/serve_l2_vllm.sh <model_dir>` launches
+vLLM in the background, waits for `/v1/models`, runs
+`training/warmup_l2.py` (one vision-only request and one vision+audio request in
+training order) and cleans up with a trap. This removes the cold audio-encoder
+penalty (~1.7 s on the first audio request) before real traffic; it requires
+`uv pip install 'vllm[audio]'` and keeps the `{"image": 2, "audio": 1}`
+multimodal limit. Task-scoped OpenAI-compatible L2/L3 providers already reuse
+the HTTP connection pool across turns (see §1).
+On the RTX 5060 Ti run the script logged vision 449 ms, first audio+vision
+1209 ms during startup warm-up; a follow-up client run measured vision 239 ms
+and audio+vision **177 ms** warm.
+
 ### 5.3 Measured end-to-end results (vLLM, compact v1 & v2)
 
 | Bench | Exact / success | Latency | Notes |
