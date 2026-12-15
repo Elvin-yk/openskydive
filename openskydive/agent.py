@@ -168,11 +168,15 @@ class AgentEngine:
 
     # ---------------------------------------------------------------- emitting
     async def _emit(self, type_: str, data: dict[str, Any]) -> dict[str, Any]:
-        sid = self.session.id if self.session else ""
+        session = self.session
+        sid = session.id if session else ""
         ts = time.time()
         event: dict[str, Any] = {"session_id": sid, "ts": ts, "type": type_, "data": data}
-        if sid:
-            stored = self.store.add_event(sid, type_, data, ts)
+        if session is not None:
+            progress = None
+            if type_ in {"action", "usage"}:
+                progress = (session.step, session.input_tokens, session.output_tokens)
+            stored = self.store.add_event(sid, type_, data, ts, progress=progress)
             event["id"] = stored["id"]
         if self.broadcaster is not None:
             try:
@@ -1498,7 +1502,6 @@ class AgentEngine:
                 "message": plan.message,
             },
         )
-        self.store.update_session(session.id, step_count=session.step, input_tokens=session.input_tokens, output_tokens=session.output_tokens)
         if action.type == "annotate" and result.ok:
             ttl = action.ttl_ms or self.settings.annotate_ttl_ms
             annotation = action.to_dict()

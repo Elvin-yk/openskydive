@@ -11,10 +11,10 @@ from openskydive.providers.mock import MockProvider
 from openskydive.store import Store
 
 
-def make_engine(tmp_path, *, provider=None, settings=None, runtime=None):
+def make_engine(tmp_path=None, *, provider=None, settings=None, runtime=None):
     settings = settings or Settings(provider="mock", step_delay_ms=0, cursor_speed=0)
     runtime = runtime or VirtualRuntime()
-    store = Store(tmp_path / "agent.db")
+    store = Store(tmp_path / "agent.db" if tmp_path is not None else ":memory:")
     events = []
     control = {"approve": True, "on_event": None}
     holder = {}
@@ -51,6 +51,33 @@ def test_non_streaming_usage_is_counted_once(tmp_path):
     usage_events = [e for e in events if e["type"] == "usage"]
     assert len(usage_events) == 1
     assert usage_events[0]["data"]["total_tokens"] == 13
+
+
+def test_subscribers_see_committed_progress_alongside_each_action(tmp_path):
+    async def scenario():
+        engine, rt, store, events, control = make_engine(tmp_path, provider=UsageDoneProvider())
+        observer = Store(tmp_path / "agent.db")
+        seen = []
+
+        async def on_event(ev):
+            if ev["type"] == "action":
+                sid = ev["session_id"]
+                row = observer.get_session(sid)
+                seen.append((row["step_count"], row["input_tokens"], row["output_tokens"], observer.get_events(sid)[-1]["id"]))
+
+        control["on_event"] = on_event
+        try:
+            result = await engine.run_task("finish")
+            assert result["status"] == "done"
+            action = next(e for e in events if e["type"] == "action")
+            assert seen == [(1, 8, 5, action["id"])]
+        finally:
+            await engine.close()
+            rt.close()
+            observer.close()
+            store.close()
+
+    asyncio.run(scenario())
 
 
 class NoopThenDoneProvider(Provider):
@@ -110,9 +137,9 @@ def test_stop_while_waiting_for_user_input(tmp_path):
     asyncio.run(scenario())
 
 
-def test_confirmation_request_id_validation_and_pending_snapshot(tmp_path):
+def test_confirmation_request_id_validation_and_pending_snapshot():
     async def scenario():
-        engine, rt, store, events, control = make_engine(tmp_path)
+        engine, rt, store, events, control = make_engine()
         checked = asyncio.Event()
         seen = {}
 
@@ -260,10 +287,11 @@ def test_mouse_takeover_pauses_and_stop_cleans_up(tmp_path):
 
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("interrupt_at", ["safety", "confirm_result"])
-def test_stop_before_dispatch_prevents_input(tmp_path, streaming, interrupt_at):
+def test_stop_before_dispatch_prevents_input(streaming, interrupt_at):
     async def scenario():
         settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0, cursor_speed=0)
-        engine, rt, _, events, control = make_engine(tmp_path, settings=settings)
+        # The deadline guards against deadlock, not the CI runner's disk latency.
+        engine, rt, _, events, control = make_engine(settings=settings)
 
         async def interrupt(ev):
             if ev["type"] == interrupt_at:
@@ -272,8 +300,15 @@ def test_stop_before_dispatch_prevents_input(tmp_path, streaming, interrupt_at):
         control["on_event"] = interrupt
         result = await asyncio.wait_for(engine.run_task("Send a message: interrupt"), timeout=4)
         assert result["status"] == "stopped"
+        assert result["stop_reason"] == "user"
         assert not rt.desktop.messages
-        stop = next(i for i, ev in enumerate(events) if ev["type"] == "stop_requested")
+        types = [ev["type"] for ev in events]
+        assert types.count("stop_requested") == 1
+        stop = types.index("stop_requested")
+        assert types[stop - 1] == interrupt_at
+        if interrupt_at == "confirm_result":
+            assert events[stop - 1]["data"]["approved"] is True
+            assert rt.desktop.draft == "interrupt"
         assert not any(ev["type"] in {"action", "confirm_request", "done"} for ev in events[stop:])
 
     asyncio.run(scenario())
@@ -372,7 +407,7 @@ def test_guidance_wakes_stalled_turn_and_preserves_usage(tmp_path, streaming):
     asyncio.run(scenario())
 
 
-def test_guidance_retires_pending_confirmation(tmp_path):
+def test_guidance_retires_pending_confirmation():
     class DraftProvider(MockProvider):
         def _plan(self, ctx):
             if ctx.corrections:
@@ -380,7 +415,7 @@ def test_guidance_retires_pending_confirmation(tmp_path):
             return super()._plan(ctx)
 
     async def scenario():
-        engine, rt, _, events, control = make_engine(tmp_path, provider=DraftProvider())
+        engine, rt, _, events, control = make_engine(provider=DraftProvider())
         stale_approvals = []
 
         async def correct(ev):
