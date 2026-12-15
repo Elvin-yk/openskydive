@@ -11,7 +11,6 @@ export interface SkydiveShellBridge {
   minimizeHud: () => void;
   togglePin: () => void;
   openInspector: () => void;
-  openPath: (targetPath: string) => void;
   quit: () => void;
   pushOverlay: (payload: OverlayEventMessage) => void;
   onFocusInput: (cb: () => void) => () => void;

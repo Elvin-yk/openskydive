@@ -12,6 +12,7 @@ export interface AudioPipelineCallbacks {
 
 const TARGET_SAMPLE_RATE = 16000;
 const VAD_THRESHOLD = 0.022;
+const FATAL_SR_ERRORS = new Set(["not-allowed", "service-not-allowed", "network", "audio-capture"]);
 
 function resampleTo16kPcm16(input: Float32Array, srcRate: number): ArrayBuffer {
   if (srcRate === TARGET_SAMPLE_RATE) {
@@ -26,11 +27,14 @@ function resampleTo16kPcm16(input: Float32Array, srcRate: number): ArrayBuffer {
   const outLen = Math.max(1, Math.floor(input.length / ratio));
   const out = new Int16Array(outLen);
   for (let i = 0; i < outLen; i += 1) {
-    const pos = i * ratio;
-    const i0 = Math.floor(pos);
-    const i1 = Math.min(input.length - 1, i0 + 1);
-    const frac = pos - i0;
-    const sample = input[i0] * (1 - frac) + input[i1] * frac;
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    // Simple box-filter averaging reduces aliasing during downsampling.
+    let acc = 0;
+    for (let j = start; j < end; j += 1) {
+      acc += input[j];
+    }
+    const sample = acc / Math.max(1, end - start);
     const clamped = Math.max(-1, Math.min(1, sample));
     out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
   }
@@ -41,10 +45,12 @@ export class VoiceAudioPipeline {
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
   private processor: ScriptProcessorNode | null = null;
+  private silentGain: GainNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private recognition: any = null;
   private running = false;
+  private generation = 0;
   private callbacks: AudioPipelineCallbacks;
 
   constructor(callbacks: AudioPipelineCallbacks) {
@@ -61,9 +67,10 @@ export class VoiceAudioPipeline {
       this.callbacks.onError?.("Microphone capture is unavailable in this environment.");
       return;
     }
+    const gen = ++this.generation;
+    let stream: MediaStream | null = null;
     try {
-      // Enable Chromium WebAudio AEC3 + noise suppression + AGC.
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -73,13 +80,33 @@ export class VoiceAudioPipeline {
         video: false,
       });
 
-      this.ctx = new AudioContext();
-      this.source = this.ctx.createMediaStreamSource(this.stream);
-      this.processor = this.ctx.createScriptProcessor(2048, 1, 1);
-      const srcRate = this.ctx.sampleRate;
+      // If stop() or another start() happened while getUserMedia was pending, release immediately.
+      if (gen !== this.generation) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
 
+      const ctx = new AudioContext();
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      if (gen !== this.generation) {
+        stream.getTracks().forEach((t) => t.stop());
+        ctx.close().catch(() => undefined);
+        return;
+      }
+
+      this.stream = stream;
+      this.ctx = ctx;
+      this.source = ctx.createMediaStreamSource(stream);
+      this.processor = ctx.createScriptProcessor(2048, 1, 1);
+      // Route through a zero-gain node so Chromium pumps audio events without echoing mic to speakers.
+      this.silentGain = ctx.createGain();
+      this.silentGain.gain.value = 0;
+
+      const srcRate = ctx.sampleRate;
       this.processor.onaudioprocess = (ev) => {
-        if (!this.running) return;
+        if (!this.running || gen !== this.generation) return;
         const input = ev.inputBuffer.getChannelData(0);
         let sumSq = 0;
         for (let i = 0; i < input.length; i += 1) {
@@ -93,17 +120,20 @@ export class VoiceAudioPipeline {
       };
 
       this.source.connect(this.processor);
-      this.processor.connect(this.ctx.destination);
+      this.processor.connect(this.silentGain);
+      this.silentGain.connect(ctx.destination);
       this.running = true;
-      this.startSpeechRecognition(lang);
+      this.startSpeechRecognition(lang, gen);
     } catch (err) {
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
       this.stop();
       this.callbacks.onError?.(err instanceof Error ? err.message : String(err));
     }
   }
 
-  private startSpeechRecognition(lang: string): void {
-    // Optional Web Speech API fallback for immediate voice commands in v0.1 demos.
+  private startSpeechRecognition(lang: string, gen: number): void {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) return;
@@ -112,8 +142,10 @@ export class VoiceAudioPipeline {
       rec.continuous = true;
       rec.interimResults = true;
       if (lang) rec.lang = lang;
+      let fatal = false;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       rec.onresult = (event: any) => {
+        if (!this.running || gen !== this.generation) return;
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const res = event.results[i];
           const text = String(res[0]?.transcript || "").trim();
@@ -122,17 +154,25 @@ export class VoiceAudioPipeline {
           }
         }
       };
-      rec.onend = () => {
-        if (this.running && this.recognition === rec) {
-          try {
-            rec.start();
-          } catch {
-            // ignore restart race
-          }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      rec.onerror = (event: any) => {
+        const code = String(event?.error || "");
+        if (FATAL_SR_ERRORS.has(code)) {
+          fatal = true;
         }
       };
-      rec.onerror = () => {
-        // Non-fatal: raw PCM16 streaming still continues.
+      rec.onend = () => {
+        if (!fatal && this.running && gen === this.generation && this.recognition === rec) {
+          window.setTimeout(() => {
+            if (!fatal && this.running && gen === this.generation && this.recognition === rec) {
+              try {
+                rec.start();
+              } catch {
+                // ignore restart race
+              }
+            }
+          }, 400);
+        }
       };
       rec.start();
       this.recognition = rec;
@@ -142,6 +182,7 @@ export class VoiceAudioPipeline {
   }
 
   stop(): void {
+    this.generation += 1;
     this.running = false;
     if (this.recognition) {
       try {
@@ -159,6 +200,14 @@ export class VoiceAudioPipeline {
         // ignore
       }
       this.processor = null;
+    }
+    if (this.silentGain) {
+      try {
+        this.silentGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.silentGain = null;
     }
     if (this.source) {
       try {

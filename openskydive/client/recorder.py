@@ -8,12 +8,20 @@ under ``~/.openskydive/recordings/<session_id>/``.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 from ..config import default_home
 from ..protocol import ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE
+
+_SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
+
+
+def _safe_session_id(session_id: str) -> str:
+    cleaned = _SAFE_ID_RE.sub("_", str(session_id or "")).strip("._")
+    return cleaned or f"session_{int(time.time())}"
 
 
 def recordings_root() -> Path:
@@ -32,8 +40,8 @@ class TrajectoryRecorder:
         screen_size: tuple[int, int],
         root: Path | None = None,
     ) -> None:
-        self.session_id = session_id
-        self.root = (root or recordings_root()) / session_id
+        self.session_id = _safe_session_id(session_id)
+        self.root = (root or recordings_root()) / self.session_id
         self.frames_dir = self.root / "frames"
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         self.meta_path = self.root / "meta.json"

@@ -43,6 +43,7 @@ export function HudApp() {
 
   const [input, setInput] = useState("");
   const [micOn, setMicOn] = useState(false);
+  const [micBusy, setMicBusy] = useState(false);
   // Text-first default: keep speech playback muted until user opts in.
   const [ttsEnabled, setTtsEnabled] = useState(false);
 
@@ -60,75 +61,131 @@ export function HudApp() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const markersRef = useRef<LocalMarker[]>([]);
+  const frameSizeRef = useRef<[number, number]>([1280, 800]);
+  const rafRef = useRef<number | null>(null);
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
   const ttsRef = useRef(ttsEnabled);
   const activeRef = useRef(false);
 
   ttsRef.current = ttsEnabled;
   activeRef.current = Boolean(status?.active);
+  if (frame && frame.w > 0 && frame.h > 0) {
+    frameSizeRef.current = [frame.w, frame.h];
+  } else if (status?.screen && status.screen[0] > 0 && status.screen[1] > 0) {
+    frameSizeRef.current = status.screen;
+  }
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [timeline.length]);
 
-  // Render inline auto-overlay markers over the virtual preview canvas so demo mode is visual too.
-  useEffect(() => {
-    let raf = 0;
+  const schedulePreviewDraw = () => {
+    if (rafRef.current !== null) return;
     const draw = (now: number) => {
+      rafRef.current = null;
       const canvas = previewCanvasRef.current;
-      if (canvas) {
-        const rect = canvas.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          const dpr = window.devicePixelRatio || 1;
-          const cw = Math.round(rect.width * dpr);
-          const ch = Math.round(rect.height * dpr);
-          if (canvas.width !== cw || canvas.height !== ch) {
-            canvas.width = cw;
-            canvas.height = ch;
-          }
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.clearRect(0, 0, rect.width, rect.height);
-            markersRef.current = markersRef.current.filter((m) => m.expiresAt > now);
-            for (const m of markersRef.current) {
-              const x = (m.nx / 999) * rect.width;
-              const y = (m.ny / 999) * rect.height;
-              ctx.save();
-              ctx.strokeStyle = "#fbbf24";
-              ctx.lineWidth = 3;
-              if (m.kind === "drag" && m.ntx !== undefined && m.nty !== undefined) {
-                ctx.beginPath();
-                ctx.moveTo(x, y);
-                ctx.lineTo((m.ntx / 999) * rect.width, (m.nty / 999) * rect.height);
-                ctx.stroke();
-              } else {
-                ctx.beginPath();
-                ctx.arc(x, y, 22, 0, Math.PI * 2);
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.arc(x, y, 6, 0, Math.PI * 2);
-                ctx.fillStyle = "rgba(56, 189, 248, 0.7)";
-                ctx.fill();
-              }
-              if (m.label) {
-                ctx.font = "600 11px sans-serif";
-                const text = m.label.slice(0, 32);
-                const w = ctx.measureText(text).width + 12;
-                ctx.fillStyle = "rgba(2, 6, 23, 0.85)";
-                ctx.fillRect(Math.min(x + 12, rect.width - w - 6), Math.max(8, y - 24), w, 20);
-                ctx.fillStyle = "#f8fafc";
-                ctx.fillText(text, Math.min(x + 18, rect.width - w), Math.max(22, y - 10));
-              }
-              ctx.restore();
-            }
-          }
-        }
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      const cw = Math.round(rect.width * dpr);
+      const ch = Math.round(rect.height * dpr);
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
       }
-      raf = requestAnimationFrame(draw);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      markersRef.current = markersRef.current.filter((m) => m.expiresAt > now);
+      if (markersRef.current.length === 0) return;
+
+      // Compute the exact fitted image sub-rectangle inside object-fit: contain.
+      const [imgW, imgH] = frameSizeRef.current;
+      const imgAspect = imgW / Math.max(1, imgH);
+      const boxAspect = rect.width / Math.max(1, rect.height);
+      let drawW = rect.width;
+      let drawH = rect.height;
+      let offX = 0;
+      let offY = 0;
+      if (boxAspect > imgAspect) {
+        drawH = rect.height;
+        drawW = drawH * imgAspect;
+        offX = (rect.width - drawW) / 2;
+      } else {
+        drawW = rect.width;
+        drawH = drawW / imgAspect;
+        offY = (rect.height - drawH) / 2;
+      }
+
+      const toX = (nx: number) => offX + (nx / 999) * Math.max(1, drawW - 1);
+      const toY = (ny: number) => offY + (ny / 999) * Math.max(1, drawH - 1);
+
+      for (const m of markersRef.current) {
+        const x = toX(m.nx);
+        const y = toY(m.ny);
+        ctx.save();
+        ctx.strokeStyle = "#fbbf24";
+        ctx.lineWidth = 3;
+        if (m.kind === "drag" && m.ntx !== undefined && m.nty !== undefined) {
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(toX(m.ntx), toY(m.nty));
+          ctx.stroke();
+        } else if (m.kind === "annotate" && (m.shape === "rect" || m.shape === "highlight")) {
+          const x2 = m.ntx !== undefined ? toX(m.ntx) : x + 80;
+          const y2 = m.nty !== undefined ? toY(m.nty) : y + 40;
+          if (m.shape === "highlight") {
+            ctx.fillStyle = "rgba(251, 191, 36, 0.2)";
+            ctx.fillRect(Math.min(x, x2), Math.min(y, y2), Math.abs(x2 - x), Math.abs(y2 - y));
+          }
+          ctx.strokeRect(Math.min(x, x2), Math.min(y, y2), Math.abs(x2 - x), Math.abs(y2 - y));
+        } else if (m.kind === "annotate" && m.shape === "arrow") {
+          const x2 = m.ntx !== undefined ? toX(m.ntx) : x + 70;
+          const y2 = m.nty !== undefined ? toY(m.nty) : y + 35;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(x, y, m.kind === "annotate" ? 30 : 20, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(x, y, 5, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(56, 189, 248, 0.75)";
+          ctx.fill();
+        }
+        if (m.label) {
+          ctx.font = "600 11px sans-serif";
+          const text = m.label.slice(0, 32);
+          const w = ctx.measureText(text).width + 12;
+          const lx = Math.max(offX + 4, Math.min(x + 12, offX + drawW - w - 6));
+          const ly = Math.max(offY + 8, y - 24);
+          ctx.fillStyle = "rgba(2, 6, 23, 0.85)";
+          ctx.fillRect(lx, ly, w, 20);
+          ctx.fillStyle = "#f8fafc";
+          ctx.fillText(text, lx + 6, ly + 14);
+        }
+        ctx.restore();
+      }
+      if (markersRef.current.length > 0) {
+        rafRef.current = requestAnimationFrame(draw);
+      }
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    rafRef.current = requestAnimationFrame(draw);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -174,6 +231,7 @@ export function HudApp() {
           window.skydiveShell?.pushOverlay(overlayMsg);
           if (overlayMsg.kind === "clear") {
             markersRef.current = [];
+            schedulePreviewDraw();
             return;
           }
           if (overlayMsg.kind === "auto_overlay" && overlayMsg.item) {
@@ -190,7 +248,50 @@ export function HudApp() {
                 label: it.label,
                 expiresAt: performance.now() + Math.max(800, it.ttl_ms || 1500),
               });
+              schedulePreviewDraw();
             }
+            return;
+          }
+          if (overlayMsg.kind === "annotation" && overlayMsg.annotation) {
+            const ann = overlayMsg.annotation;
+            const norm = ann.norm as { x?: number; y?: number; to_x?: number; to_y?: number } | undefined;
+            const [sw, sh] = frameSizeRef.current;
+            const nx =
+              typeof norm?.x === "number"
+                ? norm.x
+                : typeof ann.x === "number"
+                  ? Math.round((ann.x / Math.max(1, sw - 1)) * 999)
+                  : 500;
+            const ny =
+              typeof norm?.y === "number"
+                ? norm.y
+                : typeof ann.y === "number"
+                  ? Math.round((ann.y / Math.max(1, sh - 1)) * 999)
+                  : 500;
+            const ntx =
+              typeof norm?.to_x === "number"
+                ? norm.to_x
+                : typeof ann.to_x === "number"
+                  ? Math.round((ann.to_x / Math.max(1, sw - 1)) * 999)
+                  : undefined;
+            const nty =
+              typeof norm?.to_y === "number"
+                ? norm.to_y
+                : typeof ann.to_y === "number"
+                  ? Math.round((ann.to_y / Math.max(1, sh - 1)) * 999)
+                  : undefined;
+            markersRef.current.push({
+              id: `ann-${performance.now()}-${Math.random()}`,
+              kind: "annotate",
+              shape: String(ann.shape || "circle"),
+              nx,
+              ny,
+              ntx,
+              nty,
+              label: typeof ann.text === "string" ? ann.text : undefined,
+              expiresAt: performance.now() + Math.max(800, Number(ann.ttl_ms || 4000)),
+            });
+            schedulePreviewDraw();
           }
         },
         onFrame: (nextFrame) => {
@@ -268,6 +369,7 @@ export function HudApp() {
   };
 
   const toggleMic = async () => {
+    if (micBusy) return;
     if (micOn) {
       audioRef.current?.stop();
       audioRef.current = null;
@@ -276,28 +378,47 @@ export function HudApp() {
       setMicOn(false);
       return;
     }
-    const pipeline = new VoiceAudioPipeline({
-      onPcmChunk: (chunk) => clientRef.current?.sendAudioChunk(chunk),
-      onLevel: (_lvl, speaking) => {
-        if (speaking) cancelNarration();
-      },
-      onTranscript: (text, isFinal) => {
-        if (isFinal) submitCommand(text, "voice");
-      },
-      onError: (msg) => {
-        setTimeline((prev) => [
-          ...prev.slice(-49),
-          { id: `mic-${Date.now()}`, kind: "error", text: `Mic unavailable: ${msg}`, ts: Date.now() },
-        ]);
-        setMicOn(false);
-      },
-    });
-    audioRef.current = pipeline;
-    await pipeline.start();
-    if (pipeline.active) {
-      setMicOn(true);
-      clientRef.current?.setVoiceState("listening");
+    setMicBusy(true);
+    try {
+      const pipeline = new VoiceAudioPipeline({
+        onPcmChunk: (chunk) => clientRef.current?.sendAudioChunk(chunk),
+        onLevel: (_lvl, speaking) => {
+          if (speaking) cancelNarration();
+        },
+        onTranscript: (text, isFinal) => {
+          if (isFinal) submitCommand(text, "voice");
+        },
+        onError: (msg) => {
+          setTimeline((prev) => [
+            ...prev.slice(-49),
+            { id: `mic-${Date.now()}`, kind: "error", text: `Mic unavailable: ${msg}`, ts: Date.now() },
+          ]);
+          setMicOn(false);
+        },
+      });
+      audioRef.current = pipeline;
+      await pipeline.start();
+      if (pipeline.active) {
+        setMicOn(true);
+        clientRef.current?.setVoiceState("listening");
+      }
+    } finally {
+      setMicBusy(false);
     }
+  };
+
+  const updateToggleSetting = (patch: Record<string, unknown>) => {
+    clientRef.current?.updateSettings(patch).catch((err) => {
+      setTimeline((prev) => [
+        ...prev.slice(-49),
+        {
+          id: `cfg-${Date.now()}`,
+          kind: "error",
+          text: `Settings update failed: ${err instanceof Error ? err.message : String(err)}`,
+          ts: Date.now(),
+        },
+      ]);
+    });
   };
 
   const handleSaveSettings = async () => {
@@ -372,6 +493,7 @@ export function HudApp() {
           type="button"
           className={`tb-btn no-drag ${micOn ? "active" : ""}`}
           onClick={toggleMic}
+          disabled={micBusy}
           title="可选：开启麦克风 PCM16 推流"
         >
           {micOn ? "🎙 开" : "🎙"}
@@ -556,7 +678,7 @@ export function HudApp() {
                 <input
                   type="checkbox"
                   checked={Boolean(settings?.realtime)}
-                  onChange={(e) => clientRef.current?.updateSettings({ realtime: e.target.checked })}
+                  onChange={(e) => updateToggleSetting({ realtime: e.target.checked })}
                 />
                 Realtime 连续推帧与打断
               </label>
@@ -564,7 +686,7 @@ export function HudApp() {
                 <input
                   type="checkbox"
                   checked={Boolean(settings?.auto_overlay)}
-                  onChange={(e) => clientRef.current?.updateSettings({ auto_overlay: e.target.checked })}
+                  onChange={(e) => updateToggleSetting({ auto_overlay: e.target.checked })}
                 />
                 自动动作高亮 Overlay
               </label>
@@ -572,7 +694,7 @@ export function HudApp() {
                 <input
                   type="checkbox"
                   checked={Boolean(settings?.takeover_guard)}
-                  onChange={(e) => clientRef.current?.updateSettings({ takeover_guard: e.target.checked })}
+                  onChange={(e) => updateToggleSetting({ takeover_guard: e.target.checked })}
                 />
                 鼠标接管自动暂停
               </label>

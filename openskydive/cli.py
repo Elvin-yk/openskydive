@@ -276,21 +276,33 @@ async def _run_bench(args: argparse.Namespace) -> int:
     return 0 if summary["successes"] == summary["runs"] else 1
 
 
+def _connectable_host(host: str) -> str:
+    h = (host or "127.0.0.1").strip()
+    if h in {"", "0.0.0.0"}:
+        return "127.0.0.1"
+    if h == "::":
+        return "[::1]"
+    if ":" in h and not h.startswith("["):
+        return f"[{h}]"
+    return h
+
+
 async def _run_gateway(args: argparse.Namespace) -> int:
     from aiohttp import web
     from .gateway import create_gateway_app
 
     settings = load_settings()
-    if args.demo:
+    if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
-    tokens = {args.token.strip()} if getattr(args, "token", None) and args.token.strip() else set()
+    raw_token = (getattr(args, "token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
+    tokens = {raw_token} if raw_token else set()
     app = create_gateway_app(settings, auth_tokens=tokens)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
     await site.start()
-    ws_url = f"ws://{args.host}:{args.port}/gateway/v1/ws"
+    ws_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
     print(f"OpenSkydive Gateway {__version__} listening on {ws_url}")
     print(f"  backend route   : {settings.provider} ({settings.effective_model})")
     print(f"  auth            : {'Bearer token required' if tokens else 'open (local dev)'}")
@@ -316,13 +328,17 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     _apply_overrides(settings, args)
 
     embedded = bool(getattr(args, "embedded_gateway", False))
-    gw_url = (getattr(args, "gateway_url", "") or "").strip()
+    gw_url = (getattr(args, "gateway_url", "") or os.environ.get("OPENSKYDIVE_GATEWAY_URL") or "").strip()
     if not gw_url and embedded:
-        gw_url = f"ws://{args.host}:{args.port}/gateway/v1/ws"
+        gw_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
     if gw_url:
         settings.gateway_url = gw_url
-    if getattr(args, "gateway_token", None):
-        settings.gateway_token = args.gateway_token.strip()
+    elif args.demo:
+        # In --demo without explicit gateway flags, do not inherit a stale persisted gateway_url.
+        settings.gateway_url = ""
+    gw_token = (getattr(args, "gateway_token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
+    if gw_token:
+        settings.gateway_token = gw_token
     if getattr(args, "profile", None):
         settings.gateway_profile = args.profile.strip()
     if getattr(args, "record", False):

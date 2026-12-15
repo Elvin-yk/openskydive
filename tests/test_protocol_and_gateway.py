@@ -580,14 +580,305 @@ def test_deepseek_simulated_realtime_streaming_audio_and_interrupt(tmp_path: Pat
         assert "interrupted" in etypes
         assert "auto_overlay" in etypes
         assert "done" in etypes
-        # Second DeepSeek prompt should reflect streamed frames, audio bytes, and the interruption text.
+        # Second DeepSeek prompt should reflect streamed frames, audio bytes, and the interruption text (deduplicated).
         assert len(seen_requests) >= 2
         second_blocks = seen_requests[-1]["messages"][-1]["content"]
         second_prompt = "".join(b.get("text", "") for b in second_blocks if b.get("type") == "text")
-        assert "interrupt now" in second_prompt
+        assert second_prompt.count("interrupt now and click Notes") == 1
         assert "mic_audio_bytes=640" in second_prompt
         assert "total_frames=" in second_prompt
 
     asyncio.run(scenario())
+
+
+def test_review_fixes_protocol_strictness_and_drag_path():
+    # Corrupt image bytes & spoofed dimensions & invalid prev_frame_seq rejected.
+    img = Image.new("RGB", (1280, 800), color=(10, 20, 30))
+    msg, _ = encode_frame_message(img, session_id="s_1", frame_seq=2, screen_size=(1280, 800))
+
+    with pytest.raises(ProtocolError) as exc:
+        validate_frame_message(dict(msg, data="bm90LWFuLWltYWdl"), expected_session_id="s_1")
+    assert exc.value.code == INVALID_FRAME
+
+    with pytest.raises(ProtocolError) as exc:
+        validate_frame_message(dict(msg, width=640, height=400), expected_session_id="s_1")
+    assert exc.value.code == INVALID_FRAME
+
+    with pytest.raises(ProtocolError) as exc:
+        validate_frame_message(dict(msg, prev_frame_seq=2), expected_session_id="s_1")
+    assert exc.value.code == INVALID_FRAME
+
+    # Whitespace in canonical key rejected.
+    with pytest.raises(ProtocolError) as exc:
+        validate_canonical_key_chord("ctrl+ s")
+    assert exc.value.code == INVALID_ACTION
+
+    # drag.path is preserved and denormalized to pixel space.
+    act = action_norm1000_to_pixel(
+        {"type": "drag", "x": 0, "y": 0, "to_x": 999, "to_y": 999, "path": [[0, 0], [500, 500], [999, 999]]},
+        1280,
+        800,
+    )
+    assert act.path is not None and len(act.path) == 3
+    assert act.path[0] == [0, 0]
+    assert act.path[-1] == [1279, 799]
+
+    # DeepSeek coercion must NOT clamp out-of-range coordinates or accept bools / zero scroll.
+    from openskydive.gateway.deepseek_realtime import _coerce_norm1000_dict
+
+    with pytest.raises(ProtocolError):
+        _coerce_norm1000_dict({"type": "click", "x": 1500, "y": 500})
+    with pytest.raises(ProtocolError):
+        _coerce_norm1000_dict({"type": "click", "x": True, "y": 500})
+    with pytest.raises(ProtocolError):
+        _coerce_norm1000_dict({"type": "scroll", "amount": 0})
+
+
+def test_review_fixes_no_mock_fallback_and_post_action_no_fallback():
+    from openskydive.gateway import build_default_registry
+
+    # Real provider registry must NEVER include demo-mock under auto profile.
+    reg = build_default_registry(Settings(provider="openai", api_key=""), include_mock_fallback=True)
+    auto_candidates = reg.resolve(mode="step", profile="auto")
+    assert all(a.route != "demo-mock" for a in auto_candidates)
+    # Unknown profile must return [] rather than all adapters.
+    assert reg.resolve(mode="step", profile="nonexistent-profile") == []
+
+    # Post-action error must NOT fall back to candidate[1]; must emit turn.failed directly.
+    fallback_opened = []
+
+    class _MidStreamFailAdapter(InferenceAdapter):
+        route = "mid-fail"
+        profiles = ("auto",)
+        priority = 1
+
+        def capabilities(self) -> AdapterCapabilities:
+            return AdapterCapabilities()
+
+        async def open(self, cfg: SessionConfig) -> AdapterSession:
+            class _S(AdapterSession):
+                async def push_frame(self, frame):
+                    return None
+
+                async def push_audio(self, pcm16):
+                    return None
+
+                async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
+                    yield AdapterEvent("action", {"action": {"type": "noop", "text": "step1"}, "thought": "", "message": ""})
+                    yield AdapterEvent("error", {"code": "model_unavailable", "message": "boom", "retryable": True})
+
+                async def cancel(self, turn_id):
+                    return None
+
+                async def close(self):
+                    return None
+
+            return _S()
+
+    class _BackupAdapter(InferenceAdapter):
+        route = "backup"
+        profiles = ("auto",)
+        priority = 2
+
+        def capabilities(self) -> AdapterCapabilities:
+            return AdapterCapabilities()
+
+        async def open(self, cfg: SessionConfig) -> AdapterSession:
+            fallback_opened.append(cfg.session_id)
+            raise AssertionError("Fallback must not be opened after an action was already emitted!")
+
+    async def scenario():
+        r = AdapterRegistry()
+        r.register(_MidStreamFailAdapter())
+        r.register(_BackupAdapter())
+        app = create_gateway_app(registry=r)
+        async with TestServer(app) as srv:
+            url = str(srv.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+            c = GatewayClient(url)
+            await c.connect()
+            await c.create_session(task="test post-action failure")
+            img = Image.new("RGB", (1280, 800), color=(0, 0, 0))
+            seq, _, _ = await c.send_frame(img, screen_size=(1280, 800))
+            await c.request_turn(obs_seq=seq, step=1)
+            seen = []
+            while True:
+                ev = await c.next_event(timeout=5.0)
+                assert ev is not None
+                seen.append(ev["type"])
+                if ev["type"] in {"turn.failed", "turn.completed"}:
+                    break
+            assert "action" in seen
+            assert "turn.failed" in seen
+            assert not fallback_opened
+            await c.close()
+
+    asyncio.run(scenario())
+
+
+def test_review_fixes_session_isolation_expired_cleanup_and_audio_validation():
+    closed_sessions: list[str] = []
+
+    class _TrackingAdapter(InferenceAdapter):
+        route = "track"
+        profiles = ("auto",)
+        priority = 1
+
+        def capabilities(self) -> AdapterCapabilities:
+            return AdapterCapabilities(audio=True, modes=("step", "realtime"))
+
+        async def open(self, cfg: SessionConfig) -> AdapterSession:
+            class _S(AdapterSession):
+                async def push_frame(self, frame):
+                    return None
+
+                async def push_audio(self, pcm16):
+                    return None
+
+                async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
+                    yield AdapterEvent("action", {"action": {"type": "done", "text": "ok"}, "thought": "", "message": ""})
+                    yield AdapterEvent("turn_completed", {"finish_reason": "done", "action_count": 1})
+
+                async def cancel(self, turn_id):
+                    return None
+
+                async def close(self):
+                    closed_sessions.append(cfg.session_id)
+
+            return _S()
+
+    async def scenario():
+        reg = AdapterRegistry()
+        reg.register(_TrackingAdapter())
+        app = create_gateway_app(registry=reg, auth_tokens={"tok-a", "tok-b"}, resume_window_s=0.15)
+        async with TestServer(app) as srv:
+            url = str(srv.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+            c1 = GatewayClient(url, token="tok-a")
+            await c1.connect()
+            created = await c1.create_session(task="private session", mode="realtime", audio=True)
+            sid = created["session_id"]
+
+            # Another client with token-b must NOT hijack sid via direct commands or resume.
+            c2 = GatewayClient(url, token="tok-b")
+            await c2.connect()
+            await c2._send_json({"type": "session.close", "session_id": sid})
+            hijack_err = await c2.next_event(timeout=3.0)
+            assert hijack_err is not None and hijack_err["type"] == "error"
+            assert hijack_err["error"]["code"] == "session_expired"
+            await c2.close()
+
+            c3 = GatewayClient(url, token="tok-b")
+            with pytest.raises(Exception):
+                await c3.connect(resume_session_id=sid, last_event_seq=0)
+
+            # Invalid audio.start sample rate rejected.
+            await c1._send_json({"type": "audio.start", "session_id": sid, "codec": "pcm_s16le", "sample_rate": 48000, "channels": 1})
+            aud_err = await c1.next_event(timeout=3.0)
+            assert aud_err is not None and aud_err["type"] == "error"
+            assert aud_err["error"]["code"] == "unsupported_capability"
+
+            # Disconnect c1 without session.close and wait past resume_window_s -> cleanup must invoke adapter.close().
+            await c1._close_transport()
+            await asyncio.sleep(0.25)
+            c4 = GatewayClient(url, token="tok-a")
+            await c4.connect()
+            await c4.close()
+            assert sid in closed_sessions
+
+    asyncio.run(scenario())
+
+
+def test_review_fixes_deepseek_cached_400_fallback_and_trailing_usage():
+    from aiohttp import web
+    from openskydive.gateway import DeepSeekRealtimeSimAdapter
+
+    async def scenario():
+        request_log: list[bool] = []  # True if image_url present
+
+        async def text_only_deepseek(request: web.Request) -> web.StreamResponse:
+            body = await request.json()
+            has_img = isinstance(body["messages"][-1]["content"], list)
+            request_log.append(has_img)
+            if has_img:
+                return web.json_response({"error": "text-only model"}, status=400)
+            resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            await resp.write(
+                (
+                    "data: "
+                    + json.dumps(
+                        {"choices": [{"delta": {"content": '{"thought":"ok","message":"hi","action":{"type":"done","text":"finished"}}'}}]}
+                    )
+                    + "\n\n"
+                ).encode()
+            )
+            # Trailing usage chunk emitted AFTER done action must still be captured!
+            await resp.write(
+                ("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100}}) + "\n\n").encode()
+            )
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
+
+        ds_app = web.Application()
+        ds_app.router.add_post("/v1/chat/completions", text_only_deepseek)
+        async with TestServer(ds_app) as ds_srv:
+            adapter = DeepSeekRealtimeSimAdapter(
+                model="deepseek-chat",
+                base_url=str(ds_srv.make_url("/v1")),
+                api_key="sk-test",
+            )
+            sess = await adapter.open(SessionConfig(session_id="s_cache", mode="realtime", task="test"))
+            img = Image.new("RGB", (1280, 800), color=(1, 2, 3))
+            msg, _ = encode_frame_message(img, session_id="s_cache", frame_seq=1, screen_size=(1280, 800))
+            pkt = validate_frame_message(msg, expected_session_id="s_cache")
+            req1 = TurnRequest(session_id="s_cache", turn_id="t1", obs_seq=1, step=1, frame=pkt)
+            evs1 = [ev async for ev in sess.infer(req1)]
+            assert any(e.kind == "usage" and e.data["total_tokens"] == 100 for e in evs1)
+
+            # Turn 2 must reuse cached text-only mode immediately (zero image_url 400 probes!).
+            before = len(request_log)
+            req2 = TurnRequest(session_id="s_cache", turn_id="t2", obs_seq=1, step=2, frame=pkt)
+            evs2 = [ev async for ev in sess.infer(req2)]
+            assert any(e.kind == "turn_completed" for e in evs2)
+            assert request_log[before:] == [False]
+            await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_review_fixes_gateway_settings_redaction_and_token_masking(tmp_path: Path):
+    from openskydive.server import create_app
+
+    async def scenario():
+        settings = Settings(
+            provider="openai",
+            model="gpt-4.1",
+            api_key="sk-secret",
+            gateway_url="ws://127.0.0.1:8780/gateway/v1/ws",
+            gateway_token="gw-secret-token",
+        )
+        runtime = VirtualRuntime()
+        store = Store(tmp_path / "mask.db")
+        app = create_app(settings, runtime=runtime, store=store, persist_settings=False)
+        async with TestServer(app) as srv:
+            async with TestClient(srv) as http:
+                r = await http.get("/api/settings")
+                data = await r.json()
+                assert data["provider"] == "gateway"
+                assert data["effective_model"] == ""
+                assert data["gateway_token"] == ""
+                assert data["has_gateway_token"] is True
+
+                # Echoing masked/empty gateway_token must NOT wipe the stored token.
+                r2 = await http.put("/api/settings", json={"gateway_token": "", "policy": "strict"})
+                assert r2.status == 200
+                assert settings.gateway_token == "gw-secret-token"
+
+                r3 = await http.put("/api/settings", json={"clear_gateway_token": True})
+                assert r3.status == 200
+                assert settings.gateway_token == ""
+
+    asyncio.run(scenario())
+
 
 

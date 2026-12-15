@@ -145,6 +145,7 @@ class AgentEngine:
         self._active_turn_id: str | None = None
         self._recorder: TrajectoryRecorder | None = None
         self._last_frame_seq: int | None = None
+        self._last_recorded_frame_seq: int | None = None
         self._last_frame_rel: str | None = None
         self._prev_frame_rel: str | None = None
         self._safety: TwoTierSafety | None = None
@@ -233,6 +234,7 @@ class AgentEngine:
         self._prev_frame = None
         self._active_turn_id = None
         self._last_frame_seq = None
+        self._last_recorded_frame_seq = None
         self._last_frame_rel = None
         self._prev_frame_rel = None
         self._recorder = None
@@ -353,12 +355,14 @@ class AgentEngine:
                 if content:
                     self.store.add_memory(content)
                     await self._emit("memory", {"text": content, "action": "added"})
-        self.session.corrections.append(text)
         if self._gateway is not None and self._gateway.connected:
+            # In gateway mode send once via user.message (avoid duplicating into turn.request.user_messages).
             try:
                 await self._gateway.send_user_message(text)
             except Exception:  # noqa: BLE001
-                pass
+                self.session.corrections.append(text)
+        else:
+            self.session.corrections.append(text)
         if self.state == "waiting_user":
             self._ask_event.set()
         return True
@@ -467,7 +471,7 @@ class AgentEngine:
             )
             if self._recorder is not None:
                 try:
-                    rec_path = self._recorder.finish(session.status)
+                    rec_path = await asyncio.to_thread(self._recorder.finish, session.status)
                     await self._emit(
                         "recording_saved",
                         {
@@ -528,20 +532,26 @@ class AgentEngine:
         executed_action_ids: set[str] = set()
         last_action_done_ms = 0
         frame_send_lock = asyncio.Lock()
+        pump_allowed = asyncio.Event()
         pump_task: asyncio.Task | None = None
+        stale_retries = 0
 
         async def _realtime_frame_pump() -> None:
-            """Continuously stream screen frames while realtime mode is active."""
+            """Continuously stream screen frames while realtime mode is active and safe."""
             max_fps = max(1, int(negotiated_caps.get("max_fps") or 4))
             target_fps = max(1, min(max_fps, int(self.settings.fps or 2)))
             interval = 1.0 / float(target_fps)
-            while not self._cancel.is_set() and gateway.connected:
+            while not self._cancel.is_set():
                 await asyncio.sleep(interval)
                 if self._cancel.is_set() or not gateway.connected:
-                    break
+                    continue
+                if not pump_allowed.is_set() or self.state in {"waiting_confirmation", "waiting_user"}:
+                    continue
                 if frame_send_lock.locked():
                     continue
                 async with frame_send_lock:
+                    if not pump_allowed.is_set() or not gateway.connected:
+                        continue
                     try:
                         t0 = time.perf_counter()
                         img = await self.runtime.capture()
@@ -549,7 +559,7 @@ class AgentEngine:
                         seq, _, _ = await gateway.send_frame(
                             img,
                             screen_size=self.runtime.size,
-                            capture_ts_ms=now_ms(),
+                            capture_ts_ms=max(now_ms(), last_action_done_ms + 1),
                             telemetry={"capture_ms": cap_ms, "stream": True},
                         )
                         self._last_frame_seq = seq
@@ -575,7 +585,9 @@ class AgentEngine:
                     )
                     return "error"
 
-                # Protocol vision.v1 §1.4: capture fresh observation AFTER previous action result.
+                # Pause background pump across observation capture -> turn.request -> turn.started
+                # so the 2-frame gateway ring buffer never evicts obs_seq or prev_frame mid-handoff.
+                pump_allowed.clear()
                 async with frame_send_lock:
                     t_cap0 = time.perf_counter()
                     frame = await self.runtime.capture()
@@ -596,8 +608,22 @@ class AgentEngine:
                     )
                     self._prev_frame_rel = self._last_frame_rel
                     self._last_frame_seq = obs_seq
+                    self._last_recorded_frame_seq = obs_seq
                     if self._recorder is not None:
                         self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, obs_seq, raw_jpeg)
+
+                    corrections = list(session.corrections)
+                    session.corrections.clear()
+                    turn_id = await gateway.request_turn(
+                        obs_seq=obs_seq,
+                        step=session.step + 1,
+                        include_prev=self.settings.temporal_context,
+                        history=list(session.history[-18:]),
+                        user_messages=corrections,
+                        memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
+                        metadata=meta,
+                    )
+                    self._active_turn_id = turn_id
 
                 await self._emit(
                     "observation",
@@ -611,25 +637,30 @@ class AgentEngine:
                     },
                 )
 
-                corrections = list(session.corrections)
-                session.corrections.clear()
-                turn_id = await gateway.request_turn(
-                    obs_seq=obs_seq,
-                    step=session.step + 1,
-                    include_prev=self.settings.temporal_context,
-                    history=list(session.history[-18:]),
-                    user_messages=corrections,
-                    memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
-                    metadata=meta,
+                turn_outcome = await self._consume_gateway_turn(
+                    session,
+                    gateway,
+                    turn_id,
+                    executed_action_ids,
+                    pump_allowed=pump_allowed,
                 )
-                self._active_turn_id = turn_id
-
-                turn_outcome = await self._consume_gateway_turn(session, gateway, turn_id, executed_action_ids)
+                pump_allowed.clear()
                 last_action_done_ms = now_ms()
                 self._active_turn_id = None
+                if turn_outcome == "stale_observation":
+                    stale_retries += 1
+                    if stale_retries <= 3:
+                        continue
+                    await self._emit(
+                        "error",
+                        {"message": "Repeated stale_observation from gateway.", "code": "stale_observation"},
+                    )
+                    return "error"
+                stale_retries = 0
                 if turn_outcome in {"done", "stopped", "error"}:
                     return turn_outcome
         finally:
+            pump_allowed.clear()
             if pump_task is not None and not pump_task.done():
                 pump_task.cancel()
                 try:
@@ -643,6 +674,9 @@ class AgentEngine:
         gateway: GatewayClient,
         turn_id: str,
         executed_action_ids: set[str],
+        *,
+        pump_allowed: asyncio.Event | None = None,
+        idle_timeout_s: float = 90.0,
     ) -> str:
         baseline: tuple[int, int] | None = None
         if self.settings.takeover_guard and self.runtime.mode == "real":
@@ -656,6 +690,8 @@ class AgentEngine:
         got_first_event = False
         outcome = "continue"
         pending_stop_turn = False
+        last_event_at = time.monotonic()
+        reconnect_attempts = 0
 
         while True:
             if self._cancel.is_set():
@@ -690,17 +726,46 @@ class AgentEngine:
             try:
                 ev = await gateway.next_event(timeout=0.05)
             except asyncio.TimeoutError:
+                if time.monotonic() - last_event_at > idle_timeout_s:
+                    await gateway.cancel_turn(turn_id, reason="timeout")
+                    await self._emit(
+                        "error",
+                        {"message": f"Gateway turn '{turn_id}' timed out after {int(idle_timeout_s)}s.", "code": "timeout"},
+                    )
+                    return "error"
                 continue
 
             if ev is None:
+                # Attempt bounded reconnect & event_seq resume before failing the session.
+                if not self._cancel.is_set() and reconnect_attempts < 2:
+                    reconnect_attempts += 1
+                    try:
+                        resumed = await gateway.reconnect_and_resume()
+                        if resumed.get("type") == "welcome.resume":
+                            last_event_at = time.monotonic()
+                            continue
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("gateway reconnect attempt %d failed: %s", reconnect_attempts, exc)
                 raise GatewayConnectionError("Gateway connection closed mid-turn")
 
+            last_event_at = time.monotonic()
             etype = ev.get("type")
+            if etype == "transport.closed":
+                continue
+            if etype == "route.changed":
+                gateway.route = ev.get("route") or gateway.route
+                if isinstance(ev.get("capabilities"), dict):
+                    gateway.session_capabilities = dict(ev["capabilities"])
+                await self._emit("gateway_session", {"route": gateway.route, "capabilities": gateway.session_capabilities})
+                continue
+
             ev_turn = ev.get("turn_id")
             if ev_turn and ev_turn != turn_id:
                 continue
 
             if etype == "turn.started":
+                if pump_allowed is not None:
+                    pump_allowed.set()
                 continue
 
             got_first_event = True
@@ -742,6 +807,8 @@ class AgentEngine:
 
             if etype == "turn.failed":
                 err = ev.get("error") or {}
+                if err.get("code") == "stale_observation":
+                    return "stale_observation"
                 await self._emit(
                     "error",
                     {
@@ -753,6 +820,8 @@ class AgentEngine:
 
             if etype == "error":
                 err = ev.get("error") or {}
+                if err.get("code") == "stale_observation":
+                    return "stale_observation"
                 await self._emit(
                     "error",
                     {
@@ -796,10 +865,11 @@ class AgentEngine:
                     if res_outcome == "stopped":
                         await gateway.cancel_turn(turn_id, reason=self.stop_reason or "user")
                         return "stopped"
-                elif res_outcome == "replan":
+                elif res_outcome in {"safety_denied", "replan"}:
                     outcome = "replan"
                     pending_stop_turn = True
-                    await gateway.cancel_turn(turn_id, reason="safety_denied")
+                    cancel_reason = "safety_denied" if res_outcome == "safety_denied" else "ask_replan"
+                    await gateway.cancel_turn(turn_id, reason=cancel_reason)
                     return "replan"
 
     async def _loop(self, session: SessionInfo) -> str:
@@ -952,8 +1022,8 @@ class AgentEngine:
             for obj_text in objects:
                 for p in self._parse_objects(obj_text, ctx):
                     outcome = await self._handle_plan(session, ctx, p)
-                    if outcome in {"done", "stopped", "replan"}:
-                        return outcome
+                    if outcome in {"done", "stopped", "replan", "safety_denied"}:
+                        return "replan" if outcome == "safety_denied" else outcome
             return "continue"
 
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
@@ -1035,8 +1105,8 @@ class AgentEngine:
                         for p in self._parse_objects(obj_text, ctx, parse_errors):
                             had_valid = True
                             outcome = await self._handle_plan(session, ctx, p)
-                            if outcome in {"done", "stopped", "replan"}:
-                                return outcome
+                            if outcome in {"done", "stopped", "replan", "safety_denied"}:
+                                return "replan" if outcome == "safety_denied" else outcome
                     if not had_valid:
                         if parse_errors:
                             raise ProviderError(
@@ -1060,8 +1130,8 @@ class AgentEngine:
                     for p in self._parse_objects(obj_text, ctx, parse_errors):
                         had_valid = True
                         outcome = await self._handle_plan(session, ctx, p)
-                        if outcome in {"done", "stopped", "replan"}:
-                            return outcome
+                        if outcome in {"done", "stopped", "replan", "safety_denied"}:
+                            return "replan" if outcome == "safety_denied" else outcome
         finally:
             if self._stream_task is producer:
                 self._stream_task = None
@@ -1223,9 +1293,10 @@ class AgentEngine:
                 detail=summary,
             )
             if self._recorder is not None:
-                self._recorder.record_step(
+                await asyncio.to_thread(
+                    self._recorder.record_step,
                     step=step_no,
-                    frame_seq=self._last_frame_seq,
+                    frame_seq=self._last_recorded_frame_seq or self._last_frame_seq,
                     frame_rel=self._last_frame_rel,
                     prev_frame_rel=self._prev_frame_rel,
                     action_norm1000=canonical_action,
@@ -1318,9 +1389,10 @@ class AgentEngine:
                 denied=True,
             )
             if self._recorder is not None:
-                self._recorder.record_step(
+                await asyncio.to_thread(
+                    self._recorder.record_step,
                     step=step_no,
-                    frame_seq=self._last_frame_seq,
+                    frame_seq=self._last_recorded_frame_seq or self._last_frame_seq,
                     frame_rel=self._last_frame_rel,
                     prev_frame_rel=self._prev_frame_rel,
                     action_norm1000=canonical_action,
@@ -1331,7 +1403,7 @@ class AgentEngine:
                     safety=safety_summary,
                 )
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message})
-            return "replan"
+            return "safety_denied"
 
         if verdict.decision == "confirm":
             approved = await self._ask_confirmation(session, step_no, action, verdict, plan, trace)
@@ -1359,9 +1431,10 @@ class AgentEngine:
                     denied=True,
                 )
                 if self._recorder is not None:
-                    self._recorder.record_step(
+                    await asyncio.to_thread(
+                        self._recorder.record_step,
                         step=step_no,
-                        frame_seq=self._last_frame_seq,
+                        frame_seq=self._last_recorded_frame_seq or self._last_frame_seq,
                         frame_rel=self._last_frame_rel,
                         prev_frame_rel=self._prev_frame_rel,
                         action_norm1000=canonical_action,
@@ -1372,7 +1445,7 @@ class AgentEngine:
                         safety=safety_summary,
                     )
                 await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
-                return "replan"
+                return "safety_denied"
 
         # ---- Auto-derived overlay -----------------------------------------
         await self._emit_auto_overlay(step_no, action, canonical_action)
@@ -1380,7 +1453,8 @@ class AgentEngine:
         # ---- Execute ------------------------------------------------------
         started = time.perf_counter()
         if action.type == "wait":
-            cancelled = await self.runtime.sleep_interruptible(action.duration_ms or 500, self._cancel.is_set)
+            wait_ms = action.duration_ms if action.duration_ms is not None else 500
+            cancelled = await self.runtime.sleep_interruptible(wait_ms, self._cancel.is_set)
             result = ActionResult(ok=not cancelled, detail="Waited." if not cancelled else "Interrupted while waiting.", cancelled=cancelled)
         else:
             try:
@@ -1402,9 +1476,10 @@ class AgentEngine:
             latency_ms=latency_ms,
         )
         if self._recorder is not None:
-            self._recorder.record_step(
+            await asyncio.to_thread(
+                self._recorder.record_step,
                 step=step_no,
-                frame_seq=self._last_frame_seq,
+                frame_seq=self._last_recorded_frame_seq or self._last_frame_seq,
                 frame_rel=self._last_frame_rel,
                 prev_frame_rel=self._prev_frame_rel,
                 action_norm1000=canonical_action,

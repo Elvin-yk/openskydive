@@ -125,6 +125,7 @@ export class DaemonClient {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       this.handlers.onConnectionChange(false);
       if (!this.destroyed) {
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), 1400);
@@ -190,12 +191,13 @@ export class DaemonClient {
 
     if (etype === "state") {
       const st = String(data.state || "idle") as DaemonStatus["state"];
-      this.handlers.onStatusPatch({
+      const patch: Partial<DaemonStatus> = {
         state: st,
         active: st !== "idle",
-        session_id: (data.session_id as string) ?? undefined,
-        task: (data.task as string) ?? undefined,
-      });
+      };
+      if (typeof data.session_id === "string") patch.session_id = data.session_id;
+      if (typeof data.task === "string") patch.task = data.task;
+      this.handlers.onStatusPatch(patch);
       if (st === "idle") {
         this.handlers.onConfirmRequest(null);
       }

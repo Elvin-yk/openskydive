@@ -23,11 +23,12 @@ function mapCoord(
   srcExtent: number,
   dstExtent: number,
 ): number {
+  const maxDst = Math.max(1, dstExtent - 1);
   if (typeof normVal === "number") {
-    return (normVal / 999) * dstExtent;
+    return (normVal / 999) * maxDst;
   }
-  if (typeof pxVal === "number" && srcExtent > 0) {
-    return (pxVal / srcExtent) * dstExtent;
+  if (typeof pxVal === "number" && srcExtent > 1) {
+    return (pxVal / (srcExtent - 1)) * maxDst;
   }
   return dstExtent / 2;
 }

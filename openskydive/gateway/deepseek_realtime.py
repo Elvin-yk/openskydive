@@ -1,18 +1,19 @@
-"""DeepSeek simulated full-duplex realtime adapter (openskydive.gateway.v1).
+"""DeepSeek multimodal / simulated full-duplex realtime adapter (openskydive.gateway.v1).
 
 Purpose
 -------
-DeepSeek's chat models (e.g. ``deepseek-chat``) are text-only and reject
-``image_url`` payloads. This adapter lets you test the **entire** OpenSkydive
-realtime client stack right now (continuous 1-4 FPS ``frame`` video streaming,
-binary PCM16 audio streaming, mid-task ``user.message`` interruption, norm1000
-streaming actions, auto-overlay, safety gating, and trajectory recording) using
-a real DeepSeek endpoint before swapping in an Omni/VLA checkpoint.
+Supports both native multimodal DeepSeek endpoints (e.g. ``deepseek-flash``)
+and text-only DeepSeek endpoints (e.g. ``deepseek-chat``) behind the unified
+``openskydive.gateway.v1`` realtime interface:
 
-It accepts continuous frames + PCM16 audio in memory, summarizes stream
-telemetry (fps, pixel delta vs. previous frame, audio activity, active window /
-virtual desktop layout) into a compact text observation, and streams
-``openskydive.actions.v2`` (norm1000) actions directly from DeepSeek SSE.
+* Accepts continuous 1–10 FPS ``frame`` streams and binary PCM16 audio streams
+  in memory (zero disk persistence).
+* Sends current (+ optional previous) desktop frames via OpenAI-compatible
+  ``image_url`` blocks by default; if an endpoint rejects images or
+  ``response_format`` with HTTP 400/422, caches the discovered capability on
+  the session and falls back cleanly without repeating failed probes.
+* Strictly enforces ``openskydive.actions.v2`` ``norm1000`` bounds (rejecting
+  out-of-range, non-finite, or boolean coordinates rather than silently clamping).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from ..actions import TYPE_ALIASES, _extract_json_object
 from ..agent import scan_json_objects
 from ..protocol import (
     COORDINATE_SPACE,
+    INVALID_ACTION,
     MODEL_UNAVAILABLE,
     RATE_LIMITED,
     TERMINAL_ACTION_TYPES,
@@ -168,18 +170,20 @@ async def _iter_json_events(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple
                 if pending_data:
                     joined = "\n".join(pending_data)
                     pending_data.clear()
-                    obj = _parse_candidate(joined)
-                    yield obj, joined
+                    yield _parse_candidate(joined), joined
                 continue
             if stripped.startswith(":"):
                 continue
             if stripped.startswith("data:"):
                 payload = stripped[5:].strip()
                 if payload == "[DONE]":
+                    if pending_data:
+                        joined = "\n".join(pending_data)
+                        pending_data.clear()
+                        yield _parse_candidate(joined), joined
                     return
                 obj = _parse_candidate(payload)
                 if obj is not None:
-                    # Single-line SSE JSON (works even if proxy omits blank separator lines).
                     if pending_data:
                         prev = "\n".join(pending_data)
                         pending_data.clear()
@@ -189,14 +193,25 @@ async def _iter_json_events(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple
                     yield obj, payload
                 else:
                     pending_data.append(payload)
+                    joined = "\n".join(pending_data)
+                    combined = _parse_candidate(joined)
+                    if combined is not None:
+                        pending_data.clear()
+                        yield combined, joined
                 continue
-            # Also tolerate NDJSON or raw JSON lines without `data:` prefix.
-            if stripped.startswith("{"):
-                obj = _parse_candidate(stripped)
-                if obj is not None:
-                    yield obj, stripped
-                else:
-                    pending_data.append(stripped)
+            # Support NDJSON and multi-line pretty-printed raw JSON bodies.
+            if stripped.startswith("{") or pending_data:
+                if not pending_data:
+                    obj = _parse_candidate(stripped)
+                    if obj is not None:
+                        yield obj, stripped
+                        continue
+                pending_data.append(stripped)
+                joined = "\n".join(pending_data)
+                combined = _parse_candidate(joined)
+                if combined is not None:
+                    pending_data.clear()
+                    yield combined, joined
 
     tail = (buf + decoder.decode(b"", final=True)).strip()
     if tail:
@@ -204,7 +219,7 @@ async def _iter_json_events(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple
             tail = tail[5:].strip()
         if tail and tail != "[DONE]":
             obj = _parse_candidate(tail)
-            if obj is not None:
+            if obj is not None and not pending_data:
                 yield obj, tail
             else:
                 pending_data.append(tail)
@@ -214,8 +229,30 @@ async def _iter_json_events(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple
         yield _parse_candidate(joined), joined
 
 
+def _strict_int_no_clamp(val: Any, field_name: str) -> int:
+    """Parse an integer or finite numeric string without clamping or accepting booleans."""
+    if isinstance(val, bool):
+        raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' cannot be boolean")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        if not math.isfinite(val):
+            raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be finite")
+        return int(round(val))
+    if isinstance(val, str):
+        s = val.strip()
+        try:
+            f = float(s)
+        except ValueError as exc:
+            raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be numeric, got {val!r}") from exc
+        if not math.isfinite(f):
+            raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be finite")
+        return int(round(f))
+    raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be an integer, got {type(val).__name__}")
+
+
 def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
-    """Leniently clean common LLM slips before strict norm1000 validation."""
+    """Normalize aliases/stringified numbers without clamping out-of-range coordinates."""
     cleaned = {str(k).strip().lower(): v for k, v in raw.items()}
     raw_type = str(cleaned.get("type") or cleaned.get("action_type") or "").strip().lower().replace(" ", "_")
     raw_type = TYPE_ALIASES.get(raw_type, raw_type)
@@ -230,14 +267,15 @@ def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
 
     for coord_key in ("x", "y", "to_x", "to_y"):
         if coord_key in cleaned and cleaned[coord_key] is not None:
-            val = cleaned[coord_key]
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
-                cleaned[coord_key] = max(0, min(999, int(round(val))))
-            elif isinstance(val, str):
-                try:
-                    cleaned[coord_key] = max(0, min(999, int(round(float(val.strip())))))
-                except ValueError:
-                    pass
+            cleaned[coord_key] = _strict_int_no_clamp(cleaned[coord_key], coord_key)
+
+    if raw_type == "drag" and isinstance(cleaned.get("path"), list):
+        cleaned["path"] = [
+            [_strict_int_no_clamp(pt[0], "path.x"), _strict_int_no_clamp(pt[1], "path.y")]
+            if isinstance(pt, (list, tuple)) and len(pt) == 2
+            else pt
+            for pt in cleaned["path"]
+        ]
 
     if raw_type == "key" and cleaned.get("keys"):
         keys = cleaned["keys"]
@@ -246,23 +284,13 @@ def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
         cleaned["keys"] = canonicalize_key_chord(str(keys))
 
     if raw_type == "scroll" and cleaned.get("amount") is not None:
-        try:
-            amt = int(round(float(cleaned["amount"])))
-            cleaned["amount"] = max(-50, min(50, amt or 3))
-        except (TypeError, ValueError):
-            pass
+        cleaned["amount"] = _strict_int_no_clamp(cleaned["amount"], "amount")
 
     if raw_type == "wait" and cleaned.get("duration_ms") is not None:
-        try:
-            cleaned["duration_ms"] = max(0, min(30000, int(round(float(cleaned["duration_ms"])))))
-        except (TypeError, ValueError):
-            pass
+        cleaned["duration_ms"] = _strict_int_no_clamp(cleaned["duration_ms"], "duration_ms")
 
     if raw_type == "annotate" and cleaned.get("ttl_ms") is not None:
-        try:
-            cleaned["ttl_ms"] = max(500, min(60000, int(round(float(cleaned["ttl_ms"])))))
-        except (TypeError, ValueError):
-            pass
+        cleaned["ttl_ms"] = _strict_int_no_clamp(cleaned["ttl_ms"], "ttl_ms")
 
     return validate_norm1000_action(cleaned)
 
@@ -312,8 +340,12 @@ class _DeepSeekRealtimeSession(AdapterSession):
         self.timeout_s = timeout_s
 
         self._http: aiohttp.ClientSession | None = None
-        self._cancelled_turns: set[str] = set()
+        self._cancelled_turns: deque[str] = deque(maxlen=128)
+        self._active_turn_id: str | None = None
         self._active_resp: aiohttp.ClientResponse | None = None
+
+        # Cached endpoint capabilities discovered on the first turn (avoid repeating 400/422 probes).
+        self._cached_mode: tuple[bool, bool, bool] | None = None  # (with_images, with_json_mode, with_stream_opts)
 
         # Continuous media stream state (memory-only, zero disk persistence).
         self._frames_received: int = 0
@@ -380,7 +412,6 @@ class _DeepSeekRealtimeSession(AdapterSession):
         if meta.get("active_app"):
             lines.append(f"Active app: {meta['active_app']}")
 
-        # In virtual demo mode, convert target rects to norm1000 so DeepSeek can click accurately!
         targets = meta.get("targets")
         if isinstance(targets, dict) and targets:
             w, h = max(1, frame.screen_width - 1), max(1, frame.screen_height - 1)
@@ -421,7 +452,6 @@ class _DeepSeekRealtimeSession(AdapterSession):
         return "\n".join(lines)
 
     def _build_vision_content(self, req: TurnRequest, user_text: str) -> list[dict[str, Any]]:
-        """Build OpenAI-compatible multimodal content blocks with current (+ optional previous) frame."""
         blocks: list[dict[str, Any]] = []
         if req.include_prev and req.prev_frame is not None:
             prev_mime = req.prev_frame.mime or "image/jpeg"
@@ -462,7 +492,8 @@ class _DeepSeekRealtimeSession(AdapterSession):
         is_reasoner = "reasoner" in self.model.lower() or "r1" in self.model.lower()
         max_tokens = 2048 if is_reasoner else 1024
 
-        def _make_payload(*, with_images: bool, with_json_mode: bool, with_stream_opts: bool) -> dict[str, Any]:
+        def _make_payload(mode_tuple: tuple[bool, bool, bool]) -> dict[str, Any]:
+            with_images, with_json_mode, with_stream_opts = mode_tuple
             p: dict[str, Any] = {
                 "model": self.model,
                 "stream": True,
@@ -480,13 +511,16 @@ class _DeepSeekRealtimeSession(AdapterSession):
                 p["stream_options"] = {"include_usage": True}
             return p
 
-        # Prefer native multimodal vision input (e.g. deepseek-flash), auto-falling back to text-only on HTTP 400.
-        attempt_payloads = [
-            _make_payload(with_images=True, with_json_mode=True, with_stream_opts=True),
-            _make_payload(with_images=True, with_json_mode=False, with_stream_opts=False),
-            _make_payload(with_images=False, with_json_mode=True, with_stream_opts=True),
-            _make_payload(with_images=False, with_json_mode=False, with_stream_opts=False),
+        all_modes: list[tuple[bool, bool, bool]] = [
+            (True, True, True),
+            (True, False, False),
+            (False, True, True),
+            (False, False, False),
         ]
+        if self._cached_mode is not None:
+            candidate_modes = [self._cached_mode] + [m for m in all_modes if m != self._cached_mode]
+        else:
+            candidate_modes = all_modes
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -541,14 +575,23 @@ class _DeepSeekRealtimeSession(AdapterSession):
                         finish_reason = "noop"
             return out
 
+        self._active_turn_id = req.turn_id
         try:
-            for attempt_idx, payload in enumerate(attempt_payloads):
+            for attempt_idx, mode_tuple in enumerate(candidate_modes):
+                if req.turn_id in self._cancelled_turns:
+                    raise asyncio.CancelledError()
+                payload = _make_payload(mode_tuple)
                 async with http.post(url, json=payload, headers=headers) as resp:
                     self._active_resp = resp
                     resp_ctype = resp.headers.get("Content-Type", "")
-                    if resp.status == 400 and attempt_idx + 1 < len(attempt_payloads):
+                    if resp.status in {400, 422} and attempt_idx + 1 < len(candidate_modes):
                         err_txt = (await resp.text())[:200]
-                        logger.info("DeepSeek attempt %d got 400 (%s); falling back", attempt_idx + 1, err_txt)
+                        logger.info(
+                            "DeepSeek mode %s got HTTP %d (%s); falling back",
+                            mode_tuple,
+                            resp.status,
+                            err_txt,
+                        )
                         continue
                     if resp.status >= 400:
                         body = (await resp.text())[:300]
@@ -564,9 +607,12 @@ class _DeepSeekRealtimeSession(AdapterSession):
                         )
                         return
 
+                    # Cache first accepted request shape to avoid repeated 400/422 probes.
+                    self._cached_mode = mode_tuple
+
                     async for event, raw_line in _iter_json_events(resp):
                         if req.turn_id in self._cancelled_turns:
-                            return
+                            raise asyncio.CancelledError()
                         raw_event_count += 1
                         if len(raw_samples) < 3 and raw_line:
                             raw_samples.append(raw_line[:180])
@@ -578,6 +624,9 @@ class _DeepSeekRealtimeSession(AdapterSession):
                             ct = int(u.get("completion_tokens") or 0)
                             tt = int(u.get("total_tokens") or (pt + ct))
                             usage_payload = {"input_tokens": pt, "output_tokens": ct, "total_tokens": tt}
+                        if terminated:
+                            # Drain trailing events so the final usage chunk is captured.
+                            continue
                         choices = event.get("choices") or []
                         if not choices:
                             continue
@@ -594,12 +643,12 @@ class _DeepSeekRealtimeSession(AdapterSession):
                         if objects:
                             for ev in _drain_objects(objects):
                                 yield ev
-                            if terminated:
-                                break
                 break
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
+            if req.turn_id in self._cancelled_turns:
+                raise asyncio.CancelledError() from exc
             yield AdapterEvent(
                 "error",
                 {
@@ -610,10 +659,12 @@ class _DeepSeekRealtimeSession(AdapterSession):
             )
             return
         finally:
-            self._active_resp = None
+            if self._active_turn_id == req.turn_id:
+                self._active_turn_id = None
+                self._active_resp = None
 
         if req.turn_id in self._cancelled_turns:
-            return
+            raise asyncio.CancelledError()
 
         if not terminated:
             tail, _ = scan_json_objects(buffer, scan_pos)
@@ -648,10 +699,12 @@ class _DeepSeekRealtimeSession(AdapterSession):
         yield AdapterEvent("turn_completed", {"finish_reason": finish_reason, "action_count": action_count})
 
     async def cancel(self, turn_id: str) -> None:
-        self._cancelled_turns.add(turn_id)
-        resp = self._active_resp
-        if resp is not None and not resp.closed:
-            resp.close()
+        if turn_id:
+            self._cancelled_turns.append(turn_id)
+        if turn_id and turn_id == self._active_turn_id:
+            resp = self._active_resp
+            if resp is not None and not resp.closed:
+                resp.close()
 
     async def close(self) -> None:
         if self._http is not None and not self._http.closed:
@@ -660,7 +713,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
 
 
 class DeepSeekRealtimeSimAdapter(InferenceAdapter):
-    """Simulates a full-duplex realtime Omni backend using DeepSeek streaming chat."""
+    """Multimodal / simulated full-duplex realtime adapter backed by DeepSeek SSE."""
 
     def __init__(
         self,

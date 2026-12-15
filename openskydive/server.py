@@ -240,11 +240,13 @@ def create_app(
                     "Access-Control-Allow-Origin": origin,
                     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
                     "Access-Control-Allow-Headers": "Content-Type, Authorization",
+                    "Vary": "Origin",
                 },
             )
         resp = await handler(request)
         if origin and isinstance(resp, web.StreamResponse) and not isinstance(resp, web.WebSocketResponse):
             resp.headers["Access-Control-Allow-Origin"] = origin
+            resp.headers["Vary"] = "Origin"
         return resp
 
     app = web.Application(client_max_size=16 * 1024 * 1024, middlewares=[origin_guard])
@@ -264,7 +266,7 @@ def create_app(
         return {
             "version": __version__,
             "status": engine.status(),
-            "settings": settings.public_dict(),
+            "settings": settings.public_dict(gateway_mode=engine.using_gateway),
             "runtime": _public_runtime_info(runtime),
             "session": session_payload,
             "sessions": store.list_sessions(24),
@@ -285,7 +287,7 @@ def create_app(
                 "version": __version__,
                 "status": engine.status(),
                 "runtime": _public_runtime_info(runtime),
-                "settings": settings.public_dict(),
+                "settings": settings.public_dict(gateway_mode=engine.using_gateway),
                 "usage_total": store.total_usage(),
                 "perf": {k: round(v, 2) for k, v in ctx.perf.items()},
                 "streaming": ctx.stream.snapshot(),
@@ -294,14 +296,14 @@ def create_app(
         )
 
     async def api_settings_get(request: web.Request) -> web.Response:
-        return web.json_response(settings.public_dict())
+        return web.json_response(settings.public_dict(gateway_mode=engine.using_gateway))
 
     async def api_settings_put(request: web.Request) -> web.Response:
         patch, err = await _read_json_object(request)
         if err is not None:
             return err
         assert patch is not None
-        for key in ("api_key", "l2_api_key"):
+        for key in ("api_key", "l2_api_key", "gateway_token"):
             secret = patch.get(key)
             if key in patch and (
                 secret is None
@@ -312,10 +314,12 @@ def create_app(
             settings.api_key = ""
         if _parse_bool(patch.pop("clear_l2_api_key", False)):
             settings.l2_api_key = ""
+        if _parse_bool(patch.pop("clear_gateway_token", False)):
+            settings.gateway_token = ""
         settings.update(patch)
         if persist_settings:
             save_settings(settings)
-        data = settings.public_dict()
+        data = settings.public_dict(gateway_mode=engine.using_gateway)
         await hub.publish({"type": "settings", "data": data})
         return web.json_response(data)
 

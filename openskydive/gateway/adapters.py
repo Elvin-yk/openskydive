@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
@@ -71,17 +72,7 @@ class TurnRequest:
 
 @dataclass
 class AdapterEvent:
-    """Normalized semantic event yielded by an :class:`AdapterSession`.
-
-    Kinds:
-    - ``thought``: ``{"text": str}``
-    - ``message``: ``{"text": str}``
-    - ``action``: ``{"action": dict(norm1000), "thought": str, "message": str}``
-    - ``usage``: ``{"input_tokens": int, "output_tokens": int, "total_tokens": int}``
-    - ``turn_completed``: ``{"finish_reason": str, "action_count": int}``
-    - ``interrupted``: ``{"reason": str}``
-    - ``error``: ``{"code": str, "message": str, "retryable": bool}``
-    """
+    """Normalized semantic event yielded by an :class:`AdapterSession`."""
 
     kind: str
     data: dict[str, Any] = field(default_factory=dict)
@@ -149,7 +140,7 @@ class _StepAdapterSession(AdapterSession):
         self.provider = provider
         self._owns_provider = owns_provider
         self._model_coord_space = model_coord_space
-        self._cancelled_turns: set[str] = set()
+        self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._latest_frame: FramePacket | None = None
 
     async def push_frame(self, frame: FramePacket) -> None:
@@ -159,7 +150,8 @@ class _StepAdapterSession(AdapterSession):
         return None
 
     async def cancel(self, turn_id: str) -> None:
-        self._cancelled_turns.add(turn_id)
+        if turn_id:
+            self._cancelled_turns.append(turn_id)
 
     async def close(self) -> None:
         if self._owns_provider:
@@ -205,6 +197,9 @@ class _StepAdapterSession(AdapterSession):
         terminated = False
         parse_errors: list[str] = []
 
+        parse_w = None if self._model_coord_space == COORDINATE_SPACE else frame.screen_width
+        parse_h = None if self._model_coord_space == COORDINATE_SPACE else frame.screen_height
+
         def emit_from_objects(objects: list[str]) -> list[AdapterEvent]:
             nonlocal action_count, finish_reason, terminated
             out: list[AdapterEvent] = []
@@ -212,16 +207,20 @@ class _StepAdapterSession(AdapterSession):
                 if terminated:
                     break
                 try:
-                    plans = parse_plans(obj_text, frame.screen_width, frame.screen_height)
+                    plans = parse_plans(obj_text, parse_w, parse_h)
                 except ActionError as exc:
                     parse_errors.append(str(exc))
                     continue
                 for plan in plans:
                     if terminated:
                         break
-                    norm_action = self._normalize_parsed_action(
-                        plan.action, frame.screen_width, frame.screen_height
-                    )
+                    try:
+                        norm_action = self._normalize_parsed_action(
+                            plan.action, frame.screen_width, frame.screen_height
+                        )
+                    except ProtocolError as exc:
+                        parse_errors.append(str(exc))
+                        continue
                     if plan.thought:
                         out.append(AdapterEvent("thought", {"text": plan.thought}))
                     if plan.message:
@@ -249,16 +248,17 @@ class _StepAdapterSession(AdapterSession):
         try:
             async for chunk in self.provider.stream_raw(ctx):
                 if req.turn_id in self._cancelled_turns:
-                    return
+                    raise asyncio.CancelledError()
+                if terminated:
+                    # Keep draining trailing chunks so provider.last_usage is populated.
+                    continue
                 buffer += str(chunk)
                 objects, scan_pos = scan_json_objects(buffer, scan_pos)
                 if objects:
                     for ev in emit_from_objects(objects):
                         yield ev
-                    if terminated:
-                        break
             if req.turn_id in self._cancelled_turns:
-                return
+                raise asyncio.CancelledError()
             if not terminated:
                 tail_objects, _ = scan_json_objects(buffer, scan_pos)
                 for ev in emit_from_objects(tail_objects):
@@ -355,11 +355,16 @@ class _RealtimeAdapterSession(AdapterSession):
         self.rt = rt_session
         self._latest_frame: FramePacket | None = None
         self._connected = False
+        self._connect_lock = asyncio.Lock()
+        self._cancelled_turns: deque[str] = deque(maxlen=128)
 
     async def _ensure_connected(self) -> None:
-        if not self._connected:
-            await self.rt.connect()
-            self._connected = True
+        if self._connected:
+            return
+        async with self._connect_lock:
+            if not self._connected:
+                await self.rt.connect()
+                self._connected = True
 
     async def push_frame(self, frame: FramePacket) -> None:
         self._latest_frame = frame
@@ -382,6 +387,8 @@ class _RealtimeAdapterSession(AdapterSession):
         action_count = 0
         finish_reason = "actions"
         async for ev in self.rt.events():
+            if req.turn_id in self._cancelled_turns:
+                raise asyncio.CancelledError()
             etype = ev.get("type")
             if etype == "text_delta":
                 buf += str(ev.get("text") or "")
@@ -392,7 +399,10 @@ class _RealtimeAdapterSession(AdapterSession):
                     except ActionError:
                         continue
                     for plan in plans:
-                        norm = action_pixel_to_norm1000(plan.action, req.frame.screen_width, req.frame.screen_height)
+                        try:
+                            norm = action_pixel_to_norm1000(plan.action, req.frame.screen_width, req.frame.screen_height)
+                        except ProtocolError:
+                            continue
                         if plan.thought:
                             yield AdapterEvent("thought", {"text": plan.thought})
                         if plan.message:
@@ -423,7 +433,8 @@ class _RealtimeAdapterSession(AdapterSession):
         yield AdapterEvent("turn_completed", {"finish_reason": finish_reason, "action_count": action_count})
 
     async def cancel(self, turn_id: str) -> None:
-        return None
+        if turn_id:
+            self._cancelled_turns.append(turn_id)
 
     async def close(self) -> None:
         try:
@@ -516,14 +527,16 @@ class AdapterRegistry:
         if not candidates:
             return []
 
-        if profile and profile != "auto":
-            profile_matches = [a for a in candidates if profile in a.profiles or a.route == profile]
-            if profile_matches:
-                return profile_matches
-        return candidates
+        norm_profile = (profile or "auto").strip() or "auto"
+        if norm_profile == "auto":
+            # Only adapters explicitly opting into "auto" may serve default routing;
+            # demo/mock adapters must never silently catch real-desktop failures.
+            return [a for a in candidates if "auto" in a.profiles]
+
+        return [a for a in candidates if norm_profile in a.profiles or a.route == norm_profile]
 
 
-def build_default_registry(settings: Settings, *, include_mock_fallback: bool = True) -> AdapterRegistry:
+def build_default_registry(settings: Settings, *, include_mock_fallback: bool = False) -> AdapterRegistry:
     """Create an :class:`AdapterRegistry` from server-side provider settings."""
     registry = AdapterRegistry()
 
@@ -567,7 +580,6 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
             )
         return registry
 
-    # Primary configured provider (key stays strictly inside gateway).
     route_alias = f"primary-{settings.provider}"
 
     def make_primary() -> Provider:

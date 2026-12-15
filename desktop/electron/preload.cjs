@@ -7,7 +7,6 @@ contextBridge.exposeInMainWorld("skydiveShell", {
   minimizeHud: () => ipcRenderer.send("hud:minimize"),
   togglePin: () => ipcRenderer.send("hud:toggle-pin"),
   openInspector: () => ipcRenderer.send("hud:open-inspector"),
-  openPath: (targetPath) => ipcRenderer.send("hud:open-path", targetPath),
   quit: () => ipcRenderer.send("hud:quit"),
   pushOverlay: (payload) => ipcRenderer.send("overlay:push", payload),
   onFocusInput: (cb) => {

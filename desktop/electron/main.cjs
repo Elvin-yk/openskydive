@@ -29,7 +29,7 @@ let hudWin = null;
 let overlayWin = null;
 let daemonProc = null;
 let staticServer = null;
-let staticBaseUrl = "";
+let uiBaseUrl = "";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -44,32 +44,71 @@ const MIME_TYPES = {
 function startDistStaticServer() {
   return new Promise((resolve, reject) => {
     if (VITE_DEV_URL) {
-      resolve(VITE_DEV_URL.replace(/\/$/, ""));
+      uiBaseUrl = VITE_DEV_URL.replace(/\/$/, "");
+      resolve(uiBaseUrl);
       return;
     }
     const distDir = path.resolve(__dirname, "..", "dist");
+    const distReal = fs.existsSync(distDir) ? fs.realpathSync(distDir) : distDir;
+
     staticServer = http.createServer((req, res) => {
-      const reqPath = (req.url || "/hud.html").split("?")[0];
-      const safePath = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, "");
-      const filePath = path.join(distDir, safePath === "/" ? "hud.html" : safePath);
-      if (!filePath.startsWith(distDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-        res.writeHead(404);
-        res.end("Not found");
-        return;
+      try {
+        const parsed = new URL(req.url || "/", "http://127.0.0.1");
+        let pathname = decodeURIComponent(parsed.pathname || "/");
+        if (pathname.includes("\0")) {
+          res.writeHead(400);
+          res.end("Bad request");
+          return;
+        }
+        if (pathname === "/" || pathname === "") {
+          pathname = "/hud.html";
+        }
+        const relPosix = pathname.replace(/^\/+/, "");
+        const candidate = path.resolve(distReal, relPosix);
+        if (!fs.existsSync(candidate)) {
+          res.writeHead(404);
+          res.end("Not found");
+          return;
+        }
+        const fileReal = fs.realpathSync(candidate);
+        const rel = path.relative(distReal, fileReal);
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+          res.writeHead(403);
+          res.end("Forbidden");
+          return;
+        }
+        const stat = fs.statSync(fileReal);
+        if (!stat.isFile()) {
+          res.writeHead(404);
+          res.end("Not found");
+          return;
+        }
+        const ext = path.extname(fileReal).toLowerCase();
+        res.writeHead(200, {
+          "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+          "Cache-Control": "no-cache",
+        });
+        const stream = fs.createReadStream(fileReal);
+        stream.on("error", () => {
+          if (!res.headersSent) {
+            res.writeHead(500);
+          }
+          res.end();
+        });
+        stream.pipe(res);
+      } catch (_) {
+        if (!res.headersSent) {
+          res.writeHead(400);
+        }
+        res.end("Bad request");
       }
-      const ext = path.extname(filePath).toLowerCase();
-      res.writeHead(200, {
-        "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-        "Cache-Control": "no-cache",
-      });
-      fs.createReadStream(filePath).pipe(res);
     });
+
     staticServer.on("error", reject);
     staticServer.listen(0, "127.0.0.1", () => {
       const addr = staticServer.address();
-      const url = `http://127.0.0.1:${addr.port}`;
-      staticBaseUrl = url;
-      resolve(url);
+      uiBaseUrl = `http://127.0.0.1:${addr.port}`;
+      resolve(uiBaseUrl);
     });
   });
 }
@@ -131,9 +170,6 @@ async function ensureDaemonRunning() {
   }
   if (GATEWAY_URL) {
     args.push("--gateway-url", GATEWAY_URL);
-    if (GATEWAY_TOKEN) {
-      args.push("--gateway-token", GATEWAY_TOKEN);
-    }
   } else {
     args.push("--embedded-gateway");
     if (EMBEDDED_PROVIDER) {
@@ -141,14 +177,26 @@ async function ensureDaemonRunning() {
     }
   }
 
+  // Pass secrets exclusively via child env, never argv/stdout logs.
+  const childEnv = { ...process.env, PYTHONUTF8: "1" };
+  if (GATEWAY_TOKEN) {
+    childEnv.OPENSKYDIVE_GATEWAY_TOKEN = GATEWAY_TOKEN;
+  }
+
   console.log(`[openskydive] starting local daemon: ${py} ${args.join(" ")}`);
+  let exitedEarly = false;
   daemonProc = spawn(py, args, {
     cwd: repoRoot,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PYTHONUTF8: "1" },
+    env: childEnv,
     windowsHide: true,
   });
 
+  daemonProc.on("error", (err) => {
+    exitedEarly = true;
+    daemonProc = null;
+    console.error(`[openskydive] failed to spawn local daemon (${py}): ${err.message}`);
+  });
   daemonProc.stdout.on("data", (buf) => {
     process.stdout.write(`[daemon] ${buf}`);
   });
@@ -156,6 +204,7 @@ async function ensureDaemonRunning() {
     process.stderr.write(`[daemon] ${buf}`);
   });
   daemonProc.on("exit", (code) => {
+    exitedEarly = true;
     daemonProc = null;
     if (code !== null && code !== 0) {
       console.error(`[openskydive] daemon exited with code ${code}`);
@@ -163,6 +212,9 @@ async function ensureDaemonRunning() {
   });
 
   for (let i = 0; i < 40; i += 1) {
+    if (exitedEarly) {
+      return;
+    }
     if (await checkDaemonHealth()) {
       return;
     }
@@ -170,8 +222,16 @@ async function ensureDaemonRunning() {
   }
 }
 
+function hardenWebContents(win, allowedOrigin) {
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (ev, url) => {
+    if (!url.startsWith(allowedOrigin)) {
+      ev.preventDefault();
+    }
+  });
+}
+
 function createOverlayWindow(baseUrl) {
-  // In virtual demo mode the preview renders inside the main window; full-screen overlay is needed for real desktop.
   if (RUN_MODE === "demo") {
     return;
   }
@@ -198,14 +258,16 @@ function createOverlayWindow(baseUrl) {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
 
+  hardenWebContents(overlayWin, baseUrl);
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
   overlayWin.setAlwaysOnTop(true, "floating");
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  // Only enable OS capture exclusion when explicitly requested (WDA_EXCLUDEFROMCAPTURE hides windows on RDP/remote/screen-share).
-  if (process.env.OPENSKYDIVE_EXCLUDE_CAPTURE === "1") {
+  // Exclude full-screen overlay from capture frames by default (openskydive.vision.v1 §1.3).
+  if (process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE !== "1") {
     try {
       overlayWin.setContentProtection(true);
     } catch (_) {
@@ -246,16 +308,18 @@ function createHudWindow(baseUrl) {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
 
-  // Keep HUD above the click-through overlay window.
+  hardenWebContents(hudWin, baseUrl);
+
   if (RUN_MODE === "real") {
     hudWin.setAlwaysOnTop(true, "pop-up-menu");
   }
 
-  // Only enable OS capture exclusion when explicitly requested so remote desktop / screen-share users can always see the HUD.
-  if (RUN_MODE === "real" && process.env.OPENSKYDIVE_EXCLUDE_CAPTURE === "1") {
+  // Keep HUD visible by default even over RDP/screen-share; opt into capture exclusion explicitly.
+  if (RUN_MODE === "real" && process.env.OPENSKYDIVE_EXCLUDE_HUD_CAPTURE === "1") {
     try {
       hudWin.setContentProtection(true);
     } catch (_) {
@@ -323,18 +387,12 @@ function setupIpc() {
   ipcMain.on("hud:toggle-pin", () => {
     if (!hudWin || hudWin.isDestroyed()) return;
     const next = !hudWin.isAlwaysOnTop();
-    hudWin.setAlwaysOnTop(next, next ? "floating" : "normal");
+    hudWin.setAlwaysOnTop(next, next ? (RUN_MODE === "real" ? "pop-up-menu" : "floating") : "normal");
     hudWin.webContents.send("hud:pin-changed", next);
   });
 
   ipcMain.on("hud:open-inspector", () => {
     shell.openExternal(DAEMON_HTTP);
-  });
-
-  ipcMain.on("hud:open-path", (_event, targetPath) => {
-    if (typeof targetPath === "string" && targetPath.trim()) {
-      shell.openPath(targetPath);
-    }
   });
 
   ipcMain.on("hud:quit", () => {
@@ -356,6 +414,18 @@ app.whenReady().then(async () => {
   createOverlayWindow(baseUrl);
   createHudWindow(baseUrl);
   registerShortcuts();
+
+  app.on("activate", () => {
+    if (!hudWin || hudWin.isDestroyed()) {
+      if (uiBaseUrl) {
+        createOverlayWindow(uiBaseUrl);
+        createHudWindow(uiBaseUrl);
+      }
+    } else {
+      hudWin.show();
+      hudWin.focus();
+    }
+  });
 
   screen.on("display-metrics-changed", () => {
     if (overlayWin && !overlayWin.isDestroyed()) {

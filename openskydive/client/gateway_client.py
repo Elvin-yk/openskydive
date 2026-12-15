@@ -35,6 +35,18 @@ from ..protocol import (
 
 logger = logging.getLogger("openskydive.client.gateway")
 
+_CRITICAL_EVENT_TYPES = {
+    "action",
+    "turn.started",
+    "turn.completed",
+    "turn.failed",
+    "turn.cancelled",
+    "interrupted",
+    "session.created",
+    "session.expired",
+    "error",
+}
+
 
 class GatewayConnectionError(RuntimeError):
     """Raised when the gateway connection or handshake fails."""
@@ -65,7 +77,7 @@ class GatewayClient:
         self._http: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._reader_task: asyncio.Task | None = None
-        self._events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=512)
+        self._events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=1024)
         self._send_lock = asyncio.Lock()
 
         self.connection_id: str | None = None
@@ -83,8 +95,7 @@ class GatewayClient:
         if not self.gateway_url:
             raise GatewayConnectionError("gateway_url is empty")
         await self._close_transport()
-        # Reset event queue so shutdown sentinels from a previous transport never leak.
-        self._events = asyncio.Queue(maxsize=512)
+        self._events = asyncio.Queue(maxsize=1024)
 
         headers: dict[str, str] = {}
         if self.token:
@@ -100,56 +111,56 @@ class GatewayClient:
                 max_msg_size=DEFAULT_MAX_MESSAGE_BYTES,
                 heartbeat=15.0,
             )
+
+            resume = (
+                {"session_id": resume_session_id, "last_event_seq": int(last_event_seq)}
+                if resume_session_id
+                else None
+            )
+            hello = build_hello(client_name=self.client_name, max_width=self.max_width, resume=resume)
+            await self._send_json(hello)
+
+            welcome: dict[str, Any] | None = None
+            expired = False
+            for _ in range(4):
+                raw = await self._ws.receive(timeout=15.0)
+                if raw.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
+                    raise GatewayConnectionError("Gateway closed connection during handshake")
+                if raw.type != aiohttp.WSMsgType.TEXT:
+                    continue
+                msg = json.loads(raw.data)
+                mtype = msg.get("type")
+                if mtype == "error":
+                    err = msg.get("error") or {}
+                    raise GatewayConnectionError(
+                        str(err.get("message") or "Handshake rejected"),
+                        code=str(err.get("code") or "auth_failed"),
+                    )
+                if mtype == "session.expired":
+                    expired = True
+                    continue
+                if mtype in {"welcome", "welcome.resume"}:
+                    welcome = msg
+                    break
+
+            if welcome is None:
+                raise GatewayConnectionError("Did not receive welcome from gateway")
+
+            self.connection_id = welcome.get("connection_id")
+            self.welcome_capabilities = dict(welcome.get("capabilities") or {})
+            self.limits = dict(welcome.get("limits") or {})
+            self.connected = True
+            self._audio_started = False
+            if expired:
+                welcome["session_expired"] = True
+            self._reader_task = asyncio.create_task(self._read_loop(), name="openskydive-gateway-client-reader")
+            return welcome
+        except GatewayConnectionError:
+            await self._close_transport()
+            raise
         except Exception as exc:  # noqa: BLE001
             await self._close_transport()
             raise GatewayConnectionError(f"Failed to connect to gateway {self.gateway_url}: {exc}") from exc
-
-        resume = (
-            {"session_id": resume_session_id, "last_event_seq": int(last_event_seq)}
-            if resume_session_id
-            else None
-        )
-        hello = build_hello(client_name=self.client_name, max_width=self.max_width, resume=resume)
-        await self._send_json(hello)
-
-        # Wait for welcome / welcome.resume (or session.expired followed by welcome).
-        welcome: dict[str, Any] | None = None
-        expired = False
-        for _ in range(4):
-            raw = await self._ws.receive(timeout=15.0)
-            if raw.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
-                await self._close_transport()
-                raise GatewayConnectionError("Gateway closed connection during handshake")
-            if raw.type != aiohttp.WSMsgType.TEXT:
-                continue
-            msg = json.loads(raw.data)
-            mtype = msg.get("type")
-            if mtype == "error":
-                err = msg.get("error") or {}
-                await self._close_transport()
-                raise GatewayConnectionError(
-                    str(err.get("message") or "Handshake rejected"),
-                    code=str(err.get("code") or "auth_failed"),
-                )
-            if mtype == "session.expired":
-                expired = True
-                continue
-            if mtype in {"welcome", "welcome.resume"}:
-                welcome = msg
-                break
-
-        if welcome is None:
-            await self._close_transport()
-            raise GatewayConnectionError("Did not receive welcome from gateway")
-
-        self.connection_id = welcome.get("connection_id")
-        self.welcome_capabilities = dict(welcome.get("capabilities") or {})
-        self.limits = dict(welcome.get("limits") or {})
-        self.connected = True
-        if expired:
-            welcome["session_expired"] = True
-        self._reader_task = asyncio.create_task(self._read_loop(), name="openskydive-gateway-client-reader")
-        return welcome
 
     async def reconnect_and_resume(self) -> dict[str, Any]:
         """Reconnect using the 60-second event_seq replay window."""
@@ -170,7 +181,6 @@ class GatewayClient:
                             self.last_event_seq = seq
                         await self._push_event(data)
                 elif msg.type == aiohttp.WSMsgType.BINARY:
-                    # Reserved for future downstream model Talker audio frames.
                     await self._push_event({"type": "audio.chunk", "data": msg.data})
                 elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                     break
@@ -183,23 +193,28 @@ class GatewayClient:
             await self._push_event(None)
 
     async def _push_event(self, item: dict[str, Any] | None) -> None:
+        if item is None or (isinstance(item, dict) and item.get("type") in _CRITICAL_EVENT_TYPES):
+            while True:
+                try:
+                    self._events.put_nowait(item)
+                    return
+                except asyncio.QueueFull:
+                    try:
+                        self._events.get_nowait()
+                    except asyncio.QueueEmpty:
+                        continue
         try:
             self._events.put_nowait(item)
         except asyncio.QueueFull:
-            try:
-                self._events.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-            try:
-                self._events.put_nowait(item)
-            except asyncio.QueueFull:
-                pass
+            # Drop non-critical event when backpressured.
+            pass
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
-        if self._ws is None or self._ws.closed:
-            raise GatewayConnectionError("Gateway WebSocket is not connected")
         async with self._send_lock:
-            await self._ws.send_str(json.dumps(payload, ensure_ascii=False))
+            ws = self._ws
+            if ws is None or ws.closed:
+                raise GatewayConnectionError("Gateway WebSocket is not connected")
+            await ws.send_str(json.dumps(payload, ensure_ascii=False))
 
     async def next_event(self, timeout: float | None = None) -> dict[str, Any] | None:
         if timeout is None:
@@ -241,7 +256,9 @@ class GatewayClient:
 
         deadline = time.monotonic() + 15.0
         while True:
-            remaining = max(0.1, deadline - time.monotonic())
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError("Timed out waiting for session.created")
             ev = await self.next_event(timeout=remaining)
             if ev is None:
                 raise GatewayConnectionError("Gateway disconnected while creating session")
@@ -272,23 +289,31 @@ class GatewayClient:
     ) -> tuple[int, int, bytes]:
         if not self.session_id:
             raise GatewayConnectionError("No active gateway session")
-        self.frame_seq += 1
-        seq = self.frame_seq
         ts_ms = int(capture_ts_ms if capture_ts_ms is not None else now_ms())
         max_w = int(self.session_capabilities.get("max_frame_width") or self.max_width)
+        # Encode off-loop first, then assign monotonic frame_seq and transmit atomically under _send_lock.
         msg, raw_jpeg = await asyncio.to_thread(
             encode_frame_message,
             image,
             session_id=self.session_id,
-            frame_seq=seq,
+            frame_seq=0,
             screen_size=screen_size,
             capture_ts_ms=ts_ms,
             max_width=max_w,
             quality=self.jpeg_quality,
-            prev_frame_seq=prev_frame_seq,
+            prev_frame_seq=None,
             telemetry=telemetry,
         )
-        await self._send_json(msg)
+        async with self._send_lock:
+            ws = self._ws
+            if ws is None or ws.closed:
+                raise GatewayConnectionError("Gateway WebSocket is not connected")
+            self.frame_seq += 1
+            seq = self.frame_seq
+            msg["frame_seq"] = seq
+            if prev_frame_seq is not None and prev_frame_seq < seq:
+                msg["prev_frame_seq"] = int(prev_frame_seq)
+            await ws.send_str(json.dumps(msg, ensure_ascii=False))
         return seq, ts_ms, raw_jpeg
 
     async def request_turn(
@@ -364,23 +389,27 @@ class GatewayClient:
         await self._send_json({"type": "user.message", "session_id": self.session_id, "text": text})
 
     async def send_audio(self, pcm16: bytes) -> None:
-        if not self.session_id or not self.connected or not pcm16:
+        if not self.session_id or not pcm16 or len(pcm16) % 2 != 0:
             return
         if not self.session_capabilities.get("audio"):
             return
-        if not self._audio_started:
-            await self._send_json(audio_start_message(self.session_id))
-            self._audio_started = True
-        if self._ws is not None and not self._ws.closed:
-            async with self._send_lock:
-                await self._ws.send_bytes(pcm16)
+        async with self._send_lock:
+            ws = self._ws
+            if ws is None or ws.closed or not self.connected:
+                return
+            if not self._audio_started:
+                await ws.send_str(json.dumps(audio_start_message(self.session_id), ensure_ascii=False))
+                self._audio_started = True
+            await ws.send_bytes(pcm16)
 
     async def end_audio(self) -> None:
-        if not self.session_id or not self._audio_started:
-            return
-        self._audio_started = False
-        if self.connected:
-            await self._send_json(audio_end_message(self.session_id))
+        async with self._send_lock:
+            if not self.session_id or not self._audio_started:
+                return
+            self._audio_started = False
+            ws = self._ws
+            if ws is not None and not ws.closed and self.connected:
+                await ws.send_str(json.dumps(audio_end_message(self.session_id), ensure_ascii=False))
 
     async def ping(self) -> None:
         if self.connected:
@@ -397,6 +426,7 @@ class GatewayClient:
 
     async def _close_transport(self) -> None:
         self.connected = False
+        self._audio_started = False
         if self._reader_task is not None and not self._reader_task.done():
             self._reader_task.cancel()
             try:
