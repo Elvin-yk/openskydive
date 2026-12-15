@@ -122,6 +122,10 @@ class AgentEngine:
         self._prev_frame: Any = None
         self._pending_confirm_payload: dict[str, Any] | None = None
         self._last_confirm_id: str | None = None
+        self._cursor_baseline: tuple[int, int] | None = None
+        self._phys_mouse_seq: int = 0
+        self._ownership: str = "agent"
+        self._resume_event = asyncio.Event()
         # Optional duplex realtime session (see providers/realtime.py); when set,
         # binary microphone frames from the console are forwarded via send_audio().
         self.realtime: Any = None
@@ -164,9 +168,19 @@ class AgentEngine:
             "budget_tokens": self.settings.budget_tokens,
             "confirmation": self._pending_confirm_payload,
             "tier": self.last_tier,
+            "ownership": self._ownership,
         }
 
     # ---------------------------------------------------------------- emitting
+    async def resume(self) -> bool:
+        """Hand control back from USER_OWNED pause to AGENT_OWNED execution."""
+        if not self.active or self.state != "paused" or self._ownership != "user":
+            return False
+        self._phys_mouse_seq = self._safe_physical_mouse_seq()
+        self._cursor_baseline = self._safe_cursor_pos()
+        self._resume_event.set()
+        return True
+
     async def _emit(self, type_: str, data: dict[str, Any]) -> dict[str, Any]:
         session = self.session
         sid = session.id if session else ""
@@ -202,6 +216,10 @@ class AgentEngine:
         self._confirm_id = None
         self._pending_confirm_payload = None
         self._last_confirm_id = None
+        self._cursor_baseline = None
+        self._phys_mouse_seq = self._safe_physical_mouse_seq()
+        self._ownership = "agent"
+        self._resume_event = asyncio.Event()
         self._ask_event = asyncio.Event()
         self._stream_task = None
         self._prev_frame = None
@@ -567,6 +585,22 @@ class AgentEngine:
                     )
                     return "error"
 
+                # If the physical user grabbed the mouse between steps, yield before
+                # capturing or scheduling another turn.
+                if (
+                    session.step > 0
+                    and self.settings.takeover_guard
+                    and self.runtime.mode == "real"
+                    and self._cursor_baseline is not None
+                ):
+                    takeover_pos = self._detect_mouse_takeover(self._cursor_baseline)
+                    if takeover_pos is not None:
+                        pump_allowed.clear()
+                        await self._wait_for_mouse_idle(session, takeover_pos)
+                        if self._cancel.is_set():
+                            return "stopped"
+                        continue
+
                 # Pause background pump across observation capture -> turn.request -> turn.started
                 # so the 2-frame gateway ring buffer never evicts obs_seq or prev_frame mid-handoff.
                 pump_allowed.clear()
@@ -679,10 +713,14 @@ class AgentEngine:
     ) -> str:
         baseline: tuple[int, int] | None = None
         if self.settings.takeover_guard and self.runtime.mode == "real":
-            try:
-                baseline = self.runtime.cursor_pos()
-            except Exception:  # noqa: BLE001
-                baseline = None
+            if session.step > 0 and self._cursor_baseline is not None:
+                baseline = self._cursor_baseline
+            else:
+                try:
+                    baseline = self.runtime.cursor_pos()
+                except Exception:  # noqa: BLE001
+                    baseline = None
+                self._phys_mouse_seq = self._safe_physical_mouse_seq()
         got_first_event = False
         outcome = "continue"
         pending_stop_turn = False
@@ -698,11 +736,8 @@ class AgentEngine:
 
             watch_mouse = not got_first_event and baseline is not None
             if watch_mouse:
-                try:
-                    pos = self.runtime.cursor_pos()
-                except Exception:  # noqa: BLE001
-                    pos = None
-                if pos is not None and (abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16):
+                pos = self._detect_mouse_takeover(baseline)
+                if pos is not None:
                     if pump_allowed is not None:
                         pump_allowed.clear()
                     await gateway.cancel_turn(turn_id, reason="mouse_takeover")
@@ -841,6 +876,17 @@ class AgentEngine:
                     continue
                 norm_action = ev.get("action")
                 pixel_action = action_norm1000_to_pixel(norm_action, *self.runtime.size)
+                if (
+                    baseline is not None
+                    and pixel_action.type in {"click", "double_click", "right_click", "move", "drag", "scroll"}
+                ):
+                    takeover_pos = self._detect_mouse_takeover(baseline)
+                    if takeover_pos is not None:
+                        if pump_allowed is not None:
+                            pump_allowed.clear()
+                        await gateway.cancel_turn(turn_id, reason="mouse_takeover")
+                        await self._wait_for_mouse_idle(session, takeover_pos)
+                        return "replan"
                 plan = ParsedPlan(
                     action=pixel_action,
                     thought=str(ev.get("thought") or ""),
@@ -857,6 +903,15 @@ class AgentEngine:
                 )
                 if action_id:
                     executed_action_ids.add(action_id)
+                if res_outcome == "takeover":
+                    if pump_allowed is not None:
+                        pump_allowed.clear()
+                    await gateway.cancel_turn(turn_id, reason="mouse_takeover")
+                    pos_now = self._safe_cursor_pos() or baseline or (0, 0)
+                    await self._wait_for_mouse_idle(session, pos_now)
+                    return "replan"
+                if self._cursor_baseline is not None:
+                    baseline = self._cursor_baseline
                 if self._interrupted(session, None):
                     continue
                 if res_outcome in {"done", "stopped"}:
@@ -1060,11 +1115,8 @@ class AgentEngine:
                     return "replan"
                 # Mouse-takeover pause while waiting for the first model tokens.
                 if not got_any_chunk and baseline is not None:
-                    try:
-                        pos = self.runtime.cursor_pos()
-                    except Exception:  # noqa: BLE001
-                        pos = None
-                    if pos is not None and (abs(pos[0] - baseline[0]) > 16 or abs(pos[1] - baseline[1]) > 16):
+                    pos = self._detect_mouse_takeover(baseline)
+                    if pos is not None:
                         # A response to the pre-takeover screenshot is stale,
                         # even if tokens arrive while the user is moving.
                         producer.cancel()
@@ -1109,6 +1161,11 @@ class AgentEngine:
                     for p in self._parse_objects(obj_text, ctx, parse_errors):
                         had_valid = True
                         outcome = await self._handle_plan(session, ctx, p)
+                        if outcome == "takeover":
+                            producer.cancel()
+                            pos_now = self._safe_cursor_pos() or baseline or (0, 0)
+                            await self._wait_for_mouse_idle(session, pos_now)
+                            return "replan"
                         if outcome in {"done", "stopped", "replan", "safety_denied"}:
                             return "replan" if outcome == "safety_denied" else outcome
         finally:
@@ -1447,22 +1504,73 @@ class AgentEngine:
         if self._interrupted(session, ctx):
             return "replan"
 
+        # ---- Foreground Focus Guard (Route A) -----------------------------
+        # Block stray typing/hotkeys into OpenSkydive's own console window (plus
+        # any user-configured extra keywords in settings.focus_guard_windows).
+        focus_blocked_detail: str | None = None
+        if (
+            self.settings.focus_guard
+            and self.runtime.mode == "real"
+            and action.type in {"type", "key"}
+        ):
+            fg_title = self._safe_foreground_window_title()
+            fg_low = fg_title.lower()
+            task_low = (session.task or "").lower()
+            protected_names = ["openskydive"]
+            extra_windows = str(getattr(self.settings, "focus_guard_windows", "") or "")
+            for item in extra_windows.split(","):
+                kw = item.strip().lower()
+                if kw and kw not in protected_names:
+                    protected_names.append(kw)
+            for protected in protected_names:
+                if protected in fg_low and protected not in task_low:
+                    focus_blocked_detail = (
+                        f"Focus guard blocked {action.type} into protected window '{fg_title}'. "
+                        "Click the target application window first."
+                    )
+                    break
+
         # ---- Execute ------------------------------------------------------
         started = time.perf_counter()
-        if action.type == "wait":
+        if focus_blocked_detail is not None:
+            result = ActionResult(ok=False, detail=focus_blocked_detail)
+        elif action.type == "wait":
             wait_ms = action.duration_ms if action.duration_ms is not None else 500
             cancelled = await self.runtime.sleep_interruptible(wait_ms, lambda: self._interrupted(session, ctx))
             result = ActionResult(ok=not cancelled, detail="Waited." if not cancelled else "Interrupted while waiting.", cancelled=cancelled)
         else:
             try:
-                result = await self.runtime.execute(
-                    action,
-                    cursor_speed=self.settings.cursor_speed,
-                    annotate_ttl_ms=self.settings.annotate_ttl_ms,
+                use_takeover_abort = (
+                    self.settings.takeover_guard
+                    and self.runtime.mode == "real"
+                    and bool(getattr(self.runtime, "supports_takeover_abort", False))
                 )
+                if use_takeover_abort:
+                    result = await self.runtime.execute(
+                        action,
+                        cursor_speed=self.settings.cursor_speed,
+                        annotate_ttl_ms=self.settings.annotate_ttl_ms,
+                        takeover_guard=True,
+                    )
+                else:
+                    result = await self.runtime.execute(
+                        action,
+                        cursor_speed=self.settings.cursor_speed,
+                        annotate_ttl_ms=self.settings.annotate_ttl_ms,
+                    )
             except Exception as exc:  # noqa: BLE001
                 result = ActionResult(False, f"{type(exc).__name__}: {exc}")
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        is_mouse_takeover = bool(result.cancelled and "takeover" in (result.detail or "").lower())
+        if (
+            not is_mouse_takeover
+            and result.ok
+            and self.settings.takeover_guard
+            and self.runtime.mode == "real"
+            and action.type in {"click", "double_click", "right_click", "move", "drag", "scroll"}
+        ):
+            self._cursor_baseline = self._safe_cursor_pos()
+            self._phys_mouse_seq = self._safe_physical_mouse_seq()
 
         session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": result.ok, "detail": result.detail})
         await self._report_gateway_result(
@@ -1508,6 +1616,8 @@ class AgentEngine:
             annotation["ttl_ms"] = ttl
             annotation["norm"] = {k: canonical_action[k] for k in ("x", "y", "to_x", "to_y") if k in canonical_action}
             await self._emit("annotation", {"step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0})
+        if is_mouse_takeover:
+            return "takeover"
 
         if self._cancel.is_set():
             return "stopped"
@@ -1565,22 +1675,119 @@ class AgentEngine:
         await self._emit("state", {"state": "running", "session_id": session.id, "reason": "confirmation_resolved"})
         return bool(approved)
 
+    def _safe_cursor_pos(self) -> tuple[int, int] | None:
+        try:
+            return self.runtime.cursor_pos()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _safe_mouse_button_down(self) -> bool:
+        try:
+            return bool(self.runtime.mouse_button_down())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _safe_physical_mouse_seq(self) -> int:
+        try:
+            return int(self.runtime.physical_mouse_seq())
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _safe_foreground_window_title(self) -> str:
+        try:
+            return str(self.runtime.foreground_window_title() or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _detect_mouse_takeover(
+        self,
+        baseline: tuple[int, int] | None,
+        *,
+        threshold: int = 16,
+    ) -> tuple[int, int] | None:
+        if baseline is None:
+            return None
+        pos = self._safe_cursor_pos()
+        phys_seq = self._safe_physical_mouse_seq()
+        if phys_seq > 0:
+            if phys_seq > self._phys_mouse_seq or self._safe_mouse_button_down():
+                return pos or baseline
+            return None
+        if self._safe_mouse_button_down():
+            return pos or baseline
+        if pos is not None and (abs(pos[0] - baseline[0]) > threshold or abs(pos[1] - baseline[1]) > threshold):
+            return pos
+        return None
+
     async def _wait_for_mouse_idle(self, session: SessionInfo, pos: tuple[int, int]) -> None:
+        """One-shot ownership yield: hand control to USER and NEVER auto-reclaim.
+
+        Resumes only when the user explicitly clicks Resume (``engine.resume()``)
+        or submits new guidance (``session.corrections``), or stops on cancel.
+        """
+        self._ownership = "user"
+        self._resume_event.clear()
         self.state = "paused"
-        await self._emit("state", {"state": "paused", "reason": "mouse_takeover", "session_id": session.id})
+        await self._emit(
+            "state",
+            {
+                "state": "paused",
+                "reason": "mouse_takeover",
+                "ownership": "user",
+                "session_id": session.id,
+            },
+        )
         settled_since = time.monotonic()
+        last_phys = self._safe_physical_mouse_seq()
         while not self._cancel.is_set():
             await asyncio.sleep(0.05)
-            try:
-                current = self.runtime.cursor_pos()
-            except Exception:  # noqa: BLE001
-                current = None
-            if current is not None and (abs(current[0] - pos[0]) > 3 or abs(current[1] - pos[1]) > 3):
-                pos = current
+            current = self._safe_cursor_pos()
+            button_down = self._safe_mouse_button_down()
+            phys_now = self._safe_physical_mouse_seq()
+            moved = (
+                (phys_now > last_phys)
+                or button_down
+                or (current is not None and (abs(current[0] - pos[0]) > 3 or abs(current[1] - pos[1]) > 3))
+            )
+            if moved:
+                if current is not None:
+                    pos = current
+                last_phys = phys_now
                 settled_since = time.monotonic()
-            if time.monotonic() - settled_since >= 0.7 and not self._cancel.is_set():
+
+            if self._resume_event.is_set() and not button_down and not self._cancel.is_set():
+                self._resume_event.clear()
+                self._cursor_baseline = current or pos
+                self._phys_mouse_seq = self._safe_physical_mouse_seq()
+                self._ownership = "agent"
                 self.state = "running"
-                await self._emit("state", {"state": "running", "reason": "user_idle", "session_id": session.id})
+                await self._emit(
+                    "state",
+                    {
+                        "state": "running",
+                        "reason": "user_resumed",
+                        "ownership": "agent",
+                        "session_id": session.id,
+                    },
+                )
+                return
+
+            # When the user sends explicit new guidance while paused, wait briefly
+            # for their hand to settle so we don't yank the mouse on Enter, then resume.
+            if session.corrections and time.monotonic() - settled_since >= 0.35 and not self._cancel.is_set():
+                self._cursor_baseline = current or pos
+                self._phys_mouse_seq = self._safe_physical_mouse_seq()
+                self._ownership = "agent"
+                self.state = "running"
+                await self._emit(
+                    "state",
+                    {
+                        "state": "running",
+                        "reason": "user_idle",
+                        "ownership": "agent",
+                        "session_id": session.id,
+                    },
+                )
                 return
 
     async def _wait_for_user_input(self, session: SessionInfo) -> bool:

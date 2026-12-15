@@ -1,0 +1,959 @@
+"""SGLang RadixAttention realtime adapter for openskydive.gateway.v1.
+
+Connects OpenSkydive's inference gateway to an SGLang OpenAI-compatible server
+(``python -m sglang.launch_server ...``, default ``http://127.0.0.1:30000/v1``)
+hosting a merged OpenSkydive Qwen2.5-Omni Thinker (or Qwen2.5-VL) checkpoint.
+
+Design highlights tailored specifically to SGLang:
+
+* **RadixAttention Stateful Multi-Turn History (``kv_mode="stateful"``)**:
+  Maintains an append-only message list ``[system, user_1, asst_1, user_2, ...]``
+  per session so every turn shares an exact byte-identical prefix (system prompt
+  + prior frames + prior actions), maximizing SGLang's RadixAttention KV tree
+  hit rate across both text and vision tokens. Automatically rebases cleanly to
+  ``[system]`` once ``max_radix_turns`` is reached to keep context bounded.
+* **Smart ``kv_mode="auto"``**:
+  Uses ``stateful`` multi-turn Radix prefix growth for ``compact`` format
+  (validated 100% accurate with ``openskydive-omni-3b-compact-lora``) and
+  ``single`` (system-prefix Radix hit + single-turn layout) for ``json`` v2.
+* **Zero-Reencode Frame Forwarding + Keep-Alive HTTP Pool**:
+  Forwards ``FramePacket`` JPEG bytes directly as ``data:image/jpeg;base64,...``
+  without a PIL decode/re-encode roundtrip, over a persistent keep-alive
+  ``aiohttp.ClientSession`` per session.
+* **Optional XGrammar / Compressed FSM Constrained Decoding**:
+  Supports SGLang ``regex`` (Compact DSL) and ``response_format.json_schema``
+  (JSON v2) for jump-forward decoding and zero syntax errors, with automatic
+  HTTP 400/422 graceful degradation if the server lacks grammar support.
+* **Full-Duplex Session Semantics**:
+  Latest-frame-wins selection, in-memory PCM16 audio ring with RMS silence
+  gating + WAV ``input_audio`` grounding (with automatic 400 fallback), early
+  action streaming for Compact DSL, and pre-emptive HTTP abort + transactional
+  Radix history rollback on ``turn.cancel``.
+"""
+
+from __future__ import annotations
+
+import array
+import asyncio
+import base64
+from collections import deque
+import io
+import json
+import math
+import re
+import time
+from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
+import wave
+
+import aiohttp
+
+from ..actions import ActionError, parse_plans
+from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
+from ..json_stream import JsonObjectStream
+from ..protocol import (
+    COORDINATE_SPACE,
+    INTERNAL,
+    MODEL_UNAVAILABLE,
+    TERMINAL_ACTION_TYPES,
+    FramePacket,
+    ProtocolError,
+    action_pixel_to_norm1000,
+    validate_norm1000_action,
+)
+from ..providers.sse import iter_sse_data
+from .adapters import (
+    AdapterCapabilities,
+    AdapterEvent,
+    AdapterSession,
+    InferenceAdapter,
+    SessionConfig,
+    TurnRequest,
+)
+from .local_omni import LOCAL_OMNI_JSON_SYSTEM_PROMPT
+
+DEFAULT_SGLANG_BASE_URL = "http://127.0.0.1:30000/v1"
+DEFAULT_SGLANG_MODEL = "local-omni"
+VALID_SGLANG_KV_MODES = ("auto", "stateful", "single")
+VALID_SGLANG_COORD_SPACES = ("auto", "norm1000", "pixels")
+
+AUDIO_SAMPLE_RATE = 16000
+AUDIO_CHANNELS = 1
+AUDIO_SAMPLE_BYTES = 2
+
+_EARLY_POINTER_RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+\s+[^\s\d;]")
+_NEXT_COMMAND_RE = re.compile(r"[;\n]")
+
+# Permissive XGrammar regex covering all OpenSkydive Compact DSL commands
+# (single or batched two-line output, optional `think:` header).
+_CMD_PATTERN = (
+    r"((click|double_click|right_click)\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
+    r"|move\s+\d{1,4}\s+\d{1,4}"
+    r"|drag\s+\d{1,4}\s+\d{1,4}\s+\d{1,4}\s+\d{1,4}"
+    r"|scroll\s+\d{1,4}\s+\d{1,4}\s+-?\d{1,4}"
+    r"|type\s+[^\n]+"
+    r"|key\s+[^\n]+"
+    r"|wait\s+\d{1,5}"
+    r"|annotate\s+(circle|arrow|rect|highlight|text)\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
+    r"|ask\s+[^\n]+"
+    r"|done(\s+[^\n]+)?"
+    r"|noop(\s+[^\n]+)?)"
+)
+SGLANG_COMPACT_REGEX = rf"(think:\s+[^\n]+\n)?{_CMD_PATTERN}(\n{_CMD_PATTERN})?"
+
+SGLANG_ACTION_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "thought": {"type": "string"},
+        "message": {"type": "string"},
+        "action": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "click",
+                        "double_click",
+                        "right_click",
+                        "move",
+                        "drag",
+                        "scroll",
+                        "type",
+                        "key",
+                        "wait",
+                        "annotate",
+                        "ask",
+                        "done",
+                        "noop",
+                    ],
+                },
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "to_x": {"type": "integer"},
+                "to_y": {"type": "integer"},
+                "amount": {"type": "integer"},
+                "duration_ms": {"type": "integer"},
+                "text": {"type": "string"},
+                "keys": {"type": "string"},
+                "label": {"type": "string"},
+                "shape": {"type": "string"},
+            },
+            "required": ["type"],
+        },
+    },
+    "required": ["thought", "message", "action"],
+}
+
+
+def _chat_completions_url(base_url: str) -> str:
+    base = (base_url or DEFAULT_SGLANG_BASE_URL).rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1") or base.endswith("/api/v1"):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
+
+
+def _health_url(base_url: str) -> str:
+    parsed = urlsplit(base_url or DEFAULT_SGLANG_BASE_URL)
+    return f"{parsed.scheme or 'http'}://{parsed.netloc}/health"
+
+
+def _model_info_url(base_url: str) -> str:
+    parsed = urlsplit(base_url or DEFAULT_SGLANG_BASE_URL)
+    return f"{parsed.scheme or 'http'}://{parsed.netloc}/get_model_info"
+
+
+def _infer_coord_space_from_model_info(info: dict[str, Any]) -> str:
+    model_type = str(info.get("model_type") or "").lower()
+    model_path = str(info.get("model_path") or "").lower()
+    archs = " ".join(str(a).lower() for a in (info.get("architectures") or []))
+    # Qwen3-VL and Qwen2-VL output [0, 1000] normalized coordinates natively;
+    # Qwen2.5-VL / Qwen2.5-Omni output image-pixel coordinates natively.
+    if (
+        model_type in {"qwen3_vl", "qwen3_vl_moe", "qwen2_vl"}
+        or "qwen3vl" in archs
+        or "qwen3-vl" in model_path
+        or "qwen3_vl" in model_path
+        or "norm1000" in model_path
+    ):
+        return "norm1000"
+    return "pixels"
+
+
+def _frame_data_url(frame: FramePacket) -> str:
+    """Zero-reencode base64 data URL directly from FramePacket bytes."""
+    mime = frame.mime or "image/jpeg"
+    return f"data:{mime};base64,{frame.to_base64()}"
+
+
+def _pcm16_rms(pcm16: bytes) -> float:
+    n = len(pcm16) // 2
+    if n <= 0:
+        return 0.0
+    samples = array.array("h")
+    samples.frombytes(pcm16[: n * 2])
+    mean_sq = sum(s * s for s in samples) / float(n)
+    return round(math.sqrt(mean_sq) / 32768.0, 4)
+
+
+def _pcm16_to_wav_b64(pcm16: bytes) -> str:
+    if len(pcm16) % 2:
+        pcm16 = pcm16[:-1]
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(AUDIO_CHANNELS)
+        wf.setsampwidth(AUDIO_SAMPLE_BYTES)
+        wf.setframerate(AUDIO_SAMPLE_RATE)
+        wf.writeframes(pcm16)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _extract_delta_text(event: dict[str, Any]) -> str:
+    choices = event.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+    delta = first.get("delta")
+    if isinstance(delta, dict):
+        content = delta.get("content")
+    else:
+        msg = first.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text") or ""))
+            elif isinstance(item, str):
+                parts.append(item)
+        return "".join(parts)
+    return ""
+
+
+class SGLangRealtimeSession(AdapterSession):
+    """Per-session SGLang client maintaining RadixAttention prefix history & keep-alive HTTP."""
+
+    def __init__(
+        self,
+        cfg: SessionConfig,
+        *,
+        model: str = DEFAULT_SGLANG_MODEL,
+        base_url: str = DEFAULT_SGLANG_BASE_URL,
+        api_key: str = "local",
+        fmt: str = "compact",
+        kv_mode: str = "auto",
+        max_radix_turns: int = 4,
+        constrained: bool = False,
+        early_stream: bool = True,
+        coord_space: str = "auto",
+        timeout: float = 30.0,
+        max_audio_seconds: float = 6.0,
+        audio_rms_threshold: float = 0.005,
+    ) -> None:
+        self.cfg = cfg
+        self.model = model or DEFAULT_SGLANG_MODEL
+        self.base_url = base_url or DEFAULT_SGLANG_BASE_URL
+        self.api_key = api_key or "local"
+        self.fmt = "json" if fmt == "json" else "compact"
+        req_kv = kv_mode if kv_mode in VALID_SGLANG_KV_MODES else "auto"
+        self.kv_mode = ("stateful" if self.fmt == "compact" else "single") if req_kv == "auto" else req_kv
+        self.max_radix_turns = max(1, int(max_radix_turns))
+        self.constrained = bool(constrained)
+        self.early_stream = bool(early_stream)
+        self._coord_space_cfg = coord_space if coord_space in VALID_SGLANG_COORD_SPACES else "auto"
+        self._resolved_coord_space: str | None = None if self._coord_space_cfg == "auto" else self._coord_space_cfg
+        self.timeout = float(timeout)
+        self.audio_rms_threshold = float(audio_rms_threshold)
+
+        # RadixAttention append-only message history (system prompt pinned at index 0).
+        self._system_prompt = SYSTEM_PROMPT_COMPACT if self.fmt == "compact" else LOCAL_OMNI_JSON_SYSTEM_PROMPT
+        self._messages: list[dict[str, Any]] = [{"role": "system", "content": self._system_prompt}]
+        self._turns_in_radix = 0
+        self.rebase_count = 0
+
+        # Server capability flags learned lazily on 400/422 fallback.
+        self._allow_stream_options = True
+        self._allow_constrained = self.constrained
+        self._allow_audio = True
+
+        # Continuous media state (memory only).
+        self._latest_frame: FramePacket | None = None
+        self._prev_frame: FramePacket | None = None
+        self._frames_received = 0
+        self._frame_times: deque[float] = deque(maxlen=30)
+        self._max_audio_bytes = int(AUDIO_SAMPLE_RATE * AUDIO_SAMPLE_BYTES * max_audio_seconds)
+        self._audio_buf = bytearray()
+        self._audio_chunks = 0
+        self._audio_bytes = 0
+        self._last_audio_rms = 0.0
+        self._audio_pending = False
+
+        self._cancelled_turns: deque[str] = deque(maxlen=128)
+        self._active_cancel_events: dict[str, asyncio.Event] = {}
+        self._http: aiohttp.ClientSession | None = None
+        self.closed = False
+
+    def _ensure_http(self) -> aiohttp.ClientSession:
+        if self._http is None or self._http.closed:
+            connector = aiohttp.TCPConnector(limit=4, keepalive_timeout=60.0)
+            timeout = aiohttp.ClientTimeout(total=self.timeout, sock_connect=10.0)
+            self._http = aiohttp.ClientSession(connector=connector, timeout=timeout)
+        return self._http
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream, application/json",
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    async def push_frame(self, frame: FramePacket) -> None:
+        if self._latest_frame is not None:
+            self._prev_frame = self._latest_frame
+        self._latest_frame = frame
+        self._frames_received += 1
+        self._frame_times.append(time.monotonic())
+
+    async def push_audio(self, pcm16: bytes) -> None:
+        if not pcm16:
+            return
+        data = bytes(pcm16)
+        self._audio_chunks += 1
+        self._audio_bytes += len(data)
+        rms = _pcm16_rms(data)
+        self._last_audio_rms = rms
+        self._audio_buf.extend(data)
+        if len(self._audio_buf) > self._max_audio_bytes:
+            overflow = len(self._audio_buf) - self._max_audio_bytes
+            overflow += overflow % 2
+            del self._audio_buf[:overflow]
+        # RMS silence gate avoids waking the audio encoder on pure background noise.
+        if len(data) >= 2 and rms >= self.audio_rms_threshold:
+            self._audio_pending = True
+
+    async def cancel(self, turn_id: str) -> None:
+        if turn_id:
+            self._cancelled_turns.append(turn_id)
+            ev = self._active_cancel_events.get(turn_id)
+            if ev is not None:
+                ev.set()
+
+    async def close(self) -> None:
+        self.closed = True
+        for ev in list(self._active_cancel_events.values()):
+            ev.set()
+        self._active_cancel_events.clear()
+        self._audio_buf.clear()
+        self._messages = [{"role": "system", "content": self._system_prompt}]
+        self._turns_in_radix = 0
+        if self._http is not None and not self._http.closed:
+            try:
+                await self._http.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._http = None
+
+    def _resolve_frame(self, req: TurnRequest) -> tuple[FramePacket, FramePacket | None]:
+        frame = req.frame
+        prev = req.prev_frame
+        if self._latest_frame is not None and self._latest_frame.frame_seq > frame.frame_seq:
+            if prev is None or (self._prev_frame is not None and self._prev_frame.frame_seq > frame.frame_seq):
+                prev = self._prev_frame if self._prev_frame is not None else frame
+            frame = self._latest_frame
+        return frame, prev
+
+    async def _resolve_server_profile(self) -> str:
+        """Probe SGLang /get_model_info once to detect native coordinate space (norm1000 vs pixels)."""
+        if self._resolved_coord_space is not None:
+            return self._resolved_coord_space
+        http = self._ensure_http()
+        try:
+            async with http.get(_model_info_url(self.base_url), timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
+                if resp.status == 200:
+                    info = await resp.json(content_type=None)
+                    if isinstance(info, dict):
+                        if info.get("has_audio_understanding") is False:
+                            self._allow_audio = False
+                        self._resolved_coord_space = _infer_coord_space_from_model_info(info)
+                        return self._resolved_coord_space
+        except Exception:  # noqa: BLE001
+            pass
+        self._resolved_coord_space = "pixels"
+        return self._resolved_coord_space
+
+    def _build_user_message(
+        self,
+        *,
+        is_incremental: bool,
+        frame: FramePacket,
+        prev_frame: FramePacket | None,
+        history_lines: list[str],
+        user_messages: list[str],
+        audio_wav_b64: str | None,
+        active_window: str = "",
+        is_real_desktop: bool = False,
+        repeat_warning: str = "",
+        coord_space: str = "pixels",
+    ) -> dict[str, Any]:
+        content: list[dict[str, Any]] = []
+        # Training-aligned order: images -> audio -> text.
+        if not is_incremental and prev_frame is not None:
+            content.append({"type": "image_url", "image_url": {"url": _frame_data_url(prev_frame), "detail": "high"}})
+        content.append({"type": "image_url", "image_url": {"url": _frame_data_url(frame), "detail": "high"}})
+        if audio_wav_b64 and self._allow_audio:
+            content.append({"type": "input_audio", "input_audio": {"data": audio_wav_b64, "format": "wav"}})
+
+        lines: list[str] = []
+        if is_incremental:
+            if audio_wav_b64 and self._allow_audio:
+                lines.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
+            lines.append(f"Task: {self.cfg.task}")
+            if active_window:
+                lines.append(f"Active window: {active_window}")
+            if history_lines:
+                lines.append(f"Previous step result: {history_lines[-1]}")
+            if user_messages:
+                lines.append("New instructions from the user (highest priority):")
+                lines.extend(f"- {m}" for m in user_messages[-4:])
+        else:
+            if prev_frame is not None:
+                lines.append(
+                    "You see two screenshots in order: the previous observation, then the current observation."
+                )
+            if audio_wav_b64 and self._allow_audio:
+                lines.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
+            lines.append(f"Task: {self.cfg.task}")
+            if coord_space == "norm1000":
+                lines.append("Coordinate space: normalized [0, 1000] x [0, 1000] (origin top-left; 0..1000 for x and y).")
+            else:
+                lines.append(f"Screen size: {frame.width}x{frame.height} pixels.")
+            if active_window:
+                lines.append(f"Active window: {active_window}")
+            if self.fmt == "json":
+                if coord_space == "norm1000":
+                    lines.append("Output x, y in normalized [0, 1000] coordinates (NOT raw pixels).")
+                else:
+                    lines.append(
+                        f"Use image pixel coordinates in [0, {frame.width}] x [0, {frame.height}] (origin top-left)."
+                    )
+                if is_real_desktop:
+                    lines.append(
+                        'If the target app is not visible or not focused, press {"type":"key","keys":"win"}, '
+                        'type the app name, and press enter instead of guessing coordinates.'
+                    )
+            if self.cfg.instructions.strip():
+                lines.append(f"Custom instructions: {self.cfg.instructions.strip()}")
+            if history_lines:
+                lines.append("Previous steps:")
+                lines.extend(f"- {h}" for h in history_lines[-10:])
+            if user_messages:
+                lines.append("New instructions from the user (highest priority):")
+                lines.extend(f"- {m}" for m in user_messages[-4:])
+
+        if repeat_warning:
+            lines.append(repeat_warning)
+
+        if self.fmt == "compact":
+            lines.append("What is the next action? Reply with one compact command line only.")
+        else:
+            lines.append("What is the next action? Reply with the JSON object only.")
+
+        content.append({"type": "text", "text": "\n".join(lines)})
+        return {"role": "user", "content": content}
+
+    @staticmethod
+    def _action_signature(item: dict[str, Any]) -> tuple[Any, ...]:
+        act = item.get("action") if isinstance(item.get("action"), dict) else {}
+        atype = str(act.get("type") or "").strip().lower()
+        if atype == "type":
+            return (atype, str(act.get("text") or ""))
+        if atype == "key":
+            return (atype, str(act.get("keys") or "").lower())
+        if atype in {"click", "double_click", "right_click", "move"}:
+            x = int(act.get("x") or 0) // 40
+            y = int(act.get("y") or 0) // 40
+            return (atype, x, y)
+        return (atype, str(item.get("describe") or ""))
+
+    @classmethod
+    def _detect_repeat_warning(cls, history: list[dict[str, Any]]) -> str:
+        if len(history) < 2:
+            return ""
+        last_sig = cls._action_signature(history[-1])
+        if not last_sig or not last_sig[0]:
+            return ""
+        streak = 1
+        for prev in reversed(history[:-1]):
+            if cls._action_signature(prev) == last_sig:
+                streak += 1
+            else:
+                break
+        if streak < 2:
+            return ""
+        desc = history[-1].get("describe") or last_sig[0]
+        return (
+            f"WARNING: You repeated '{desc}' {streak} times in a row without completing the task. "
+            "Do NOT repeat the same action again. Check the Active window title and screenshot: "
+            "click the actual target input/window, use key 'win' to open or switch to the target app, "
+            "or return 'done' if the goal is already visible on screen."
+        )
+
+    def _build_payload(self, messages: list[dict[str, Any]], *, temperature: float = 0.0) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "temperature": float(temperature),
+            "max_tokens": 36 if self.fmt == "compact" else 160,
+            "stop": ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"],
+        }
+        if self._allow_stream_options:
+            payload["stream_options"] = {"include_usage": True}
+        if self._allow_constrained:
+            if self.fmt == "compact":
+                # SGLang native XGrammar regex constraint.
+                payload["regex"] = SGLANG_COMPACT_REGEX
+            else:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "openskydive_action",
+                        "schema": SGLANG_ACTION_JSON_SCHEMA,
+                    },
+                }
+        return payload
+
+    def _strip_audio_from_message(self, user_msg: dict[str, Any]) -> dict[str, Any]:
+        content = user_msg.get("content")
+        if not isinstance(content, list):
+            return user_msg
+        filtered = [item for item in content if not (isinstance(item, dict) and item.get("type") == "input_audio")]
+        return {"role": "user", "content": filtered}
+
+    async def _stream_sglang(
+        self,
+        messages: list[dict[str, Any]],
+        cancel_ev: asyncio.Event,
+        *,
+        temperature: float = 0.0,
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """Stream token deltas and usage from SGLang with automatic 400/422 capability fallback."""
+        http = self._ensure_http()
+        url = _chat_completions_url(self.base_url)
+
+        cur_messages = messages
+        for _attempt in range(4):
+            if cancel_ev.is_set():
+                raise asyncio.CancelledError()
+            payload = self._build_payload(cur_messages, temperature=temperature)
+            async with http.post(url, headers=self._headers(), json=payload) as resp:
+                if resp.status in (400, 422):
+                    body = (await resp.text())[:600]
+                    low = body.lower()
+                    if self._allow_stream_options and ("stream_options" in low or "include_usage" in low):
+                        self._allow_stream_options = False
+                        continue
+                    if self._allow_constrained and (
+                        "regex" in low or "response_format" in low or "grammar" in low or "json_schema" in low
+                    ):
+                        self._allow_constrained = False
+                        continue
+                    if self._allow_audio and ("input_audio" in low or "audio" in low):
+                        self._allow_audio = False
+                        cur_messages = [*cur_messages[:-1], self._strip_audio_from_message(cur_messages[-1])]
+                        continue
+                    raise RuntimeError(f"SGLang HTTP {resp.status}: {body}")
+                if resp.status >= 400:
+                    body = (await resp.text())[:400]
+                    raise RuntimeError(f"SGLang HTTP {resp.status}: {body}")
+
+                ctype = (resp.content_type or "").lower()
+                if "text/event-stream" not in ctype and "application/json" in ctype:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict):
+                        text = _extract_delta_text(data)
+                        if text:
+                            yield ("delta", text)
+                        usage = data.get("usage")
+                        if isinstance(usage, dict):
+                            yield ("usage", usage)
+                    return
+
+                async for raw_data in iter_sse_data(resp):
+                    if cancel_ev.is_set():
+                        raise asyncio.CancelledError()
+                    if not raw_data:
+                        continue
+                    if raw_data == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(raw_data)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    if event.get("error"):
+                        err = event["error"]
+                        msg = err.get("message") if isinstance(err, dict) else str(err)
+                        raise RuntimeError(f"SGLang stream error: {msg}")
+                    delta = _extract_delta_text(event)
+                    if delta:
+                        yield ("delta", delta)
+                    usage = event.get("usage")
+                    if isinstance(usage, dict):
+                        yield ("usage", usage)
+                return
+
+        raise RuntimeError("SGLang request failed after capability fallbacks")
+
+    def _parse_compact_line(self, line: str, w: int, h: int) -> tuple[str | None, list[dict[str, Any]]]:
+        stripped = line.strip()
+        if not stripped:
+            return None, []
+        low = stripped.lower()
+        if low.startswith(("think:", "thought:")):
+            return stripped.split(":", 1)[1].strip(), []
+        if low.startswith(("#", "//", "```")):
+            return None, []
+        actions = parse_compact_commands(stripped, w, h)
+        norm_actions = [validate_norm1000_action(action_pixel_to_norm1000(a, w, h)) for a in actions]
+        return None, norm_actions
+
+    async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
+        if req.turn_id in self._cancelled_turns:
+            raise asyncio.CancelledError()
+
+        cancel_ev = asyncio.Event()
+        self._active_cancel_events[req.turn_id] = cancel_ev
+
+        frame, prev_frame = self._resolve_frame(req)
+        coord_space = await self._resolve_server_profile()
+        # Qwen3-VL / Qwen2-VL ground natively in [0, 1000] normalized space (resolution-
+        # independent); Qwen2.5-VL / Qwen2.5-Omni ground in transmitted image pixels.
+        w, h = (1000, 1000) if coord_space == "norm1000" else (frame.width, frame.height)
+
+        hist_lines: list[str] = []
+        for item in req.history[-10:]:
+            desc = item.get("describe") or item.get("action", {}).get("type", "?")
+            ok = "ok" if item.get("ok") else "FAILED"
+            hist_lines.append(f"{desc} -> {ok}: {item.get('detail', '')}")
+
+        audio_wav_b64: str | None = None
+        if self._audio_pending and len(self._audio_buf) >= 2:
+            audio_wav_b64 = _pcm16_to_wav_b64(bytes(self._audio_buf))
+            self._audio_buf.clear()
+            self._audio_pending = False
+
+        # Decide whether this turn appends onto the live RadixAttention prefix or starts fresh/rebases.
+        use_stateful = self.kv_mode == "stateful"
+        rebased = False
+        if use_stateful and self._turns_in_radix >= self.max_radix_turns:
+            self._messages = [{"role": "system", "content": self._system_prompt}]
+            self._turns_in_radix = 0
+            self.rebase_count += 1
+            rebased = True
+
+        is_incremental = use_stateful and self._turns_in_radix > 0
+        active_window = str(req.metadata.get("active_window") or "").strip()
+        mode_name = str(req.metadata.get("mode") or self.cfg.metadata.get("mode") or "").lower()
+        is_real_desktop = mode_name == "real"
+        repeat_warning = self._detect_repeat_warning(list(req.history))
+        user_msg = self._build_user_message(
+            is_incremental=is_incremental,
+            frame=frame,
+            prev_frame=(prev_frame if (req.include_prev and not is_incremental) else None),
+            history_lines=hist_lines,
+            user_messages=list(req.user_messages),
+            audio_wav_b64=audio_wav_b64,
+            active_window=active_window,
+            is_real_desktop=is_real_desktop,
+            repeat_warning=repeat_warning,
+            coord_space=coord_space,
+        )
+
+        # Build candidate message list without mutating self._messages until turn succeeds
+        # (transactional Radix prefix protection: cancelled/failed turns never poison history).
+        req_messages = [*self._messages, user_msg] if use_stateful else [self._messages[0], user_msg]
+
+        full_text_parts: list[str] = []
+        usage_dict: dict[str, Any] | None = None
+        action_count = 0
+        finish_reason = "actions"
+        terminated = False
+        parse_errors: list[str] = []
+        pending_thought = ""
+
+        # Compact streaming state
+        compact_buf = ""
+        discarding_label = False
+        is_virtual = str(req.metadata.get("runtime") or self.cfg.metadata.get("runtime") or "").lower() == "virtual"
+        # JSON streaming state
+        json_scanner = JsonObjectStream()
+
+        turn_temp = 0.25 if repeat_warning else 0.0
+        stream = self._stream_sglang(req_messages, cancel_ev, temperature=turn_temp)
+        try:
+            async for kind, payload in stream:
+                if req.turn_id in self._cancelled_turns or cancel_ev.is_set():
+                    raise asyncio.CancelledError()
+                if kind == "usage":
+                    usage_dict = payload
+                    continue
+                chunk = str(payload)
+                full_text_parts.append(chunk)
+
+                if self.fmt == "compact":
+                    compact_buf += chunk
+                    while not terminated:
+                        if discarding_label:
+                            sep = _NEXT_COMMAND_RE.search(compact_buf)
+                            if sep is None:
+                                compact_buf = ""
+                                break
+                            compact_buf = compact_buf[sep.end() :]
+                            discarding_label = False
+                            continue
+                        if "\n" in compact_buf:
+                            line, compact_buf = compact_buf.split("\n", 1)
+                            try:
+                                thought, norm_actions = self._parse_compact_line(line, w, h)
+                            except (ActionError, ProtocolError) as exc:
+                                parse_errors.append(str(exc))
+                                continue
+                            if thought:
+                                pending_thought = thought
+                                yield AdapterEvent("thought", {"text": thought})
+                            for norm in norm_actions:
+                                yield AdapterEvent(
+                                    "action",
+                                    {"action": norm, "thought": pending_thought, "message": ""},
+                                )
+                                pending_thought = ""
+                                action_count += 1
+                                if norm["type"] in TERMINAL_ACTION_TYPES:
+                                    finish_reason = str(norm["type"])
+                                    terminated = True
+                                    break
+                                if norm["type"] == "noop" and action_count == 1:
+                                    finish_reason = "noop"
+                            continue
+
+                        early = (
+                            _EARLY_POINTER_RE.match(compact_buf)
+                            if (self.early_stream and ";" not in compact_buf)
+                            else None
+                        )
+                        if early and (is_virtual or early.group(1) == "move"):
+                            try:
+                                _, norm_actions = self._parse_compact_line(compact_buf, w, h)
+                            except (ActionError, ProtocolError):
+                                break
+                            for norm in norm_actions:
+                                yield AdapterEvent(
+                                    "action",
+                                    {"action": norm, "thought": pending_thought, "message": ""},
+                                )
+                                pending_thought = ""
+                                action_count += 1
+                            compact_buf = ""
+                            discarding_label = True
+                        break
+                else:
+                    for obj_text in json_scanner.feed(chunk):
+                        if terminated:
+                            break
+                        try:
+                            plans = parse_plans(obj_text, w, h)
+                        except ActionError as exc:
+                            parse_errors.append(str(exc))
+                            continue
+                        for plan in plans:
+                            try:
+                                norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
+                            except ProtocolError as exc:
+                                parse_errors.append(str(exc))
+                                continue
+                            if plan.thought:
+                                yield AdapterEvent("thought", {"text": plan.thought})
+                            if plan.message:
+                                yield AdapterEvent("message", {"text": plan.message})
+                            yield AdapterEvent(
+                                "action",
+                                {"action": norm, "thought": plan.thought, "message": plan.message},
+                            )
+                            action_count += 1
+                            if norm["type"] in TERMINAL_ACTION_TYPES:
+                                finish_reason = str(norm["type"])
+                                terminated = True
+                                break
+                            if norm["type"] == "noop" and action_count == 1:
+                                finish_reason = "noop"
+                if terminated:
+                    break
+
+            # Flush trailing compact line if stream ended without a trailing newline.
+            if self.fmt == "compact" and not terminated and not discarding_label and compact_buf.strip():
+                try:
+                    thought, norm_actions = self._parse_compact_line(compact_buf, w, h)
+                    if thought:
+                        pending_thought = thought
+                        yield AdapterEvent("thought", {"text": thought})
+                    for norm in norm_actions:
+                        yield AdapterEvent(
+                            "action",
+                            {"action": norm, "thought": pending_thought, "message": ""},
+                        )
+                        pending_thought = ""
+                        action_count += 1
+                        if norm["type"] in TERMINAL_ACTION_TYPES:
+                            finish_reason = str(norm["type"])
+                            break
+                        if norm["type"] == "noop" and action_count == 1:
+                            finish_reason = "noop"
+                except (ActionError, ProtocolError) as exc:
+                    parse_errors.append(str(exc))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if req.turn_id in self._cancelled_turns or cancel_ev.is_set():
+                raise asyncio.CancelledError() from exc
+            yield AdapterEvent(
+                "error",
+                {
+                    "code": MODEL_UNAVAILABLE,
+                    "message": f"SGLang realtime error: {type(exc).__name__}: {exc}",
+                    "retryable": True,
+                },
+            )
+            return
+        finally:
+            self._active_cancel_events.pop(req.turn_id, None)
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                try:
+                    await aclose()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if req.turn_id in self._cancelled_turns or cancel_ev.is_set():
+            raise asyncio.CancelledError()
+
+        if usage_dict:
+            in_tok = int(usage_dict.get("prompt_tokens") or usage_dict.get("input_tokens") or 0)
+            out_tok = int(usage_dict.get("completion_tokens") or usage_dict.get("output_tokens") or 0)
+            tot_tok = int(usage_dict.get("total_tokens") or (in_tok + out_tok))
+            if in_tok or out_tok or tot_tok:
+                yield AdapterEvent(
+                    "usage",
+                    {"input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": tot_tok},
+                )
+
+        if action_count == 0:
+            yield AdapterEvent(
+                "error",
+                {
+                    "code": INTERNAL,
+                    "message": "SGLang returned no executable action"
+                    + (f": {'; '.join(parse_errors[:2])}" if parse_errors else ""),
+                    "retryable": True,
+                },
+            )
+            return
+
+        # Commit this completed turn into the RadixAttention message history!
+        if use_stateful:
+            assistant_text = "".join(full_text_parts).strip()
+            committed_user = (
+                self._strip_audio_from_message(user_msg) if not self._allow_audio else user_msg
+            )
+            self._messages.append(committed_user)
+            self._messages.append({"role": "assistant", "content": assistant_text})
+            self._turns_in_radix += 1
+
+        yield AdapterEvent(
+            "turn_completed",
+            {
+                "finish_reason": finish_reason,
+                "action_count": action_count,
+                "rebased": rebased,
+            },
+        )
+
+
+class SGLangRealtimeAdapter(InferenceAdapter):
+    """Serves an SGLang backend over openskydive.gateway.v1 with RadixAttention prefix reuse."""
+
+    def __init__(
+        self,
+        *,
+        model: str = DEFAULT_SGLANG_MODEL,
+        base_url: str = DEFAULT_SGLANG_BASE_URL,
+        api_key: str = "local",
+        format: str = "compact",
+        kv_mode: str = "auto",
+        max_radix_turns: int = 4,
+        constrained: bool = False,
+        early_stream: bool = True,
+        coord_space: str = "auto",
+        route: str = "sglang-realtime",
+        profiles: tuple[str, ...] = ("auto", "realtime", "low-latency", "balanced", "sglang", "local-realtime"),
+        priority: int = 10,
+        max_fps: int = 8,
+        audio: bool = True,
+    ) -> None:
+        self.model = model or DEFAULT_SGLANG_MODEL
+        self.base_url = base_url or DEFAULT_SGLANG_BASE_URL
+        self.api_key = api_key or "local"
+        self.format = "json" if format == "json" else "compact"
+        self.kv_mode = kv_mode if kv_mode in VALID_SGLANG_KV_MODES else "auto"
+        self.max_radix_turns = max(1, int(max_radix_turns))
+        self.constrained = bool(constrained)
+        self.early_stream = bool(early_stream)
+        self.coord_space = coord_space if coord_space in VALID_SGLANG_COORD_SPACES else "auto"
+        self.route = route
+        self.profiles = profiles
+        self.priority = priority
+        self._caps = AdapterCapabilities(
+            vision=True,
+            streaming_actions=True,
+            temporal_frames=2,
+            audio=audio,
+            coordinate_space=COORDINATE_SPACE,
+            max_fps=max(1, min(10, int(max_fps or 8))),
+            max_frame_width=1600 if self.format == "json" else 1280,
+            modes=("step", "realtime"),
+        )
+
+    def capabilities(self) -> AdapterCapabilities:
+        return self._caps
+
+    async def check_health(self, timeout: float = 3.0) -> bool:
+        """Probe the SGLang server's /health endpoint."""
+        url = _health_url(self.base_url)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as http:
+                async with http.get(url) as resp:
+                    return resp.status == 200
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def open(self, cfg: SessionConfig) -> AdapterSession:
+        return SGLangRealtimeSession(
+            cfg,
+            model=self.model,
+            base_url=self.base_url,
+            api_key=self.api_key,
+            fmt=self.format,
+            kv_mode=self.kv_mode,
+            max_radix_turns=self.max_radix_turns,
+            constrained=self.constrained,
+            early_stream=self.early_stream,
+            coord_space=self.coord_space,
+        )

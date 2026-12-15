@@ -577,6 +577,30 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         )
         return registry
 
+    if settings.provider == "sglang":
+        from .sglang_realtime import DEFAULT_SGLANG_BASE_URL, DEFAULT_SGLANG_MODEL, SGLangRealtimeAdapter
+
+        fmt = (os.environ.get("OPENSKYDIVE_SGLANG_FORMAT", "compact") or "compact").strip().lower()
+        kv_mode = (os.environ.get("OPENSKYDIVE_SGLANG_KV_MODE", "auto") or "auto").strip().lower()
+        max_turns = int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TURNS", "4") or "4")
+        constrained = os.environ.get("OPENSKYDIVE_SGLANG_CONSTRAINED", "0").strip().lower() in {"1", "true", "yes"}
+        registry.register(
+            SGLangRealtimeAdapter(
+                model=settings.effective_model or DEFAULT_SGLANG_MODEL,
+                base_url=settings.effective_base_url or DEFAULT_SGLANG_BASE_URL,
+                api_key=settings.effective_api_key or "local",
+                format=fmt,
+                kv_mode=kv_mode,
+                max_radix_turns=max_turns,
+                constrained=constrained,
+                max_fps=max(2, min(10, int(settings.fps or 8))),
+                route="sglang-realtime",
+                profiles=("auto", "realtime", "low-latency", "balanced", "sglang", "local-realtime"),
+                priority=10,
+            )
+        )
+        return registry
+
     if settings.provider == "deepseek":
         from .deepseek_realtime import DeepSeekRealtimeSimAdapter
 

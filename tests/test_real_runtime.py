@@ -194,6 +194,197 @@ def test_move_interpolation_and_instant_mode(monkeypatch):
     assert fake.cursor_calls == [(5, 6)]
 
 
+def test_click_aborts_on_mid_move_mouse_takeover(monkeypatch):
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    fake = FakeUser32()
+    monkeypatch.setattr(real, "_user32", fake)
+    rt = make_runtime()
+    # Start at (0, 0), follow first SetCursorPos, then user yanks cursor far away to (500, 500).
+    cursor_state = [(0, 0)]
+
+    def fake_set(x, y):
+        fake.cursor_calls.append((x, y))
+        cursor_state[0] = (500, 500) if len(fake.cursor_calls) >= 2 else (x, y)
+        return 1
+
+    fake.SetCursorPos = fake_set
+    rt._cursor_pos_win = lambda: cursor_state[0]
+
+    result = rt._execute_windows(Action(type="click", x=200, y=200), speed=1000, takeover_guard=True)
+    assert not result.ok
+    assert result.cancelled
+    assert "takeover" in result.detail.lower()
+    # Must NEVER click after user yanked the cursor away.
+    assert calls == []
+    assert len(fake.cursor_calls) == 2
+
+
+def test_drag_releases_button_on_mid_drag_mouse_takeover(monkeypatch):
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    fake = FakeUser32()
+    monkeypatch.setattr(real, "_user32", fake)
+    rt = make_runtime()
+    rt._move_to_win = lambda x, y, speed, **kwargs: None
+    cursor_state = [(10, 10)]
+
+    def fake_set(x, y):
+        fake.cursor_calls.append((x, y))
+        cursor_state[0] = (800, 800) if len(fake.cursor_calls) >= 2 else (x, y)
+        return 1
+
+    fake.SetCursorPos = fake_set
+    rt._cursor_pos_win = lambda: cursor_state[0]
+
+    result = rt._execute_windows(
+        Action(type="drag", x=10, y=10, to_x=200, to_y=200),
+        speed=1000,
+        takeover_guard=True,
+    )
+    assert not result.ok
+    assert result.cancelled
+    flags = [item[1] for call in calls for item in call if item[0] == "mouse"]
+    assert flags == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
+
+
+def test_instant_click_teleports_and_restores_cursor(monkeypatch):
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    fake = FakeUser32()
+    monkeypatch.setattr(real, "_user32", fake)
+    rt = make_runtime()
+    rt._cursor_pos_win = lambda: (900, 500)
+    rt.physical_mouse_seq = lambda: 0
+
+    result = rt._execute_windows(Action(type="click", x=120, y=240), speed=0, takeover_guard=True)
+    assert result.ok
+    # Teleported to (120, 240), clicked, and restored back to user's (900, 500).
+    assert fake.cursor_calls == [(120, 240), (900, 500)]
+    flags = [item[1] for call in calls for item in call if item[0] == "mouse"]
+    assert flags == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
+
+
+def test_route_a_one_shot_ownership_never_auto_reclaims_and_resumes_explicitly(tmp_path):
+    import asyncio
+    from openskydive.agent import AgentEngine
+    from openskydive.backends.virtual import VirtualRuntime
+    from openskydive.config import Settings
+    from openskydive.providers.base import Provider
+    from openskydive.store import Store
+
+    class OneStepProvider(Provider):
+        name = "one-step"
+        streaming = True
+
+        async def stream_raw(self, ctx):
+            await asyncio.sleep(0.08)
+            yield '{"action": {"type": "done", "text": "resumed ok"}}'
+
+    class PhysTakeoverRuntime(VirtualRuntime):
+        mode = "real"
+
+        def __init__(self):
+            super().__init__()
+            self._seq = 1
+            self._calls = 0
+
+        def cursor_pos(self):
+            return (100, 100)
+
+        def physical_mouse_seq(self):
+            self._calls += 1
+            # Bump physical sequence on second check to simulate real hardware mouse event.
+            return 2 if self._calls >= 2 else 1
+
+    async def scenario():
+        rt = PhysTakeoverRuntime()
+        store = Store(tmp_path / "route_a.db")
+        events = []
+        paused_ev = asyncio.Event()
+
+        async def on_ev(ev):
+            events.append(ev)
+            if ev["type"] == "state" and ev["data"].get("state") == "paused":
+                paused_ev.set()
+
+        engine = AgentEngine(
+            Settings(provider="mock", step_delay_ms=0, cursor_speed=0, takeover_guard=True),
+            rt,
+            store,
+            broadcaster=on_ev,
+            provider=OneStepProvider(),
+        )
+        engine.start_task("finish after resume")
+        await asyncio.wait_for(paused_ev.wait(), timeout=2.0)
+        # Must remain paused (USER_OWNED) even after waiting 0.9s — NEVER auto-reclaim!
+        await asyncio.sleep(0.9)
+        assert engine.state == "paused"
+        assert engine.status()["ownership"] == "user"
+        assert await engine.resume() is True
+        await asyncio.wait_for(engine._runner, timeout=3.0)
+        assert engine.session is not None and engine.session.status == "done"
+        assert any(e["type"] == "state" and e["data"].get("reason") == "user_resumed" for e in events)
+        store.close()
+
+    asyncio.run(scenario())
+
+
+def test_route_a_focus_guard_blocks_typing_into_protected_window(tmp_path):
+    import asyncio
+    from openskydive.agent import AgentEngine
+    from openskydive.backends.virtual import VirtualRuntime
+    from openskydive.config import Settings
+    from openskydive.providers.base import Provider
+    from openskydive.store import Store
+
+    class TypeThenDoneProvider(Provider):
+        name = "type-then-done"
+        streaming = True
+
+        def __init__(self):
+            super().__init__()
+            self.turn = 0
+
+        async def stream_raw(self, ctx):
+            self.turn += 1
+            if self.turn == 1:
+                yield '{"action": {"type": "type", "text": "stray text"}}'
+            else:
+                yield '{"action": {"type": "done", "text": "stopped cleanly"}}'
+
+    class ProtectedFocusRuntime(VirtualRuntime):
+        mode = "real"
+
+        def foreground_window_title(self):
+            return "OpenSkydive — Desktop Control"
+
+    async def scenario():
+        rt = ProtectedFocusRuntime()
+        store = Store(tmp_path / "focus_guard.db")
+        events = []
+
+        async def on_ev(ev):
+            events.append(ev)
+
+        engine = AgentEngine(
+            Settings(provider="mock", step_delay_ms=0, cursor_speed=0, takeover_guard=False, focus_guard=True),
+            rt,
+            store,
+            broadcaster=on_ev,
+            provider=TypeThenDoneProvider(),
+        )
+        res = await asyncio.wait_for(engine.run_task("open notepad and write hello"), timeout=3.0)
+        assert res["status"] == "done"
+        type_evs = [e for e in events if e["type"] == "action" and e["data"]["action"]["type"] == "type"]
+        assert len(type_evs) == 1
+        assert type_evs[0]["data"]["ok"] is False
+        assert "focus guard" in type_evs[0]["data"]["detail"].lower()
+        store.close()
+
+    asyncio.run(scenario())
+
+
 def test_applescript_escape_quotes_and_newlines():
     assert real.RealRuntime._applescript_escape('a"b\\c\nd\re') == 'a\\"b\\\\c\\nd\\ne'
 
