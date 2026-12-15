@@ -31,7 +31,7 @@ if sys.platform == "win32":
 
 # Allow running from repository root or training/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from omni_common import build_messages, load_jsonl  # noqa: E402
+from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl  # noqa: E402
 
 # Heavy training dependencies are optional at import time so `--help` works in a
 # base install; `main()` reports a clear install hint if they are missing.
@@ -39,7 +39,7 @@ _IMPORT_ERROR: Exception | None = None
 try:
     import torch  # noqa: E402
     from peft import LoraConfig, get_peft_model  # noqa: E402
-    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration, get_cosine_schedule_with_warmup  # noqa: E402
+    from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerConfig, Qwen2_5OmniThinkerForConditionalGeneration, get_cosine_schedule_with_warmup  # noqa: E402
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
     _IMPORT_ERROR = _exc
@@ -60,9 +60,17 @@ def encode_conversation(processor, messages: list[dict[str, Any]], *, add_genera
     return {k: v for k, v in enc.items()}
 
 
-def encode_sample(record: dict[str, Any], data_dir: Path, processor) -> dict[str, Any]:
-    prompt = encode_conversation(processor, build_messages(record, data_dir, include_target=False), add_generation_prompt=True)
-    full = encode_conversation(processor, build_messages(record, data_dir, include_target=True), add_generation_prompt=False)
+def encode_sample(record: dict[str, Any], data_dir: Path, processor, *, compact: bool = False, compact_thought: bool = False) -> dict[str, Any]:
+    prompt = encode_conversation(
+        processor,
+        build_messages(record, data_dir, include_target=False, compact=compact, compact_thought=compact_thought),
+        add_generation_prompt=True,
+    )
+    full = encode_conversation(
+        processor,
+        build_messages(record, data_dir, include_target=True, compact=compact, compact_thought=compact_thought),
+        add_generation_prompt=False,
+    )
     prompt_ids = prompt["input_ids"]
     full_ids = full["input_ids"]
     plen = int(prompt_ids.shape[1])
@@ -117,7 +125,12 @@ def main() -> int:
     parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
     parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Model/compute dtype (use fp16 on T4 GPUs without bf16)")
+    parser.add_argument("--load-in-4bit", action="store_true", help="QLoRA: load base weights in 4-bit NF4 (needed for ~7B–11B omni models on 16 GB GPUs)")
     parser.add_argument("--keep-frozen-towers", action="store_true", help="Do not apply LoRA to vision/audio tower attention layers (default: they are excluded anyway)")
+    parser.add_argument("--compact", action="store_true", help="Train the low-latency compact command DSL target instead of verbose JSON")
+    parser.add_argument("--compact-thought", action="store_true", help="With --compact, prepend one short 'think:' line to targets")
+    parser.add_argument("--swa-window", type=int, default=0, help="Hybrid sliding-window attention: window size (0 = model default full attention)")
+    parser.add_argument("--swa-global-every", type=int, default=6, help="With --swa-window: one full-attention layer every N+1 layers (MiMo-style periodic global)")
     args = parser.parse_args()
     if _IMPORT_ERROR is not None:
         print(
@@ -157,23 +170,52 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             log(f"warn: could not set max_pixels: {exc}")
 
+    log(f"output format: {'compact' + ('+thought' if args.compact_thought else '') if args.compact else 'json'}")
     log("pre-encoding samples ...")
     t0 = time.time()
     encoded: list[dict[str, Any]] = []
     for i, rec in enumerate(train):
-        encoded.append(encode_sample(rec, data_dir, processor))
+        encoded.append(encode_sample(rec, data_dir, processor, compact=args.compact, compact_thought=args.compact_thought))
         if (i + 1) % 25 == 0 or i + 1 == len(train):
             log(f"  encoded {i + 1}/{len(train)} ({time.time() - t0:.1f}s)")
     keys = sorted(encoded[0].keys())
     log(f"encoded tensor keys: {keys}")
 
-    log(f"loading thinker model: {args.model} ({args.dtype}, sdpa)")
-    model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
-        args.model,
-        torch_dtype=compute_dtype,
-        attn_implementation="sdpa",
-        low_cpu_mem_usage=True,
-    )
+    log(f"loading thinker model: {args.model} ({args.dtype}, sdpa{', 4-bit QLoRA' if args.load_in_4bit else ''})")
+    model_config = None
+    swa_info: dict[str, Any] = {}
+    if args.swa_window:
+        model_config = Qwen2_5OmniThinkerConfig.from_pretrained(args.model)
+        swa_info = apply_hybrid_swa_config(model_config, args.swa_window, args.swa_global_every)
+        log(f"hybrid SWA config: {swa_info}")
+    if args.load_in_4bit:
+        from transformers import BitsAndBytesConfig
+        from peft import prepare_model_for_kbit_training
+
+        quant_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=compute_dtype,
+        )
+        model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+            args.model,
+            config=model_config,
+            quantization_config=quant_config,
+            torch_dtype=compute_dtype,
+            attn_implementation="sdpa",
+            device_map={"": 0},
+            low_cpu_mem_usage=True,
+        )
+        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    else:
+        model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
+            args.model,
+            config=model_config,
+            torch_dtype=compute_dtype,
+            attn_implementation="sdpa",
+            low_cpu_mem_usage=True,
+        )
     model.config.use_cache = False
 
     # LoRA on the language-model projection layers only (exclude audio/vision towers).
@@ -192,9 +234,14 @@ def main() -> int:
             if "audio_tower" in name or "visual" in name or "vision" in name:
                 param.requires_grad = False
     base = model.get_base_model()
-    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    base.enable_input_require_grads()
-    model.to(device)
+    if args.load_in_4bit:
+        # prepare_model_for_kbit_training already enabled checkpointing / frozen base weights;
+        # inputs still need requires_grad for checkpointed gradients through embeddings.
+        base.enable_input_require_grads()
+    else:
+        base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        base.enable_input_require_grads()
+        model.to(device)
     model.train()
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total_params = sum(p.numel() for p in model.parameters())
@@ -307,9 +354,12 @@ def main() -> int:
         "grad_accum": args.grad_accum,
         "lr": args.lr,
         "dtype": args.dtype,
+        "load_in_4bit": bool(args.load_in_4bit),
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "include_chunks": bool(args.include_chunks),
+        "output_format": ("compact" + ("+thought" if args.compact_thought else "")) if args.compact else "json",
+        "swa": swa_info,
         "chunk_records": chunk_n,
         "prev_frame_records": prev_n,
         "optimizer_steps": global_step,

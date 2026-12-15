@@ -23,6 +23,7 @@ def test_http_and_websocket_flow(tmp_path):
             data = await r.json()
             assert data["runtime"]["mode"] == "virtual"
             assert data["settings"]["provider"] == "mock"
+            assert data["streaming"]["last"] is None and data["streaming"]["keyframes_buffered"] == 0
 
             r = await client.get("/")
             assert r.status == 200 and "OpenSkydive" in await r.text()
@@ -57,7 +58,11 @@ def test_http_and_websocket_flow(tmp_path):
                 if msg.type == WSMsgType.TEXT:
                     payload = json.loads(msg.data)
                     if payload["type"] == "frame":
+                        streaming = payload["data"]["streaming"]
+                        if streaming is None:
+                            continue  # initial replayed frame before the frame loop ran
                         frame_left = True
+                        assert streaming["seq"] >= 1 and streaming["keyframe"] is True
                         break
             assert frame_left, "expected at least one streamed frame"
 

@@ -76,6 +76,42 @@ Design implications for OpenSkydive:
     hook;
   - deterministic tier-1 safety + optional tier-2 reasoning monitor outside the
     model (so the learned policy never bypasses safety).
+- **Scale-up to ~11B**: `Qwen/Qwen2.5-Omni-7B` (5.07B thinker + audio/vision
+  towers ≈ 11B total, 22.4 GB bf16 checkpoint) trained with 4-bit NF4 QLoRA
+  (`--load-in-4bit`, double quant, bf16 compute, `prepare_model_for_kbit_training`
+  + gradient checkpointing) in `training/train_lora.py` / `evaluate_omni.py`.
+  A smoke step on the RTX 5060 Ti 16 GB peaked at 12.9 GB VRAM with 40.4M
+  trainable params.
+- **Low-latency L2 variant**: `--compact` trains the compact command DSL
+  (`openskydive/compact.py`; ~3× fewer target tokens than JSON) for a ≤500 ms
+  end-to-end target; `--swa-window N --swa-global-every G` configures hybrid
+  sliding-window attention layers MiMo-style (layer 0 + every G+1-th layer
+  global, rest sliding). See [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md) for
+  the L1/L2/L3 routing and Xiaomi MiMo / DeepSeek MLA-DSA references.
+
+### Streaming Video-to-Action architecture
+
+The reference design splits realtime computer use into two visual models with
+different latency budgets, fed by an always-on cheap screen-diff front-end:
+
+```
+Desktop Capture 30-60 FPS (server frame loop supports 1-30 FPS)
+   -> screen diff / local-change + keyframe detection       [streaming.py: ScreenDiffDetector]
+       -> fast visual model 0.5-1B: UI changed? button usable? page ready?
+          [FastUICheckHook slot + deterministic UI state machine; heuristic fallback]
+       -> streaming vision model 4-11B: understand task, history text memory,
+          predict next actions                                  [Qwen2.5-Omni-3B / 7B + agent.py]
+   -> action validation & scheduling (parse_plans -> TwoTierSafety -> confirm/execute)
+   -> Mouse / Keyboard (VirtualRuntime / RealRuntime)
+```
+
+| Stage | Status in OpenSkydive |
+| --- | --- |
+| Desktop capture + diff / local-change / keyframes | Implemented: `openskydive/streaming.py`, wired into `server.frame_loop`; 64×40 grayscale signature, 16×10 tile grid, connected change regions, keyframe on first/large/periodic, bounded 3-keyframe memory ring; `/api/status` + frame payloads expose `streaming` and `perf.diff_ms`. |
+| Fast UI check (0.5-1B) | Interface implemented: `apply_fast_ui_hook` lets a small VLM override `ui_ready` / `ui_state` / `reason`; the deterministic state machine (`initial → changing → settling → ready`, stability counter) is the always-on fallback. A dedicated 0.5–1B checkpoint is not trained yet. |
+| Streaming vision-action policy (4-11B) | 3B LoRA (bf16) and 7B QLoRA (4-bit NF4) on `Qwen2.5-Omni`: streaming action JSON + 2-action chunks, two-frame temporal context, optional audio WAV instruction, recent text history + persistent memory in the system prompt. |
+| Action validation & scheduling | Incremental JSON parser executes actions while tokens stream; per-action two-tier safety; `ask`/confirm/stop/budget/mouse-takeover interrupts. |
+| Mouse / keyboard | VirtualDesktop demo runtime + Windows real runtime (SendInput, mss, overlay, Esc×2). |
 
 ---
 
@@ -90,20 +126,24 @@ scripted expert planner and records observations + targets:
 | --- | --- | --- | --- |
 | `training/data/virtual` (v1) | 131 train / 49 eval | 48 tasks (EN/ZH), 39 unique 1280×800 JPEG frames, 16 synthesized WAVs (60 audio records) | ~5.5 MB |
 | `training/data/virtual_v2` | 227 train / 85 eval | v1 + `prev_image` temporal pairs (157 train) + 2-action chunk records (96 train) | ~5.6 MB |
+| `training/data/videocua_sample` | 245 train / 54 eval (incl. chunks; 179 single + 120 chunks) | 4 ServiceNow **VideoCUA** apps (59 tasks, 178 unique frames, ~13 MB; MIT) converted from real 30/60 fps recordings + cursor/keyboard logs | ~13 MB |
 
 Generated with:
 
 ```bash
 python training/generate_virtual_dataset.py                      # v1
 python training/generate_virtual_dataset.py --out training/data/virtual_v2 --prev-frame --chunks
+python training/import_videocua.py --raw-dir <extracted_videocua> --out training/data/videocua_sample \
+  --max-actions-per-task 20 --chunks                              # or --fetch-apps "OnlyOffice Forms,GrassGIS,PDFedit,KDevelop"
+python training/merge_datasets.py training/data/virtual_v2 training/data/videocua_sample --out training/data/mixed_omni_vla
 ```
 
 The dataset JSONL schema is documented in [training/README.md](../training/README.md);
-validate both committed datasets with:
+validate the committed datasets with:
 
 ```bash
-python training/check_dataset.py training/data/virtual training/data/virtual_v2
-# both valid: disjoint train/eval task IDs, 39 unique frames, 16 WAVs, 2.5 MB images + 3.0 MB audio each
+python training/check_dataset.py training/data/virtual training/data/virtual_v2 training/data/videocua_sample
+# all valid: disjoint train/eval task IDs, deduped frames, valid actions/coordinates/labels
 ```
 
 ### 3.2 Teacher distillation & open datasets
@@ -116,9 +156,54 @@ python training/check_dataset.py training/data/virtual training/data/virtual_v2
   Antigravity) or open vision models can be used for teacher labels.
   (This machine has no script-callable GPT‑6.3 Astra endpoint configured; local
   `agy` exposes Gemini 4 / Claude 5.5, and ZCode exposes DeepSeek models.)
-- Open datasets to mix in (write a small adapter to the same JSONL schema):
-  OSWorld/OSWorld 2.x trajectories, GUI-World, AITW, Mind2Web, ShowUI/OS-Atlas
-  grounding data, ShareGPT‑4o/LLaVA‑OneVision instruction data.
+- **VideoCUA** (ServiceNow, Hugging Face `ServiceNow/VideoCUA`, MIT license,
+  CUA-Suite / arXiv:2603.24440): ~10K human-demonstrated desktop tasks across 87
+  professional apps, 30/60 fps screen recordings + `action_log.json`
+  (CLICK / DRAG_TO / SCROLL / TYPING / PRESS / HOTKEY, GroundCUA element IDs,
+  ~26 GB in 87 per-app ZIPs). `training/import_videocua.py` downloads selected
+  app ZIPs on demand (`--fetch-apps`), samples the frame before each executable
+  action with OpenCV, rescales coordinates to resized 1280-wide frames, skips
+  hover/`MOVE_TO` noise, pairs mouse-down/drag, maps termination to `done`,
+  adds `prev_image` + history + optional 2-action chunks and builds task-level
+  train/eval splits. The committed 4-app sample has 59 tasks → 299 records
+  (245 train / 54 eval) and validates with `check_dataset.py`.
+  `training/merge_datasets.py` merges it with the virtual dataset (472 train /
+  139 eval; balanced 256/48 subset for the 7B QLoRA run).
+- **CUA-Suite / ecosystem datasets & models** (full catalog, licenses, importer
+  commands and watcher policy: [DATASETS_AND_MODELS.md](DATASETS_AND_MODELS.md)):
+  - **GroundCUA** (ServiceNow, MIT, arXiv:2511.07332): 3.56M+ human-verified
+    element annotations over 56K screenshots and 87 apps — *where to click*.
+    `training/import_groundcua.py` converts bbox annotations into click
+    grounding records (center point + label + instruction templates, scaled bbox
+    kept). Associated model: **GroundNext-7B-V0** (Qwen2.5-VL-7B, Apache-2.0;
+    52.9% ScreenSpot-Pro, 67.7% OSWorld-G; GroundNext-3B in the paper).
+  - **NightWatch-Data** (Apache-2.0, arXiv:2611.28947): 16,205 desktop decision
+    points (+7,316 settledness, 50,040 SynthWeb) — *when to click / wait /
+    cancel*. `training/import_nightwatch.py` exports decision records and derives
+    `wait`/`continue`/`cancel` + `wait`/`wake`/`interrupt`/`void` via
+    `openskydive.streaming.watcher_decision`. Associated model:
+    **NightWatch-0.8B** (0.85B Decision 3.0 on Qwen3.5-0.8B, Apache-2.0) — fits
+    the fast 0.5–1B watcher slot and returns question-bank probabilities via the
+    `FastUICheckHook` `{"watcher": ...}` output.
+  - **AgentNet** (xlangai, MIT, OpenCUA arXiv:2508.09123, 22.6K desktop tasks
+    across Win/macOS/Ubuntu, avg 18.6 steps): multi-step planning with long CoT.
+    `training/import_agent_trajectories.py --format agentnet` maps normalized
+    PyAutoGUI commands to OpenSkydive actions. Associated models:
+    **OpenCUA-7B/32B/72B**.
+  - **ProCUA-SFT** (NVIDIA, CC BY 4.0, arXiv:2606.17321; 93,566 trajectories ≈
+    3.1M step samples): large-scale synthetic SFT; UI-TARS-7B fine-tuned on it
+    reports 45.0% OSWorld (+18.7 pp). Converted by
+    `training/import_agent_trajectories.py --format procua`.
+  - Recommended mixture: **VideoCUA (temporal interaction) + GroundCUA (click
+    grounding) + NightWatch-Data (wait/continue/cancel decisions)**; AgentNet and
+    ProCUA-SFT add multi-step planning and scale. NightWatch data supervises the
+    watcher model rather than action SFT; GroundCUA/AgentNet/ProCUA trajectories
+    join the omni-VLA action mixture.
+- Other open datasets (via `training/import_public_dataset.py` with per-dataset
+  field mapping): OSWorld/OSWorld 2.x, GUI-World, AITW, Mind2Web,
+  ShowUI/OS-Atlas grounding data, ShareGPT‑4o/LLaVA‑OneVision instruction data.
+  Respect each dataset's license and attribution (VideoCUA and GroundCUA are
+  MIT; AgentNet MIT; NightWatch Apache-2.0; ProCUA-SFT CC BY 4.0).
 - Planned data improvements: randomized layouts/window positions for grounding
   generalization, multi-app tasks, error-recovery/denial trajectories,
   anchor/no-op negatives, scaled audio variants, and teacher-labelled samples.
@@ -187,24 +272,120 @@ on Hugging Face as
 [`rui232/openskydive-omni-3b-lora-v2`](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
 (non-commercial research/evaluation only; upload with `training/push_to_hf.py`).
 
-### Kaggle T4 experiment (fp16, r=32, 3 epochs) — running
+### 7B QLoRA run (Qwen2.5-Omni-7B, ~11B total, 4-bit NF4, mixed VideoCUA + virtual)
 
-The same v2 omni-VLA run was submitted in parallel to Kaggle as a script kernel
-on a single Tesla T4 (16 GB; T4×2 is two separate cards, not 32 GB):
+```bash
+training/.venv-train/Scripts/python.exe training/train_lora.py   --model training/cache/Qwen2.5-Omni-7B --data training/data/mixed_7b --include-chunks   --load-in-4bit --dtype bf16 --image-max-pixels 262144 --epochs 1 --grad-accum 8   --lora-r 16 --lora-alpha 32 --lr 1e-4   --output training/outputs/qwen25-omni-7b-qlora   --results training/results/7b_qlora_train_summary.json
+```
+
+Training summary (`training/results/7b_qlora_train_summary.json`): 256 train
+records (128 virtual_v2 + 128 VideoCUA sample; 104 chunks; 165 temporal
+`prev_image`), 32 optimizer steps, 40.37M trainable params / 5.066B thinker
+(0.797%; ≈11B total with audio/vision towers), loss 1.5803 → 0.3111 (mean
+0.5156), 1000 s, peak VRAM 13.6 GB (NF4 QLoRA fits the 16 GB RTX 5060 Ti).
+
+Evaluation (`training/results/7b_eval_base.json`, `7b_eval_lora.json`,
+`7b_videocua_base.json`, `7b_videocua_lora.json`; explicit `eos_token_id` passed
+so generation stops at `<|im_end|>`):
+
+| Eval set | Model | Next-action exact | Parsed | Avg latency | Closed-loop |
+| --- | --- | --- | --- | --- | --- |
+| virtual_v2 (24 records / 8 tasks) | 7B base (4-bit) | 5/24 (20.8%) | 20/24 (83.3%) | 2.35 s (prep 28 ms, gen 2326 ms, 37.5 tok, 16.1 tok/s) | 0/8 (0%) |
+| virtual_v2 | + 7B QLoRA (1 epoch) | 10/24 (41.7%) | 24/24 (100%) | 3.43 s (prep 27 ms, gen 3401 ms, 30.4 tok, 8.9 tok/s) | 1/8 (12.5%) |
+| VideoCUA held-out (32 records) | 7B base (4-bit) | 1/32 (3.1%) | 27/32 (84.4%) | 2.69 s (prep 20 ms, gen 2672 ms, 46.0 tok, 17.2 tok/s) | — |
+| VideoCUA held-out | + 7B QLoRA (1 epoch) | 2/32 (6.2%) | 32/32 (100%) | 3.19 s (prep 17 ms, gen 3168 ms, 28.3 tok, 8.9 tok/s) | — |
+
+Interpretation: the 7B QLoRA adapter raises virtual_v2 exact match from 20.8% to
+41.7% and makes parsing 100% (and improves VideoCUA 3.1% → 6.2%), but **1 epoch /
+32 optimizer steps on the 256-record mixture is clearly undertrained** compared
+with the 3B v2 adapter (2 epochs / 56 steps, loss 0.068, mean 0.331): errors are
+mostly coordinate grounding (e.g. predicted click 48,64 vs target 76,124) and
+real-app generalization (VideoCUA). PEFT 4-bit decode is also slower per token
+(8.9 vs 16.1 tok/s base). Next run should use more epochs (3–6), larger rank
+(r=32/64), and/or a virtual_v2-only stage before mixing VideoCUA. Published as
+[`rui232/openskydive-omni-7b-qlora`](https://huggingface.co/rui232/openskydive-omni-7b-qlora).
+
+### Compact L2 run (Qwen2.5-Omni-3B + compact command DSL, latency-focused)
+
+```bash
+training/.venv-train/Scripts/python.exe training/train_lora.py   --model training/cache/Qwen2.5-Omni-3B --data training/data/mixed_7b --include-chunks   --compact --epochs 1 --grad-accum 8 --lr 1e-4 --image-max-pixels 262144   --output training/outputs/qwen25-omni-3b-compact   --results training/results/3b_compact_train_summary.json
+```
+
+Training summary: 256 records (compact targets, 104 chunks, 165 `prev_image`),
+29.93M trainable / 4.744B thinker (0.631%), 32 steps, loss 1.8541 → 0.7030 (mean
+0.9996), 465 s, peak VRAM 12.96 GB. Target token count (Qwen tokenizer): virtual_v2
+eval JSON mean 35.4 → compact 11.7 (**3.0× fewer**), VideoCUA 26.7 → 8.3 (**3.2×
+fewer**); compact+optional-thought 18.6 / 8.3.
+
+| Run | Format | Next-action exact | Parsed | Latency (prep + gen) | Closed-loop |
+| --- | --- | --- | --- | --- | --- |
+| virtual_v2, v1 (max_new_tokens 40, no EOS/stop) | compact | 17/24 (70.8%) | 24/24 | 3.77 s avg / p50 3.84 / p95 4.00 (prep 28 ms, gen 3744 ms, 40.0 tok, 10.7 tok/s) | 4/8 (50%) |
+| VideoCUA, v1 | compact | 2/32 (6.2%) | 32/32 | 3.60 s (prep 22 ms, gen 3576 ms, 40.0 tok, 11.2 tok/s) | — |
+| virtual_v2, stop-fix + max_new_tokens 12 (8 rec) | compact | 6/8 (75.0%) | 8/8 | 1.81 s avg / p50 1.78 (prep 40 ms, gen 1772 ms, 11.5 tok) | — |
+| virtual_v2, stop-fix + `--image-max-pixels 65536` (8 rec) | compact | 7/8 (87.5%) | 8/8 | **1.57 s avg / p50 1.54** (prep 30 ms, gen 1541 ms, 12.0 tok) | — |
+| virtual_v2, stop-fix + 4-bit load (4 rec) | compact | 4/4 (100%) | 4/4 | 2.16 s (prep 22 ms, gen 2138 ms, 12.0 tok) | — |
+| virtual_v2, v2 full stop-fix | compact | 17/24 (70.8%) | 24/24 | **1.77 s avg / p50 1.62 / p95 2.52** (prep 70 ms, gen 1697 ms, 11.8 tok, 6.9 tok/s) | 4/8 (50%) |
+| VideoCUA, v2 full stop-fix | compact | 2/32 (6.2%) | 32/32 | **1.42 s avg / p50 1.49 / p95 1.68** (prep 16 ms, gen 1406 ms, 8.8 tok, 6.3 tok/s) | — |
+
+**v1 latency root cause**: `generation_config.json` for the base checkpoints does
+not carry `eos_token_id`, and the model kept writing a hallucinated `Human: ...`
+turn after the compact line until `max_new_tokens=40` (exactly 40 output tokens).
+Passing `eos_token_id` explicitly plus compact stop strings
+(`
+Human:`, `
+User:`, `
+Assistant:`, `
+
+`) cut output to ~12 tokens and
+latency from 3.77 s to 1.77 s (virtual_v2 full eval; VideoCUA v1 3.60 s → v2
+1.42 s) on naive `transformers.generate`. Rollout stayed 4/8: t009 audio typed
+9:30 vs nine-thirty, t019/t023 clicked the Notes icon instead of Messages, t027
+audio message hit max_steps. This is still above the 500 ms target; see [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md) for the
+measured budget, bottleneck decomposition (prefill/vision vs decode) and serving
+roadmap (vLLM/llama.cpp, lower image tokens, hybrid SWA/MTP). The adapter is
+published as
+[`rui232/openskydive-omni-3b-compact-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-lora).
+
+### Hybrid SWA configuration smoke test
+
+`--swa-window 128 --swa-global-every 6` on the 36-layer 3B sets 30
+`sliding_attention` layers and 6 `full_attention` layers (layer 0 + every 7th),
+`sliding_window=128`, `use_sliding_window=True` (recorded in
+`training/results/3b_swa_smoke.json`: `{"window":128,"layers":36,
+"sliding_layers":30,"global_layers":6}`). The non-SWA-trained compact adapter
+loads/runs under this config (2 records, 0/2 exact as expected from the attention
+distribution shift). Analytical `training/swa_bench.py` shows attention-pair
+reduction vs full attention of 1.88× at 512 tokens, 3.74× at 2K, 5.19× at 8K and
+5.77× at 32K for this 36-layer 30-SWA/6-global pattern (window 128). Real speedups
+require SWA-aware kernels and training; the local Qwen2.5-Omni default has
+`layer_types` all full_attention with `sliding_window=32768`.
+
+### Kaggle T4 experiment (fp16, r=32, 3 epochs) — completed
+
+The same v2 omni-VLA recipe ran on Kaggle on a single Tesla T4 (16 GB; T4×2 is
+two separate cards, not 32 GB):
 
 - Kernel: `https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora`
   (private), dataset `r0gerth4t/openskydive-omni-bundle`.
 - Config: `--dtype fp16 --lora-r 32 --lora-alpha 64 --epochs 3 --include-chunks
-  --image-max-pixels 262144`, GradScaler enabled. Logs confirmed Kaggle torch
-  2.11.0+cu130, transformers 5.20.2, peft 0.21.2; preinstalled `torchao` 0.10
-  was uninstalled because current PEFT requires ≥ 0.16 when torchao is present.
-- Progress at the time of writing: 59.87M trainable params (1.251%), 87 planned
-  optimizer steps, peak ~13.8 GB VRAM, epoch 1 step 26/87 with loss 0.06
-  (~34 s/step on T4). GPU weekly quota before launch: 26.91 h remaining; the
-  kernel's `/kaggle/working` will hold `v2_kaggle_lora_train_summary.json`,
-  `v2_kaggle_eval_base.json`, `v2_kaggle_eval_lora.json` and an adapter zip
-  after completion. These Kaggle numbers are **not** included in the table
-  above until the run completes and outputs are downloaded.
+  --image-max-pixels 262144`, GradScaler enabled. Kaggle torch 2.11.0+cu130,
+  transformers 5.20.2, peft 0.21.2; preinstalled `torchao` 0.10 was uninstalled
+  because current PEFT requires ≥ 0.16 when torchao is present.
+- Training: 227 records, 3 epochs, 85 optimizer steps, 59.87M trainable params
+  (1.251%), loss 1.2347 → 0.0083 (mean 0.1591), 2855.5 s (47.6 min), max VRAM
+  13.83 GB (`training/results/v2_kaggle_train_summary.json`).
+- Evaluation (`training/results/v2_kaggle_eval_base.json` /
+  `v2_kaggle_eval_lora.json`, same 24-record / 8-task subset):
+
+  | Model (T4 fp16) | Next-action exact | Parsed JSON | Avg latency | Closed-loop (8 tasks, ≤6 steps) |
+  | --- | --- | --- | --- | --- |
+  | Qwen2.5-Omni-3B base | 1/24 (4.2%) | 12/24 (50%) | 5.63 s | 0/8 (0%) |
+  | + v2 LoRA (r=32, 3 epochs) | **23/24 (95.8%)** | **24/24 (100%)** | 10.30 s | **7/8 (87.5%)** |
+
+  This independently replicates the local RTX 5060 Ti result (23/24, 7/8) on
+  T4/fp16. The 246 MB `v2_kaggle_lora_adapter.zip` output was downloaded and
+  kept outside the repo; the JSON results are committed. GPU weekly quota before
+  launch was 26.91 h remaining (T4 runtime ~57 min including eval).
 
 ### Colab note
 
@@ -232,7 +413,7 @@ the richer v2 supervision. Colab L4 bundle scripts remain in
 | Layer | Current (v0.1) | Next |
 | --- | --- | --- |
 | **Action representation** | JSON action tokens, pixel coordinates, optional 2-action chunks; `action_codec.py` implements special action tokens + 0–999 coordinate bins + chunk framing | Wire action tokens into the training targets and a dedicated action head / weighted action-token loss; optional flow-matching/diffusion head for continuous cursor trajectories |
-| **Observation** | Single frame (default) or two-frame temporal context; audio WAV instructions | Streaming frames (1–4 fps) + audio chunks via a duplex realtime adapter (Gemini Live / OpenAI Realtime / local omni server), visual-token compression, region-of-interest crops for high-res screens |
+| **Observation** | Model-free tile-diff/keyframe/UI-ready monitor (`streaming.py`) wired into the 1–30 fps server frame loop with a 0.5–1B fast-check hook; single frame or two-frame temporal context; audio WAV instructions | Train the 0.5–1B fast UI-check model on streamed frames; feed keyframe sequences + audio chunks through a duplex realtime adapter (Gemini Live / OpenAI Realtime / local omni server), visual-token compression, region-of-interest crops for high-res screens |
 | **Policy learning** | Supervised LoRA SFT on deterministic expert + teacher distillation hooks | Rejection-sampling/RL from the virtual desktop verifier, DAgger-style recovery data, preference data for ask/refuse, co-training with open GUI/robot datasets |
 | **Runtime** | Streaming token parse + immediate execution, per-action safety, Stop/Esc×2/takeover, budget stop | Speculative action chunks with per-action safety gates, server-side realtime session, WebRTC H.264/Opus transport, native Windows UIA/AX grounding |
 | **Safety** | Deterministic tier‑1 + optional tier‑2 reasoning monitor, sensitive-app regex | Parallel safety probe on streaming tokens/actions, ML safety classifier trained on labelled trajectories, biometric approval |

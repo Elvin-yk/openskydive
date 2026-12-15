@@ -33,12 +33,13 @@ def _is_local(base_url: str) -> bool:
 class OpenAICompatProvider(Provider):
     name = "openai"
 
-    def __init__(self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "", timeout: float = 120.0) -> None:
+    def __init__(self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "", timeout: float = 120.0, compact: bool = False) -> None:
         super().__init__()
         self.model = model
         self.base_url = base_url or "https://api.openai.com/v1"
         self.api_key = api_key
         self.timeout = timeout
+        self.compact = bool(compact)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
@@ -47,20 +48,24 @@ class OpenAICompatProvider(Provider):
         return headers
 
     def _payload(self, ctx: PlanContext, *, stream: bool = True, stream_options: bool = True) -> dict[str, Any]:
-        user_content: list[dict[str, Any]] = [{"type": "text", "text": build_history_text(ctx)}]
+        user_content: list[dict[str, Any]] = [{"type": "text", "text": build_history_text(ctx, compact=self.compact)}]
         if ctx.prev_screen is not None:
             user_content.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
         user_content.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.screen), "detail": "high"}})
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": build_system_prompt(ctx)},
+                {"role": "system", "content": build_system_prompt(ctx, compact=self.compact)},
                 {"role": "user", "content": user_content},
             ],
             "stream": stream,
         }
         if stream and stream_options:
             payload["stream_options"] = {"include_usage": True}
+        if self.compact:
+            # One compact command per line; stop before the model hallucinates a
+            # follow-up dialogue turn (local/self-hosted servers honor stop).
+            payload["stop"] = ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"]
         return payload
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:

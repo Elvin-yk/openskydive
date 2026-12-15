@@ -101,6 +101,13 @@ class Settings:
     gateway_profile: str = "auto"
     auto_overlay: bool = True  # derive overlay highlights automatically from action coordinates
     record_trajectory: bool = False  # opt-in local norm1000 trajectory recording (off by default)
+    # Three-tier latency routing (L1 fast gate, L2 local action, L3 external) --
+    tier_mode: str = "auto"  # auto | L1 | L2 | L3
+    tier_latency_budget_ms: int = 500  # L2 first-token / end-to-end budget
+    l2_model: str = ""  # local L2 model name served by an OpenAI-compatible endpoint
+    l2_base_url: str = ""  # e.g. http://127.0.0.1:8000/v1 (empty = L2 unavailable)
+    l2_api_key: str = ""
+    l2_api_key_env: str = "OPENSKYDIVE_L2_API_KEY"
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -110,7 +117,7 @@ class Settings:
             self.provider = "openai"
         if not isinstance(self.policy, str) or self.policy not in POLICIES:
             self.policy = "balanced"
-        self.fps = max(1, min(15, _safe_int(self.fps or 4, 4)))
+        self.fps = max(1, min(30, _safe_int(self.fps or 4, 4)))
         self.max_steps = max(1, min(200, _safe_int(self.max_steps or 40, 40)))
         self.step_delay_ms = max(0, min(5000, _safe_int(self.step_delay_ms or 0, 0)))
         self.cursor_speed = max(0, min(20000, _safe_int(self.cursor_speed or 0, 0)))
@@ -128,6 +135,14 @@ class Settings:
         self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
         self.auto_overlay = _safe_bool(self.auto_overlay)
         self.record_trajectory = _safe_bool(self.record_trajectory)
+        if not isinstance(self.tier_mode, str) or self.tier_mode not in {"auto", "L1", "L2", "L3"}:
+            self.tier_mode = "auto"
+        self.tier_latency_budget_ms = max(50, min(60000, _safe_int(self.tier_latency_budget_ms or 500, 500)))
+        for attr in ("l2_model", "l2_base_url", "l2_api_key", "l2_api_key_env"):
+            val = getattr(self, attr)
+            setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))
+        if not self.l2_base_url:
+            self.l2_base_url = ""
 
     # ------------------------------------------------------------------ resolve
     @property
@@ -153,21 +168,47 @@ class Settings:
         env_name = self.effective_api_key_env
         return os.environ.get(env_name, "").strip() if env_name else ""
 
-    def public_dict(self) -> dict[str, Any]:
-        """Serializable view safe to send to the browser (API key masked)."""
+    @property
+    def effective_l2_api_key(self) -> str:
+        if self.l2_api_key.strip():
+            return self.l2_api_key.strip()
+        env_name = self.l2_api_key_env.strip()
+        return os.environ.get(env_name, "").strip() if env_name else ""
+
+    def public_dict(self, *, gateway_mode: bool | None = None) -> dict[str, Any]:
+        """Serializable view safe to send to the browser (all secrets masked)."""
         data = asdict(self)
         data["api_key"] = ""
+        data["l2_api_key"] = ""
         data["gateway_token"] = ""
         data["has_gateway_token"] = bool(self.gateway_token.strip())
-        effective_key = self.effective_api_key
-        data["has_api_key"] = bool(effective_key)
-        data["api_key_source"] = (
-            "config" if self.api_key.strip() else ("env:" + self.effective_api_key_env if effective_key else "none")
-        )
-        data["effective_model"] = self.effective_model
-        data["effective_base_url"] = self.effective_base_url
-        data["effective_api_key_env"] = self.effective_api_key_env
-        data["provider_defaults"] = {k: {"model": v["model"], "base_url": v["base_url"], "api_key_env": v["api_key_env"], "label": v["label"]} for k, v in PROVIDER_DEFAULTS.items()}
+        data["has_l2_api_key"] = bool(self.effective_l2_api_key)
+        use_gw = bool(self.gateway_url.strip()) if gateway_mode is None else bool(gateway_mode)
+        if use_gw:
+            # Protocol gateway.v1 §3.1: client UI never sees model provider details when using gateway.
+            data["provider"] = "gateway"
+            data["model"] = ""
+            data["base_url"] = ""
+            data["api_key_env"] = ""
+            data["has_api_key"] = False
+            data["api_key_source"] = "gateway"
+            data["effective_model"] = ""
+            data["effective_base_url"] = ""
+            data["effective_api_key_env"] = ""
+            data["provider_defaults"] = {}
+        else:
+            effective_key = self.effective_api_key
+            data["has_api_key"] = bool(effective_key)
+            data["api_key_source"] = (
+                "config" if self.api_key.strip() else ("env:" + self.effective_api_key_env if effective_key else "none")
+            )
+            data["effective_model"] = self.effective_model
+            data["effective_base_url"] = self.effective_base_url
+            data["effective_api_key_env"] = self.effective_api_key_env
+            data["provider_defaults"] = {
+                k: {"model": v["model"], "base_url": v["base_url"], "api_key_env": v["api_key_env"], "label": v["label"]}
+                for k, v in PROVIDER_DEFAULTS.items()
+            }
         data["policies"] = list(POLICIES)
         return data
 
@@ -190,7 +231,7 @@ class Settings:
             else:
                 value = str(value)
                 stripped = value.strip()
-                if key in {"api_key", "gateway_token"} and stripped and set(stripped) <= {"*", "•"}:
+                if key in {"api_key", "l2_api_key", "gateway_token"} and stripped and set(stripped) <= {"*", "•"}:
                     # Masked value echoed back from the UI: keep the existing secret.
                     continue
             setattr(self, key, value)

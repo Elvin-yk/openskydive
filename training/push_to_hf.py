@@ -49,17 +49,18 @@ RESULT_FILES = [
     "v2_local_eval_lora.json",
 ]
 
-NOTICE_TEXT = """OpenSkydive Omni-3B LoRA (v2)
+NOTICE_TEMPLATE = """OpenSkydive {label}
 Improved using Qwen.
 
-Base model: Qwen/Qwen2.5-Omni-3B
+Base model: {base_model}
 Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) Alibaba Cloud. All Rights Reserved.
 
 This repository contains a LoRA adapter trained by the OpenSkydive project
-(https://github.com/wr-web/openskydive) on synthetic virtual-desktop
-trajectories. Modified files relative to the base model: the LoRA adapter
-weights (adapter_model.safetensors) and adapter_config.json.
+(https://github.com/wr-web/openskydive) on virtual-desktop and/or real desktop
+demonstration trajectories. Modified files relative to the base model: the LoRA
+adapter weights (adapter_model.safetensors) and adapter_config.json.
 """
+NOTICE_TEXT = NOTICE_TEMPLATE.format(label="Omni-3B LoRA (v2)", base_model=BASE_MODEL_ID)
 
 
 def build_staging_dir(
@@ -71,6 +72,7 @@ def build_staging_dir(
     template_path: Path | None = None,
     license_path: Path | None = None,
     results_dir: Path | None = None,
+    result_files: list[str] | None = None,
 ) -> list[Path]:
     """Copy adapter + model card + license into *stage_dir* and return staged files."""
     adapter_dir = Path(adapter_dir)
@@ -106,13 +108,14 @@ def build_staging_dir(
     (stage_dir / "README.md").write_text(card, encoding="utf-8")
 
     shutil.copy2(license_src, stage_dir / "LICENSE")
-    (stage_dir / "NOTICE").write_text(NOTICE_TEXT, encoding="utf-8")
+    label = repo_id.rstrip("/").split("/")[-1] or "LoRA adapter"
+    (stage_dir / "NOTICE").write_text(NOTICE_TEMPLATE.format(label=label, base_model=base_model), encoding="utf-8")
 
     results_src = Path(results_dir) if results_dir else DEFAULT_RESULTS_DIR
     if results_src.is_dir():
         out_results = stage_dir / "results"
         out_results.mkdir(exist_ok=True)
-        for name in RESULT_FILES:
+        for name in (result_files if result_files is not None else RESULT_FILES):
             src = results_src / name
             if src.is_file():
                 shutil.copy2(src, out_results / name)
@@ -149,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stage-dir", default=None, help="Keep the staged upload folder at this path")
     parser.add_argument("--license-file", default=None, help="Qwen Research License file (defaults to the local base-model cache)")
     parser.add_argument("--results-dir", default=None, help="Directory with v2 result JSONs to include (default: training/results)")
+    parser.add_argument("--result-files", default=None, help="Comma-separated result JSON filenames to include (default: v2 set)")
+    parser.add_argument("--card-template", default=None, help="Model card markdown template (default: training/hf_model_card.md)")
     parser.add_argument("--private", action="store_true", help="Create the repo as private")
     parser.add_argument("--commit-message", default="Upload OpenSkydive Omni-3B LoRA v2")
     parser.add_argument("--dry-run", action="store_true", help="Stage the files and print them without uploading")
@@ -165,8 +170,10 @@ def main(argv: list[str] | None = None) -> int:
             stage,
             repo_id,
             base_model=args.base_model,
+            template_path=Path(args.card_template) if args.card_template else None,
             license_path=Path(args.license_file) if args.license_file else None,
             results_dir=Path(args.results_dir) if args.results_dir else None,
+            result_files=[x.strip() for x in args.result_files.split(",") if x.strip()] if args.result_files else None,
         )
         total = sum(f.stat().st_size for f in files)
         print(f"staged {len(files)} files ({total / 1e6:.1f} MB) in {stage}")

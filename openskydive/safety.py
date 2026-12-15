@@ -26,7 +26,7 @@ CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
         re.I,
     ),
     "external": re.compile(
-        r"\b(send|submit|post|publish|email|e-mail|share|reply|comment|tweet|invite|apply)\b"
+        r"\b(send|submit|post|publish|email|e-mail|share|reply|comment|tweet|invite|apply|stars?)\b"
         r"|\b(?:send|reply|forward|post)\s+(?:a\s+|the\s+)?message\b"
         r"|发送|提交|发布|转发|回复|发消息|分享",
         re.I,

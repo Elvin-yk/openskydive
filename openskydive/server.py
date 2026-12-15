@@ -22,6 +22,8 @@ from .client import list_recordings
 from .config import Settings, db_path, load_settings, save_settings
 from .gateway import GatewayServer, build_default_registry, mount_gateway
 from .store import Store
+from .streaming import FastUICheckHook, StreamingVideoMonitor, apply_fast_ui_hook
+from .tiers import tier_status
 
 logger = logging.getLogger("openskydive.server")
 WEB_DIR = Path(__file__).parent / "web"
@@ -177,7 +179,10 @@ class ServerContext:
         self.latest_frame: bytes | None = None
         self.latest_frame_ts: float = 0.0
         self.frame_seq: int = 0
-        self.perf = {"capture_ms": 0.0, "encode_ms": 0.0, "fps": 0.0}
+        self.perf = {"capture_ms": 0.0, "encode_ms": 0.0, "diff_ms": 0.0, "fps": 0.0}
+        self.stream = StreamingVideoMonitor(runtime.size[0], runtime.size[1], max_keyframes=3)
+        # Optional 0.5-1B fast UI-check model hook: (prev_keyframe, image, analysis) -> dict
+        self.fast_ui_hook: FastUICheckHook | None = None
         self.frame_task: asyncio.Task | None = None
         self.stop_esc: Any = None
         self.stop_hotkey: Any = None
@@ -220,6 +225,8 @@ def create_app(
     else:
         engine.broadcaster = broadcast_engine_event
     ctx = ServerContext(settings, runtime, store, engine, hub)
+    # Let the engine see the latest L1 streaming analysis (diff/keyframe/watcher state).
+    engine.stream_provider = lambda: ctx.stream.last
 
     @web.middleware
     async def origin_guard(request: web.Request, handler):
@@ -263,6 +270,8 @@ def create_app(
             "sessions": store.list_sessions(24),
             "memories": store.list_memories(60),
             "usage_total": store.total_usage(),
+            "streaming": ctx.stream.snapshot(),
+            "tiers": tier_status(settings),
             "server_time": time.time(),
         }
 
@@ -279,6 +288,8 @@ def create_app(
                 "settings": settings.public_dict(),
                 "usage_total": store.total_usage(),
                 "perf": {k: round(v, 2) for k, v in ctx.perf.items()},
+                "streaming": ctx.stream.snapshot(),
+                "tiers": tier_status(settings),
             }
         )
 
@@ -290,14 +301,17 @@ def create_app(
         if err is not None:
             return err
         assert patch is not None
-        api_key = patch.get("api_key")
-        if "api_key" in patch and (
-            api_key is None
-            or (isinstance(api_key, str) and (not api_key.strip() or set(api_key.strip()) <= {"*", "•"}))
-        ):
-            patch.pop("api_key", None)
+        for key in ("api_key", "l2_api_key"):
+            secret = patch.get(key)
+            if key in patch and (
+                secret is None
+                or (isinstance(secret, str) and (not secret.strip() or set(secret.strip()) <= {"*", "•"}))
+            ):
+                patch.pop(key, None)
         if _parse_bool(patch.pop("clear_api_key", False)):
             settings.api_key = ""
+        if _parse_bool(patch.pop("clear_l2_api_key", False)):
+            settings.l2_api_key = ""
         settings.update(patch)
         if persist_settings:
             save_settings(settings)
@@ -479,6 +493,7 @@ def create_app(
                             "h": runtime.size[1],
                             "seq": ctx.frame_seq,
                             "ts": ctx.latest_frame_ts,
+                            "streaming": ctx.stream.last.to_dict() if ctx.stream.last else None,
                         },
                     }
                 )
@@ -583,7 +598,7 @@ def create_app(
     async def frame_loop() -> None:
         last_ts = time.monotonic()
         while True:
-            fps = max(1, min(15, int(settings.fps or 4)))
+            fps = max(1, min(30, int(settings.fps or 4)))
             await asyncio.sleep(1.0 / fps)
             if hub.frame_subscribers == 0:
                 continue
@@ -591,6 +606,15 @@ def create_app(
             try:
                 img = await runtime.capture()
                 t1 = time.perf_counter()
+                # Streaming Video-to-Action front-end: tile diff, local-change regions,
+                # keyframe selection and UI-ready state (bounded in-memory keyframe ring).
+                prev_kf = ctx.stream.latest_keyframe()
+                analysis = await asyncio.to_thread(ctx.stream.update, img)
+                if ctx.fast_ui_hook is not None:
+                    prev_img = prev_kf["image"] if prev_kf else None
+                    analysis = await asyncio.to_thread(apply_fast_ui_hook, analysis, ctx.fast_ui_hook, prev_img, img)
+                stream_payload = analysis.to_dict()
+                t_diff = time.perf_counter()
                 jpeg = await asyncio.to_thread(encode_jpeg, img, 72)
                 t2 = time.perf_counter()
             except asyncio.CancelledError:
@@ -606,11 +630,13 @@ def create_app(
             ctx.latest_frame_ts = time.time()
             ctx.frame_seq += 1
             capture_ms = (t1 - t0) * 1000
-            encode_ms = (t2 - t1) * 1000
+            diff_ms = (t_diff - t1) * 1000
+            encode_ms = (t2 - t_diff) * 1000
             now = time.monotonic()
             inst_fps = 1.0 / max(0.001, now - last_ts)
             last_ts = now
             ctx.perf["capture_ms"] = capture_ms if ctx.perf["capture_ms"] == 0 else ctx.perf["capture_ms"] * 0.85 + capture_ms * 0.15
+            ctx.perf["diff_ms"] = diff_ms if ctx.perf["diff_ms"] == 0 else ctx.perf["diff_ms"] * 0.85 + diff_ms * 0.15
             ctx.perf["encode_ms"] = encode_ms if ctx.perf["encode_ms"] == 0 else ctx.perf["encode_ms"] * 0.85 + encode_ms * 0.15
             ctx.perf["fps"] = inst_fps
             try:
@@ -625,6 +651,7 @@ def create_app(
                             "ts": ctx.latest_frame_ts,
                             "capture_ms": round(ctx.perf["capture_ms"], 2),
                             "encode_ms": round(ctx.perf["encode_ms"], 2),
+                            "streaming": stream_payload,
                         },
                     }
                 )

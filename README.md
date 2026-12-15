@@ -8,12 +8,27 @@ layer. An independent open alternative inspired by OpenAI's Skydive (announced
 [![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](pyproject.toml)
+[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Model-openskydive--omni--3b--lora--v2-yellow)](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
+[![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat&logo=github)](https://github.com/wr-web/openskydive/stargazers)
 [![Status](https://img.shields.io/badge/status-alpha-f59e0b.svg)](#limitations--roadmap)
 
 > Independent open-source project. Not affiliated with, endorsed by, or
 > sponsored by OpenAI. “Skydive” is used only to identify the product we studied.
 
-![OpenSkydive web console running the virtual demo desktop](assets/screenshot-demo.png)
+## Demo
+
+![OpenSkydive demo: the agent opens Messages, types a message, pauses for approval before clicking Send, then sends it](assets/demo.gif)
+
+[**▶ Watch the demo in full quality (MP4)**](assets/demo.mp4)
+
+Everything runs on the zero-permission **virtual desktop**
+(`python -m openskydive demo`) — no API key, no screen-recording permission.
+The agent opens Messages, streams its actions into the live timeline, types a
+message, then **pauses for approval** before the external Send click; approve
+and the message goes out.
+
+Static screenshots: [assets/screenshot-demo.png](assets/screenshot-demo.png) ·
+[assets/screenshot-approval.png](assets/screenshot-approval.png)
 
 ## Why this exists
 
@@ -39,6 +54,8 @@ zero-permission **virtual demo desktop**, a reproducible **benchmark**, and a
 
 ## Quick start
 
+**New here? → [60-second Quickstart guide](QUICKSTART.md) · [⭐ Star OpenSkydive](https://github.com/wr-web/openskydive)**
+
 ```bash
 git clone https://github.com/wr-web/openskydive
 cd openskydive
@@ -52,10 +69,17 @@ python -m openskydive demo
 # opens http://127.0.0.1:8765
 ```
 
-The virtual desktop is a 1280×800 rendered workspace with Notes, Files, Messages
-and Photos apps. A scripted demo planner drives the full engine, so you can
-watch the live stream, timeline, annotations, approval modals and audit log:
+The virtual desktop is a 1280×800 rendered workspace with Notes, Files, Messages,
+Photos and a Browser. Pick the first suggestion — **⭐ Star wr-web/openskydive on GitHub** —
+and the agent opens the repo page, **pauses for approval** before the external
+Star click, then stars the repo:
 
+![OpenSkydive quickstart demo: the agent opens the repo page and stars it after approval](assets/demo-star.gif)
+
+A scripted demo planner drives the full engine, so you can watch the live
+stream, timeline, annotations, approval modals and audit log:
+
+- **⭐ Star wr-web/openskydive on GitHub** → opens Browser, pauses for approval, then clicks Star (1,284 → 1,285)
 - **Write a note: …** → opens Notes and types your text
 - **Send a message: …** → types the message, then **pauses for approval** before clicking Send
 - **Delete roadmap.md** → selects the file, then **pauses for approval** before permanent deletion
@@ -96,7 +120,9 @@ python -m openskydive version
 
 | Capability | What OpenSkydive does |
 | --- | --- |
-| **Live screen stream** | Configurable 1–15 fps capture streamed to the console over WebSocket as JPEG with capture/encode timing metrics; virtual desktop or real screen. |
+| **Live screen stream** | Configurable 1–30 fps capture streamed to the console over WebSocket as JPEG with capture/diff/encode timing metrics; virtual desktop or real screen. |
+| **Streaming Video‑to‑Action front-end** | Every captured frame runs through a model-free tile-diff monitor (`openskydive/streaming.py`): 64×40 signature → 16×10 tile diff → connected local-change regions → keyframe policy (first frame, large change ≥6% pixels, periodic heartbeat) → UI readiness state (`initial`/`changing`/`settling`/`ready`). The last 3 keyframes stay in a bounded in-memory ring (never on disk), and an optional 0.5–1B fast-VLM hook can override readiness and return NightWatch-style watcher probabilities, which `watcher_decision()` maps to **wait / continue / cancel** (`wait` / `wake` / `interrupt` / `void`). Analysis is exposed in `/api/status` and each frame payload. |
+| **Three-tier latency routing** | **L1** fast gate (streaming diff/keyframes + watcher wait/continue/cancel, ~4 ms/frame), **L2** local light-thinking action model served via an OpenAI-compatible endpoint with a 500 ms first-token budget and compact command DSL (`click 76 124 Notes icon` instead of verbose JSON, ~3× fewer output tokens), **L3** external large model for complex/long-horizon tasks or L2 timeout/error fallback. Configure `tier_mode` (`auto`/`L1`/`L2`/`L3`), L2 URL/model and budget in Settings; tier decisions appear as `tier` / `tier_result` events. See [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md). |
 | **Streaming action loop** | Model tokens stream over SSE; each complete JSON action object is safety-reviewed and executed *while the model is still generating*. Multiple actions chain in one turn, and VLA‑style action chunks `{"actions":[…]}` are expanded and executed in order with per-action safety checks. |
 | **Temporal context** | Optional two-frame input (`temporal_context` / Settings toggle): previous observation + current observation are sent together so the model can verify whether the last action worked (dataset v2 supports the same format). |
 | **Realtime omni adapters** | Experimental duplex sessions in `openskydive/providers/realtime.py` for Gemini Live (`BidiGenerateContent`) and OpenAI Realtime (`/v1/realtime`): stream PCM16 audio + JPEG screen frames and consume incremental text/tool events. Tested against a local fake WebSocket in the test suite; wire with `engine.realtime` for live audio. |
@@ -108,33 +134,45 @@ python -m openskydive version
 | **Annotations / overlay** | `annotate` actions (circle, arrow, rect, highlight, text) with TTL render in the console canvas overlay and on a click-through desktop overlay (Tk) in real mode. Clear from the toolbar. |
 | **Memory & instructions** | Custom instructions, persistent SQLite memory with automatic capture (“Remember that …” / “记住…”), memory editor and reset. |
 | **Audit & usage** | Every thought, action, result, safety decision and confirmation is stored as a structured SQLite event trail. Per-session token accounting, live usage bar, local token budget guard. |
-| **Demo desktop + benchmark** | Deterministic virtual desktop with four apps and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 170–210 ms / p95 ≈ 230–260 ms** with zero step delay; machine-load dependent). |
-| **Omni distillation pipeline** | `training/` generates expert trajectory datasets (v1: 131 train / 49 eval; v2 temporal two-frame + action chunks: 227 train / 85 eval), validates/imports external datasets, distills from API or CLI teachers, and LoRA-trains/evaluates **Qwen2.5‑Omni‑3B** locally on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
+| **Demo desktop + benchmark** | Deterministic virtual desktop with five apps — Notes, Files, Messages, Photos and a Browser with a `wr-web/openskydive` GitHub repo page + Star button — and click hit-testing; `openskydive bench` measures success and latency (currently **5/5, p50 ≈ 170–210 ms / p95 ≈ 230–260 ms** with zero step delay; machine-load dependent). |
+| **Omni-VLA distillation pipeline** | `training/` generates expert trajectory datasets (v1: 131 train / 49 eval; v2 temporal two-frame + action chunks: 227 train / 85 eval), converts 4 real **VideoCUA** apps (59 tasks → 245 train / 54 eval), validates/merges/imports external datasets, distills from API or CLI teachers, and LoRA/QLoRA-trains **Qwen2.5‑Omni‑3B** and **Qwen2.5‑Omni‑7B (~11B total)** on a 16 GB GPU. See [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md). |
 
 ## Architecture at a glance
 
+```mermaid
+flowchart LR
+    UI["Browser console<br/>live screen · canvas overlay<br/>timeline · approval modal<br/>settings · voice"]
+    API["aiohttp server<br/>REST + WebSocket hub<br/>JPEG frame loop (1–30 fps)"]
+    Stream["Streaming Video-to-Action<br/>tile diff · local regions<br/>keyframes · UI ready<br/>optional 0.5–1B fast check"]
+    subgraph Engine["AgentEngine"]
+        direction LR
+        E1["PlanContext → streaming provider<br/>→ incremental JSON parser"]
+        E2["TwoTierSafety<br/>tier-1 heuristic + tier-2 monitor"]
+        E3["execute · confirm · ask · done"]
+        E1 --> E2 --> E3
+    end
+    Providers["Providers<br/>OpenAI-compat · Anthropic · Gemini · Mock"]
+    Runtimes["Runtimes<br/>VirtualDesktop · RealRuntime<br/>Win32 SendInput/mss/Tk · macOS/Linux"]
+    Store[("SQLite store<br/>sessions · events · memories · usage")]
+
+    UI <-->|"WS JSON + PCM16 audio"| API
+    API --> Stream
+    Stream -->|"keyframes · ui_ready"| Engine
+    API --> Engine
+    Engine --> Providers
+    Engine --> Runtimes
+    Engine --> Store
+    API --> Store
 ```
-Browser console (live screen · canvas overlay · timeline · approval · settings · voice)
-        │  WebSocket JSON + binary PCM16
-        ▼
-aiohttp server (REST + WS hub + frame loop)  ──►  Static web/ (zero build step)
-        │  engine events
-        ▼
-AgentEngine: capture → PlanContext → streaming provider → incremental JSON parser
-             → TwoTierSafety → confirm / execute / ask / done
-        │                                  │
-        ▼                                  ▼
-Providers (OpenAI-compat / Anthropic /    Runtimes (VirtualRuntime · RealRuntime:
-Gemini / Mock)                             Win32 SendInput/mss/Tk · macOS/Linux tools)
-        │
-        ▼
-SQLite store (sessions · events · memories · usage; no frames or audio on disk)
-```
+
+Static console assets (`openskydive/web/`) are served with zero build step.
 
 - Full component/wire-protocol reference: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Safety model and threat assumptions: [docs/SAFETY.md](docs/SAFETY.md)
 - Skydive capability teardown and gap analysis: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)
 - Omni model distillation & LoRA training: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md)
+- CUA datasets & models catalog (VideoCUA + GroundCUA + NightWatch + AgentNet + ProCUA): [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md)
+- Three-tier latency architecture (L1/L2/L3, compact DSL, hybrid SWA, 500 ms budget): [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md)
 
 ## Skydive teardown highlights
 
@@ -179,32 +217,68 @@ coordinate bins, chunk framing in `openskydive/action_codec.py`):
    action, recent history, JSON action targets, spoken instructions synthesized
    with Windows SAPI in English and Chinese). Add `--prev-frame --chunks` for
    the v2 dataset (227 train / 85 eval records, 157 temporal pairs, 96 chunks).
+   **VideoCUA** (ServiceNow, MIT, ~10K real desktop tasks across 87 apps, video
+   + cursor/keyboard logs) is converted by `training/import_videocua.py` into
+   the same schema — committed 4-app sample: 59 tasks → 299 records (179 single
+   + 120 chunks, ~13 MB) — and merged with virtual data by
+   `training/merge_datasets.py`. Additional CUA corpora are supported by
+   dedicated importers and documented in
+   [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md): **GroundCUA**
+   (3.56M+ grounding annotations → click targets + GroundNext-7B grounding
+   model), **NightWatch-Data** (16,205 decision points → wait/continue/cancel
+   labels + NightWatch-0.8B fast watcher for the 0.5–1B slot), **AgentNet**
+   (22.6K multi-step tasks → action trajectories + OpenCUA models) and
+   **ProCUA-SFT** (93,566 synthetic trajectories ≈ 3.1M step samples, CC BY 4.0).
 2. **Distill from a teacher** (optional) — `training/distill_teacher.py` labels
    additional tasks/frames with any OpenAI-compatible, Anthropic or Gemini vision
    teacher, or a generic CLI command (`agy` with Gemini 4 / Claude 5.5). Mix in
    public datasets via `training/import_public_dataset.py`
    (see [training/README.md](training/README.md)).
-3. **LoRA fine-tune** an open omni model on a 16 GB GPU —
-   `python training/train_lora.py --model Qwen/Qwen2.5-Omni-3B --data training/data/virtual_v2 --include-chunks --image-max-pixels 262144`
-   (`--dtype fp16` on T4; 29.9M trainable params, 0.631%).
+3. **LoRA / QLoRA fine-tune** an open omni model on a 16 GB GPU —
+   3B: `python training/train_lora.py --model Qwen/Qwen2.5-Omni-3B --data training/data/virtual_v2 --include-chunks --image-max-pixels 262144`
+   (29.9M trainable params, 0.631%); **~11B**: `Qwen/Qwen2.5-Omni-7B` with
+   `--load-in-4bit --image-max-pixels 262144` on the mixed virtual + VideoCUA
+   dataset (`training/data/mixed_7b`), `--dtype fp16` on T4.
 4. **Evaluate** next-action exact match and closed-loop task success on held-out
    tasks — `python training/evaluate_omni.py --prev-frame --audio-rollout`
-   (base vs. LoRA adapter).
+   (base vs. adapter; the 3B v2 adapter is published on Hugging Face).
 
 Local RTX 5060 Ti result (v2 adapter, 24-record / 8-task eval subset): next-action
 exact match **8.3% → 95.8%** (parsed 50% → 100%), closed-loop task success
-**0/8 → 7/8** (text 6/6, audio 1/2). A Kaggle T4 fp16/r=32 run is in progress at
-<https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora>. The v2
-LoRA adapter is published on Hugging Face:
+**0/8 → 7/8** (text 6/6, audio 1/2). The same run on a Kaggle T4 (fp16, r=32,
+3 epochs, 85 steps) replicated it: base **1/24 exact, 0/8 rollout** → LoRA
+**23/24 exact, 7/8 rollout** (`v2_kaggle_*` result JSONs in `training/results/`).
+The v2 LoRA adapter is published on Hugging Face as
 [`rui232/openskydive-omni-3b-lora-v2`](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
-(Qwen Research License — non-commercial research/evaluation only). Full
-metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md).
+(Qwen Research License — non-commercial research/evaluation only).
+
+Additional model runs (all on one 16 GB RTX 5060 Ti; full tables in
+[docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md) and
+[docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md)):
+
+- **Qwen2.5-Omni-7B QLoRA (~11B total, 4-bit NF4, mixed virtual+VideoCUA)**:
+  32 steps, 40.37M trainable params, peak 13.6 GB VRAM →
+  [`rui232/openskydive-omni-7b-qlora`](https://huggingface.co/rui232/openskydive-omni-7b-qlora).
+  virtual_v2 next-action 5/24 → **10/24 exact** (parsed 83.3% → **100%**, rollout
+  0/8 → 1/8); clearly undertrained at 1 epoch — more epochs/rank needed.
+- **3B compact low-latency L2 adapter (compact command DSL, ~3× fewer output
+  tokens)**: 29.93M trainable params →
+  [`rui232/openskydive-omni-3b-compact-lora`](https://huggingface.co/rui232/openskydive-omni-3b-compact-lora).
+  virtual_v2 17/24 exact, rollout 4/8; measured single-step latency 3.77 s
+  before EOS/stop fix (40 tokens @10.7 tok/s) and **~1.6–1.8 s** after explicit
+  `eos_token_id` + compact stop strings + lower image pixels (12 tokens). Still
+  above the **≤500 ms** target with naive `transformers.generate`; the measured
+  bottleneck and serving roadmap (vLLM/llama.cpp, image-token reduction,
+  hybrid SWA/MTP) are documented in
+  [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md). Hybrid SWA config
+  (`--swa-window 128 --swa-global-every 6` → 30 sliding + 6 global layers on 3B)
+  loads and runs; analytical 32K-token attention-pair reduction 5.77×.
 
 ## Development
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest                 # 115 unit/integration tests
+python -m pytest                 # 146 unit/integration tests
 python -m openskydive bench      # virtual desktop benchmark
 ```
 
@@ -213,6 +287,9 @@ openskydive/
   openskydive/
     agent.py          engine: streaming parse, safety, exec, control
     actions.py        action schema + tolerant JSON parser
+    streaming.py      Streaming Video-to-Action: diff, keyframes, UI readiness, watcher policy
+    compact.py        low-latency command DSL for L2 policies
+    tiers.py          L1/L2/L3 routing, 500ms budget, fallback to external model
     safety.py         tier-1 deterministic classifier
     monitor.py        tier-2 reasoning monitor combiner
     server.py         aiohttp REST + WS + frame stream
@@ -222,10 +299,10 @@ openskydive/
     backends/         base, virtual desktop, real runtime, overlay
     web/              index.html, styles.css, app.js, favicon.svg
   training/           dataset generator, teacher distillation, LoRA train, evaluate
-  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING
+  docs/               REVERSE_ENGINEERING, ARCHITECTURE, SAFETY, OMNI_TRAINING, DATASETS_AND_MODELS, LATENCY_AND_TIERS
   tests/              pytest suite
   benchmarks/         committed benchmark report
-  assets/             screenshots
+  assets/             demo video/GIF and screenshots
 ```
 
 ## Limitations & roadmap

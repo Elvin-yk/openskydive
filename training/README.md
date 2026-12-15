@@ -142,7 +142,89 @@ Only download and use data under its own license and terms; check each
 dataset's license before mixing it into training and respect attribution or
 usage restrictions. The adapter does not grant any rights to third-party data.
 
-## 3. LoRA fine-tuning (Qwen2.5‑Omni‑3B)
+### VideoCUA video demonstrations (ServiceNow, MIT)
+
+[VideoCUA](https://huggingface.co/datasets/ServiceNow/VideoCUA) (part of
+CUA-Suite, MIT license, arXiv:2603.24440) has ~10K human-demonstrated desktop
+tasks across 87 professional applications: 30/60 fps screen recordings plus
+`action_log.json` with timestamped CLICK / DRAG_TO / SCROLL / TYPING / PRESS /
+HOTKEY actions and GroundCUA element IDs (~26 GB compressed, 87 per-app ZIPs in
+`raw_data/`). `training/import_videocua.py` converts it to the OpenSkydive
+schema:
+
+```bash
+# Download + convert a small subset straight from HF (zips fetched on demand)
+python training/import_videocua.py \
+  --fetch-apps "OnlyOffice Forms,GrassGIS,PDFedit,KDevelop" \
+  --work-dir training/data/videocua_raw \
+  --out training/data/videocua_sample --max-actions-per-task 20 --chunks
+
+# Or convert already-extracted raw folders
+python training/import_videocua.py --raw-dir /path/to/VideoCUA/raw_data \
+  --out training/data/videocua --platforms "Blender,GIMP" --frame-width 1280 --chunks
+```
+
+- Samples the video frame just before each executable action (OpenCV), resizes
+  frames to `--frame-width` (1280) JPEGs and rescales action coordinates to the
+  resized frame; skips hover `MOVE_TO`, `KEY_DOWN/UP`, `MOUSE_UP` noise;
+  pairs `MOUSE_DOWN`/`DRAG_TO` into drag actions; maps `TERMINATE_SUCCESS` to
+  `done`. Adds `prev_image` temporal context, recent-action `history`, optional
+  2-action chunks, and a task-level train/eval split.
+- The committed 4-app sample (59 tasks, 299 records: 179 single + 120 chunks,
+  178 unique frames, ~13 MB) lives in `training/data/videocua_sample` and
+  validates with `training/check_dataset.py`.
+- Merge it with the virtual dataset (balanced round-robin):
+
+  ```bash
+  python training/merge_datasets.py training/data/virtual_v2 training/data/videocua_sample \
+    --out training/data/mixed_omni_vla                      # 472 train / 139 eval
+  python training/merge_datasets.py training/data/virtual_v2 training/data/videocua_sample \
+    --out training/data/mixed_7b --max-train 256 --max-eval 48   # 128+128 balanced
+  ```
+
+- Respect VideoCUA's MIT license and cite the CUA-Suite paper when publishing
+  results trained on it.
+
+### GroundCUA, NightWatch-Data, AgentNet, ProCUA-SFT
+
+Full catalog, associated models (GroundNext-7B, NightWatch-0.8B, OpenCUA-7B/32B/72B),
+licenses and the recommended **VideoCUA + GroundCUA + NightWatch-Data** recipe:
+[docs/DATASETS_AND_MODELS.md](../docs/DATASETS_AND_MODELS.md).
+
+```bash
+# GroundCUA (MIT, 3.56M+ annotations) -> click grounding records
+python training/import_groundcua.py --raw-dir training/data/groundcua_raw \
+  --out training/data/groundcua_sample --platforms Blender,GIMP --max-images 40
+python training/check_dataset.py training/data/groundcua_sample
+
+# NightWatch-Data (Apache-2.0, 16,205 desktop decision points) -> wait/continue/cancel
+python training/import_nightwatch.py --raw-dir training/data/nightwatch_raw/desktop \
+  --out training/data/nightwatch_sample --copy-images --max-train 200 --max-eval 80
+
+# AgentNet (MIT, 22.6K tasks, normalized PyAutoGUI coords) -> action trajectories
+python training/import_agent_trajectories.py --format agentnet \
+  --jsonl training/data/agentnet_raw/agentnet_win_mac_18k.jsonl \
+  --image-dir training/data/agentnet_raw/win_mac_images \
+  --out training/data/agentnet_sample --max-tasks 40 --chunks
+
+# ProCUA-SFT (CC BY 4.0, 93,566 trajectories) -> action trajectories
+python training/import_agent_trajectories.py --format procua \
+  --raw-dir training/data/procua_raw --out training/data/procua_sample --max-tasks 40 --chunks
+python training/check_dataset.py training/data/agentnet_sample training/data/procua_sample
+```
+
+- GroundCUA records keep the scaled element `bbox`, `element_category` and click
+  label for grounding-focused training; NightWatch records keep `questions`,
+  `labels`, `soft` and a derived `decision` (`wait`/`continue`/`cancel` with
+  `wait`/`wake`/`interrupt`/`void`) from `openskydive.streaming.watcher_decision`.
+- AgentNet/ProCUA commands map via `training/cua_import_utils.py`
+  (`click`/`rightClick`/`doubleClick`/`dragTo`/`scroll`/`write`/`press`/`hotkey`/
+  `sleep`), with optional `prev_image` and 2-action chunks.
+- These large datasets are not vendored in the repo; run importers on extracted
+  data. Unit tests in `tests/test_import_cua_extra.py` cover all importers with
+  synthetic fixtures.
+
+## 3. LoRA / QLoRA fine-tuning (Qwen2.5‑Omni‑3B / 7B)
 
 Requirements: a CUDA GPU with ≥16 GB VRAM (tested on RTX 5060 Ti 16 GB),
 Python 3.12, PyTorch cu128, `transformers>=4.51`, `peft`, `accelerate`,
@@ -183,6 +265,50 @@ training/.venv-train/Scripts/python.exe training/train_lora.py \
 Reference v2 run (RTX 5060 Ti 16 GB): 227 train records, 2 epochs, 56 optimizer
 steps, LoRA r=16/α=32 (29.9M trainable params, 0.631%), bf16, loss 1.22 → 0.068,
 16.5 min, 13.44 GB peak VRAM.
+
+### Scaling to ~11B (Qwen2.5‑Omni‑7B) with 4‑bit QLoRA
+
+`Qwen/Qwen2.5-Omni-7B` has a 22.4 GB bf16 checkpoint (~11B total parameters
+incl. talker; thinker + vision/audio encoders). It does not fit bf16 LoRA on a
+16 GB card, so `train_lora.py` / `evaluate_omni.py` support NF4 4‑bit loading
+(tested with bitsandbytes 0.51, PyTorch 2.11 cu128, RTX 5060 Ti):
+
+```bash
+uv pip install --python training/.venv-train/Scripts/python.exe bitsandbytes
+
+training/.venv-train/Scripts/python.exe training/train_lora.py \
+  --model training/cache/Qwen2.5-Omni-7B \
+  --data training/data/mixed_7b --include-chunks \
+  --load-in-4bit --dtype bf16 --image-max-pixels 262144 \
+  --epochs 1 --grad-accum 8 --lr 1e-4 \
+  --output training/outputs/qwen25-omni-7b-qlora --results training/results/7b_qlora_train_summary.json
+
+# 7B base vs QLoRA on the virtual desktop (next-action + closed-loop rollout)
+training/.venv-train/Scripts/python.exe training/evaluate_omni.py \
+  --model training/cache/Qwen2.5-Omni-7B --load-in-4bit --dtype bf16 \
+  --data training/data/virtual_v2 --prev-frame --audio-rollout \
+  --max-new-tokens 96 --max-records 24 --max-tasks 8 --rollout-steps 6 \
+  --image-max-pixels 262144 --out training/results/7b_eval_base.json
+# same command + --adapter training/outputs/qwen25-omni-7b-qlora \
+#   --out training/results/7b_eval_lora.json
+
+# VideoCUA held-out next-action only (tasks are real recordings, not VirtualDesktop)
+training/.venv-train/Scripts/python.exe training/evaluate_omni.py \
+  --model training/cache/Qwen2.5-Omni-7B --load-in-4bit --dtype bf16 \
+  --data training/data/videocua_sample --no-rollout \
+  --image-max-pixels 262144 --out training/results/7b_videocua_base.json
+# same command + --adapter training/outputs/qwen25-omni-7b-qlora \
+#   --out training/results/7b_videocua_lora.json
+```
+
+- `--load-in-4bit` uses `BitsAndBytesConfig(load_in_4bit, nf4, double_quant)` +
+  `prepare_model_for_kbit_training`; LoRA adapters still train in ~bf16.
+- On 16 GB GPUs use `--image-max-pixels 262144`; `evaluate_omni.py --no-rollout`
+  skips VirtualDesktop rollout for next-action-only eval (needed for VideoCUA,
+  whose tasks are not simulated by the virtual desktop).
+- `mixed_7b`/`mixed_omni_vla` are training mixtures; evaluate held-out quality
+  on each source (`virtual_v2` for rollout, `videocua_sample` for next-action)
+  so rollout goals map to the right environment.
 
 ## 4. Evaluation
 

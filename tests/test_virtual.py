@@ -42,6 +42,17 @@ def test_virtual_desktop_actions_and_metadata():
     d.clear_annotations()
     assert d.annotations == []
 
+    # Browser: GitHub repo page with a Star button
+    assert d.click(*targets["icon:browser"]).ok and d.active_app == "browser"
+    ctx = d.describe_point(*targets["github:star"]) or ""
+    assert "Star button for wr-web/openskydive" in ctx
+    assert not d.starred and d.stars == 1284
+    assert d.click(*targets["github:star"]).ok
+    assert d.starred and d.stars == 1285
+    assert d.click(*targets["github:star"]).ok  # idempotent: no double count
+    assert d.stars == 1285
+    assert d.metadata()["starred"] is True and d.metadata()["stars"] == 1285
+
 
 def test_virtual_runtime_async_execute_and_metadata():
     rt = VirtualRuntime()

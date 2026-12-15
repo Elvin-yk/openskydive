@@ -1,0 +1,231 @@
+import asyncio
+
+from PIL import Image
+
+from openskydive.config import Settings
+from openskydive.providers.base import PlanContext, Provider, ProviderError, Usage
+from openskydive.providers.factory import create_provider
+from openskydive.tiers import TierPolicy, TieredProvider, tier_status
+
+
+def ctx(task="click ok", step=1, stream=None):
+    meta = {"stream": stream} if stream else {}
+    return PlanContext(task=task, step=step, screen=Image.new("RGB", (32, 24)), screen_size=(32, 24), metadata=meta)
+
+
+class FakeProvider(Provider):
+    def __init__(self, name="fake", chunks=None, *, delay=0.0, fail=False, usage=None):
+        super().__init__()
+        self.name = name
+        self.chunks = chunks if chunks is not None else ["ok"]
+        self.delay = delay
+        self.fail = fail
+        self.usage = usage or Usage(input_tokens=3, output_tokens=2, total_tokens=5)
+        self.closed = False
+        self.calls = 0
+
+    async def stream_raw(self, plan_ctx):
+        self.calls += 1
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.fail:
+            raise ProviderError("boom")
+        for chunk in self.chunks:
+            yield chunk
+        self.last_usage = Usage(self.usage.input_tokens, self.usage.output_tokens, self.usage.total_tokens)
+
+    async def complete_text(self, system, user, max_tokens=256):
+        return f"{self.name}-complete"
+
+    async def aclose(self):
+        self.closed = True
+
+
+async def collect(provider, plan_ctx):
+    out = []
+    async for chunk in provider.stream_raw(plan_ctx):
+        out.append(chunk)
+    return "".join(out)
+
+
+def test_policy_auto_routes_simple_to_l2_and_complex_or_long_to_l3():
+    pol = TierPolicy(mode="auto", latency_budget_ms=500, l2_max_steps=12)
+    simple = pol.choose_action_tier("Click OK", step=1, l2_available=True)
+    assert simple["tier"] == "L2" and simple["budget_ms"] == 500
+    complex_ = pol.choose_action_tier("Download the file and then install it", step=1, l2_available=True)
+    assert complex_["tier"] == "L3" and "complexity" in complex_["reason"]
+    long_task = "x" * 170
+    assert pol.choose_action_tier(long_task, l2_available=True)["tier"] == "L3"
+    later = pol.choose_action_tier("Click OK", step=15, l2_available=True)
+    assert later["tier"] == "L3" and "l2_max_steps" in later["reason"]
+    assert pol.choose_action_tier("Click OK", l2_available=False)["tier"] == "L3"
+    assert pol.choose_action_tier("Click OK", l2_available=True, failures=2)["tier"] == "L3"
+
+
+def test_policy_explicit_modes_and_l1_metadata():
+    pol_l1 = TierPolicy(mode="L1")
+    assert pol_l1.choose_action_tier("Download and then install everything", l2_available=True)["tier"] == "L2"
+    pol_l2 = TierPolicy(mode="L2")
+    assert pol_l2.choose_action_tier("Download and then install", l2_available=True, failures=0)["tier"] == "L2"
+    assert pol_l2.choose_action_tier("Download and then install", l2_available=True, failures=2)["tier"] == "L3"
+    pol_l3 = TierPolicy(mode="L3")
+    assert pol_l3.choose_action_tier("Click OK", l2_available=True)["tier"] == "L3"
+    assert TierPolicy(mode="garbage").normalized_mode() == "auto"
+
+    stream = {
+        "ui_ready": True,
+        "ui_state": "ready",
+        "reason": "stable",
+        "decision": {"decision": "continue", "intervention": "wake"},
+    }
+    routed = TierPolicy(mode="auto").route(ctx("Click OK", stream=stream), l2_available=True)
+    assert routed["l1"]["decision"] == "continue" and routed["l1"]["intervention"] == "wake"
+
+
+def test_tiered_provider_routes_to_l2_and_l3_with_usage():
+    async def main():
+        l2 = FakeProvider("local-omni", ["click 10 20 OK"])
+        l3 = FakeProvider("frontier", ["json-from-l3"])
+        tp = TieredProvider(l2=l2, l3=l3, policy=TierPolicy(mode="auto", latency_budget_ms=500))
+        assert tp.name == "frontier"
+
+        out = await collect(tp, ctx("Click OK"))
+        assert out == "click 10 20 OK"
+        assert l2.calls == 1 and l3.calls == 0
+        assert tp.last_decision["used_tier"] == "L2" and tp.last_decision["fallback"] is False
+        assert "first_token_ms" in tp.last_decision and tp.last_usage.total_tokens == 5
+        assert tp.name == "local-omni"
+
+        out3 = await collect(tp, ctx("Download and then install it"))
+        assert out3 == "json-from-l3"
+        assert l2.calls == 1 and l3.calls == 1
+        assert tp.last_decision["used_tier"] == "L3"
+
+        # complete_text goes to the strongest (L3) provider.
+        assert await tp.complete_text("s", "u") == "frontier-complete"
+        await tp.aclose()
+        assert l2.closed and l3.closed
+
+    asyncio.run(main())
+
+
+def test_tiered_provider_falls_back_on_l2_timeout_and_error():
+    async def main():
+        slow_l2 = FakeProvider("slow-l2", ["late"], delay=0.25)
+        l3 = FakeProvider("frontier", ["fast-l3"])
+        tp = TieredProvider(l2=slow_l2, l3=l3, policy=TierPolicy(mode="auto", latency_budget_ms=50))
+        out = await collect(tp, ctx("Click OK"))
+        assert out == "fast-l3"
+        assert tp.last_decision["fallback"] is True
+        assert tp.last_decision["requested_tier"] == "L2" and tp.last_decision["used_tier"] == "L3"
+        assert "budget" in tp.last_decision["reason"] and tp.failures == 1
+        assert tp.last_usage.total_tokens == 5
+
+        bad_l2 = FakeProvider("bad-l2", fail=True)
+        l3b = FakeProvider("frontier", ["l3-after-error"])
+        tp2 = TieredProvider(l2=bad_l2, l3=l3b, policy=TierPolicy(mode="L2", latency_budget_ms=200))
+        out2 = await collect(tp2, ctx("Click OK"))
+        assert out2 == "l3-after-error"
+        assert tp2.last_decision["fallback"] is True and "error" in tp2.last_decision["reason"]
+
+        # L2 first token within budget: the rest is allowed to stream without tripping the deadline.
+        async def chunks_gen():
+            yield "first"
+            await asyncio.sleep(0.15)
+            yield "-rest"
+
+        class SlowAfterFirst(FakeProvider):
+            async def stream_raw(self, plan_ctx):
+                async for chunk in chunks_gen():
+                    yield chunk
+
+        l2_ok = SlowAfterFirst("ok-l2")
+        tp3 = TieredProvider(l2=l2_ok, l3=FakeProvider("frontier"), policy=TierPolicy(mode="auto", latency_budget_ms=50))
+        out3 = await collect(tp3, ctx("Click OK"))
+        assert out3 == "first-rest"
+        assert tp3.last_decision["used_tier"] == "L2"
+
+    asyncio.run(main())
+
+
+def test_tier_settings_and_factory():
+    s = Settings(provider="mock", tier_mode="bad", tier_latency_budget_ms=10)
+    assert s.tier_mode == "auto" and s.tier_latency_budget_ms == 50
+    s2 = Settings(provider="mock", tier_mode="L2", l2_base_url="http://127.0.0.1:8000/v1", l2_model="local-omni", l2_api_key="secret")
+    pub = s2.public_dict()
+    assert pub["l2_api_key"] == "" and pub["has_l2_api_key"] is True
+    assert pub["l2_base_url"].endswith("/v1") and pub["tier_mode"] == "L2"
+    s2.update({"l2_api_key": "********", "tier_mode": "L1"})
+    assert s2.l2_api_key == "secret" and s2.tier_mode == "L1"
+
+    p = create_provider(Settings(provider="mock", tier_mode="auto"))
+    assert isinstance(p, TieredProvider) and p.l2 is None and p.name == "mock"
+    p2 = create_provider(Settings(provider="mock", l2_base_url="http://127.0.0.1:8000/v1", l2_model="local-omni", tier_mode="auto", tier_latency_budget_ms=350))
+    assert isinstance(p2, TieredProvider) and p2.l2 is not None and p2.l2.name == "openai"
+    assert p2.policy.latency_budget_ms == 350
+    status = tier_status(Settings(provider="mock", l2_base_url="http://127.0.0.1:8000/v1", l2_model="local-omni"))
+    assert status["L1"]["enabled"] is True and status["L2"]["available"] is True
+    assert status["L2"]["model"] == "local-omni" and status["L3"]["provider"] == "mock"
+
+
+def test_tiers_module_imports_first_without_circular_import():
+    import subprocess
+    import sys
+
+    r = subprocess.run([sys.executable, "-c", "import openskydive.tiers; print(openskydive.tiers.TIER_MODES)"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "auto" in r.stdout
+
+
+def test_compact_adapter_streams_json_actions_and_falls_back_on_bad_output():
+    from openskydive.actions import parse_plan
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+    from openskydive.providers.base import build_history_text, build_system_prompt
+
+    class CompactFake(FakeProvider):
+        def __init__(self, chunks):
+            super().__init__("local-omni", chunks)
+
+    async def main():
+        c1280 = PlanContext(
+            task="Write a note",
+            step=1,
+            screen=Image.new("RGB", (1280, 800)),
+            screen_size=(1280, 800),
+        )
+        inner = CompactFake(["think: open notes\n", "click 76 124 Notes app icon\n", "key ctrl+s\n", "done Saved."])
+        adapter = CompactAdapterProvider(inner)
+        assert adapter.name == "local-omni"
+        raw = await collect(adapter, c1280)
+        objects = [line for line in raw.splitlines() if line.strip()]
+        plans = [parse_plan(obj, 1280, 800) for obj in objects]
+        assert [p.action.type for p in plans] == ["click", "key", "done"]
+        assert (plans[0].action.x, plans[0].action.y) == (76, 124)
+        assert plans[2].action.text == "Saved."
+        assert adapter.last_usage.total_tokens == 5
+
+        # Unparseable compact output raises before any action; TieredProvider escalates to L3.
+        bad_l2 = CompactAdapterProvider(CompactFake(["not_a_command 1 2"]))
+        l3 = FakeProvider("frontier", ['{"thought":"","action":{"type":"done","text":"ok"}}'])
+        tp = TieredProvider(l2=bad_l2, l3=l3, policy=TierPolicy(mode="auto", latency_budget_ms=200))
+        out = await collect(tp, c1280)
+        assert "done" in out
+        assert tp.last_decision["fallback"] is True and tp.last_decision["used_tier"] == "L3"
+
+        # Compact payload/system prompt for the local OpenAI-compatible endpoint.
+        provider = OpenAICompatProvider(model="local-omni", base_url="http://127.0.0.1:1/v1", compact=True)
+        payload = provider._payload(ctx("Click OK"))
+        system_text = payload["messages"][0]["content"]
+        user_text = payload["messages"][1]["content"][0]["text"]
+        assert "compact command" in system_text.lower()
+        assert "Reply with ONLY one compact command" in system_text
+        assert "Reply with ONE JSON object" not in system_text
+        assert "compact command line" in user_text
+        assert "stop" in payload and len(payload["stop"]) >= 1
+        assert "compact command" in build_system_prompt(ctx("Click OK"), compact=True).lower()
+        assert build_history_text(ctx("Click OK"), compact=True).endswith("return one compact command line.")
+        plain = OpenAICompatProvider(model="gpt", base_url="http://127.0.0.1:1/v1")
+        assert "JSON object" in plain._payload(ctx("Click OK"))["messages"][0]["content"]
+
+    asyncio.run(main())

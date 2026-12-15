@@ -31,6 +31,8 @@ training/results/*.log
 training/results/smoke*.json
 training/data/**/__rollout_*.jpg
 
+training/data/mixed_*
+
 # Desktop Electron shell
 desktop/node_modules/
 desktop/dist/

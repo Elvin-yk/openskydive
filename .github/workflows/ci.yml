@@ -38,7 +38,13 @@ jobs:
         run: python -m openskydive bench --repeat 1
       - name: Dataset and training CLI help
         run: |
-          python training/check_dataset.py training/data/virtual training/data/virtual_v2
+          python training/check_dataset.py training/data/virtual training/data/virtual_v2 training/data/videocua_sample
           python training/train_lora.py --help
           python training/evaluate_omni.py --help
           python training/import_public_dataset.py --self-test
+          python training/import_videocua.py --help
+          python training/import_groundcua.py --help
+          python training/import_nightwatch.py --help
+          python training/import_agent_trajectories.py --help
+          python training/merge_datasets.py --help
+          python training/swa_bench.py --help

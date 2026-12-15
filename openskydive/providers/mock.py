@@ -20,6 +20,7 @@ MESSAGE_WORDS = ("message", "send", "text to", "发消息", "发送", "消息", 
 DELETE_WORDS = ("delete", "remove", "trash", "删除", "删掉")
 NOTE_WORDS = ("note", "write", "summarize", "笔记", "写")
 INITIAL_FILES = ("roadmap.md", "expenses.csv", "photo.png", "notes.txt")
+STAR_RE = re.compile(r"(?<![a-z])stars?(?![a-z])|⭐|星标", re.I)
 
 
 def extract_text(task: str, default: str) -> str:
@@ -86,7 +87,16 @@ class MockProvider(Provider):
         active = state.get("active_app")
         focus = state.get("focus")
 
-        # ---- Decide intent (priority: annotate > message > delete > notes) ----
+        # ---- Decide intent (priority: star > annotate > message > delete > notes) ----
+        if STAR_RE.search(t):
+            if active != "browser":
+                return click(*targets["icon:browser"], label="Browser app icon")
+            if state.get("starred"):
+                return done("Starred wr-web/openskydive on GitHub — thanks for the star!")
+            if last_denied:
+                return done("Understood — I did not star the repository.")
+            return click(*targets["github:star"], label="Star wr-web/openskydive on GitHub")
+
         if any(k in t for k in ANNOTATE_WORDS):
             if active != "photos":
                 return click(*targets["icon:photos"], label="Photos app icon")
@@ -163,6 +173,6 @@ class MockProvider(Provider):
 
         # ---- Generic / unknown task ------------------------------------------
         return done(
-            "Demo planner finished. Try: “Write a note: <text>”, “Send a message: <text>”, "
-            "“Delete roadmap.md”, or “Annotate the photo”."
+            "Demo planner finished. Try: “⭐ Star wr-web/openskydive on GitHub”, “Write a note: <text>”, "
+            "“Send a message: <text>”, “Delete roadmap.md”, or “Annotate the photo”."
         )
