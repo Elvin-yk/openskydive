@@ -194,7 +194,10 @@ coordinate bins, chunk framing in `openskydive/action_codec.py`):
 Local RTX 5060 Ti result (v2 adapter, 24-record / 8-task eval subset): next-action
 exact match **8.3% → 95.8%** (parsed 50% → 100%), closed-loop task success
 **0/8 → 7/8** (text 6/6, audio 1/2). A Kaggle T4 fp16/r=32 run is in progress at
-<https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora>. Full
+<https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora>. The v2
+LoRA adapter is published on Hugging Face:
+[`rui232/openskydive-omni-3b-lora-v2`](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
+(Qwen Research License — non-commercial research/evaluation only). Full
 metrics, training curve, limitations and commands: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md).
 
 ## Development

@@ -239,3 +239,6 @@ The base model `Qwen2.5-Omni-3B` is released under the **Qwen Research License**
 (non-commercial research/evaluation only), so the adapter repository carries
 that license plus the required “Improved using Qwen” attribution — do not
 publish it as Apache-2.0.
+
+Published v2 adapter:
+[`rui232/openskydive-omni-3b-lora-v2`](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2).

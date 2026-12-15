@@ -182,6 +182,11 @@ The single closed-loop miss (t009, audio instruction) typed “Meet the team at
 with `done`; every other task finished in 3–5 model calls. Latency is on-device
 bf16 generation with no batching or inference server (not a real-time claim).
 
+The v2 adapter, model card, Qwen Research License and result JSONs are published
+on Hugging Face as
+[`rui232/openskydive-omni-3b-lora-v2`](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
+(non-commercial research/evaluation only; upload with `training/push_to_hf.py`).
+
 ### Kaggle T4 experiment (fp16, r=32, 3 epochs) — running
 
 The same v2 omni-VLA run was submitted in parallel to Kaggle as a script kernel
