@@ -83,6 +83,19 @@ def user_text(
     return "\n".join(lines)
 
 
+def without_grounding_label(record: dict[str, Any]) -> dict[str, Any]:
+    """Drop the answer label only for boxed, single-click training targets."""
+    bbox = record.get("bbox")
+    if record.get("target_kind", "single") != "single" or not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return record
+    target = record["target"]
+    action = target.get("action") or {}
+    if action.get("type") not in {"click", "double_click", "right_click"} or not action.get("label"):
+        return record
+    unlabeled = {k: v for k, v in action.items() if k != "label"}
+    return {**record, "target": {**target, "action": unlabeled}}
+
+
 def build_messages(
     record: dict[str, Any],
     dataset_dir: str | Path,

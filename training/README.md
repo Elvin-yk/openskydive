@@ -420,6 +420,22 @@ screen's pixels after mapping predictions back from the provider frame.
 Location hits are independent of left, right or double click. Check
 `type_accuracy` and `exact_rate` for action correctness.
 
+### Grounding label ablation
+
+Use `--compact --drop-grounding-labels` for a controlled comparison with
+standard compact SFT. For a single click with a bounding box, the assistant
+target changes from `click 50 40 Save` to `click 50 40`. The instruction,
+source files, unboxed clicks and action chunks stay unchanged. The training
+summary includes `grounding_labels_dropped`. Choose separate output paths
+for the two runs and keep the seed, dataset, training budget and evaluation
+subset fixed.
+
+In the 20 saved [GroundCUA focus examples](results/v3_eval_groundcua_focus_strat120.json),
+19 predictions reproduced the target label exactly, while zero hit the
+bounding box. The aggregate result on all 120 examples was 4 hits. These
+examples motivate the ablation. Its effect on latency and accuracy still
+requires paired training and evaluation.
+
 ---
 
 ## 4. Evaluation

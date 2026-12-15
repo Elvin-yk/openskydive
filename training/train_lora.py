@@ -31,7 +31,7 @@ if sys.platform == "win32":
 
 # Allow running from repository root or training/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl  # noqa: E402
+from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
 
 # Heavy training dependencies are optional at import time so `--help` works in a
 # base install; `main()` reports a clear install hint if they are missing.
@@ -131,9 +131,15 @@ def main() -> int:
     parser.add_argument("--keep-frozen-towers", action="store_true", help="Do not apply LoRA to vision/audio tower attention layers (default: they are excluded anyway)")
     parser.add_argument("--compact", action="store_true", help="Train the low-latency compact command DSL target instead of verbose JSON")
     parser.add_argument("--compact-thought", action="store_true", help="With --compact, prepend one short 'think:' line to targets")
+    parser.add_argument("--drop-grounding-labels", action="store_true",
+                        help="With --compact, omit the label from boxed single-click answers while retaining the instruction")
     parser.add_argument("--swa-window", type=int, default=0, help="Hybrid sliding-window attention: window size (0 = model default full attention)")
     parser.add_argument("--swa-global-every", type=int, default=6, help="With --swa-window: one full-attention layer every N+1 layers (MiMo-style periodic global)")
     args = parser.parse_args()
+    if args.drop_grounding_labels and not args.compact:
+        parser.error("--drop-grounding-labels requires --compact")
+    if args.grad_accum < 1 or args.epochs < 1 or args.max_steps < 0 or args.max_records < 0:
+        parser.error("epochs and grad-accum must be positive, steps and record limits non-negative")
     if _IMPORT_ERROR is not None:
         print(
             "error: training dependencies are missing (torch/peft/transformers). "
@@ -159,6 +165,15 @@ def main() -> int:
         train = [r for r in train if r.get("target_kind", "single") == "single"]
     if args.max_records:
         train = train[: args.max_records]
+    if not train:
+        log(f"ERROR: no training records after filtering {data_dir / 'train.jsonl'}")
+        return 2
+    dropped_labels = 0
+    if args.drop_grounding_labels:
+        for i, record in enumerate(train):
+            train[i] = without_grounding_label(record)
+            dropped_labels += train[i] is not record
+        log(f"compact grounding ablation: dropped {dropped_labels} answer labels")
     chunk_n = sum(1 for r in train if r.get("target_kind") == "chunk")
     prev_n = sum(1 for r in train if r.get("prev_image"))
     sample_weights: list[float] = [1.0] * len(train)
@@ -375,6 +390,8 @@ def main() -> int:
         "include_chunks": bool(args.include_chunks),
         "stage": args.stage,
         "reward_weighting": bool(args.reward_weighting),
+        "drop_grounding_labels": bool(args.drop_grounding_labels),
+        "grounding_labels_dropped": dropped_labels,
         "output_format": ("compact" + ("+thought" if args.compact_thought else "")) if args.compact else "json",
         "swa": swa_info,
         "chunk_records": chunk_n,
