@@ -52,6 +52,7 @@ Curated mixtures built with `training/build_mix.py`:
 | **GRPO pilot** (from SFT pilot, G=4 × 2 tasks × 4 iters, verifiable rewards) | 3/120 (2.5%) | 2/120 (1.7%) | 2/32 (6.3%) | 0/27 (0%) | 14/24 (58.3%) | 5/24 (20.8%) / 0.144 | 255 / 312 ms |
 | **GroundCUA-focused SFT** (compact-v2 base, 800 rec, 90% GroundCUA, 100 steps, lr 1e-4) | **4/120 (3.3%)** | 2/120 (1.7%) | 2/32 (6.3%) | 0/27 (0%) | **18/24 (75%)** | — | 243 / 318 ms |
 | **GroundCUA-focused SFT @262k** (compact-v2 base, 400 rec, 90% GroundCUA, 50 steps, lr 1e-4, 262144 px) | **8/120 (6.7%)** | **6/120 (5.0%)** | — | — | — | — | 259 / 354 ms |
+| **Coordinate-focused SFT @262k** (`--drop-click-labels`, compact-v2 base, 400 rec, 50 steps, lr 1e-4) | 7/120 (5.8%) | 7/120 (5.8%) | 1/32 (3.1%) | 0/27 (0%) | 18/24 (75%) | — | 221 / 312 ms |
 | Scripted oracle on RL env (sanity ceiling) | — | — | — | — | — | **24/24 (100%)** / 1.227 | — |
 
 Training summaries:
@@ -68,6 +69,11 @@ Training summaries:
 - GroundCUA-focused SFT @262k: loss 2.268 → 0.994 (mean 1.017), 50 steps,
   468 s, peak VRAM 12.93 GB; training-subset grounding check **5/58 (8.6%)**
   (`v3_groundcua_focus_262k_summary.json`).
+- Coordinate-focused SFT @262k (`--drop-click-labels`): loss 1.525 → 1.105
+  (mean 1.121), 50 steps, 482 s, peak VRAM 12.91 GB; training-subset check
+  4/58 (6.9%). Grounding bbox 7/120 (5.8%), click ≤24 px 7/120 (5.8%),
+  virtual 18/24, VideoCUA unseen 1/32; latency 221 ms avg / 312 ms p95
+  (`v3_groundcua_focus_coord262k_summary.json`).
 
 ## 4. Findings
 
@@ -77,10 +83,9 @@ Training summaries:
    (p95 249 → 368 ms). Training the grounding-focused adapter at 262k pixels
    (400 records, 50 steps) then doubled eval bbox hits from 4/120 (3.3%) to
    8/120 (6.7%) and click<=24px hits 2/120 → 6/120, at avg 259 ms / p95 354 ms.
-   The model still has a large grounding gap (label-copy shortcut + limited
-   3B capacity/data), so the next step is coordinate-focused/label-masked
-   grounding training and/or 7B/GroundNext grounding.
-2. **Strong label-copy shortcut in compact grounding SFT.** GroundCUA-focused
+   The model still has a large grounding gap. Label dropping (`--drop-click-labels`) did not raise bbox hits (7/120 vs 8/120) but shortened output/latency (221 vs 259 ms avg), so the label-copy shortcut is not the primary ceiling; limited 3B visual-grounding capacity, data scale/epochs and visual-token resolution are the likely bottlenecks. Next: 7B QLoRA / GroundNext grounding path, more grounding records/epochs, and coordinate-token/action-token loss.
+2. **Strong label-copy shortcut in compact grounding SFT.** (`train_lora.py
+   --drop-click-labels` was added for follow-up coordinate-focused experiments.) GroundCUA-focused
    SFT learned to emit the correct label text (e.g. `click 1266 16 minimize`,
    `click 1266 66 delete`) while coordinates collapsed toward the right edge
    (x≈1266) and stayed off target; bbox hits on its own training subset were

@@ -350,7 +350,8 @@ Key entry points:
   (100K), `v3_7b_qlora.json` (60K).
 - `training/train_lora.py --stage midtrain|sft|rft` — mid-training / SFT /
   reward-weighted rejection-sampling post-training (`--reward-weighting` uses
-  `rl_total_reward` from rollouts).
+  `rl_total_reward` from rollouts). See the grounding options below for
+  coordinate-focused training.
 - `training/rl_env.py` — verifiable virtual-desktop RL environment
   (`reset/step`, task generators, programmatic rewards, `--export` tasks,
   `--smoke` scripted expert check).
@@ -430,6 +431,12 @@ Location hits are independent of left, right or double click. Check
 
 ### Grounding label ablation
 
+Use `--drop-click-labels` to reproduce the full label-removal setting in
+[the 262K experiment](../docs/V3_EXPERIMENTS.md). This removes labels from
+all click targets, including unboxed examples and clicks inside chunks.
+That run recorded 7/120 bounding-box hits and 221 ms mean latency, compared
+with 8/120 and 259 ms for the 262K run with labels.
+
 Use `--compact --drop-grounding-labels` for a controlled comparison with
 standard compact SFT. For a single click with a bounding box, the assistant
 target changes from `click 50 40 Save` to `click 50 40`. The instruction,
@@ -441,8 +448,9 @@ subset fixed.
 In the 20 saved [GroundCUA focus examples](results/v3_eval_groundcua_focus_strat120.json),
 19 predictions reproduced the target label exactly, while zero hit the
 bounding box. The aggregate result on all 120 examples was 4 hits. These
-examples motivate the ablation. Its effect on latency and accuracy still
-requires paired training and evaluation.
+examples motivate the narrower ablation. Its effect on latency and accuracy
+still requires paired training and evaluation. Both options are off by default
+and mutually exclusive.
 
 ---
 

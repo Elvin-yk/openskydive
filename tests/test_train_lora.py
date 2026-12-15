@@ -69,19 +69,22 @@ def test_short_lora_runs_encode_on_demand_and_flush_each_epoch(tmp_path, monkeyp
     (tmp_path / "train.jsonl").write_text("\n".join(json.dumps(dict(row, id=i)) for i in range(5)), encoding="utf-8")
     results = tmp_path / "results.json"
 
-    def run(*extra):
+    def run(label_mode, *extra):
         targets.clear()
         monkeypatch.setattr(sys, "argv", [
             "train_lora", "--data", str(tmp_path), "--output", str(tmp_path), "--results", str(results),
-            "--compact", "--drop-grounding-labels", "--grad-accum", "4", "--epochs", "2", *extra,
+            "--compact", label_mode, "--grad-accum", "4", "--epochs", "2", *extra,
         ])
         assert trainer.main() == 0
         return json.loads(results.read_text(encoding="utf-8"))
 
-    short = run("--max-steps", "1")
+    short = run("--drop-grounding-labels", "--max-steps", "1")
     assert short["optimizer_steps"] == 1 and short["samples_encoded"] == 4
+    assert short["drop_grounding_labels"] and not short["drop_click_labels"]
     assert targets == ["click 30 40"] * 4
-    full = run("--dtype", "fp16")
+    full = run("--drop-click-labels", "--dtype", "fp16")
+    assert full["drop_click_labels"] and not full["drop_grounding_labels"]
+    assert targets == ["click 30 40"] * 5
     assert full["samples_encoded"] == full["encoding_cache_hits"] == 5
     assert full["optimizer_steps"] == 4 and full["skipped_updates"] == 0
     log = (tmp_path / "train_log.jsonl").read_text(encoding="utf-8")

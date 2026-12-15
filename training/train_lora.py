@@ -62,15 +62,15 @@ def encode_conversation(processor, messages: list[dict[str, Any]], *, add_genera
     return {k: v for k, v in enc.items()}
 
 
-def encode_sample(record: dict[str, Any], data_dir: Path, processor, *, compact: bool = False, compact_thought: bool = False) -> dict[str, Any]:
+def encode_sample(record: dict[str, Any], data_dir: Path, processor, *, compact: bool = False, compact_thought: bool = False, drop_click_labels: bool = False) -> dict[str, Any]:
     prompt = encode_conversation(
         processor,
-        build_messages(record, data_dir, include_target=False, compact=compact, compact_thought=compact_thought),
+        build_messages(record, data_dir, include_target=False, compact=compact, compact_thought=compact_thought, drop_click_labels=drop_click_labels),
         add_generation_prompt=True,
     )
     full = encode_conversation(
         processor,
-        build_messages(record, data_dir, include_target=True, compact=compact, compact_thought=compact_thought),
+        build_messages(record, data_dir, include_target=True, compact=compact, compact_thought=compact_thought, drop_click_labels=drop_click_labels),
         add_generation_prompt=False,
     )
     prompt_ids = prompt["input_ids"]
@@ -127,6 +127,8 @@ def main() -> int:
     parser.add_argument("--include-chunks", action="store_true", help="Also train on target_kind=chunk (batched 2-action) records")
     parser.add_argument("--stage", choices=["midtrain", "sft", "rft"], default="sft", help="Training stage metadata (midtrain / sft / rft)")
     parser.add_argument("--reward-weighting", action="store_true", help="Weight each RL-rollout record loss by rl_total_reward (RFT / rejection-sampling post-training)")
+    labels = parser.add_mutually_exclusive_group()
+    labels.add_argument("--drop-click-labels", action="store_true", help="Omit click labels from all training targets, including chunks")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-steps", type=int, default=0, help="Optional hard limit on optimizer steps (for quick smoke runs)")
     parser.add_argument("--image-max-pixels", type=int, default=0, help="Optional cap on image pixels to save VRAM (e.g. 512*512)")
@@ -135,7 +137,7 @@ def main() -> int:
     parser.add_argument("--keep-frozen-towers", action="store_true", help="Do not apply LoRA to vision/audio tower attention layers (default: they are excluded anyway)")
     parser.add_argument("--compact", action="store_true", help="Train the low-latency compact command DSL target instead of verbose JSON")
     parser.add_argument("--compact-thought", action="store_true", help="With --compact, prepend one short 'think:' line to targets")
-    parser.add_argument("--drop-grounding-labels", action="store_true",
+    labels.add_argument("--drop-grounding-labels", action="store_true",
                         help="With --compact, omit the label from boxed single-click answers while retaining the instruction")
     parser.add_argument("--swa-window", type=int, default=0, help="Hybrid sliding-window attention: window size (0 = model default full attention)")
     parser.add_argument("--swa-global-every", type=int, default=6, help="With --swa-window: one full-attention layer every N+1 layers (MiMo-style periodic global)")
@@ -211,7 +213,10 @@ def main() -> int:
     # Encode in seeded training order so short runs never process unused rows.
     @lru_cache(maxsize=args.encoding_cache_size if args.epochs > 1 else 0)
     def encoded_sample(index: int) -> dict[str, Any]:
-        return encode_sample(train[index], data_dir, processor, compact=args.compact, compact_thought=args.compact_thought)
+        return encode_sample(
+            train[index], data_dir, processor, compact=args.compact,
+            compact_thought=args.compact_thought, drop_click_labels=args.drop_click_labels,
+        )
 
     log(f"loading thinker model: {args.model} ({args.dtype}, sdpa{', 4-bit QLoRA' if args.load_in_4bit else ''})")
     model_config = None
@@ -388,6 +393,7 @@ def main() -> int:
         "include_chunks": bool(args.include_chunks),
         "stage": args.stage,
         "reward_weighting": bool(args.reward_weighting),
+        "drop_click_labels": bool(args.drop_click_labels),
         "drop_grounding_labels": bool(args.drop_grounding_labels),
         "grounding_labels_dropped": dropped_labels,
         "output_format": ("compact" + ("+thought" if args.compact_thought else "")) if args.compact else "json",
