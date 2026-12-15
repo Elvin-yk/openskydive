@@ -181,12 +181,22 @@ class OmniActor:
             prep_ms = (time.perf_counter() - tp) * 1000.0
             plen = int(inputs["input_ids"].shape[1])
             t0 = time.perf_counter()
-            gen = self.model.generate(
-                **inputs,
-                max_new_tokens=self.max_new_tokens,
-                do_sample=False,
-                use_cache=True,
-            )
+            gen_kwargs: dict[str, Any] = {
+                "max_new_tokens": self.max_new_tokens,
+                "do_sample": False,
+                "use_cache": True,
+            }
+            eos_id = getattr(self.processor.tokenizer, "eos_token_id", None)
+            if eos_id is not None:
+                gen_kwargs["eos_token_id"] = eos_id
+                pad_id = getattr(self.processor.tokenizer, "pad_token_id", None) or eos_id
+                gen_kwargs["pad_token_id"] = pad_id
+            if self.compact:
+                # The compact DSL is one command per line; stop before the model
+                # hallucinates a follow-up "Human:" turn after a newline.
+                gen_kwargs["stop_strings"] = ["\nHuman:", "\nUser:", "\nAssistant:", "\n\n"]
+                gen_kwargs["tokenizer"] = self.processor.tokenizer
+            gen = self.model.generate(**inputs, **gen_kwargs)
             gen_ms = (time.perf_counter() - t0) * 1000.0
         tokens = gen[:, plen:]
         text = self.processor.batch_decode(tokens, skip_special_tokens=True)[0]
