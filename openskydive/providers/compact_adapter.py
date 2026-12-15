@@ -19,7 +19,8 @@ from ..compact import parse_compact_commands
 from .base import PlanContext, Provider, ProviderError, Usage
 
 
-_EARLY_CLICK_RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+\s+\D")
+_EARLY_POINTER_RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+\s+[^\s\d;]")
+_NEXT_COMMAND_RE = re.compile(r"[;\n]")
 
 
 class CompactAdapterProvider(Provider):
@@ -54,22 +55,26 @@ class CompactAdapterProvider(Provider):
             buf += str(chunk)
             while True:
                 if discarding:
-                    # We already emitted an early click/move action from this line;
-                    # ignore the remaining label tokens up to the next newline.
-                    if "\n" in buf:
-                        _, buf = buf.split("\n", 1)
-                        discarding = False
-                        continue
-                    break
+                    # Discard only the already emitted command's label, not a
+                    # following semicolon-delimited command in the same line.
+                    separator = _NEXT_COMMAND_RE.search(buf)
+                    if separator is None:
+                        buf = ""
+                        break
+                    buf = buf[separator.end():]
+                    discarding = False
+                    continue
                 if "\n" in buf:
                     line, buf = buf.split("\n", 1)
                     for obj in self._lines_to_objects(line, width, height):
                         yielded += 1
                         yield obj
                     continue
-                # Emit streamed clicks/moves as soon as coordinates + a label token
-                # arrive, so execution can start while the model finishes the label.
-                if self.early_stream and _EARLY_CLICK_RE.match(buf):
+                # The real desktop may have no other source of button text.
+                # Safety review must see a complete label. The simulator has
+                # its own hit test, and move commands do not consume labels.
+                early = _EARLY_POINTER_RE.match(buf) if self.early_stream and ";" not in buf else None
+                if early and (ctx.mode == "virtual" or early[1] == "move"):
                     for obj in self._lines_to_objects(buf, width, height):
                         yielded += 1
                         yield obj

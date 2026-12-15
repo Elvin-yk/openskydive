@@ -72,7 +72,8 @@ def _escape_text(text: Any) -> str:
 
 
 def _unescape_text(text: str) -> str:
-    return text.replace("\\n", "\n").replace("\\\\", "\\")
+    # Consume escapes once so a literal backslash followed by n stays literal.
+    return re.sub(r"\\([\\n])", lambda m: "\n" if m[1] == "n" else "\\", text)
 
 
 def encode_action_compact(action: dict[str, Any]) -> str:
@@ -256,13 +257,13 @@ def _parse_line(line: str, width: int, height: int) -> Action | None:
             raise ActionError("wait requires MS")
         return normalize_action({"type": "wait", "duration_ms": _parse_int(toks[0])}, width, height)
     if cmd == "annotate":
-        toks = rest.split(None, 6)
-        if len(toks) < 6:
+        toks = rest.split(None, 5)
+        if len(toks) < 5:
             raise ActionError("annotate requires shape X Y TO_X TO_Y [TEXT]")
         shape = toks[0]
         tx = None if toks[3] in {"-1", "none", "null"} else _parse_int(toks[3])
         ty = None if toks[4] in {"-1", "none", "null"} else _parse_int(toks[4])
-        text = _unescape_text(toks[6]) if len(toks) > 6 else ""
+        text = _unescape_text(toks[5]) if len(toks) > 5 else ""
         return normalize_action(
             {
                 "type": "annotate",

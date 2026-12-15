@@ -63,6 +63,21 @@ def test_compact_plan_chunks_newlines_and_tolerance():
     assert acts2[0].label == "| ok"
 
 
+@pytest.mark.parametrize("text", ["label", "first second", "你好\n第二行", r"C:\new\notes", r"\\network\name"])
+def test_compact_preserves_text_and_literal_backslashes(text):
+    for item in (
+        {"type": "type", "text": text},
+        {"type": "annotate", "shape": "text", "x": 12, "y": 23, "text": text},
+    ):
+        (parsed,) = parse_compact_commands(encode_action_compact(item))
+        assert parsed.text == text
+
+
+def test_compact_annotation_can_omit_text():
+    circle = {"type": "annotate", "shape": "circle", "x": 12, "y": 23}
+    assert parse_compact_commands(encode_action_compact(circle))[0].to_dict() == circle
+
+
 def test_compact_parser_clamps_and_reports_errors():
     acts = parse_compact_commands("click 9999 -5 Outside", 1280, 800)
     assert 0 <= acts[0].x < 1280 and 0 <= acts[0].y < 800

@@ -61,6 +61,12 @@ engine's streaming parser/executor; unparseable compact output raises before any
 action and triggers the L3 fallback. Settings → Latency tier mode / L2 budget /
 L2 URL / L2 model expose the same controls in the console UI.
 
+Real desktop clicks wait for a newline or the end of the command stream so
+the local safety review sees the entire button label. A token boundary can
+occur in the middle of a word. The virtual desktop can still dispatch a click
+early because the simulator identifies the control at the target coordinates.
+Keep this difference in mind when comparing simulated and real click latency.
+
 ---
 
 ## 2. Making L2 fit in ≤ 500 ms

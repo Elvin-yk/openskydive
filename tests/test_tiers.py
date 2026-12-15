@@ -235,7 +235,7 @@ def test_compact_adapter_streams_json_actions_and_falls_back_on_bad_output():
     asyncio.run(main())
 
 
-def test_compact_adapter_streams_early_click_without_duplicate():
+def test_compact_adapter_streams_early_virtual_click_without_duplicate():
     from openskydive.actions import parse_plan
     from openskydive.providers.compact_adapter import CompactAdapterProvider
 
@@ -245,6 +245,7 @@ def test_compact_adapter_streams_early_click_without_duplicate():
 
     async def main():
         c = PlanContext(task="Click Notes", step=1, screen=Image.new("RGB", (1280, 800)), screen_size=(1280, 800))
+        c.metadata["mode"] = "virtual"
         # Coordinate digits are split across chunks; early action must fire once when label starts.
         inner = ChunkedCompact(["click 76", " 1", "24 Notes", " app", " icon"])
         adapter = CompactAdapterProvider(inner)
@@ -262,6 +263,47 @@ def test_compact_adapter_streams_early_click_without_duplicate():
         raw2 = await collect(adapter2, c)
         plans2 = [parse_plan(o, 1280, 800) for o in raw2.splitlines() if o.strip()]
         assert len(plans2) == 1 and plans2[0].action.type == "type" and plans2[0].action.text == "hello world"
+
+    asyncio.run(main())
+
+
+def test_compact_real_click_review_sees_full_label_at_every_split():
+    from openskydive.actions import parse_plan
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+    from openskydive.safety import SafetyPolicy
+
+    async def main():
+        policy = SafetyPolicy("balanced")
+        c = ctx()
+        for verb in ("click", "double_click", "right_click"):
+            for label in ("Send message", "Confirm payment", "确认付款"):
+                line = f"{verb} 10 20 {label}"
+                for cut in range(len(line) + 1):
+                    inner = FakeProvider(chunks=[line[:cut], line[cut:]])
+                    raw = await collect(CompactAdapterProvider(inner), c)
+                    assert len(raw.splitlines()) == 1
+                    action = parse_plan(raw).action
+                    assert action.label == label
+                    assert policy.assess(action).decision == "confirm"
+
+    asyncio.run(main())
+
+
+def test_compact_early_dispatch_preserves_following_commands():
+    from openskydive.actions import parse_plan
+    from openskydive.providers.compact_adapter import CompactAdapterProvider
+
+    async def main():
+        c = ctx()
+        c.metadata["mode"] = "virtual"
+        for chunks in (
+            ["click 10 20 Notes", " icon", "; key ctrl", "+s\ndone OK"],
+            ["click 10 20 Notes; key ctrl", "+s\ndone OK"],
+        ):
+            raw = await collect(CompactAdapterProvider(FakeProvider(chunks=chunks)), c)
+            plans = [parse_plan(s).action for s in raw.splitlines()]
+            assert [a.type for a in plans] == ["click", "key", "done"]
+            assert plans[1].keys == "ctrl+s"
 
     asyncio.run(main())
 
