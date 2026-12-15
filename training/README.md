@@ -218,3 +218,24 @@ Metrics written to `training/results/eval_<tag>.json`:
   `--audio-rollout`.
 
 Results are summarised in [docs/OMNI_TRAINING.md](../docs/OMNI_TRAINING.md).
+
+## 5. Publishing the adapter to Hugging Face
+
+`training/push_to_hf.py` stages the LoRA adapter with a model card
+(`training/hf_model_card.md`), the base-model license (`LICENSE`), `NOTICE`, and
+the v2 result JSONs (`results/`), rewrites `base_model_name_or_path` to
+`Qwen/Qwen2.5-Omni-3B`, then uploads the folder to the Hub.
+
+```bash
+# preview the staged upload folder (no login / no network)
+python training/push_to_hf.py --repo <hf-user>/openskydive-omni-3b-lora-v2 --dry-run
+
+# authenticate once (device flow), then upload
+hf auth login
+python training/push_to_hf.py --repo <hf-user>/openskydive-omni-3b-lora-v2
+```
+
+The base model `Qwen2.5-Omni-3B` is released under the **Qwen Research License**
+(non-commercial research/evaluation only), so the adapter repository carries
+that license plus the required “Improved using Qwen” attribution — do not
+publish it as Apache-2.0.
