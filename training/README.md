@@ -462,10 +462,33 @@ SFT export keeps failed actions in the history of later steps and skips them
 as targets. With `--sft-eval-ratio`, identical instructions stay in one split,
 including repeated tasks generated with different seeds.
 
+To evaluate generalization, pass `--require-disjoint-from train_tasks.jsonl`
+to `collect_rollouts.py`. It checks the selected evaluation rows for duplicates
+and training overlap before starting inference. A task fingerprint includes
+the instruction, verifier, parameters and initial active app. Different task
+IDs, step budgets and seeds can still describe identical tasks. The summary
+reports `unique_tasks`, `duplicate_tasks` and the ordered `task_fingerprints`.
+For a regression suite, omit the flag to allow repeated trials. Fingerprints
+do not detect paraphrases or shared layouts.
+
 The GRPO summary counts actual `optimizer_steps` and `update_turns` separately
 from requested iterations. Skipped iterations record `skip_reason` in the log
-and leave the learning-rate schedule unchanged. A run with no updates reports
-`status: no_updates`.
+and leave the learning-rate schedule unchanged. Both trainers report
+`status: no_updates` and exit with code 4 without saving an adapter if every
+update was skipped. Always use a fresh output directory for a new experiment.
+GRPO defaults to 16 new tokens in compact mode and 128 in JSON mode.
+
+Compare `all_failed_groups`, `mixed_success_groups` and
+`positive_advantages_in_all_failed_groups` with actual task successes.
+Within-group reward variation can come entirely from partial credit.
+The monitor checks within-group dispersion and numerical errors, including
+skipped turns. Its learning-rate recommendation is advisory. Only exploration
+and sampler focus change automatically. The default single-update path uses
+detached log-probabilities, so a ratio of 1 and zero clipping are expected.
+The virtual environment now credits spatial improvement once per target,
+requires an appropriate action for that stage, and reverses shaping credit
+after a wrong send or deletion. Re-evaluate both policies with the same
+reward code before comparing mean rewards.
 
 LoRA encodes records as they are used. A short `--max-steps` run can stop
 without encoding the rest of the dataset. Multi-epoch runs cache up to 128
@@ -473,7 +496,29 @@ encoded samples in CPU memory by default. Set `--encoding-cache-size 0` to
 disable the cache, or increase it for a small dataset that fits in memory.
 Each epoch ends with a correctly averaged update for any remaining records.
 The summary reports `samples_encoded`, `encoding_cache_hits`, `optimizer_steps`
-and `skipped_updates`.
+and `skipped_updates`. `selected_by_source` counts the filtered training pool
+before epoch shuffling. `loss_first` and `loss_last` both refer to the mean
+loss of a successful update group. A mismatched prompt prefix or missing
+answer aborts encoding to keep prompt tokens out of the training labels.
+
+### Preserving a checkpoint through export
+
+New SFT and GRPO adapters, including intermediate checkpoints, store
+`openskydive_training.json`. When reading a local adapter, the exporter
+restores its explicit image budget. For GRPO initialized via `--init-adapter`,
+export with the same SFT stage, or use `--model-includes-init-adapter` when
+`--model` already contains those weights. A premerged model used directly
+for training needs no additional stage. For old or remote adapters, supply
+the original settings explicitly.
+
+```bash
+python training/export_merged_l2.py --model "$BASE" --init-adapter "$SFT" \
+  --adapter "$GRPO" --output "$MERGED" --image-max-pixels 262144
+```
+
+The vLLM launcher uses `IMAGE_MAX_PIXELS` if set, then the explicit budget
+in `export_meta.json`, then 65536. Check the image grid and available
+context length before increasing resolution or passing two screenshots.
 
 In `eval_real_l2.py`, parse failures and out-of-frame predictions count as
 misses. Click tolerance and bounding-box margin are measured in the target

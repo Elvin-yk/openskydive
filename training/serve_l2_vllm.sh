@@ -31,6 +31,21 @@ if [ -z "${VLLM_BIN:-}" ]; then
 fi
 PY_BIN="${PY_BIN:-$(dirname "$VLLM_BIN")/python}"
 PORT="${PORT:-8000}"
+# An explicit IMAGE_MAX_PIXELS wins over the exported adapter budget. Legacy
+# exports without a budget retain the original low-latency setting.
+MM_KWARGS="$("$PY_BIN" - "$MODEL_DIR" "${IMAGE_MAX_PIXELS:-}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+meta_path = Path(sys.argv[1]) / "export_meta.json"
+meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+pixels = int(sys.argv[2]) if sys.argv[2] else (meta.get("image_max_pixels") or 65536)
+if type(pixels) is not int or pixels <= 0:
+    raise SystemExit("IMAGE_MAX_PIXELS must be a positive integer")
+print(json.dumps({"max_pixels": pixels, "min_pixels": min(4096, pixels)}))
+PY
+)"
 
 cleanup() {
   if [ -n "${VPID:-}" ] && kill -0 "$VPID" 2>/dev/null; then
@@ -48,7 +63,7 @@ trap cleanup EXIT INT TERM
   --max-num-seqs 2 \
   --port "$PORT" --host 0.0.0.0 \
   --disable-log-requests \
-  --mm-processor-kwargs '{"max_pixels": 65536, "min_pixels": 4096}' \
+  --mm-processor-kwargs "$MM_KWARGS" \
   --limit-mm-per-prompt '{"image": 2, "audio": 1}' \
   "$@" &
 VPID=$!

@@ -43,8 +43,8 @@ except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
     _IMPORT_ERROR = _exc
 
-from openskydive.actions import Action, ActionError, _extract_json_object, parse_plan  # noqa: E402
-from openskydive.compact import parse_compact_commands  # noqa: E402
+from openskydive.actions import Action  # noqa: E402
+from training.action_eval import norm as normalize_action, parse_predictions  # noqa: E402
 from openskydive.backends.virtual import VirtualDesktop  # noqa: E402
 
 
@@ -59,36 +59,6 @@ def move_batch(batch: dict[str, Any], device: torch.device, dtype: torch.dtype) 
             continue
         moved[k] = v.to(device=device, dtype=dtype) if v.is_floating_point() else v.to(device=device)
     return moved
-
-
-def normalize_action(action: dict[str, Any]) -> dict[str, Any]:
-    """Fields that define action semantics, for exact-match comparison."""
-    t = action.get("type")
-    keys = {
-        "click": ("type", "x", "y", "label"),
-        "double_click": ("type", "x", "y", "label"),
-        "right_click": ("type", "x", "y", "label"),
-        "type": ("type", "text"),
-        "key": ("type", "keys"),
-        "annotate": ("type", "shape", "x", "y", "to_x", "to_y", "text"),
-        "done": ("type", "text"),
-        "ask": ("type", "text"),
-        "move": ("type", "x", "y"),
-        "scroll": ("type", "x", "y", "amount"),
-        "wait": ("type", "duration_ms"),
-    }.get(t, ("type",))
-    out = {k: action.get(k) for k in keys}
-    if t in {"click", "double_click", "right_click"}:
-        if isinstance(out.get("x"), (int, float)):
-            out["x"] = int(round(out["x"]))
-        if isinstance(out.get("y"), (int, float)):
-            out["y"] = int(round(out["y"]))
-        # Label wording varies; coordinates are the functional part.
-        out.pop("label", None)
-    if t == "annotate":
-        out.pop("to_x", None)
-        out.pop("to_y", None)
-    return out
 
 
 class _EarlyClickProcessor:
@@ -262,32 +232,14 @@ class OmniActor:
             compact_minimal=self.compact_minimal,
         )
         raw, latency = self.generate(msgs)
-        if self.compact:
-            size = record.get("screen_size") or [1280, 800]
-            width, height = int(size[0]), int(size[1])
-            try:
-                actions = parse_compact_commands(raw, width, height)
-                payload: dict[str, Any] = {
-                    "thought": "",
-                    "message": "",
-                    "action": actions[0].to_dict(),
-                    "actions": [a.to_dict() for a in actions],
-                }
-                return raw, latency, payload, ""
-            except Exception as exc:  # noqa: BLE001
-                return raw, latency, None, str(exc)
+        size = record.get("screen_size") or [1280, 800]
         try:
-            plan = parse_plan(raw)
-            return raw, latency, plan.to_dict(), ""
-        except (ActionError, Exception) as exc:  # noqa: BLE001
-            # Batched action-chunk output: {"thought": ..., "actions": [{...}, {...}]}
-            try:
-                data = _extract_json_object(raw)
-                acts = data.get("actions")
-                if isinstance(acts, list) and all(isinstance(a, dict) for a in acts):
-                    return raw, latency, {"thought": str(data.get("thought") or ""), "message": str(data.get("message") or ""), "actions": acts}, ""
-            except Exception:  # noqa: BLE001
-                pass
+            plans = parse_predictions(raw, (int(size[0]), int(size[1])), compact=self.compact)
+            payload = plans[0].to_dict()
+            if self.compact or len(plans) > 1:
+                payload["actions"] = [p.action.to_dict() for p in plans]
+            return raw, latency, payload, ""
+        except (ValueError, TypeError, OverflowError) as exc:
             return raw, latency, None, str(exc)
 
 

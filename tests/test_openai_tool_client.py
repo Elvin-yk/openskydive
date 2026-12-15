@@ -211,9 +211,12 @@ def test_open_app_canonical_validation_and_virtual_execution(tmp_path):
 
     async def scenario():
         rt = VirtualRuntime()
-        res = await rt.execute(Action(type="open_app", text="notes"))
-        assert res.ok
-        assert rt.desktop.active_app == "notes"
+        from openskydive.backends.virtual import APP_TITLES
+
+        for app, title in [*APP_TITLES.items(), ("notes", "Notepad")]:
+            res = await rt.execute(Action(type="open_app", text=title))
+            assert res.ok
+            assert rt.desktop.active_app == app
         rt.close()
 
     asyncio.run(scenario())

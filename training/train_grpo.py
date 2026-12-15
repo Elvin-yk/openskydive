@@ -9,9 +9,9 @@ DeepSeek-style GRPO with verifiable desktop rewards:
 3. The policy is updated with a PPO-style clipped surrogate on the generated
    compact/JSON action tokens plus a k3 KL penalty against the reference policy
    (the same model with the GRPO LoRA adapter disabled; no second model copy).
-4. Reference/old log-probs are computed in eval/no-grad mode, and policy
-   gradients are backpropagated one turn at a time to stay stable on a 16 GB
-   consumer GPU (no retained multi-turn graphs).
+4. A single update per sampled batch uses detached current log-probs as the
+   old policy. Ratio=1 and clip_fraction=0 by construction in this mode.
+   Reference log-probs use eval/no-grad. Gradients accumulate one turn at a time.
 
 Example (3B compact L2, after SFT adapter ``qwen25-omni-3b-compact-v3``)::
 
@@ -37,7 +37,7 @@ import random
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -53,14 +53,12 @@ for _path in (REPO_ROOT, TRAINING_DIR):
 from omni_common import build_messages  # noqa: E402
 from omni_lora import lora_targets, trainable_by_branch  # noqa: E402
 from optimizer_step import apply_gradients, build_cosine_scheduler  # noqa: E402
-from check_dataset import geometry_error  # noqa: E402
+from adapter_metadata import save_adapter  # noqa: E402
+from training.action_eval import first_action  # noqa: E402
 from grpo_sampler import AdaptiveTaskSampler  # noqa: E402
 from train_monitor import LiveTrainingMonitor  # noqa: E402
-from openskydive.actions import ActionError, parse_plans  # noqa: E402
-from openskydive.compact import parse_compact_commands  # noqa: E402
-from openskydive.json_stream import JsonObjectStream  # noqa: E402
 from openskydive.omni_images import configure_image_pixels, image_grid_info  # noqa: E402
-from rl_env import EnvTask, VerifiableDesktopEnv, load_tasks as load_task_suite, verify_desktop  # noqa: E402
+from rl_env import EnvTask, VerifiableDesktopEnv, load_tasks as load_task_suite, task_fingerprint, verify_desktop  # noqa: E402
 
 _IMPORT_ERROR: Exception | None = None
 try:
@@ -113,28 +111,9 @@ def parse_model_action(raw_text: str, screen_size: tuple[int, int], *, compact: 
     out-of-frame action is rejected instead of being silently pinned to the
     screen edge.
     """
-    text = (raw_text or "").strip()
-    if not text:
-        return None
-    width, height = int(screen_size[0]), int(screen_size[1])
     try:
-        if compact:
-            actions = parse_compact_commands(text, None, None)
-            if not actions:
-                return None
-            action = actions[0]
-        else:
-            objects = JsonObjectStream().feed(text)
-            if not objects:
-                return None
-            plans = parse_plans(objects[0], None, None)
-            if not plans:
-                return None
-            action = plans[0].action
-        if geometry_error(action, width, height):
-            return None
-        return action.to_dict()
-    except ActionError:
+        return first_action(raw_text or "", screen_size, compact=compact).to_dict()
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
@@ -391,6 +370,7 @@ def grpo_update(
     stats: dict[str, Any] = {
         "turns": len(turns),
         "valid_turns": 0,
+        "nonfinite_turns": 0,
         "updated": False,
         "loss": 0.0,
         "policy_loss": 0.0,
@@ -447,13 +427,14 @@ def grpo_update(
         del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, batch, prompt_inputs
 
     stats["valid_turns"] = valid
+    stats["nonfinite_turns"] = len(turns) - valid
     if valid:
         metrics = ("loss", "policy_loss", "kl", "ratio_mean", "clip_fraction")
         stats.update({k: round(v, 6) for k, v in zip(metrics, (totals / valid).tolist())})
     used_lr = float(optimizer.param_groups[0]["lr"]) if optimizer.param_groups else 0.0
     reason = apply_gradients(optimizer, scheduler, scaler, valid=valid, divisor=len(turns))
     model.eval()
-    stats["lr"] = round(used_lr, 10)
+    stats["lr"] = used_lr
     stats["updated"] = reason is None
     if reason:
         stats["skip_reason"] = reason
@@ -500,12 +481,12 @@ async def train(args: argparse.Namespace) -> int:
     if not tasks:
         fail("no RL tasks available")
         return 2
-    with rollout_directory(args.work_dir, keep=args.keep_work_dir) as work_dir:
-        return await _train(args, tasks, work_dir, device, dtype)
+    with rollout_directory(args.work_dir, keep=args.keep_work_dir) as work_dir, ExitStack() as cleanup:
+        return await _train(args, tasks, work_dir, device, dtype, cleanup)
 
 
 async def _train(
-    args: argparse.Namespace, tasks: list[EnvTask], work_dir: Path, device: Any, dtype: Any
+    args: argparse.Namespace, tasks: list[EnvTask], work_dir: Path, device: Any, dtype: Any, cleanup: ExitStack
 ) -> int:
     (work_dir / "images").mkdir(parents=True, exist_ok=True)
     image_cache: dict[str, str] = {}
@@ -595,6 +576,8 @@ async def _train(
             interval=float(getattr(args, "monitor_interval", 1.0)),
         )
         monitor.start()
+        # Also close the monitor on failures during sampling or checkpoint export.
+        cleanup.callback(monitor.stop_if_running)
         log(f"live monitor thread started -> {out_dir / 'monitor_status.json'}")
 
     all_rewards: list[float] = []
@@ -606,7 +589,6 @@ async def _train(
 
     base_temperature = float(args.temperature)
     for iteration in range(int(args.iterations)):
-        rng = random.Random(args.seed + iteration)
         control = monitor.control() if monitor is not None else {}
         if control.get("sampler_focus"):
             sampler.set_focus(str(control["sampler_focus"]))
@@ -643,6 +625,10 @@ async def _train(
                 {
                     "task_id": task.task_id,
                     "category": task.category,
+                    "task_fingerprint": task_fingerprint(task),
+                    "successes": task_successes,
+                    "progress": [r["progress"] for r in rollouts],
+                    "steps": [r["steps_count"] for r in rollouts],
                     "rewards": [round(float(r), 4) for r in rewards],
                     "success_rate": round(sum(task_successes) / max(1, len(task_successes)), 4),
                     "reward_mean": round(mean_r, 4),
@@ -729,28 +715,30 @@ async def _train(
                 log(f"monitor alerts: {', '.join(a['code'] for a in live['alerts'])}; control={live.get('control')}")
             if live.get("recommendations"):
                 log(f"monitor recommends: {'; '.join(live['recommendations'])}")
-        if args.save_every and (iteration + 1) % args.save_every == 0 and iteration + 1 < args.iterations:
+        if optimizer_steps and args.save_every and (iteration + 1) % args.save_every == 0 and iteration + 1 < args.iterations:
             ckpt_dir = out_dir / f"iter_{iteration + 1}"
-            model.save_pretrained(ckpt_dir)
-            try:
-                processor.save_pretrained(ckpt_dir)
-            except Exception:  # noqa: BLE001
-                pass
+            save_adapter(model, processor, ckpt_dir, image_max_pixels=args.image_max_pixels,
+                         requires_init_adapter=bool(args.init_adapter))
             saved_checkpoints.append(str(ckpt_dir))
             log(f"saved intermediate GRPO checkpoint -> {ckpt_dir}")
 
-    if monitor is not None:
-        monitor.stop_monitoring()
     sampler_summary = sampler.summary()
     (out_dir / "sampler_summary.json").write_text(
         json.dumps(sampler_summary, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    log(f"saving GRPO LoRA adapter -> {out_dir}")
-    model.save_pretrained(out_dir)
-    try:
-        processor.save_pretrained(out_dir)
-    except Exception:  # noqa: BLE001
-        pass
+    if optimizer_steps:
+        log(f"saving GRPO LoRA adapter -> {out_dir}")
+        save_adapter(model, processor, out_dir, image_max_pixels=args.image_max_pixels,
+                     requires_init_adapter=bool(args.init_adapter))
+    else:
+        fail("no optimizer updates, adapter was not saved")
+    if monitor is not None:
+        if optimizer_steps:
+            monitor.stop_monitoring()
+        else:
+            monitor.stop_without_finish(error="no optimizer updates")
+    groups = [group for row in iteration_rows for group in row["task_stats"]]
+    fingerprints = sorted({group["task_fingerprint"] for group in groups})
     summary = {
         "status": "ok" if optimizer_steps else "no_updates",
         "stage": "grpo",
@@ -758,6 +746,19 @@ async def _train(
         "base_model": args.model,
         "init_adapter": args.init_adapter or None,
         "tasks": len(tasks),
+        "seed": args.seed,
+        "max_episode_steps": args.max_episode_steps,
+        "lr": args.lr,
+        "top_p": args.top_p,
+        "adv_eps": args.adv_eps,
+        "unique_sampled_tasks": len(fingerprints),
+        "sampled_task_fingerprints": fingerprints,
+        "all_failed_groups": sum(not any(g["successes"]) for g in groups),
+        "mixed_success_groups": sum(any(g["successes"]) and not all(g["successes"]) for g in groups),
+        "positive_advantages": sum(a > 0 for g in groups for a in g["advantages"]),
+        "positive_advantages_in_all_failed_groups": sum(
+            a > 0 for g in groups if not any(g["successes"]) for a in g["advantages"]
+        ),
         "group_size": args.group_size,
         "tasks_per_iter": args.tasks_per_iter,
         "iterations": args.iterations,
@@ -799,7 +800,7 @@ async def _train(
     }
     results_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     log(json.dumps({k: v for k, v in summary.items() if k != "iterations_log"}, ensure_ascii=False))
-    return 0
+    return 0 if optimizer_steps else 4
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -815,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compact", action="store_true", help="Generate/score compact command DSL (otherwise JSON)")
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-p", type=float, default=0.95)
-    parser.add_argument("--max-new-tokens", type=int, default=16)
+    parser.add_argument("--max-new-tokens", type=int, help="Default: 16 for compact commands, 128 for JSON")
     parser.add_argument("--clip-eps", type=float, default=0.2)
     parser.add_argument("--kl-coef", type=float, default=0.04)
     parser.add_argument("--adv-eps", type=float, default=1e-4)
@@ -844,6 +845,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Validation-only: update turns even when all group advantages are zero",
     )
     args = parser.parse_args(argv)
+    if args.max_new_tokens is None:
+        args.max_new_tokens = 16 if args.compact else 128
+    if args.save_every < 0:
+        parser.error("--save-every must be non-negative")
+    if min(args.iterations, args.tasks_per_iter, args.max_episode_steps, args.max_new_tokens) < 1:
+        parser.error("iterations, tasks per iteration, episode steps and token budget must be positive")
+    if not all(math.isfinite(v) and v > 0 for v in (args.lr, args.temperature, args.top_p)) or args.top_p > 1:
+        parser.error("lr and temperature must be finite and positive, top-p must be in (0, 1]")
+    if not all(math.isfinite(v) and v >= 0 for v in (args.clip_eps, args.kl_coef, args.adv_eps)):
+        parser.error("clip-eps, kl-coef and adv-eps must be finite and non-negative")
     return asyncio.run(train(args))
 
 

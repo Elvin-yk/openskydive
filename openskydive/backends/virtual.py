@@ -845,16 +845,10 @@ class VirtualRuntime(Runtime):
             t = action.type
             if t == "open_app":
                 name = (action.text or "").strip().lower()
-                app_points = {
-                    "notes": (76, 124),
-                    "notepad": (76, 124),
-                    "messages": (76, 224),
-                    "files": (76, 324),
-                    "browser": (76, 424),
-                }
-                for key, (ax, ay) in app_points.items():
-                    if key in name:
-                        return d.click(ax, ay)
+                # Use the same icon positions as rendering and the RL verifier.
+                app = "notes" if "notepad" in name else next((key for key in APPS if key in name), None)
+                if app:
+                    return d.click(*d.layout_targets()[f"icon:{app}"])
                 return ActionResult(False, f"App '{action.text}' is not installed on the virtual demo desktop.")
             if t in {"click", "double_click"}:
                 if action.x is None or action.y is None:

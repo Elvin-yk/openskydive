@@ -21,6 +21,7 @@ import os
 import random
 import sys
 import time
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ if sys.platform == "win32":
 
 # Allow running from repository root or training/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from adapter_metadata import save_adapter  # noqa: E402
 from omni_common import apply_hybrid_swa_config, build_messages, load_jsonl, without_grounding_label  # noqa: E402
 from omni_lora import add_tower_options, lora_targets, trainable_by_branch  # noqa: E402
 from optimizer_step import apply_gradients, build_cosine_scheduler  # noqa: E402
@@ -79,16 +81,10 @@ def encode_sample(record: dict[str, Any], data_dir: Path, processor, *, compact:
     full_ids = full["input_ids"]
     plen = int(prompt_ids.shape[1])
     # Media placeholders expand identically in both encodings, so the prompt must be a prefix.
-    if full_ids.shape[1] < plen or not torch.equal(full_ids[:, :plen], prompt_ids):
-        match = 0
-        limit = min(plen, int(full_ids.shape[1]))
-        for i in range(limit):
-            if torch.equal(full_ids[:, i], prompt_ids[:, i]):
-                match += 1
-            else:
-                break
-        log(f"warn: prompt prefix mismatch for {record['id']} (plen={plen}, matched={match}); using matched prefix")
-        plen = match
+    if not torch.equal(full_ids[:, :plen], prompt_ids):
+        raise ValueError(f"prompt prefix mismatch for {record.get('id')}: check the chat template and media")
+    if full_ids.shape[1] == plen:
+        raise ValueError(f"no supervised response tokens for {record.get('id')}")
     labels = full_ids.clone()
     labels[:, :plen] = -100
     out = dict(full)
@@ -145,6 +141,12 @@ def main() -> int:
     parser.add_argument("--swa-window", type=int, default=0, help="Hybrid sliding-window attention: window size (0 = model default full attention)")
     parser.add_argument("--swa-global-every", type=int, default=6, help="With --swa-window: one full-attention layer every N+1 layers (MiMo-style periodic global)")
     args = parser.parse_args()
+    if not math.isfinite(args.lr) or args.lr <= 0:
+        parser.error("--lr must be finite and positive")
+    if args.compact_thought and not args.compact:
+        parser.error("--compact-thought requires --compact")
+    if args.save_every < 0:
+        parser.error("--save-every must be non-negative")
     if args.encoding_cache_size < 0:
         parser.error("--encoding-cache-size must be non-negative")
     if args.drop_grounding_labels and not args.compact:
@@ -313,7 +315,7 @@ def main() -> int:
     checkpoints: list[str] = []
     global_step = 0
     skipped_updates = 0
-    last_loss = None
+    first_loss = last_loss = None
     optimizer.zero_grad(set_to_none=True)
     start = time.time()
     log(f"training: epochs={args.epochs} grad_accum={args.grad_accum} lr={args.lr} planned_opt_steps={total_steps}")
@@ -353,6 +355,8 @@ def main() -> int:
             global_step += 1
             losses.extend(group_losses)
             last_loss = sum(group_losses) / len(group_losses)
+            if first_loss is None:
+                first_loss = last_loss
             elapsed = time.time() - start
             mem = torch.cuda.max_memory_allocated() / 1e9
             row = {
@@ -360,7 +364,7 @@ def main() -> int:
                 "epoch": epoch + 1,
                 "records": len(group_losses),
                 "loss": round(last_loss, 4),
-                "lr": round(used_lr, 8),
+                "lr": used_lr,
                 "elapsed_s": round(elapsed, 1),
                 "max_vram_gb": round(mem, 2),
             }
@@ -369,11 +373,7 @@ def main() -> int:
             log(f"step {global_step}/{total_steps} epoch {epoch + 1} loss {last_loss:.4f} lr {row['lr']:.2e} elapsed {elapsed:.0f}s vram {mem:.1f}GB")
             if args.save_every and global_step % args.save_every == 0 and global_step < total_steps:
                 ckpt_dir = out_dir / f"step_{global_step}"
-                model.save_pretrained(ckpt_dir)
-                try:
-                    processor.save_pretrained(ckpt_dir)
-                except Exception:  # noqa: BLE001
-                    pass
+                save_adapter(model, processor, ckpt_dir, image_max_pixels=args.image_max_pixels)
                 checkpoints.append(str(ckpt_dir))
                 log(f"saved intermediate LoRA checkpoint -> {ckpt_dir}")
             if args.max_steps and global_step >= args.max_steps:
@@ -383,12 +383,11 @@ def main() -> int:
     cache_info = encoded_sample.cache_info()
     encoded_sample.cache_clear()
 
-    log(f"saving LoRA adapter -> {out_dir}")
-    model.save_pretrained(out_dir)
-    try:
-        processor.save_pretrained(out_dir)
-    except Exception:  # noqa: BLE001
-        pass
+    if global_step:
+        log(f"saving LoRA adapter -> {out_dir}")
+        save_adapter(model, processor, out_dir, image_max_pixels=args.image_max_pixels)
+    else:
+        log("ERROR: no optimizer updates, adapter was not saved")
     summary = {
         "status": "ok" if global_step else "no_updates",
         "skipped_updates": skipped_updates,
@@ -400,6 +399,10 @@ def main() -> int:
         "base_model": args.model,
         "dataset": str(data_dir),
         "train_records": len(train),
+        "selected_by_source": dict(Counter(r.get("source_dataset") or "unknown" for r in train)),
+        "seed": args.seed,
+        "max_records": args.max_records,
+        "max_steps": args.max_steps,
         "epochs": args.epochs,
         "grad_accum": args.grad_accum,
         "lr": args.lr,
@@ -422,7 +425,7 @@ def main() -> int:
         "tower_lora": args.tower_lora,
         "trainable_by_branch": branches,
         "total_params": total_params,
-        "loss_first": round(losses[0], 4) if losses else None,
+        "loss_first": round(first_loss, 4) if first_loss is not None else None,
         "loss_last": round(last_loss, 4) if last_loss is not None else None,
         "loss_mean": round(sum(losses) / len(losses), 4) if losses else None,
         "elapsed_s": round(time.time() - start, 1),
@@ -432,7 +435,7 @@ def main() -> int:
     }
     results_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     log(json.dumps(summary, ensure_ascii=False))
-    return 0
+    return 0 if global_step else 4
 
 
 if __name__ == "__main__":

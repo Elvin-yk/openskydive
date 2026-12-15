@@ -36,37 +36,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from openskydive.actions import parse_plan, rescale_action_to_screen  # noqa: E402
-from openskydive.compact import parse_compact_commands  # noqa: E402
 from openskydive.providers.base import PlanContext, model_frame_size_for_context  # noqa: E402
 from openskydive.providers.openai_compat import OpenAICompatProvider  # noqa: E402
-from training.check_dataset import geometry_error  # noqa: E402
-
-ACTION_KEYS = {
-    "click": ("type", "x", "y"),
-    "double_click": ("type", "x", "y"),
-    "right_click": ("type", "x", "y"),
-    "type": ("type", "text"),
-    "key": ("type", "keys"),
-    "annotate": ("type", "shape", "x", "y", "to_x", "to_y", "text"),
-    "drag": ("type", "x", "y", "to_x", "to_y", "path"),
-    "done": ("type", "text"),
-    "ask": ("type", "text"),
-    "move": ("type", "x", "y"),
-    "scroll": ("type", "x", "y", "amount"),
-    "wait": ("type", "duration_ms"),
-}
-
-
-def norm(action: dict[str, Any]) -> dict[str, Any]:
-    t = action.get("type")
-    keys = ACTION_KEYS.get(t, ("type",))
-    out = {k: action.get(k) for k in keys}
-    if t in {"click", "double_click", "right_click"}:
-        for k in ("x", "y"):
-            if isinstance(out.get(k), (int, float)):
-                out[k] = int(round(out[k]))
-    return out
+from training.action_eval import first_action, norm  # noqa: E402
 
 
 def pct(vals: list[float], p: float) -> float:
@@ -180,13 +152,7 @@ async def _evaluate(args: argparse.Namespace, provider: OpenAICompatProvider, da
         err = ""
         frame = model_frame_size_for_context(ctx)
         try:
-            # The provider downsizes wide frames. Score in the target's pixel
-            # space and reject out-of-frame predictions before any clamping.
-            action = parse_plan(raw).action if args.format == "json" else parse_compact_commands(raw, None, None)[0]
-            error = geometry_error(action, *frame)
-            if error:
-                raise ValueError(error)
-            pred = rescale_action_to_screen(action, frame, (sw, sh)).to_dict()
+            pred = first_action(raw, frame, compact=args.format == "compact", screen=(sw, sh)).to_dict()
         except (ValueError, TypeError, IndexError, OverflowError) as exc:
             err = str(exc)
         total = (time.perf_counter() - t0) * 1000.0

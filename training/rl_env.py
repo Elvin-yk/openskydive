@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import random
@@ -39,18 +40,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from openskydive.actions import Action, ActionError, normalize_action  # noqa: E402
-
-def _action_bounds_error(action: Action, width: int, height: int) -> str | None:
-    for field, extent in (("x", width), ("to_x", width), ("y", height), ("to_y", height)):
-        value = getattr(action, field)
-        if value is not None and not 0 <= int(value) < int(extent):
-            return f"coordinate_out_of_bounds:{action.type}.{field}={value}"
-    for i, (x, y) in enumerate(action.path or []):
-        if not (0 <= int(x) < int(width) and 0 <= int(y) < int(height)):
-            return f"action_path_out_of_bounds:path[{i}]=({x},{y})"
-    return None
 from openskydive.backends.base import ActionResult  # noqa: E402
 from openskydive.backends.virtual import APPS, APP_TITLES, INITIAL_FILES, VirtualDesktop, VirtualRuntime  # noqa: E402
+from training.check_dataset import geometry_error  # noqa: E402
 
 TASK_CATEGORIES = ("notes", "message", "delete", "open_app", "annotate", "star")
 CURRICULUM_CATEGORIES = (
@@ -129,6 +121,14 @@ class EnvTask:
             max_steps=int(data.get("max_steps", 8)),
             initial_state=dict(data.get("initial_state") or {}),
         )
+
+
+def task_fingerprint(task: EnvTask) -> str:
+    """Identify the same task across seeds, IDs and step limits, using the state actually reset."""
+    app = task.initial_state.get("active_app")
+    payload = [task.instruction, task.verifier, task.params, app if app in APPS else None]
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _rng_for(seed: int, index: int, salt: str = "") -> random.Random:
@@ -499,15 +499,17 @@ def next_target_point(task: EnvTask, desktop: VirtualDesktop) -> tuple[int, int]
     verifier = task.verifier
     params = task.params
     if verifier == "notes_exact":
-        return targets["icon:notes"] if desktop.active_app != "notes" else targets["notes:editor"]
+        if desktop.active_app != "notes":
+            return targets["icon:notes"]
+        return None if desktop.focus == "notes:editor" else targets["notes:editor"]
     if verifier in {"message_exact", "messages_compose", "message_draft_exact"}:
         if desktop.active_app != "messages":
             return targets["icon:messages"]
         if desktop.focus != "messages:compose":
             return targets["messages:compose"]
-        if verifier == "message_exact":
+        if verifier == "message_exact" and desktop.draft.strip() == params.get("text"):
             return targets["messages:send"]
-        return targets["messages:compose"]
+        return None  # The next useful action is typing, not clicking.
     if verifier in {"file_deleted", "file_selected"}:
         if desktop.active_app != "files":
             return targets["icon:files"]
@@ -530,7 +532,7 @@ def next_target_point(task: EnvTask, desktop: VirtualDesktop) -> tuple[int, int]
 
 def action_closeness(action: Action, target: tuple[int, int] | None) -> float:
     """Smooth spatial proximity bonus in [0, 1] for clicks/annotations."""
-    if target is None or action.type not in {"click", "double_click", "right_click", "annotate"}:
+    if target is None or action.type not in {"click", "double_click", "annotate"}:
         return 0.0
     x, y = getattr(action, "x", None), getattr(action, "y", None)
     if x is None or y is None:
@@ -558,8 +560,8 @@ class VerifiableDesktopEnv:
         self.last_progress = 0.0
         self.history: list[dict[str, Any]] = []
         self._prev_action_sig: str | None = None
-        self._shape_key: tuple[Any, ...] | None = None
-        self._best_closeness = 0.0
+        self._best_closeness: dict[tuple[int, int], float] = {}
+        self._earned_shaping = 0.0
 
     @property
     def desktop(self) -> VirtualDesktop:
@@ -593,8 +595,8 @@ class VerifiableDesktopEnv:
         self.last_progress = 0.0
         self.history = []
         self._prev_action_sig = None
-        self._shape_key = None
-        self._best_closeness = 0.0
+        self._best_closeness.clear()
+        self._earned_shaping = 0.0
         success, progress, detail = verify_desktop(task, self.desktop)
         if success:
             raise ValueError(f"task {task.task_id} already solved at reset")
@@ -662,7 +664,7 @@ class VerifiableDesktopEnv:
             # Parse unclamped, then reject out-of-frame coordinates exactly like
             # real evaluation (never silently clamp to the screen edge).
             act = normalize_action(raw, None, None)
-            bounds_error = _action_bounds_error(act, *self.screen_size)
+            bounds_error = geometry_error(act, *self.screen_size)
             if bounds_error:
                 raise ActionError(bounds_error)
         except (ActionError, TypeError, ValueError, OverflowError) as exc:
@@ -698,20 +700,9 @@ class VerifiableDesktopEnv:
         self._prev_action_sig = sig
         terminal = act.type in {"ask", "done"}
         target = next_target_point(self.task, self.desktop)
-        shape_key = (
-            self.task.verifier,
-            target,
-            self.desktop.active_app,
-            self.desktop.focus,
-            self.desktop.selected_file,
-        )
-        if shape_key != self._shape_key:
-            self._shape_key = shape_key
-            self._best_closeness = 0.0
-        closeness = action_closeness(act, target)
-        closeness_gain = max(0.0, closeness - self._best_closeness)
-        if closeness_gain > 0:
-            self._best_closeness = closeness
+        annotate_stage = self.task.verifier == "photo_circle_sun" and self.desktop.active_app == "photos"
+        expected_action = (act.type == "annotate" and act.shape in {"circle", "highlight"}
+                           if annotate_stage else act.type in {"click", "double_click"})
         if terminal:
             result = ActionResult(False, f"{act.type} before task completion")
         else:
@@ -726,14 +717,36 @@ class VerifiableDesktopEnv:
             }
         )
         success, progress, detail = verify_desktop(self.task, self.desktop)
+        # A wrong send or deletion cannot be undone in this virtual episode.
+        irreversible_error = not success and (
+            (self.task.verifier in {"message_exact", "message_draft_exact"} and bool(self.desktop.messages))
+            or (self.task.verifier in {"file_deleted", "file_selected"} and
+                any(name not in self.desktop.files for name in INITIAL_FILES))
+        )
+        closeness = closeness_gain = 0.0
+        if target is not None and expected_action and result.ok and not irreversible_error:
+            # Remember each target across focus/app changes. Reopening the same
+            # app must not let a policy collect its proximity reward twice.
+            closeness = action_closeness(act, target)
+            closeness_gain = max(0.0, closeness - self._best_closeness.get(target, 0.0))
+            if closeness_gain > 0:
+                self._best_closeness[target] = closeness
         gain = max(0.0, progress - self.last_progress)
         self.last_progress = max(self.last_progress, progress)
-        reward = 0.45 * gain + 0.12 * closeness_gain - self.step_cost
+        shaping = 0.45 * gain + 0.12 * closeness_gain
+        reward = shaping - self.step_cost
         if not result.ok:
             # Early done/ask should not look as bad as an unparseable/invalid action.
             reward -= 0.02 if terminal else self.invalid_penalty
         if repeated:
             reward -= 0.01
+        if irreversible_error:
+            # A wrong message/deletion must not win by accumulating partial
+            # credit before the irreversible action.
+            reward = -self._earned_shaping - self.invalid_penalty - self.step_cost
+            self.done = True
+        else:
+            self._earned_shaping += shaping
         if success:
             reward += 1.0
             self.done = True
@@ -749,7 +762,7 @@ class VerifiableDesktopEnv:
             "closeness_gain": round(closeness_gain, 4),
         }
         if self.done and not success:
-            info["termination"] = act.type if terminal else "max_steps"
+            info["termination"] = "irreversible_error" if irreversible_error else act.type if terminal else "max_steps"
         image = await self.capture()
         obs = {
             "task": self.task.instruction,

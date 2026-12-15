@@ -26,38 +26,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from openskydive.actions import parse_plan  # noqa: E402
-from openskydive.compact import parse_compact_commands  # noqa: E402
-from openskydive.providers.base import PlanContext  # noqa: E402
+from openskydive.providers.base import PlanContext, model_frame_size_for_context  # noqa: E402
 from openskydive.providers.openai_compat import OpenAICompatProvider  # noqa: E402
-
-ACTION_KEYS = {
-    "click": ("type", "x", "y"),
-    "double_click": ("type", "x", "y"),
-    "right_click": ("type", "x", "y"),
-    "type": ("type", "text"),
-    "key": ("type", "keys"),
-    "annotate": ("type", "shape", "x", "y", "text"),
-    "done": ("type", "text"),
-    "ask": ("type", "text"),
-    "move": ("type", "x", "y"),
-    "scroll": ("type", "x", "y", "amount"),
-    "wait": ("type", "duration_ms"),
-}
-
-
-def norm(action: dict[str, Any]) -> dict[str, Any]:
-    t = action.get("type")
-    keys = ACTION_KEYS.get(t, ("type",))
-    out = {k: action.get(k) for k in keys}
-    if t in {"click", "double_click", "right_click"}:
-        for k in ("x", "y"):
-            if isinstance(out.get(k), (int, float)):
-                out[k] = int(round(out[k]))
-    if t == "annotate":
-        out.pop("to_x", None)
-        out.pop("to_y", None)
-    return out
+from training.action_eval import first_action, norm  # noqa: E402
 
 
 def pct(vals: list[float], p: float) -> float:
@@ -96,12 +67,14 @@ async def _evaluate(
     ttfts: list[float] = []
     samples: list[dict[str, Any]] = []
     for i, rec in enumerate(records):
-        size = rec.get("screen_size") or [1280, 800]
+        with Image.open(data_dir / rec["image"]) as image:
+            screen = image.convert("RGB")
+        size = rec.get("screen_size") or screen.size
         sw, sh = int(size[0]), int(size[1])
-        screen = Image.open(data_dir / rec["image"]).convert("RGB")
         prev = None
         if rec.get("prev_image") and not args.drop_prev_image:
-            prev = Image.open(data_dir / rec["prev_image"]).convert("RGB")
+            with Image.open(data_dir / rec["prev_image"]) as image:
+                prev = image.convert("RGB")
         ctx = PlanContext(
             task=rec.get("task", ""),
             step=int(rec.get("step") or 1),
@@ -123,12 +96,8 @@ async def _evaluate(
         pred = None
         err = ""
         try:
-            if args.format == "json":
-                plan = parse_plan(raw, sw, sh)
-                pred = plan.action.to_dict()
-            else:
-                actions = parse_compact_commands(raw, sw, sh)
-                pred = actions[0].to_dict()
+            frame = model_frame_size_for_context(ctx)
+            pred = first_action(raw, frame, compact=args.format == "compact", screen=(sw, sh)).to_dict()
             t_parse = (time.perf_counter() - t_parse0) * 1000.0
             total = (time.perf_counter() - t0) * 1000.0
         except Exception as exc:  # noqa: BLE001

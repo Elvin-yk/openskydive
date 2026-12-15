@@ -67,13 +67,16 @@ def test_grpo_skips_nonfinite_updates_and_averages_only_valid_turns(tmp_path, mo
             scheduler=scheduler, scaler=scaler, args=args, work_dir=tmp_path, device=device, dtype=torch.float32,
         )
 
-    assert not update(bad)["updated"]
+    skipped = update(bad)
+    assert not skipped["updated"] and skipped["skip_reason"] == "no_finite_loss"
+    assert skipped["nonfinite_turns"] == 1
     hook = model.scores.register_hook(lambda grad: torch.full_like(grad, float("inf")))
     assert not update(good)["updated"]
     hook.remove()
     assert scheduler.last_epoch == initial_epoch and model.scores.tolist() == [0, 0]
     assert not model.training and model.scores.grad is None
     stats = update(bad, good)
+    assert stats["nonfinite_turns"] == 1
     assert stats["updated"] and stats["valid_turns"] == 1 and stats["loss"] == -1.0
     assert scheduler.last_epoch == initial_epoch + 1
     assert stats["lr"] == pytest.approx(0.1)

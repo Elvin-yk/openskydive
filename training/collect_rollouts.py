@@ -47,18 +47,11 @@ for _path in (REPO_ROOT, TRAINING_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from openskydive.actions import (  # noqa: E402
-    ActionError,
-    model_screen_size,
-    parse_plans,
-    rescale_action_to_screen,
-)
-from openskydive.compact import parse_compact_commands  # noqa: E402
-from openskydive.json_stream import JsonObjectStream  # noqa: E402
-from openskydive.providers.base import PlanContext  # noqa: E402
+from training.action_eval import first_action  # noqa: E402
+from openskydive.providers.base import PlanContext, model_frame_size_for_context  # noqa: E402
 from openskydive.providers.mock import MockProvider  # noqa: E402
 from openskydive.providers.openai_compat import OpenAICompatProvider  # noqa: E402
-from rl_env import EnvTask, VerifiableDesktopEnv, load_tasks, verify_desktop  # noqa: E402
+from rl_env import EnvTask, VerifiableDesktopEnv, load_tasks, task_fingerprint, verify_desktop  # noqa: E402
 
 
 class RolloutPolicy(Protocol):
@@ -140,23 +133,10 @@ class ProviderPolicy:
         raw = ""
         async for chunk in self.provider.stream_raw(ctx):
             raw += str(chunk)
-        model_w, model_h = model_screen_size(screen.size)
         try:
-            if self.fmt == "compact":
-                actions = parse_compact_commands(raw, model_w, model_h)
-            else:
-                objects = JsonObjectStream().feed(raw)
-                if not objects:
-                    raise ActionError("model returned no JSON action object")
-                plans = parse_plans(objects[0], model_w, model_h)
-                actions = [p.action for p in plans]
-        except ActionError:
+            action = first_action(raw, model_frame_size_for_context(ctx), compact=self.fmt == "compact", screen=screen_size)
+        except (ValueError, TypeError, OverflowError):
             return None, raw
-        if not actions:
-            return None, raw
-        action = actions[0]
-        if (model_w, model_h) != screen_size:
-            action = rescale_action_to_screen(action, (model_w, model_h), screen_size)
         return action.to_dict(), raw
 
     async def aclose(self) -> None:
@@ -289,12 +269,16 @@ async def collect_rollouts(
             "success_rate": round(sum(1 for r in rs if r["success"]) / len(rs), 4) if rs else 0.0,
             "avg_reward": round(sum(r["total_reward"] for r in rs) / len(rs), 4) if rs else 0.0,
         }
+    fingerprints = [task_fingerprint(t) for t in selected]
     meta = {
         "policy": policy_name,
         "format": fmt,
         "temperature": temperature,
         "seed": seed,
         "tasks": len(selected),
+        "unique_tasks": len(set(fingerprints)),
+        "duplicate_tasks": len(selected) - len(set(fingerprints)),
+        "task_fingerprints": fingerprints,
         "group_size": group_size,
         "rollouts": len(rollouts),
         "successes": sum(1 for r in rollouts if r["success"]),
@@ -478,6 +462,9 @@ def write_preference_pairs(pairs: list[dict[str, Any]], path: Path) -> None:
 
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
     tasks = load_tasks(Path(args.tasks) if args.tasks else None, n_tasks=args.n_tasks, seed=args.seed, max_steps=args.max_steps)
+    if args.require_disjoint_from:
+        train = load_tasks(Path(args.require_disjoint_from), n_tasks=0, seed=0, max_steps=args.max_steps)
+        check_holdout(train, tasks[:args.max_tasks] if args.max_tasks > 0 else tasks)
     if args.policy == "provider":
         policy: RolloutPolicy = ProviderPolicy(
             base_url=args.base_url,
@@ -522,10 +509,22 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         await policy.aclose()
 
 
+def check_holdout(train: list[EnvTask], evaluation: list[EnvTask]) -> None:
+    """Fail before connecting to a provider if a supposedly new evaluation is contaminated."""
+    known = {task_fingerprint(task) for task in train}
+    keys = [task_fingerprint(task) for task in evaluation]
+    repeats = len(keys) - len(set(keys))
+    overlap = sum(key in known for key in keys)
+    if repeats or overlap:
+        raise ValueError(f"invalid holdout: {repeats} duplicate rows, {overlap} rows overlap training")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--policy", choices=["scripted", "provider"], default="scripted")
     parser.add_argument("--tasks", default="", help="RL task JSONL (exports from rl_env.py)")
+    parser.add_argument("--require-disjoint-from", metavar="TRAIN_JSONL",
+                        help="Reject repeated eval tasks and overlaps with a training suite before inference")
     parser.add_argument("--n-tasks", type=int, default=16)
     parser.add_argument("--max-tasks", type=int, default=0)
     parser.add_argument("--group-size", type=int, default=1)

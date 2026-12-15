@@ -40,6 +40,7 @@ def test_cosine_schedule_never_uses_zero_lr_during_training():
         lrs = []
         for _ in range(total):
             lrs.append(float(optimizer.param_groups[0]["lr"]))
+            optimizer.step()
             scheduler.step()
         assert all(lr > 0.0 for lr in lrs), (total, lrs)
         assert lrs[0] > 0.0

@@ -355,6 +355,42 @@ def test_reward_hack_fix_direct_click_beats_moves_and_moves_are_not_rewarded():
     asyncio.run(scenario())
 
 
+def test_dense_rewards_follow_the_pending_action_and_survive_app_cycles():
+    async def scenario():
+        env = rl_env.VerifiableDesktopEnv()
+        task = rl_env.EnvTask("n", "Write a note: hi", "notes", "notes_exact", {"text": "hi"})
+        await env.reset(task)
+        t = env.desktop.layout_targets()
+
+        async def click(target, action="click"):
+            x, y = t[target]
+            return await env.step({"type": action, "x": x, "y": y})
+
+        for action in ["right_click", "move"]:
+            _, reward, _, info = await click("icon:notes", action)
+            assert reward < 0 and info["closeness_gain"] == 0
+        assert (await click("icon:notes"))[1] > 0
+        assert (await click("notes:editor"))[1] < 0  # already focused
+        await click("icon:files")
+        assert (await click("icon:notes"))[1] < 0  # same target already paid
+
+        msg = rl_env.EnvTask("m", "Send a message: hi", "message", "message_exact", {"text": "hi"})
+        for text in ("", "wrong", "hi"):
+            await env.reset(msg)
+            total = (await click("icon:messages"))[1] + (await click("messages:compose"))[1]
+            if text:
+                total += (await env.step({"type": "type", "text": text}))[1]
+            _, reward, done, info = await click("messages:send")
+            if not text:
+                assert not done and reward < 0
+            elif text == "wrong":
+                assert done and total + reward < 0 and info["termination"] == "irreversible_error"
+            else:
+                assert done and reward > 1 and info["success"]
+
+    asyncio.run(scenario())
+
+
 def test_env_rejects_out_of_bounds_actions_instead_of_clamping():
     async def scenario():
         task = rl_env.EnvTask(

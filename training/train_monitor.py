@@ -33,7 +33,9 @@ import argparse
 from collections import deque
 import copy
 import json
+import math
 from pathlib import Path
+from statistics import pvariance
 import threading
 import time
 from typing import Any, Iterable, Sequence
@@ -70,6 +72,19 @@ def _task_status_counts(row: dict[str, Any]) -> dict[str, int]:
         status = str(item.get("status") or "unknown")
         counts[status] = counts.get(status, 0) + 1
     return counts
+
+
+def within_group_std(row: dict[str, Any]) -> float:
+    """RMS of per-task standard deviations. GRPO never compares different tasks."""
+    variances = []
+    for group in row.get("task_stats") or []:
+        if group.get("reward_std") is not None:
+            variances.append(float(group["reward_std"]) ** 2)
+        elif group.get("rewards"):
+            variances.append(pvariance(group["rewards"]))
+    if not variances:
+        return float(row.get("reward_std") or 0.0)  # legacy iteration log
+    return math.sqrt(sum(variances) / len(variances))
 
 
 def evaluate_window(
@@ -111,7 +126,7 @@ def evaluate_window(
     # Consecutive low-signal (near-zero reward std) iterations.
     zero_std_streak = 0
     for row in reversed(rows):
-        if float(row.get("reward_std", 0.0) or 0.0) < float(th["min_reward_std"]):
+        if within_group_std(row) < float(th["min_reward_std"]):
             zero_std_streak += 1
         else:
             break
@@ -119,7 +134,7 @@ def evaluate_window(
         alert(
             "low_reward_variance",
             "warning",
-            f"{zero_std_streak} consecutive iterations with reward_std < {th['min_reward_std']}",
+            f"{zero_std_streak} consecutive iterations with within-group reward std < {th['min_reward_std']}",
         )
         recommendations.append("increase exploration temperature and focus sampler on variance-rich tasks")
 
@@ -148,9 +163,12 @@ def evaluate_window(
         recommendations.append("lower exploration temperature and consider reducing learning rate")
 
     skip_reason = str(grpo.get("skip_reason") or "")
-    loss = float(grpo.get("loss", 0.0) or 0.0)
-    if skip_reason in {"nonfinite_gradients", "nonfinite_loss"} or not (loss == loss):
-        alert("numerical_instability", "critical", f"GRPO numerical issue: {skip_reason or 'non-finite loss'}")
+    nonfinite_turns = int(grpo.get("nonfinite_turns") or 0)
+    bad_metric = next((key for key in ("loss", "policy_loss", "kl", "ratio_mean", "parse_rate")
+                       if not math.isfinite(float(grpo.get(key) or 0.0))), None)
+    if skip_reason in {"nonfinite_gradients", "nonfinite_loss", "no_finite_loss"} or bad_metric or nonfinite_turns:
+        detail = skip_reason or (f"non-finite {bad_metric}" if bad_metric else f"{nonfinite_turns} non-finite turns")
+        alert("numerical_instability", "critical", f"GRPO numerical issue: {detail}")
         recommendations.append("reduce learning rate and inspect divergent rollout")
 
     vram = float(latest.get("max_vram_gb", 0.0) or 0.0)
@@ -195,15 +213,19 @@ def evaluate_window(
         "sampler_focus": sampler_focus,
     }
     if lr_scale != 1.0:
+        # Advisory only. The trainer controls exploration and task selection,
+        # and never silently changes the user's learning-rate schedule.
         control["lr_scale"] = lr_scale
     if recommendations:
         control["recommendations"] = recommendations
 
     metrics = {
+        "within_group_reward_std": round(within_group_std(latest), 6),
+        "nonfinite_turns": nonfinite_turns,
         "zero_std_streak": zero_std_streak,
         "no_update_streak": no_update_streak,
         "parse_rate": round(parse_rate, 4),
-        "kl": round(kl, 6),
+        "kl": round(kl, 6) if math.isfinite(kl) else None,
         "vram_gb": round(vram, 2),
         "stuck_ratio": round(stuck_ratio, 4),
         "history_len": len(rows),
@@ -364,6 +386,10 @@ class LiveTrainingMonitor(threading.Thread):
         self._result = final
         self._commit(final, final=True)
 
+    def stop_if_running(self) -> None:
+        if self.is_alive():
+            self.stop_without_finish(error="training exited before completion")
+
     def stop_without_finish(self, *, error: str | None = None) -> None:
         """Stop thread for abnormal exit; leave a final status with error info."""
         self._finished = False
@@ -371,6 +397,7 @@ class LiveTrainingMonitor(threading.Thread):
         if self.is_alive():
             self.join(timeout=max(1.0, self.interval * 3))
         payload_result = evaluate_window(list(self._history), thresholds=self.thresholds)
+        payload_result["healthy"] = False
         self._result = payload_result
         self._commit(payload_result, final=True)
         if error:
