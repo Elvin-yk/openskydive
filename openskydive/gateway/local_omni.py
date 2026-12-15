@@ -17,7 +17,7 @@ Key inference-layer capabilities:
   system prefix when exceeding ``max_kv_turns`` or ``max_kv_tokens`` so VRAM
   stays strictly O(1).
 * **In-memory Vision Feature LRU Cache**: Encodes each unique frame once (by
-  SHA-256) and passes cached ``mm_encoder_outputs`` to skip redundant ViT runs.
+  SHA-256) and inserts its features into the image token slots on every turn.
 * **Sub-50 ms Mid-Generation Cancellation + Transactional KV Rollback**:
   ``session.cancel(turn_id)`` sets a per-turn ``threading.Event`` checked on
   every decoded token, aborting immediately and cropping ``DynamicCache`` back
@@ -570,49 +570,85 @@ class _LocalOmniRuntime:
             out[k] = v.to(device=self._device, dtype=self._dtype) if v.is_floating_point() else v.to(device=self._device)
         return out
 
-    def _encode_images_with_cache(
+    def _prepare_multimodal(
         self,
-        image_bytes_list: list[bytes],
-        session_state: _SessionKVState | None,
-    ) -> tuple[list[Image.Image], Any, Any, int]:
-        """Decode JPEGs in-memory and reuse cached ViT embeddings when possible.
+        text: str,
+        image_bytes: list[bytes],
+        audio_list: list[Any] | None,
+        session: _SessionKVState | None,
+    ) -> tuple[dict[str, Any], int]:
+        """Keep the processor's image grid, and inject each frame at its own tokens.
 
-        Returns ``(pil_images, mm_encoder_outputs_or_none, cached_grid_thw_or_none, cache_hits)``.
+        Some Thinker versions silently ignore an extra mm_encoder_outputs kwarg.
+        They only replace the image placeholders when pixel_values is supplied.
+        Use the same masked scatter as a normal forward on cache hits and misses.
+        Older backbones without these APIs receive their ordinary pixels.
         """
+        images = [Image.open(io.BytesIO(raw)).convert("RGB") for raw in image_bytes]
+        kwargs: dict[str, Any] = {"text": [text], "images": images, "return_tensors": "pt"}
+        if audio_list is not None:
+            kwargs["audio"] = audio_list
+        enc = self._processor(**kwargs)
+        base = self._base_model
+        pixels, grid = enc.get("pixel_values"), enc.get("image_grid_thw")
+        if image_bytes and (pixels is None or grid is None):
+            raise ValueError("Omni processor omitted image pixels or grid")
+        if (
+            session is None or not image_bytes or pixels.ndim != 2
+            or not all(callable(getattr(base, key, None)) for key in (
+                "get_input_embeddings", "get_placeholder_mask", "get_image_features",
+            ))
+        ):
+            return self._to_device(enc), 0
+
+        # The processor concatenates flattened patches from each image. Split
+        # on CPU, so cached frames never need a second pixel upload or ViT pass.
         torch = self._torch
-        pil_images = [Image.open(io.BytesIO(raw)).convert("RGB") for raw in image_bytes_list]
-        if session_state is None or not image_bytes_list:
-            return pil_images, None, None, 0
+        sizes = grid.prod(-1).tolist()
+        if len(sizes) != len(images) or sum(sizes) != len(pixels) or min(sizes) <= 0:
+            raise ValueError("Omni image grid does not match the frame patch counts")
+        inp = self._to_device({k: v for k, v in enc.items() if k != "pixel_values"})
+        keys = [hashlib.sha256(raw).hexdigest() for raw in image_bytes]
+        features: list[Any] = [None] * len(keys)
+        missing = []
+        for idx, key in enumerate(keys):
+            cached = session.get_vision(key)
+            if cached is not None and torch.equal(cached[1], grid[idx:idx + 1]):
+                features[idx] = cached[0]
+            else:
+                missing.append(idx)
+        with torch.no_grad():
+            if missing:
+                # Use the native batch on a cold two-frame turn. Separate ViT
+                # calls can round differently from the ordinary pixel path.
+                batch, batch_grid = pixels, inp["image_grid_thw"]
+                if len(missing) != len(keys):
+                    chunks = pixels.split(sizes)
+                    batch = torch.cat([chunks[i] for i in missing])
+                    batch_grid = batch_grid[missing]
+                output = base.get_image_features(
+                    batch.to(device=self._device, dtype=self._dtype), batch_grid, return_dict=True,
+                )
+                pooled = getattr(output, "pooler_output", None)
+                if not isinstance(pooled, (tuple, list)) or len(pooled) != len(missing):
+                    return self._to_device(enc), 0
+                for idx, value in zip(missing, pooled):
+                    features[idx] = value
+                    session.cache_vision(keys[idx], value, grid[idx:idx + 1].clone())
 
-        from transformers.modeling_outputs import BaseModelOutputWithPooling
+            ids = inp["input_ids"]
+            embeds = base.get_input_embeddings()(ids)
+            visual = torch.cat(features, dim=0).to(device=embeds.device, dtype=embeds.dtype)
+            mask, _, _ = base.get_placeholder_mask(ids, inputs_embeds=embeds, image_features=visual)
+            inp["inputs_embeds"] = embeds.masked_scatter(mask, visual)
+        return inp, len(keys) - len(missing)
 
-        hashes = [hashlib.sha256(b).hexdigest()[:24] for b in image_bytes_list]
-        poolers: list[Any] = []
-        thws: list[Any] = []
-        hits = 0
-
-        for img, key in zip(pil_images, hashes):
-            cached = session_state.get_vision(key)
-            if cached is not None:
-                pooler_t, thw_t = cached
-                poolers.append(pooler_t)
-                thws.append(thw_t)
-                hits += 1
-                continue
-            # Encode just this single image through the Vision Transformer and cache its pooler output.
-            img_enc = self._processor.image_processor(images=[img], return_tensors="pt")
-            pv = img_enc["pixel_values"].to(device=self._device, dtype=self._dtype)
-            thw = img_enc["image_grid_thw"].to(device=self._device)
-            with torch.no_grad():
-                vis_out = self._base_model.get_image_features(pv, thw, return_dict=True)
-            pooler_t = vis_out.pooler_output[0]
-            session_state.cache_vision(key, pooler_t, thw)
-            poolers.append(pooler_t)
-            thws.append(thw)
-
-        mm_out = {"image": BaseModelOutputWithPooling(pooler_output=tuple(poolers))}
-        combined_thw = torch.cat(thws, dim=0)
-        return pil_images, mm_out, combined_thw, hits
+    @staticmethod
+    def _media_inputs(inp: dict[str, Any]) -> dict[str, Any]:
+        # Pass the token IDs too. The Thinker needs them for audio placeholders
+        # and uses the explicit 3D positions computed by the caller.
+        names = ("pixel_values", "inputs_embeds", "image_grid_thw", "input_features", "feature_attention_mask")
+        return {name: inp[name] for name in names if inp.get(name) is not None}
 
     def _build_turn_prompt(
         self,
@@ -833,31 +869,22 @@ class _LocalOmniRuntime:
             else:
                 image_bytes = [prev_jpeg, curr_jpeg] if prev_jpeg is not None else [curr_jpeg]
 
-            pil_images, mm_outputs, cached_thw, vis_hits = self._encode_images_with_cache(image_bytes, session_state)
             delta_text = self._build_turn_prompt(
                 is_incremental=is_incremental,
                 task=task,
                 screen_size=screen_size,
-                num_images=len(pil_images),
+                num_images=len(image_bytes),
                 has_audio=audio_list is not None,
                 history_lines=history_lines,
                 user_messages=user_messages,
                 instructions=instructions,
             )
 
-            proc_kwargs: dict[str, Any] = {
-                "text": [delta_text],
-                "images": pil_images,
-                "return_tensors": "pt",
-            }
-            if audio_list is not None:
-                proc_kwargs["audio"] = audio_list
-            enc = self._processor(**proc_kwargs)
-            inp = self._to_device(enc)
+            inp, vis_hits = self._prepare_multimodal(delta_text, image_bytes, audio_list, session_state)
 
             delta_ids = inp["input_ids"]
             delta_len = int(delta_ids.shape[1])
-            grid_thw = cached_thw if cached_thw is not None else inp.get("image_grid_thw")
+            grid_thw = inp.get("image_grid_thw")
             feat_mask = inp.get("feature_attention_mask")
             audio_lens = torch.sum(feat_mask, dim=1) if feat_mask is not None else None
 
@@ -878,18 +905,7 @@ class _LocalOmniRuntime:
                 "past_key_values": kv,
                 "use_cache": True,
             }
-            if mm_outputs is not None:
-                fwd_kwargs["image_grid_thw"] = grid_thw
-                fwd_kwargs["mm_encoder_outputs"] = mm_outputs
-            else:
-                if inp.get("pixel_values") is not None:
-                    fwd_kwargs["pixel_values"] = inp["pixel_values"]
-                if grid_thw is not None:
-                    fwd_kwargs["image_grid_thw"] = grid_thw
-            if inp.get("input_features") is not None:
-                fwd_kwargs["input_features"] = inp["input_features"]
-            if feat_mask is not None:
-                fwd_kwargs["feature_attention_mask"] = feat_mask
+            fwd_kwargs.update(self._media_inputs(inp))
 
             try:
                 t_pf0 = time.perf_counter()
@@ -948,7 +964,7 @@ class _LocalOmniRuntime:
                 is_incremental,
                 rebased,
                 vis_hits,
-                len(pil_images),
+                len(image_bytes),
                 delta_len,
                 int(kv.get_seq_length()),
                 pf_ms,
@@ -976,25 +992,21 @@ class _LocalOmniRuntime:
 
         torch = self._torch
         image_bytes = [prev_jpeg, curr_jpeg] if prev_jpeg is not None else [curr_jpeg]
-        pil_images, mm_outputs, cached_thw, _ = self._encode_images_with_cache(image_bytes, session_state)
         user_delta = self._build_turn_prompt(
             is_incremental=False,
             task=task,
             screen_size=screen_size,
-            num_images=len(pil_images),
+            num_images=len(image_bytes),
             has_audio=audio_list is not None,
             history_lines=history_lines,
             user_messages=user_messages,
             instructions=instructions,
         )
         full_text = f"<|im_start|>system\n{self.system_prompt}<|im_end|>\n{user_delta}"
-        proc_kwargs: dict[str, Any] = {"text": [full_text], "images": pil_images, "return_tensors": "pt"}
-        if audio_list is not None:
-            proc_kwargs["audio"] = audio_list
-        inp = self._to_device(self._processor(**proc_kwargs))
+        inp, _ = self._prepare_multimodal(full_text, image_bytes, audio_list, session_state)
         in_ids = inp["input_ids"]
         in_len = int(in_ids.shape[1])
-        grid_thw = cached_thw if cached_thw is not None else inp.get("image_grid_thw")
+        grid_thw = inp.get("image_grid_thw")
         feat_mask = inp.get("feature_attention_mask")
         audio_lens = torch.sum(feat_mask, dim=1) if feat_mask is not None else None
         pos, _ = self._base_model.get_rope_index(
@@ -1011,18 +1023,7 @@ class _LocalOmniRuntime:
             "past_key_values": kv,
             "use_cache": True,
         }
-        if mm_outputs is not None:
-            fwd_kwargs["image_grid_thw"] = grid_thw
-            fwd_kwargs["mm_encoder_outputs"] = mm_outputs
-        else:
-            if inp.get("pixel_values") is not None:
-                fwd_kwargs["pixel_values"] = inp["pixel_values"]
-            if grid_thw is not None:
-                fwd_kwargs["image_grid_thw"] = grid_thw
-        if inp.get("input_features") is not None:
-            fwd_kwargs["input_features"] = inp["input_features"]
-        if feat_mask is not None:
-            fwd_kwargs["feature_attention_mask"] = feat_mask
+        fwd_kwargs.update(self._media_inputs(inp))
 
         with torch.no_grad():
             out = self._model(**fwd_kwargs)
