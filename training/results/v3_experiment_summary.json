@@ -146,6 +146,23 @@
       "max_vram_gb": 11.63,
       "stage": "sft",
       "output_format": "compact"
+    },
+    "groundcua_focus_262k_sft": {
+      "status": "ok",
+      "base_model": "training/outputs/qwen25-omni-3b-compact-v2-thinker-fp16",
+      "dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\mixed_groundcua_focus",
+      "train_records": 400,
+      "epochs": 1,
+      "grad_accum": 8,
+      "lr": 0.0001,
+      "output_format": "compact",
+      "optimizer_steps": 50,
+      "loss_first": 2.2681,
+      "loss_last": 0.9938,
+      "loss_mean": 1.0173,
+      "elapsed_s": 467.7,
+      "max_vram_gb": 12.93,
+      "stage": "sft"
     }
   },
   "teacher_validation": {
@@ -359,6 +376,34 @@
       "avg_latency_ms": 240.3,
       "p50_latency_ms": 230.7,
       "p95_latency_ms": 330.1
+    },
+    "focus_262k_groundcua_strat120": {
+      "records": 120,
+      "parsed_rate": 1.0,
+      "type_accuracy": 0.9667,
+      "exact_rate": 0.0083,
+      "click_hit": 6,
+      "click_records": 120,
+      "click_hit_rate": 0.05,
+      "grounding_bbox_hit": 8,
+      "grounding_bbox_hit_rate": 0.0667,
+      "avg_latency_ms": 258.5,
+      "p50_latency_ms": 235.2,
+      "p95_latency_ms": 353.9
+    },
+    "focus_262k_groundcua_train60": {
+      "records": 60,
+      "parsed_rate": 1.0,
+      "type_accuracy": 1.0,
+      "exact_rate": 0.0333,
+      "click_hit": 4,
+      "click_records": 58,
+      "click_hit_rate": 0.069,
+      "grounding_bbox_hit": 5,
+      "grounding_bbox_hit_rate": 0.0862,
+      "avg_latency_ms": 334.4,
+      "p50_latency_ms": 318.3,
+      "p95_latency_ms": 399.6
     }
   },
   "rl_env": {
@@ -397,6 +442,6 @@
     "Mixed v3 SFT pilot (800 records, 100 steps) did not improve real grounding or VideoCUA unseen apps and dropped virtual_v2 exact 18/24 -> 14/24.",
     "GRPO (4 iters, G=4, 32 rollouts, 103 update turns, verifiable rl_env rewards) matched SFT success on held-out RL tasks (5/24) with slightly higher shaped reward 0.144 vs 0.141; real benchmark metrics unchanged at this short budget.",
     "GroundCUA-focused SFT (800 records, 90% GroundCUA, 100 steps, lr 1e-4) restored virtual_v2 18/24 and doubled grounding bbox hits 2/120 -> 4/120 (1.7% -> 3.3%) but still weak; training-set grounding check only 4/58 (6.9%), indicating a label-copy shortcut / visual grounding capacity-resolution bottleneck rather than data volume alone.",
-    "Teacher distillation with Claude Sonnet 5.5 low single-vote achieved 12/16 (75%) bbox accuracy on GroundCUA; production needs multi-vote self-consistency and verification."
+    "Higher-resolution GroundCUA-focused SFT (262k pixels, 400 rec, 50 steps, 12.93 GB peak VRAM) doubled grounding bbox hits again: 4/120 (3.3%) -> 8/120 (6.7%), click <=24px 2/120 -> 6/120 (5.0%), with avg 258.5 ms / p95 353.9 ms; train-subset check 5/58 (8.6%). Resolution helps once grounded training is present, but 3B compact still has a large grounding gap (label-copy shortcut + limited capacity/data)."
   ]
 }

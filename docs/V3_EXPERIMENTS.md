@@ -51,6 +51,7 @@ Curated mixtures built with `training/build_mix.py`:
 | **Mixed v3 SFT pilot** (compact-v2 base, 800 rec, 100 steps, lr 5e-5) | 3/120 (2.5%) | 2/120 (1.7%) | 2/32 (6.3%) | 0/27 (0%) | 14/24 (58.3%) | 5/24 (20.8%) / 0.141 | 245 / 312 ms |
 | **GRPO pilot** (from SFT pilot, G=4 × 2 tasks × 4 iters, verifiable rewards) | 3/120 (2.5%) | 2/120 (1.7%) | 2/32 (6.3%) | 0/27 (0%) | 14/24 (58.3%) | 5/24 (20.8%) / 0.144 | 255 / 312 ms |
 | **GroundCUA-focused SFT** (compact-v2 base, 800 rec, 90% GroundCUA, 100 steps, lr 1e-4) | **4/120 (3.3%)** | 2/120 (1.7%) | 2/32 (6.3%) | 0/27 (0%) | **18/24 (75%)** | — | 243 / 318 ms |
+| **GroundCUA-focused SFT @262k** (compact-v2 base, 400 rec, 90% GroundCUA, 50 steps, lr 1e-4, 262144 px) | **8/120 (6.7%)** | **6/120 (5.0%)** | — | — | — | — | 259 / 354 ms |
 | Scripted oracle on RL env (sanity ceiling) | — | — | — | — | — | **24/24 (100%)** / 1.227 | — |
 
 Training summaries:
@@ -64,13 +65,21 @@ Training summaries:
 - GroundCUA-focused SFT: loss 1.978 → 0.919 (mean 0.999), 100 steps, 560 s,
   peak VRAM 11.63 GB; training-subset grounding check only **4/58 (6.9%)**
   (`v3_groundcua_focus_summary.json`, `v3_eval_groundcua_focus_traincheck.json`).
+- GroundCUA-focused SFT @262k: loss 2.268 → 0.994 (mean 1.017), 50 steps,
+  468 s, peak VRAM 12.93 GB; training-subset grounding check **5/58 (8.6%)**
+  (`v3_groundcua_focus_262k_summary.json`).
 
 ## 4. Findings
 
-1. **Resolution alone is not the bottleneck for the current compact adapter.**
-   Serving compact-v2 at 262k pixels did not improve GroundCUA bbox hits
-   (2/120 both) and raised latency (p95 249 → 368 ms). The model lacks
-   instruction-conditioned visual grounding, not only pixels.
+1. **Resolution alone is not the bottleneck, but resolution + grounding
+   training compounds.** Serving compact-v2 at 262k pixels without grounding
+   training did not improve GroundCUA bbox hits (2/120 both) and raised latency
+   (p95 249 → 368 ms). Training the grounding-focused adapter at 262k pixels
+   (400 records, 50 steps) then doubled eval bbox hits from 4/120 (3.3%) to
+   8/120 (6.7%) and click<=24px hits 2/120 → 6/120, at avg 259 ms / p95 354 ms.
+   The model still has a large grounding gap (label-copy shortcut + limited
+   3B capacity/data), so the next step is coordinate-focused/label-masked
+   grounding training and/or 7B/GroundNext grounding.
 2. **Strong label-copy shortcut in compact grounding SFT.** GroundCUA-focused
    SFT learned to emit the correct label text (e.g. `click 1266 16 minimize`,
    `click 1266 66 delete`) while coordinates collapsed toward the right edge
