@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from ..config import PROVIDER_DEFAULTS, Settings
-from ..tiers import TierPolicy, TieredProvider
 from .anthropic import AnthropicProvider
 from .base import Provider, ProviderError
 from .gemini import GeminiProvider
@@ -33,6 +32,9 @@ def _create_external(settings: Settings) -> Provider:
 
 def create_provider(settings: Settings) -> Provider:
     """Build the L3 external provider and optional L2 local provider, wrapped in TieredProvider."""
+    # Local import avoids a circular import when openskydive.tiers is imported first.
+    from ..tiers import TierPolicy, TieredProvider
+
     l3 = _create_external(settings)
     l2: Provider | None = None
     if settings.l2_base_url:

@@ -272,24 +272,32 @@ on Hugging Face as
 [`rui232/openskydive-omni-3b-lora-v2`](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
 (non-commercial research/evaluation only; upload with `training/push_to_hf.py`).
 
-### Kaggle T4 experiment (fp16, r=32, 3 epochs) — running
+### Kaggle T4 experiment (fp16, r=32, 3 epochs) — completed
 
-The same v2 omni-VLA run was submitted in parallel to Kaggle as a script kernel
-on a single Tesla T4 (16 GB; T4×2 is two separate cards, not 32 GB):
+The same v2 omni-VLA recipe ran on Kaggle on a single Tesla T4 (16 GB; T4×2 is
+two separate cards, not 32 GB):
 
 - Kernel: `https://www.kaggle.com/code/r0gerth4t/openskydive-omni-v2-fp16-lora`
   (private), dataset `r0gerth4t/openskydive-omni-bundle`.
 - Config: `--dtype fp16 --lora-r 32 --lora-alpha 64 --epochs 3 --include-chunks
-  --image-max-pixels 262144`, GradScaler enabled. Logs confirmed Kaggle torch
-  2.11.0+cu130, transformers 5.20.2, peft 0.21.2; preinstalled `torchao` 0.10
-  was uninstalled because current PEFT requires ≥ 0.16 when torchao is present.
-- Progress at the time of writing: 59.87M trainable params (1.251%), 87 planned
-  optimizer steps, peak ~13.8 GB VRAM, epoch 1 step 26/87 with loss 0.06
-  (~34 s/step on T4). GPU weekly quota before launch: 26.91 h remaining; the
-  kernel's `/kaggle/working` will hold `v2_kaggle_lora_train_summary.json`,
-  `v2_kaggle_eval_base.json`, `v2_kaggle_eval_lora.json` and an adapter zip
-  after completion. These Kaggle numbers are **not** included in the table
-  above until the run completes and outputs are downloaded.
+  --image-max-pixels 262144`, GradScaler enabled. Kaggle torch 2.11.0+cu130,
+  transformers 5.20.2, peft 0.21.2; preinstalled `torchao` 0.10 was uninstalled
+  because current PEFT requires ≥ 0.16 when torchao is present.
+- Training: 227 records, 3 epochs, 85 optimizer steps, 59.87M trainable params
+  (1.251%), loss 1.2347 → 0.0083 (mean 0.1591), 2855.5 s (47.6 min), max VRAM
+  13.83 GB (`training/results/v2_kaggle_train_summary.json`).
+- Evaluation (`training/results/v2_kaggle_eval_base.json` /
+  `v2_kaggle_eval_lora.json`, same 24-record / 8-task subset):
+
+  | Model (T4 fp16) | Next-action exact | Parsed JSON | Avg latency | Closed-loop (8 tasks, ≤6 steps) |
+  | --- | --- | --- | --- | --- |
+  | Qwen2.5-Omni-3B base | 1/24 (4.2%) | 12/24 (50%) | 5.63 s | 0/8 (0%) |
+  | + v2 LoRA (r=32, 3 epochs) | **23/24 (95.8%)** | **24/24 (100%)** | 10.30 s | **7/8 (87.5%)** |
+
+  This independently replicates the local RTX 5060 Ti result (23/24, 7/8) on
+  T4/fp16. The 246 MB `v2_kaggle_lora_adapter.zip` output was downloaded and
+  kept outside the repo; the JSON results are committed. GPU weekly quota before
+  launch was 26.91 h remaining (T4 runtime ~57 min including eval).
 
 ### Colab note
 

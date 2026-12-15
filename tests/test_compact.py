@@ -70,3 +70,32 @@ def test_compact_parser_clamps_and_reports_errors():
         parse_compact_commands("definitely_not_a_command 1 2", 1280, 800)
     with pytest.raises(ActionError):
         parse_compact_commands("", 1280, 800)
+
+
+def test_hybrid_swa_config_and_analytical_savings():
+    import sys
+    from pathlib import Path as _Path
+    from types import SimpleNamespace
+
+    training_dir = _Path(__file__).resolve().parent.parent / "training"
+    if str(training_dir) not in sys.path:
+        sys.path.insert(0, str(training_dir))
+    from omni_common import apply_hybrid_swa_config
+    from swa_bench import analyze, full_pairs, hybrid_pairs, sliding_pairs
+
+    cfg = SimpleNamespace(text_config=SimpleNamespace(num_hidden_layers=36, layer_types=["full_attention"] * 36))
+    info = apply_hybrid_swa_config(cfg, 128, 6)
+    assert info["layers"] == 36 and info["global_layers"] == 6 and info["sliding_layers"] == 30
+    assert cfg.text_config.use_sliding_window is True and cfg.text_config.sliding_window == 128
+    assert cfg.text_config.layer_types[0] == "full_attention"
+    assert cfg.text_config.layer_types[1] == "sliding_attention"
+    assert cfg.text_config.layer_types[7] == "full_attention"
+
+    assert sliding_pairs(10, 4) == 4 * 5 // 2 + 6 * 4
+    assert full_pairs(10) == 55
+    hp, counts = hybrid_pairs(1024, 128, 6)
+    assert counts == {"sliding_layers": 6, "global_layers": 1}
+    assert hp < full_pairs(1024)
+    rows = analyze([1024, 8192], window=128, global_every=6, layers=36)
+    assert rows[0]["attention_pair_ratio_vs_full"] > rows[1]["attention_pair_ratio_vs_full"]
+    assert rows[1]["theoretical_reduction_x"] > 3

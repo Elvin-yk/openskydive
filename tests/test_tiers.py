@@ -166,3 +166,12 @@ def test_tier_settings_and_factory():
     status = tier_status(Settings(provider="mock", l2_base_url="http://127.0.0.1:8000/v1", l2_model="local-omni"))
     assert status["L1"]["enabled"] is True and status["L2"]["available"] is True
     assert status["L2"]["model"] == "local-omni" and status["L3"]["provider"] == "mock"
+
+
+def test_tiers_module_imports_first_without_circular_import():
+    import subprocess
+    import sys
+
+    r = subprocess.run([sys.executable, "-c", "import openskydive.tiers; print(openskydive.tiers.TIER_MODES)"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "auto" in r.stdout
