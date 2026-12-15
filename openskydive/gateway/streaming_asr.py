@@ -23,7 +23,10 @@ import urllib.request
 from typing import Any
 import wave
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:  # Base installations can still use the gateway without local speech.
+    np = None
 
 from ..config import default_home
 
@@ -81,7 +84,12 @@ _REPEATED_CHAR_HALLUCINATION_RE = re.compile(r"^(.)\1{2,}$")
 
 
 def sherpa_onnx_installed() -> bool:
-    return importlib.util.find_spec("sherpa_onnx") is not None
+    return np is not None and importlib.util.find_spec("sherpa_onnx") is not None
+
+
+def _require_numpy() -> None:
+    if np is None:
+        raise RuntimeError("Local streaming speech requires NumPy. Install openskydive[asr].")
 
 
 def default_sherpa_models_dir() -> Path:
@@ -150,6 +158,7 @@ def ensure_sherpa_models(base_dir: Path | None = None) -> tuple[Path, Path, Path
 
 def pcm16_bytes_to_float32(pcm16: bytes) -> np.ndarray:
     """Convert raw 16 kHz mono PCM16LE bytes into a float32 numpy array in [-1, 1]."""
+    _require_numpy()
     n = len(pcm16) // 2
     if n <= 0:
         return np.empty(0, dtype=np.float32)
@@ -158,7 +167,7 @@ def pcm16_bytes_to_float32(pcm16: bytes) -> np.ndarray:
 
 def wav_bytes_to_float32_16k(audio_bytes: bytes) -> np.ndarray | None:
     """Decode PCM16 WAV bytes directly into a 16 kHz mono float32 numpy array."""
-    if len(audio_bytes) < 44 or audio_bytes[:4] != b"RIFF":
+    if np is None or len(audio_bytes) < 44 or audio_bytes[:4] != b"RIFF":
         return None
     try:
         with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
@@ -293,6 +302,7 @@ class SenseVoiceVadSession:
         active_silence_ms: int = 520,
         max_utterance_s: float = 15.0,
     ) -> None:
+        _require_numpy()
         self._recognizer = recognizer
         self._vad = vad
         self._lock = threading.Lock()
@@ -553,6 +563,7 @@ class StreamingASRSession:
         pre_roll_ms: int = 320,
         trailing_silence_ms: int = 450,
     ) -> None:
+        _require_numpy()
         self._recognizer = recognizer
         self._vad = vad
         self._stream = recognizer.create_stream()

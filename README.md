@@ -71,7 +71,7 @@ Optional extras for Windows local desktop + voice:
 
 ```bash
 # Fast Windows DXGI 4K capture + local CPU streaming ASR (SenseVoice-Small / Paraformer + Silero VAD)
-python -m pip install dxcam sherpa-onnx
+python -m pip install -e ".[asr]" dxcam
 ```
 
 ### 2. Try the Zero-Permission Virtual Demo

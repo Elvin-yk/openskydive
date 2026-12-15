@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import struct
+import sys
 from typing import Any
 
 import aiohttp
@@ -17,6 +19,25 @@ from openskydive.gateway.streaming_asr import (
     sherpa_onnx_installed,
 )
 from openskydive.gateway.stt import GatewaySTT
+
+
+def test_base_gateway_without_numpy():
+    # Simulate the base installation in a fresh interpreter even on ML workstations.
+    code = """
+import sys
+sys.modules['numpy'] = None
+from openskydive.gateway import create_gateway_app
+from openskydive.gateway import streaming_asr as asr
+assert not asr.sherpa_onnx_installed()
+assert asr.wav_bytes_to_float32_16k(b'RIFF' + bytes(64)) is None
+try:
+    asr.StreamingASRSession(None, None)
+except RuntimeError as exc:
+    assert 'openskydive[asr]' in str(exc)
+else:
+    raise AssertionError('expected missing optional speech dependency')
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=30)
 
 
 class _FakeStream:

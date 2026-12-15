@@ -34,7 +34,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "numpy>=1.23"]
+asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
 
 [project.urls]
 Homepage = "https://github.com/wr-web/openskydive"
