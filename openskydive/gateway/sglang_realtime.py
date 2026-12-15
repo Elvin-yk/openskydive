@@ -102,14 +102,16 @@ _CMD_PATTERN = (
 SGLANG_COMPACT_REGEX = rf"(think:\s+[^\n]+\n)?{_CMD_PATTERN}(\n{_CMD_PATTERN})?"
 
 SGLANG_JSON_NORM1000_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
-You see the current desktop screenshot (and sometimes the previous screenshot for temporal context).
+You see the current desktop screenshot and your previous text steps.
 Reply with exactly ONE JSON object and nothing else:
-{"thought": "<1 concise sentence>", "message": "<short user update or empty>", "action": {...}}
-Optional batched form when the next two steps are deterministic (e.g. click an input then type):
-{"thought": "<1 concise sentence>", "message": "", "actions": [{...}, {...}]}
+{"thought": "<1 concise sentence>", "message": "<short user update or empty>", "actions": [{...}]}
+
+Batching (important for speed & reliability):
+- Put 1 to 4 deterministic ordered actions in "actions" when you know the next steps (e.g. click address bar -> type URL -> press enter, or open_app -> wait).
+- Stop the batch whenever you need to see the updated screen before deciding the next click.
 
 Coordinate system:
-- ALL coordinates (x, y, to_x, to_y) MUST be normalized integers in [0, 1000] x [0, 1000] (origin top-left; (0,0) is top-left corner, (1000,1000) is bottom-right corner, (500,500) is screen center). NEVER output raw screen pixels.
+- ALL coordinates (x, y, to_x, to_y) MUST be normalized integers in [0, 1000] x [0, 1000] (origin top-left; (0,0) is top-left, (1000,1000) is bottom-right, (500,500) is center). NEVER output raw screen pixels.
 
 Action objects:
 - {"type":"open_app","text":"<AppName or URL>"}  (launch or switch to an app/URL directly)
@@ -118,28 +120,26 @@ Action objects:
 - {"type":"right_click","x":int,"y":int,"label":"..."}
 - {"type":"move","x":int,"y":int}
 - {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
-- {"type":"scroll","x":int,"y":int,"amount":int}  (positive scrolls DOWN, negative scrolls UP; use small steps like 3..6 or -3..-6)
+- {"type":"scroll","x":int,"y":int,"amount":int}  (positive scrolls DOWN, negative scrolls UP; use 3..6 or -3..-6)
 - {"type":"type","text":"..."}
-- {"type":"key","keys":"ctrl+s"}  (e.g. "enter", "ctrl+l", "alt+tab", "win")
+- {"type":"key","keys":"ctrl+s"}  (e.g. "enter", "ctrl+l", "alt+tab", "alt+f4", "win")
 - {"type":"wait","duration_ms":int}
 - {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
 - {"type":"ask","text":"..."}
 - {"type":"done","text":"..."}
 
 Rules:
-- Keep "thought" brief (1 sentence) so your JSON is never truncated.
+- Keep "thought" brief (1 sentence).
+- NEVER click blindly if the user's request is garbled, incomplete, conversational, or ambiguous — reply with [{"type":"ask","text":"<brief question>"}] or [{"type":"done","text":"<brief reply>"}] WITHOUT clicking anything.
 - Aim at the EXACT geometric center of the target icon/button/link in [0, 1000] space and always include a concise "label".
-- Prefer "open_app" or keyboard shortcuts when opening apps or focusing address bars (e.g. ctrl+l).
-- If "open_app" fails because a game/site/tool is NOT a local installed app (e.g. 2048, YouTube, GitHub), do NOT retry open_app or keep searching Start Menu — open a browser (or focus the open browser's address bar with ctrl+l) and navigate/search there instead.
-- If follow-up user instructions are provided, treat them as clarifications or updates to the task and act immediately rather than asking again.
-- Return "done" as soon as the requested goal is achieved on screen."""
+- Prefer "open_app" or keyboard shortcuts (ctrl+l, alt+f4, ctrl+t, enter) over fragile clicks.
+- If "open_app" fails because a game/site/tool is NOT a local installed app (e.g. 2048, GitHub), open or focus the browser (ctrl+l) and navigate/search there instead.
+- Return [{"type":"done","text":"..."}] as soon as the requested goal is achieved on screen."""
 
 SGLANG_JSON_PIXELS_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
-You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
+You see the current desktop screenshot and your previous text steps. You may also receive the user's instruction as a spoken audio clip.
 Reply with exactly ONE JSON object and nothing else:
-{"thought": "<1 concise sentence>", "message": "<short user update or empty>", "action": {...}}
-Optional batched form when the next two steps are deterministic:
-{"thought": "<1 concise sentence>", "message": "", "actions": [{...}, {...}]}
+{"thought": "<1 concise sentence>", "message": "<short user update or empty>", "actions": [{...}]}
 
 Action objects (image pixel coordinates matching the screenshot resolution, origin top-left):
 - {"type":"open_app","text":"<AppName or URL>"}
@@ -157,9 +157,10 @@ Action objects (image pixel coordinates matching the screenshot resolution, orig
 - {"type":"done","text":"..."}
 
 Rules:
-- Keep "thought" brief (1 sentence).
+- Keep "thought" brief (1 sentence). Batch 1-4 deterministic steps in "actions" when safe.
+- NEVER click blindly if the user's request is garbled or ambiguous — return [{"type":"ask","text":"..."}].
 - Prefer "open_app" or keyboard shortcuts when reliable.
-- Return "done" as soon as the task is complete."""
+- Return [{"type":"done","text":"..."}] as soon as the task is complete."""
 
 UI_TARS_COMPUTER_PROMPT = """You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task.
 
@@ -295,48 +296,55 @@ def parse_ui_tars_response(text: str, width: int, height: int) -> list[ParsedPla
     raise ActionError(f"unsupported UI-TARS action: {fn}")
 
 
+_SGLANG_SINGLE_ACTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "enum": [
+                "open_app",
+                "click",
+                "double_click",
+                "right_click",
+                "move",
+                "drag",
+                "scroll",
+                "type",
+                "key",
+                "wait",
+                "annotate",
+                "ask",
+                "done",
+                "noop",
+            ],
+        },
+        "x": {"type": "integer"},
+        "y": {"type": "integer"},
+        "to_x": {"type": "integer"},
+        "to_y": {"type": "integer"},
+        "amount": {"type": "integer"},
+        "duration_ms": {"type": "integer"},
+        "text": {"type": "string"},
+        "keys": {"type": "string"},
+        "label": {"type": "string"},
+        "shape": {"type": "string"},
+    },
+    "required": ["type"],
+}
+
 SGLANG_ACTION_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "thought": {"type": "string"},
         "message": {"type": "string"},
-        "action": {
-            "type": "object",
-            "properties": {
-                "type": {
-                    "type": "string",
-                    "enum": [
-                        "open_app",
-                        "click",
-                        "double_click",
-                        "right_click",
-                        "move",
-                        "drag",
-                        "scroll",
-                        "type",
-                        "key",
-                        "wait",
-                        "annotate",
-                        "ask",
-                        "done",
-                        "noop",
-                    ],
-                },
-                "x": {"type": "integer"},
-                "y": {"type": "integer"},
-                "to_x": {"type": "integer"},
-                "to_y": {"type": "integer"},
-                "amount": {"type": "integer"},
-                "duration_ms": {"type": "integer"},
-                "text": {"type": "string"},
-                "keys": {"type": "string"},
-                "label": {"type": "string"},
-                "shape": {"type": "string"},
-            },
-            "required": ["type"],
+        "actions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": _SGLANG_SINGLE_ACTION_SCHEMA,
         },
     },
-    "required": ["thought", "message", "action"],
+    "required": ["thought", "message", "actions"],
 }
 
 
@@ -479,6 +487,10 @@ class SGLangRealtimeSession(AdapterSession):
         # Persistent session-level user clarifications/guidance so single-turn KV mode
         # never forgets mid-task voice/text instructions on step 3+.
         self._session_user_messages: list[str] = []
+        # Text-only multi-turn memory (Opensky pattern): strips old images so vision VRAM
+        # stays O(1), while retaining the model's prior Thought + Action continuity across turns.
+        self._text_turn_history: list[dict[str, Any]] = []
+        self._max_text_history_turns = 6
 
         # Continuous media state (memory only).
         self._latest_frame: FramePacket | None = None
@@ -551,6 +563,8 @@ class SGLangRealtimeSession(AdapterSession):
         self._active_cancel_events.clear()
         self._audio_buf.clear()
         self._messages = [{"role": "system", "content": self._system_prompt}]
+        self._text_turn_history.clear()
+        self._session_user_messages.clear()
         self._turns_in_radix = 0
         if self._http is not None and not self._http.closed:
             try:
@@ -948,9 +962,11 @@ class SGLangRealtimeSession(AdapterSession):
         # Build candidate message list without mutating self._messages until turn succeeds
         # (transactional Radix prefix protection: cancelled/failed turns never poison history).
         if self.fmt == "ui-tars":
-            req_messages = [user_msg]
+            req_messages = [*self._text_turn_history, user_msg]
+        elif use_stateful:
+            req_messages = [*self._messages, user_msg]
         else:
-            req_messages = [*self._messages, user_msg] if use_stateful else [self._messages[0], user_msg]
+            req_messages = [self._messages[0], *self._text_turn_history, user_msg]
 
         full_text_parts: list[str] = []
         usage_dict: dict[str, Any] | None = None
@@ -1124,6 +1140,14 @@ class SGLangRealtimeSession(AdapterSession):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
+            # Reset keep-alive pool if a cancelled/truncated HTTP chunk poisoned the socket.
+            if isinstance(exc, (aiohttp.ClientPayloadError, aiohttp.ServerDisconnectedError)):
+                if self._http is not None and not self._http.closed:
+                    try:
+                        await self._http.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._http = None
             if req.turn_id in self._cancelled_turns or cancel_ev.is_set():
                 raise asyncio.CancelledError() from exc
             yield AdapterEvent(
@@ -1231,15 +1255,29 @@ class SGLangRealtimeSession(AdapterSession):
             )
             return
 
-        # Commit this completed turn into the RadixAttention message history!
+        # Commit completed turn into RadixAttention history (stateful) or text-only
+        # multi-turn memory (single-turn JSON / UI-TARS, stripping old images so vision
+        # cost stays O(1) while preserving full Thought + Action reasoning continuity).
+        assistant_text = "".join(full_text_parts).strip()
         if use_stateful:
-            assistant_text = "".join(full_text_parts).strip()
             committed_user = (
                 self._strip_audio_from_message(user_msg) if not self._allow_audio else user_msg
             )
             self._messages.append(committed_user)
             self._messages.append({"role": "assistant", "content": assistant_text})
             self._turns_in_radix += 1
+        elif assistant_text:
+            step_summary = f"[Step {req.step} screenshot observed"
+            if active_window:
+                step_summary += f" | Active window: {active_window}"
+            if hist_lines:
+                step_summary += f" | Previous outcome: {hist_lines[-1]}"
+            step_summary += "]"
+            self._text_turn_history.append({"role": "user", "content": step_summary})
+            self._text_turn_history.append({"role": "assistant", "content": assistant_text})
+            max_msgs = self._max_text_history_turns * 2
+            if len(self._text_turn_history) > max_msgs:
+                self._text_turn_history = self._text_turn_history[-max_msgs:]
 
         yield AdapterEvent(
             "turn_completed",

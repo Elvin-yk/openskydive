@@ -910,7 +910,23 @@ class RealRuntime(Runtime):
 
         # 6. Search Start Menu shortcuts (.lnk) (cached 60s; Desktop scanned top-level only so
         # large folders on Desktop never cause multi-second stalls).
-        search_tokens = [tok for tok in "".join(c if c.isalnum() else " " for c in low).split() if tok]
+        bilingual_synonyms: dict[str, tuple[str, ...]] = {
+            "wechat": ("wechat", "微信"),
+            "微信": ("微信", "wechat"),
+            "firefox": ("firefox", "火狐"),
+            "火狐": ("火狐", "firefox"),
+            "notepad": ("notepad", "记事本"),
+            "记事本": ("记事本", "notepad"),
+            "calculator": ("calculator", "计算器"),
+            "计算器": ("计算器", "calculator"),
+            "settings": ("settings", "设置"),
+            "设置": ("设置", "settings"),
+        }
+        query_variants = list(bilingual_synonyms.get(low, (low,)))
+        token_sets = [
+            [tok for tok in "".join(c if c.isalnum() else " " for c in q).split() if tok]
+            for q in query_variants
+        ]
         now_t = time.monotonic()
         cached_lnks: list[Path] | None = getattr(self, "_win_lnk_cache", None)
         cache_ts: float = float(getattr(self, "_win_lnk_cache_ts", 0.0) or 0.0)
@@ -942,13 +958,15 @@ class RealRuntime(Runtime):
             stem_low = lnk.stem.lower()
             if "uninstall" in stem_low or "卸载" in stem_low:
                 continue
-            if stem_low == low:
+            if stem_low in query_variants:
                 best_lnk = (100, lnk)
                 break
-            if search_tokens and all(tok in stem_low for tok in search_tokens):
-                score = 80 - abs(len(stem_low) - len(low))
-                if best_lnk is None or score > best_lnk[0]:
-                    best_lnk = (score, lnk)
+            for q_str, tokens in zip(query_variants, token_sets):
+                if tokens and all(tok in stem_low for tok in tokens):
+                    score = 80 - abs(len(stem_low) - len(q_str))
+                    if best_lnk is None or score > best_lnk[0]:
+                        best_lnk = (score, lnk)
+        search_tokens = token_sets[0] if token_sets else []
         if best_lnk is not None:
             os.startfile(str(best_lnk[1]))
             time.sleep(0.45)

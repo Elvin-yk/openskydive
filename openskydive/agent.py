@@ -471,6 +471,10 @@ class AgentEngine:
                 return "stopped"
             outcome = await self._handle_plan(session, None, plan)
             if outcome == "continue":
+                # If an L0 action failed (e.g., open_app couldn't find the shortcut),
+                # abort the remaining L0 batch (don't emit a bogus "done") and fall back to VLM.
+                if session.history and not session.history[-1].get("ok", True):
+                    return None
                 self._local_router.record_completed(plan.action)
                 continue
             if outcome == "safety_denied":

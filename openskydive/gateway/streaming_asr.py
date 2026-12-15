@@ -59,7 +59,25 @@ _FILLER_ONLY_SET = {
     "ha",
     "oh",
     "eh",
+    "the",
+    "a",
+    "an",
+    "to",
+    "of",
+    "it",
+    "is",
+    "in",
+    "and",
+    "or",
+    "so",
+    "but",
+    "this",
+    "that",
+    "my",
+    "you",
+    "we",
 }
+_REPEATED_CHAR_HALLUCINATION_RE = re.compile(r"^(.)\1{2,}$")
 
 
 def sherpa_onnx_installed() -> bool:
@@ -179,8 +197,11 @@ def _clean_transcript(text: str) -> str:
     stripped_punc = cleaned.strip("，,。.！!？?、~… \t\n").lower()
     if not stripped_punc or stripped_punc in _FILLER_ONLY_SET:
         return ""
-    # Single-letter ASCII utterances ("H.", "A.", "S.") are almost always mic/breath artifacts.
+    # Single-letter ASCII utterances ("H.", "A.", "S.") or repeated-char echo hallucinations
+    # ("你你你你你", "啊啊啊") are mic/breath artifacts, never valid desktop commands.
     if len(stripped_punc) == 1 and stripped_punc.isascii() and stripped_punc.isalpha():
+        return ""
+    if _REPEATED_CHAR_HALLUCINATION_RE.match(stripped_punc):
         return ""
     for pat, repl in _APP_PHONETIC_FIXES:
         cleaned = pat.sub(repl, cleaned)
@@ -315,9 +336,9 @@ class SenseVoiceVadSession:
             return events
 
         audio = np.concatenate(frames) if len(frames) > 1 else frames[0]
-        # Ignore ultra-short clicks/pops (< 280 ms total with pre-roll) or near-silent bumps.
+        # Ignore ultra-short clicks/pops (< 300 ms total with pre-roll) or quiet ambient leakage.
         rms = float(np.sqrt(np.mean(audio * audio))) if audio.size else 0.0
-        if audio.size < int(SAMPLE_RATE * 0.28) or rms < 0.006:
+        if audio.size < int(SAMPLE_RATE * 0.30) or rms < 0.010:
             return events
 
         t0 = time.monotonic()
@@ -398,10 +419,10 @@ class SenseVoiceVadASR:
         *,
         models_dir: str | Path | None = None,
         num_threads: int = 4,
-        vad_threshold: float = 0.34,
-        min_speech_duration: float = 0.16,
+        vad_threshold: float = 0.42,
+        min_speech_duration: float = 0.18,
         idle_silence_ms: int = 720,
-        active_silence_ms: int = 520,
+        active_silence_ms: int = 500,
     ) -> None:
         self.models_dir = Path(models_dir).expanduser() if models_dir else default_sherpa_models_dir()
         self.num_threads = max(1, int(num_threads))

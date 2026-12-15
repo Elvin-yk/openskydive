@@ -137,6 +137,8 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert _clean_transcript("呃。") == ""
     assert _clean_transcript("嗯") == ""
     assert _clean_transcript("H.") == ""
+    assert _clean_transcript("The.") == ""
+    assert _clean_transcript("你你你你你。") == ""
     assert _clean_transcript("打开fif。") == "打开Firefox。"
     assert _clean_transcript("打开 fire force。") == "打开 Firefox。"
     assert _clean_transcript("打开 file source.") == "打开 Firefox."

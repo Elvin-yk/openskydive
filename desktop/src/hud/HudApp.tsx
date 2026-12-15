@@ -23,34 +23,33 @@ function isLocalUrl(url: string): boolean {
   return low.includes("127.0.0.1") || low.includes("localhost") || low.includes("::1");
 }
 
-const VOICE_STOP_PATTERNS = new Set([
-  "停",
-  "停下",
-  "停止",
-  "别动",
-  "停一下",
-  "停停",
-  "停停停",
-  "暂停",
-  "取消",
-  "算了",
-  "不要动",
-  "别点了",
-  "stop",
-  "stop it",
-  "stop now",
-  "halt",
-  "cancel",
-  "abort",
-  "pause",
-]);
+const VOICE_STOP_SUBSTRINGS_ZH = ["停", "别动", "别点", "暂停", "取消", "算了", "不要动"];
+const VOICE_STOP_WORDS_EN = new Set(["stop", "halt", "cancel", "abort", "pause"]);
 
 function isVoiceStopCommand(raw: string): boolean {
   const cleaned = raw
     .trim()
     .toLowerCase()
     .replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
-  return Boolean(cleaned) && VOICE_STOP_PATTERNS.has(cleaned);
+  if (!cleaned) return false;
+  // Match any short stop phrase (<= 10 chars, e.g. "停停下", "快停", "先停一下", "stop now").
+  if (cleaned.length <= 10 && VOICE_STOP_SUBSTRINGS_ZH.some((kw) => cleaned.includes(kw))) {
+    return true;
+  }
+  const words = cleaned.split(/\s+/);
+  return words.length <= 3 && words.some((w) => VOICE_STOP_WORDS_EN.has(w));
+}
+
+function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
+  if (!cleaned) return true;
+  // Drop single-char non-command noise or repeated-character echo ("你你你你你").
+  if (cleaned.length <= 1) return true;
+  if (/^(.)\1{2,}$/.test(cleaned)) return true;
+  return false;
 }
 
 function MicIcon({ size = 16 }: { size?: number }) {
@@ -354,6 +353,9 @@ export function HudApp() {
         cancelNarration();
         clientRef.current.stop("voice_stop");
         showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
+        return;
+      }
+      if (!statusRef.current?.active && isLikelyVoiceNoiseWhenIdle(text)) {
         return;
       }
       const curSettings = settingsRef.current;

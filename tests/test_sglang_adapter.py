@@ -272,8 +272,10 @@ def test_sglang_gateway_end_to_end_with_agent_engine(tmp_path: Path, monkeypatch
         async def handle_chat(request: web.Request) -> web.StreamResponse:
             nonlocal step_idx
             body = await request.json()
-            # JSON format under kv_mode=auto must stay single-turn ([system, user]).
-            assert len(body["messages"]) == 2
+            # JSON format under kv_mode=auto uses single-image + text-only multi-turn memory.
+            assert len(body["messages"]) == 2 + 2 * step_idx
+            for prev_msg in body["messages"][:-1]:
+                assert not isinstance(prev_msg.get("content"), list)
             text = replies[min(step_idx, len(replies) - 1)]
             step_idx += 1
             resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
@@ -645,6 +647,11 @@ def test_sglang_persistent_user_messages_and_json_retry():
             assert any(e.kind == "action" and e.data["action"]["type"] == "done" for e in evs2)
             turn2_user_text = "\n".join(c["text"] for c in captured[1]["messages"][-1]["content"] if c.get("type") == "text")
             assert "打开 Firefox" in turn2_user_text
+            # Turn 2 must also receive text-only multi-turn history (prior assistant Thought/Action, no old images)!
+            assert len(captured[1]["messages"]) == 4  # [system, user_summary_1, asst_1, user_2]
+            assert captured[1]["messages"][2]["role"] == "assistant"
+            assert "Click Firefox" in captured[1]["messages"][2]["content"]
+            assert isinstance(captured[1]["messages"][1]["content"], str)
             await sess.close()
 
     asyncio.run(scenario())
