@@ -316,7 +316,7 @@ with Image.open("screen.png") as image:
 ```
 
 The fast path uses a 1,048,576 pixel budget and CUDA Graph replay for batch one
-on the tested torch 2.14.0 / Transformers 5.17.0 cache layout. It generates
+with torch 2.14.0 and either Transformers 5.17.0 or 5.24.1. It generates
 normalized integer coordinates and discards out-of-frame endpoints. Other
 compatible versions use regular generation. Pass `use_graph=False` to
 `HoloLocator` to compare. BF16 decoding can differ by a few pixels or select

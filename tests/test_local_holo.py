@@ -9,7 +9,9 @@ from PIL import Image
 
 from openskydive.actions import Action
 from openskydive.grounding import GroundingRefiner
-from openskydive.holo_grounding import HoloLocator, _CoordinateTokens, _generation_end_ids, location_prompt, parse_location
+from openskydive.holo_grounding import (
+    HoloLocator, _CoordinateTokens, _Graph, _cache_argument, _generation_end_ids, location_prompt, parse_location,
+)
 
 
 class CharTokens:
@@ -54,6 +56,30 @@ def test_generation_stops_at_both_checkpoint_and_chat_end_tokens():
     model.generation_config.eos_token_id = [248044, 248046]
     assert _generation_end_ids(model, tok) == [248044, 248046]
     assert parse_location('{"x":1,"y":2}\nextra output') is None
+
+
+@pytest.mark.parametrize("version, field", [("5.17.0", "past_key_values"), ("5.24.1", "cache")])
+def test_graph_restores_current_request_offset_on_each_cache_layout(version, field):
+    assert _cache_argument(version, "2.14.0+cu130") == field
+    assert _cache_argument(version, "2.13.0") is None
+    assert _cache_argument("5.25.0", "2.14.0") is None
+    # Empty layer lists exercise the cache layout and position restore without a GPU.
+    graph = object.__new__(_Graph)
+    graph.cache_arg = field
+    graph.cache = SimpleNamespace(layers=[])
+    graph.kinds = []
+    graph.limit = 1600
+    graph.core = SimpleNamespace()
+    positions, deltas = [], []
+    graph.offset = SimpleNamespace(fill_=positions.append)
+    graph.delta = SimpleNamespace(copy_=deltas.append)
+    for length, delta in [(1001, -711), (700, -527), (1001, -711)]:
+        prefill = SimpleNamespace(**{field: SimpleNamespace(layers=[])})
+        source = graph.core if version == "5.24.1" else prefill
+        source.rope_deltas = SimpleNamespace(reshape=lambda dim, value=delta: value)
+        graph._restore(prefill, length)
+    assert positions == [1001, 700, 1001]
+    assert deltas == [-711, -527, -711]
 
 
 def test_local_locator_busy_or_invalid_inputs_do_not_load_a_model(tmp_path):

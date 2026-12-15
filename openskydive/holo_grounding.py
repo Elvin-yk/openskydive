@@ -118,13 +118,22 @@ class _CoordinateTokens:
         return coords[0], coords[1]
 
 
+def _cache_argument(transformers_version: str, torch_version: str) -> str | None:
+    """Select only cache layouts exercised with the single-token graph."""
+    if torch_version.split("+")[0] != "2.14.0":
+        return None
+    return {"5.17.0": "past_key_values", "5.24.1": "cache"}.get(transformers_version)
+
+
 class _Graph:
     """Replay a single language token on the GPU, resetting all state per image."""
 
-    def __init__(self, torch: Any, model: Any, tokenizer: Any, limit: int):
+    def __init__(self, torch: Any, model: Any, tokenizer: Any, limit: int, *, cache_arg: str):
         from transformers import StaticCache
 
         self.torch = torch
+        self.core = model.model
+        self.cache_arg = cache_arg
         self.llm = model.model.language_model
         cfg = model.config.text_config
         self.kinds = cfg.layer_types
@@ -139,11 +148,14 @@ class _Graph:
         self.graph = None
 
     def _restore(self, prefill: Any, length: int) -> None:
-        layers = prefill.past_key_values.layers
+        layers = getattr(prefill, self.cache_arg).layers
         if length + 20 > self.limit or len(layers) != len(self.kinds) or len(layers) != len(self.cache.layers):
             raise ValueError("unexpected Qwen3.5 cache layout or input length")
         self.offset.fill_(length)
-        self.delta.copy_(prefill.rope_deltas.reshape(-1))
+        # 5.24 stores the multimodal offset on the model.
+        # Read it immediately after each prefill while holding the locator lock.
+        source = self.core if self.cache_arg == "cache" else prefill
+        self.delta.copy_(source.rope_deltas.reshape(-1))
         for j, (kind, src, dst) in enumerate(zip(self.kinds, layers, self.cache.layers)):
             if kind == "linear_attention":
                 conv, recurrent = src.conv_states[0], src.recurrent_states[0]
@@ -172,7 +184,7 @@ class _Graph:
         state = self.llm(
             input_ids=self.arg, position_ids=positions,
             attention_mask={"full_attention": mask, "linear_attention": None},
-            past_key_values=self.cache, use_cache=True, return_dict=True,
+            use_cache=True, return_dict=True, **{self.cache_arg: self.cache},
         )
         self.offset.add_(1)
         return torch.nn.functional.linear(state.last_hidden_state[:, -1, :], self.weight)[0]
@@ -236,9 +248,10 @@ class HoloLocator:
         ).to("cuda").eval().requires_grad_(False)
         # These tensor cache layouts are version-specific. Default to normal
         # generation on untested layouts.
-        if self.use_graph and transformers.__version__ == "5.17.0" and torch.__version__.split("+")[0] == "2.14.0":
+        cache_arg = _cache_argument(transformers.__version__, torch.__version__)
+        if self.use_graph and cache_arg is not None:
             try:
-                self._graph = _Graph(torch, model, processor.tokenizer, self._limit)
+                self._graph = _Graph(torch, model, processor.tokenizer, self._limit, cache_arg=cache_arg)
             except (AttributeError, TypeError, ValueError, ImportError, RuntimeError) as exc:
                 logger.warning("Holo graph not supported (%s), using generate", type(exc).__name__)
         self._model, self._processor = model, processor
