@@ -38,7 +38,7 @@ def geometry_error(action: Action, width: int, height: int) -> str | None:
     return None
 
 
-def validate_target(target: Any, width: int, height: int) -> list[str]:
+def validate_target(target: Any, width: int, height: int, *, require_click_label: bool = True) -> list[str]:
     errs: list[str] = []
     if not isinstance(target, dict):
         return ["target is not an object"]
@@ -57,7 +57,7 @@ def validate_target(target: Any, width: int, height: int) -> list[str]:
         except Exception as exc:  # noqa: BLE001
             errs.append(f"invalid action {raw!r}: {exc}")
             continue
-        if act.type in {"click", "double_click", "right_click"} and not (act.label or "").strip():
+        if require_click_label and act.type in {"click", "double_click", "right_click"} and not (act.label or "").strip():
             errs.append(f"{act.type} missing label")
         error = geometry_error(act, width, height)
         if error:
@@ -65,7 +65,10 @@ def validate_target(target: Any, width: int, height: int) -> list[str]:
     return errs
 
 
-def check_split(records: list[dict[str, Any]], data_dir: Path) -> tuple[dict[str, Any], list[str]]:
+def check_split(
+    records: list[dict[str, Any]], data_dir: Path, *,
+    require_click_label: bool = True, require_screen_matches_image: bool = True,
+) -> tuple[dict[str, Any], list[str]]:
     errors: list[str] = []
     ids = set()
     kinds: collections.Counter = collections.Counter()
@@ -128,10 +131,10 @@ def check_split(records: list[dict[str, Any]], data_dir: Path) -> tuple[dict[str
             errors.append(f"{rid}: invalid screen_size")
             continue
         w, h = size
-        if isinstance(actual, tuple) and (w, h) != actual:
+        if require_screen_matches_image and isinstance(actual, tuple) and (w, h) != actual:
             errors.append(f"{rid}: screen_size {w}x{h} differs from image {actual[0]}x{actual[1]}")
         target = rec.get("target")
-        errors.extend(f"{rid}: {e}" for e in validate_target(target, w, h))
+        errors.extend(f"{rid}: {e}" for e in validate_target(target, w, h, require_click_label=require_click_label))
         if not isinstance(target, dict):
             continue
         acts = target.get("actions") if isinstance(target.get("actions"), list) else [target.get("action") or {}]
@@ -152,7 +155,9 @@ def check_split(records: list[dict[str, Any]], data_dir: Path) -> tuple[dict[str
     return report, errors
 
 
-def check_dataset(path: Path) -> tuple[dict[str, Any], list[str]]:
+def check_dataset(
+    path: Path, *, require_click_label: bool = True, require_screen_matches_image: bool = True,
+) -> tuple[dict[str, Any], list[str]]:
     errors: list[str] = []
     out: dict[str, Any] = {"path": str(path)}
     task_sets: dict[str, set[str]] = {}
@@ -175,7 +180,10 @@ def check_dataset(path: Path) -> tuple[dict[str, Any], list[str]]:
                     errors.append(f"{split}: line {line_no}: expected a JSON object")
                     continue
                 records.append(row)
-        report, errs = check_split(records, path)
+        report, errs = check_split(
+            records, path, require_click_label=require_click_label,
+            require_screen_matches_image=require_screen_matches_image,
+        )
         out[split] = report
         errors.extend(f"{split}: {e}" for e in errs)
         task_sets[split] = {str(r.get("task_id") or r.get("id") or "") for r in records}

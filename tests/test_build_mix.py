@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -215,6 +216,71 @@ def test_build_mix_cli(tmp_path, capsys):
     assert rc == 0, captured.out
     assert "mixed dataset valid" in captured.out
     assert (out / "meta.json").exists()
+
+
+def test_rebuild_preserves_previous_mix_on_bad_input_or_copy_failure(tmp_path, monkeypatch):
+    source = _write_source(tmp_path, "source", [_rec("a", "Do A", "a.jpg")])
+    _mk_image(source / "a.jpg")
+    recipe = {"sources": [{"name": "a", "dir": str(source), "weight": 1.0}]}
+    out = tmp_path / "out"
+    build_mix.build_mix(recipe, out)
+    original = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+    with pytest.raises(ValueError, match="sources"):
+        build_mix.build_mix({"sources": []}, out)
+    assert all((out / p).read_bytes() == data for p, data in original.items())
+
+    with monkeypatch.context() as patch:
+        def fail_copy(*args, **kwargs):
+            raise OSError("disk full")
+        patch.setattr(build_mix.shutil, "copy2", fail_copy)
+        with pytest.raises(OSError, match="disk full"):
+            build_mix.build_mix(recipe, out)
+    assert all((out / p).read_bytes() == data for p, data in original.items())
+
+    with monkeypatch.context() as patch:
+        rename = Path.rename
+
+        def fail_publish(src, dst):
+            if src.name == "new" and dst == out.resolve():
+                raise OSError("publish interrupted")
+            return rename(src, dst)
+
+        patch.setattr(Path, "rename", fail_publish)
+        with pytest.raises(OSError, match="publish interrupted"):
+            build_mix.build_mix(recipe, out)
+    assert all((out / p).read_bytes() == data for p, data in original.items())
+
+    (source / "a.jpg").write_bytes(b"not an image")
+    with pytest.raises(ValueError, match="no usable training records"):
+        build_mix.build_mix(recipe, out)
+    assert all((out / p).read_bytes() == data for p, data in original.items())
+
+    assert not list(tmp_path.glob(".openskydive-mix-*"))
+    _mk_image(source / "a.jpg", color=(80, 90, 100))
+    build_mix.build_mix(recipe, out)
+    assert not check_dataset(out)[1]
+    assert len(list((out / "images").iterdir())) == 1
+    assert (out / "train.jsonl").read_bytes() != original[Path("train.jsonl")]
+
+
+def test_mixer_refuses_sources_and_unrelated_output_files(tmp_path):
+    root = tmp_path / "datasets"
+    source = _write_source(root, "source", [_rec("a", "Do A", "a.jpg")])
+    _mk_image(source / "a.jpg")
+    recipe = {"sources": [{"name": "a", "dir": str(source), "weight": 1.0}]}
+    for output in [source, root]:
+        with pytest.raises(ValueError, match="source"):
+            build_mix.build_mix(recipe, output)
+        assert (source / "train.jsonl").is_file()
+    out = tmp_path / "mixed"
+    build_mix.build_mix(recipe, out)
+    notes = out / "images" / "notes.txt"
+    notes.write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError, match="unrelated"):
+        build_mix.build_mix(recipe, out)
+    assert notes.read_text(encoding="utf-8") == "keep"
+
 
 def test_v3_recipe_files_have_expected_mix_proportions():
     recipe_dir = TRAINING_DIR / "mix_recipes"

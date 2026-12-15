@@ -7,12 +7,30 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRAINING_DIR = REPO_ROOT / "training"
 if str(TRAINING_DIR) not in sys.path:
     sys.path.insert(0, str(TRAINING_DIR))
 
 import train_grpo  # noqa: E402
+
+
+def test_grpo_cleanup_owns_only_its_scratch_directory(tmp_path):
+    original = tmp_path / "existing.txt"
+    original.write_text("keep", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="aborted"):
+        with train_grpo.rollout_directory(str(tmp_path), keep=False) as work:
+            assert work.parent == tmp_path
+            (work / "scratch").write_bytes(b"generated")
+            raise RuntimeError("aborted")
+    assert not work.exists()
+    assert original.read_text(encoding="utf-8") == "keep"
+    with train_grpo.rollout_directory(str(tmp_path), keep=True) as kept:
+        (kept / "saved").write_bytes(b"retained")
+    assert (kept / "saved").read_bytes() == b"retained"
+    assert original.read_text(encoding="utf-8") == "keep"
 
 
 def test_group_advantages_are_zero_sum_and_normalized():

@@ -29,6 +29,7 @@ import math
 import random
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,7 @@ for _path in (REPO_ROOT, TRAINING_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from check_dataset import geometry_error  # noqa: E402
+from check_dataset import check_dataset, geometry_error  # noqa: E402
 from openskydive.actions import ActionError, normalize_action  # noqa: E402
 
 _ACTION_LIST_KEYS = ("actions",)
@@ -373,6 +374,41 @@ def _prepare_records(
     return out_records
 
 
+def _check_previous_mix(out: Path) -> None:
+    """Allow clean rebuilds only over an empty directory or an earlier mix."""
+    if not out.exists():
+        return
+    if not out.is_dir():
+        raise ValueError(f"output is not a directory: {out}")
+    entries = {p.name for p in out.iterdir()}
+    if not entries:
+        return
+    manifests = {"train.jsonl", "eval.jsonl", "meta.json"}
+    if not manifests <= entries or entries - manifests - {"images", "audio"}:
+        raise ValueError(f"output contains unrelated files: {out}")
+    try:
+        meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or not {"sources", "quality_gates", "train_records"} <= meta.keys():
+            raise ValueError("missing mix metadata")
+        media = set()
+        for split in ("train", "eval"):
+            with (out / f"{split}.jsonl").open(encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        row = json.loads(line)
+                        media.update(row[k] for k in ("image", "prev_image", "audio") if row.get(k))
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        raise ValueError(f"output is not a recognized mix: {out}") from exc
+    for name in entries:
+        path = out / name
+        if path.is_symlink() or path.resolve() != path:
+            raise ValueError(f"output contains a linked path: {path}")
+        if name in {"images", "audio"}:
+            for file in path.iterdir():
+                if file.is_symlink() or not file.is_file() or f"{name}/{file.name}" not in media:
+                    raise ValueError(f"output contains unrelated files: {file}")
+
+
 def build_mix(
     recipe: dict[str, Any],
     out: Path,
@@ -382,10 +418,49 @@ def build_mix(
     seed: int | None = None,
     clean: bool = True,
 ) -> dict[str, Any]:
-    """Build a self-contained mixed dataset from a parsed recipe."""
+    """Validate a new mix before replacing any existing generated dataset."""
     out = Path(out)
-    if clean and out.exists():
-        shutil.rmtree(out)
+    if out.is_symlink() or out.resolve() != out.parent.resolve() / out.name:
+        raise ValueError(f"output must be a dedicated directory, not a link: {out}")
+    out = out.resolve()
+    sources = recipe.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("recipe.sources must be a non-empty list")
+    for spec in sources:
+        if not isinstance(spec, dict) or not spec.get("dir"):
+            raise ValueError("each source needs a dataset directory")
+        source = _resolve_dir(str(spec["dir"]), recipe_dir=recipe_dir).resolve()
+        if out == source or out in source.parents:
+            raise ValueError(f"output would replace a source directory: {source}")
+    if not clean:
+        return _write_mix(recipe, out, recipe_dir, total_train, seed)
+    _check_previous_mix(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=".openskydive-mix-", dir=out.parent))
+    staged, previous = scratch / "new", scratch / "previous"
+    published = False
+    try:
+        meta = _write_mix(recipe, staged, recipe_dir, total_train, seed)
+        if out.exists():
+            _check_previous_mix(out)
+            out.rename(previous)
+        try:
+            staged.rename(out)
+            published = True
+        except BaseException:
+            if previous.exists():
+                previous.rename(out)
+            raise
+        return meta
+    finally:
+        # Preserve the backup if even restoring the previous name failed.
+        if published or not previous.exists():
+            shutil.rmtree(scratch)
+
+
+def _write_mix(
+    recipe: dict[str, Any], out: Path, recipe_dir: Path | None, total_train: int | None, seed: int | None,
+) -> dict[str, Any]:
     out.mkdir(parents=True, exist_ok=True)
     recipe_seed = int(seed if seed is not None else recipe.get("seed", 42))
     recipe_defaults = {
@@ -395,9 +470,7 @@ def build_mix(
         "drop_actions": set(recipe.get("drop_actions", ["noop"]) or []),
     }
     requested_total = int(total_train if total_train is not None else recipe.get("total_train", 0) or 0)
-    sources = recipe.get("sources") or []
-    if not isinstance(sources, list) or not sources:
-        raise ValueError("recipe.sources must be a non-empty list")
+    sources = recipe["sources"]
 
     prepared: dict[str, dict[str, Any]] = {}
     weights: dict[str, float] = {}
@@ -492,6 +565,8 @@ def build_mix(
 
     effective_total = requested_total if requested_total > 0 else sum(capacities.values())
     counts = _allocate_counts({n: weights.get(n, 0.0) for n in available_names}, capacities, effective_total)
+    if not sum(counts.values()):
+        raise ValueError("no usable training records after filtering and allocation")
 
     # Build train split and size-balanced eval split.
     train_records: list[dict[str, Any]] = []
@@ -591,6 +666,15 @@ def build_mix(
         "timestamp": time.time(),
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Per-source overrides were applied during filtering. Check common gates
+    # again on the copied files before publishing the new manifests.
+    gates = {
+        key: all(spec.get(key, recipe_defaults[key]) for spec in sources)
+        for key in ("require_click_label", "require_screen_matches_image")
+    }
+    _, errors = check_dataset(out, **gates)
+    if errors:
+        raise ValueError(f"mixed dataset failed validation ({len(errors)} errors): " + " | ".join(errors[:5]))
     return meta
 
 
@@ -612,18 +696,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
     )
     print(json.dumps(meta, indent=2, ensure_ascii=False))
-    try:
-        from check_dataset import check_dataset
-
-        report, errors = check_dataset(out)
-        if errors:
-            print(f"validation errors: {len(errors)}")
-            for e in errors[:20]:
-                print(" -", e)
-            return 1
-        print("✓ mixed dataset valid (check_dataset)")
-    except Exception as exc:  # noqa: BLE001
-        print(f"check_dataset skipped: {exc}")
+    print("✓ mixed dataset valid (check_dataset)")
     return 0
 
 

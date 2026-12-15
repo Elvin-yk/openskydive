@@ -34,12 +34,12 @@ import json
 import math
 import os
 import random
-import shutil
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 if sys.platform == "win32":
     os.environ.setdefault("USE_HUB_KERNELS", "NO")
@@ -438,6 +438,19 @@ def grpo_update(
     return stats
 
 
+@contextmanager
+def rollout_directory(directory: str, *, keep: bool) -> Iterator[Path]:
+    """Only remove scratch space created for this invocation."""
+    parent = Path(directory) if directory else None
+    if parent is not None:
+        parent.mkdir(parents=True, exist_ok=True)
+    if keep:
+        yield parent if parent is not None else Path(tempfile.mkdtemp(prefix="openskydive_grpo_"))
+    else:
+        with tempfile.TemporaryDirectory(prefix="openskydive_grpo_", dir=parent) as scratch:
+            yield Path(scratch)
+
+
 async def train(args: argparse.Namespace) -> int:
     if _IMPORT_ERROR is not None:
         fail(f"training dependencies are missing (torch/peft/transformers): {_IMPORT_ERROR}")
@@ -465,11 +478,13 @@ async def train(args: argparse.Namespace) -> int:
     if not tasks:
         fail("no RL tasks available")
         return 2
-    if args.tasks_per_iter > len(tasks):
-        pass  # tasks can be revisited across iterations with fresh rollouts
+    with rollout_directory(args.work_dir, keep=args.keep_work_dir) as work_dir:
+        return await _train(args, tasks, work_dir, device, dtype)
 
-    work_dir = Path(args.work_dir) if args.work_dir else Path(tempfile.mkdtemp(prefix="openskydive_grpo_"))
-    work_dir.mkdir(parents=True, exist_ok=True)
+
+async def _train(
+    args: argparse.Namespace, tasks: list[EnvTask], work_dir: Path, device: Any, dtype: Any
+) -> int:
     (work_dir / "images").mkdir(parents=True, exist_ok=True)
     image_cache: dict[str, str] = {}
 
@@ -679,8 +694,6 @@ async def train(args: argparse.Namespace) -> int:
     }
     results_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     log(json.dumps({k: v for k, v in summary.items() if k != "iterations_log"}, ensure_ascii=False))
-    if not args.keep_work_dir:
-        shutil.rmtree(work_dir, ignore_errors=True)
     return 0
 
 
@@ -709,8 +722,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16")
     parser.add_argument("--image-max-pixels", type=int, default=65536)
     parser.add_argument("--load-in-4bit", action="store_true")
-    parser.add_argument("--work-dir", default="")
-    parser.add_argument("--keep-work-dir", action="store_true")
+    parser.add_argument("--work-dir", default="", help="Parent for per-run scratch space, or image root with --keep-work-dir")
+    parser.add_argument("--keep-work-dir", action="store_true", help="Keep rollout images after training")
     parser.add_argument("--output", default=str(TRAINING_DIR / "outputs" / "qwen25-omni-3b-grpo"))
     parser.add_argument("--results", default=str(TRAINING_DIR / "results" / "grpo_train_summary.json"))
     parser.add_argument(
