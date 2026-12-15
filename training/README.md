@@ -414,6 +414,14 @@ from requested iterations. Skipped iterations record `skip_reason` in the log
 and leave the learning-rate schedule unchanged. A run with no updates reports
 `status: no_updates`.
 
+LoRA encodes records as they are used. A short `--max-steps` run can stop
+without encoding the rest of the dataset. Multi-epoch runs cache up to 128
+encoded samples in CPU memory by default. Set `--encoding-cache-size 0` to
+disable the cache, or increase it for a small dataset that fits in memory.
+Each epoch ends with a correctly averaged update for any remaining records.
+The summary reports `samples_encoded`, `encoding_cache_hits`, `optimizer_steps`
+and `skipped_updates`.
+
 In `eval_real_l2.py`, parse failures and out-of-frame predictions count as
 misses. Click tolerance and bounding-box margin are measured in the target
 screen's pixels after mapping predictions back from the provider frame.

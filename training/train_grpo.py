@@ -51,6 +51,7 @@ for _path in (REPO_ROOT, TRAINING_DIR):
         sys.path.insert(0, str(_path))
 
 from omni_common import build_messages  # noqa: E402
+from optimizer_step import apply_gradients  # noqa: E402
 from openskydive.actions import ActionError, parse_plans  # noqa: E402
 from openskydive.compact import parse_compact_commands  # noqa: E402
 from openskydive.json_stream import JsonObjectStream  # noqa: E402
@@ -404,36 +405,15 @@ def grpo_update(
         del outputs, new_lp, ratio, surr1, surr2, policy_loss, loss, kl_value, batch, prompt_inputs
 
     stats["valid_turns"] = valid
-    try:
-        params = [p for p in model.parameters() if p.requires_grad and p.grad is not None]
-        if not valid or not params:
-            stats["skip_reason"] = "no_finite_loss" if not valid else "no_gradients"
-            return stats
+    if valid:
         metrics = ("loss", "policy_loss", "kl", "ratio_mean", "clip_fraction")
         stats.update({k: round(v, 6) for k, v in zip(metrics, (totals / valid).tolist())})
-        if scaler is not None:
-            scaler.unscale_(optimizer)
-        if valid != len(turns):
-            # Undo dilution by turns skipped before backward.
-            for p in params:
-                p.grad.mul_(len(turns) / valid)
-        norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
-        if not torch.isfinite(norm):
-            if scaler is not None:
-                scaler.update()
-            stats["skip_reason"] = "nonfinite_gradients"
-            return stats
-        if scaler is not None:
-            scaler.step(optimizer)
-            scaler.update()
-        else:
-            optimizer.step()
-        scheduler.step()
-        stats["updated"] = True
-        return stats
-    finally:
-        optimizer.zero_grad(set_to_none=True)
-        model.eval()
+    reason = apply_gradients(optimizer, scheduler, scaler, valid=valid, divisor=len(turns))
+    model.eval()
+    stats["updated"] = reason is None
+    if reason:
+        stats["skip_reason"] = reason
+    return stats
 
 
 @contextmanager
