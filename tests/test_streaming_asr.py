@@ -164,3 +164,18 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert m7 and [p.action.keys for p in m7[:-1]] == ["up", "down", "up", "down"]
     m8 = router.match("up down left right", screen_size=(3840, 2160), runtime_mode="real")
     assert m8 and [p.action.keys for p in m8[:-1]] == ["up", "down", "left", "right"]
+    m9 = router.match("啊，我指挥你玩吧，左右左右。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m9 and [p.action.keys for p in m9[:-1]] == ["left", "right", "left", "right"]
+    m10 = router.match("上下上下。", screen_size=(3840, 2160), runtime_mode="real")
+    assert m10 and [p.action.keys for p in m10[:-1]] == ["up", "down", "up", "down"]
+    # Avoid false-matching "左右" meaning "approximately".
+    assert router.match("超过100分左右。", screen_size=(3840, 2160), runtime_mode="real") is None
+
+    # Chinese homophone fixes for "停下来" / "停下" without breaking "请下载" or "听下去".
+    assert _clean_transcript("超过100分的时候听下来。") == "超过100分的时候停下来。"
+    assert _clean_transcript("请下来就行了。") == "停下来就行了。"
+    assert _clean_transcript("超过400分再再请下来。") == "超过400分再再停下来。"
+    assert _clean_transcript("先听下。") == "先停下。"
+    assert _clean_transcript("请下载这个文件。") == "请下载这个文件。"
+    assert _clean_transcript("继续听下去。") == "继续听下去。"
+    assert _clean_transcript("听一下音乐。") == "听一下音乐。"

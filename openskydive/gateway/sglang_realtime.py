@@ -89,6 +89,11 @@ AUDIO_SAMPLE_BYTES = 2
 
 _EARLY_POINTER_RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+\s+[^\s\d;]")
 _NEXT_COMMAND_RE = re.compile(r"[;\n]")
+_STOP_CONDITION_RE = re.compile(
+    r"(?:直到|超过|达到|满\s*\d+|到\s*\d+\s*分|停下|停止|就停|再停|为止|"
+    r"until\b|stop\s+(?:when|at|once|after)\b|reach\s+\d+|over\s+\d+|above\s+\d+|score\s*(?:>=|>|of)?\s*\d+)",
+    re.I,
+)
 
 # Permissive XGrammar regex covering all OpenSkydive Compact DSL commands
 # (single or batched two-line output, optional `think:` header).
@@ -637,6 +642,16 @@ class SGLangRealtimeSession(AdapterSession):
             return None
         return sum(abs(x - y) for x, y in zip(a, b)) / float(len(a))
 
+    @staticmethod
+    def _extract_stop_condition(task: str, user_messages: list[str]) -> str:
+        """Return the latest explicit stopping/target condition across the initial task and follow-ups."""
+        latest = ""
+        for raw in [task, *user_messages]:
+            text = (raw or "").strip()
+            if text and _STOP_CONDITION_RE.search(text):
+                latest = text
+        return latest
+
     def _build_user_message(
         self,
         *,
@@ -650,8 +665,10 @@ class SGLangRealtimeSession(AdapterSession):
         is_real_desktop: bool = False,
         repeat_warning: str = "",
         screen_unchanged: bool = False,
+        last_action_type: str = "",
         coord_space: str = "pixels",
     ) -> dict[str, Any]:
+        stop_condition = self._extract_stop_condition(self.cfg.task, user_messages)
         if self.fmt == "ui-tars":
             # UI-TARS-1.5 obeys `## User Instruction` strictly; when the user speaks a
             # follow-up correction or new goal mid-session, promote it directly into
@@ -669,6 +686,8 @@ class SGLangRealtimeSession(AdapterSession):
                 ut_lines.append(f"(Previous context: {earlier_ctx})")
             if len(user_messages) > 1:
                 ut_lines.append("Earlier clarifications: " + " | ".join(user_messages[:-1][-3:]))
+            if stop_condition and stop_condition != effective_task:
+                ut_lines.append(f"Active stopping condition (finish once satisfied): {stop_condition}")
             if active_window:
                 ut_lines.append(f"Active window: {active_window}")
             if history_lines:
@@ -704,6 +723,10 @@ class SGLangRealtimeSession(AdapterSession):
             if user_messages:
                 lines.append("New instructions from the user (highest priority):")
                 lines.extend(f"- {m}" for m in user_messages[-4:])
+            if stop_condition:
+                lines.append(
+                    f"Active stopping condition (CHECK SCREEN EVERY TURN — return 'done' immediately once satisfied): {stop_condition}"
+                )
         else:
             if prev_frame is not None:
                 lines.append(
@@ -718,10 +741,22 @@ class SGLangRealtimeSession(AdapterSession):
                 if "openskydive" in active_window.lower():
                     lines.append("Note: OpenSkydive HUD currently has focus; click the target app window or use open_app.")
             if screen_unchanged and history_lines:
-                lines.append(
-                    "Notice: The screen looks UNCHANGED after your previous action (it had no visible effect). "
-                    "If keyboard input had no effect, click inside the target canvas/input to focus it first, or return 'done'."
-                )
+                if last_action_type in {"click", "double_click", "right_click", "move"}:
+                    lines.append(
+                        "Notice: The screen is UNCHANGED after your previous click — clicking there had NO effect. "
+                        "Do NOT click the same spot again. For keyboard-driven apps or games (e.g. 2048), press arrow keys "
+                        "('up', 'down', 'left', 'right') or other keys instead; otherwise click a genuinely different element or return 'done'/'ask'."
+                    )
+                elif last_action_type in {"key", "type"}:
+                    lines.append(
+                        "Notice: The screen is UNCHANGED after your previous keyboard action (it had no visible effect). "
+                        "Try a different key/direction, click once inside the target canvas/input if it lacks focus, or return 'done'."
+                    )
+                else:
+                    lines.append(
+                        "Notice: The screen looks UNCHANGED after your previous action (it had no visible effect). "
+                        "Try a genuinely different action or return 'done'."
+                    )
             if self.fmt == "json":
                 if coord_space == "norm1000":
                     lines.append("Output x, y in normalized [0, 1000] coordinates (NOT raw pixels).")
@@ -740,9 +775,21 @@ class SGLangRealtimeSession(AdapterSession):
                 lines.append("Previous steps:")
                 lines.extend(f"- {h}" for h in history_lines[-8:])
             if user_messages:
-                lines.append(f"Latest user instruction (HIGHEST PRIORITY — OBEY THIS NOW): {user_messages[-1]}")
-                if len(user_messages) > 1:
-                    lines.append("Earlier user messages: " + " | ".join(user_messages[:-1][-3:]))
+                if len(user_messages) == 1:
+                    lines.append(f"Latest user instruction (HIGHEST PRIORITY — OBEY THIS NOW): {user_messages[-1]}")
+                else:
+                    recent_ums = user_messages[-5:]
+                    lines.append(
+                        "User instructions in chronological order (keep all non-conflicting goals & stopping conditions; "
+                        "newer messages override only conflicting parts):"
+                    )
+                    for idx, um in enumerate(recent_ums, start=1):
+                        tag = " [LATEST]" if idx == len(recent_ums) else ""
+                        lines.append(f"  {idx}. {um}{tag}")
+            if stop_condition:
+                lines.append(
+                    f"Active stopping condition (CHECK SCREEN EVERY TURN — return 'done' immediately once satisfied): {stop_condition}"
+                )
 
         if repeat_warning:
             lines.append(repeat_warning)
@@ -787,20 +834,38 @@ class SGLangRealtimeSession(AdapterSession):
                 break
         if streak >= 2:
             desc = history[-1].get("describe") or last_sig[0]
+            if last_sig[0] in {"click", "double_click", "right_click", "move"}:
+                return (
+                    f"WARNING: You repeated '{desc}' {streak} times in a row without completing the task. "
+                    "NEVER click the same coordinates again! The target window is already focused — use keyboard input "
+                    "(e.g. arrow keys 'up'/'down'/'left'/'right', 'enter', 'tab'), click a completely different UI element, "
+                    "or return 'done'/'ask'."
+                )
+            if last_sig[0] in {"key", "type"}:
+                return (
+                    f"WARNING: You repeated '{desc}' {streak} times in a row without completing the task. "
+                    "Do NOT repeat the same key/text again. Try a different key or direction, click once inside the target "
+                    "input/window if it lacks focus, or return 'done' if the goal is already visible on screen."
+                )
             return (
                 f"WARNING: You repeated '{desc}' {streak} times in a row without completing the task. "
-                "Do NOT repeat the same action again. Check the Active window title and screenshot: "
-                "click the actual target input/window, use key 'win' to open or switch to the target app, "
+                "Do NOT repeat the same action again. Try a genuinely different action, use open_app if switching apps, "
                 "or return 'done' if the goal is already visible on screen."
             )
         # Also detect 2-step alternating loops (e.g., up, down, up, down) that bypass 1-step streaks.
         if len(sigs) >= 4 and sigs[-1] == sigs[-3] and sigs[-2] == sigs[-4] and sigs[-1] != sigs[-2]:
             d1 = history[-2].get("describe") or sigs[-2][0]
             d2 = history[-1].get("describe") or sigs[-1][0]
+            if sigs[-1][0] in {"click", "double_click", "right_click", "move"}:
+                return (
+                    f"WARNING: You are stuck in a repeating cycle ('{d1}' <-> '{d2}'). "
+                    "STOP clicking back and forth. Use keyboard input, try a genuinely different action, "
+                    "or return 'done'/'ask'."
+                )
             return (
                 f"WARNING: You are stuck in a repeating cycle ('{d1}' <-> '{d2}'). "
-                "STOP repeating this cycle. Either click inside the target app/game canvas to focus it, "
-                "try a genuinely different action, or return 'done' if you already executed the user's request."
+                "STOP repeating this cycle. Try different directions/keys (e.g., 'left'/'right'), "
+                "check if the goal is already satisfied and return 'done', or 'ask' the user."
             )
         return ""
 
@@ -981,6 +1046,11 @@ class SGLangRealtimeSession(AdapterSession):
         mode_name = str(req.metadata.get("mode") or self.cfg.metadata.get("mode") or "").lower()
         is_real_desktop = mode_name == "real"
         repeat_warning = self._detect_repeat_warning(list(req.history))
+        last_action_type = ""
+        if req.history:
+            last_act = req.history[-1].get("action")
+            if isinstance(last_act, dict):
+                last_action_type = str(last_act.get("type") or "").strip().lower()
 
         cur_thumb = self._frame_thumb(frame)
         thumb_diff = self._thumb_mean_diff(self._last_turn_thumb, cur_thumb)
@@ -1004,6 +1074,7 @@ class SGLangRealtimeSession(AdapterSession):
             is_real_desktop=is_real_desktop,
             repeat_warning=repeat_warning,
             screen_unchanged=screen_unchanged,
+            last_action_type=last_action_type,
             coord_space=coord_space,
         )
 

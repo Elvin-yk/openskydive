@@ -147,7 +147,7 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
 }
 
 _PREFIX_STRIP_RE = re.compile(
-    r"^(?:(?:hey\s+)?(?:openskydive|opensky|canopy)[,，\s]+|(?:please|can you|could you|ok|okay|alright|好[的]?|行|嗯|那|现在|帮我|请帮我|麻烦|请|给我|去)[,，\s]*)+",
+    r"^(?:(?:hey\s+)?(?:openskydive|opensky|canopy)[,，\s]+|(?:please|can you|could you|ok|okay|alright|好[的]?|行|嗯|啊|呃|哦|唉|那个|那|现在|帮我|请帮我|麻烦|请|给我|去)[,，\s]*)+",
     re.I,
 )
 _SUFFIX_STRIP_RE = re.compile(r"(?:[,，\s]*(?:please|一下|吧|呀))?\s*[.!?。！？]*$", re.I)
@@ -179,7 +179,8 @@ _ARROW_ZH_DIRECT_RE = re.compile(
     r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:键)?$"
 )
 _ARROW_ZH_EMBEDDED_RE = re.compile(
-    r"(?:方向键|按|滑|移)\s*([上下左右]{2,12})(?:键)?$"
+    r"(?:(?:方向键|按|敲|滑|移|往|向)\s*([上下左右]{2,12})"
+    r"|(?:[，,、\s]|来个|继续|一直)([上下左右]{2,12}))(?:键)?$"
 )
 _ARROW_EN_SEQ_RE = re.compile(
     r"^(?:(?:press|go|move|swipe)\s+)?((?:(?:up|down|left|right)(?:\s+|$)){1,12})$",
@@ -352,7 +353,12 @@ class LocalCommandRouter:
         else:
             m_arr_emb = _ARROW_ZH_EMBEDDED_RE.search(phrase)
             if m_arr_emb:
-                arrow_keys = [_ARROW_ZH_MAP[ch] for ch in m_arr_emb.group(1)]
+                explicit_seq = m_arr_emb.group(1)
+                clause_seq = m_arr_emb.group(2)
+                # Avoid false-matching "左右" ("approximately") after plain punctuation/space.
+                matched_seq = explicit_seq or (clause_seq if clause_seq and clause_seq != "左右" else "")
+                if matched_seq:
+                    arrow_keys = [_ARROW_ZH_MAP[ch] for ch in matched_seq]
             else:
                 m_arr_en = _ARROW_EN_SEQ_RE.match(low)
                 if m_arr_en:

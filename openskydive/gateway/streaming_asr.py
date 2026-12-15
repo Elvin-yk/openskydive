@@ -195,6 +195,9 @@ _APP_PHONETIC_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bwe\s*chat\b", re.I), "WeChat"),
     (re.compile(r"\bvs\s*code\b", re.I), "VSCode"),
     (re.compile(r"\bsub\s*lime(?:\s*text)?\b", re.I), "Sublime Text"),
+    # Common SenseVoice Chinese homophone slips for "停下来" / "停下" (tíng -> tīng/qǐng).
+    (re.compile(r"[听请]下来"), "停下来"),
+    (re.compile(r"(?:(?<=^)|(?<=[，,、\s])|(?<=[先快就再]))听下(?=$|[，,。.！!？?吧呀啊])"), "停下"),
 )
 
 

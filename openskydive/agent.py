@@ -468,21 +468,32 @@ class AgentEngine:
             )
         return self._grounder
 
-    async def _try_l0_local_commands(self, session: SessionInfo) -> str | None:
+    async def _try_l0_local_commands(
+        self,
+        session: SessionInfo,
+        *,
+        override_text: str | None = None,
+    ) -> str | None:
         """L0 zero-screenshot deterministic fast path (still runs full safety & audit)."""
         if not getattr(self.settings, "local_fast_commands", True):
             return None
+        target_text = override_text if override_text is not None else session.task
         plans = self._local_router.match(
-            session.task,
+            target_text,
             screen_size=self.runtime.size,
             runtime_mode=self.runtime.mode,
         )
         if not plans:
             return None
+        is_mid_session = override_text is not None
         tier_info = {
             "tier": "L0",
             "action_tier": "L0",
-            "reason": "L0 zero-screenshot local command bypass",
+            "reason": (
+                "L0 mid-session local command bypass"
+                if is_mid_session
+                else "L0 zero-screenshot local command bypass"
+            ),
             "complexity": 0,
             "budget_ms": 0,
             "mode": self.settings.tier_mode,
@@ -508,6 +519,25 @@ class AgentEngine:
             # User sent mid-task guidance -> hand over to full model loop.
             return None
         return "done"
+
+    async def _try_l0_corrections(self, session: SessionInfo) -> str | None:
+        """Intercept mid-session deterministic user corrections (e.g. '上下上下', '左右左右') via L0."""
+        if not session.corrections or not getattr(self.settings, "local_fast_commands", True):
+            return None
+        latest = session.corrections[-1]
+        if not self._local_router.match(
+            latest,
+            screen_size=self.runtime.size,
+            runtime_mode=self.runtime.mode,
+        ):
+            return None
+        saved = list(session.corrections)
+        session.corrections.clear()
+        outcome = await self._try_l0_local_commands(session, override_text=latest)
+        if outcome is None and not session.corrections:
+            # L0 failed (e.g., open_app shortcut missing) -> restore corrections for VLM fallback.
+            session.corrections.extend(saved)
+        return outcome
 
     # ------------------------------------------------------------- session loop
     async def _run_session(self, session: SessionInfo) -> None:
@@ -725,6 +755,13 @@ class AgentEngine:
                             return "stopped"
                         continue
 
+                # Fast-path deterministic mid-session user commands (e.g. arrow keys / shortcuts)
+                # directly through L0 before capturing another screenshot or calling the VLM.
+                if session.corrections:
+                    l0_mid = await self._try_l0_corrections(session)
+                    if l0_mid in {"done", "stopped", "error"}:
+                        return l0_mid
+
                 # Pause background pump across observation capture -> turn.request -> turn.started
                 # so the 2-frame gateway ring buffer never evicts obs_seq or prev_frame mid-handoff.
                 pump_allowed.clear()
@@ -800,6 +837,18 @@ class AgentEngine:
                 last_action_done_ms = now_ms()
                 self._active_turn_id = None
                 if turn_outcome == "guidance":
+                    # Intercept deterministic mid-session guidance (e.g. "上下上下", "左右左右")
+                    # on L0 before forwarding it to the VLM gateway.
+                    if session.corrections and getattr(self.settings, "local_fast_commands", True) and self._local_router.match(
+                        session.corrections[-1],
+                        screen_size=self.runtime.size,
+                        runtime_mode=self.runtime.mode,
+                    ):
+                        await gateway.cancel_turn(turn_id, reason="local_command")
+                        await self._emit("interrupted", {"turn_id": turn_id, "reason": "local_command"})
+                        l0_mid = await self._try_l0_corrections(session)
+                        if l0_mid in {"done", "stopped", "error"}:
+                            return l0_mid
                     # Serialize guidance with turn.request. Keep unsent messages
                     # for that request, never send successful ones a second time.
                     while gateway.connected and session.corrections and not self._cancel.is_set():
@@ -1065,9 +1114,16 @@ class AgentEngine:
         assert self._provider is not None
         provider = self._provider
         frame_seq_local = 0
+        seen_l0_corrections = 0
         while True:
             if self._cancel.is_set():
                 return "stopped"
+            if len(session.corrections) > seen_l0_corrections:
+                seen_l0_corrections = len(session.corrections)
+                l0_mid = await self._try_l0_corrections(session)
+                if l0_mid in {"done", "stopped", "error"}:
+                    return l0_mid
+                seen_l0_corrections = len(session.corrections)
             if session.step >= self.settings.max_steps:
                 await self._emit(
                     "error",

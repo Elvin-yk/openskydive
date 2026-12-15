@@ -189,3 +189,28 @@ def test_gateway_mouse_takeover_discards_old_observation():
             assert engine.session.history[-1]["detail"] == "skip click"
 
     asyncio.run(scenario())
+
+
+def test_gateway_mid_session_l0_guidance_bypasses_vlm():
+    async def scenario():
+        provider = Batch()
+        async with step_engine(provider, local_fast_commands=True) as (engine, client):
+            client.send_user_message = AsyncMock(wraps=client.send_user_message)
+            client.cancel_turn = AsyncMock(wraps=client.cancel_turn)
+
+            async def correct(ev):
+                if ev["type"] == "action" and ev["data"]["action"]["type"] == "noop":
+                    await engine.send_message("上下上下。")
+
+            engine.broadcaster = correct
+            result = await asyncio.wait_for(engine.run_task("页面是2048游戏，按照我的指挥按方向键。"), timeout=5)
+            assert result["status"] == "done"
+            # Provider should only be called once (turn 1); the mid-session "上下上下。" must execute on L0.
+            assert len(provider.prompts) == 1
+            client.send_user_message.assert_not_awaited()
+            client.cancel_turn.assert_awaited()
+            executed_keys = [call.args[0].keys for call in engine.runtime.execute.await_args_list if call.args[0].type == "key"]
+            assert executed_keys == ["up", "down", "up", "down"]
+            assert any(ev["type"] == "tier" and ev["data"].get("tier") == "L0" for ev in result["events"])
+
+    asyncio.run(scenario())

@@ -802,3 +802,165 @@ def test_sglang_detects_alternating_two_step_cycle():
     warn = SGLangRealtimeSession._detect_repeat_warning(hist)
     assert "repeating cycle" in warn
     assert "press up" in warn and "press down" in warn
+
+
+def test_sglang_click_unchanged_never_nudges_reclick_and_retains_stop_condition():
+    """Verify click-unchanged forbids re-clicking, key-unchanged allows focus hint, and stop conditions survive follow-ups."""
+
+    async def scenario():
+        captured: list[dict] = []
+
+        async def handle_chat(request: web.Request) -> web.StreamResponse:
+            body = await request.json()
+            captured.append(body)
+            resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            await resp.write(_sse_line('{"thought":"Move right","message":"","actions":[{"type":"key","keys":"right"}]}'))
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handle_chat)
+
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(model="qwen3", base_url=str(server.make_url("/v1")), format="json")
+            sess = await adapter.open(SessionConfig(session_id="s_cond", mode="realtime", task="玩2048游戏"))
+            f1 = _make_frame("s_cond", 1)
+            f2 = _make_frame("s_cond", 2)  # identical pixels to f1
+            f3 = _make_frame("s_cond", 3)  # identical pixels to f2
+
+            # Turn 1: user sets score stopping condition
+            _ = [
+                e
+                async for e in sess.infer(
+                    TurnRequest(
+                        session_id="s_cond",
+                        turn_id="t1",
+                        obs_seq=1,
+                        step=1,
+                        frame=f1,
+                        user_messages=["呃，你继续玩，直到超过100分。"],
+                    )
+                )
+            ]
+            # Turn 2: repeated click with unchanged screen + follow-up lifting manual guidance
+            click_hist = [
+                {"action": {"type": "click", "x": 1921, "y": 1081}, "describe": "click (1921, 1081) — Game Canvas", "ok": True, "detail": "ok"},
+                {"action": {"type": "click", "x": 1921, "y": 1081}, "describe": "click (1921, 1081) — Game Canvas", "ok": True, "detail": "ok"},
+            ]
+            _ = [
+                e
+                async for e in sess.infer(
+                    TurnRequest(
+                        session_id="s_cond",
+                        turn_id="t2",
+                        obs_seq=2,
+                        step=2,
+                        frame=f2,
+                        history=click_hist,
+                        user_messages=["不用听我的指挥，你自由玩吧。"],
+                    )
+                )
+            ]
+            t2_text = "\n".join(c["text"] for c in captured[1]["messages"][-1]["content"] if c.get("type") == "text")
+            assert "Do NOT click the same spot again" in t2_text
+            assert "NEVER click the same coordinates again" in t2_text
+            assert "click inside the target canvas" not in t2_text
+            assert "Active stopping condition" in t2_text
+            assert "直到超过100分" in t2_text
+            assert "不用听我的指挥，你自由玩吧。" in t2_text
+
+            # Turn 3: keyboard unchanged gets focus hint + updated stopping condition overrides older one
+            key_hist = [
+                {"action": {"type": "key", "keys": "up"}, "describe": "press up", "ok": True, "detail": "ok"},
+            ]
+            _ = [
+                e
+                async for e in sess.infer(
+                    TurnRequest(
+                        session_id="s_cond",
+                        turn_id="t3",
+                        obs_seq=3,
+                        step=3,
+                        frame=f3,
+                        history=key_hist,
+                        user_messages=["超过400分再停下来。"],
+                    )
+                )
+            ]
+            t3_text = "\n".join(c["text"] for c in captured[2]["messages"][-1]["content"] if c.get("type") == "text")
+            assert "click once inside the target canvas/input if it lacks focus" in t3_text
+            assert "Active stopping condition (CHECK SCREEN EVERY TURN — return 'done' immediately once satisfied): 超过400分再停下来。" in t3_text
+            await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_agent_mid_session_guidance_routes_to_l0(tmp_path: Path):
+    """Mid-session arrow-key voice guidance ('啊，我指挥你玩吧，左右左右。') executes directly via L0."""
+    from openskydive.actions import Action
+    from openskydive.backends.base import ActionResult, Runtime
+    from openskydive.providers.base import PlanContext, Provider
+    from PIL import Image
+
+    class _SpyRuntime(Runtime):
+        mode = "real"
+
+        def __init__(self) -> None:
+            self._size = (1280, 720)
+            self.executed: list[Action] = []
+
+        @property
+        def size(self) -> tuple[int, int]:
+            return self._size
+
+        async def capture(self) -> Image.Image:
+            return Image.new("RGB", self._size, (20, 20, 20))
+
+        async def execute(self, action: Action, **kwargs: Any) -> ActionResult:
+            self.executed.append(action)
+            return ActionResult(True, f"ok {action.type}")
+
+        def metadata(self) -> dict[str, Any]:
+            return {"mode": "real", "active_window": "2048 - Chrome"}
+
+    class _AskThenFailProvider(Provider):
+        name = "ask-then-fail"
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        async def stream_raw(self, ctx: PlanContext):
+            self.calls += 1
+            if self.calls == 1:
+                yield json.dumps({"thought": "Wait for user", "action": {"type": "ask", "text": "Next move?"}})
+            else:
+                raise AssertionError("VLM should not be called again after L0 mid-session command")
+
+    async def scenario():
+        rt = _SpyRuntime()
+        store = Store(tmp_path / "mid_l0.db")
+        prov = _AskThenFailProvider()
+        engine = AgentEngine(
+            Settings(local_fast_commands=True, monitor="off", cursor_speed=0, step_delay_ms=0, takeover_guard=False),
+            rt,
+            store,
+            provider=prov,
+        )
+        try:
+            async def reply_on_ask(ev: dict[str, Any]) -> None:
+                if ev.get("type") == "ask":
+                    await engine.send_message("啊，我指挥你玩吧，左右左右。")
+
+            engine.broadcaster = reply_on_ask
+            res = await engine.run_task("页面是2048游戏，按照我的指挥按方向键。")
+            assert res["status"] == "done"
+            assert prov.calls == 1
+            assert [a.keys for a in rt.executed] == ["left", "right", "left", "right"]
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
