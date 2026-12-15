@@ -1,6 +1,6 @@
 # OpenSkydive v3 experiments (real data, grounding, GRPO)
 
-Date: 2026-12-15. Hardware: **NVIDIA RTX 5060 Ti 16 GB**, Windows host + WSL2
+Date: 2026-12-15 (3B experiments + 8B QLoRA rounds). Hardware: **NVIDIA RTX 5060 Ti 16 GB**, Windows host + WSL2
 Debian; vLLM 0.35.0 serving merged fp16 Thinker checkpoints; training in
 `training/.venv-train` (torch 2.11.0+cu128, bf16, Qwen2.5-Omni-3B). Serving
 config unless noted: `dtype=float16`, `max_pixels=65536`, `min_pixels=4096`,
@@ -126,3 +126,23 @@ Training summaries:
 - Build a real 4K/1080p/DPI eval harness from actual Windows desktop tasks (the
   canonical model-frame/coordinate rescaling is implemented and tested in
   `tests/test_resolution.py`).
+
+
+## 6. 8B-class Qwen2.5-Omni-7B experiments
+
+Hardware constraint: the merged Qwen2.5-Omni-7B thinker checkpoint is 17 GB
+fp16, exceeding the 16 GB GPU. vLLM serves it with dynamic FP8 quantization
+(`--quantization fp8`, 10.23 GB weights + 3.44 GB KV cache); training uses
+4-bit QLoRA (11.2 GB peak VRAM at 65k pixels).
+
+| Round | Data / steps | GroundCUA strat120 bbox | GroundCUA click≤24px | VideoCUA unseen exact | virtual_v2 exact | RL eval success / reward | GroundCUA latency avg / p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8B R1 | 400 rec / 50 steps, lr 5e-5, clean `mixed_v3_full` (7% virtual) | 7/120 (5.8%) | 4/120 (3.3%) | 2/32 (6.3%) | 8/24 (33.3%) | 5/24 / 0.1699 | 294 / 361 ms |
+| 8B R2 | +640 rec / 80 steps, lr 3e-5, rebalanced 43.4% VideoCUA / 38% GroundCUA / 17.2% virtual / 1.3% teacher | 5/120 (4.2%) | 4/120 (3.3%) | 2/32 (6.3%) | **14/24 (58.3%)** | 5/24 / **0.1749** | 296 / 353 ms |
+
+Findings: 8B R2 restored virtual behavior (8/24 → 14/24) via replay and
+slightly raised RL shaped reward, but real grounding stayed at 4–6% and did not
+beat the best 3B grounding run (8/120 = 6.7% bbox at 262k). The 8B model is
+also slower (p50 ~280–300 ms vs ~220 ms for 3B compact) and requires FP8 serving
+on 16 GB. Under the current 400–640 sample budget, model scale alone is not the
+lever; grounding objective/data/resolution need to be solved first.
