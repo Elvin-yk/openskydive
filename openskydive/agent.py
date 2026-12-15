@@ -1611,7 +1611,7 @@ class AgentEngine:
 
         # ---- Precision grounding refinement (anchor + optional zoom grounder)
         grounder = self._get_grounder()
-        if grounder.anchor_enabled or grounder.has_remote_grounder:
+        if grounder.anchor_enabled or grounder.has_visual_grounder:
             try:
                 rt_meta = self.runtime.metadata()
             except Exception:  # noqa: BLE001
@@ -1622,6 +1622,7 @@ class AgentEngine:
                 screen=ref_screen,
                 screen_size=self.runtime.size,
                 runtime_metadata=rt_meta,
+                first_click_task=session.task if step_no == 1 and not session.corrections and not session.history else "",
             )
             if ref.refined:
                 action = ref.action

@@ -18,6 +18,7 @@ preserving OpenSkydive's safety-first architecture:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import logging
@@ -56,6 +57,28 @@ def normalize_target_name(raw: str) -> str:
     text = re.sub(r"^(?:the|a|an)\s+", "", text)
     text = re.sub(r"\s+(?:button|tab|link|icon|checkbox|field|box|item|menu)$", "", text)
     return text.strip()
+
+
+def _single_click_target(task: str) -> str:
+    """Accept only a short, explicit click request as a missing target label."""
+    match = re.fullmatch(
+        r"(?:(?:please\s+)?click\s+(?:on\s+)?|(?:请)?(?:点击|单击|点一下)\s*)(.{1,192}?)\s*[.。]?",
+        task.strip(), re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    target = match[1].strip()
+    if re.search(
+        r"[\r\n,，;；。!?！？&|<>]|\.\s|\b(?:and|or|then|before|after|when|if|unless|until|except|"
+        r"instead|without|don't|not|twice|click|drag|press|type)\b|然后|并|接着|之后|接下来|如果|不要|"
+        r"再|双击|右键|点击|单击|拖动|两次|或者|否则|\d+\s*(?:[x×]|\s)\s*\d+",
+        target, re.IGNORECASE,
+    ):
+        return ""
+    name = normalize_target_name(target)
+    if name in _GENERIC_LABELS or name in {"here", "there", "it", "这里", "那里", "按钮", "图标", "它"}:
+        return ""
+    return "" if name.isdigit() else target
 
 
 def parse_norm1000_point(content: str) -> tuple[int, int] | None:
@@ -206,12 +229,18 @@ class GroundingRefiner:
         self.zoom_crop = bool(zoom_crop)
         self.timeout_s = max(1.0, float(timeout_s))
         self._session: aiohttp.ClientSession | None = None
+        self._holo: Any = None
 
     @property
     def has_remote_grounder(self) -> bool:
-        return bool(self.base_url and self.model)
+        return bool(self.base_url and self.model and not self.base_url.startswith("local://"))
+
+    @property
+    def has_visual_grounder(self) -> bool:
+        return self.has_remote_grounder or (self.base_url == "local://holo" and bool(self.model))
 
     async def aclose(self) -> None:
+        self._holo = None
         session, self._session = self._session, None
         if session is not None and not session.closed:
             await session.close()
@@ -228,6 +257,7 @@ class GroundingRefiner:
         screen: Image.Image | None,
         screen_size: tuple[int, int],
         runtime_metadata: dict[str, Any] | None = None,
+        first_click_task: str = "",
     ) -> RefinementResult:
         """Refine pointer/annotation coordinates when a clean anchor or grounder is available."""
         if action.type not in {"click", "double_click", "right_click", "annotate"}:
@@ -235,6 +265,10 @@ class GroundingRefiner:
         if action.type == "annotate" and action.shape == "arrow":
             return RefinementResult(action=action)
         target = self._target_label_for(action)
+        from_task = False
+        if not target and self.base_url == "local://holo" and action.type == "click" and first_click_task:
+            target = _single_click_target(first_click_task)
+            from_task = bool(target)
         if not target:
             return RefinementResult(action=action)
 
@@ -243,7 +277,7 @@ class GroundingRefiner:
         # 1) Fast local exact-label anchor (zero latency, zero model calls).
         # Safe for annotate by default; for clicks only nudge if within a tight
         # neighborhood or when no coordinate was supplied.
-        if self.anchor_enabled:
+        if self.anchor_enabled and not from_task:
             anchor = find_local_anchor(target, runtime_metadata)
             if anchor is not None and 0 <= anchor[0] < screen_size[0] and 0 <= anchor[1] < screen_size[1]:
                 if anchor == orig_xy:
@@ -267,7 +301,7 @@ class GroundingRefiner:
                     )
 
         # 2) Optional high-res zoom-in visual grounder (e.g. Ollama qwen3-vl:2b-instruct).
-        if not self.has_remote_grounder or screen is None:
+        if not self.has_visual_grounder or screen is None:
             return RefinementResult(action=action)
 
         img_w, img_h = screen.size
@@ -292,14 +326,22 @@ class GroundingRefiner:
             return RefinementResult(action=action)
 
         # Map crop-normalized coordinates -> image pixels -> native screen pixels.
-        img_pt = map_crop_norm1000_to_screen(norm_pt, crop_box, (img_w, img_h))
+        if self.base_url == "local://holo":
+            # Match Holo's native floor(x / 1000 * width) convention. The
+            # locator rejects the exclusive 1000 endpoint before conversion.
+            img_pt = (
+                crop_box[0] + int(norm_pt[0] / 1000 * crop_img.width),
+                crop_box[1] + int(norm_pt[1] / 1000 * crop_img.height),
+            )
+        else:
+            img_pt = map_crop_norm1000_to_screen(norm_pt, crop_box, (img_w, img_h))
         sx, sy = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
         final_x = int(round(img_pt[0] * max(1, sx - 1) / max(1, img_w - 1)))
         final_y = int(round(img_pt[1] * max(1, sy - 1) / max(1, img_h - 1)))
         final_xy = (max(0, min(sx - 1, final_x)), max(0, min(sy - 1, final_y)))
         if final_xy == orig_xy:
             return RefinementResult(action=action)
-        updated = replace(action, x=final_xy[0], y=final_xy[1])
+        updated = replace(action, x=final_xy[0], y=final_xy[1], label=target if from_task else action.label)
         return RefinementResult(
             action=updated,
             refined=True,
@@ -310,6 +352,18 @@ class GroundingRefiner:
         )
 
     async def _query_grounder(self, img: Image.Image, target: str) -> tuple[int, int] | None:
+        if self.base_url == "local://holo":
+            try:
+                if self._holo is None:
+                    from .holo_grounding import HoloLocator
+
+                    self._holo = HoloLocator(self.model)
+                return await asyncio.wait_for(
+                    asyncio.to_thread(self._holo.locate, img, target), timeout=self.timeout_s
+                )
+            except Exception as exc:  # Local inference cannot fall through to the HTTP backend.
+                logger.warning("Local Holo refinement unavailable (%s)", type(exc).__name__)
+                return None
         prompt = _grounding_prompt(target)
         png_b64 = _encode_png_b64(img)
         base = self.base_url

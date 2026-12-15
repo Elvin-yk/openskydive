@@ -271,6 +271,54 @@ python training/import_agent_trajectories.py --format procua \
 python training/check_dataset.py training/data/agentnet_sample training/data/procua_sample
 ```
 
+### Local Holo point refinement
+
+The optional `local://holo` backend accepts a local safetensors directory for
+[Holo-3.1-0.8B](https://huggingface.co/Hcompany/Holo-3.1-0.8B) with processor
+files. It requires a BF16-capable NVIDIA GPU, PyTorch, torchvision and
+Transformers with Qwen3.5 support. Model downloads and remote code are disabled.
+Set these fields in your existing OpenSkydive `config.json` and replace the
+example directory with the local checkpoint path.
+
+```json
+{
+  "grounder_base_url": "local://holo",
+  "grounder_model": "/absolute/path/to/Holo-3.1-0.8B",
+  "grounder_zoom_crop": false
+}
+```
+
+Full-frame mode keeps the target visible when the planner's first point is far
+away. Supply a descriptive action label. For a first click with a missing or
+generic label, local Holo can also use a short explicit instruction such as
+"Click the Save button" or "点击保存按钮". This fallback does not create an
+action. It only refines an existing click before normal safety review. It
+is disabled for subsequent steps, user corrections and non-local backends.
+Local anchors run first for descriptive action labels.
+An unavailable model, timeout or invalid reply leaves the planner action unchanged.
+Load the checkpoint before latency measurements to exclude cold start.
+
+To locate a described element on a saved screenshot without executing clicks:
+
+```python
+from PIL import Image
+from openskydive.holo_grounding import HoloLocator
+
+locator = HoloLocator("/absolute/path/to/Holo-3.1-0.8B")
+with Image.open("screen.png") as image:
+    point = locator.locate(image, "the minimize button")
+    if point is not None:
+        print(tuple(int(v / 1000 * size) for v, size in zip(point, image.size)))
+```
+
+The fast path uses a 1,048,576 pixel budget and CUDA Graph replay for batch one
+on the tested torch 2.14.0 / Transformers 5.17.0 cache layout. It generates
+normalized integer coordinates and discards out-of-frame endpoints. Other
+compatible versions use regular generation. Pass `use_graph=False` to
+`HoloLocator` to compare. BF16 decoding can differ by a few pixels or select
+a different target. The locator supplies a single point and needs a separate
+planner to choose the next action.
+
 ### Frozen grounding head
 
 Use the checkpoint saved by `train_grounding_head.py` to score a held-out
