@@ -1,5 +1,5 @@
 {
-  "head": "C:/Users/lucien/AppData/Local/Temp/openskydive_v3/models/grounding_head_v5_wide.pt",
+  "head": "<TEMP>/openskydive_v3/models/grounding_head_v5_wide.pt",
   "model": "training/cache/Qwen2.5-Omni-3B",
   "image_max_pixels": 262144,
   "records": 120,

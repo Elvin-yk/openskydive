@@ -26,8 +26,6 @@ if [ -z "${VLLM_BIN:-}" ]; then
     VLLM_BIN="$HOME/.venv-vllm/bin/vllm"
   elif [ -x "$HOME/vllm-env/bin/vllm" ]; then
     VLLM_BIN="$HOME/vllm-env/bin/vllm"
-  elif [ -x /root/vllm-env/bin/vllm ]; then
-    VLLM_BIN=/root/vllm-env/bin/vllm
   else
     echo "vllm not found (activate its venv or set VLLM_BIN)" >&2
     exit 127

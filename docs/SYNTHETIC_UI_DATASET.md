@@ -61,7 +61,7 @@ python training/generate_synthetic_ui_dataset.py \
 | Validation | `training/check_dataset.py` passes; `build_mix.py` smoke passes |
 
 Full data location on the build machine:
-`C:\Users\lucien\AppData\Local\Temp\openskydive_v3\data\synthetic_ui_v1`
+`<TEMP>\openskydive_v3\data\synthetic_ui_v1`
 (summary also in `training/results/synthetic_ui_v1_summary.json`).
 
 ## Committed sample

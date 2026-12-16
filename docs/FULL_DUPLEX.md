@@ -43,7 +43,7 @@ model or a native duplex provider (Gemini Live / OpenAI Realtime).
   waits for `/v1/models`, then runs `training/warmup_l2.py` (one vision request
   and one vision+audio request in training order) before serving traffic, so
   the first real audio turn does not pay the ~1.7 s cold audio-encoder cost.
-  It locates the WSL venv binary (`/root/vllm-env/bin/vllm` fallback or
+  It locates the WSL venv binary (`$HOME/vllm-env/bin/vllm` fallback or
   `VLLM_BIN`), cleans up on exit via a trap, and keeps the
   `--limit-mm-per-prompt '{"image": 2, "audio": 1}'` audio limit.
 - **Persistent HTTP connection pool** — task-scoped OpenAI-compatible L2/L3

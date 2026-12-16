@@ -99,8 +99,13 @@ python -m openskydive demo
    ```bash
    openskydive gateway --host 127.0.0.1 --port 9999 \
      --provider sglang --base-url http://127.0.0.1:30000/v1 \
-     --model local-omni --sglang-format json --preload
+     --model local-omni --sglang-format json \
+     --sglang-coord-space norm1000 --sglang-max-tokens 128 --preload
    ```
+   For high-precision clicks with the same SGLang Qwen3-VL server, set Settings
+   `grounder_base_url` to the same `/v1` endpoint, `grounder_model` to the served
+   model name, and `grounder_zoom_crop=true`; see
+   [docs/BASELINE_OPTIMIZATIONS.md](docs/BASELINE_OPTIMIZATIONS.md).
 
 3. **Launch the Electron Desktop HUD** (auto-spawns the local daemon on `127.0.0.1:9998`):
    ```bash

@@ -41,6 +41,19 @@ class GeminiProvider(Provider):
         self.base_url = base_url or "https://generativelanguage.googleapis.com"
         self.api_key = api_key
         self.timeout = timeout
+        self._session: aiohttp.ClientSession | None = None
+
+    def _ensure_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=self.timeout, sock_connect=20)
+            )
+        return self._session
+
+    async def aclose(self) -> None:
+        session, self._session = self._session, None
+        if session is not None and not session.closed:
+            await session.close()
 
     def _payload(self, ctx: PlanContext) -> dict:
         image_b64 = base64.b64encode(prepare_screen_jpeg(ctx.screen)).decode("ascii")
@@ -61,41 +74,40 @@ class GeminiProvider(Provider):
         if not self.api_key:
             raise ProviderError("No API key configured for Gemini.", hint="Set GEMINI_API_KEY or paste a key in Settings.")
         url = _stream_url(self.base_url, self.model, self.api_key)
-        timeout = aiohttp.ClientTimeout(total=self.timeout, sock_connect=20)
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(url, json=self._payload(ctx)) as resp:
-                    await raise_for_status(resp, "Gemini")
-                    content_type = (resp.content_type or "").lower()
-                    if "application/json" in content_type:
-                        try:
-                            data = await resp.json(content_type=None)
-                        except ValueError as exc:
-                            raise ProviderError(f"Invalid JSON from Gemini: {exc}") from exc
-                        if not isinstance(data, (dict, list)):
-                            raise ProviderError("Invalid JSON from Gemini: expected an object or array.")
-                        events = data if isinstance(data, list) else [data]
-                        if not events:
-                            raise ProviderError("Gemini returned an empty stream.")
-                        for event in events:
-                            async for chunk in self._consume(event):
-                                yield chunk
-                        return
-                    saw = False
-                    async for data_raw in iter_sse_data(resp):
-                        if not data_raw:
-                            continue
-                        try:
-                            event = json.loads(data_raw)
-                        except ValueError:
-                            continue
-                        if not isinstance(event, dict):
-                            continue
-                        saw = True
+            session = self._ensure_session()
+            async with session.post(url, json=self._payload(ctx)) as resp:
+                await raise_for_status(resp, "Gemini")
+                content_type = (resp.content_type or "").lower()
+                if "application/json" in content_type:
+                    try:
+                        data = await resp.json(content_type=None)
+                    except ValueError as exc:
+                        raise ProviderError(f"Invalid JSON from Gemini: {exc}") from exc
+                    if not isinstance(data, (dict, list)):
+                        raise ProviderError("Invalid JSON from Gemini: expected an object or array.")
+                    events = data if isinstance(data, list) else [data]
+                    if not events:
+                        raise ProviderError("Gemini returned an empty stream.")
+                    for event in events:
                         async for chunk in self._consume(event):
                             yield chunk
-                    if not saw:
-                        raise ProviderError("Gemini returned an empty stream.")
+                    return
+                saw = False
+                async for data_raw in iter_sse_data(resp):
+                    if not data_raw:
+                        continue
+                    try:
+                        event = json.loads(data_raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    saw = True
+                    async for chunk in self._consume(event):
+                        yield chunk
+                if not saw:
+                    raise ProviderError("Gemini returned an empty stream.")
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             message = str(exc)
             if self.api_key:
@@ -141,10 +153,10 @@ class GeminiProvider(Provider):
         timeout = aiohttp.ClientTimeout(total=20, sock_connect=8)
         url = _non_stream_url(self.base_url, self.model, self.api_key)
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(url, json=payload) as resp:
-                    await raise_for_status(resp, "Gemini")
-                    data = await resp.json(content_type=None)
+            session = self._ensure_session()
+            async with session.post(url, json=payload, timeout=timeout) as resp:
+                await raise_for_status(resp, "Gemini")
+                data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             message = str(exc)
             if self.api_key:

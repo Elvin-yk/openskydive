@@ -346,6 +346,10 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_SGLANG_FORMAT"] = args.sglang_format
     if getattr(args, "sglang_constrained", False):
         os.environ["OPENSKYDIVE_SGLANG_CONSTRAINED"] = "1"
+    if getattr(args, "sglang_coord_space", None):
+        os.environ["OPENSKYDIVE_SGLANG_COORD_SPACE"] = args.sglang_coord_space
+    if getattr(args, "sglang_max_tokens", None):
+        os.environ["OPENSKYDIVE_SGLANG_MAX_TOKENS"] = str(args.sglang_max_tokens)
 
     registry = build_default_registry(settings)
     if getattr(args, "preload", False):
@@ -391,7 +395,9 @@ async def _run_gateway(args: argparse.Namespace) -> int:
             f"  sglang mode     : format={os.environ.get('OPENSKYDIVE_SGLANG_FORMAT', 'compact')}, "
             f"kv={os.environ.get('OPENSKYDIVE_SGLANG_KV_MODE', 'auto')} "
             f"(max_turns={os.environ.get('OPENSKYDIVE_SGLANG_MAX_TURNS', '4')}), "
-            f"constrained={os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}"
+            f"constrained={os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}, "
+            f"coord_space={os.environ.get('OPENSKYDIVE_SGLANG_COORD_SPACE', 'auto')}, "
+            f"json_max_tokens={os.environ.get('OPENSKYDIVE_SGLANG_MAX_TOKENS', '128')}"
         )
     if settings.l2_base_url:
         print(
@@ -537,6 +543,18 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--swa-window", type=int, default=None, help="Optional hybrid sliding-window attention size for local-omni")
     gw.add_argument("--sglang-format", choices=["compact", "json", "ui-tars"], default=None, help="Output format for --provider sglang (default: compact)")
     gw.add_argument("--sglang-constrained", action="store_true", help="Enable XGrammar regex/json_schema constrained decoding for --provider sglang")
+    gw.add_argument(
+        "--sglang-coord-space",
+        choices=["auto", "norm1000", "pixels"],
+        default=None,
+        help="Force SGLang coordinate contract (default: auto-detect; Qwen3-VL should be norm1000)",
+    )
+    gw.add_argument(
+        "--sglang-max-tokens",
+        type=int,
+        default=None,
+        help="Max output tokens for SGLang JSON actions (default: 128)",
+    )
     gw.add_argument("--l2-base-url", default=None, help="Local vLLM/L2 OpenAI-compatible URL with native audio (e.g. http://127.0.0.1:8000/v1)")
     gw.add_argument("--l2-model", default=None, help="Model name served by --l2-base-url (default: local-omni)")
     gw.add_argument("--l2-format", choices=["compact", "json"], default=None, help="Output format for local vLLM L2 (default: compact)")

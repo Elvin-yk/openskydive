@@ -209,6 +209,7 @@ class ServerContext:
         self.stop_hotkey: Any = None
         self._capture_errors = 0
         self.esc_tasks: set[asyncio.Task] = set()
+        self.gateway_http: Any = None
 
 
 def _public_runtime_info(runtime: Runtime) -> dict[str, Any]:
@@ -771,7 +772,11 @@ def create_app(
         while True:
             fps = max(1, min(30, int(settings.fps or 4)))
             await asyncio.sleep(1.0 / fps)
-            if hub.frame_subscribers == 0:
+            have_subscribers = hub.frame_subscribers > 0
+            # Keep the L1 streaming monitor alive while a task is running even when
+            # only the frameless Electron HUD is connected; skip preview JPEG encoding
+            # when nobody subscribes to frames.
+            if not have_subscribers and not engine.active:
                 continue
             t0 = time.perf_counter()
             try:
@@ -786,7 +791,9 @@ def create_app(
                     analysis = await asyncio.to_thread(apply_fast_ui_hook, analysis, ctx.fast_ui_hook, prev_img, img)
                 stream_payload = analysis.to_dict()
                 t_diff = time.perf_counter()
-                jpeg = await asyncio.to_thread(encode_jpeg, img, 72)
+                jpeg: bytes | None = None
+                if have_subscribers:
+                    jpeg = await asyncio.to_thread(encode_jpeg, img, 72)
                 t2 = time.perf_counter()
             except asyncio.CancelledError:
                 raise
@@ -797,37 +804,38 @@ def create_app(
                 await asyncio.sleep(min(2.0, 0.5 * ctx._capture_errors))
                 continue
             ctx._capture_errors = 0
-            ctx.latest_frame = jpeg
-            ctx.latest_frame_ts = time.time()
-            ctx.frame_seq += 1
             capture_ms = (t1 - t0) * 1000
             diff_ms = (t_diff - t1) * 1000
             encode_ms = (t2 - t_diff) * 1000
-            now = time.monotonic()
-            inst_fps = 1.0 / max(0.001, now - last_ts)
-            last_ts = now
             ctx.perf["capture_ms"] = capture_ms if ctx.perf["capture_ms"] == 0 else ctx.perf["capture_ms"] * 0.85 + capture_ms * 0.15
             ctx.perf["diff_ms"] = diff_ms if ctx.perf["diff_ms"] == 0 else ctx.perf["diff_ms"] * 0.85 + diff_ms * 0.15
-            ctx.perf["encode_ms"] = encode_ms if ctx.perf["encode_ms"] == 0 else ctx.perf["encode_ms"] * 0.85 + encode_ms * 0.15
-            ctx.perf["fps"] = inst_fps
-            try:
-                await hub.publish(
-                    {
-                        "type": "frame",
-                        "data": {
-                            "jpeg": base64.b64encode(jpeg).decode("ascii"),
-                            "w": runtime.size[0],
-                            "h": runtime.size[1],
-                            "seq": ctx.frame_seq,
-                            "ts": ctx.latest_frame_ts,
-                            "capture_ms": round(ctx.perf["capture_ms"], 2),
-                            "encode_ms": round(ctx.perf["encode_ms"], 2),
-                            "streaming": stream_payload,
-                        },
-                    }
-                )
-            except Exception:  # noqa: BLE001
-                logger.debug("frame publish failed", exc_info=True)
+            if have_subscribers and jpeg is not None:
+                ctx.latest_frame = jpeg
+                ctx.latest_frame_ts = time.time()
+                ctx.frame_seq += 1
+                ctx.perf["encode_ms"] = encode_ms if ctx.perf["encode_ms"] == 0 else ctx.perf["encode_ms"] * 0.85 + encode_ms * 0.15
+                now = time.monotonic()
+                inst_fps = 1.0 / max(0.001, now - last_ts)
+                last_ts = now
+                ctx.perf["fps"] = inst_fps
+                try:
+                    await hub.publish(
+                        {
+                            "type": "frame",
+                            "data": {
+                                "jpeg": base64.b64encode(jpeg).decode("ascii"),
+                                "w": runtime.size[0],
+                                "h": runtime.size[1],
+                                "seq": ctx.frame_seq,
+                                "ts": ctx.latest_frame_ts,
+                                "capture_ms": round(ctx.perf["capture_ms"], 2),
+                                "encode_ms": round(ctx.perf["encode_ms"], 2),
+                                "streaming": stream_payload,
+                            },
+                        }
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("frame publish failed", exc_info=True)
 
     async def on_startup(app: web.Application) -> None:
         ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
@@ -873,6 +881,12 @@ def create_app(
             await asyncio.gather(*list(ctx.esc_tasks), return_exceptions=True)
             ctx.esc_tasks.clear()
         try:
+            if ctx.gateway_http is not None and not ctx.gateway_http.closed:
+                await ctx.gateway_http.close()
+            ctx.gateway_http = None
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             runtime.close()
         except Exception:  # noqa: BLE001
             pass
@@ -900,39 +914,42 @@ def create_app(
             headers["Authorization"] = f"Bearer {settings.gateway_token.strip()}"
 
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=6.0)) as client_sess:
-                async with client_sess.ws_connect(gw_ws_url, headers=headers, heartbeat=20.0) as gw_ws:
+            client_sess = ctx.gateway_http
+            if client_sess is None or client_sess.closed:
+                client_sess = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=6.0))
+                ctx.gateway_http = client_sess
+            async with client_sess.ws_connect(gw_ws_url, headers=headers, heartbeat=20.0) as gw_ws:
 
-                    async def client_to_gw() -> None:
-                        async for msg in ws:
-                            if msg.type == WSMsgType.BINARY and msg.data:
-                                await gw_ws.send_bytes(bytes(msg.data))
-                            elif msg.type == WSMsgType.TEXT:
-                                await gw_ws.send_str(msg.data)
-                            elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
-                                break
+                async def client_to_gw() -> None:
+                    async for msg in ws:
+                        if msg.type == WSMsgType.BINARY and msg.data:
+                            await gw_ws.send_bytes(bytes(msg.data))
+                        elif msg.type == WSMsgType.TEXT:
+                            await gw_ws.send_str(msg.data)
+                        elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                            break
 
-                    async def gw_to_client() -> None:
-                        async for msg in gw_ws:
-                            if msg.type == WSMsgType.TEXT:
-                                if not ws.closed:
-                                    await ws.send_str(msg.data)
-                            elif msg.type == WSMsgType.BINARY and msg.data:
-                                if not ws.closed:
-                                    await ws.send_bytes(bytes(msg.data))
-                            elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
-                                break
+                async def gw_to_client() -> None:
+                    async for msg in gw_ws:
+                        if msg.type == WSMsgType.TEXT:
+                            if not ws.closed:
+                                await ws.send_str(msg.data)
+                        elif msg.type == WSMsgType.BINARY and msg.data:
+                            if not ws.closed:
+                                await ws.send_bytes(bytes(msg.data))
+                        elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                            break
 
-                    t_up = asyncio.create_task(client_to_gw())
-                    t_dn = asyncio.create_task(gw_to_client())
-                    done, pending = await asyncio.wait({t_up, t_dn}, return_when=asyncio.FIRST_COMPLETED)
-                    for task in pending:
-                        task.cancel()
-                    for task in (*done, *pending):
-                        try:
-                            await task
-                        except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                            pass
+                t_up = asyncio.create_task(client_to_gw())
+                t_dn = asyncio.create_task(gw_to_client())
+                done, pending = await asyncio.wait({t_up, t_dn}, return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+                for task in (*done, *pending):
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                        pass
         except Exception as exc:  # noqa: BLE001
             if not ws.closed:
                 await ws.send_json({"type": "unavailable", "error": f"Could not reach gateway streaming ASR {gw_ws_url}: {exc}"})

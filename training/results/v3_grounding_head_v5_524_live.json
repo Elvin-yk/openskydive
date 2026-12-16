@@ -1,5 +1,5 @@
 {
-  "head": "C:/Users/lucien/AppData/Local/Temp/openskydive_v3/head_v5_524_scale.pt",
+  "head": "<TEMP>/openskydive_v3/head_v5_524_scale.pt",
   "model": "training/cache/Qwen2.5-Omni-3B",
   "image_max_pixels": 524288,
   "records": 120,

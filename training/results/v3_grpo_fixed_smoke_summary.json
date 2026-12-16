@@ -162,9 +162,9 @@
   ],
   "elapsed_s": 65.0,
   "max_vram_gb": 10.6,
-  "output_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_grpo_fixed_smoke",
+  "output_dir": "<TEMP>\\openskydive_v3\\models\\v3_grpo_fixed_smoke",
   "checkpoints": [],
-  "work_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_grpo_4629q6ie",
+  "work_dir": "<TEMP>\\openskydive_grpo_4629q6ie",
   "sampler": {
     "strategy": "adaptive",
     "focus": "balanced",

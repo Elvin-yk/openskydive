@@ -784,7 +784,7 @@
     "perfect_offset_same_cell_bbox_hit": 328,
     "perfect_offset_same_cell_bbox_hit_rate": 1.0
   },
-  "output": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\grounding_head_v5_wide.pt",
+  "output": "<TEMP>\\openskydive_v3\\models\\grounding_head_v5_wide.pt",
   "test": {
     "records": 120,
     "bbox_hit": 38,

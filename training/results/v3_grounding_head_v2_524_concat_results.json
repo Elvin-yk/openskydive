@@ -586,7 +586,7 @@
     "perfect_offset_same_cell_bbox_hit": 1380,
     "perfect_offset_same_cell_bbox_hit_rate": 1.0
   },
-  "output": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\grounding_head_524v2_concat.pt",
+  "output": "<TEMP>\\openskydive_v3\\grounding_head_524v2_concat.pt",
   "test": {
     "records": 120,
     "bbox_hit": 40,

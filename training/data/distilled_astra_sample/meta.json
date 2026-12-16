@@ -6,7 +6,7 @@
     "model": "gpt-6.3-astra",
     "effort": "max"
   },
-  "full_dataset": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\distilled_astra_v3",
+  "full_dataset": "<TEMP>\\openskydive_v3\\data\\distilled_astra_v3",
   "full_verified_records": 164,
   "sample_train_records": 12,
   "sample_eval_records": 3,

@@ -292,15 +292,24 @@ class SenseVoiceVadSession:
       and emergency stop ("停" / "停止").
     """
 
+    _SEMANTIC_TERMINAL_RE = re.compile(r"[。！？!?]\s*$")
+    _STOP_WORDS = {
+        "停", "停下", "停止", "别动", "停下吧", "停止吧",
+        "stop", "cancel", "abort", "halt", "freeze",
+    }
+
     def __init__(
         self,
         recognizer: Any,
         vad: Any,
         *,
         pre_roll_ms: int = 380,
-        idle_silence_ms: int = 720,
-        active_silence_ms: int = 520,
+        idle_silence_ms: int = 450,
+        active_silence_ms: int = 330,
         max_utterance_s: float = 15.0,
+        partial_interval_ms: int = 220,
+        min_partial_speech_ms: int = 300,
+        semantic_endpoint: bool = True,
     ) -> None:
         _require_numpy()
         self._recognizer = recognizer
@@ -313,11 +322,16 @@ class SenseVoiceVadSession:
         self._in_speech = False
         self._speech_started_at = 0.0
         self._last_speech_at = 0.0
-        self._idle_silence_s = max(0.35, float(idle_silence_ms) / 1000.0)
-        self._active_silence_s = max(0.32, float(active_silence_ms) / 1000.0)
+        self._idle_silence_s = max(0.30, float(idle_silence_ms) / 1000.0)
+        self._active_silence_s = max(0.28, float(active_silence_ms) / 1000.0)
         self._max_utterance_s = max(3.0, float(max_utterance_s))
         self._agent_active = False
         self._tail_pad = np.zeros(int(SAMPLE_RATE * 0.25), dtype=np.float32)
+        self._partial_interval_s = max(0.0, float(partial_interval_ms) / 1000.0)
+        self._min_partial_speech_s = max(0.0, float(min_partial_speech_ms) / 1000.0)
+        self._semantic_endpoint = bool(semantic_endpoint)
+        self._last_partial_text = ""
+        self._last_partial_at = 0.0
 
     def set_agent_active(self, active: bool) -> None:
         with self._lock:
@@ -330,6 +344,8 @@ class SenseVoiceVadSession:
             self._pre_roll.clear()
             self._speech_frames.clear()
             self._in_speech = False
+            self._last_partial_text = ""
+            self._last_partial_at = 0.0
 
     def _transcribe_samples(self, samples: np.ndarray) -> str:
         # Pad 250ms trailing silence so SenseVoice's conv/attention receptive field
@@ -340,12 +356,28 @@ class SenseVoiceVadSession:
         self._recognizer.decode_stream(stream)
         return _clean_transcript(getattr(stream.result, "text", ""))
 
+    def _transcribe_partial(self, samples: np.ndarray) -> str:
+        stream = self._recognizer.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, samples)
+        self._recognizer.decode_stream(stream)
+        return _clean_transcript(getattr(stream.result, "text", ""))
+
+    def _is_semantic_endpoint(self, text: str) -> bool:
+        if not self._semantic_endpoint or not text:
+            return False
+        cleaned = text.strip()
+        if cleaned.lower() in self._STOP_WORDS:
+            return True
+        return len(cleaned) >= 2 and bool(self._SEMANTIC_TERMINAL_RE.search(cleaned))
+
     def _finalize_locked(self, reason: str = "silence") -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
         was_speaking = self._in_speech
         frames = self._speech_frames
         self._speech_frames = []
         self._in_speech = False
+        self._last_partial_text = ""
+        self._last_partial_at = 0.0
         self._pre_roll.clear()
         while not self._vad.empty():
             self._vad.pop()
@@ -423,6 +455,26 @@ class SenseVoiceVadSession:
             if (not bool(self._vad.is_speech_detected()) and silent_for >= target_silence) or utt_len >= self._max_utterance_s:
                 reason = "max_duration" if utt_len >= self._max_utterance_s else "silence"
                 events.extend(self._finalize_locked(reason=reason))
+                return events
+            # Incremental partial + semantic endpointing: emit updated transcripts
+            # while the user is still speaking (partial barge-in/stop, live captions)
+            # and finalize early when the utterance is clearly complete.
+            if (
+                self._speech_frames
+                and utt_len >= self._min_partial_speech_s
+                and (now - self._last_partial_at) >= self._partial_interval_s
+            ):
+                self._last_partial_at = now
+                try:
+                    audio = np.concatenate(self._speech_frames) if len(self._speech_frames) > 1 else self._speech_frames[0]
+                    partial = self._transcribe_partial(audio)
+                except Exception:  # noqa: BLE001
+                    partial = ""
+                if partial and partial != self._last_partial_text:
+                    self._last_partial_text = partial
+                    events.append({"type": "partial", "text": partial})
+                if self._is_semantic_endpoint(partial) and silent_for >= 0.12:
+                    events.extend(self._finalize_locked(reason="semantic"))
         return events
 
     def flush(self) -> list[dict[str, Any]]:
@@ -442,15 +494,25 @@ class SenseVoiceVadASR:
         num_threads: int = 4,
         vad_threshold: float = 0.42,
         min_speech_duration: float = 0.18,
-        idle_silence_ms: int = 720,
-        active_silence_ms: int = 500,
+        idle_silence_ms: int = 450,
+        active_silence_ms: int = 330,
+        partial_interval_ms: int = 220,
     ) -> None:
+        def _env_int(name: str, default: int) -> int:
+            raw = (os.environ.get(name) or "").strip()
+            try:
+                return int(raw) if raw else default
+            except ValueError:
+                return default
+
         self.models_dir = Path(models_dir).expanduser() if models_dir else default_sherpa_models_dir()
         self.num_threads = max(1, int(num_threads))
         self.vad_threshold = float(vad_threshold)
         self.min_speech_duration = float(min_speech_duration)
-        self.idle_silence_ms = int(idle_silence_ms)
-        self.active_silence_ms = int(active_silence_ms)
+        self.idle_silence_ms = _env_int("OPENSKYDIVE_STT_IDLE_SILENCE_MS", int(idle_silence_ms))
+        self.active_silence_ms = _env_int("OPENSKYDIVE_STT_ACTIVE_SILENCE_MS", int(active_silence_ms))
+        self.partial_interval_ms = _env_int("OPENSKYDIVE_STT_PARTIAL_INTERVAL_MS", int(partial_interval_ms))
+        self.semantic_endpoint = (os.environ.get("OPENSKYDIVE_STT_SEMANTIC_ENDPOINT", "1").strip().lower() not in {"0", "false", "no", "off"})
         self._lock = threading.Lock()
         self._recognizer: Any = None
         self._vad_path: Path | None = None
@@ -509,6 +571,8 @@ class SenseVoiceVadASR:
             pre_roll_ms=350,
             idle_silence_ms=self.idle_silence_ms,
             active_silence_ms=self.active_silence_ms,
+            partial_interval_ms=self.partial_interval_ms,
+            semantic_endpoint=self.semantic_endpoint,
         )
 
     def transcribe_wav_sync(self, audio_bytes: bytes) -> dict[str, Any]:

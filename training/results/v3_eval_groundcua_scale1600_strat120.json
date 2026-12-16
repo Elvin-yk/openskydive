@@ -2,7 +2,7 @@
   "base_url": "http://127.0.0.1:8000/v1",
   "model": "local-omni",
   "format": "compact",
-  "data": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\data\\groundcua_v3",
+  "data": "<TEMP>\\openskydive_v3\\data\\groundcua_v3",
   "records": 120,
   "parsed": 118,
   "parse_failures": 2,

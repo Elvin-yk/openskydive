@@ -216,6 +216,7 @@ class Settings:
     l2_kv_mode: str = "single"  # "single" (system APC, respects vLLM mm limits) | "stateful" (multi-turn APC) | "auto"
     # L0 fast commands & precision grounding --------------------------------
     local_fast_commands: bool = True  # L0 zero-screenshot deterministic bypass (still safety-checked)
+    local_macros: bool = False  # opt-in L0 compound real-desktop macros (open app + type text)
     grounding_anchor: bool = True  # local exact-label anchor calibration (annotate + opt-in click)
     grounder_base_url: str = ""  # optional high-res visual grounder endpoint (e.g. Ollama qwen3-vl)
     grounder_model: str = ""  # e.g. qwen3-vl:2b-instruct
@@ -224,6 +225,11 @@ class Settings:
     grounder_zoom_crop: bool = True  # crop around coarse L2 coordinates before calling grounder
     grounder_offload_embeddings: bool = False  # local Holo graph only
     grounder_prefill_graph: bool = False  # optional Holo 0.8B language prefill
+    # Real-desktop L1 observation gate & anti-loop guard ----------------------
+    ui_settle: bool = True  # wait for the screen to settle after an action before re-observing
+    ui_settle_timeout_ms: int = 400  # cap settle wait; use last frame when it expires
+    ui_settle_interval_ms: int = 10  # capture cadence while waiting for UI readiness
+    loop_guard: bool = True  # block identical repeated action when previous action left screen unchanged
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -274,6 +280,7 @@ class Settings:
         if not isinstance(self.l2_kv_mode, str) or self.l2_kv_mode not in {"auto", "stateful", "single"}:
             self.l2_kv_mode = "auto"
         self.local_fast_commands = _safe_bool(self.local_fast_commands)
+        self.local_macros = _safe_bool(self.local_macros)
         self.grounding_anchor = _safe_bool(self.grounding_anchor)
         self.grounder_zoom_crop = _safe_bool(self.grounder_zoom_crop)
         self.grounder_offload_embeddings = _safe_bool(self.grounder_offload_embeddings)
@@ -283,6 +290,10 @@ class Settings:
             setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))
         if not self.grounder_base_url:
             self.grounder_base_url = ""
+        self.ui_settle = _safe_bool(self.ui_settle)
+        self.ui_settle_timeout_ms = max(50, min(5000, _safe_int(self.ui_settle_timeout_ms or 400, 400)))
+        self.ui_settle_interval_ms = max(10, min(500, _safe_int(self.ui_settle_interval_ms or 10, 10)))
+        self.loop_guard = _safe_bool(self.loop_guard)
 
     # ------------------------------------------------------------------ resolve
     @property

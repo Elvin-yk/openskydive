@@ -37,12 +37,16 @@ import array
 import asyncio
 import base64
 from collections import deque
+import concurrent.futures
 import io
 import json
+import logging
 import math
 import os
 import re
 import time
+
+
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 import wave
@@ -50,6 +54,8 @@ import wave
 import aiohttp
 
 from ..actions import Action, ActionError, ParsedPlan, parse_plans
+
+logger = logging.getLogger("openskydive.gateway.sglang")
 from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -77,6 +83,9 @@ DEFAULT_SGLANG_BASE_URL = "http://127.0.0.1:30000/v1"
 DEFAULT_SGLANG_MODEL = "local-omni"
 VALID_SGLANG_KV_MODES = ("auto", "stateful", "single")
 VALID_SGLANG_COORD_SPACES = ("auto", "norm1000", "pixels")
+# Cache /get_model_info per base_url so every new task/session does not re-probe
+# (and so coord-space detection is stable even under slow SGLang restarts).
+_SERVER_INFO_CACHE: dict[str, dict[str, Any]] = {}
 _NORM_HINT = "Coordinate space: normalized integers in [0, 1000] on each axis, origin top-left."
 _COMPACT_NORM_PROMPT = SYSTEM_PROMPT_COMPACT.replace(
     "Coordinates are screen pixels in the screenshot resolution stated in the user message.",
@@ -450,6 +459,9 @@ class SGLangRealtimeSession(AdapterSession):
         timeout: float = 30.0,
         max_audio_seconds: float = 6.0,
         audio_rms_threshold: float = 0.005,
+        json_max_tokens: int = 128,
+        compact_max_tokens: int = 32,
+        early_abort_json: bool = True,
     ) -> None:
         self.cfg = cfg
         self.model = model or DEFAULT_SGLANG_MODEL
@@ -457,12 +469,17 @@ class SGLangRealtimeSession(AdapterSession):
         self.api_key = api_key or "local"
         self.fmt = fmt if fmt in {"json", "ui-tars"} else "compact"
         req_kv = kv_mode if kv_mode in VALID_SGLANG_KV_MODES else "auto"
+        self._requested_kv_mode = req_kv
         self.kv_mode = ("stateful" if self.fmt == "compact" else "single") if req_kv == "auto" else req_kv
         self.max_radix_turns = max(1, int(max_radix_turns))
         self.constrained = bool(constrained)
         self.early_stream = bool(early_stream)
+        self.json_max_tokens = max(16, int(json_max_tokens or 128))
+        self.compact_max_tokens = max(8, int(compact_max_tokens or 32))
+        self.early_abort_json = bool(early_abort_json)
         self._coord_space_cfg = coord_space if coord_space in VALID_SGLANG_COORD_SPACES else "auto"
         self._resolved_coord_space: str | None = None if self._coord_space_cfg == "auto" else self._coord_space_cfg
+        self.coord_space_source = "explicit" if self._resolved_coord_space is not None else "auto"
         self._profile_probed = False
         self.timeout = float(timeout)
         self.audio_rms_threshold = float(audio_rms_threshold)
@@ -595,24 +612,46 @@ class SGLangRealtimeSession(AdapterSession):
         if self._profile_probed and self._resolved_coord_space is not None:
             return self._resolved_coord_space
         self._profile_probed = True
-        http = self._ensure_http()
-        try:
-            async with http.get(_model_info_url(self.base_url), timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
-                if resp.status == 200:
-                    info = await resp.json(content_type=None)
-                    if isinstance(info, dict):
-                        if info.get("has_audio_understanding") is False:
-                            self._allow_audio = False
-                        model_path = str(info.get("model_path") or self.model).lower()
-                        if self.fmt == "json" and "ui-tars" in model_path:
-                            self.fmt = "ui-tars"
-                            self._allow_constrained = False
-                        if self._resolved_coord_space is None:
-                            self._resolved_coord_space = _infer_coord_space_from_model_info({**info, "model_path": model_path})
-        except Exception:  # noqa: BLE001
-            pass
+        info: dict[str, Any] | None = _SERVER_INFO_CACHE.get(self.base_url)
+        if info is None:
+            http = self._ensure_http()
+            try:
+                async with http.get(_model_info_url(self.base_url), timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
+                    if resp.status == 200:
+                        raw = await resp.json(content_type=None)
+                        if isinstance(raw, dict):
+                            info = raw
+                            _SERVER_INFO_CACHE[self.base_url] = raw
+            except Exception:  # noqa: BLE001
+                pass
+        if isinstance(info, dict):
+            if info.get("has_audio_understanding") is False:
+                self._allow_audio = False
+            model_path = str(info.get("model_path") or self.model).lower()
+            if self.fmt == "json" and "ui-tars" in model_path:
+                self.fmt = "ui-tars"
+                self._allow_constrained = False
+            if self._resolved_coord_space is None:
+                self._resolved_coord_space = _infer_coord_space_from_model_info({**info, "model_path": model_path})
+                self.coord_space_source = "model_info"
         if self._resolved_coord_space is None:
             self._resolved_coord_space = _infer_coord_space_from_model_info({"model_path": self.model})
+            self.coord_space_source = "model_name"
+        # Qwen3-VL-class models (norm1000) with compact DSL: keep single-turn
+        # prompt layout (current image + text-only history) by default. SGLang
+        # may not reuse multimodal prefixes for appended old images, so stateful
+        # history re-prefills every prior screenshot and explodes latency.
+        if self._requested_kv_mode == "auto" and self.fmt == "compact" and self._resolved_coord_space == "norm1000":
+            self.kv_mode = "single"
+        logger.info(
+            "SGLang session profile: fmt=%s kv_mode=%s coord_space=%s (%s) max_tokens=%s early_abort_json=%s",
+            self.fmt,
+            self.kv_mode,
+            self._resolved_coord_space,
+            self.coord_space_source,
+            self.json_max_tokens if self.fmt == "json" else (self.compact_max_tokens if self.fmt == "compact" else 128),
+            self.early_abort_json,
+        )
         # Align pinned system prompt with resolved coordinate space and model format
         # before any turn is committed (prevents pixel-vs-norm1000 prompt contradiction).
         desired_prompt = self._select_system_prompt(self._resolved_coord_space)
@@ -652,6 +691,48 @@ class SGLangRealtimeSession(AdapterSession):
                 latest = text
         return latest
 
+    @staticmethod
+    def _ui_element_lines(metadata: dict[str, Any] | None, frame: FramePacket) -> list[str]:
+        if not isinstance(metadata, dict):
+            return []
+        raw = metadata.get("ui_elements")
+        if not isinstance(raw, list) or not raw:
+            return []
+        sw = max(1, int(frame.screen_width))
+        sh = max(1, int(frame.screen_height))
+        lines: list[str] = []
+        seen: set[tuple[str, int, int]] = set()
+        for item in raw[:30]:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or item.get("name") or item.get("text") or "").strip()
+            if not label:
+                continue
+            box = item.get("box") or item.get("rect") or item.get("bounds")
+            cx = cy = None
+            if isinstance(box, (list, tuple)) and len(box) == 4:
+                try:
+                    x1, y1, x2, y2 = (int(v) for v in box)
+                    if x2 > x1 and y2 > y1:
+                        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                except (TypeError, ValueError):
+                    cx = cy = None
+            if cx is None or cy is None:
+                try:
+                    cx, cy = int(item["x"]), int(item["y"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+            nx = max(0, min(1000, int(round(cx * 1000.0 / sw))))
+            ny = max(0, min(1000, int(round(cy * 1000.0 / sh))))
+            key = (label.lower(), nx // 10, ny // 10)
+            if key in seen:
+                continue
+            seen.add(key)
+            lines.append(f"- {label[:60]} @ [{nx}, {ny}]")
+            if len(lines) >= 24:
+                break
+        return lines
+
     def _build_user_message(
         self,
         *,
@@ -667,6 +748,7 @@ class SGLangRealtimeSession(AdapterSession):
         screen_unchanged: bool = False,
         last_action_type: str = "",
         coord_space: str = "pixels",
+        ui_elements: list[str] | None = None,
     ) -> dict[str, Any]:
         stop_condition = self._extract_stop_condition(self.cfg.task, user_messages)
         if self.fmt == "ui-tars":
@@ -740,6 +822,12 @@ class SGLangRealtimeSession(AdapterSession):
                 lines.append(f"Active window: {active_window}")
                 if "openskydive" in active_window.lower():
                     lines.append("Note: OpenSkydive HUD currently has focus; click the target app window or use open_app.")
+            if self.fmt == "json" and ui_elements:
+                lines.append(
+                    "Visible UI elements from the accessibility tree (normalized center [x, y] in [0, 1000]; "
+                    "prefer clicking the exact target element when listed):"
+                )
+                lines.extend(ui_elements)
             if screen_unchanged and history_lines:
                 if last_action_type in {"click", "double_click", "right_click", "move"}:
                     lines.append(
@@ -819,7 +907,8 @@ class SGLangRealtimeSession(AdapterSession):
         return (atype, str(item.get("describe") or ""))
 
     @classmethod
-    def _detect_repeat_warning(cls, history: list[dict[str, Any]]) -> str:
+    def _detect_repeat_warning(cls, history: list[Any]) -> str:
+        history = [item for item in history if isinstance(item, dict)]
         if len(history) < 2:
             return ""
         sigs = [cls._action_signature(item) for item in history[-8:]]
@@ -871,7 +960,7 @@ class SGLangRealtimeSession(AdapterSession):
 
     def _build_payload(self, messages: list[dict[str, Any]], *, temperature: float = 0.0) -> dict[str, Any]:
         is_compact = self.fmt == "compact"
-        max_tok = 48 if is_compact else (128 if self.fmt == "ui-tars" else 320)
+        max_tok = self.compact_max_tokens if is_compact else (128 if self.fmt == "ui-tars" else self.json_max_tokens)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -1009,6 +1098,11 @@ class SGLangRealtimeSession(AdapterSession):
 
         hist_lines: list[str] = []
         for item in req.history[-10:]:
+            if isinstance(item, str):
+                hist_lines.append(item)
+                continue
+            if not isinstance(item, dict):
+                continue
             desc = item.get("describe") or item.get("action", {}).get("type", "?")
             ok = "ok" if item.get("ok") else "FAILED"
             hist_lines.append(f"{desc} -> {ok}: {item.get('detail', '')}")
@@ -1048,7 +1142,8 @@ class SGLangRealtimeSession(AdapterSession):
         repeat_warning = self._detect_repeat_warning(list(req.history))
         last_action_type = ""
         if req.history:
-            last_act = req.history[-1].get("action")
+            last_item = req.history[-1]
+            last_act = last_item.get("action") if isinstance(last_item, dict) else None
             if isinstance(last_act, dict):
                 last_action_type = str(last_act.get("type") or "").strip().lower()
 
@@ -1063,6 +1158,9 @@ class SGLangRealtimeSession(AdapterSession):
         if repeat_warning or has_new_user_msg:
             self._text_turn_history.clear()
 
+        merged_meta = dict(self.cfg.metadata)
+        merged_meta.update(req.metadata if isinstance(req.metadata, dict) else {})
+        ui_element_lines = self._ui_element_lines(merged_meta, frame)
         user_msg = self._build_user_message(
             is_incremental=is_incremental,
             frame=frame,
@@ -1076,6 +1174,7 @@ class SGLangRealtimeSession(AdapterSession):
             screen_unchanged=screen_unchanged,
             last_action_type=last_action_type,
             coord_space=coord_space,
+            ui_elements=ui_element_lines,
         )
 
         # Build candidate message list without mutating self._messages until turn succeeds
@@ -1204,6 +1303,11 @@ class SGLangRealtimeSession(AdapterSession):
                             if norm["type"] == "noop" and action_count == 1:
                                 finish_reason = "noop"
                 if terminated:
+                    break
+                # Single-object JSON response: stop consuming/decoding trailing
+                # tokens as soon as a complete action object was parsed. Closing
+                # the HTTP stream makes SGLang abort the remaining generation.
+                if self.fmt == "json" and self.early_abort_json and action_count > 0:
                     break
 
             # Parse UI-TARS Thought/Action output once stream completes.
@@ -1423,6 +1527,10 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         constrained: bool | None = None,
         early_stream: bool = True,
         coord_space: str = "auto",
+        json_max_tokens: int = 128,
+        compact_max_tokens: int = 32,
+        early_abort_json: bool = True,
+        timeout: float = 30.0,
         route: str = "sglang-realtime",
         profiles: tuple[str, ...] = ("auto", "realtime", "low-latency", "balanced", "sglang", "local-realtime"),
         priority: int = 10,
@@ -1440,6 +1548,10 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         self.constrained = (self.format == "json") if constrained is None else bool(constrained)
         self.early_stream = bool(early_stream)
         self.coord_space = coord_space if coord_space in VALID_SGLANG_COORD_SPACES else "auto"
+        self.json_max_tokens = max(16, int(json_max_tokens or 128))
+        self.compact_max_tokens = max(8, int(compact_max_tokens or 32))
+        self.early_abort_json = bool(early_abort_json)
+        self.timeout = float(timeout)
         self.route = route
         self.profiles = profiles
         self.priority = priority
@@ -1471,6 +1583,61 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         except Exception:  # noqa: BLE001
             return False
 
+    async def async_preload(self, timeout: float = 90.0) -> bool:
+        """Send one tiny vision request to warm up SGLang's vision encoder,
+        tokenizer/processor, JSON grammar and CUDA-kernel paths before traffic.
+        """
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 48), (24, 28, 36)).save(buf, format="JPEG", quality=70)
+        data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        payload = {
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": data_url, "detail": "low"}},
+                        {"type": "text", "text": "Warm up. Reply with OK."},
+                    ],
+                }
+            ],
+            "max_tokens": 4,
+            "temperature": 0.0,
+            "stream": False,
+        }
+        url = _chat_completions_url(self.base_url)
+        t0 = time.perf_counter()
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=5.0)
+            ) as http:
+                async with http.post(url, json=payload) as resp:
+                    body = await resp.text()
+                    if resp.status >= 400:
+                        logger.warning("SGLang warmup failed HTTP %s: %s", resp.status, body[:240])
+                        return False
+                    logger.info(
+                        "SGLang warmup complete in %d ms (%s, model=%s)",
+                        int((time.perf_counter() - t0) * 1000),
+                        url,
+                        self.model,
+                    )
+                    return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("SGLang warmup skipped (%s): %s", url, exc)
+            return False
+
+    def preload(self) -> bool:
+        """Synchronous preload hook used by ``gateway --preload``."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.async_preload())
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(lambda: asyncio.run(self.async_preload())).result()
+
     async def open(self, cfg: SessionConfig) -> AdapterSession:
         return SGLangRealtimeSession(
             cfg,
@@ -1483,4 +1650,8 @@ class SGLangRealtimeAdapter(InferenceAdapter):
             constrained=self.constrained,
             early_stream=self.early_stream,
             coord_space=self.coord_space,
+            json_max_tokens=self.json_max_tokens,
+            compact_max_tokens=self.compact_max_tokens,
+            early_abort_json=self.early_abort_json,
+            timeout=self.timeout,
         )

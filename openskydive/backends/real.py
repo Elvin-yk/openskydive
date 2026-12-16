@@ -1510,6 +1510,39 @@ class RealRuntime(Runtime):
                 pass
         return info
 
+    def ui_elements(self) -> list[dict[str, Any]]:
+        """Cached UIAutomation elements of the foreground window (best-effort).
+
+        Extraction runs at most ~1.5 times/second and fails open to [] when the
+        optional ``uiautomation`` package is unavailable.
+        """
+        if not IS_WIN:
+            return []
+        now = time.monotonic()
+        cached = getattr(self, "_uia_elements", None)
+        cached_at = float(getattr(self, "_uia_elements_at", 0.0) or 0.0)
+        if isinstance(cached, list) and (now - cached_at) < 0.75:
+            return cached
+        try:
+            from ..ui_elements import extract_uia_elements
+
+            elements = extract_uia_elements()
+        except Exception:  # noqa: BLE001
+            elements = []
+        self._uia_elements = elements
+        self._uia_elements_at = now
+        return elements
+
+    def describe_point(self, x: int, y: int) -> str | None:
+        if not IS_WIN:
+            return None
+        try:
+            from ..ui_elements import describe_point_from_elements
+
+            return describe_point_from_elements(self.ui_elements(), x, y)
+        except Exception:  # noqa: BLE001
+            return None
+
     # ------------------------------------------------- global double-Esc stop
     def start_esc_watcher(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Call *callback* (from a watcher thread) when Esc is pressed twice within 1s."""

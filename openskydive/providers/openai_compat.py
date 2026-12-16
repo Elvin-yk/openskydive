@@ -819,15 +819,25 @@ class OpenAICompatProvider(Provider):
             "max_tokens": max_tokens,
         }
         timeout = aiohttp.ClientTimeout(total=20, sock_connect=8)
+        session = self._session
+        owned = False
+        if session is None or session.closed:
+            session = aiohttp.ClientSession(timeout=timeout)
+            if self._reuse_connections:
+                self._session = session
+            else:
+                owned = True
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(url, headers=self._headers(), json=payload) as resp:
-                    await raise_for_status(resp, "OpenAI-compatible")
-                    data = await resp.json(content_type=None)
+            async with session.post(url, headers=self._headers(), json=payload, timeout=timeout) as resp:
+                await raise_for_status(resp, "OpenAI-compatible")
+                data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc
         except ValueError as exc:
             raise ProviderError(f"Invalid JSON from provider: {exc}") from exc
+        finally:
+            if owned:
+                await session.close()
         if not isinstance(data, dict):
             raise ProviderError("Safety monitor returned an invalid response.")
         choices = data.get("choices") or []

@@ -35,6 +35,9 @@ logger = logging.getLogger("openskydive.grounding")
 
 _POINT_RE = re.compile(
     r"\[\s*(?:\(\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\)|(\d{1,4})\s*,\s*(\d{1,4}))\s*\]"
+    r"|<\s*point\s*>\s*(\d{1,4})\s*[, ]\s*(\d{1,4})\s*<\s*/\s*point\s*>"
+    r"|\(\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\)",
+    re.I,
 )
 _GENERIC_LABELS = {
     "",
@@ -87,8 +90,8 @@ def parse_norm1000_point(content: str) -> tuple[int, int] | None:
     match = next(points, None)
     if match is None or next(points, None) is not None:
         return None
-    x = int(match.group(1) or match.group(3))
-    y = int(match.group(2) or match.group(4))
+    x = int(match.group(1) or match.group(3) or match.group(5) or match.group(7))
+    y = int(match.group(2) or match.group(4) or match.group(6) or match.group(8))
     if not (0 <= x <= 1000 and 0 <= y <= 1000):
         return None
     return (x, y)
@@ -130,6 +133,37 @@ def map_crop_norm1000_to_screen(
     return (max(0, min(w - 1, px)), max(0, min(h - 1, py)))
 
 
+def _iter_ui_candidates(runtime_metadata: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(runtime_metadata, dict):
+        return []
+    candidates: list[Any] = []
+    for key in ("elements", "targets", "ui_elements"):
+        val = runtime_metadata.get(key)
+        if isinstance(val, list):
+            candidates.extend(val)
+    return [item for item in candidates if isinstance(item, dict)]
+
+
+def _candidate_center(item: dict[str, Any]) -> tuple[int, int] | None:
+    try:
+        box = item.get("box") or item.get("rect") or item.get("bounds")
+        if box is not None:
+            if not isinstance(box, (list, tuple)) or len(box) != 4:
+                return None
+            x1, y1, x2, y2 = map(int, box)
+            if x2 <= x1 or y2 <= y1:
+                return None
+            return ((x1 + x2) // 2, (y1 + y2) // 2)
+        if "w" in item or "h" in item:
+            x, y, w, h = (int(item[k]) for k in ("x", "y", "w", "h"))
+            if w <= 0 or h <= 0:
+                return None
+            return (x + w // 2, y + h // 2)
+        return (int(item["x"]), int(item["y"]))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def find_local_anchor(
     target_label: str,
     runtime_metadata: dict[str, Any] | None,
@@ -147,20 +181,12 @@ def find_local_anchor(
     needle = normalize_target_name(target_label)
     if len(needle) < 2 or needle in _GENERIC_LABELS:
         return None
-    if not isinstance(runtime_metadata, dict):
-        return None
-    candidates: list[Any] = []
-    for key in ("elements", "targets", "ui_elements"):
-        val = runtime_metadata.get(key)
-        if isinstance(val, list):
-            candidates.extend(val)
+    candidates = _iter_ui_candidates(runtime_metadata)
     if not candidates:
         return None
 
     center: tuple[int, int] | None = None
     for item in candidates:
-        if not isinstance(item, dict):
-            continue
         raw_name = item.get("label") or item.get("name") or item.get("text") or ""
         if normalize_target_name(str(raw_name)) != needle:
             continue
@@ -171,25 +197,80 @@ def find_local_anchor(
             return None
         if not allow_disabled and (item.get("disabled") is True or item.get("enabled") is False):
             return None
-        try:
-            box = item.get("box") or item.get("rect") or item.get("bounds")
-            if box is not None:
-                if not isinstance(box, (list, tuple)) or len(box) != 4:
-                    return None
-                x1, y1, x2, y2 = map(int, box)
-                if x2 <= x1 or y2 <= y1:
-                    return None
-                center = ((x1 + x2) // 2, (y1 + y2) // 2)
-            elif "w" in item or "h" in item:
-                x, y, w, h = (int(item[k]) for k in ("x", "y", "w", "h"))
-                if w <= 0 or h <= 0:
-                    return None
-                center = (x + w // 2, y + h // 2)
-            else:
-                center = (int(item["x"]), int(item["y"]))
-        except (KeyError, TypeError, ValueError, OverflowError):
+        resolved = _candidate_center(item)
+        if resolved is None:
             return None
+        center = resolved
     return center
+
+
+def find_fuzzy_anchor(
+    target_label: str,
+    runtime_metadata: dict[str, Any] | None,
+    *,
+    near_xy: tuple[int, int] | None = None,
+    max_distance_px: int = 240,
+    threshold: float = 0.72,
+) -> tuple[int, int] | None:
+    """Fuzzy label anchor for real UIA/OCR element lists.
+
+    Matches model labels like "the Save button" against OCR/UIA text via
+    normalized exact/containment/SequenceMatcher scoring, requiring a unique,
+    unambiguous winner near the coarse planner point.
+    """
+    import difflib
+
+    needle = normalize_target_name(target_label)
+    if len(needle) < 2 or needle in _GENERIC_LABELS:
+        return None
+    candidates = _iter_ui_candidates(runtime_metadata)
+    scored: list[tuple[float, tuple[int, int]]] = []
+    for item in candidates:
+        raw_name = item.get("label") or item.get("name") or item.get("text") or ""
+        cand = normalize_target_name(str(raw_name))
+        if len(cand) < 2 or cand in _GENERIC_LABELS:
+            continue
+        if item.get("hidden") is True or item.get("visible") is False or item.get("offscreen") is True:
+            continue
+        if item.get("disabled") is True or item.get("enabled") is False:
+            continue
+        center = _candidate_center(item)
+        if center is None:
+            continue
+        if near_xy is not None:
+            dx = center[0] - near_xy[0]
+            dy = center[1] - near_xy[1]
+            if dx * dx + dy * dy > max_distance_px * max_distance_px:
+                continue
+        if cand == needle:
+            score = 1.0
+        elif needle in cand or cand in needle:
+            # Require meaningful containment (avoid matching "a" inside "save").
+            shorter = min(len(needle), len(cand))
+            score = 0.92 if shorter >= 3 else 0.0
+        else:
+            score = difflib.SequenceMatcher(None, needle, cand).ratio()
+            # Word-overlap boost for multi-word labels.
+            needle_tokens = set(needle.split())
+            cand_tokens = set(cand.split())
+            if needle_tokens and cand_tokens:
+                overlap = len(needle_tokens & cand_tokens) / float(max(len(needle_tokens), len(cand_tokens)))
+                score = max(score, 0.65 * overlap + 0.35 * score)
+        if score >= threshold:
+            scored.append((score, center))
+    if not scored:
+        return None
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    best_score, best_center = scored[0]
+    if best_score < 1.0 and len(scored) > 1 and scored[1][0] >= best_score - 0.03 and scored[1][1] != best_center:
+        return None
+    if best_score >= 1.0 and sum(1 for sc, _ in scored if sc >= 1.0) > 1:
+        # Ambiguous duplicate labels: only accept if all exact hits resolve to the
+        # same element center.
+        exact_centers = {center for sc, center in scored if sc >= 1.0}
+        if len(exact_centers) > 1:
+            return None
+    return best_center
 
 
 @dataclass
@@ -206,6 +287,14 @@ def _encode_png_b64(img: Image.Image) -> str:
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _encode_grounder_image_b64(img: Image.Image) -> tuple[str, str]:
+    """Encode a zoom crop for the grounder: JPEG q85 is 5-10x smaller/faster than PNG
+    and keeps small UI text legible for Qwen3-VL/UI-TARS grounding models."""
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=85)
+    return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def _grounding_prompt(target: str) -> str:
@@ -310,6 +399,23 @@ class GroundingRefiner:
                         original_xy=orig_xy,
                         refined_xy=anchor,
                     )
+            # 1b) Fuzzy UIA/OCR label anchor (unique best match near the coarse point).
+            fuzzy = find_fuzzy_anchor(
+                target,
+                runtime_metadata,
+                near_xy=orig_xy,
+                max_distance_px=240,
+            )
+            if fuzzy is not None and 0 <= fuzzy[0] < screen_size[0] and 0 <= fuzzy[1] < screen_size[1]:
+                if fuzzy != orig_xy:
+                    updated = replace(action, x=fuzzy[0], y=fuzzy[1])
+                    return RefinementResult(
+                        action=updated,
+                        refined=True,
+                        source="local_anchor_fuzzy",
+                        original_xy=orig_xy,
+                        refined_xy=fuzzy,
+                    )
 
         # 2) Optional high-res zoom-in visual grounder (e.g. Ollama qwen3-vl:2b-instruct).
         if not self.has_visual_grounder or screen is None:
@@ -376,7 +482,7 @@ class GroundingRefiner:
                 logger.warning("Local Holo refinement unavailable (%s)", type(exc).__name__)
                 return None
         prompt = _grounding_prompt(target)
-        png_b64 = _encode_png_b64(img)
+        mime, image_b64 = _encode_grounder_image_b64(img)
         base = self.base_url
         is_ollama = base.endswith("/api/chat") or ":11434" in base and not base.endswith("/v1")
         if is_ollama:
@@ -384,8 +490,8 @@ class GroundingRefiner:
             payload: dict[str, Any] = {
                 "model": self.model,
                 "stream": False,
-                "messages": [{"role": "user", "content": prompt, "images": [png_b64]}],
-                "options": {"temperature": 0, "num_predict": 48},
+                "messages": [{"role": "user", "content": prompt, "images": [image_b64]}],
+                "options": {"temperature": 0, "num_predict": 24},
             }
         else:
             url = base if base.endswith("/chat/completions") else (base + "/chat/completions" if base.endswith("/v1") else base + "/v1/chat/completions")
@@ -393,12 +499,12 @@ class GroundingRefiner:
                 "model": self.model,
                 "stream": False,
                 "temperature": 0.0,
-                "max_tokens": 48,
+                "max_tokens": 24,
                 "messages": [
                     {
                         "role": "user",
                         "content": [
-                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png_b64}"}},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
                             {"type": "text", "text": prompt},
                         ],
                     }

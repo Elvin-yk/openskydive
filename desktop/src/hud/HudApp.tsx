@@ -475,10 +475,12 @@ export function HudApp() {
     let handle: StreamingAudioHandle | null = null;
     handle = client.openStreamingAudio({
       onReady: async () => {
+        // Streaming ASR path: PCM goes to the streaming ASR socket only. The
+        // gateway step model receives the final transcript; forwarding raw PCM to
+        // /ws as well duplicated audio and triggered 6s pre-session buffering.
         const pipeline = new VoiceAudioPipeline({
           onPcmChunk: (chunk) => {
             handle?.sendPcm(chunk);
-            clientRef.current?.sendAudioChunk(chunk);
           },
           onLevel: (lvl) => setAudioLevel(lvl),
           onError: (msg) => {

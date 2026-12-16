@@ -66,6 +66,40 @@ if [ ! -x /usr/local/cuda/bin/nvcc ]; then
   fi
 fi
 
+# Optional tuning knobs for Qwen3-VL-class models (disabled by default):
+#   SGLANG_TORCH_COMPILE=1           enable torch.compile kernels
+#   SGLANG_KV_CACHE_DTYPE=fp8_e5m2   FP8 KV cache on supported GPUs (measure accuracy!)
+#   SGLANG_QUANTIZATION=fp8          explicit quantization mode (e.g. fp8 / awq)
+#   MAX_PIXELS=65536 (or IMAGE_MAX_PIXELS / MIN_PIXELS) -> --mm-process-config image budget
+#   SGLANG_MM_PROCESS_CONFIG='{"image": {...}}'  explicit multimodal processor config
+EXTRA_TUNING=()
+case "${SGLANG_TORCH_COMPILE:-0}" in
+  1|true|TRUE|yes|YES) EXTRA_TUNING+=(--enable-torch-compile) ;;
+esac
+if [ -n "${SGLANG_KV_CACHE_DTYPE:-}" ]; then
+  EXTRA_TUNING+=(--kv-cache-dtype "${SGLANG_KV_CACHE_DTYPE}")
+fi
+if [ -n "${SGLANG_QUANTIZATION:-}" ]; then
+  EXTRA_TUNING+=(--quantization "${SGLANG_QUANTIZATION}")
+fi
+MM_CONFIG="${SGLANG_MM_PROCESS_CONFIG:-${SGLANG_MM_PROCESSOR_KWARGS:-}}"
+if [ -z "$MM_CONFIG" ]; then
+  PIXEL_BUDGET="${IMAGE_MAX_PIXELS:-${MAX_PIXELS:-}}"
+  if [ -n "$PIXEL_BUDGET" ]; then
+    MIN_PIXELS_BUDGET="${MIN_PIXELS:-4096}"
+    case "$PIXEL_BUDGET" in
+      ''|*[!0-9]*) echo "MAX_PIXELS/IMAGE_MAX_PIXELS must be a positive integer" >&2; exit 2 ;;
+    esac
+    case "$MIN_PIXELS_BUDGET" in
+      ''|*[!0-9]*) echo "MIN_PIXELS must be a positive integer" >&2; exit 2 ;;
+    esac
+    MM_CONFIG="{\"image\": {\"max_pixels\": ${PIXEL_BUDGET}, \"min_pixels\": ${MIN_PIXELS_BUDGET}}}"
+  fi
+fi
+if [ -n "$MM_CONFIG" ]; then
+  EXTRA_TUNING+=(--mm-process-config "$MM_CONFIG")
+fi
+
 exec "$PYTHON_BIN" -m sglang.launch_server \
   --model-path "$MODEL_DIR" \
   --served-model-name local-omni \
@@ -78,4 +112,5 @@ exec "$PYTHON_BIN" -m sglang.launch_server \
   --grammar-backend xgrammar \
   --trust-remote-code \
   "${EXTRA_ATTN[@]}" \
+  "${EXTRA_TUNING[@]}" \
   "$@"

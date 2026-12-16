@@ -117,6 +117,15 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
     "bold": (f"{_PRIMARY}+b", "Toggle bold"),
     "bold the selection": (f"{_PRIMARY}+b", "Toggle bold"),
     "italic": (f"{_PRIMARY}+i", "Toggle italic"),
+    "maximize window": ("win+up", "Maximize window"),
+    "maximize": ("win+up", "Maximize window"),
+    "minimize window": ("win+down", "Minimize window"),
+    "restore window": ("win+down", "Restore/minimize window"),
+    "snap window left": ("win+left", "Snap window left"),
+    "snap window right": ("win+right", "Snap window right"),
+    "snap left": ("win+left", "Snap window left"),
+    "snap right": ("win+right", "Snap window right"),
+    "show desktop": ("win+d", "Show desktop"),
     # Chinese
     "复制": (f"{_PRIMARY}+c", "复制"),
     "粘贴": (f"{_PRIMARY}+v", "粘贴"),
@@ -144,6 +153,13 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
     "按回车": ("enter", "按回车"),
     "下一页": ("pagedown", "下一页"),
     "上一页": ("pageup", "上一页"),
+    "最大化窗口": ("win+up", "最大化窗口"),
+    "最大化": ("win+up", "最大化窗口"),
+    "最小化窗口": ("win+down", "最小化窗口"),
+    "最小化": ("win+down", "最小化窗口"),
+    "窗口靠左": ("win+left", "窗口靠左"),
+    "窗口靠右": ("win+right", "窗口靠右"),
+    "显示桌面": ("win+d", "显示桌面"),
 }
 
 _PREFIX_STRIP_RE = re.compile(
@@ -187,6 +203,13 @@ _ARROW_EN_SEQ_RE = re.compile(
     re.I,
 )
 _ARROW_ZH_MAP = {"上": "up", "下": "down", "左": "left", "右": "right"}
+_OPEN_AND_TYPE_EN_RE = re.compile(
+    r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.\s-]{1,40}?)\s+(?:and|then)\s+(?:type|write|enter)\s+(.{1,500})$",
+    re.I,
+)
+_OPEN_AND_TYPE_ZH_RE = re.compile(
+    r"^(?:打开|启动|点开)\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40}?)\s*(?:[,，]\s*|\s*并\s*|\s*然后\s*)(?:输入|写下|键入)\s*(.{1,500})$"
+)
 
 
 def _normalize_phrase(raw: str) -> str:
@@ -225,14 +248,35 @@ class LocalCommandRouter:
         *,
         screen_size: tuple[int, int] = (1280, 800),
         runtime_mode: str = "real",
+        allow_macros: bool = True,
     ) -> list[ParsedPlan] | None:
         """Return a deterministic plan list (action + done) or ``None`` if a VLM is needed."""
         stripped = (raw_text or "").strip()
         if not stripped:
             return None
 
-        # Multi-clause compound tasks always need a planner.
         low_full = stripped.lower()
+        # Real-desktop deterministic compound macro: "open <app> and type/write <text>"
+        # / "打开<应用>然后输入<文本>". Still goes through full safety/audit via engine.
+        if runtime_mode == "real" and allow_macros:
+            macro_text = _normalize_phrase(stripped)
+            m_en = _OPEN_AND_TYPE_EN_RE.match(macro_text)
+            m_zh = _OPEN_AND_TYPE_ZH_RE.match(macro_text) if m_en is None else None
+            if m_en is not None or m_zh is not None:
+                raw_app = (m_en.group(1) if m_en is not None else m_zh.group(1)).strip()  # type: ignore[union-attr]
+                text = (m_en.group(2) if m_en is not None else m_zh.group(2)).strip()  # type: ignore[union-attr]
+                app_key = _APP_ALIASES.get(raw_app.lower()) or _APP_ALIASES.get(raw_app)
+                if app_key and text:
+                    return [
+                        ParsedPlan(
+                            thought=f"L0 local open+type macro: {raw_app}",
+                            message="",
+                            action=Action(type="open_app", text=app_key),
+                        ),
+                        ParsedPlan(action=Action(type="type", text=text)),
+                        ParsedPlan(action=Action(type="done", text=f"Opened {app_key} and typed the text.")),
+                    ]
+        # Multi-clause compound tasks always need a planner.
         if any(sep in low_full for sep in (" and then ", " then ", " after that ", "然后", "接着", "并且", ";", "\n")):
             return None
 

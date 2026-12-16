@@ -103,6 +103,47 @@ class GatewaySessionState:
     # Active WS sink (may swap on reconnect/resume)
     ws: web.WebSocketResponse | None = None
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    out_queue: asyncio.Queue[dict[str, Any] | None] | None = None
+    writer_task: asyncio.Task | None = None
+
+    def _ensure_writer(self) -> asyncio.Queue[dict[str, Any] | None]:
+        if self.out_queue is None:
+            self.out_queue = asyncio.Queue(maxsize=2048)
+        if self.writer_task is None or self.writer_task.done():
+            self.writer_task = asyncio.create_task(
+                self._writer_loop(), name=f"openskydive-gw-writer-{self.session_id}"
+            )
+        return self.out_queue
+
+    async def _writer_loop(self) -> None:
+        """Drain outbound events without blocking adapter inference on slow sockets."""
+        assert self.out_queue is not None
+        while True:
+            event = await self.out_queue.get()
+            try:
+                if event is None:
+                    return
+                ws = self.ws
+                if ws is not None and not ws.closed:
+                    try:
+                        await ws.send_str(json.dumps(event, ensure_ascii=False))
+                    except (ConnectionResetError, RuntimeError, OSError) as exc:
+                        # Keep the event in event_buffer for welcome.resume replay.
+                        logger.debug("ws writer failed for %s: %s", self.session_id, exc)
+            finally:
+                self.out_queue.task_done()
+
+    def clear_out_queue(self) -> None:
+        """Drop unsent queued events (they stay in event_buffer for replay)."""
+        queue = self.out_queue
+        if queue is None:
+            return
+        while True:
+            try:
+                queue.get_nowait()
+                queue.task_done()
+            except asyncio.QueueEmpty:
+                break
 
     def push_frame(self, packet: FramePacket) -> None:
         self.frames[packet.frame_seq] = packet
@@ -135,7 +176,7 @@ class GatewaySessionState:
             self.event_buffer.popleft()
 
     async def emit_event(self, payload: dict[str, Any], *, window_s: float) -> dict[str, Any]:
-        """Atomically assign event_seq, buffer for resume replay, and transmit."""
+        """Atomically assign event_seq, buffer for resume replay, and enqueue transmit."""
         async with self.send_lock:
             self.event_seq += 1
             event = dict(payload)
@@ -147,11 +188,21 @@ class GatewaySessionState:
             self.event_buffer.append((now, event))
             ws = self.ws
             if ws is not None and not ws.closed:
+                queue = self._ensure_writer()
                 try:
-                    await ws.send_str(json.dumps(event, ensure_ascii=False))
-                except (ConnectionResetError, RuntimeError, OSError) as exc:
-                    # Keep buffered so the client can recover via welcome.resume.
-                    logger.debug("ws emit failed for %s: %s", self.session_id, exc)
+                    queue.put_nowait(event)
+                except asyncio.QueueFull:
+                    # Extreme backpressure: drop the oldest queued event; the
+                    # authoritative event_buffer still supports resume replay.
+                    try:
+                        queue.get_nowait()
+                        queue.task_done()
+                    except asyncio.QueueEmpty:
+                        pass
+                    try:
+                        queue.put_nowait(event)
+                    except asyncio.QueueFull:
+                        pass
             return event
 
 
@@ -370,6 +421,7 @@ class GatewayServer:
                     sess.ws = None
                     sess.audio_active = False
                     sess.last_activity = time.monotonic()
+                    sess.clear_out_queue()
             await self._prune_expired_sessions()
         return ws
 
@@ -855,6 +907,17 @@ class GatewayServer:
             sess.adapter_session = None
         if notify:
             await sess.emit_event({"type": "session.closed"}, window_s=self.resume_window_s)
+        writer = sess.writer_task
+        if writer is not None and not writer.done() and sess.out_queue is not None:
+            try:
+                sess.out_queue.put_nowait(None)
+            except asyncio.QueueFull:
+                writer.cancel()
+            else:
+                try:
+                    await asyncio.wait_for(asyncio.shield(writer), timeout=1.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
+                    writer.cancel()
         self.sessions.pop(sess.session_id, None)
 
 

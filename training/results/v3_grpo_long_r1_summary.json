@@ -562,10 +562,10 @@
   ],
   "elapsed_s": 825.7,
   "max_vram_gb": 10.61,
-  "output_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_grpo_long_r1",
+  "output_dir": "<TEMP>\\openskydive_v3\\models\\v3_grpo_long_r1",
   "checkpoints": [
-    "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_grpo_long_r1\\iter_8",
-    "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_grpo_long_r1\\iter_16"
+    "<TEMP>\\openskydive_v3\\models\\v3_grpo_long_r1\\iter_8",
+    "<TEMP>\\openskydive_v3\\models\\v3_grpo_long_r1\\iter_16"
   ],
-  "work_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_grpo_k8zrfgx9"
+  "work_dir": "<TEMP>\\openskydive_grpo_k8zrfgx9"
 }

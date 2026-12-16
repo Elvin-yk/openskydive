@@ -49,6 +49,18 @@ class Runtime(ABC):
         """Return a human description of a sensitive target at (x, y), if known."""
         return None
 
+    def ui_elements(self) -> list[dict]:
+        """Optional list of visible UI elements ({label/name, box/rect}) for anchoring."""
+        meta = self.metadata()
+        if not isinstance(meta, dict):
+            return []
+        out: list[dict] = []
+        for key in ("elements", "targets", "ui_elements"):
+            value = meta.get(key)
+            if isinstance(value, list):
+                out.extend(item for item in value if isinstance(item, dict))
+        return out
+
     def cursor_pos(self) -> tuple[int, int] | None:
         """Current physical cursor position, if observable (used for takeover)."""
         return None

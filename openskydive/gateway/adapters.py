@@ -589,6 +589,14 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
             if raw_constrained is not None and raw_constrained.strip()
             else None
         )
+        raw_coord = (os.environ.get("OPENSKYDIVE_SGLANG_COORD_SPACE", "auto") or "auto").strip().lower()
+        coord_space = raw_coord if raw_coord in {"auto", "norm1000", "pixels"} else "auto"
+        try:
+            json_max_tokens = int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TOKENS", "128") or "128")
+        except ValueError:
+            json_max_tokens = 128
+        raw_early = os.environ.get("OPENSKYDIVE_SGLANG_EARLY_ABORT_JSON", "1").strip().lower()
+        early_abort_json = raw_early not in {"0", "false", "no", "off"}
         registry.register(
             SGLangRealtimeAdapter(
                 model=settings.effective_model or DEFAULT_SGLANG_MODEL,
@@ -598,12 +606,48 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
                 kv_mode=kv_mode,
                 max_radix_turns=max_turns,
                 constrained=constrained,
+                coord_space=coord_space,
+                json_max_tokens=json_max_tokens,
+                early_abort_json=early_abort_json,
                 max_fps=max(2, min(10, int(settings.fps or 8))),
                 route="sglang-realtime",
                 profiles=("auto", "realtime", "low-latency", "balanced", "sglang", "local-realtime"),
                 priority=10,
             )
         )
+        # Optional L3 fallback candidate: an OpenAI-compatible endpoint used only
+        # on retryable pre-action failures (no action emitted yet), matching the
+        # gateway's existing fallback boundary. Configured purely via env (no keys
+        # required in the client). When unset, behavior is unchanged.
+        fb_base = (os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_BASE_URL") or "").strip()
+        fb_model = (os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_MODEL") or "").strip()
+        fb_key = (
+            os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or ""
+        ).strip()
+        if fb_base and fb_model:
+            from ..providers.openai_compat import OpenAICompatProvider
+
+            def _make_sglang_fallback() -> Provider:
+                return OpenAICompatProvider(
+                    model=fb_model,
+                    base_url=fb_base,
+                    api_key=fb_key,
+                    reuse_connections=True,
+                    tool_calling=True,
+                )
+
+            registry.register(
+                StepProviderAdapter(
+                    route="sglang-fallback",
+                    provider_factory=_make_sglang_fallback,
+                    profiles=("auto", "realtime", "low-latency", "balanced", "sglang"),
+                    priority=50,
+                    temporal_frames=2,
+                    max_fps=4,
+                )
+            )
         return registry
 
     if settings.provider == "deepseek":

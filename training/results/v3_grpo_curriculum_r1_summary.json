@@ -1404,11 +1404,11 @@
   ],
   "elapsed_s": 1082.2,
   "max_vram_gb": 10.6,
-  "output_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_grpo_curriculum_r1",
+  "output_dir": "<TEMP>\\openskydive_v3\\models\\v3_grpo_curriculum_r1",
   "checkpoints": [
-    "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_v3\\models\\v3_grpo_curriculum_r1\\iter_8"
+    "<TEMP>\\openskydive_v3\\models\\v3_grpo_curriculum_r1\\iter_8"
   ],
-  "work_dir": "C:\\Users\\lucien\\AppData\\Local\\Temp\\openskydive_grpo_70z1w0sr",
+  "work_dir": "<TEMP>\\openskydive_grpo_70z1w0sr",
   "sampler": {
     "strategy": "adaptive",
     "focus": "balanced",

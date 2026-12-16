@@ -349,7 +349,7 @@ port `8000` is reachable from Windows as `http://127.0.0.1:8000/v1`.
 
 ```bash
 # One-time inside WSL2 (Debian/Ubuntu, ~8.8 GB venv, CUDA GPU passthrough):
-wsl -d <distro> -- bash -lc 'uv venv /root/vllm-env --python 3.12 &&   uv pip install --python /root/vllm-env/bin/python vllm'
+wsl -d <distro> -- bash -lc 'uv venv $HOME/vllm-env --python 3.12 &&   uv pip install --python $HOME/vllm-env/bin/python vllm'
 ```
 
 ```bash

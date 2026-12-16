@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 import uuid
@@ -41,6 +42,7 @@ from .providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, Provider, Provid
 from .providers.factory import create_provider
 from .safety import SafetyPolicy, Verdict, downgrade_for_guide
 from .store import Store
+from .streaming import ScreenDiffDetector
 
 logger = logging.getLogger("openskydive.agent")
 
@@ -140,6 +142,15 @@ class AgentEngine:
         # before a gateway session opens and have the full clip flushed to native-audio models.
         self._pending_audio = bytearray()
         self._max_pending_audio_bytes = 16000 * 2 * 6
+        # L1 post-action settle cache & loop-guard state (real desktop).
+        self._pending_frame: Any = None
+        self._pre_action_frame: Any = None
+        self._last_screen_changed: bool | None = None
+        self._last_settle_analysis: Any = None
+        # Reuse one GatewayClient/WebSocket across tasks on this engine.
+        self._gateway_client: GatewayClient | None = None
+        self._gateway_client_key: tuple[str, str] | None = None
+        self._monitor_provider: Provider | None = None
 
     # ------------------------------------------------------------------ status
     @property
@@ -236,6 +247,10 @@ class AgentEngine:
         self._last_recorded_frame_seq = None
         self._last_frame_rel = None
         self._prev_frame_rel = None
+        self._pending_frame = None
+        self._pre_action_frame = None
+        self._last_screen_changed = None
+        self._last_settle_analysis = None
         self._recorder = None
         if self.settings.record_trajectory:
             self._recorder = TrajectoryRecorder(
@@ -247,14 +262,29 @@ class AgentEngine:
             )
         if self.using_gateway:
             self._provider = None
-            self._gateway = self._gateway_override or GatewayClient(
-                self.settings.gateway_url,
-                token=self.settings.gateway_token,
-            )
+            if self._gateway_override is not None:
+                self._gateway = self._gateway_override
+            else:
+                key = (self.settings.gateway_url, self.settings.gateway_token)
+                if self._gateway_client is None or self._gateway_client_key != key:
+                    old = self._gateway_client
+                    if old is not None:
+                        try:
+                            asyncio.get_running_loop().create_task(old.close())
+                        except RuntimeError:
+                            pass
+                    self._gateway_client = GatewayClient(
+                        self.settings.gateway_url,
+                        token=self.settings.gateway_token,
+                    )
+                    self._gateway_client_key = key
+                self._gateway = self._gateway_client
+            monitor = self._make_monitor_provider()
+            self._monitor_provider = monitor
             self._safety = TwoTierSafety(
                 SafetyPolicy(self.settings.policy),
-                monitor_provider=None,
-                mode="off",
+                monitor_provider=monitor,
+                mode=self.settings.monitor if monitor is not None else "off",
             )
             store_provider = "gateway"
             store_model = self.settings.gateway_profile
@@ -262,6 +292,7 @@ class AgentEngine:
             self._gateway = None
             self._provider = self._make_provider()
             monitor = self._make_monitor_provider()
+            self._monitor_provider = monitor
             self._safety = TwoTierSafety(
                 SafetyPolicy(self.settings.policy),
                 monitor_provider=monitor,
@@ -306,6 +337,22 @@ class AgentEngine:
             return None
         if self._monitor_override is not None:
             return self._monitor_override
+        if self.using_gateway:
+            # Optional local safety-monitor model (OpenAI-compatible endpoint) so
+            # gateway mode can still run tier-2 review without sending data to the cloud.
+            base_url = (os.environ.get("OPENSKYDIVE_MONITOR_BASE_URL") or "").strip()
+            model = (os.environ.get("OPENSKYDIVE_MONITOR_MODEL") or "").strip()
+            if not base_url or not model:
+                return None
+            from .providers.openai_compat import OpenAICompatProvider
+
+            return OpenAICompatProvider(
+                model=model,
+                base_url=base_url,
+                api_key=(os.environ.get("OPENSKYDIVE_MONITOR_API_KEY") or "local").strip(),
+                timeout=8.0,
+                reuse_connections=True,
+            )
         if self._provider_override is not None:
             return None
         try:
@@ -450,6 +497,13 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 pass
             self._grounder = None
+        if self._gateway_client is not None:
+            try:
+                await self._gateway_client.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._gateway_client = None
+            self._gateway_client_key = None
 
     def _get_grounder(self) -> GroundingRefiner:
         if (
@@ -486,6 +540,7 @@ class AgentEngine:
             target_text,
             screen_size=self.runtime.size,
             runtime_mode=self.runtime.mode,
+            allow_macros=bool(getattr(self.settings, "local_macros", False)),
         )
         if not plans:
             return None
@@ -533,6 +588,7 @@ class AgentEngine:
             latest,
             screen_size=self.runtime.size,
             runtime_mode=self.runtime.mode,
+            allow_macros=bool(getattr(self.settings, "local_macros", False)),
         ):
             return None
         saved = list(session.corrections)
@@ -627,9 +683,17 @@ class AgentEngine:
                     await self._provider.aclose()
                 except Exception:  # noqa: BLE001
                     pass
+            if self._monitor_provider is not None and self._monitor_override is None:
+                try:
+                    await self._monitor_provider.aclose()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._monitor_provider = None
             if self._gateway is not None and self._gateway_override is None:
                 try:
-                    await self._gateway.close()
+                    # Keep the persistent WebSocket/HTTP pool for the next task and only
+                    # retire this gateway session; close() releases the transport.
+                    await self._gateway.close_session()
                 except Exception:  # noqa: BLE001
                     pass
                 self._gateway = None
@@ -769,9 +833,14 @@ class AgentEngine:
                 # Pause background pump across observation capture -> turn.request -> turn.started
                 # so the 2-frame gateway ring buffer never evicts obs_seq or prev_frame mid-handoff.
                 pump_allowed.clear()
+                step_before_turn = session.step
                 async with frame_send_lock:
                     t_cap0 = time.perf_counter()
-                    frame = await self.runtime.capture()
+                    frame = await self._capture_observation()
+                    # Keep the raw (native-resolution) observation so gateway-mode
+                    # grounding refinement can crop around the coarse click point.
+                    self._prev_frame = frame
+                    self._pre_action_frame = frame
                     capture_ms = round((time.perf_counter() - t_cap0) * 1000.0, 2)
                     cap_ts_ms = max(now_ms(), last_action_done_ms + 1)
 
@@ -779,6 +848,20 @@ class AgentEngine:
                     meta.setdefault("mode", self.runtime.mode)
                     if "targets" in meta:
                         meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
+                    if self.runtime.mode == "real":
+                        try:
+                            elements = self.runtime.ui_elements() if hasattr(self.runtime, "ui_elements") else []
+                        except Exception:  # noqa: BLE001
+                            elements = []
+                        if elements:
+                            meta["ui_elements"] = [
+                                {
+                                    "label": str(item.get("label") or item.get("name") or item.get("text") or "")[:80],
+                                    "box": item.get("box") or item.get("rect") or item.get("bounds"),
+                                }
+                                for item in elements[:30]
+                                if isinstance(item, dict)
+                            ]
 
                     obs_seq, _, raw_jpeg = await gateway.send_frame(
                         frame,
@@ -840,6 +923,8 @@ class AgentEngine:
                 pump_allowed.clear()
                 last_action_done_ms = now_ms()
                 self._active_turn_id = None
+                if turn_outcome == "continue" and session.step > step_before_turn:
+                    await self._settle_observation(session)
                 if turn_outcome == "guidance":
                     # Intercept deterministic mid-session guidance (e.g. "上下上下", "左右左右")
                     # on L0 before forwarding it to the VLM gateway.
@@ -1137,7 +1222,8 @@ class AgentEngine:
                     },
                 )
                 return "error"
-            frame = await self.runtime.capture()
+            step_before_turn = session.step
+            frame = await self._capture_observation()
             frame_seq_local += 1
             self._prev_frame_rel = self._last_frame_rel
             self._last_frame_seq = frame_seq_local
@@ -1146,10 +1232,25 @@ class AgentEngine:
                 self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, frame_seq_local, jpeg)
             prev_screen = self._prev_frame if self.settings.temporal_context else None
             self._prev_frame = frame
+            self._pre_action_frame = frame
             meta = dict(self.runtime.metadata())
             meta.setdefault("mode", self.runtime.mode)
             if "targets" in meta:
                 meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
+            if self.runtime.mode == "real":
+                try:
+                    elements = self.runtime.ui_elements() if hasattr(self.runtime, "ui_elements") else []
+                except Exception:  # noqa: BLE001
+                    elements = []
+                if elements:
+                    meta["ui_elements"] = [
+                        {
+                            "label": str(item.get("label") or item.get("name") or item.get("text") or "")[:80],
+                            "box": item.get("box") or item.get("rect") or item.get("bounds"),
+                        }
+                        for item in elements[:30]
+                        if isinstance(item, dict)
+                    ]
             # Attach the latest L1 streaming analysis (diff/keyframe/UI-ready + watcher decision).
             if callable(self.stream_provider):
                 try:
@@ -1214,9 +1315,87 @@ class AgentEngine:
                 if actual.get("fallback") or actual.get("used_tier") != tier_info.get("tier"):
                     self.last_tier = actual
                     await self._emit("tier_result", actual)
+            if outcome == "continue" and session.step > step_before_turn:
+                await self._settle_observation(session)
             if outcome in {"done", "stopped", "error"}:
                 return outcome
             # "continue"/"replan": run another model turn.
+
+    async def _capture_observation(self) -> Any:
+        """Use the stable frame captured after the previous action when available."""
+        frame = self._pending_frame
+        if frame is not None:
+            self._pending_frame = None
+            return frame
+        return await self.runtime.capture()
+
+    async def _settle_observation(self, session: SessionInfo) -> None:
+        """L1 UI-ready settle gate for the real desktop.
+
+        After an action, capture until the screen is stable (2 frames) or the timeout
+        expires, reuse the last frame as the next observation, and record whether the
+        screen actually changed relative to the pre-action observation.
+        """
+        if not self.settings.ui_settle or self.runtime.mode != "real":
+            return
+        history = getattr(session, "history", None) or []
+        if history:
+            last_action = history[-1].get("action")
+            if isinstance(last_action, dict) and last_action.get("type") in {"move", "annotate", "noop"}:
+                return
+        started = time.perf_counter()
+        deadline = time.monotonic() + max(0.05, self.settings.ui_settle_timeout_ms / 1000.0)
+        interval = max(0.005, self.settings.ui_settle_interval_ms / 1000.0)
+        w, h = self.runtime.size
+        detector = ScreenDiffDetector(w, h, stable_frames_required=1)
+        last_frame = None
+        last_analysis = None
+        timed_out = False
+        while True:
+            if self._cancel.is_set():
+                break
+            try:
+                frame = await self.runtime.capture()
+            except Exception:  # noqa: BLE001
+                break
+            analysis = detector.analyze(frame)
+            last_frame = frame
+            last_analysis = analysis
+            if analysis.ui_ready:
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            try:
+                await asyncio.sleep(interval)
+            except asyncio.CancelledError:
+                raise
+        if last_frame is None:
+            return
+        self._pending_frame = last_frame
+        self._last_settle_analysis = last_analysis
+        changed: bool | None = None
+        if self._pre_action_frame is not None:
+            try:
+                diff = ScreenDiffDetector(w, h)
+                diff.analyze(self._pre_action_frame)
+                changed_analysis = diff.analyze(last_frame)
+                changed = bool(changed_analysis.changed)
+            except Exception:  # noqa: BLE001
+                changed = None
+        self._last_screen_changed = changed
+        self._pre_action_frame = None
+        await self._emit(
+            "ui_settle",
+            {
+                "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                "timed_out": timed_out,
+                "ui_state": last_analysis.ui_state if last_analysis is not None else "unknown",
+                "stable_frames": last_analysis.stable_frames if last_analysis is not None else 0,
+                "changed_fraction": round(last_analysis.changed_fraction, 5) if last_analysis is not None else 0.0,
+                "screen_changed": changed,
+            },
+        )
 
     def _speed_name(self) -> str:
         for name, px in ACTION_SPEED_PRESETS.items():
@@ -1496,6 +1675,52 @@ class AgentEngine:
         except Exception:  # noqa: BLE001
             logger.debug("failed to report action.result to gateway", exc_info=True)
 
+    @staticmethod
+    def _action_guard_key(action: Action) -> tuple[Any, ...]:
+        t = action.type
+        if t == "type":
+            return (t, action.text or "")
+        if t == "key":
+            return (t, (action.keys or "").replace(" ", "").lower())
+        if t in {"click", "double_click", "right_click", "move"}:
+            return (t, action.x, action.y)
+        if t == "drag":
+            return (t, action.x, action.y, action.to_x, action.to_y)
+        if t == "scroll":
+            return (t, action.x, action.y, action.amount)
+        return (t, action.describe())
+
+    def _blocked_repeat_after_unchanged(self, session: SessionInfo, action: Action) -> bool:
+        if not self.settings.loop_guard or self.runtime.mode != "real":
+            return False
+        if self._last_screen_changed is not False:
+            return False
+        if action.type not in {"click", "double_click", "right_click", "drag", "type", "key", "move", "scroll"}:
+            return False
+        previous: dict[str, Any] | None = None
+        for item in reversed(session.history):
+            if item.get("kind") == "denied" or item.get("ok") is False:
+                continue
+            if isinstance(item.get("action"), dict):
+                previous = item
+                break
+        if previous is None:
+            return False
+        try:
+            prev_action = Action(**{k: v for k, v in previous["action"].items() if k in Action.__dataclass_fields__})
+        except Exception:  # noqa: BLE001
+            return False
+        cur_key = self._action_guard_key(action)
+        prev_key = self._action_guard_key(prev_action)
+        if cur_key[0] != prev_key[0]:
+            return False
+        if cur_key[0] in {"click", "double_click", "right_click", "move"}:
+            try:
+                return abs(int(cur_key[1]) - int(prev_key[1])) <= 3 and abs(int(cur_key[2]) - int(prev_key[2])) <= 3
+            except (TypeError, ValueError):
+                return False
+        return cur_key == prev_key
+
     async def _handle_plan(
         self,
         session: SessionInfo,
@@ -1526,6 +1751,43 @@ class AgentEngine:
             if plan.message:
                 await self._emit("message", {"step": step_no, "text": plan.message})
         if self._interrupted(session, ctx):
+            return "replan"
+
+        if self._blocked_repeat_after_unchanged(session, action):
+            detail = "Blocked repeated identical action: the previous action left the screen unchanged (loop guard)."
+            session.history.append(
+                {
+                    "step": step_no,
+                    "kind": "denied",
+                    "action": action.to_dict(),
+                    "describe": action.describe(),
+                    "ok": False,
+                    "detail": detail,
+                }
+            )
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id,
+                gateway_action_id=gateway_action_id,
+                ok=False,
+                detail=detail,
+                denied=True,
+            )
+            await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
+            await self._emit(
+                "action",
+                {
+                    "step": step_no,
+                    "action": action.to_dict(),
+                    "norm_action": canonical_action,
+                    "describe": action.describe(),
+                    "ok": False,
+                    "blocked": True,
+                    "loop_guard": True,
+                    "detail": detail,
+                    "thought": plan.thought,
+                    "message": plan.message,
+                },
+            )
             return "replan"
 
         if action.type == "done":
@@ -1620,6 +1882,13 @@ class AgentEngine:
                 rt_meta = self.runtime.metadata()
             except Exception:  # noqa: BLE001
                 rt_meta = None
+            if isinstance(rt_meta, dict) and grounder.anchor_enabled:
+                try:
+                    elements = self.runtime.ui_elements() if hasattr(self.runtime, "ui_elements") else []
+                except Exception:  # noqa: BLE001
+                    elements = []
+                if elements and not rt_meta.get("elements"):
+                    rt_meta = {**rt_meta, "elements": elements}
             ref_screen = ctx.screen if (ctx is not None and ctx.screen is not None) else self._prev_frame
             ref = await grounder.refine(
                 action,
@@ -1901,7 +2170,7 @@ class AgentEngine:
             return "replan"
         if result.cancelled:
             return "stopped"
-        if self.settings.step_delay_ms > 0:
+        if self.settings.step_delay_ms > 0 and not (self.settings.ui_settle and self.runtime.mode == "real"):
             if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session, ctx)):
                 return "replan"
         return "continue"

@@ -448,7 +448,7 @@ def test_sglang_active_window_and_repeat_loop_guard():
 
 
 def test_sglang_qwen3_norm1000_prompt_alignment_and_open_app():
-    """Verify Qwen3-VL norm1000 updates system prompt (no pixel contradiction), raises max_tokens, and allows open_app."""
+    """Verify Qwen3-VL norm1000 updates system prompt (no pixel contradiction), caps max_tokens, and allows open_app."""
 
     async def scenario():
         captured: list[dict[str, Any]] = []
@@ -506,7 +506,7 @@ def test_sglang_qwen3_norm1000_prompt_alignment_and_open_app():
             sys_prompt = captured[0]["messages"][0]["content"]
             assert "[0, 1000]" in sys_prompt
             assert "pixel coordinates" not in sys_prompt.lower()
-            assert captured[0]["max_tokens"] >= 300
+            assert 64 <= captured[0]["max_tokens"] <= 160
             assert "\n\n" not in captured[0]["stop"]
             await sess.close()
 
