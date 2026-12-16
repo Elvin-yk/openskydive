@@ -11,17 +11,7 @@ English | [简体中文](README.zh-CN.md)
 
 > Independent open-source project inspired by OpenAI's Skydive. Not affiliated with, endorsed by, or sponsored by OpenAI.
 
-[Status](#status) · [Demo](#demo) · [Quick start](#quick-start) · [Run the orb](#run-the-orb) · [Local GPU](#local-gpu) · [How it works](#how-it-works) · [Models & training](#models--training) · [CLI](#cli) · [Docs](#docs)
-
-## Status
-
-| Area | Current state |
-| --- | --- |
-| **Control loop** | Works end to end on the virtual desktop, isolated browser and Windows desktop: live stream, streaming actions, approval gates, stop/takeover and SQLite audit trail. |
-| **Local 3B policy** | Compact v2 matches **18/24** virtual next-action records at **220 ms p50** via vLLM, but only **2/32** unseen VideoCUA actions; closed-loop rollout is **4/8**. Not yet a general desktop agent. |
-| **Grounding** | GroundingHead 524K 4-head ensemble: **58/120 (48.3%)** bbox, **50/120 (41.7%)** center≤24 on strat120. Holo-3.1-4B zero-shot: **93/120 (77.5%)** bbox at **775 ms p50**. |
-| **Platforms & UI** | Windows is first-class; macOS and Linux real-desktop paths are best-effort. Electron orb plus a built-in browser console. |
-| **2048 demo** | 60 model-driven key steps in a narrowed four-command setup. It proves the real-time loop, not general computer use. |
+[Demo](#demo) · [Status](#status) · [Quick start](#quick-start) · [Run the orb](#run-the-orb) · [Local GPU](#local-gpu) · [How it works](#how-it-works) · [Models & training](#models--training) · [CLI](#cli) · [Docs](#docs)
 
 ## Demo
 
@@ -32,6 +22,16 @@ English | [简体中文](README.zh-CN.md)
 **What it does and does not show.** The policy model is the only decision maker: each step it receives a frame and returns one of four commands (`key left`, `key right`, `key up`, `key down`), which the client validates and executes while the next frame streams in. The setup is narrowed: Playwright opens headed Chrome on `play2048.co`; non-origin requests, popups and external links are blocked; scrollbars are hidden, the page is zoomed to 1.35× and prompts are dismissed. With no cursor or icon grounding, the policy runs 60 steps with a fairly periodic up/left/down/right sequence. It proves the **real-time loop, gateway and key streaming** work end to end — not general desktop ability.
 
 [Full-quality MP4](assets/demo-2048.mp4) · [Actual browser console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
+
+## Status
+
+| Area | Current state |
+| --- | --- |
+| **Control loop** | Works end to end on the virtual desktop, isolated browser and Windows desktop: live stream, streaming actions, approval gates, stop/takeover and SQLite audit trail. |
+| **Local 3B policy** | Compact v2 matches **18/24** virtual next-action records at **220 ms p50** via vLLM, but only **2/32** unseen VideoCUA actions; closed-loop rollout is **4/8**. Not yet a general desktop agent. |
+| **Grounding** | GroundingHead 524K 4-head ensemble: **58/120 (48.3%)** bbox, **50/120 (41.7%)** center≤24 on strat120. Holo-3.1-4B zero-shot: **93/120 (77.5%)** bbox at **775 ms p50**. |
+| **Platforms & UI** | Windows is first-class; macOS and Linux real-desktop paths are best-effort. Electron orb plus a built-in browser console. |
+| **2048 demo** | 60 model-driven key steps in a narrowed four-command setup. It proves the real-time loop, not general computer use. |
 
 ## Quick start
 
