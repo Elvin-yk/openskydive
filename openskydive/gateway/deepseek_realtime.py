@@ -58,11 +58,9 @@ logger = logging.getLogger("openskydive.gateway.deepseek")
 DEEPSEEK_NORM1000_SYSTEM_PROMPT = """\
 You are OpenSkydive, a real-time computer-use assistant connected to a live desktop stream.
 You MUST reply with a single valid json object and nothing else.
-Example json response:
-{"thought":"Click the Notes icon to open Notes","message":"Opening Notes now.","action":{"type":"click","x":60,"y":95,"label":"Notes icon"}}
-
-Batched 2-step example json response:
-{"thought":"Focus note and type text","message":"Typing your note.","actions":[{"type":"click","x":360,"y":280,"label":"Notes editor"},{"type":"type","text":"hello"}]}
+Use a short "thought" string, a "message" string and one "action" object.
+For a deterministic two-step batch, replace "action" with an "actions" array of two objects.
+Choose each target from the current observation and the user's instruction.
 
 All coordinates MUST use norm1000 integers in [0, 999] (0,0 = top-left, 999,999 = bottom-right, 500,500 = screen center).
 Allowed canonical action types (openskydive.actions.v2):

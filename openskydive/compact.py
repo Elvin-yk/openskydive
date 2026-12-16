@@ -161,7 +161,7 @@ done TEXT
 You may put one optional short line starting with "think: " before the command.
 Coordinates are screen pixels in the screenshot resolution stated in the user message.
 Prefer one command for the current step; multiple lines execute in order.
-For clicks always add a short label (e.g. "click 76 124 Notes icon").
+For clicks always add a short label describing the visible target.
 Use done as soon as the task is complete; ask only when blocked."""
 
 

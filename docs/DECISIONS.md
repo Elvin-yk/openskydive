@@ -319,6 +319,14 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Keep the existing error and acknowledgement paths. No settings migration, wire fields, new device access or model thresholds are needed. This narrow input check does not classify noise or prove intent. A second VAD would add latency and could reject quiet speakers. Keep the HUD detector and require confirmation for every real input from raw speech.
 - Verify a silent utterance after valid speech and one with padding around a signal. Exercise the gateway directly and through the client. Switch to keyboard or separate ASR to disable native input.
 
+## D044 — 2026-12-17 — Remove worked desktop answers from policy prompts
+
+**Accepted.** The inherited Compact prompt contained a concrete click at the virtual Notes icon. On a blank two-button scene the policy repeated the exact coordinates and label for a spoken request to locate the right button. A fresh connection and a second turn both reproduced the error. The normalized JSON prompt also showed an app-specific click and typing sequence.
+
+- Use the existing command grammar and describe the label requirement without an app, answer, literal target coordinates or typed payload. Apply the same rule to the shared Compact prompt, its normalized form and the gateway's DeepSeek response instructions. Preserve the action schema, model-specific coordinate conventions, client-side checks and execution policy.
+- The Compact prompt is also used to build future training records. Existing checkpoints and recorded results stay unchanged. Report prior trials separately, including the risk that the worked example helped familiar tasks. A prompt change can affect outputs and requires new prefix KV. Restart affected policy workers. No saved settings change.
+- Compare matched speech, image and keyboard tasks without giving a verifier to the model. Check A on SGLang and B on local Omni. Test the JSON contract without a paid provider. If prompting regresses, use an earlier pinned build for diagnosis and compare a neutral grammar. Keep test answers out of the product.
+
 ## Decision template
 
 ```text

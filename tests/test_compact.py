@@ -126,3 +126,20 @@ def test_hybrid_swa_config_and_analytical_savings():
     rows = analyze([1024, 8192], window=128, global_every=6, layers=36)
     assert rows[0]["attention_pair_ratio_vs_full"] > rows[1]["attention_pair_ratio_vs_full"]
     assert rows[1]["theoretical_reduction_x"] > 3
+
+
+def test_serving_prompts_describe_commands_without_worked_desktop_answers():
+    import re
+
+    from openskydive.compact import SYSTEM_PROMPT_COMPACT
+    from openskydive.gateway.deepseek_realtime import DEEPSEEK_NORM1000_SYSTEM_PROMPT
+    from openskydive.gateway.sglang_realtime import _COMPACT_NORM_PROMPT
+
+    for prompt in (SYSTEM_PROMPT_COMPACT, _COMPACT_NORM_PROMPT, DEEPSEEK_NORM1000_SYSTEM_PROMPT):
+        assert "label" in prompt
+        assert not re.search(r"\b(?:Notes|expenses\.csv|roadmap\.md)\b", prompt, re.I)
+        assert not re.search(r"\b(?:click|double_click|right_click|move|drag)\s+\d+\s+\d+\b", prompt)
+        assert not re.search(r'"[xy]"\s*:\s*\d+\s*[,}]', prompt)
+    assert "screen pixels" in SYSTEM_PROMPT_COMPACT
+    assert "normalized integers" in _COMPACT_NORM_PROMPT
+    assert "norm1000 integers in [0, 999]" in DEEPSEEK_NORM1000_SYSTEM_PROMPT
