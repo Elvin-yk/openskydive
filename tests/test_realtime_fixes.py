@@ -1,9 +1,98 @@
 import asyncio
+from unittest.mock import AsyncMock, call
 
 import pytest
 from aiohttp import web
+from PIL import Image
 
+from openskydive.gateway import RealtimeProviderAdapter, SessionConfig, TurnRequest
+from openskydive.protocol import encode_frame_message, validate_frame_message
 from openskydive.providers.realtime import GeminiLiveSession, OpenAIRealtimeSession
+
+
+def _observation(seq):
+    img = Image.new("RGB", (64, 64), "black" if seq == 1 else "white")
+    msg, _ = encode_frame_message(img, session_id="s", frame_seq=seq, screen_size=img.size)
+    return validate_frame_message(msg, expected_session_id="s")
+
+
+async def _realtime_adapter(transport):
+    async def events():
+        yield {"type": "turn_complete"}
+
+    transport.events = events
+    adapter = RealtimeProviderAdapter(route="test", session_factory=lambda cfg: transport)
+    return await adapter.open(SessionConfig(session_id="s", mode="realtime", task="read"))
+
+
+async def _infer(session, frame, turn="t"):
+    req = TurnRequest(session_id="s", turn_id=turn, obs_seq=frame.frame_seq, step=1, frame=frame)
+    assert [e.kind async for e in session.infer(req)] == ["turn_completed"]
+
+
+def test_realtime_consumes_only_the_matching_push_once():
+    async def run():
+        rt = AsyncMock()
+        session = await _realtime_adapter(rt)
+        first, second = _observation(1), _observation(2)
+        await session.push_frame(first)
+        await _infer(session, first)
+        rt.send_frame.assert_awaited_once_with(first.data)
+        # An intervening frame means the requested observation must be sent again.
+        await session.push_frame(second)
+        await _infer(session, first, "t2")
+        assert rt.send_frame.await_args_list == [call(first.data), call(second.data), call(first.data)]
+        assert rt.send_text.await_count == 2
+        await session.close()
+
+    asyncio.run(run())
+
+
+def test_realtime_failed_push_and_new_session_still_send_observation():
+    async def run():
+        frame = _observation(1)
+        rt = AsyncMock()
+        session = await _realtime_adapter(rt)
+        rt.send_frame.side_effect = [OSError("offline"), None]
+        with pytest.raises(OSError):
+            await session.push_frame(frame)
+        await _infer(session, frame)
+        assert rt.send_frame.await_count == 2
+        await session.close()
+
+        fallback = AsyncMock()
+        session = await _realtime_adapter(fallback)
+        await _infer(session, frame)
+        fallback.send_frame.assert_awaited_once_with(frame.data)
+        await session.close()
+
+    asyncio.run(run())
+
+
+def test_realtime_waits_for_an_inflight_push_before_sending_prompt():
+    async def run():
+        rt = AsyncMock()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_send(data):
+            started.set()
+            await release.wait()
+
+        rt.send_frame.side_effect = delayed_send
+        session = await _realtime_adapter(rt)
+        frame = _observation(1)
+        push = asyncio.create_task(session.push_frame(frame))
+        await asyncio.wait_for(started.wait(), 2)
+        infer = asyncio.create_task(_infer(session, frame))
+        await asyncio.sleep(0)
+        rt.send_text.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(push, infer), 2)
+        rt.send_frame.assert_awaited_once_with(frame.data)
+        rt.send_text.assert_awaited_once_with("read")
+        await session.close()
+
+    asyncio.run(run())
 
 
 def test_close_with_full_event_queue_unblocks_events():

@@ -352,7 +352,8 @@ class _RealtimeAdapterSession(AdapterSession):
     def __init__(self, cfg: SessionConfig, rt_session: Any) -> None:
         self.cfg = cfg
         self.rt = rt_session
-        self._latest_frame: FramePacket | None = None
+        self._frame_lock = asyncio.Lock()
+        self._pushed_seq: int | None = None
         self._connected = False
         self._connect_lock = asyncio.Lock()
         self._cancelled_turns: deque[str] = deque(maxlen=128)
@@ -363,12 +364,15 @@ class _RealtimeAdapterSession(AdapterSession):
         async with self._connect_lock:
             if not self._connected:
                 await self.rt.connect()
+                self._pushed_seq = None
                 self._connected = True
 
     async def push_frame(self, frame: FramePacket) -> None:
-        self._latest_frame = frame
         await self._ensure_connected()
-        await self.rt.send_frame(frame.data)
+        async with self._frame_lock:
+            self._pushed_seq = None
+            await self.rt.send_frame(frame.data)
+            self._pushed_seq = frame.frame_seq
 
     async def push_audio(self, pcm16: bytes) -> None:
         await self._ensure_connected()
@@ -376,10 +380,14 @@ class _RealtimeAdapterSession(AdapterSession):
 
     async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
         await self._ensure_connected()
-        self._latest_frame = req.frame
-        await self.rt.send_frame(req.frame.data)
         prompt = req.user_messages[-1] if req.user_messages else self.cfg.task
-        await self.rt.send_text(prompt)
+        # The gateway normally forwards the observation before turn.request.
+        # Consume that push once. New/fallback sessions still need the image.
+        async with self._frame_lock:
+            pushed_seq, self._pushed_seq = self._pushed_seq, None
+            if pushed_seq != req.frame.frame_seq:
+                await self.rt.send_frame(req.frame.data)
+            await self.rt.send_text(prompt)
 
         scanner = JsonObjectStream()
         action_count = 0
