@@ -147,7 +147,8 @@ def test_route_guide_and_structured_evidence_are_consistent():
                 )
 
 
-def test_continuous_media_evidence_distinguishes_packet_delivery_from_model_work():
+@pytest.mark.parametrize("revision", ["v4", "neutral"])
+def test_continuous_media_evidence_distinguishes_packet_delivery_from_model_work(revision):
     from statistics import median
 
     from benchmarks.continuous_smoke import valid
@@ -156,8 +157,9 @@ def test_continuous_media_evidence_distinguishes_packet_delivery_from_model_work
     evaluation = read("docs/EVALUATION.md")
     assert name in evaluation and name in read("docs/README.md")
     report = json.loads(read(name))
-    policy = report["v4"]
-    for run in (policy["e1"], policy["full_hd"], report["v2"]["omni_e1"], report["holo4"]["e1"]):
+    policy = report[revision]
+    earlier = (report["v2"]["omni_e1"], report["holo4"]["e1"]) if revision == "v4" else ()
+    for run in (policy["e1"], policy["full_hd"], *earlier):
         assert run["pcm_sha256"] == policy["e1"]["pcm_sha256"]
         assert len(run["trials"]) == 6 * len(run["summary"])
         for lane, both in run["summary"].items():
@@ -186,36 +188,70 @@ def test_continuous_media_evidence_distinguishes_packet_delivery_from_model_work
                 assert trial["new_frames_processed_during_request"] >= 1
 
 
-def test_continuous_tasks_use_matched_fixtures_and_count_failed_completions():
+@pytest.mark.parametrize("revision", ["v4", "neutral"])
+def test_continuous_tasks_use_matched_fixtures_and_count_failed_completions(revision):
     from statistics import median
 
     report = json.loads(read("benchmarks/2026-12-17-continuous.json"))
-    runs = report["v4"]["e2"]
+    runs = report[revision]["e2"]
     keyboard, native, stream = (runs[name]["trials"] for name in ("keyboard", "native", "stream"))
     for key, raw, recognized in zip(keyboard, native, stream, strict=True):
         assert key["task"] == raw["task"] == recognized["task"]
         assert raw["pcm_sha256"] == recognized["pcm_sha256"]
         assert raw["voice"] == "native" and recognized["voice"] == "stream"
         assert "recognition_ms" not in raw and recognized["recognition_ms"] >= 0
-    for run in (*runs.values(), report["v2"]["omni_e2"], report["holo4"]["keyboard"]):
+    earlier = (report["v2"]["omni_e2"], report["holo4"]["keyboard"]) if revision == "v4" else ()
+    for run in (*runs.values(), *earlier):
         trials = run["trials"]
         assert len(trials) == 10 and run["level"] == "E2"
         for name, group in (("base", trials[:6]), ("variants", trials[6:]), ("all", trials)):
             assert run[name] == {
                 "count": len(group), "passes": sum(t["passed"] for t in group),
-                "median_first_action_ms": median(t["first_action_ms"] for t in group),
+                "median_first_action_ms": median(
+                    t["first_action_ms"] for t in group if t["first_action_ms"] is not None
+                ),
             }
         for trial in trials:
             if trial["passed"]:
                 assert trial["status"] == "done" and not trial["error_codes"] and not trial["human_requests"]
     assert any(not trial["passed"] and trial["status"] == "done" for trial in native)
-    paired = report["v4"]["observations"]["paired"]
+    paired = report[revision]["observations"]["paired"]
     for lane in ("native", "stream"):
         cases = [r for r in paired["trials"] if r["lane"] == lane and r["request"] != "silence"]
         assert len(cases) == 8
         for case in cases:
             assert case["hit"] == (case["side"] == case["expected"])
-    guard = paired["after_guard"]
+
+
+def test_continuous_silence_is_rejected_at_both_boundaries():
+    report = json.loads(read("benchmarks/2026-12-17-continuous.json"))
+    guard = report["v4"]["observations"]["paired"]["after_guard"]
     assert {r["client_check"] for r in guard["silent"]} == {True, False}
     assert all(r["end_rejected"] and r["goal_rejected"] and not r["bind_count"] for r in guard["silent"])
     assert guard["reopened"]["hit"]
+
+
+def test_neutral_prompt_replay_keeps_matched_inputs_and_scores_only_final_requests():
+    from benchmarks.turn_smoke import on_icon
+
+    report = json.loads(read("benchmarks/2026-12-17-continuous.json"))
+    current = report["neutral"]
+    a, b = current["a"], current["e2"]
+    original = report["v4"]["e2"]["native"]["trials"]
+    for i, task in enumerate(original):
+        for records in (*a["keyboard"].values(), a["stream"], *(run["trials"] for run in b.values())):
+            assert len(records) == len(original) and records[i]["task"] == task["task"]
+            if records[i].get("voice"):
+                assert records[i]["pcm_sha256"] == task["pcm_sha256"]
+            if records[i]["first_action_ms"] is None:
+                assert not records[i]["actions"] and not records[i]["passed"]
+
+    scenes = current["observations"]
+    bounds = scenes["paired"]["bounds"]
+    for key in ("before", "after"):
+        trials = scenes["persistent"][key]
+        assert sum(bool(t["interrupted"]) for t in trials) == 3
+        for trial in trials:
+            side = "left" if trial["request"] in {"left", "red"} else "right"
+            assert trial["marker"]["type"] == "annotate"
+            assert trial["hit"] == on_icon(trial["marker"], bounds[side])

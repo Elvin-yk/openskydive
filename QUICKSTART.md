@@ -263,7 +263,7 @@ python -m benchmarks.turn_smoke --continuous-gateway 127.0.0.1:17880 --include-v
 
 ### Replay the virtual tasks with speech
 
-Read the [measured results and known failures](docs/EVALUATION.md#local-trials-of-continuous-inference-b) before enabling real input. In the local trials, the external recognizer handled both pointing tasks correctly. The native policy opened an application in both cases.
+Read the [measured results and known failures](docs/EVALUATION.md#local-trials-of-continuous-inference-b) before enabling real input. The local policy handled both pointing tasks correctly with external ASR. With native speech it opened an application in both cases. Keep Guide enabled while checking a new setup.
 
 Use the same ten tasks to measure what changes when the keyboard instruction is unavailable. From Windows PowerShell with the Zira and Huihui Desktop voices installed, render each public instruction to a new file. Only the numbered WAV files supply the model input. The app names, target files and intended text are checked after the run. Use an empty output directory for synthesis. Existing fixtures can be replayed directly.
 

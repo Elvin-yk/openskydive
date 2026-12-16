@@ -105,25 +105,29 @@ python training/bench_sglang_live.py --data training/data/videocua_sample --base
 
 ## Local trials of continuous inference (B)
 
-On a Windows 11 workstation with a 12 GB RTX 4070, the v4 policy passed **7 of 10 virtual tasks with keyboard input, 5 with external ASR and 3 with native speech**. The largest gap was understanding what to do and when to stop. For a first trial, use Guide and review the transcript before submitting.
+On Windows 11 with a 12 GB RTX 4070, the local v4 Omni policy passed **7 of 10 virtual tasks with keyboard input, 4 with external ASR and 3 with native speech** at `7d24b04`. The policy can locate a known button quickly and still fail to follow a complete instruction. Start with Guide and review the transcript before submitting. Real desktop success and live microphone latency remain unmeasured.
 
-The [per-trial record](../benchmarks/2026-12-17-continuous.json) includes failed cases, source and PCM hashes, model revisions, settings and scheduling controls. The [local setup](../QUICKSTART.md#try-the-1080p-compact-policy) uses the Qwen2.5-Omni-3B Thinker with the merged compact-v2 base, v4 LoRA, Compact output, NF4 vision and speech towers and a BF16 decoder. The optional wide path, CUDA graph and prefix cache were enabled. One client ran sequentially against preloaded loopback services. Other workstation load was uncontrolled. SenseVoice Small int8 and Silero ran on CPU in a separate process.
+The [per-trial record](../benchmarks/2026-12-17-continuous.json) includes failures, source and PCM hashes, model revisions and settings. Use its `neutral` section for this run. The [local setup](../QUICKSTART.md#try-the-1080p-compact-policy) uses Qwen2.5-Omni-3B Thinker with the merged Compact v2 base, v4 LoRA, Compact output, NF4 vision and speech towers and a BF16 decoder. The wide path, CUDA graph and prefix cache were enabled. One client used preloaded loopback services. SenseVoice Small int8 and Silero ran on CPU in a separate process.
 
-### Virtual tasks with independent checks (E2)
+### Matched tasks after removing the prompt example (E2)
 
-Run the [same six base tasks and four variants](../QUICKSTART.md#replay-the-virtual-tasks-with-speech) with one new 1280×800 desktop per case. The measured policy ran at `f8a4e9c`. Commit `255b95b` added the speech harness. Both speech paths used identical numbered recordings synthesized with Windows Zira and Huihui. Neither sent the reference text to the policy. The client used balanced permissions, vision only, one image per proposal and up to six steps. No retries, shortcuts, memory, manual edits or model review were used.
+The inherited Compact prompt contained a worked click on the virtual Notes icon. In an unrelated two-button scene, the policy repeated the coordinates and label on a request for the right button. [D044](DECISIONS.md#d044--2026-12-17--remove-worked-desktop-answers-from-policy-prompts) removed concrete examples in Compact and normalized JSON. Earlier scores on this layout may have benefited from the examples. The intervention changes prompts, including those used to build new training examples. It leaves existing weights untouched.
 
-| Instruction | Base | Variants | All | Median to first client action |
+Run the [same six tasks and four variants](../QUICKSTART.md#replay-the-virtual-tasks-with-speech) with one new 1280×800 virtual desktop per case. Both speech paths used identical numbered recordings synthesized with Windows Zira and Huihui. Neither sent the reference text to the policy. The client used balanced permissions, vision only, one image per proposal and up to six steps. No retries, shortcuts, memory, manual edits or model review were used.
+
+| B input | Base | Variants | All | Median to first client action |
 | --- | --- | --- | --- | --- |
-| Keyboard | 4/6 | 3/4 | 7/10 | 876.5 ms |
-| SenseVoice final transcript | 2/6 | 3/4 | 5/10 | 690.5 ms |
-| Native PCM | 2/6 | 1/4 | 3/10 | 651 ms |
+| Keyboard | 4/6 | 3/4 | 7/10 | 818 ms |
+| SenseVoice final transcript | 2/6 | 2/4 | 4/10 | 672 ms (9 actions observed) |
+| Native PCM | 2/6 | 1/4 | 3/10 | 644 ms |
 
-Keyboard timing starts at task submission. Speech timing starts after the last PCM chunk, with visual preparation already in progress. It includes the ASR flush when applicable. The medians include incorrect first actions. They exclude microphone capture, endpoint detection, human review and physical effects.
+Keyboard timing starts at submission. Speech timing starts after the last PCM chunk, with visual preparation already in progress. It includes the ASR flush. Medians include incorrect first actions. A session without a first action still counts as a failed task. Timing excludes microphone capture, endpoint detection, human review and physical effects.
 
-- Keyboard opened Notes and Files but attempted a repeated click. Photos missed its target. All three stopped at the repeat guard and count as failures.
-- The recognizer dropped the end of “Files” in a short utterance and altered a filename in another. Four separate transcription controls passed after ignoring spacing, punctuation and case. Exact text tasks still failed when case or spelling changed.
-- Native audio succeeded on the three typing tasks. Both pointing requests opened an app in the virtual desktop. Real raw speech requires approval for every input. Guide permits previews only.
+- Keyboard opened Notes and Files but attempted repeated clicks. Photos missed its target. All three stopped at the repeat guard.
+- With external ASR both pointing tasks passed. One file selection reached the right file with an extra click and failed. One launch produced no action. Exact English case mattered for typing.
+- Native speech passed only the three typing cases. Both pointing requests opened an app in the virtual desktop. Real raw speech requires approval for every input. Guide permits previews only.
+
+**A control.** With the same tasks, SGLang served Qwen3-VL-4B-Instruct-FP8 under WSL2. The Step gateway with constrained Compact and the Direct API with JSON each passed 10/10 text tasks before and after the prompt change. A separate Step run sent 40 ms audio chunks through the daemon to the same recognizer and submitted its unedited final. It passed 6/10 before [D045](DECISIONS.md#d045--2026-12-17--narrow-text-dispatch-after-speech-recognition) and 8/10 on both repeats afterwards. Two Mandarin dictations dropped from five writes to one each. A truncated app name still led to unwanted clicks before the client blocked unrelated typing. Another task failed on capitalization. GPU memory pressure rose during the final A runs, so compare outcomes only.
 
 ### What the model consumed (E1)
 
@@ -131,21 +135,29 @@ Keyboard timing starts at task submission. Speech timing starts after the last P
 
 | Input | 960×600 still | 960×600 changing | 1920×1080 still | 1920×1080 changing |
 | --- | --- | --- | --- | --- |
-| Whole clip and one image at endpoint | 1,373 ms | 1,391 ms | — | — |
-| Live video, PCM withheld until endpoint | 1,040 ms | 1,306 ms | 1,009 ms | 2,114 ms |
-| Live video and growing native PCM | 646 ms | 1,310 ms | 656 ms | 2,067 ms |
-| Live video with independent ASR | 802 ms | 1,027 ms | 781 ms | 1,946 ms |
+| Whole clip and one image at endpoint | 1,361 ms | 1,324 ms | — | — |
+| Live video, PCM withheld until endpoint | 944 ms | 1,211 ms | 1,043 ms | 1,890 ms |
+| Live video and growing native PCM | 574 ms | 1,219 ms | 606 ms | 2,062 ms |
+| Live video with independent ASR | 730 ms | 1,141 ms | 723 ms | 1,896 ms |
 
 All 42 proposals hit this one target. At 1080p the native decoder processed five distinct prefixes before the endpoint on a still image and four with the ticker. On still images the last early prefix contained 49,920 samples and reused 50 speech encoder tokens and 50 decoder tokens. A changed image retained the audio features but invalidated visual language context. Smaller background images never replaced the full observation used for the proposal. The native and deferred paths returned identical points. External ASR bound zero PCM samples at the policy.
 
 The client kept sending changing images during inference. Each moving continuous trial registered a new frame during the request. Actions waited for a complete goal and a fresh pinned observation. This establishes overlapping media ingestion and model work. Pre-endpoint pointing, simultaneous voice output, live microphone latency and real desktop success remain unmeasured.
 
-A separate Electron HUD check on a plain scene without the ticker produced a different result. Device access was disabled and the Mandarin recording came from an in-memory audio track. After saving and reloading each route, Guide drew a native circle at (708, 260). The ASR draft stayed editable without starting a task. After submission, its circle at (708, 240) missed the top of the button by five pixels. Both sessions closed without desktop input.
+**HUD check.** In hidden Electron windows, the HUD received an in-memory audio track with device access disabled. The scene omitted the gray ticker. After saving and reloading each route, Guide drew a native circle at (716, 268). The ASR draft stayed editable for 950 ms without triggering a task. After submission its circle was at (720, 268). Both centers were inside the target. The policy bound 53,248 samples for native speech and zero for external ASR. Neither session dispatched desktop input.
 
 ### Counterexamples and controls
 
-- **Change the request and the screen.** Four equal-length Mandarin recordings request left, right, red or blue. Run each on the still scene and again with only the fill colors swapped. Native hit 7/8 and ASR hit 8/8. Two forced all-zero controls also elicited clicks before [D043](DECISIONS.md#d043--2026-12-17--reject-digitally-silent-spoken-goals). At `d45ce40` both client and gateway independently rejected the silent endpoint. A fresh spoken request then succeeded. No actuator was attached.
-- **Withdraw a request.** A correction changed “click red” to “only mark blue.” All six raw proposals were annotations. Only one covered the blue button at IoU ≥0.5. A separate client run with the final transcript narrowed the request to read-only, marked the correct region and dispatched zero inputs.
+- **Change the request and screen.** Each of four equal-length Mandarin commands requests left, right, red or blue. Test each in the still scene and again with only the fill colors swapped. Native and ASR hit 8/8 each. These cases also informed prompt selection. They are development probes.
+- **Interrupt a turn.** One persistent Guide connection per input produced 8/8 correct native markers and 4/4 with ASR. Three native requests replaced a pending instruction after the model bound its media. The client stopped and began the new utterance within 48–103 ms, with no marker for the old goal. The interval excludes microphone onset detection and actuator latency.
+- **Withdraw a request.** A spoken correction changed “click red” to “only mark blue.” All six raw proposals were annotations. Four met the target criterion. Both ASR circles missed by five pixels. Circle centers must be inside the target. Boxes need intersection over union of at least 0.5.
+- **Check model errors.** Isolated replays reproduced invalid Compact replies in the native Notes pointing case and the ASR Photos launch. The gateway returned `model_unavailable`. The worker remained available. No retries were counted toward task success.
+
+### Earlier builds and limitations
+
+Before D044, the v4 policy at `f8a4e9c` and speech harness at `255b95b` passed 7/10 keyboard, 5/10 ASR and 3/10 native tasks. The same single-target probes hit 42/42, but only one of six corrections met the location criterion. Native speech hit 7/8 in the color swap test and 6/8 on the persistent Guide connection. The earlier ASR HUD circle missed. See the `v4` records for historical timings. These small runs on one workstation do not isolate the effect of prompts or scheduling.
+
+- **Test silence.** Two all-zero controls elicited clicks before [D043](DECISIONS.md#d043--2026-12-17--reject-digitally-silent-spoken-goals). At `d45ce40` both client and gateway independently rejected the silent endpoint. A fresh spoken request then succeeded. No actuator was attached.
 - **Move the target.** A separate two-step 1080p replay moved the button after a simulated receipt. Latest-only followed the new position. With a previous image the second proposal used the old location. Increasing JPEG quality from 72 to 85 or 95 improved some single-step icon proposals but left keyboard success at 7/10.
 - **Compare workers.** The earlier JSON v2 setup at `c868595` passed 3/10 keyboard cases and hit 9/24 fixed targets at 960×600. The [visual-only Holo 4B adapter](QWEN_STREAM.md#evaluate-the-holo-4b-adapter) rejected native audio, hit 6/6 fixed targets with streaming ASR and passed 2/10 keyboard tasks. Both passes were pointing tasks. Models, image budgets, formats and builds differ. These trials cannot isolate the effect of a single optimization.
 
