@@ -70,9 +70,9 @@ class TwoTierSafety:
                     self._review(
                         action,
                         task=task,
-                        point_context=point_context,
+                        point_context=None if self.policy.vision_only else point_context,
                         recent_history=recent_history or [],
-                        active_window=active_window,
+                        active_window=None if self.policy.vision_only else active_window,
                     ),
                     timeout=self.timeout,
                 )

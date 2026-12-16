@@ -175,6 +175,7 @@ class AgentEngine:
             "step": s.step if s else 0,
             "stop_reason": self.stop_reason,
             "runtime": self.runtime.mode,
+            "vision_only": self.settings.vision_only,
             "screen": list(self.runtime.size),
             "provider": "gateway" if gateway_mode else (self._provider.name if self._provider else self.settings.provider),
             "model": (self._gateway.route if self._gateway else self.settings.gateway_profile) if gateway_mode else self.settings.effective_model,
@@ -283,7 +284,7 @@ class AgentEngine:
             monitor = self._make_monitor_provider()
             self._monitor_provider = monitor
             self._safety = TwoTierSafety(
-                SafetyPolicy(self.settings.policy),
+                SafetyPolicy(self.settings.policy, vision_only=self.settings.vision_only),
                 monitor_provider=monitor,
                 mode=self.settings.monitor if monitor is not None else "off",
             )
@@ -295,7 +296,7 @@ class AgentEngine:
             monitor = self._make_monitor_provider()
             self._monitor_provider = monitor
             self._safety = TwoTierSafety(
-                SafetyPolicy(self.settings.policy),
+                SafetyPolicy(self.settings.policy, vision_only=self.settings.vision_only),
                 monitor_provider=monitor,
                 mode=self.settings.monitor if self._provider.name != "mock" else "off",
             )
@@ -506,10 +507,48 @@ class AgentEngine:
             self._gateway_client = None
             self._gateway_client_key = None
 
+    def _planner_metadata(self, *, initial: bool = False) -> dict[str, Any]:
+        """Use one observation boundary for both direct and gateway planners."""
+        if self.settings.vision_only:
+            return {"mode": self.runtime.mode, "vision_only": True}
+        meta = dict(self.runtime.metadata())
+        meta.setdefault("mode", self.runtime.mode)
+        if "targets" in meta:
+            meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
+        if not initial and self.runtime.mode == "real":
+            try:
+                elements = self.runtime.ui_elements()
+            except Exception:  # optional accessibility adapter
+                elements = []
+            if elements:
+                meta["ui_elements"] = [
+                    {
+                        "label": str(item.get("label") or item.get("name") or item.get("text") or "")[:80],
+                        "box": item.get("box") or item.get("rect") or item.get("bounds"),
+                    }
+                    for item in elements[:30]
+                    if isinstance(item, dict)
+                ]
+        return meta
+
+    def _planner_history(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self.settings.vision_only:
+            return list(events)
+        # Receipts can reveal file names, window titles or even a simulator's
+        # exact state. A delivered input is not proof of completing the task.
+        return [
+            {k: item[k] for k in ("step", "action", "describe", "ok", "kind") if k in item}
+            for item in events
+        ]
+
+    @property
+    def _use_shortcuts(self) -> bool:
+        return self.settings.local_fast_commands and not self.settings.vision_only
+
     def _get_grounder(self) -> GroundingRefiner:
         if (
             self._grounder is None
-            or self._grounder.anchor_enabled != bool(self.settings.grounding_anchor)
+            or self._grounder.anchor_enabled != (self.settings.grounding_anchor and not self.settings.vision_only)
             or self._grounder.base_url != self.settings.grounder_base_url
             or self._grounder.model != self.settings.grounder_model
             or self._grounder.zoom_crop != bool(self.settings.grounder_zoom_crop)
@@ -517,7 +556,7 @@ class AgentEngine:
             or self._grounder.prefill_graph != bool(self.settings.grounder_prefill_graph)
         ):
             self._grounder = GroundingRefiner(
-                anchor_enabled=bool(self.settings.grounding_anchor),
+                anchor_enabled=(self.settings.grounding_anchor and not self.settings.vision_only),
                 base_url=self.settings.grounder_base_url,
                 model=self.settings.grounder_model,
                 api_key=self.settings.effective_grounder_api_key,
@@ -534,7 +573,7 @@ class AgentEngine:
         override_text: str | None = None,
     ) -> str | None:
         """L0 zero-screenshot deterministic fast path (still runs full safety & audit)."""
-        if not getattr(self.settings, "local_fast_commands", True):
+        if not self._use_shortcuts:
             return None
         target_text = override_text if override_text is not None else session.task
         plans = self._local_router.match(
@@ -582,7 +621,7 @@ class AgentEngine:
 
     async def _try_l0_corrections(self, session: SessionInfo) -> str | None:
         """Intercept mid-session deterministic user corrections (e.g. '上下上下', '左右左右') via L0."""
-        if not session.corrections or not getattr(self.settings, "local_fast_commands", True):
+        if not session.corrections or not self._use_shortcuts:
             return None
         latest = session.corrections[-1]
         if not self._local_router.match(
@@ -706,10 +745,7 @@ class AgentEngine:
         if not gateway.connected:
             await gateway.connect()
 
-        meta = dict(self.runtime.metadata())
-        meta.setdefault("mode", self.runtime.mode)
-        if "targets" in meta:
-            meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
+        meta = self._planner_metadata(initial=True)
 
         profile = (self.settings.gateway_profile or "auto").strip()
         has_pending_audio = bool(self._pending_audio)
@@ -854,24 +890,7 @@ class AgentEngine:
                     capture_ms = round((time.perf_counter() - t_cap0) * 1000.0, 2)
                     cap_ts_ms = max(now_ms(), last_action_done_ms + 1)
 
-                    meta = dict(self.runtime.metadata())
-                    meta.setdefault("mode", self.runtime.mode)
-                    if "targets" in meta:
-                        meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
-                    if self.runtime.mode == "real":
-                        try:
-                            elements = self.runtime.ui_elements() if hasattr(self.runtime, "ui_elements") else []
-                        except Exception:  # noqa: BLE001
-                            elements = []
-                        if elements:
-                            meta["ui_elements"] = [
-                                {
-                                    "label": str(item.get("label") or item.get("name") or item.get("text") or "")[:80],
-                                    "box": item.get("box") or item.get("rect") or item.get("bounds"),
-                                }
-                                for item in elements[:30]
-                                if isinstance(item, dict)
-                            ]
+                    meta = self._planner_metadata()
 
                     obs_seq, _, raw_jpeg = await gateway.send_frame(
                         frame,
@@ -899,7 +918,7 @@ class AgentEngine:
                         obs_seq=obs_seq,
                         step=session.step + 1,
                         include_prev=self.settings.temporal_context,
-                        history=list(session.history[-18:]),
+                        history=self._planner_history(session.history[-18:]),
                         user_messages=corrections,
                         memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
                         metadata=meta,
@@ -938,7 +957,7 @@ class AgentEngine:
                 if turn_outcome == "guidance":
                     # Intercept deterministic mid-session guidance (e.g. "上下上下", "左右左右")
                     # on L0 before forwarding it to the VLM gateway.
-                    if session.corrections and getattr(self.settings, "local_fast_commands", True) and self._local_router.match(
+                    if session.corrections and self._use_shortcuts and self._local_router.match(
                         session.corrections[-1],
                         screen_size=self.runtime.size,
                         runtime_mode=self.runtime.mode,
@@ -1005,6 +1024,7 @@ class AgentEngine:
                 self._phys_mouse_seq = self._safe_physical_mouse_seq()
         got_first_event = False
         outcome = "continue"
+        first_step = session.step
         pending_stop_turn = False
         last_event_at = time.monotonic()
         reconnect_attempts = 0
@@ -1156,6 +1176,10 @@ class AgentEngine:
                 if action_id and action_id in executed_action_ids:
                     # Idempotency on reconnect/replay (openskydive.actions.v2 §2.3).
                     continue
+                if self.settings.vision_only and session.step > first_step:
+                    # A second proposal must use an observation after the input.
+                    await gateway.cancel_turn(turn_id, reason="fresh_observation")
+                    return "continue"
                 norm_action = ev.get("action")
                 pixel_action = action_norm1000_to_pixel(norm_action, *self.runtime.size)
                 if (
@@ -1243,26 +1267,9 @@ class AgentEngine:
             prev_screen = self._prev_frame if self.settings.temporal_context else None
             self._prev_frame = frame
             self._pre_action_frame = frame
-            meta = dict(self.runtime.metadata())
-            meta.setdefault("mode", self.runtime.mode)
-            if "targets" in meta:
-                meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
-            if self.runtime.mode == "real":
-                try:
-                    elements = self.runtime.ui_elements() if hasattr(self.runtime, "ui_elements") else []
-                except Exception:  # noqa: BLE001
-                    elements = []
-                if elements:
-                    meta["ui_elements"] = [
-                        {
-                            "label": str(item.get("label") or item.get("name") or item.get("text") or "")[:80],
-                            "box": item.get("box") or item.get("rect") or item.get("bounds"),
-                        }
-                        for item in elements[:30]
-                        if isinstance(item, dict)
-                    ]
+            meta = self._planner_metadata()
             # Attach the latest L1 streaming analysis (diff/keyframe/UI-ready + watcher decision).
-            if callable(self.stream_provider):
+            if not self.settings.vision_only and callable(self.stream_provider):
                 try:
                     analysis = self.stream_provider()
                     if analysis is not None:
@@ -1275,7 +1282,7 @@ class AgentEngine:
                 step=session.step + 1,
                 screen=frame,
                 screen_size=self.runtime.size,
-                history=list(session.history),
+                history=self._planner_history(session.history),
                 corrections=list(session.corrections),
                 instructions=self.settings.custom_instructions,
                 memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
@@ -1325,7 +1332,7 @@ class AgentEngine:
                 if actual.get("fallback") or actual.get("used_tier") != tier_info.get("tier"):
                     self.last_tier = actual
                     await self._emit("tier_result", actual)
-            if outcome == "continue" and session.step > step_before_turn:
+            if (outcome == "continue" or (self.settings.vision_only and outcome == "replan")) and session.step > step_before_turn:
                 await self._settle_observation(session)
             if outcome in {"done", "stopped", "error"}:
                 return outcome
@@ -1677,7 +1684,7 @@ class AgentEngine:
                 turn_id=gateway_turn_id,
                 action_id=gateway_action_id,
                 ok=ok,
-                detail=detail,
+                detail="" if self.settings.vision_only else detail,
                 latency_ms=latency_ms,
                 denied=denied,
                 blocked=blocked,
@@ -1744,6 +1751,8 @@ class AgentEngine:
     ) -> str:
         # A single model response or gateway turn can contain multiple plans.
         if self._interrupted(session, ctx) or session.step >= self.settings.max_steps:
+            return "replan"
+        if self.settings.vision_only and ctx is not None and session.step >= ctx.step:
             return "replan"
         action = plan.action
         canonical_action = norm_action
@@ -1889,7 +1898,7 @@ class AgentEngine:
         grounder = self._get_grounder()
         if grounder.anchor_enabled or grounder.has_visual_grounder:
             try:
-                rt_meta = self.runtime.metadata()
+                rt_meta = None if self.settings.vision_only else self.runtime.metadata()
             except Exception:  # noqa: BLE001
                 rt_meta = None
             if isinstance(rt_meta, dict) and grounder.anchor_enabled:
@@ -1942,7 +1951,7 @@ class AgentEngine:
             task=session.task,
             point_context=point_ctx,
             screen_size=self.runtime.size,
-            recent_history=session.history[-6:],
+            recent_history=self._planner_history(session.history[-6:]),
             active_window=active_window,
         )
         safety_summary = {

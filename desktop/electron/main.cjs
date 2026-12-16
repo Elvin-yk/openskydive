@@ -8,6 +8,7 @@ const { spawn } = require("node:child_process");
 const {
   app,
   BrowserWindow,
+  dialog,
   Menu,
   Tray,
   globalShortcut,
@@ -23,10 +24,11 @@ const DAEMON_PORT = Number(process.env.OPENSKYDIVE_DAEMON_PORT || 9998);
 const DAEMON_HTTP = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
 const DAEMON_WS = `ws://${DAEMON_HOST}:${DAEMON_PORT}/ws`;
 const RUN_MODE = (process.env.OPENSKYDIVE_MODE || "real").toLowerCase();
-const GATEWAY_URL = process.env.OPENSKYDIVE_GATEWAY_URL || "";
+const VISION_ONLY = RUN_MODE !== "demo" && process.env.OPENSKYDIVE_VISION_ONLY === "1";
+const GATEWAY_URL = RUN_MODE === "demo" ? "" : process.env.OPENSKYDIVE_GATEWAY_URL || "";
 const GATEWAY_TOKEN = process.env.OPENSKYDIVE_GATEWAY_TOKEN || "";
 const REALTIME_MODE = (process.env.OPENSKYDIVE_REALTIME || "0") === "1";
-const EMBEDDED_PROVIDER = process.env.OPENSKYDIVE_PROVIDER || "";
+const EMBEDDED_PROVIDER = RUN_MODE === "demo" ? "mock" : process.env.OPENSKYDIVE_PROVIDER || "";
 const AUTO_SPAWN = (process.env.OPENSKYDIVE_AUTO_SPAWN || "1") !== "0";
 const VITE_DEV_URL = process.env.VITE_DEV_SERVER_URL || "";
 
@@ -239,8 +241,24 @@ function resolvePythonExecutable() {
 function checkDaemonHealth() {
   return new Promise((resolve) => {
     const req = http.get(`${DAEMON_HTTP}/api/health`, { timeout: 1200 }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
+      let data = "";
+      res.setEncoding("utf8");
+      res.on("data", (s) => { if (data.length < 4096) data += s; });
+      res.on("error", () => resolve(false));
+      res.on("end", () => {
+        try {
+          const info = JSON.parse(data);
+          if (res.statusCode !== 200 || info.ok !== true) return resolve(false);
+          // Never attach a sandbox HUD to an existing real-desktop daemon.
+          const expected = RUN_MODE === "demo" ? "virtual" : RUN_MODE;
+          if (info.runtime !== expected || (VISION_ONLY && !info.vision_only)) {
+            return resolve("incompatible");
+          }
+          resolve(true);
+        } catch {
+          resolve(false);
+        }
+      });
     });
     req.on("error", () => resolve(false));
     req.on("timeout", () => {
@@ -251,11 +269,17 @@ function checkDaemonHealth() {
 }
 
 async function ensureDaemonRunning() {
-  if (await checkDaemonHealth()) {
-    return;
+  if (!["demo", "virtual", "real", "browser"].includes(RUN_MODE)) {
+    throw new Error("Unknown OPENSKYDIVE_MODE. Choose demo, virtual, browser or real.");
   }
+  const health = await checkDaemonHealth();
+  if (health === "incompatible") throw new Error("客户端已在另一种模式运行。请先退出旧客户端，或改用其他 OPENSKYDIVE_DAEMON_PORT。");
+  if (health === true) return;
   if (!AUTO_SPAWN) {
-    return;
+    throw new Error("未连接到指定的本地服务。请检查运行模式和端口。");
+  }
+  if (RUN_MODE === "browser") {
+    throw new Error("请先启动带有 --browser 参数的客户端服务。");
   }
   const repoRoot = path.resolve(__dirname, "..", "..");
   const py = resolvePythonExecutable();
@@ -270,7 +294,10 @@ async function ensureDaemonRunning() {
   ];
   if (RUN_MODE === "demo") {
     args.push("--demo");
+  } else if (RUN_MODE === "virtual") {
+    args.push("--virtual");
   }
+  if (VISION_ONLY) args.push("--vision-only");
   if (REALTIME_MODE) {
     args.push("--realtime");
   }
@@ -286,7 +313,10 @@ async function ensureDaemonRunning() {
   }
 
   const childEnv = { ...process.env, PYTHONUTF8: "1" };
-  if (GATEWAY_TOKEN) {
+  if (RUN_MODE === "demo") {
+    delete childEnv.OPENSKYDIVE_GATEWAY_URL;
+    delete childEnv.OPENSKYDIVE_GATEWAY_TOKEN;
+  } else if (GATEWAY_TOKEN) {
     childEnv.OPENSKYDIVE_GATEWAY_TOKEN = GATEWAY_TOKEN;
   }
 
@@ -318,21 +348,17 @@ async function ensureDaemonRunning() {
     }
   });
 
-  for (let i = 0; i < 40; i += 1) {
-    if (exitedEarly) {
-      return;
-    }
-    if (await checkDaemonHealth()) {
-      return;
-    }
+  for (let i = 0; i < 75 && !exitedEarly; i += 1) {
+    if ((await checkDaemonHealth()) === true) return;
     await new Promise((r) => setTimeout(r, 200));
   }
+  throw new Error("无法启动本地服务。请检查 Python 环境、端口和运行模式。");
 }
 
 function hardenWebContents(win, allowedOrigin) {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (ev, url) => {
-    if (!url.startsWith(allowedOrigin)) {
+    if (new URL(url).origin !== new URL(allowedOrigin).origin) {
       ev.preventDefault();
     }
   });
@@ -916,8 +942,14 @@ if (!gotLock) {
     setupIpc();
     const baseUrl = await startDistStaticServer();
     console.log(`[openskydive] UI server ready at ${baseUrl}`);
-    await ensureDaemonRunning();
-    createOverlayWindow(baseUrl);
+    try {
+      await ensureDaemonRunning();
+    } catch (error) {
+      dialog.showErrorBox("OpenSkydive", error.message);
+      app.quit();
+      return;
+    }
+    if (RUN_MODE === "real") createOverlayWindow(baseUrl);
     createHudWindow(baseUrl);
     createSystemTray();
     registerShortcuts();

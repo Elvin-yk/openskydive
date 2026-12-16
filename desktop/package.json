@@ -10,6 +10,8 @@
     "dev": "concurrently -k \"npm run dev:web\" \"wait-on http://127.0.0.1:5173/hud.html && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "dev:demo": "concurrently -k \"npm run dev:web\" \"wait-on http://127.0.0.1:5173/hud.html && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 OPENSKYDIVE_MODE=demo electron .\"",
     "start": "npm run build:web && electron .",
+    "start:virtual": "npm run build:web && cross-env OPENSKYDIVE_MODE=virtual OPENSKYDIVE_VISION_ONLY=1 electron .",
+    "start:vision": "npm run build:web && cross-env OPENSKYDIVE_MODE=real OPENSKYDIVE_VISION_ONLY=1 electron .",
     "start:demo": "npm run build:web && cross-env OPENSKYDIVE_MODE=demo electron .",
     "typecheck": "tsc --noEmit"
   },

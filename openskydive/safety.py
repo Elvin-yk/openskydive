@@ -162,7 +162,8 @@ class Verdict:
 class SafetyPolicy:
     """Risk classifier implementing the three confirmation policies."""
 
-    def __init__(self, policy: str = "balanced") -> None:
+    def __init__(self, policy: str = "balanced", *, vision_only: bool = False) -> None:
+        self.vision_only = vision_only
         self.policy = policy if policy in {"strict", "balanced", "permissive", "guide"} else "balanced"
 
     def assess(
@@ -182,6 +183,11 @@ class SafetyPolicy:
                     f"Blocked in read-only Guide mode: '{t}' cannot send desktop input.",
                 )
             return Verdict("allow")
+        if t == "open_app":
+            if self.vision_only:
+                return Verdict("block", "vision_only", "Use visible controls and keyboard input to open a target.")
+            if self.policy == "strict":
+                return Verdict("confirm", "strict", "Confirm opening this app, folder or link.")
         if t in NEVER_ASK:
             return Verdict("allow")
 
@@ -281,7 +287,7 @@ class SafetyPolicy:
     @staticmethod
     def summary(policy: str) -> str:
         return {
-            "strict": "Ask before every click, drag, keystroke and typed action.",
+            "strict": "Ask before opening an app, clicking, dragging, pressing keys or typing.",
             "balanced": "Ask before sending, deleting, paying and system-changing actions; block catastrophic commands.",
             "permissive": "Ask only before destructive and financial actions; block catastrophic commands.",
         }.get(policy, "")

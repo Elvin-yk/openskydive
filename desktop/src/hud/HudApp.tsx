@@ -836,6 +836,7 @@ export function HudApp() {
     }
   })();
 
+  const surface = status?.runtime === "virtual" ? "模拟桌面" : status?.runtime === "browser" ? "隔离网页" : "真实桌面";
   const stateLabel = !connected
     ? "正在连接..."
     : micOn
@@ -881,10 +882,14 @@ export function HudApp() {
           <div className="pop-header">
             <span className={`pop-dot ${orbMood}`} />
             <span className="pop-status" title={stateLabel}>
-              {stateLabel}
+              {connected && status ? surface + (settings?.vision_only ? " · 纯视觉 · " : " · ") : ""}{stateLabel}
             </span>
             <span className="pop-spacer" />
 
+            {status && status.runtime !== "real" && window.skydiveShell && (
+              <button className="pop-pill" type="button" onClick={() => window.skydiveShell?.openInspector()}
+                      title="打开本地控制台查看画面">画面</button>
+            )}
             {status?.active && engineState === "paused" && (
               <button
                 type="button"

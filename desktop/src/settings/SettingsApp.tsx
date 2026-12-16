@@ -53,6 +53,7 @@ export function SettingsApp() {
   const [focusGuardWindows, setFocusGuardWindows] = useState("");
   const [autoOverlay, setAutoOverlay] = useState(true);
   const [recordTrajectory, setRecordTrajectory] = useState(false);
+  const [visionOnly, setVisionOnly] = useState(false);
   const [localFastCommands, setLocalFastCommands] = useState(true);
   const [useGateway, setUseGateway] = useState(false);
   const [gatewayUrl, setGatewayUrl] = useState("");
@@ -108,6 +109,7 @@ export function SettingsApp() {
     setFocusGuardWindows(s.focus_guard_windows || "");
     setAutoOverlay(s.auto_overlay !== false);
     setRecordTrajectory(Boolean(s.record_trajectory));
+    setVisionOnly(s.vision_only === true);
     setLocalFastCommands(s.local_fast_commands !== false);
     setUseGateway(Boolean(s.gateway_url));
     setGatewayUrl(s.gateway_url || "");
@@ -239,6 +241,7 @@ export function SettingsApp() {
         focus_guard_windows: focusGuardWindows.trim(),
         auto_overlay: autoOverlay,
         record_trajectory: recordTrajectory,
+        vision_only: visionOnly,
         local_fast_commands: localFastCommands,
         gateway_url: useGateway ? gatewayUrl.trim() : "",
         gateway_profile: gatewayProfile || "auto",
@@ -682,6 +685,15 @@ export function SettingsApp() {
                     <label className="st-toggle">
                       <input
                         type="checkbox"
+                        checked={visionOnly}
+                        onChange={(e) => setVisionOnly(e.target.checked)}
+                      />
+                      <span>纯视觉控制（只看画面，关闭系统启动、控件标签和本地快指令）</span>
+                    </label>
+                    <label className="st-toggle">
+                      <input
+                        type="checkbox"
+                        disabled={visionOnly}
                         checked={localFastCommands}
                         onChange={(e) => setLocalFastCommands(e.target.checked)}
                       />

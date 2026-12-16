@@ -732,7 +732,9 @@ function renderSettingsForm(fill = true) {
   $("set-stream-actions").checked = s.stream_actions !== false;
   $("set-memory").checked = s.memory_enabled !== false;
   $("set-takeover").checked = s.takeover_guard !== false;
-  if ($("set-local-fast")) $("set-local-fast").checked = s.local_fast_commands !== false;
+  $("set-vision-only").checked = s.vision_only === true;
+  $("set-local-fast").checked = s.local_fast_commands !== false;
+  $("set-local-fast").disabled = $("set-vision-only").checked;
   $("set-temporal").checked = s.temporal_context === true;
 
   renderMemories();
@@ -819,7 +821,8 @@ async function saveSettings() {
     stream_actions: $("set-stream-actions").checked,
     memory_enabled: $("set-memory").checked,
     takeover_guard: $("set-takeover").checked,
-    local_fast_commands: $("set-local-fast") ? $("set-local-fast").checked : true,
+    vision_only: $("set-vision-only").checked,
+    local_fast_commands: $("set-local-fast").checked,
     temporal_context: $("set-temporal").checked,
   };
   if (!gwUrl && $("set-provider").value) {
@@ -1183,6 +1186,9 @@ function bindEvents() {
   $("settings-cancel").addEventListener("click", closeSettings);
   $("settings-save").addEventListener("click", saveSettings);
   if ($("gateway-test-btn")) $("gateway-test-btn").addEventListener("click", testGateway);
+  $("set-vision-only").addEventListener("change", () => {
+    $("set-local-fast").disabled = $("set-vision-only").checked;
+  });
   $("set-connection").addEventListener("change", updateConnection);
   $("set-provider").addEventListener("change", selectProtocol);
   $("provider-test-btn").addEventListener("click", testProvider);

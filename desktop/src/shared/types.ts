@@ -22,7 +22,7 @@ export interface SkydiveShellBridge {
     recording: boolean;
     micOn: boolean;
     pinned: boolean;
-    runtime: "real" | "virtual";
+    runtime: "real" | "virtual" | "browser";
   }) => void;
   openSettings: () => void;
   closeSettings: () => void;
@@ -73,7 +73,7 @@ export interface DaemonStatus {
   task: string | null;
   step: number;
   stop_reason: string | null;
-  runtime: "real" | "virtual";
+  runtime: "real" | "virtual" | "browser";
   screen: [number, number];
   provider?: string;
   model?: string;
@@ -110,6 +110,7 @@ export interface ClientSettings {
   gateway_url: string;
   has_gateway_token: boolean;
   gateway_profile: string;
+  vision_only?: boolean;
   local_fast_commands?: boolean;
   policy: "strict" | "balanced" | "permissive" | "guide";
   auto_overlay: boolean;
@@ -179,7 +180,7 @@ export interface AutoOverlayEvent {
 export interface OverlayEventMessage {
   kind: "auto_overlay" | "annotation" | "clear" | "state";
   state?: EngineState;
-  runtime?: "real" | "virtual";
+  runtime?: "real" | "virtual" | "browser";
   screen?: [number, number];
   item?: AutoOverlayEvent;
   annotation?: Record<string, unknown>;

@@ -1,6 +1,13 @@
 # OpenSkydive
 
-**Open-source real-time voice & vision desktop agent** — speak naturally, watch it operate your computer with live screen overlays, interrupt or steer mid-task at any time, and stay protected by an always-on two-tier safety layer.
+**Control a computer from a floating command bar.** Type a task, watch the result,
+and correct the agent while it works. Run the same control loop on a simulated
+desktop, an isolated browser page or your own screen. Choose a local GPU worker,
+a team gateway or a vision API.
+
+**Developer preview from source** · [中文快速验证](#开发者快速验证) ·
+[Run the orb](#run-the-floating-orb) · [Local GPU](docs/QWEN_STREAM.md) ·
+[Model connections](QUICKSTART.md#choose-a-model-connection)
 
 [![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
@@ -10,6 +17,76 @@
 [![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat&logo=github)](https://github.com/wr-web/openskydive/stargazers)
 
 > Independent open-source project inspired by OpenAI's Skydive. Not affiliated with, endorsed by, or sponsored by OpenAI.
+
+## Run the floating orb
+
+Start with Python 3.10+ and a current Node.js LTS. Run these commands from
+a shell with your Python environment activated. The desktop client can also
+find a virtual environment named `.venv` at the repository root.
+
+```bash
+git clone https://github.com/wr-web/openskydive.git
+cd openskydive
+python -m pip install -e .
+npm --prefix desktop ci
+npm --prefix desktop run start:demo
+```
+
+Click the orb, enter `Write a note: hello` and press Enter. Click **画面** to
+inspect the simulated screen. The demo uses a scripted planner with no API key.
+Quit from the tray before switching targets. Hiding the orb leaves its service running.
+
+| Run from the repository root | Screen | Decision maker |
+| --- | --- | --- |
+| `npm --prefix desktop run start:demo` | Simulated apps | Offline script for checking the interface |
+| `npm --prefix desktop run start:virtual` | Simulated apps | Your chosen vision model, with pixel-only planning enabled |
+| `npm --prefix desktop run start:vision` | Your computer | Your chosen vision model, with pixel-only planning enabled |
+| `npm --prefix desktop start` | Your computer | Saved settings, including optional local shortcuts |
+
+In **Settings → 网关与模型**, choose a direct vision API or enter a gateway
+address such as `127.0.0.1:8780`. Test the connection and save. Local inference
+uses a [separate GPU process](docs/QWEN_STREAM.md). A successful model list
+request only confirms connectivity. The selected model must accept images.
+The demo discards connection changes on exit.
+
+Press **Ctrl/Cmd + Shift + Space** to toggle text input. Submit another
+instruction mid-task to steer it. **Ctrl/Cmd + Shift + X** requests an emergency
+stop. Before testing your real desktop, choose **Guide** for visual suggestions
+or **Strict** to review clicks, typing and keys. A remote model receives your
+screenshots and task. Close private windows first. Typed credentials and
+session history can persist on disk. Prefer environment variables for secrets.
+
+## 开发者快速验证
+
+在仓库根目录按上面命令安装。第一次建议用 `npm --prefix desktop run start:virtual`。
+打开悬浮球，点击齿轮配置支持图像的模型或推理网关。确认状态栏显示「模拟桌面 · 纯视觉」，点「画面」查看执行结果。
+可以先试 `Open Notes`，再试 `Open Files and select expenses.csv`。
+检查是否点对目标、操作后是否停下，以及有没有多余输入。小模型仍可能漏点、点错或提前结束。
+
+从托盘退出客户端，再用 `npm --prefix desktop run start:vision` 测试真实桌面。
+画面会发给已配置的推理服务。请先关掉隐私窗口，选择只读指导或严格确认。
+纯视觉模式关闭系统启动接口、控件标签和本地快指令，保留焦点保护和本机安全检查。
+需要验证系统快捷执行时，关闭纯视觉并启用本地快指令。
+`start:demo` 使用内置脚本，不能用它衡量模型正确率。
+
+### Compare the same model across screens
+
+With a gateway already running, use one of the following from the repository
+root. Stop the previous console before starting the next one.
+
+```bash
+python -m openskydive serve --virtual --vision-only --gateway-url 127.0.0.1:8780 --realtime --max-steps 10
+python -m pip install -e ".[browser]"
+python -m openskydive serve --browser https://example.org --vision-only --gateway-url 127.0.0.1:8780 --realtime --max-steps 10
+```
+
+The isolated page uses a fresh browser profile and stays on the initial
+origin. It needs a local Edge, Chrome or Chromium installation.
+`--vision-only` sends screenshots, the task, user preferences and action
+history with delivery status. The client removes hidden window state, UI
+element boxes and descriptive execution receipts from the planner's input.
+Each input requires a new observation before the next decision. Local safety
+checks still run. The independent `--policy` setting controls confirmation.
 
 ## Demo
 
@@ -25,12 +102,12 @@ OpenSkydive separates the **thin desktop client** (floating orb HUD + capture + 
 flowchart LR
     subgraph Client["Thin Desktop Client (Windows first-class, macOS/Linux best-effort)"]
         HUD["Electron Floating Orb HUD<br/>Ctrl+Shift+V Free-Speech · Ctrl+Shift+Space<br/>Click-Through Overlay · Settings"]
-        Daemon["Local Daemon (openskydive/server.py)<br/>DXGI 4K Capture (dxcam / mss) · BOX Resize<br/>L0 Local Bypass · Win32 SendInput · Focus/Takeover Guard<br/>Two-Tier Safety · SQLite (WAL)"]
+        Daemon["Local Daemon (openskydive/server.py)<br/>DXGI 4K Capture (dxcam / mss) · BOX Resize<br/>Optional Local Shortcuts · Win32 SendInput · Focus/Takeover Guard<br/>Two-Tier Safety · SQLite (WAL)"]
     end
 
     subgraph Gateway["Inference Gateway (openskydive gateway)"]
         ASR["Local CPU Streaming ASR (0 VRAM)<br/>sherpa-onnx SenseVoice-Small / Paraformer<br/>+ Silero VAD (/gateway/v1/audio/stream)"]
-        Adapters["Realtime VLM Adapters (/gateway/v1/ws)<br/>SGLang (Qwen3-VL / UI-TARS-1.5, XGrammar)<br/>vLLM Local Omni · OpenAI / Anthropic / Gemini"]
+        Adapters["Realtime VLM Adapters (/gateway/v1/ws)<br/>Qwen3.5 / Holo visual stream<br/>SGLang (Qwen3-VL / UI-TARS-1.5, XGrammar)<br/>vLLM Local Omni · OpenAI / Anthropic / Gemini"]
     end
 
     HUD <-->|"WS /ws + /ws/audio (16kHz PCM16)"| Daemon
@@ -42,21 +119,18 @@ flowchart LR
 - **Electron Floating Orb HUD & Native Overlay (`desktop/`)**:
   - Always-on-top floating orb (`Ctrl+Shift+V` continuous voice, `Ctrl+Shift+Space` text input, `Ctrl+Shift+X` emergency stop), click-through annotation overlay, standalone settings window, and capture-protected windows (`setContentProtection`) with automatic click-through passthrough.
   - Client only needs a single **Gateway URL** in gateway mode — no client-side API keys required.
-- **Ultra-Fast Screen Capture & Grounding (`openskydive/backends/real.py`, `protocol/vision_v1.py`)**:
-  - Windows **DXGI Desktop Duplication (`dxcam`)** (~8 ms 4K grab) with automatic fallback to `mss` / `ImageGrab`, paired with zero-aliasing **`Image.BOX`** downscaling (~48 ms end-to-end 4K → 1280×720 JPEG).
-  - Existing-window focus (`EnumWindows` + `SetForegroundWindow`) for instant `<15 ms` app switching, plus optional precision grounding / zoom refinement (`openskydive/grounding.py`).
-- **Continuous Free-Speech Voice & Instant Interruption (`openskydive/gateway/streaming_asr.py`, `stt.py`)**:
-  - Local CPU **`sherpa-onnx` SenseVoice-Small (int8) + Silero VAD** (0 GPU VRAM, ~60–100 ms latency) with optional **Streaming Paraformer** or **faster-whisper** fallback.
-  - Supports continuous listening, mid-task voice steering, instant voice emergency stop (`停 / 停下 / 别动 / stop / cancel`), and voice safety confirmation (`发送 / 确认 / 好的 / yes` or `取消 / 不要 / no`).
-- **L0 Bypass + SGLang / vLLM / Cloud VLM Gateway (`openskydive/local_commands.py`, `gateway/`)**:
-  - **L0 zero-screenshot local command bypass**: high-frequency app launches, window focus, scrolling, and shortcuts execute in `<50 ms` with 0 VLM calls.
-  - **SGLang RadixAttention adapter (`sglang_realtime.py`)**: supports **Qwen3-VL** (`norm1000` + XGrammar `json_schema` + 1–4 batched actions + text-only multi-turn memory + repeat-loop/unchanged-screen guard), **UI-TARS-1.5** native parser, and **Compact DSL** models.
-  - Also supports local **vLLM** (`local_realtime.py`), **OpenAI / OpenAI-compatible**, **Anthropic**, **Google Gemini**, and native duplex **Gemini Live / OpenAI Realtime** routes.
-- **Always-On Safety, Guide Mode & Takeover Protection (`safety.py`, `monitor.py`, `agent.py`)**:
-  - Two-tier safety (fast deterministic classifier + optional reasoning monitor), interactive approval modals, **Guide Mode** (read-only visual annotations without mutating desktop state), foreground focus guard, global `Esc Esc` stop, and low-level `WH_MOUSE_LL` physical mouse takeover pause.
-- **Zero-Permission Virtual Demo & Omni-VLA Training (`backends/virtual.py`, `training/`)**:
-  - Built-in 5-app virtual desktop (`openskydive demo`) and benchmark (`openskydive bench`) requiring zero OS permissions or API keys.
-  - Reproducible trajectory recording, distillation, LoRA/QLoRA, and GRPO training pipeline in `training/`.
+- **Screen capture and input**. Windows supports DXGI capture with an optional
+  `dxcam` install, plus `mss` and Pillow fallbacks. The desktop executor handles
+  clicks, double-clicks, dragging, scrolling, keyboard input and application launch.
+- **Streaming inference**. The local Qwen3.5 worker accepts new frames while
+  actions run. It reuses identical image embeddings and can replay bounded
+  CUDA graphs. Changed frames are re-encoded. The one-word policy has a limited
+  action set. Use a full visual planner for free-form writing or long tasks.
+- **Voice and safety**. Optional streaming ASR supports interrupting an active task.
+  The client checks proposals before sending input and supports a separate
+  model for additional risk review. Keep the stop shortcut within reach.
+- **Reproducible experiments**. Use the virtual desktop, opt-in recording and
+  [training tools](training/) to collect example trajectories and compare policies.
 
 ## Quick Start
 
@@ -119,8 +193,7 @@ before enabling real desktop input.
 3. **Launch the Electron Desktop HUD** (auto-spawns the local daemon on `127.0.0.1:9998`):
    ```bash
    cd desktop
-   npm install
-   npm run build:web
+   npm ci
    npm start
    ```
    Open **Settings**, point **Gateway URL** to `127.0.0.1:9999`, and press **`Ctrl+Shift+V`** to start continuous free-speech control.
@@ -159,7 +232,7 @@ openskydive/
     streaming.py                Tile-diff screen monitor, keyframe ring & UI readiness watcher
     server.py                   Local daemon HTTP/WS server + /ws/audio gateway proxy
     store.py                    SQLite (WAL) audit log, sessions, memories & token accounting
-    backends/                   RealRuntime (DXGI/mss + Win32 SendInput/EnumWindows), VirtualDesktop, Overlay
+    backends/                   RealRuntime, VirtualRuntime, BrowserRuntime and overlay
     client/                     GatewayClient (openskydive.gateway.v1 WS uplink/downlink)
     gateway/                    GatewayServer, SGLangRealtimeAdapter, LocalVllmRealtimeAdapter,
                                 OpenAI/Gemini native duplex adapters, sherpa-onnx streaming ASR & Whisper STT
@@ -193,7 +266,9 @@ npm --prefix desktop run build:web
 
 - **OS depth**: Windows is first-class (DXGI capture, `SendInput`, `WH_MOUSE_LL` takeover hook, `EnumWindows` window focus); macOS and Linux real-desktop backends remain best-effort. Windows UIA accessibility-tree actions are not yet integrated.
 - **Media transport**: Local WebSocket JPEG + 16 kHz PCM16 streaming (low latency on LAN/localhost); WebRTC H.264/Opus is planned for WAN remote desktop use.
-- **Small local VLM ceiling**: 4B–7B local VLMs excel at single/short-horizon visual tasks with L0 bypass and batching, but complex multi-window workflows still benefit from stronger cloud planners or a Planner + Grounder split.
+- **Completion checks**. An input can be delivered to a window without achieving
+  the intended goal. Measure the final screen, extra actions and stop behavior
+  separately. Use a small step limit and supervise new models.
 
 ## License
 

@@ -370,7 +370,7 @@ def create_app(
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         route_keys = ("provider", "model", "base_url", "api_key", "api_key_env", "gateway_url",
-                      "gateway_token", "gateway_profile", "l2_base_url", "l2_model", "realtime")
+                      "gateway_token", "gateway_profile", "l2_base_url", "l2_model", "realtime", "vision_only")
         if engine.active and any(getattr(candidate, k) != getattr(settings, k) for k in route_keys):
             return web.json_response({"error": "Stop the current task before changing connections."}, status=409)
         settings.update(patch)
@@ -672,7 +672,10 @@ def create_app(
         return web.Response(body=ctx.latest_frame, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     async def api_health(request: web.Request) -> web.Response:
-        return web.json_response({"ok": True, "version": __version__, "gateway_mode": engine.using_gateway})
+        return web.json_response({
+            "ok": True, "version": __version__, "gateway_mode": engine.using_gateway,
+            "runtime": runtime.mode, "vision_only": settings.vision_only,
+        })
 
     async def api_recording_toggle(request: web.Request) -> web.Response:
         body, err = await _read_json_object(request)

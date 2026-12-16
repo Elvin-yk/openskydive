@@ -4,8 +4,8 @@
 same client, permission checks, takeover and interruption flow as other
 gateways. It receives rendered pixels, the user task, corrections and recent
 actions. There is no DOM, page-specific parser, target list or reward signal.
-The client can still handle simple explicit commands locally. Set
-`local_fast_commands=false` to measure model-only decisions.
+The client can handle simple explicit commands locally. Use `--vision-only`
+to disable those shortcuts, app launch APIs, UI labels and simulator metadata.
 
 ## Start
 
@@ -30,7 +30,7 @@ The client is a separate process and needs no PyTorch installation.
 
 ```bash
 python -m pip install -e ".[browser]"
-python -m openskydive serve --browser https://example.org --gateway-url 127.0.0.1:8780 --realtime --fps 16 --max-steps 12
+python -m openskydive serve --browser https://example.org --vision-only --gateway-url 127.0.0.1:8780 --realtime --fps 16 --max-steps 12
 ```
 
 Use a recent Edge, Chrome or Chromium. Start with **Guide** for annotations

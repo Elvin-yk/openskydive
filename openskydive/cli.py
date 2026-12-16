@@ -46,6 +46,12 @@ def _add_browser_args(p: argparse.ArgumentParser) -> None:
 async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
     if not settings.gateway_url and settings.provider not in DIRECT_PROVIDERS:
         raise ValueError(f"{settings.provider} requires 'openskydive gateway' and a client --gateway-url")
+    if getattr(args, "virtual", False):
+        if args.demo or getattr(args, "browser", None):
+            raise ValueError("--virtual is a separate capture target from --browser and --demo")
+        if settings.provider == "mock" and not settings.gateway_url:
+            raise ValueError("Use --demo for the scripted model. --virtual needs a vision provider or gateway.")
+        return create_runtime("virtual")
     if getattr(args, "browser", None) is None:
         return create_runtime(mode)
     if args.demo or (settings.provider == "mock" and not settings.gateway_url):
@@ -57,11 +63,16 @@ async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
 
 def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
     if args.demo:
+        if getattr(args, "vision_only", False):
+            raise ValueError("Use --virtual --vision-only to test a real model on the simulated desktop.")
+        settings.vision_only = False
         settings.gateway_url = ""
         settings.gateway_token = ""
         settings.l2_base_url = ""
         settings.grounder_base_url = ""
         return
+    if getattr(args, "vision_only", False):
+        settings.vision_only = True
     gateway = getattr(args, "gateway_url", None)
     if gateway:
         settings.gateway_url = gateway
@@ -78,8 +89,14 @@ def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
         raise ValueError("Invalid gateway URL")
 
 
-def _add_client_args(p: argparse.ArgumentParser) -> None:
+def _add_control_args(p: argparse.ArgumentParser) -> None:
     _add_browser_args(p)
+    p.add_argument("--virtual", action="store_true", help="Run the selected model on the isolated simulated desktop")
+    p.add_argument("--vision-only", action="store_true", help="Plan from pixels without shortcuts, UI labels or open_app")
+
+
+def _add_client_args(p: argparse.ArgumentParser) -> None:
+    _add_control_args(p)
     p.add_argument("--gateway-url", help="Inference gateway. Token via OPENSKYDIVE_GATEWAY_TOKEN")
     p.add_argument("--realtime", action="store_true", help="Enable continuous observation with a realtime gateway")
     p.add_argument("--max-steps", type=int, help="Task step budget (1–200)")
@@ -488,7 +505,7 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     from aiohttp import web
     from .server import create_app
 
-    settings = load_settings()
+    settings = Settings() if args.demo else load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     if args.demo:
@@ -522,7 +539,14 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         settings.realtime = True
         settings.temporal_context = True
 
-    mode = "virtual" if args.demo else "real"
+    if args.demo and args.vision_only:
+        print("Use --virtual --vision-only with a vision model instead of --demo.", file=sys.stderr)
+        return 2
+    if args.demo:
+        settings.vision_only = False
+    elif args.vision_only:
+        settings.vision_only = True
+    mode = "virtual" if args.demo or args.virtual else "real"
     try:
         runtime = await _runtime_for(args, settings, mode)
     except Exception as exc:
@@ -659,7 +683,7 @@ def build_parser() -> argparse.ArgumentParser:
     daemon.add_argument("--realtime", action="store_true", help="Enable continuous background frame streaming + realtime audio/interruption mode")
     daemon.add_argument("--record", action="store_true", help="Enable opt-in norm1000 trajectory recording")
     _add_common_provider_args(daemon, gateway=True)
-    _add_browser_args(daemon)
+    _add_control_args(daemon)
 
     version = sub.add_parser("version", help="Print version")
     version.set_defaults(command="version")

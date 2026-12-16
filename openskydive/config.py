@@ -229,6 +229,7 @@ class Settings:
     l2_compact_thought: bool = False  # prepend a short `think:` line in compact mode (Light CoT)
     l2_kv_mode: str = "single"  # "single" (system APC, respects vLLM mm limits) | "stateful" (multi-turn APC) | "auto"
     # L0 fast commands & precision grounding --------------------------------
+    vision_only: bool = False  # pixels + user context, no launch API, label anchors or hidden desktop state
     local_fast_commands: bool = True  # L0 zero-screenshot deterministic bypass (still safety-checked)
     local_macros: bool = False  # opt-in L0 compound real-desktop macros (open app + type text)
     grounding_anchor: bool = True  # local exact-label anchor calibration (annotate + opt-in click)
@@ -293,6 +294,7 @@ class Settings:
         self.l2_compact_thought = _safe_bool(self.l2_compact_thought)
         if not isinstance(self.l2_kv_mode, str) or self.l2_kv_mode not in {"auto", "stateful", "single"}:
             self.l2_kv_mode = "auto"
+        self.vision_only = _safe_bool(self.vision_only)
         self.local_fast_commands = _safe_bool(self.local_fast_commands)
         self.local_macros = _safe_bool(self.local_macros)
         self.grounding_anchor = _safe_bool(self.grounding_anchor)
