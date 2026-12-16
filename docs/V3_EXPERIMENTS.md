@@ -471,8 +471,8 @@ lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路
   - **center≤24px 50/120 (41.7%)**
   - **strict bbox (margin0) 46/120 (38.3%)**
   - median center error **29.6px**，mean **146.3px**
-  - **live 延迟 avg 424.8ms / p50 414.7ms / p95 435.8ms**，峰值显存 **10.29GB**
-  - 相比 524K 单 head live（421.2ms avg / 422.1ms p95），4-head ensemble 仅增加约 **5ms**（共享 backbone 前向），仍在 500ms 预算内。
+  - **live 延迟 avg 430.5ms / p50 417.2ms / p95 456.7ms**，峰值显存 **8.37GB**
+  - 相比 524K 单 head live（421.2ms avg / 422.1ms p95），4-head ensemble 平均延迟仅增加约 **9ms**（共享 backbone 前向），仍在 500ms 预算内；注意本机多次独立 live 复测受系统抖动影响曾出现 avg 463–547ms / p95 897–1071ms 的波动，稳定低延迟仍需静态 system-prompt KV cache 或更强的推理服务封装。
 - 与里程碑对比：
 
 | 版本 | strat120 bbox | center≤24 | strict bbox | median err | live 延迟 avg / p95 | 峰值显存 |
@@ -480,7 +480,7 @@ lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路
 | 生成式 Omni 最佳（旧） | 8/120 (6.7%) | 6/120 (5.0%) | — | — | 250–362ms | — |
 | 旧 v5（262K） | 38/120 (31.7%) | 38/120 (31.7%) | — | 69.5px | 237 / 246ms | 9.98GB |
 | 524K V5 single | 51/120 (42.5%) cached / 49 live | 41 / 39 | 35 | 51.6px | 421 / 422ms | 10.16GB |
-| **524K 4-head ensemble** | **58/120 (48.3%)** | **50/120 (41.7%)** | **46/120 (38.3%)** | **29.6px** | **425 / 436ms** | **10.29GB** |
+| **524K 4-head ensemble** | **58/120 (48.3%)** | **50/120 (41.7%)** | **46/120 (38.3%)** | **29.6px** | **431 / 457ms** | **8.37GB** |
 
 相对旧 v5：bbox **+20 题 / +16.7pp（1.53×）**，center≤24 **+12 题 / +10.0pp**，median error **−57%**，相对生成式最佳约 **7.25× bbox**。验证集（1,380 条）上最终 ensemble bbox **714/1380 (51.7%)**、center 568/1380 (41.2%)、strict 573/1380 (41.5%)、median 32.7px，相比最佳单 head val bbox +5.3pp / center +2.6pp / strict +3.5pp，确认提升不是只在 120 题测试集上偶然发生。
 

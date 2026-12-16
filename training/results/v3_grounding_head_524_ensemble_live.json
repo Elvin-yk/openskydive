@@ -12,11 +12,11 @@
   "center_hit_rate": 0.4167,
   "center_tolerance_px": 24.0,
   "mean_center_err_px": 146.31,
-  "median_center_err_px": 29.58,
-  "avg_latency_ms": 424.8,
-  "p50_latency_ms": 414.7,
-  "p95_latency_ms": 435.8,
-  "max_vram_gb": 10.29,
+  "median_center_err_px": 29.55,
+  "avg_latency_ms": 430.5,
+  "p50_latency_ms": 417.2,
+  "p95_latency_ms": 456.7,
+  "max_vram_gb": 8.37,
   "samples": [
     {
       "id": "groundcua_7-Zip_001f0079a489909e-e1",
@@ -33,16 +33,16 @@
         675
       ],
       "point_norm": [
-        0.925952,
-        0.01541
+        0.925945,
+        0.015442
       ],
-      "pred_point_px": 1185.22,
-      "pred_point_py": 10.4,
+      "pred_point_px": 1185.21,
+      "pred_point_py": 10.42,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": true,
       "center_err_px": 13.22,
-      "latency_ms": 1059.2
+      "latency_ms": 1348.2
     },
     {
       "id": "groundcua_7-Zip_001f0079a489909e-e2",
@@ -59,16 +59,16 @@
         675
       ],
       "point_norm": [
-        0.158176,
-        0.082066
+        0.158151,
+        0.082131
       ],
-      "pred_point_px": 202.47,
-      "pred_point_py": 55.39,
+      "pred_point_px": 202.43,
+      "pred_point_py": 55.44,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 21.8,
-      "latency_ms": 418.3
+      "center_err_px": 21.82,
+      "latency_ms": 415.8
     },
     {
       "id": "groundcua_7-Zip_001f0079a489909e-e3",
@@ -85,16 +85,16 @@
         675
       ],
       "point_norm": [
-        0.446118,
-        0.19264
+        0.44611,
+        0.193045
       ],
-      "pred_point_px": 571.03,
-      "pred_point_py": 130.03,
+      "pred_point_px": 571.02,
+      "pred_point_py": 130.31,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 24.84,
-      "latency_ms": 412.5
+      "center_err_px": 24.93,
+      "latency_ms": 406.7
     },
     {
       "id": "groundcua_7-Zip_001f0079a489909e-e4",
@@ -111,16 +111,16 @@
         675
       ],
       "point_norm": [
-        0.119751,
-        0.540643
+        0.11978,
+        0.540504
       ],
-      "pred_point_px": 153.28,
-      "pred_point_py": 364.93,
+      "pred_point_px": 153.32,
+      "pred_point_py": 364.84,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 215.41,
-      "latency_ms": 418.0
+      "center_err_px": 215.34,
+      "latency_ms": 424.9
     },
     {
       "id": "groundcua_7-Zip_001f0079a489909e-e5",
@@ -137,16 +137,16 @@
         675
       ],
       "point_norm": [
-        0.159469,
-        0.246271
+        0.159449,
+        0.246602
       ],
-      "pred_point_px": 204.12,
-      "pred_point_py": 166.23,
+      "pred_point_px": 204.1,
+      "pred_point_py": 166.46,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 511.51,
-      "latency_ms": 429.8
+      "center_err_px": 511.3,
+      "latency_ms": 417.3
     },
     {
       "id": "groundcua_7-Zip_001f0079a489909e-e6",
@@ -163,16 +163,16 @@
         675
       ],
       "point_norm": [
-        0.358314,
-        0.193778
+        0.358329,
+        0.194031
       ],
-      "pred_point_px": 458.64,
-      "pred_point_py": 130.8,
+      "pred_point_px": 458.66,
+      "pred_point_py": 130.97,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 8.6,
-      "latency_ms": 404.9
+      "center_err_px": 8.72,
+      "latency_ms": 415.8
     },
     {
       "id": "groundcua_7-Zip_001f0079a489909e-e7",
@@ -189,16 +189,16 @@
         675
       ],
       "point_norm": [
-        0.042084,
-        0.046151
+        0.042083,
+        0.046086
       ],
       "pred_point_px": 53.87,
-      "pred_point_py": 31.15,
+      "pred_point_py": 31.11,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
       "center_err_px": 7.38,
-      "latency_ms": 408.9
+      "latency_ms": 399.6
     },
     {
       "id": "groundcua_7-Zip_001f0079a489909e-e8",
@@ -215,16 +215,16 @@
         675
       ],
       "point_norm": [
-        0.159046,
-        0.252986
+        0.159052,
+        0.253269
       ],
-      "pred_point_px": 203.58,
-      "pred_point_py": 170.77,
+      "pred_point_px": 203.59,
+      "pred_point_py": 170.96,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 34.57,
-      "latency_ms": 407.4
+      "center_err_px": 34.42,
+      "latency_ms": 419.2
     },
     {
       "id": "groundcua_7-Zip_05fc17e86cf53fe0-e1",
@@ -241,16 +241,16 @@
         720
       ],
       "point_norm": [
-        0.072066,
-        0.185765
+        0.072107,
+        0.185818
       ],
-      "pred_point_px": 92.24,
-      "pred_point_py": 133.75,
+      "pred_point_px": 92.3,
+      "pred_point_py": 133.79,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
       "center_err_px": 25.65,
-      "latency_ms": 564.6
+      "latency_ms": 588.5
     },
     {
       "id": "groundcua_7-Zip_05fc17e86cf53fe0-e2",
@@ -267,16 +267,16 @@
         720
       ],
       "point_norm": [
-        0.072954,
-        0.07681
+        0.072982,
+        0.076748
       ],
-      "pred_point_px": 93.38,
-      "pred_point_py": 55.3,
+      "pred_point_px": 93.42,
+      "pred_point_py": 55.26,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 13.58,
-      "latency_ms": 421.6
+      "center_err_px": 13.61,
+      "latency_ms": 422.3
     },
     {
       "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e1",
@@ -293,16 +293,16 @@
         800
       ],
       "point_norm": [
-        0.705727,
-        0.014702
+        0.705764,
+        0.014651
       ],
-      "pred_point_px": 903.33,
-      "pred_point_py": 11.76,
+      "pred_point_px": 903.38,
+      "pred_point_py": 11.72,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 818.56,
-      "latency_ms": 571.9
+      "center_err_px": 818.61,
+      "latency_ms": 549.9
     },
     {
       "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e2",
@@ -319,16 +319,16 @@
         800
       ],
       "point_norm": [
-        0.984851,
-        0.084205
+        0.984915,
+        0.08411
       ],
-      "pred_point_px": 1260.61,
-      "pred_point_py": 67.36,
+      "pred_point_px": 1260.69,
+      "pred_point_py": 67.29,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 299.46,
-      "latency_ms": 456.0
+      "center_err_px": 299.53,
+      "latency_ms": 405.6
     },
     {
       "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e3",
@@ -345,16 +345,16 @@
         800
       ],
       "point_norm": [
-        0.108665,
-        0.019806
+        0.108724,
+        0.019921
       ],
-      "pred_point_px": 139.09,
-      "pred_point_py": 15.84,
+      "pred_point_px": 139.17,
+      "pred_point_py": 15.94,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 101.58,
-      "latency_ms": 411.2
+      "center_err_px": 101.55,
+      "latency_ms": 396.4
     },
     {
       "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e4",
@@ -371,16 +371,16 @@
         800
       ],
       "point_norm": [
-        0.983898,
-        0.115695
+        0.983937,
+        0.115696
       ],
-      "pred_point_px": 1259.39,
+      "pred_point_px": 1259.44,
       "pred_point_py": 92.56,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 12.9,
-      "latency_ms": 415.0
+      "center_err_px": 12.95,
+      "latency_ms": 401.0
     },
     {
       "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e5",
@@ -397,16 +397,16 @@
         800
       ],
       "point_norm": [
-        0.01823,
-        0.024965
+        0.018216,
+        0.024993
       ],
-      "pred_point_px": 23.33,
-      "pred_point_py": 19.97,
+      "pred_point_px": 23.32,
+      "pred_point_py": 19.99,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 9.57,
-      "latency_ms": 408.9
+      "center_err_px": 9.59,
+      "latency_ms": 396.6
     },
     {
       "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e6",
@@ -423,16 +423,16 @@
         800
       ],
       "point_norm": [
-        0.921796,
-        0.985927
+        0.92178,
+        0.985895
       ],
-      "pred_point_px": 1179.9,
-      "pred_point_py": 788.74,
+      "pred_point_px": 1179.88,
+      "pred_point_py": 788.72,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 69.42,
-      "latency_ms": 414.9
+      "center_err_px": 69.4,
+      "latency_ms": 407.6
     },
     {
       "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e7",
@@ -449,16 +449,16 @@
         800
       ],
       "point_norm": [
-        0.169878,
-        0.328525
+        0.169834,
+        0.328794
       ],
-      "pred_point_px": 217.44,
-      "pred_point_py": 262.82,
+      "pred_point_px": 217.39,
+      "pred_point_py": 263.04,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 86.93,
-      "latency_ms": 431.7
+      "center_err_px": 87.12,
+      "latency_ms": 409.1
     },
     {
       "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e8",
@@ -475,16 +475,16 @@
         800
       ],
       "point_norm": [
-        0.016002,
-        0.318385
+        0.016023,
+        0.318303
       ],
-      "pred_point_px": 20.48,
-      "pred_point_py": 254.71,
+      "pred_point_px": 20.51,
+      "pred_point_py": 254.64,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 57.24,
-      "latency_ms": 414.8
+      "center_err_px": 57.18,
+      "latency_ms": 399.7
     },
     {
       "id": "groundcua_Arduino_IDE_107bbd3e4c449911-e1",
@@ -501,16 +501,16 @@
         800
       ],
       "point_norm": [
-        0.736237,
-        0.982437
+        0.73614,
+        0.982468
       ],
-      "pred_point_px": 942.38,
-      "pred_point_py": 785.95,
+      "pred_point_px": 942.26,
+      "pred_point_py": 785.97,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 110.26,
-      "latency_ms": 408.6
+      "center_err_px": 110.38,
+      "latency_ms": 403.1
     },
     {
       "id": "groundcua_Arduino_IDE_107bbd3e4c449911-e2",
@@ -527,16 +527,16 @@
         800
       ],
       "point_norm": [
-        0.016507,
-        0.02332
+        0.016524,
+        0.023343
       ],
-      "pred_point_px": 21.13,
-      "pred_point_py": 18.66,
+      "pred_point_px": 21.15,
+      "pred_point_py": 18.67,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 2.32,
-      "latency_ms": 409.5
+      "center_err_px": 2.35,
+      "latency_ms": 408.9
     },
     {
       "id": "groundcua_Bash_0467319dff2eec36-e1",
@@ -553,16 +553,16 @@
         809
       ],
       "point_norm": [
-        0.98872,
-        0.527785
+        0.98871,
+        0.527786
       ],
-      "pred_point_px": 1265.56,
+      "pred_point_px": 1265.55,
       "pred_point_py": 426.98,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 12.48,
-      "latency_ms": 410.6
+      "center_err_px": 12.49,
+      "latency_ms": 421.5
     },
     {
       "id": "groundcua_Bash_0467319dff2eec36-e2",
@@ -579,16 +579,16 @@
         809
       ],
       "point_norm": [
-        0.390344,
-        0.122791
+        0.390329,
+        0.122624
       ],
-      "pred_point_px": 499.64,
-      "pred_point_py": 99.34,
+      "pred_point_px": 499.62,
+      "pred_point_py": 99.2,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 223.06,
-      "latency_ms": 409.8
+      "center_err_px": 223.05,
+      "latency_ms": 412.8
     },
     {
       "id": "groundcua_Bash_0467319dff2eec36-e3",
@@ -605,16 +605,16 @@
         809
       ],
       "point_norm": [
-        0.235749,
-        0.066704
+        0.235773,
+        0.066893
       ],
-      "pred_point_px": 301.76,
-      "pred_point_py": 53.96,
+      "pred_point_px": 301.79,
+      "pred_point_py": 54.12,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 21.81,
-      "latency_ms": 415.4
+      "center_err_px": 21.82,
+      "latency_ms": 406.0
     },
     {
       "id": "groundcua_Bash_0467319dff2eec36-e4",
@@ -631,16 +631,16 @@
         809
       ],
       "point_norm": [
-        0.390282,
-        0.120191
+        0.390314,
+        0.120238
       ],
-      "pred_point_px": 499.56,
-      "pred_point_py": 97.23,
+      "pred_point_px": 499.6,
+      "pred_point_py": 97.27,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 25.59,
-      "latency_ms": 422.0
+      "center_err_px": 25.64,
+      "latency_ms": 391.0
     },
     {
       "id": "groundcua_Bash_0467319dff2eec36-e5",
@@ -657,16 +657,16 @@
         809
       ],
       "point_norm": [
-        0.866551,
-        0.022253
+        0.866518,
+        0.022327
       ],
-      "pred_point_px": 1109.19,
-      "pred_point_py": 18.0,
+      "pred_point_px": 1109.14,
+      "pred_point_py": 18.06,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 1.41,
-      "latency_ms": 411.3
+      "center_err_px": 1.43,
+      "latency_ms": 396.1
     },
     {
       "id": "groundcua_Bash_0467319dff2eec36-e6",
@@ -683,16 +683,16 @@
         809
       ],
       "point_norm": [
-        0.390608,
-        0.12229
+        0.390616,
+        0.12232
       ],
-      "pred_point_px": 499.98,
-      "pred_point_py": 98.93,
+      "pred_point_px": 499.99,
+      "pred_point_py": 98.96,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 5.46,
-      "latency_ms": 415.1
+      "center_err_px": 5.48,
+      "latency_ms": 419.5
     },
     {
       "id": "groundcua_Bash_0467319dff2eec36-e7",
@@ -709,16 +709,16 @@
         809
       ],
       "point_norm": [
-        0.92382,
-        0.018394
+        0.923824,
+        0.018388
       ],
-      "pred_point_px": 1182.49,
+      "pred_point_px": 1182.5,
       "pred_point_py": 14.88,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
       "center_err_px": 9.38,
-      "latency_ms": 416.2
+      "latency_ms": 398.8
     },
     {
       "id": "groundcua_Bash_0467319dff2eec36-e8",
@@ -735,16 +735,16 @@
         809
       ],
       "point_norm": [
-        0.295807,
-        0.12591
+        0.295798,
+        0.125441
       ],
-      "pred_point_px": 378.63,
-      "pred_point_py": 101.86,
+      "pred_point_px": 378.62,
+      "pred_point_py": 101.48,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 211.34,
-      "latency_ms": 412.3
+      "center_err_px": 211.31,
+      "latency_ms": 430.5
     },
     {
       "id": "groundcua_Bash_0c257302360ea656-e1",
@@ -761,16 +761,16 @@
         544
       ],
       "point_norm": [
-        0.218275,
-        0.09158
+        0.218241,
+        0.091549
       ],
-      "pred_point_px": 279.39,
-      "pred_point_py": 49.82,
+      "pred_point_px": 279.35,
+      "pred_point_py": 49.8,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 124.4,
-      "latency_ms": 522.2
+      "center_err_px": 124.36,
+      "latency_ms": 566.9
     },
     {
       "id": "groundcua_Bash_0c257302360ea656-e2",
@@ -787,16 +787,16 @@
         544
       ],
       "point_norm": [
-        0.244963,
-        0.14654
+        0.24498,
+        0.146651
       ],
-      "pred_point_px": 313.55,
-      "pred_point_py": 79.72,
+      "pred_point_px": 313.57,
+      "pred_point_py": 79.78,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 107.59,
-      "latency_ms": 411.3
+      "center_err_px": 107.61,
+      "latency_ms": 404.8
     },
     {
       "id": "groundcua_Blender_004a500e7faac935-e1",
@@ -813,16 +813,16 @@
         832
       ],
       "point_norm": [
-        0.361145,
-        0.075877
+        0.36111,
+        0.075768
       ],
-      "pred_point_px": 462.27,
-      "pred_point_py": 63.13,
+      "pred_point_px": 462.22,
+      "pred_point_py": 63.04,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 349.14,
-      "latency_ms": 419.7
+      "center_err_px": 349.24,
+      "latency_ms": 410.5
     },
     {
       "id": "groundcua_Blender_004a500e7faac935-e2",
@@ -839,16 +839,16 @@
         832
       ],
       "point_norm": [
-        0.421958,
-        0.928564
+        0.421968,
+        0.928588
       ],
-      "pred_point_px": 540.11,
-      "pred_point_py": 772.57,
+      "pred_point_px": 540.12,
+      "pred_point_py": 772.59,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 4.84,
-      "latency_ms": 419.0
+      "center_err_px": 4.86,
+      "latency_ms": 408.0
     },
     {
       "id": "groundcua_Blender_004a500e7faac935-e3",
@@ -866,15 +866,15 @@
       ],
       "point_norm": [
         0.921148,
-        0.111996
+        0.111836
       ],
       "pred_point_px": 1179.07,
-      "pred_point_py": 93.18,
+      "pred_point_py": 93.05,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 29.23,
-      "latency_ms": 410.5
+      "center_err_px": 29.1,
+      "latency_ms": 401.6
     },
     {
       "id": "groundcua_Blender_004a500e7faac935-e4",
@@ -891,16 +891,16 @@
         832
       ],
       "point_norm": [
-        0.232656,
-        0.077516
+        0.232626,
+        0.077317
       ],
-      "pred_point_px": 297.8,
-      "pred_point_py": 64.49,
+      "pred_point_px": 297.76,
+      "pred_point_py": 64.33,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 20.01,
-      "latency_ms": 416.9
+      "center_err_px": 19.84,
+      "latency_ms": 397.6
     },
     {
       "id": "groundcua_Blender_004a500e7faac935-e5",
@@ -917,16 +917,16 @@
         832
       ],
       "point_norm": [
-        0.047809,
-        0.926861
+        0.047762,
+        0.92684
       ],
-      "pred_point_px": 61.2,
-      "pred_point_py": 771.15,
+      "pred_point_px": 61.13,
+      "pred_point_py": 771.13,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 9.08,
-      "latency_ms": 409.2
+      "center_err_px": 9.13,
+      "latency_ms": 413.5
     },
     {
       "id": "groundcua_Blender_004a500e7faac935-e6",
@@ -943,16 +943,16 @@
         832
       ],
       "point_norm": [
-        0.172098,
-        0.982254
+        0.172092,
+        0.982226
       ],
-      "pred_point_px": 220.29,
-      "pred_point_py": 817.24,
+      "pred_point_px": 220.28,
+      "pred_point_py": 817.21,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 51.91,
-      "latency_ms": 406.5
+      "center_err_px": 51.89,
+      "latency_ms": 400.2
     },
     {
       "id": "groundcua_Blender_004a500e7faac935-e7",
@@ -969,16 +969,16 @@
         832
       ],
       "point_norm": [
-        0.20328,
-        0.074216
+        0.203262,
+        0.074445
       ],
-      "pred_point_px": 260.2,
-      "pred_point_py": 61.75,
+      "pred_point_px": 260.18,
+      "pred_point_py": 61.94,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 110.3,
-      "latency_ms": 408.9
+      "center_err_px": 110.31,
+      "latency_ms": 398.1
     },
     {
       "id": "groundcua_Blender_004a500e7faac935-e8",
@@ -995,16 +995,16 @@
         832
       ],
       "point_norm": [
-        0.984428,
-        0.128213
+        0.984473,
+        0.128308
       ],
-      "pred_point_px": 1260.07,
-      "pred_point_py": 106.67,
+      "pred_point_px": 1260.12,
+      "pred_point_py": 106.75,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 176.99,
-      "latency_ms": 416.2
+      "center_err_px": 177.05,
+      "latency_ms": 422.1
     },
     {
       "id": "groundcua_Blender_00a559f936c0f2c5-e1",
@@ -1021,16 +1021,16 @@
         720
       ],
       "point_norm": [
-        0.985141,
-        0.236993
+        0.985199,
+        0.237232
       ],
-      "pred_point_px": 1260.98,
-      "pred_point_py": 170.63,
+      "pred_point_px": 1261.05,
+      "pred_point_py": 170.81,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 5.53,
-      "latency_ms": 425.8
+      "center_err_px": 5.45,
+      "latency_ms": 435.9
     },
     {
       "id": "groundcua_Blender_00a559f936c0f2c5-e2",
@@ -1047,16 +1047,16 @@
         720
       ],
       "point_norm": [
-        0.98727,
-        0.029082
+        0.987305,
+        0.029118
       ],
-      "pred_point_px": 1263.71,
-      "pred_point_py": 20.94,
+      "pred_point_px": 1263.75,
+      "pred_point_py": 20.96,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 101.59,
-      "latency_ms": 411.9
+      "center_err_px": 101.56,
+      "latency_ms": 439.8
     },
     {
       "id": "groundcua_Chromium_003d7925bcdf9d53-e1",
@@ -1073,16 +1073,16 @@
         677
       ],
       "point_norm": [
-        0.982849,
-        0.024717
+        0.98284,
+        0.024668
       ],
-      "pred_point_px": 1258.05,
-      "pred_point_py": 16.73,
+      "pred_point_px": 1258.04,
+      "pred_point_py": 16.7,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 1.85,
-      "latency_ms": 403.4
+      "center_err_px": 1.88,
+      "latency_ms": 447.1
     },
     {
       "id": "groundcua_Chromium_003d7925bcdf9d53-e2",
@@ -1099,16 +1099,16 @@
         677
       ],
       "point_norm": [
-        0.984974,
-        0.14464
+        0.984944,
+        0.144799
       ],
-      "pred_point_px": 1260.77,
-      "pred_point_py": 97.92,
+      "pred_point_px": 1260.73,
+      "pred_point_py": 98.03,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 17.97,
-      "latency_ms": 404.7
+      "center_err_px": 17.86,
+      "latency_ms": 402.6
     },
     {
       "id": "groundcua_Chromium_003d7925bcdf9d53-e3",
@@ -1125,16 +1125,16 @@
         677
       ],
       "point_norm": [
-        0.953308,
-        0.023273
+        0.953272,
+        0.023207
       ],
-      "pred_point_px": 1220.23,
-      "pred_point_py": 15.76,
+      "pred_point_px": 1220.19,
+      "pred_point_py": 15.71,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 5.05,
-      "latency_ms": 402.2
+      "center_err_px": 5.03,
+      "latency_ms": 409.9
     },
     {
       "id": "groundcua_Chromium_003d7925bcdf9d53-e4",
@@ -1151,16 +1151,16 @@
         677
       ],
       "point_norm": [
-        0.211779,
-        0.031334
+        0.21178,
+        0.031254
       ],
       "pred_point_px": 271.08,
-      "pred_point_py": 21.21,
+      "pred_point_py": 21.16,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 5.07,
-      "latency_ms": 403.0
+      "center_err_px": 5.04,
+      "latency_ms": 408.1
     },
     {
       "id": "groundcua_Chromium_003d7925bcdf9d53-e5",
@@ -1177,16 +1177,16 @@
         677
       ],
       "point_norm": [
-        0.043682,
-        0.080124
+        0.043675,
+        0.080406
       ],
-      "pred_point_px": 55.91,
-      "pred_point_py": 54.24,
+      "pred_point_px": 55.9,
+      "pred_point_py": 54.43,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 5.44,
-      "latency_ms": 416.0
+      "center_err_px": 5.26,
+      "latency_ms": 411.7
     },
     {
       "id": "groundcua_Chromium_003d7925bcdf9d53-e6",
@@ -1203,16 +1203,16 @@
         677
       ],
       "point_norm": [
-        0.499671,
-        0.360796
+        0.499669,
+        0.360841
       ],
       "pred_point_px": 639.58,
-      "pred_point_py": 244.26,
+      "pred_point_py": 244.29,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 9.22,
-      "latency_ms": 419.7
+      "center_err_px": 9.24,
+      "latency_ms": 401.6
     },
     {
       "id": "groundcua_Chromium_003d7925bcdf9d53-e7",
@@ -1229,16 +1229,16 @@
         677
       ],
       "point_norm": [
-        0.98406,
-        0.966723
+        0.98405,
+        0.966628
       ],
-      "pred_point_px": 1259.6,
-      "pred_point_py": 654.47,
+      "pred_point_px": 1259.58,
+      "pred_point_py": 654.41,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 594.97,
-      "latency_ms": 412.6
+      "center_err_px": 594.91,
+      "latency_ms": 396.1
     },
     {
       "id": "groundcua_Chromium_003d7925bcdf9d53-e8",
@@ -1255,16 +1255,16 @@
         677
       ],
       "point_norm": [
-        0.926358,
-        0.0229
+        0.926319,
+        0.022827
       ],
-      "pred_point_px": 1185.74,
-      "pred_point_py": 15.5,
+      "pred_point_px": 1185.69,
+      "pred_point_py": 15.45,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 9.94,
-      "latency_ms": 409.6
+      "center_err_px": 9.9,
+      "latency_ms": 402.4
     },
     {
       "id": "groundcua_Chromium_07920e3c6a644eb9-e1",
@@ -1281,16 +1281,16 @@
         688
       ],
       "point_norm": [
-        0.336686,
-        0.320785
+        0.336708,
+        0.320789
       ],
-      "pred_point_px": 430.96,
+      "pred_point_px": 430.99,
       "pred_point_py": 220.7,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 5.97,
-      "latency_ms": 405.8
+      "center_err_px": 5.95,
+      "latency_ms": 403.5
     },
     {
       "id": "groundcua_Chromium_07920e3c6a644eb9-e2",
@@ -1307,16 +1307,16 @@
         688
       ],
       "point_norm": [
-        0.015683,
-        0.072365
+        0.015727,
+        0.072535
       ],
-      "pred_point_px": 20.07,
-      "pred_point_py": 49.79,
+      "pred_point_px": 20.13,
+      "pred_point_py": 49.9,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 9.17,
-      "latency_ms": 410.5
+      "center_err_px": 9.3,
+      "latency_ms": 404.8
     },
     {
       "id": "groundcua_GIMP_032654a3dab06b88-e1",
@@ -1333,16 +1333,16 @@
         720
       ],
       "point_norm": [
-        0.278969,
-        0.127593
+        0.278863,
+        0.127525
       ],
-      "pred_point_px": 357.08,
-      "pred_point_py": 91.87,
+      "pred_point_px": 356.94,
+      "pred_point_py": 91.82,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 142.76,
-      "latency_ms": 423.8
+      "center_err_px": 142.62,
+      "latency_ms": 424.4
     },
     {
       "id": "groundcua_GIMP_032654a3dab06b88-e2",
@@ -1359,16 +1359,16 @@
         720
       ],
       "point_norm": [
-        0.135371,
-        0.385188
+        0.135361,
+        0.385209
       ],
-      "pred_point_px": 173.28,
-      "pred_point_py": 277.34,
+      "pred_point_px": 173.26,
+      "pred_point_py": 277.35,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 1112.56,
-      "latency_ms": 420.6
+      "center_err_px": 1112.58,
+      "latency_ms": 423.7
     },
     {
       "id": "groundcua_GIMP_032654a3dab06b88-e3",
@@ -1385,16 +1385,16 @@
         720
       ],
       "point_norm": [
-        0.841587,
-        0.611578
+        0.841639,
+        0.611656
       ],
-      "pred_point_px": 1077.23,
-      "pred_point_py": 440.34,
+      "pred_point_px": 1077.3,
+      "pred_point_py": 440.39,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 24.82,
-      "latency_ms": 411.6
+      "center_err_px": 24.75,
+      "latency_ms": 439.9
     },
     {
       "id": "groundcua_GIMP_032654a3dab06b88-e4",
@@ -1411,16 +1411,16 @@
         720
       ],
       "point_norm": [
-        0.924462,
-        0.129078
+        0.924572,
+        0.128739
       ],
-      "pred_point_px": 1183.31,
-      "pred_point_py": 92.94,
+      "pred_point_px": 1183.45,
+      "pred_point_py": 92.69,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 5.69,
-      "latency_ms": 416.7
+      "center_err_px": 5.9,
+      "latency_ms": 417.1
     },
     {
       "id": "groundcua_GIMP_032654a3dab06b88-e5",
@@ -1437,16 +1437,16 @@
         720
       ],
       "point_norm": [
-        0.249818,
-        0.252088
+        0.249672,
+        0.251806
       ],
-      "pred_point_px": 319.77,
-      "pred_point_py": 181.5,
+      "pred_point_px": 319.58,
+      "pred_point_py": 181.3,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 850.82,
-      "latency_ms": 418.6
+      "center_err_px": 851.01,
+      "latency_ms": 420.5
     },
     {
       "id": "groundcua_GIMP_032654a3dab06b88-e6",
@@ -1463,16 +1463,16 @@
         720
       ],
       "point_norm": [
-        0.13166,
-        0.136845
+        0.131649,
+        0.136648
       ],
-      "pred_point_px": 168.52,
-      "pred_point_py": 98.53,
+      "pred_point_px": 168.51,
+      "pred_point_py": 98.39,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 221.78,
-      "latency_ms": 420.3
+      "center_err_px": 221.9,
+      "latency_ms": 430.5
     },
     {
       "id": "groundcua_GIMP_032654a3dab06b88-e7",
@@ -1489,16 +1489,16 @@
         720
       ],
       "point_norm": [
-        0.135371,
-        0.385188
+        0.135361,
+        0.385209
       ],
-      "pred_point_px": 173.28,
-      "pred_point_py": 277.34,
+      "pred_point_px": 173.26,
+      "pred_point_py": 277.35,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 1093.59,
-      "latency_ms": 416.0
+      "center_err_px": 1093.61,
+      "latency_ms": 425.1
     },
     {
       "id": "groundcua_GIMP_032654a3dab06b88-e8",
@@ -1515,16 +1515,16 @@
         720
       ],
       "point_norm": [
-        0.869332,
-        0.649538
+        0.869378,
+        0.649673
       ],
-      "pred_point_px": 1112.74,
-      "pred_point_py": 467.67,
+      "pred_point_px": 1112.8,
+      "pred_point_py": 467.76,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 27.25,
-      "latency_ms": 414.6
+      "center_err_px": 27.28,
+      "latency_ms": 438.2
     },
     {
       "id": "groundcua_GIMP_0367c93327e186a2-e1",
@@ -1541,16 +1541,16 @@
         720
       ],
       "point_norm": [
-        0.868169,
-        0.609905
+        0.868178,
+        0.609848
       ],
-      "pred_point_px": 1111.26,
-      "pred_point_py": 439.13,
+      "pred_point_px": 1111.27,
+      "pred_point_py": 439.09,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 113.19,
-      "latency_ms": 429.2
+      "center_err_px": 113.2,
+      "latency_ms": 435.0
     },
     {
       "id": "groundcua_GIMP_0367c93327e186a2-e2",
@@ -1567,16 +1567,16 @@
         720
       ],
       "point_norm": [
-        0.04389,
-        0.393537
+        0.043875,
+        0.393918
       ],
-      "pred_point_px": 56.18,
-      "pred_point_py": 283.35,
+      "pred_point_px": 56.16,
+      "pred_point_py": 283.62,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 27.36,
-      "latency_ms": 416.3
+      "center_err_px": 27.63,
+      "latency_ms": 449.7
     },
     {
       "id": "groundcua_Krita_04447ea55cc7afab-e1",
@@ -1593,16 +1593,16 @@
         779
       ],
       "point_norm": [
-        0.987181,
-        0.071001
+        0.987165,
+        0.070911
       ],
-      "pred_point_px": 1263.59,
-      "pred_point_py": 55.31,
+      "pred_point_px": 1263.57,
+      "pred_point_py": 55.24,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 16.25,
-      "latency_ms": 561.5
+      "center_err_px": 16.32,
+      "latency_ms": 584.8
     },
     {
       "id": "groundcua_Krita_04447ea55cc7afab-e2",
@@ -1619,16 +1619,16 @@
         779
       ],
       "point_norm": [
-        0.99235,
-        0.672626
+        0.992373,
+        0.672582
       ],
-      "pred_point_px": 1270.21,
-      "pred_point_py": 523.98,
+      "pred_point_px": 1270.24,
+      "pred_point_py": 523.94,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 235.03,
-      "latency_ms": 421.5
+      "center_err_px": 235.06,
+      "latency_ms": 422.3
     },
     {
       "id": "groundcua_Krita_04447ea55cc7afab-e3",
@@ -1645,16 +1645,16 @@
         779
       ],
       "point_norm": [
-        0.992093,
-        0.672515
+        0.992086,
+        0.672519
       ],
-      "pred_point_px": 1269.88,
+      "pred_point_px": 1269.87,
       "pred_point_py": 523.89,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
       "center_err_px": 249.44,
-      "latency_ms": 425.4
+      "latency_ms": 444.0
     },
     {
       "id": "groundcua_Krita_04447ea55cc7afab-e4",
@@ -1671,16 +1671,16 @@
         779
       ],
       "point_norm": [
-        0.136784,
-        0.029802
+        0.136636,
+        0.029605
       ],
-      "pred_point_px": 175.08,
-      "pred_point_py": 23.22,
+      "pred_point_px": 174.89,
+      "pred_point_py": 23.06,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 96.82,
-      "latency_ms": 422.1
+      "center_err_px": 96.62,
+      "latency_ms": 429.4
     },
     {
       "id": "groundcua_Krita_04447ea55cc7afab-e5",
@@ -1697,16 +1697,16 @@
         779
       ],
       "point_norm": [
-        0.038975,
-        0.279208
+        0.038927,
+        0.279172
       ],
-      "pred_point_px": 49.89,
-      "pred_point_py": 217.5,
+      "pred_point_px": 49.83,
+      "pred_point_py": 217.48,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 53.61,
-      "latency_ms": 421.1
+      "center_err_px": 53.65,
+      "latency_ms": 448.4
     },
     {
       "id": "groundcua_Krita_04447ea55cc7afab-e6",
@@ -1723,16 +1723,16 @@
         779
       ],
       "point_norm": [
-        0.041697,
-        0.079944
+        0.04174,
+        0.079891
       ],
-      "pred_point_px": 53.37,
-      "pred_point_py": 62.28,
+      "pred_point_px": 53.43,
+      "pred_point_py": 62.24,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 4.96,
-      "latency_ms": 423.6
+      "center_err_px": 4.89,
+      "latency_ms": 425.3
     },
     {
       "id": "groundcua_Krita_04447ea55cc7afab-e7",
@@ -1749,16 +1749,16 @@
         779
       ],
       "point_norm": [
-        0.102998,
-        0.06361
+        0.103085,
+        0.063741
       ],
-      "pred_point_px": 131.84,
-      "pred_point_py": 49.55,
+      "pred_point_px": 131.95,
+      "pred_point_py": 49.65,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 905.23,
-      "latency_ms": 417.2
+      "center_err_px": 905.12,
+      "latency_ms": 438.2
     },
     {
       "id": "groundcua_Krita_04447ea55cc7afab-e8",
@@ -1775,16 +1775,16 @@
         779
       ],
       "point_norm": [
-        0.017899,
-        0.121906
+        0.017939,
+        0.121986
       ],
-      "pred_point_px": 22.91,
-      "pred_point_py": 94.97,
+      "pred_point_px": 22.96,
+      "pred_point_py": 95.03,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 70.39,
-      "latency_ms": 435.8
+      "center_err_px": 70.38,
+      "latency_ms": 420.1
     },
     {
       "id": "groundcua_Krita_04a342c1ea2d9b95-e1",
@@ -1801,16 +1801,16 @@
         683
       ],
       "point_norm": [
-        0.871949,
-        0.304068
+        0.871925,
+        0.304144
       ],
-      "pred_point_px": 1116.1,
-      "pred_point_py": 207.68,
+      "pred_point_px": 1116.06,
+      "pred_point_py": 207.73,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 7.29,
-      "latency_ms": 405.3
+      "center_err_px": 7.27,
+      "latency_ms": 424.2
     },
     {
       "id": "groundcua_Krita_04a342c1ea2d9b95-e2",
@@ -1827,16 +1827,16 @@
         683
       ],
       "point_norm": [
-        0.874116,
-        0.599342
+        0.874104,
+        0.599271
       ],
-      "pred_point_px": 1118.87,
-      "pred_point_py": 409.35,
+      "pred_point_px": 1118.85,
+      "pred_point_py": 409.3,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
       "center_err_px": 1089.99,
-      "latency_ms": 408.2
+      "latency_ms": 428.9
     },
     {
       "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e1",
@@ -1853,16 +1853,16 @@
         677
       ],
       "point_norm": [
-        0.993573,
-        0.53135
+        0.993461,
+        0.531323
       ],
-      "pred_point_px": 1271.77,
-      "pred_point_py": 359.72,
+      "pred_point_px": 1271.63,
+      "pred_point_py": 359.71,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 6.62,
-      "latency_ms": 412.6
+      "center_err_px": 6.7,
+      "latency_ms": 415.0
     },
     {
       "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e2",
@@ -1879,16 +1879,16 @@
         677
       ],
       "point_norm": [
-        0.164589,
-        0.568887
+        0.164598,
+        0.568933
       ],
-      "pred_point_px": 210.67,
-      "pred_point_py": 385.14,
+      "pred_point_px": 210.69,
+      "pred_point_py": 385.17,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 4.84,
-      "latency_ms": 406.7
+      "center_err_px": 4.83,
+      "latency_ms": 402.2
     },
     {
       "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e3",
@@ -1905,16 +1905,16 @@
         677
       ],
       "point_norm": [
-        0.21493,
-        0.077273
+        0.214875,
+        0.077452
       ],
-      "pred_point_px": 275.11,
-      "pred_point_py": 52.31,
+      "pred_point_px": 275.04,
+      "pred_point_py": 52.43,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 174.11,
-      "latency_ms": 411.6
+      "center_err_px": 174.17,
+      "latency_ms": 408.8
     },
     {
       "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e4",
@@ -1931,16 +1931,16 @@
         677
       ],
       "point_norm": [
-        0.270951,
-        0.040927
+        0.270893,
+        0.041051
       ],
-      "pred_point_px": 346.82,
-      "pred_point_py": 27.71,
+      "pred_point_px": 346.74,
+      "pred_point_py": 27.79,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 129.43,
-      "latency_ms": 410.6
+      "center_err_px": 129.35,
+      "latency_ms": 423.1
     },
     {
       "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e5",
@@ -1957,16 +1957,16 @@
         677
       ],
       "point_norm": [
-        0.414947,
-        0.080199
+        0.414878,
+        0.08058
       ],
-      "pred_point_px": 531.13,
-      "pred_point_py": 54.29,
+      "pred_point_px": 531.04,
+      "pred_point_py": 54.55,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 697.37,
-      "latency_ms": 411.1
+      "center_err_px": 697.18,
+      "latency_ms": 417.2
     },
     {
       "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e6",
@@ -1983,16 +1983,16 @@
         677
       ],
       "point_norm": [
-        0.215982,
-        0.041771
+        0.216007,
+        0.041716
       ],
-      "pred_point_px": 276.46,
-      "pred_point_py": 28.28,
+      "pred_point_px": 276.49,
+      "pred_point_py": 28.24,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 15.54,
-      "latency_ms": 404.5
+      "center_err_px": 15.58,
+      "latency_ms": 413.7
     },
     {
       "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e7",
@@ -2009,16 +2009,16 @@
         677
       ],
       "point_norm": [
-        0.157027,
-        0.082172
+        0.15699,
+        0.082081
       ],
-      "pred_point_px": 201.0,
-      "pred_point_py": 55.63,
+      "pred_point_px": 200.95,
+      "pred_point_py": 55.57,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 49.24,
-      "latency_ms": 408.5
+      "center_err_px": 49.19,
+      "latency_ms": 402.2
     },
     {
       "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e8",
@@ -2035,16 +2035,16 @@
         677
       ],
       "point_norm": [
-        0.4146,
-        0.084272
+        0.414595,
+        0.084317
       ],
-      "pred_point_px": 530.69,
-      "pred_point_py": 57.05,
+      "pred_point_px": 530.68,
+      "pred_point_py": 57.08,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 173.62,
-      "latency_ms": 415.7
+      "center_err_px": 173.59,
+      "latency_ms": 416.1
     },
     {
       "id": "groundcua_LibreOffice_Writer_00c4bac63f95985c-e1",
@@ -2061,16 +2061,16 @@
         700
       ],
       "point_norm": [
-        0.544158,
-        0.038303
+        0.544156,
+        0.038198
       ],
       "pred_point_px": 696.52,
-      "pred_point_py": 26.81,
+      "pred_point_py": 26.74,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 23.56,
-      "latency_ms": 415.4
+      "center_err_px": 23.57,
+      "latency_ms": 441.1
     },
     {
       "id": "groundcua_LibreOffice_Writer_00c4bac63f95985c-e2",
@@ -2087,16 +2087,16 @@
         700
       ],
       "point_norm": [
-        0.985282,
-        0.976398
+        0.985235,
+        0.976434
       ],
-      "pred_point_px": 1261.16,
-      "pred_point_py": 683.48,
+      "pred_point_px": 1261.1,
+      "pred_point_py": 683.5,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 68.26,
-      "latency_ms": 417.3
+      "center_err_px": 68.2,
+      "latency_ms": 423.3
     },
     {
       "id": "groundcua_Nemo_137f2119fce8e0c1-e1",
@@ -2113,16 +2113,16 @@
         812
       ],
       "point_norm": [
-        0.984745,
-        0.016953
+        0.984762,
+        0.016989
       ],
-      "pred_point_px": 1260.47,
-      "pred_point_py": 13.77,
+      "pred_point_px": 1260.5,
+      "pred_point_py": 13.79,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 3.76,
-      "latency_ms": 410.6
+      "center_err_px": 3.73,
+      "latency_ms": 404.4
     },
     {
       "id": "groundcua_Nemo_137f2119fce8e0c1-e2",
@@ -2139,16 +2139,16 @@
         812
       ],
       "point_norm": [
-        0.016813,
-        0.229437
+        0.016802,
+        0.229329
       ],
-      "pred_point_px": 21.52,
-      "pred_point_py": 186.3,
+      "pred_point_px": 21.51,
+      "pred_point_py": 186.22,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 133.89,
-      "latency_ms": 404.9
+      "center_err_px": 133.97,
+      "latency_ms": 395.6
     },
     {
       "id": "groundcua_Nemo_137f2119fce8e0c1-e3",
@@ -2165,16 +2165,16 @@
         812
       ],
       "point_norm": [
-        0.171755,
-        0.028406
+        0.1718,
+        0.028122
       ],
-      "pred_point_px": 219.85,
-      "pred_point_py": 23.07,
+      "pred_point_px": 219.9,
+      "pred_point_py": 22.83,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 32.64,
-      "latency_ms": 417.4
+      "center_err_px": 32.83,
+      "latency_ms": 395.6
     },
     {
       "id": "groundcua_Nemo_137f2119fce8e0c1-e4",
@@ -2191,16 +2191,16 @@
         812
       ],
       "point_norm": [
-        0.516455,
-        0.022633
+        0.516449,
+        0.022565
       ],
       "pred_point_px": 661.06,
-      "pred_point_py": 18.38,
+      "pred_point_py": 18.32,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 17.72,
-      "latency_ms": 405.6
+      "center_err_px": 17.71,
+      "latency_ms": 393.6
     },
     {
       "id": "groundcua_Nemo_137f2119fce8e0c1-e5",
@@ -2217,16 +2217,16 @@
         812
       ],
       "point_norm": [
-        0.075444,
-        0.472592
+        0.075425,
+        0.472309
       ],
-      "pred_point_px": 96.57,
-      "pred_point_py": 383.74,
+      "pred_point_px": 96.54,
+      "pred_point_py": 383.51,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 22.83,
-      "latency_ms": 409.0
+      "center_err_px": 22.93,
+      "latency_ms": 402.4
     },
     {
       "id": "groundcua_Nemo_137f2119fce8e0c1-e6",
@@ -2243,16 +2243,16 @@
         812
       ],
       "point_norm": [
-        0.921192,
-        0.079818
+        0.921173,
+        0.079793
       ],
-      "pred_point_px": 1179.13,
-      "pred_point_py": 64.81,
+      "pred_point_px": 1179.1,
+      "pred_point_py": 64.79,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 25.53,
-      "latency_ms": 410.1
+      "center_err_px": 25.52,
+      "latency_ms": 424.4
     },
     {
       "id": "groundcua_Nemo_137f2119fce8e0c1-e7",
@@ -2269,16 +2269,16 @@
         812
       ],
       "point_norm": [
-        0.075215,
-        0.426852
+        0.07512,
+        0.426511
       ],
-      "pred_point_px": 96.28,
-      "pred_point_py": 346.6,
+      "pred_point_px": 96.15,
+      "pred_point_py": 346.33,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 47.31,
-      "latency_ms": 411.1
+      "center_err_px": 47.2,
+      "latency_ms": 429.0
     },
     {
       "id": "groundcua_Nemo_137f2119fce8e0c1-e8",
@@ -2295,16 +2295,16 @@
         812
       ],
       "point_norm": [
-        0.076028,
-        0.12222
+        0.076061,
+        0.122165
       ],
-      "pred_point_px": 97.32,
-      "pred_point_py": 99.24,
+      "pred_point_px": 97.36,
+      "pred_point_py": 99.2,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 186.97,
-      "latency_ms": 408.8
+      "center_err_px": 186.92,
+      "latency_ms": 409.8
     },
     {
       "id": "groundcua_Nemo_27f5ab881c5714e0-e1",
@@ -2321,16 +2321,16 @@
         540
       ],
       "point_norm": [
-        0.192794,
-        0.073757
+        0.192792,
+        0.07356
       ],
-      "pred_point_px": 246.78,
-      "pred_point_py": 39.83,
+      "pred_point_px": 246.77,
+      "pred_point_py": 39.72,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 13.74,
-      "latency_ms": 402.6
+      "center_err_px": 13.75,
+      "latency_ms": 411.2
     },
     {
       "id": "groundcua_Nemo_27f5ab881c5714e0-e2",
@@ -2347,16 +2347,16 @@
         540
       ],
       "point_norm": [
-        0.038798,
-        0.404175
+        0.038788,
+        0.403966
       ],
-      "pred_point_px": 49.66,
-      "pred_point_py": 218.25,
+      "pred_point_px": 49.65,
+      "pred_point_py": 218.14,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 29.93,
-      "latency_ms": 402.1
+      "center_err_px": 29.99,
+      "latency_ms": 407.6
     },
     {
       "id": "groundcua_Signal_020a2a199314689c-e1",
@@ -2373,16 +2373,16 @@
         720
       ],
       "point_norm": [
-        0.428467,
-        0.33913
+        0.428509,
+        0.339199
       ],
-      "pred_point_px": 548.44,
-      "pred_point_py": 244.17,
+      "pred_point_px": 548.49,
+      "pred_point_py": 244.22,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 155.67,
-      "latency_ms": 420.2
+      "center_err_px": 155.61,
+      "latency_ms": 442.6
     },
     {
       "id": "groundcua_Signal_020a2a199314689c-e2",
@@ -2399,16 +2399,16 @@
         720
       ],
       "point_norm": [
-        0.895841,
-        0.287949
+        0.895847,
+        0.287874
       ],
       "pred_point_px": 1146.68,
-      "pred_point_py": 207.32,
+      "pred_point_py": 207.27,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 213.61,
-      "latency_ms": 417.2
+      "center_err_px": 213.63,
+      "latency_ms": 436.1
     },
     {
       "id": "groundcua_Signal_020a2a199314689c-e3",
@@ -2425,16 +2425,16 @@
         720
       ],
       "point_norm": [
-        0.869706,
-        0.600193
+        0.869783,
+        0.600213
       ],
-      "pred_point_px": 1113.22,
-      "pred_point_py": 432.14,
+      "pred_point_px": 1113.32,
+      "pred_point_py": 432.15,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 34.99,
-      "latency_ms": 424.0
+      "center_err_px": 34.89,
+      "latency_ms": 428.8
     },
     {
       "id": "groundcua_Signal_020a2a199314689c-e4",
@@ -2452,15 +2452,15 @@
       ],
       "point_norm": [
         0.926581,
-        0.600756
+        0.600779
       ],
       "pred_point_px": 1186.02,
-      "pred_point_py": 432.54,
+      "pred_point_py": 432.56,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 25.57,
-      "latency_ms": 431.1
+      "center_err_px": 25.56,
+      "latency_ms": 446.5
     },
     {
       "id": "groundcua_Signal_020a2a199314689c-e5",
@@ -2477,16 +2477,16 @@
         720
       ],
       "point_norm": [
-        0.129569,
-        0.233085
+        0.12959,
+        0.233286
       ],
-      "pred_point_px": 165.85,
-      "pred_point_py": 167.82,
+      "pred_point_px": 165.88,
+      "pred_point_py": 167.97,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 27.18,
-      "latency_ms": 414.6
+      "center_err_px": 27.16,
+      "latency_ms": 411.5
     },
     {
       "id": "groundcua_Signal_020a2a199314689c-e6",
@@ -2503,16 +2503,16 @@
         720
       ],
       "point_norm": [
-        0.985064,
-        0.556036
+        0.984953,
+        0.556065
       ],
-      "pred_point_px": 1260.88,
-      "pred_point_py": 400.35,
+      "pred_point_px": 1260.74,
+      "pred_point_py": 400.37,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 39.0,
-      "latency_ms": 414.7
+      "center_err_px": 38.91,
+      "latency_ms": 436.7
     },
     {
       "id": "groundcua_Signal_020a2a199314689c-e7",
@@ -2529,16 +2529,16 @@
         720
       ],
       "point_norm": [
-        0.10322,
-        0.241438
+        0.103219,
+        0.241368
       ],
       "pred_point_px": 132.12,
-      "pred_point_py": 173.84,
+      "pred_point_py": 173.78,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 1103.23,
-      "latency_ms": 419.9
+      "center_err_px": 1103.25,
+      "latency_ms": 429.1
     },
     {
       "id": "groundcua_Signal_020a2a199314689c-e8",
@@ -2555,16 +2555,16 @@
         720
       ],
       "point_norm": [
-        0.016007,
-        0.019081
+        0.015977,
+        0.019279
       ],
-      "pred_point_px": 20.49,
-      "pred_point_py": 13.74,
+      "pred_point_px": 20.45,
+      "pred_point_py": 13.88,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 172.59,
-      "latency_ms": 424.9
+      "center_err_px": 172.48,
+      "latency_ms": 432.5
     },
     {
       "id": "groundcua_Signal_03ec019499ebc520-e1",
@@ -2582,15 +2582,15 @@
       ],
       "point_norm": [
         0.985426,
-        0.01564
+        0.015665
       ],
-      "pred_point_px": 1261.35,
-      "pred_point_py": 10.76,
+      "pred_point_px": 1261.34,
+      "pred_point_py": 10.78,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 5.68,
-      "latency_ms": 403.9
+      "center_err_px": 5.7,
+      "latency_ms": 420.9
     },
     {
       "id": "groundcua_Signal_03ec019499ebc520-e2",
@@ -2607,16 +2607,16 @@
         688
       ],
       "point_norm": [
-        0.184962,
-        0.089015
+        0.184972,
+        0.088867
       ],
-      "pred_point_px": 236.75,
-      "pred_point_py": 61.24,
+      "pred_point_px": 236.76,
+      "pred_point_py": 61.14,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 14.54,
-      "latency_ms": 414.4
+      "center_err_px": 14.44,
+      "latency_ms": 424.6
     },
     {
       "id": "groundcua_VSCode_0e090241ffcbd814-e1",
@@ -2633,16 +2633,16 @@
         687
       ],
       "point_norm": [
-        0.017627,
-        0.142905
+        0.017642,
+        0.142853
       ],
-      "pred_point_px": 22.56,
-      "pred_point_py": 98.18,
+      "pred_point_px": 22.58,
+      "pred_point_py": 98.14,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 57.44,
-      "latency_ms": 407.1
+      "center_err_px": 57.42,
+      "latency_ms": 413.2
     },
     {
       "id": "groundcua_VSCode_0e090241ffcbd814-e2",
@@ -2659,16 +2659,16 @@
         687
       ],
       "point_norm": [
-        0.15669,
-        0.033925
+        0.156669,
+        0.034163
       ],
-      "pred_point_px": 200.56,
-      "pred_point_py": 23.31,
+      "pred_point_px": 200.54,
+      "pred_point_py": 23.47,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 217.1,
-      "latency_ms": 406.4
+      "center_err_px": 217.0,
+      "latency_ms": 420.9
     },
     {
       "id": "groundcua_VSCode_0e090241ffcbd814-e3",
@@ -2685,16 +2685,16 @@
         687
       ],
       "point_norm": [
-        0.07116,
-        0.037369
+        0.071165,
+        0.0378
       ],
-      "pred_point_px": 91.08,
-      "pred_point_py": 25.67,
+      "pred_point_px": 91.09,
+      "pred_point_py": 25.97,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 15.19,
-      "latency_ms": 402.0
+      "center_err_px": 15.47,
+      "latency_ms": 405.9
     },
     {
       "id": "groundcua_VSCode_0e090241ffcbd814-e4",
@@ -2711,16 +2711,16 @@
         687
       ],
       "point_norm": [
-        0.327647,
-        0.231166
+        0.327632,
+        0.231133
       ],
-      "pred_point_px": 419.39,
-      "pred_point_py": 158.81,
+      "pred_point_px": 419.37,
+      "pred_point_py": 158.79,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
       "center_err_px": 7.03,
-      "latency_ms": 406.3
+      "latency_ms": 424.0
     },
     {
       "id": "groundcua_VSCode_0e090241ffcbd814-e5",
@@ -2737,16 +2737,16 @@
         687
       ],
       "point_norm": [
-        0.016079,
-        0.976491
+        0.016094,
+        0.976448
       ],
-      "pred_point_px": 20.58,
-      "pred_point_py": 670.85,
+      "pred_point_px": 20.6,
+      "pred_point_py": 670.82,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 470.38,
-      "latency_ms": 408.5
+      "center_err_px": 470.35,
+      "latency_ms": 402.9
     },
     {
       "id": "groundcua_VSCode_0e090241ffcbd814-e6",
@@ -2763,16 +2763,16 @@
         687
       ],
       "point_norm": [
-        0.015246,
-        0.924138
+        0.015222,
+        0.924229
       ],
-      "pred_point_px": 19.51,
-      "pred_point_py": 634.88,
+      "pred_point_px": 19.48,
+      "pred_point_py": 634.95,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 467.38,
-      "latency_ms": 409.8
+      "center_err_px": 467.45,
+      "latency_ms": 442.7
     },
     {
       "id": "groundcua_VSCode_0e090241ffcbd814-e7",
@@ -2789,16 +2789,16 @@
         687
       ],
       "point_norm": [
-        0.04199,
-        0.07854
+        0.041952,
+        0.078499
       ],
-      "pred_point_px": 53.75,
-      "pred_point_py": 53.96,
+      "pred_point_px": 53.7,
+      "pred_point_py": 53.93,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": true,
       "center_err_px": 23.02,
-      "latency_ms": 405.8
+      "latency_ms": 407.4
     },
     {
       "id": "groundcua_VSCode_0e090241ffcbd814-e8",
@@ -2815,16 +2815,16 @@
         687
       ],
       "point_norm": [
-        0.015417,
-        0.97565
+        0.01543,
+        0.975697
       ],
-      "pred_point_px": 19.73,
-      "pred_point_py": 670.27,
+      "pred_point_px": 19.75,
+      "pred_point_py": 670.3,
       "bbox_hit": true,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 11.66,
-      "latency_ms": 422.3
+      "center_err_px": 11.65,
+      "latency_ms": 401.5
     },
     {
       "id": "groundcua_VSCode_0e693fcc92c3c9ce-e1",
@@ -2841,16 +2841,16 @@
         832
       ],
       "point_norm": [
-        0.079484,
-        0.024098
+        0.079388,
+        0.023871
       ],
-      "pred_point_px": 101.74,
-      "pred_point_py": 20.05,
+      "pred_point_px": 101.62,
+      "pred_point_py": 19.86,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 8.79,
-      "latency_ms": 413.0
+      "center_err_px": 9.0,
+      "latency_ms": 403.7
     },
     {
       "id": "groundcua_VSCode_0e693fcc92c3c9ce-e2",
@@ -2868,15 +2868,15 @@
       ],
       "point_norm": [
         0.017048,
-        0.278901
+        0.278909
       ],
       "pred_point_px": 21.82,
       "pred_point_py": 232.05,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": true,
-      "center_err_px": 22.97,
-      "latency_ms": 410.4
+      "center_err_px": 22.96,
+      "latency_ms": 413.1
     },
     {
       "id": "groundcua_draw.io_0001f206c7d54268-e1",
@@ -2893,16 +2893,16 @@
         720
       ],
       "point_norm": [
-        0.452314,
-        0.543046
+        0.45234,
+        0.543247
       ],
-      "pred_point_px": 578.96,
-      "pred_point_py": 390.99,
+      "pred_point_px": 579.0,
+      "pred_point_py": 391.14,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 10.01,
-      "latency_ms": 420.5
+      "center_err_px": 9.86,
+      "latency_ms": 416.1
     },
     {
       "id": "groundcua_draw.io_0001f206c7d54268-e2",
@@ -2919,16 +2919,16 @@
         720
       ],
       "point_norm": [
-        0.074411,
-        0.026134
+        0.074329,
+        0.026046
       ],
-      "pred_point_px": 95.25,
-      "pred_point_py": 18.82,
+      "pred_point_px": 95.14,
+      "pred_point_py": 18.75,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 72.08,
-      "latency_ms": 420.4
+      "center_err_px": 72.02,
+      "latency_ms": 417.7
     },
     {
       "id": "groundcua_draw.io_0001f206c7d54268-e3",
@@ -2945,16 +2945,16 @@
         720
       ],
       "point_norm": [
-        0.95784,
-        0.50569
+        0.957896,
+        0.505669
       ],
-      "pred_point_px": 1226.04,
-      "pred_point_py": 364.1,
+      "pred_point_px": 1226.11,
+      "pred_point_py": 364.08,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 33.22,
-      "latency_ms": 425.8
+      "center_err_px": 33.15,
+      "latency_ms": 416.4
     },
     {
       "id": "groundcua_draw.io_0001f206c7d54268-e4",
@@ -2971,16 +2971,16 @@
         720
       ],
       "point_norm": [
-        0.043318,
-        0.2892
+        0.043333,
+        0.28918
       ],
-      "pred_point_px": 55.45,
-      "pred_point_py": 208.22,
+      "pred_point_px": 55.47,
+      "pred_point_py": 208.21,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 14.51,
-      "latency_ms": 423.4
+      "center_err_px": 14.49,
+      "latency_ms": 428.2
     },
     {
       "id": "groundcua_draw.io_0001f206c7d54268-e5",
@@ -2997,16 +2997,16 @@
         720
       ],
       "point_norm": [
-        0.429223,
-        0.448796
+        0.4292,
+        0.448735
       ],
-      "pred_point_px": 549.41,
-      "pred_point_py": 323.13,
+      "pred_point_px": 549.38,
+      "pred_point_py": 323.09,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": false,
-      "center_err_px": 62.59,
-      "latency_ms": 426.0
+      "center_err_px": 62.62,
+      "latency_ms": 429.4
     },
     {
       "id": "groundcua_draw.io_0001f206c7d54268-e6",
@@ -3023,16 +3023,16 @@
         720
       ],
       "point_norm": [
-        0.043453,
-        0.763616
+        0.043452,
+        0.763897
       ],
       "pred_point_px": 55.62,
-      "pred_point_py": 549.8,
+      "pred_point_py": 550.01,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 5.09,
-      "latency_ms": 417.8
+      "center_err_px": 5.24,
+      "latency_ms": 460.9
     },
     {
       "id": "groundcua_draw.io_0001f206c7d54268-e7",
@@ -3049,16 +3049,16 @@
         720
       ],
       "point_norm": [
-        0.071779,
-        0.710269
+        0.071743,
+        0.710226
       ],
-      "pred_point_px": 91.88,
-      "pred_point_py": 511.39,
+      "pred_point_px": 91.83,
+      "pred_point_py": 511.36,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 48.38,
-      "latency_ms": 414.0
+      "center_err_px": 48.33,
+      "latency_ms": 422.5
     },
     {
       "id": "groundcua_draw.io_0001f206c7d54268-e8",
@@ -3075,16 +3075,16 @@
         720
       ],
       "point_norm": [
-        0.015597,
-        0.236823
+        0.015572,
+        0.236943
       ],
-      "pred_point_px": 19.96,
-      "pred_point_py": 170.51,
+      "pred_point_px": 19.93,
+      "pred_point_py": 170.6,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 1161.74,
-      "latency_ms": 414.4
+      "center_err_px": 1161.78,
+      "latency_ms": 456.7
     },
     {
       "id": "groundcua_draw.io_012231834f8f0e4f-e1",
@@ -3101,16 +3101,16 @@
         720
       ],
       "point_norm": [
-        0.896356,
-        0.546737
+        0.896331,
+        0.546645
       ],
-      "pred_point_px": 1147.34,
-      "pred_point_py": 393.65,
+      "pred_point_px": 1147.3,
+      "pred_point_py": 393.58,
       "bbox_hit": true,
       "strict_bbox_hit": true,
       "center_hit": true,
-      "center_err_px": 7.18,
-      "latency_ms": 417.4
+      "center_err_px": 7.12,
+      "latency_ms": 426.1
     },
     {
       "id": "groundcua_draw.io_012231834f8f0e4f-e2",
@@ -3127,17 +3127,17 @@
         720
       ],
       "point_norm": [
-        0.990226,
-        0.601111
+        0.990162,
+        0.601073
       ],
-      "pred_point_px": 1267.49,
-      "pred_point_py": 432.8,
+      "pred_point_px": 1267.41,
+      "pred_point_py": 432.77,
       "bbox_hit": false,
       "strict_bbox_hit": false,
       "center_hit": false,
-      "center_err_px": 132.98,
-      "latency_ms": 423.0
+      "center_err_px": 132.96,
+      "latency_ms": 437.3
     }
   ],
-  "timestamp": 1797390102.5965385
+  "timestamp": 1797390668.026675
 }
