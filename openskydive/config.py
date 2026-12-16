@@ -40,6 +40,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "DEEPSEEK_API_KEY",
         "label": "DeepSeek (simulated realtime)",
     },
+    "qwen-stream": {
+        "model": "",
+        "base_url": "",
+        "api_key_env": "",
+        "label": "Local Qwen3.5 visual stream (GPU gateway)",
+    },
     "local-omni": {
         "model": "Qwen/Qwen2.5-Omni-3B",
         "base_url": "",

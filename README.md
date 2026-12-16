@@ -84,6 +84,15 @@ python -m openskydive demo
 # Opens browser console at http://127.0.0.1:9998
 ```
 
+### Try local streaming vision or connect an existing model
+
+The [local Qwen3.5 GPU gateway](docs/QWEN_STREAM.md) supports continuous
+frame intake, visual token injection and bounded action decoding. It can
+run on a separate machine from the client. For OpenAI-compatible servers,
+Anthropic or Gemini, see [connection setup](QUICKSTART.md#choose-a-model-connection).
+Try an [isolated browser](QUICKSTART.md#run-a-model-in-an-isolated-browser)
+before enabling real desktop input.
+
 ### 3. Run on Your Real Desktop
 
 #### Option A: Local GPU (SGLang + Qwen3-VL / UI-TARS) + Gateway + Electron Floating HUD *(Recommended for local privacy & low latency)*

@@ -378,6 +378,17 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_OMNI_4BIT"] = "0"
     if getattr(args, "compact", False):
         os.environ["OPENSKYDIVE_OMNI_COMPACT"] = "1"
+    if settings.provider == "qwen-stream":
+        if not settings.effective_model:
+            print("error: supply --model with a local Qwen3.5 checkpoint directory", file=sys.stderr)
+            return 2
+        for name, attr in (("PIXELS", "image_max_pixels"), ("KV_MODE", "kv_mode"), ("ACTIONS", "allowed_actions")):
+            value = getattr(args, attr, None)
+            if value is not None:
+                os.environ["OPENSKYDIVE_QWEN_" + name] = str(value)
+    elif getattr(args, "allowed_actions", None):
+        print("error: --allowed-actions only applies to --provider qwen-stream", file=sys.stderr)
+        return 2
     if getattr(args, "image_max_pixels", None):
         os.environ["OPENSKYDIVE_OMNI_MAX_PIXELS"] = str(args.image_max_pixels)
     if getattr(args, "kv_mode", None):
@@ -400,7 +411,11 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if getattr(args, "sglang_max_tokens", None):
         os.environ["OPENSKYDIVE_SGLANG_MAX_TOKENS"] = str(args.sglang_max_tokens)
 
-    registry = build_default_registry(settings)
+    try:
+        registry = build_default_registry(settings)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if getattr(args, "preload", False):
         for adapter in registry.adapters:
             loader = getattr(adapter, "preload", None)
@@ -431,7 +446,11 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     ws_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
     print(f"OpenSkydive Gateway {__version__} listening on {ws_url}")
     print(f"  backend route   : {settings.provider} ({settings.effective_model})")
-    if settings.provider == "local-omni":
+    if settings.provider == "qwen-stream":
+        adapter = registry.adapters[0]
+        print(f"  visual stream   : {adapter.pixels} pixels, cache={adapter.kv_mode}")
+        print(f"  action set      : {', '.join(adapter.words)}")
+    elif settings.provider == "local-omni":
         print(f"  omni adapter    : {os.environ.get('OPENSKYDIVE_OMNI_ADAPTER', 'rui232/openskydive-omni-3b-lora-v2')}")
         print(f"  4-bit NF4       : {os.environ.get('OPENSKYDIVE_OMNI_4BIT', '1') != '0'}")
         print(
@@ -587,12 +606,13 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--adapter", default=None, help="HF repo or local path for LoRA adapter (used with --provider local-omni)")
     gw.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization for --provider local-omni")
     gw.add_argument("--compact", action="store_true", help="Force compact DSL output mode for --provider local-omni")
+    gw.add_argument("--allowed-actions", help="Limit qwen-stream commands, e.g. Left,Right,Up,Down,Tab,Enter")
     gw.add_argument("--image-max-pixels", type=int, default=None, help="Max vision encoder pixels (default 262144)")
     gw.add_argument(
         "--kv-mode",
         choices=["auto", "stateful", "prefix", "single", "stateless"],
         default=None,
-        help="KV cache mode for local-omni / sglang (default: auto)",
+        help="KV mode for local-omni, sglang or qwen-stream (auto, prefix, stateful, stateless)",
     )
     gw.add_argument("--max-kv-turns", type=int, default=None, help="Max visual turns in session KV/Radix before rebase (default 4)")
     gw.add_argument("--swa-window", type=int, default=None, help="Optional hybrid sliding-window attention size for local-omni")

@@ -549,6 +549,17 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         )
         return registry
 
+    if settings.provider == "qwen-stream":
+        from .qwen_stream import QwenStreamAdapter
+
+        registry.register(QwenStreamAdapter(
+            settings.effective_model,
+            pixels=int(os.environ.get("OPENSKYDIVE_QWEN_PIXELS", "262144")),
+            kv_mode=os.environ.get("OPENSKYDIVE_QWEN_KV_MODE", "auto"),
+            allowed_actions=os.environ.get("OPENSKYDIVE_QWEN_ACTIONS", ""),
+        ))
+        return registry
+
     if settings.provider == "local-omni":
         from .local_omni import DEFAULT_OMNI_ADAPTER, LocalOmniAdapter
 

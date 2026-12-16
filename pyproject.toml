@@ -36,6 +36,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "numpy>=1.23"]
 browser = ["playwright>=1.53,<2"]
+qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors"]
 asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
 
 [project.urls]
