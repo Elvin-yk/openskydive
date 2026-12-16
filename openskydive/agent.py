@@ -143,6 +143,7 @@ class AgentEngine:
         self._gateway_turns: GatewayTurns | None = None
         self._continuous: ContinuousTurns | None = None
         self._opening_media = asyncio.Lock()
+        self._media_closures: set[asyncio.Task[None]] = set()
         self._active_turn_id: str | None = None
         self._recorder: TrajectoryRecorder | None = None
         self._last_frame_seq: int | None = None
@@ -592,8 +593,9 @@ class AgentEngine:
                 return live
             except BaseException:
                 if self._continuous is live:
-                    self._continuous = None
-                await live.close()
+                    await self.close_media()
+                else:
+                    await live.close()
                 raise
 
     async def _failed_media(self, link: ContinuousTurns, reason: str) -> None:
@@ -606,7 +608,15 @@ class AgentEngine:
     async def close_media(self) -> None:
         live, self._continuous = self._continuous, None
         if live:
-            await live.close()
+            # Revoke capture synchronously. A closing HUD may cancel its request
+            # while the gateway is still acknowledging media eviction.
+            live.revoke()
+            cleanup = asyncio.create_task(live.close(), name="continuous-close")
+            self._media_closures.add(cleanup)
+            cleanup.add_done_callback(self._media_closures.discard)
+        # Engine shutdown also drains transports detached by an earlier stop.
+        for pending in tuple(self._media_closures):
+            await asyncio.shield(pending)
 
     async def speech_started(self, *, pcm: bool) -> None:
         """Invalidate every pre-speech proposal before waiting for a transcript or network."""

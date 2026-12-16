@@ -786,3 +786,41 @@ def test_image_and_speech_reuse_match_only_their_own_bytes_and_goal():
         assert client._media_closed.is_set()
 
     asyncio.run(run())
+
+
+def test_cancelled_microphone_stop_still_drains_the_detached_transport():
+    async def run():
+        async with deployment() as (url, _, gw), daemon(url) as (engine, _, _):
+            live = await engine.open_media()
+            client = live.client
+            http = client._http
+            closing, release = asyncio.Event(), asyncio.Event()
+            original = client.close_session
+
+            async def delayed_close():
+                closing.set()
+                await release.wait()
+                await original()
+
+            client.close_session = delayed_close
+            handler = asyncio.create_task(engine.stop("microphone_closed"))
+            try:
+                await asyncio.wait_for(closing.wait(), 3)
+                assert engine._continuous is None
+                # The HUD can go away before its last idle message returns.
+                handler.cancel()
+                await asyncio.sleep(0)
+                shutdown = asyncio.create_task(engine.close())
+                await asyncio.sleep(0)
+                assert not shutdown.done()
+                release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await handler
+                await asyncio.wait_for(shutdown, 3)
+                assert http.closed and client._http is None and client._reader_task is None
+                assert not gw.sessions
+            finally:
+                release.set()
+                await client.close()
+
+    asyncio.run(run())

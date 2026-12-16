@@ -89,8 +89,12 @@ class ContinuousTurns(GatewayTurns):
                 self.failure = f"Continuous perception stopped ({type(exc).__name__}). Reopen the session."
                 failed(self.failure)
 
-    async def close(self) -> None:
+    def revoke(self) -> None:
+        """Stop accepting media synchronously, before any transport cleanup."""
         self.closing = True
         self.listening = self.speaking = False
+
+    async def close(self) -> None:
+        self.revoke()
         await super().close()
         await self.client.close()
