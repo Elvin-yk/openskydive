@@ -21,11 +21,13 @@ One control loop runs on a simulated desktop, an isolated browser page, or your 
 
 ## Demo
 
-![OpenSkydive demo: the agent opens Messages, types a message, pauses for approval before clicking Send, then sends it](assets/demo.gif)
+![OpenSkydive 2048 end-to-end recording: an isolated Chrome window on the left plays 2048 while the gateway streams one key command per step on the right](assets/demo-2048.gif)
 
-*The agent opens Messages, types a message, and pauses for approval before clicking Send.*
+*A real screen recording: the 3B compact policy plays 2048 in an isolated Chrome window (left) while the gateway logs one model-issued key command per step (right).*
 
-[Watch the full-quality MP4](assets/demo.mp4) · [Star-the-repo demo](assets/demo-star.gif) · [Virtual desktop screenshot](assets/screenshot-demo.png) · [Approval modal screenshot](assets/screenshot-approval.png)
+**Scope of this demo.** The policy model is the only decision maker. Each step it receives the current frame and replies with exactly one command — `key left`, `key right`, `key up` or `key down` — and the client sends that key through the normal safety path while the next frame streams in. The setup is deliberately narrowed to isolate the loop: Playwright opens headed Chrome directly on `play2048.co`; requests outside that origin, popups and external links are blocked; scrollbars are hidden, the page is zoomed to 1.35× and prompts are auto-dismissed. With only four legal commands and no cursor or icon grounding, the policy runs for 60 steps; its sequence is still fairly periodic (up / left / down / right loops) rather than a strong strategy. This proves that the **real-time loop + gateway + model-driven action streaming** works end to end — not general desktop capability.
+
+[Watch the full-quality MP4](assets/demo-2048.mp4) · [Virtual desktop approval demo](assets/demo.gif) · [Star-the-repo demo](assets/demo-star.gif) · [Virtual desktop screenshot](assets/screenshot-demo.png)
 
 ## Quick start
 
