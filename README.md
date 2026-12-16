@@ -1,140 +1,218 @@
-# OpenSkydive
+![OpenSkydive — real-time computer use for your desktop, open and inspectable](assets/readme/hero.svg)
 
-**Control a computer from a floating command bar.** Type a task, watch the result,
-and correct the agent while it works. Run the same control loop on a simulated
-desktop, an isolated browser page or your own screen. Choose a local GPU worker,
-a team gateway or a vision API.
-
-**Developer preview from source** · [中文快速验证](#开发者快速验证) ·
-[Run the orb](#run-the-floating-orb) · [Local GPU](docs/QWEN_STREAM.md) ·
-[Model connections](QUICKSTART.md#choose-a-model-connection)
-
-[![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](pyproject.toml)
-[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Model-openskydive--omni--3b--lora--v2-yellow)](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2)
-[![Grounding Head](https://img.shields.io/badge/%F0%9F%A4%97%20Model-Grounding%20Head%20v5%20524K-orange)](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k)
-[![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat&logo=github)](https://github.com/wr-web/openskydive/stargazers)
+[![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg?branch=main&style=flat-square)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-52C41A?style=flat-square&logo=apache&logoColor=white)](LICENSE) [![Python](https://img.shields.io/badge/python-3.10%2B-1677FF?style=flat-square&logo=python&logoColor=white)](pyproject.toml) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Omni%203B%20LoRA%20v2-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Grounding%20Head%20524K-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k) [![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat-square&logo=github&color=1677FF)](https://github.com/wr-web/openskydive/stargazers)
 
 > Independent open-source project inspired by OpenAI's Skydive. Not affiliated with, endorsed by, or sponsored by OpenAI.
 
-## Run the floating orb
+[Quick start](#quick-start) · [Floating orb](#run-the-floating-orb) · [Real desktop & local GPU](#real-desktop--local-gpu) · [How it works](#how-it-works) · [Models & training](#models--training) · [CLI](#cli-reference) · [Documentation](#documentation) · [中文验证](#中文快速验证)
 
-Start with Python 3.10+ and a current Node.js LTS. Run these commands from
-a shell with your Python environment activated. The desktop client can also
-find a virtual environment named `.venv` at the repository root.
+## Overview
+
+OpenSkydive is an **open, inspectable real-time computer-use agent** for your desktop. Stream your screen, speak or type a task, and watch an AI operate your computer — while every proposed action is validated locally and sensitive steps pause for your approval.
+
+One control loop runs on a simulated desktop, an isolated browser page, or your own screen. Bring a local GPU worker, a team inference gateway, or a vision API.
+
+| Principle | What it means in practice |
+| --- | --- |
+| **Real-time, not turn-based** | A 1–30 fps screen stream feeds tile-diff change detection, keyframes and an action stream. Validated actions can execute while the model is still generating later steps. |
+| **Safe by construction** | A fast deterministic tier-1 classifier checks every action before OS input. An optional tier-2 reasoning monitor can escalate — never relax — a decision. Sensitive actions wait for human approval. |
+| **Interruptible by design** | Stop with a shortcut or double `Esc`, steer mid-task with a new instruction or voice input, or take over the mouse at any moment. |
+| **Open at every layer** | Client, gateway, wire protocols, virtual desktop, training pipeline and published model weights are all inspectable and reproducible. |
+
+## Demo
+
+![OpenSkydive demo: the agent opens Messages, types a message, pauses for approval before clicking Send, then sends it](assets/demo.gif)
+
+*The agent opens Messages, types a message, and pauses for approval before clicking Send.*
+
+[Watch the full-quality MP4](assets/demo.mp4) · [Star-the-repo demo](assets/demo-star.gif) · [Virtual desktop screenshot](assets/screenshot-demo.png) · [Approval modal screenshot](assets/screenshot-approval.png)
+
+## Quick start
+
+**Prerequisites:** Python 3.10+, Node.js LTS for the floating orb, and a shell with your Python environment activated. The desktop client also finds a `.venv` at the repository root.
 
 ```bash
 git clone https://github.com/wr-web/openskydive.git
 cd openskydive
 python -m pip install -e .
+```
+
+| Optional extra | Install | Adds |
+| --- | --- | --- |
+| Development | `python -m pip install -e ".[dev]"` | `pytest` and `numpy` for the test suite |
+| Browser runtime | `python -m pip install -e ".[browser]"` | Playwright driver for isolated browser sessions |
+| Streaming ASR | `python -m pip install -e ".[asr]"` | Local CPU SenseVoice / Paraformer + Silero VAD |
+| Qwen stream | `python -m pip install -e ".[qwen-stream]"` | PyTorch / Transformers worker for `qwen-stream` |
+| Fast Windows capture | `python -m pip install dxcam` | Optional DXGI 4K capture backend |
+
+### Try it with no API key and no permissions
+
+**A. Floating orb on the virtual desktop**
+
+```bash
 npm --prefix desktop ci
 npm --prefix desktop run start:demo
 ```
 
-Enter `Write a note: hello` in the orb and press Enter. Click **画面** to
-inspect the simulated screen. The demo uses a scripted planner with no API key.
-Quit from the tray before switching targets. Hiding the orb leaves its service running.
+Enter `Write a note: hello` in the orb and press Enter. Click **画面** to inspect the simulated screen. The demo uses a scripted planner and needs no API key. Quit from the tray before switching targets; hiding the orb leaves its service running.
 
-| Run from the repository root | Screen | Decision maker |
+**B. Browser console**
+
+```bash
+python -m openskydive demo
+# Open http://127.0.0.1:9998
+```
+
+Launches a 1280×800 virtual desktop with Notes, Files, Messages, Photos and a Browser. Built-in tasks exercise the full loop: **⭐ Star wr-web/openskydive on GitHub** (opens Browser, pauses for approval, then clicks Star), **Write a note**, **Send a message** (approval before Send), **Delete a file** (approval before permanent deletion) and **Annotate the photo**. You get the live screen stream, streaming action loop, two-tier safety decisions, approval modal, timeline and SQLite audit trail — all locally.
+
+> [!TIP]
+> Ready for a real model? Continue to [Run the floating orb](#run-the-floating-orb) to choose a connection, or [Real desktop & local GPU](#real-desktop--local-gpu) for the full local stack.
+
+## Run the floating orb
+
+The Electron client is a thin HUD: floating command orb, click-through annotation overlay, settings window and capture protection. It talks to a local Python daemon, which in turn speaks `openskydive.gateway.v1` to an inference gateway. Both sides start together with the commands below, run from the repository root.
+
+### Run modes
+
+| Command | Screen | Decision maker |
 | --- | --- | --- |
 | `npm --prefix desktop run start:demo` | Simulated apps | Offline script for checking the interface |
-| `npm --prefix desktop run start:virtual` | Simulated apps | Your chosen vision model, with pixel-only planning enabled |
-| `npm --prefix desktop run start:vision` | Your computer | Your chosen vision model, with pixel-only planning enabled |
-| `npm --prefix desktop run start:remote` | Your computer with a shareable orb | Saved settings, including optional local shortcuts |
-| `npm --prefix desktop run start:remote:vision` | Your computer with a shareable orb | Pixel-only planning |
+| `npm --prefix desktop run start:virtual` | Simulated apps | Your chosen vision model, pixel-only planning enabled |
+| `npm --prefix desktop run start:vision` | Your computer | Your chosen vision model, pixel-only planning enabled |
+| `npm --prefix desktop run start:remote` | Your computer, shareable orb | Saved settings, including optional local shortcuts |
+| `npm --prefix desktop run start:remote:vision` | Your computer, shareable orb | Saved settings, pixel-only planning |
 | `npm --prefix desktop start` | Your computer | Saved settings, including optional local shortcuts |
 
-In **Settings → 网关与模型**, choose a direct vision API or enter a gateway
-address such as `127.0.0.1:8780`. Test the connection and save. Local inference
-uses a [separate GPU process](docs/QWEN_STREAM.md). A successful model list
-request only confirms connectivity. The selected model must accept images.
-The demo discards connection changes on exit.
+`start:demo` uses a scripted planner — do not use it to measure model accuracy. The orb opens in the lower-right corner of the primary display without taking keyboard focus. If you switch monitors, right-click the tray icon and choose **将悬浮球移回主屏右下角**.
+
+### Connect a model
+
+Open **Settings → 网关与模型**. Finish or stop a task before switching providers.
+
+| Connection | Where to configure | What to supply |
+| --- | --- | --- |
+| OpenAI-compatible | **Direct API → OpenAI-compatible** | Vision model ID and an optional custom `/v1` base URL |
+| Claude | **Direct API → Anthropic** | Anthropic key and Messages model ID |
+| Gemini | **Direct API → Google Gemini** | Gemini key and model ID |
+| OpenSkydive gateway | **Gateway** | Gateway URL (for example `127.0.0.1:8780`), optional token and profile |
+| Codex CLI (ChatGPT) | **Direct API → Codex CLI (ChatGPT)** | Optional image-capable model ID; see below |
+
+- Use **Direct API** for a single vision model, or **OpenSkydive gateway** for a shared inference service. An arbitrary OpenAI-compatible HTTP endpoint (vLLM, SGLang, Ollama, LM Studio, OpenRouter, …) belongs in Direct API.
+- **Test & list models** queries the provider's model list without sending a screenshot. Check that the chosen model accepts images and supports the action format. Some proxies disable model discovery, so you can enter the ID manually. Gateway **Test** checks the connection and handshake. A successful model list request only confirms connectivity.
+- **Realtime** profiles enable continuous observation on a compatible gateway; for a step adapter use **Auto** or **Step**. Native vendor realtime requires the vendor endpoint or an explicit WebSocket URL.
+- A gateway runs its own adapters and holds model credentials — the orb only needs the gateway URL. Local inference also needs a [separate GPU process](docs/QWEN_STREAM.md). The demo discards connection changes on exit.
+- Changing a provider or base URL drops its saved key. For custom servers, set a separate key or name an environment variable with `--api-key-env MY_SERVER_KEY`. The default cloud key is only read for its default endpoint. Configure a separate transcription key for a separate STT address.
+
+> [!WARNING]
+> Normal console settings are saved in the local config file (`~/.openskydive/config.json`), including any keys you paste. Prefer environment variables for secrets. Use HTTPS or WSS outside your machine.
 
 ### Use a signed-in Codex CLI
 
-Install a recent [Codex CLI](https://developers.openai.com/codex/cli/) on the
-client machine. Run `codex login` with ChatGPT, then check `codex login status`
-in the environment that starts OpenSkydive. Try a task on synthetic pixels first.
+Install a recent [Codex CLI](https://developers.openai.com/codex/cli/) on the client machine, run `codex login` with ChatGPT, and check `codex login status` in the environment that starts OpenSkydive. Try a task on synthetic pixels first:
 
-```sh
+```bash
 python -m openskydive run "Open Notes and type hello" --virtual --vision-only --provider codex
 ```
 
-In the orb, select **网关与模型 → 直连模型 → Codex CLI (ChatGPT)**. Leave
-the model ID empty for the CLI default or specify an image-capable model
-available to your account. Saving a provider switch clears the previous direct
-HTTP key. Text tasks only. Codex is unavailable as a shared gateway.
+In the orb, select **网关与模型 → 直连模型 → Codex CLI (ChatGPT)**. Leave the model ID empty for the CLI default, or specify an image-capable model available to your account. Saving a provider switch clears the previous direct HTTP key. Text tasks only; Codex is unavailable as a shared gateway.
 
-The orb keeps a local [Codex App Server](https://developers.openai.com/codex/app-server/)
-running over private stdio. Each task gets a read-only, ephemeral thread that
-can reuse up to 12 observations before rotating. OpenSkydive sends images in
-memory. **The CLI sends your task, context and screenshots to the cloud using
-your ChatGPT account.** Starting the orb alone sends no screen to Codex.
+The orb keeps a local [Codex App Server](https://developers.openai.com/codex/app-server/) running over private stdio. Each task gets a read-only, ephemeral thread that can reuse up to 12 observations before rotating. OpenSkydive sends images in memory.
 
-With action streaming enabled, OpenSkydive can act on a complete, validated
-step from the final answer while the model generates later steps. Each step
-still goes through your local safety policy. A shortcut and typing can share
-a turn. A failed input drops the rest of the batch. The planner needs a fresh
-screen after an app launch and before confirming success following input.
-Pixel-only mode keeps one action per observation. If a stream breaks, check
-the screen before retrying because earlier steps may have already run.
+> [!IMPORTANT]
+> The CLI sends your task, context and screenshots to the cloud using your ChatGPT account. Starting the orb alone sends no screen to Codex.
 
-To try **GPT-6.3 Astra Fast**, enable **请求 Fast 加速** with a blank model ID
-or pass `--codex-fast`. Fast is opt-in and [typically uses twice the credits
-of Standard](https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast)
-for this model, depending on your plan. If Fast is unavailable for your
-account or model, disable it or pass `--no-codex-fast`.
+With action streaming enabled, OpenSkydive can act on a complete, validated step from the final answer while the model generates later steps. Each step still goes through your local safety policy. A shortcut and typing can share a turn; a failed input drops the rest of the batch. The planner needs a fresh screen after an app launch and before confirming success following input. Pixel-only mode keeps one action per observation. If a stream breaks, check the screen before retrying, because earlier steps may already have run.
 
-```sh
+To try **GPT-6.3 Astra Fast**, enable **请求 Fast 加速** with a blank model ID, or pass `--codex-fast`. Fast is opt-in and [typically uses twice the credits of Standard](https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast) for this model, depending on your plan. If Fast is unavailable for your account or model, disable it or pass `--no-codex-fast`.
+
+```bash
 python -m openskydive run "Open Notes and type hello" --virtual --vision-only --provider codex --codex-fast
 ```
 
-The orb opens in the lower-right corner of the primary display. In a remote
-session, quit the existing tray app and use `start:remote` if the orb is
-invisible. This exposes task text and approvals to screen capture, including
-your vision model. Keep private information out of the orb. The settings
-window keeps its separate capture protection where the OS supports it.
+### Controls and privacy
 
-Press **Ctrl/Cmd + Shift + Space** to toggle text input. Submit another
-instruction mid-task to steer it. **Ctrl/Cmd + Shift + X** requests an emergency
-stop. Before testing your real desktop, choose **Guide** for visual suggestions
-or **Strict** to review clicks, typing and keys. A remote model receives your
-screenshots and task. Close private windows first. Typed credentials and
-session history can persist on disk. Prefer environment variables for secrets.
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl/Cmd + Shift + Space` | Toggle text input; submit another instruction mid-task to steer |
+| `Ctrl/Cmd + Shift + V` | Start or stop continuous free-speech control (requires streaming ASR) |
+| `Ctrl/Cmd + Shift + X` | Emergency stop |
+| `Esc` twice | Emergency stop |
 
-## 开发者快速验证
+Before testing your real desktop, choose **Guide** for visual suggestions or **Strict** to review clicks, typing and keys. A remote model receives your screenshots and task. Close private windows first. Typed credentials and session history can persist on disk.
 
-在仓库根目录按上面命令安装。第一次建议用 `npm --prefix desktop run start:virtual`。
-打开悬浮球，点击齿轮配置支持图像的模型或推理网关。确认状态栏显示「模拟桌面 · 纯视觉」，点「画面」查看执行结果。
-可以先试 `Open Notes`，再试 `Open Files and select expenses.csv`。
-检查是否点对目标、操作后是否停下，以及有没有多余输入。小模型仍可能漏点、点错或提前结束。
+In a remote session, quit the existing tray app and use `start:remote` if the orb is invisible. This exposes task text and approvals to screen capture, including your vision model — keep private information out of the orb. The settings window keeps its separate capture protection where the OS supports it.
 
-从托盘退出客户端，再用 `npm --prefix desktop run start:vision` 测试真实桌面。
-画面会发给已配置的推理服务。请先关掉隐私窗口，选择只读指导或严格确认。
-纯视觉模式关闭系统启动接口、控件标签和本地快指令，保留焦点保护和本机安全检查。
-远程桌面看不到悬浮球时，先从托盘退出旧版，再运行 `npm --prefix desktop run start:remote`。
-远程版沿用保存的设置。要单独评估纯视觉能力，可改用 `npm --prefix desktop run start:remote:vision`。
-悬浮球会在主屏右下角展开，任务和确认提示对远程共享、录屏及模型截图可见，请避免输入隐私信息。
-如果切换了显示器，可在托盘右键菜单选择「将悬浮球移回主屏右下角」。设置窗口保持独立的捕获保护。
-需要验证系统快捷执行时，关闭纯视觉并启用本地快指令。
-`start:demo` 使用内置脚本，不能用它衡量模型正确率。
+### Verify a model before using your real desktop
 
-本机已安装并登录 Codex CLI 时，可在「网关与模型 → 直连模型」选择
-「Codex CLI (ChatGPT)」，模型 ID 可留空。只支持文字指令。任务、截图和上下文会发给云端，
-消耗当前账号额度。切换后会清除原直连接口的密钥。
-悬浮球复用一个常驻的 Codex App Server，每个任务独立开临时会话，每 12 轮换一次会话。
-截图通过内存传递。开启流式执行后，一条完整动作通过校验和本机安全检查即可执行。
-如果中途断线，先看一下哪些动作已经完成。纯视觉模式仍然每次看图只做一步。
+1. Quit the demo from the tray, then run `npm --prefix desktop run start:virtual`. Open the orb, click the gear, configure an image-capable model or gateway, and save.
+2. Confirm the status bar shows **模拟桌面 · 纯视觉** (virtual desktop · pixel-only). Click **画面** to watch execution. Try `Open Notes`, then `Open Files and select expenses.csv`.
+3. Check that the agent clicks the right target, stops after the action and does not type anything extra. Small models may miss, misclick or stop early.
+4. Quit from the tray and run `npm --prefix desktop run start:vision` for your real desktop. Screenshots go to the configured inference service; close private windows first and choose **Guide** or **Strict**.
 
-勾选「请求 Fast 加速」并留空模型 ID，即可使用 GPT-6.3 Astra Fast。默认关闭，
-该模型的 Fast 档通常消耗标准档的两倍额度，具体以[套餐说明](https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast)为准。
-例如，在空白浏览器窗口试试「在地址栏输入 2048，不要回车」。关闭本地快指令可单独测试模型规划。
+Pixel-only mode (`--vision-only` / 纯视觉) disables system launch APIs, control labels, simulator metadata and local fast commands, while keeping focus protection and local safety checks. Use it to measure visual planning on its own; turn it off to test local shortcut execution. The `start:remote:vision` variant reuses saved settings with a shareable orb.
+
+## Real desktop & local GPU
+
+### Option A — Local GPU stack
+
+Recommended for local privacy and low latency.
+
+**1. Start the model server** (SGLang, in WSL2 or Linux, 12 GB+ GPU):
+
+```bash
+SGLANG_HOST=127.0.0.1 SGLANG_PORT=30000 SGLANG_MEM_FRACTION=0.72 SGLANG_CONTEXT_LEN=8192 \
+  bash training/serve_l2_sglang.sh /path/to/Qwen3-VL-4B-Instruct-FP8
+```
+
+For `UI-TARS-1.5-7B-AWQ`, pass its directory and set `--sglang-format ui-tars` in the next step.
+
+**2. Start the OpenSkydive inference gateway** (VLM routing + local CPU streaming ASR):
+
+```bash
+openskydive gateway --host 127.0.0.1 --port 9999 \
+  --provider sglang --base-url http://127.0.0.1:30000/v1 \
+  --model local-omni --sglang-format json \
+  --sglang-coord-space norm1000 --sglang-max-tokens 128 --preload
+```
+
+For high-precision clicks with the same SGLang Qwen3-VL server, set Settings `grounder_base_url` to the same `/v1` endpoint, `grounder_model` to the served model name, and `grounder_zoom_crop=true`. See [docs/BASELINE_OPTIMIZATIONS.md](docs/BASELINE_OPTIMIZATIONS.md).
+
+**3. Launch the Electron desktop HUD** (auto-spawns the local daemon on `127.0.0.1:9998`):
+
+```bash
+npm --prefix desktop ci
+npm --prefix desktop run start
+```
+
+Open **Settings**, point **Gateway URL** to `127.0.0.1:9999`, and press `Ctrl+Shift+V` to start continuous free-speech control.
+
+#### Screen-only local worker (`qwen-stream`)
+
+An experimental adapter runs a local Qwen3.5 or Holo-3.1 checkpoint with visual token injection, bounded action decoding and optional CUDA graph replay. Install `.[qwen-stream]` with a CUDA PyTorch build, then:
+
+```bash
+python -m openskydive gateway --provider qwen-stream --model /path/to/local/checkpoint --preload --no-stt
+```
+
+Use a full API or SGLang planner for free-form writing, complex gestures or long multi-application tasks. Details: [docs/QWEN_STREAM.md](docs/QWEN_STREAM.md).
+
+#### Local L2 policy (≤ 500 ms target)
+
+The compact L2 path merges a Qwen2.5-Omni LoRA adapter into a thinker-only fp16 model and serves it with vLLM (WSL2 / Linux required for CUDA vLLM). On an RTX 5060 Ti 16 GB this measured **242.8 ms average / 220.6 ms p50** per step with **18/24** virtual-desktop exact matches. Scripts and settings: [training/serve_l2_vllm.sh](training/serve_l2_vllm.sh) and [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md).
+
+### Option B — Direct cloud API
+
+```bash
+export OPENAI_API_KEY=sk-...          # or ANTHROPIC_API_KEY / GEMINI_API_KEY
+python -m openskydive serve           # real desktop daemon + web console at http://127.0.0.1:9998
+python -m openskydive doctor          # verify capture, input, permissions and provider
+```
+
+This path runs without the Electron orb. Any OpenAI-compatible vision endpoint works via **Settings → Base URL**; Anthropic and Google Gemini have native adapters too. macOS uses `screencapture` + `cliclick`/`osascript` (grant Screen Recording and Accessibility); Linux uses X11 with `grim`/`scrot` + `xdotool`.
 
 ### Compare the same model across screens
 
-With a gateway already running, use one of the following from the repository
-root. Stop the previous console before starting the next one.
+Start a gateway, then use one of these from the repository root. Stop the previous console before starting the next one.
 
 ```bash
 python -m openskydive serve --virtual --vision-only --gateway-url 127.0.0.1:8780 --realtime --max-steps 10
@@ -142,178 +220,127 @@ python -m pip install -e ".[browser]"
 python -m openskydive serve --browser https://example.org --vision-only --gateway-url 127.0.0.1:8780 --realtime --max-steps 10
 ```
 
-The isolated page uses a fresh browser profile and stays on the initial
-origin. It needs a local Edge, Chrome or Chromium installation.
-`--vision-only` sends screenshots, the task, user preferences and action
-history with delivery status. The client removes hidden window state, UI
-element boxes and descriptive execution receipts from the planner's input.
-Each input requires a new observation before the next decision. Local safety
-checks still run. The independent `--policy` setting controls confirmation.
+The isolated page uses a fresh browser profile and stays on the initial origin. It needs a local Edge, Chrome or Chromium installation (or run `python -m playwright install chromium`). `--vision-only` sends screenshots, the task, user preferences and action history with delivery status; the client removes hidden window state, UI element boxes and descriptive execution receipts from the planner's input. Each input requires a new observation before the next decision. Local safety checks still run; the independent `--policy` setting controls confirmation.
 
-## Demo
+## How it works
 
-![OpenSkydive demo: the agent opens Messages, types a message, pauses for approval before clicking Send, then sends it](assets/demo.gif)
+![OpenSkydive architecture: desktop client, inference gateway, models, and the five-step task loop](assets/readme/architecture.svg)
 
-[**▶ Watch full-quality demo (MP4)**](assets/demo.mp4) · [Virtual desktop screenshot](assets/screenshot-demo.png) · [Approval modal screenshot](assets/screenshot-approval.png)
+The **desktop client** owns capture, OS input and the final safety decision. The **inference gateway** turns one WebSocket contract (`openskydive.gateway.v1`) into model requests. Both can run in one process for local demos, or be split across machines.
 
-## Architecture
+### Task loop
 
-OpenSkydive separates the **thin desktop client** (floating orb HUD + capture + OS input + safety) from the **inference gateway** (VLM routing + streaming speech recognition), while still supporting single-process local/demo runs.
+1. **Capture** — frames stream at 1–30 fps; a 64×40 signature diff finds local changes, keyframes and UI-ready state in about 1–3 ms.
+2. **Observe** — the planner receives the current frame, the previous frame (optional), the task, recent actions, corrections and saved memories.
+3. **Plan** — three latency tiers route the step: **L1** reflex gate always on, **L2** local light policy (≤ 500 ms target), **L3** external frontier model for complex or long-horizon work.
+4. **Validate** — every action is schema-checked, then passed through two-tier safety. **Tier 1** is deterministic; optional **Tier 2** is a reasoning monitor that can escalate a decision but never relax it. Sensitive actions pause for approval.
+5. **Act** — validated actions execute through OS input while the stream continues, then the loop observes the result. Sessions, events, memories and token usage are written to SQLite (WAL); screen frames and audio are not stored on disk by default.
 
-```mermaid
-flowchart LR
-    subgraph Client["Thin Desktop Client (Windows first-class, macOS/Linux best-effort)"]
-        HUD["Electron Floating Orb HUD<br/>Ctrl+Shift+V Free-Speech · Ctrl+Shift+Space<br/>Click-Through Overlay · Settings"]
-        Daemon["Local Daemon (openskydive/server.py)<br/>DXGI 4K Capture (dxcam / mss) · BOX Resize<br/>Optional Local Shortcuts · Win32 SendInput · Focus/Takeover Guard<br/>Two-Tier Safety · SQLite (WAL)"]
-    end
+### Capability map
 
-    subgraph Gateway["Inference Gateway (openskydive gateway)"]
-        ASR["Local CPU Streaming ASR (0 VRAM)<br/>sherpa-onnx SenseVoice-Small / Paraformer<br/>+ Silero VAD (/gateway/v1/audio/stream)"]
-        Adapters["Realtime VLM Adapters (/gateway/v1/ws)<br/>Qwen3.5 / Holo visual stream<br/>SGLang (Qwen3-VL / UI-TARS-1.5, XGrammar)<br/>vLLM Local Omni · OpenAI / Anthropic / Gemini"]
-    end
+| Area | Highlights |
+| --- | --- |
+| **Desktop HUD** | Always-on-top floating orb, click-through annotation overlay, standalone settings window and capture-protected windows. Gateway mode needs only a Gateway URL — no client-side API keys. |
+| **Capture & input** | Windows is first-class: DXGI capture (optional `dxcam`), `mss` and Pillow fallbacks, and Win32 `SendInput` for clicks, double-clicks, dragging, scrolling, keyboard input and app launch, plus focus/takeover guards and a `WH_MOUSE_LL` takeover hook. macOS and Linux real-desktop backends are best-effort. |
+| **Streaming & voice** | The local Qwen3.5 worker accepts new frames while actions run, reuses identical image embeddings and replays bounded CUDA graphs. Optional streaming ASR lets voice interrupt an active task. |
+| **Safety** | Deterministic tier-1 classifier, optional escalate-only tier-2 reasoning monitor, Guide vs Strict policies, `Esc`×2 / shortcut stop, mouse-takeover pause, approval modal and SQLite audit log. |
+| **Protocols** | `openskydive.vision.v1` screen stream, `norm1000` action primitives (`actions.v2`) and `openskydive.gateway.v1` — a model-agnostic inference gateway over one client WebSocket. |
+| **Evaluation** | Deterministic virtual desktop (Notes, Files, Messages, Photos, Browser), isolated browser runtime, scripted mock planner, benchmark harness and opt-in trajectory recording. |
 
-    HUD <-->|"WS /ws + /ws/audio (16kHz PCM16)"| Daemon
-    Daemon <-->|"openskydive.gateway.v1 WS + /audio/stream"| Gateway
-```
+## Models & training
 
-## Key Features
+OpenSkydive is also an open research stack for **omni-VLA action models** and **GUI grounding**: dataset curation, teacher distillation, LoRA/QLoRA, verifiable RL and reproducible evaluation.
 
-- **Electron Floating Orb HUD & Native Overlay (`desktop/`)**:
-  - Always-on-top floating orb (`Ctrl+Shift+V` continuous voice, `Ctrl+Shift+Space` text input, `Ctrl+Shift+X` emergency stop), click-through annotation overlay, standalone settings window, and capture-protected windows (`setContentProtection`) with automatic click-through passthrough.
-  - Client only needs a single **Gateway URL** in gateway mode — no client-side API keys required.
-- **Screen capture and input**. Windows supports DXGI capture with an optional
-  `dxcam` install, plus `mss` and Pillow fallbacks. The desktop executor handles
-  clicks, double-clicks, dragging, scrolling, keyboard input and application launch.
-- **Streaming inference**. The local Qwen3.5 worker accepts new frames while
-  actions run. It reuses identical image embeddings and can replay bounded
-  CUDA graphs. Changed frames are re-encoded. The one-word policy has a limited
-  action set. Use a full visual planner for free-form writing or long tasks.
-- **Voice and safety**. Optional streaming ASR supports interrupting an active task.
-  The client checks proposals before sending input and supports a separate
-  model for additional risk review. Keep the stop shortcut within reach.
-- **Reproducible experiments**. Use the virtual desktop, opt-in recording and
-  [training tools](training/) to collect example trajectories and compare policies.
+### Published artifacts
 
-## Quick Start
+| Artifact | What it is | Link |
+| --- | --- | --- |
+| **Omni 3B LoRA v2** | Qwen2.5-Omni-3B thinker LoRA on the virtual v2 dataset; 23/24 next-action exact and 7/8 rollout in evaluation | [rui232/openskydive-omni-3b-lora-v2](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2) |
+| **Omni 3B compact v2** | Compact-DSL L2 adapter served through vLLM; 18/24 virtual exact at 220 ms median | [rui232/openskydive-omni-3b-compact-v2-lora](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora) |
+| **Omni 7B QLoRA** | 4-bit NF4 QLoRA on mixed VideoCUA + virtual data (early 1-epoch baseline) | [rui232/openskydive-omni-7b-qlora](https://huggingface.co/rui232/openskydive-omni-7b-qlora) |
+| **Grounding Head v5 · 524K** | Intra-cell continuous-offset head over a frozen 3B thinker; the 4-head ensemble reaches **58/120 (48.3%)** bbox and **50/120 (41.7%)** center≤24 on stratified GroundCUA | [rui232/openskydive-grounding-head-v5-524k](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k) · checkpoint in [training/results](training/results) |
+| **Holo-3.1 locator (external)** | Zero-shot GUI grounding through `HoloLocator`; Holo-3.1-4B reaches **93/120 (77.5%)** bbox on strat120, 0.8B reaches 76/120 at 270 ms p50 | [Hcompany/Holo-3.1-4B](https://huggingface.co/Hcompany/Holo-3.1-4B) |
 
-### 1. Install
+### Research snapshots
 
-```bash
-git clone https://github.com/wr-web/openskydive
-cd openskydive
-python -m pip install -e .
-```
+Measured on an RTX 5060 Ti 16 GB unless noted. The **strat120** benchmark uses 120 instructions over 24 unseen screenshots from 12 desktop platforms.
 
-Optional extras for Windows local desktop + voice:
+| Result | Accuracy | Latency | Notes |
+| --- | ---: | ---: | --- |
+| Compact L2 v2 (vLLM, 65K px) | 18/24 virtual exact | 220.6 ms p50 / 242.8 ms avg | Local action policy, ≤ 500 ms budget met |
+| Grounding Head v5 524K + 4-head ensemble | 58/120 bbox (48.3%) · 50/120 center≤24 | 430.5 ms avg / 417.2 ms p50 | Strict bbox 46/120, median error 29.6 px, 8.37 GB peak VRAM |
+| Grounding Head v5 524K single head | 51/120 bbox (42.5%) cached · 49/120 live | 421.2 ms avg | 262K single-head baseline was 38/120 |
+| Holo-3.1-4B zero-shot, 1M px | 93/120 bbox (77.5%) · 88/120 strict | 775 ms p50 / 853 ms p95 | 87/120 center≤24, 8.4 px median |
+| Holo-3.1-0.8B zero-shot, 1M px | 76/120 bbox (63.3%) · 73/120 strict | 270 ms p50 / 305 ms p95 | 67/120 center≤24, 14.3 px median |
+| Whisper-small ASR + Holo-3.1-4B | 85/120 bbox (70.8%) | ≈ 850 ms component estimate | Voice → grounding pipeline; 4B graph 775 ms + ASR 75 ms |
 
-```bash
-# Fast Windows DXGI 4K capture + local CPU streaming ASR (SenseVoice-Small / Paraformer + Silero VAD)
-python -m pip install -e ".[asr]" dxcam
-```
+These are research previews, not production guarantees. Grounding accuracy is still below what unattended operation needs; see [Current limitations](#current-limitations).
 
-### 2. Try the Zero-Permission Virtual Demo
+### Training pipeline
 
-No API key or screen permissions needed:
+- **Data** — importers for VideoCUA, GroundCUA (87 platforms), AgentNet, ProCUA and ScreenSpot; a deterministic synthetic UI generator; teacher distillation with self-consistency voting; quality gates, deduplication and task-level splits in `training/build_mix.py`.
+- **Train** — staged plan in [docs/TRAINING_PLAN.md](docs/TRAINING_PLAN.md): mid-training → SFT → verifiable RL. `train_lora.py` supports `--stage midtrain|sft|rft` and reward weighting; `train_grpo.py` implements DeepSeek-style GRPO with adaptive task sampling and dense stage rewards; `train_monitor.py` alerts on low variance, KL spikes, non-finite gradients and VRAM pressure.
+- **Evaluate** — `eval_real_l2.py` (bbox/center/exact), `eval_grounding_head_live.py`, `eval_holo.py` and a 40-task verifiable desktop RL environment in `training/rl_env.py`.
+- **Serve** — merged fp16 export scripts plus `serve_l2_vllm.sh` and `serve_l2_sglang.sh`. Full experiment log: [docs/V3_EXPERIMENTS.md](docs/V3_EXPERIMENTS.md).
 
-```bash
-python -m openskydive demo
-# Opens browser console at http://127.0.0.1:9998
-```
+## CLI reference
 
-### Try local streaming vision or connect an existing model
+| Command | What it does |
+| --- | --- |
+| `openskydive demo` | Virtual desktop console with scripted planner (no API key) |
+| `openskydive serve` | Real desktop daemon + web console; also supports `--virtual`, `--browser <url>`, `--gateway-url` and `--realtime` |
+| `openskydive gateway --port 8780 --provider ...` | Standalone inference + streaming ASR gateway |
+| `openskydive run "Write a note: hi" --demo --yes` | Headless single-task run; add `--json` for structured output |
+| `openskydive bench --out benchmarks/latest.json` | Virtual desktop benchmark and latency report |
+| `openskydive doctor [--demo]` | Environment, capture, permission and provider diagnostics |
+| `openskydive daemon --demo --embedded-gateway` | Local client daemon for the Electron HUD |
+| `openskydive version` | Print the installed version |
 
-The [local Qwen3.5 GPU gateway](docs/QWEN_STREAM.md) supports continuous
-frame intake, visual token injection and bounded action decoding. It can
-run on a separate machine from the client. For OpenAI-compatible servers,
-Anthropic or Gemini, see [connection setup](QUICKSTART.md#choose-a-model-connection).
-Try an [isolated browser](QUICKSTART.md#run-a-model-in-an-isolated-browser)
-before enabling real desktop input.
-
-### 3. Run on Your Real Desktop
-
-#### Option A: Local GPU (SGLang + Qwen3-VL / UI-TARS) + Gateway + Electron Floating HUD *(Recommended for local privacy & low latency)*
-
-1. **Start SGLang model server** (e.g. inside WSL2 / Linux with a 12 GB+ GPU):
-   ```bash
-   SGLANG_HOST=127.0.0.1 SGLANG_PORT=30000 SGLANG_MEM_FRACTION=0.72 SGLANG_CONTEXT_LEN=8192 \
-     bash training/serve_l2_sglang.sh /path/to/Qwen3-VL-4B-Instruct-FP8
-   ```
-   *(For `UI-TARS-1.5-7B-AWQ`, pass its directory and set `--sglang-format ui-tars` below.)*
-
-2. **Start the OpenSkydive Inference Gateway** (serves VLM routing + local CPU SenseVoice-Small/Silero VAD ASR):
-   ```bash
-   openskydive gateway --host 127.0.0.1 --port 9999 \
-     --provider sglang --base-url http://127.0.0.1:30000/v1 \
-     --model local-omni --sglang-format json \
-     --sglang-coord-space norm1000 --sglang-max-tokens 128 --preload
-   ```
-   For high-precision clicks with the same SGLang Qwen3-VL server, set Settings
-   `grounder_base_url` to the same `/v1` endpoint, `grounder_model` to the served
-   model name, and `grounder_zoom_crop=true`; see
-   [docs/BASELINE_OPTIMIZATIONS.md](docs/BASELINE_OPTIMIZATIONS.md).
-
-3. **Launch the Electron Desktop HUD** (auto-spawns the local daemon on `127.0.0.1:9998`):
-   ```bash
-   cd desktop
-   npm ci
-   npm start
-   ```
-   Open **Settings**, point **Gateway URL** to `127.0.0.1:9999`, and press **`Ctrl+Shift+V`** to start continuous free-speech control.
-
-#### Option B: Direct Cloud API (OpenAI / Anthropic / Gemini / OpenAI-compatible)
-
-```bash
-export OPENAI_API_KEY=sk-...          # or ANTHROPIC_API_KEY / GEMINI_API_KEY
-python -m openskydive serve           # real desktop daemon + web console (http://127.0.0.1:9998)
-python -m openskydive doctor          # verify capture, input, permissions, and provider
-```
-
-## CLI Reference
-
-```bash
-openskydive demo                                  # virtual desktop console (no API key)
-openskydive serve                                 # real desktop daemon + web console
-openskydive gateway --port 9999 --provider ...    # inference + streaming ASR gateway
-openskydive run "Write a note: hi" --demo --yes   # headless single-task run
-openskydive bench --out benchmarks/latest.json    # virtual desktop benchmark
-openskydive doctor [--demo]                       # environment diagnostics
-openskydive version
-```
-
-## Project Layout
+## Project layout
 
 ```text
 openskydive/
-  desktop/                      Electron floating orb HUD, click-through overlay & settings (React/Vite/TS)
+  desktop/                      Electron floating orb HUD, click-through overlay & settings (React / Vite / TS)
   openskydive/
-    agent.py                    AgentEngine: gateway/provider loop, L0 bypass, takeover/focus guards, safety
-    local_commands.py           L0 zero-screenshot deterministic command & app/window fast-path
+    agent.py                    AgentEngine: provider loop, L0 bypass, takeover/focus guards, safety
+    local_commands.py           L0 deterministic command & app/window fast path
     actions.py                  Action schema & tolerant JSON parser
     grounding.py                Anchor & optional zoom-crop coordinate refinement
-    safety.py / monitor.py      Two-tier safety classifier, Guide mode downgrade & reasoning monitor
+    grounding_head.py           GroundingHead v1–V5 + shared-backbone ensemble
+    holo_grounding.py           Holo-3.1 locator integration
+    safety.py / monitor.py      Two-tier safety classifier, Guide downgrade & reasoning monitor
     streaming.py                Tile-diff screen monitor, keyframe ring & UI readiness watcher
-    server.py                   Local daemon HTTP/WS server + /ws/audio gateway proxy
-    store.py                    SQLite (WAL) audit log, sessions, memories & token accounting
+    tiers.py / compact.py       L1/L2/L3 routing & compact action DSL
+    server.py / store.py        Local daemon HTTP/WS server; SQLite (WAL) audit log & sessions
     backends/                   RealRuntime, VirtualRuntime, BrowserRuntime and overlay
     client/                     GatewayClient (openskydive.gateway.v1 WS uplink/downlink)
-    gateway/                    GatewayServer, SGLangRealtimeAdapter, LocalVllmRealtimeAdapter,
-                                OpenAI/Gemini native duplex adapters, sherpa-onnx streaming ASR & Whisper STT
+    gateway/                    GatewayServer, SGLang / vLLM / native realtime adapters, streaming ASR
     protocol/                   openskydive.vision.v1, actions.v2, gateway.v1 wire contracts
-    providers/                  OpenAI-compatible, Anthropic, Gemini, Mock & SSE streaming
+    providers/                  OpenAI-compatible, Anthropic, Gemini, Codex, Mock & grounding head
     web/                        Built-in zero-build browser debug console
-  training/                     Virtual/VideoCUA/GroundCUA importers, distillation, LoRA/QLoRA, GRPO & serving scripts
-  docs/                         Architecture, safety, full-duplex, latency tiers, training & teardown docs
+  training/                     Dataset importers, distillation, LoRA/QLoRA, GRPO, eval & serving scripts
+  assets/                       Demo recordings, screenshots and README artwork
+  docs/                         Architecture, safety, duplex, latency, training & teardown docs
   tests/                        pytest unit & end-to-end integration suite
 ```
 
 ## Documentation
 
-- Architecture & wire protocol: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FULL_DUPLEX.md](docs/FULL_DUPLEX.md)
-- Safety & threat model: [docs/SAFETY.md](docs/SAFETY.md)
-- Latency tiers & local serving: [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md)
-- Omni-VLA training, datasets & v3 experiments: [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md) · [docs/TRAINING_PLAN.md](docs/TRAINING_PLAN.md) · [docs/V3_EXPERIMENTS.md](docs/V3_EXPERIMENTS.md) · [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md)
-- Skydive static teardown reference: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)
-- 60-second quickstart: [QUICKSTART.md](QUICKSTART.md)
+| Document | Covers |
+| --- | --- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, wire protocol and data flow |
+| [docs/SAFETY.md](docs/SAFETY.md) | Safety model, tier-1/tier-2 rules, approval flow, privacy |
+| [docs/FULL_DUPLEX.md](docs/FULL_DUPLEX.md) | Full-duplex gateway, audio path, interruption semantics |
+| [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md) | L1/L2/L3 routing, 500 ms budget and local serving |
+| [docs/QWEN_STREAM.md](docs/QWEN_STREAM.md) | Local Qwen / Holo screen-only visual gateway |
+| [docs/BASELINE_OPTIMIZATIONS.md](docs/BASELINE_OPTIMIZATIONS.md) | SGLang + Qwen3-VL + SenseVoice baseline |
+| [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md) | Omni-VLA data strategy and LoRA/QLoRA experiments |
+| [docs/TRAINING_PLAN.md](docs/TRAINING_PLAN.md) | Staged post-training plan: mid-training → SFT → RL |
+| [docs/V3_EXPERIMENTS.md](docs/V3_EXPERIMENTS.md) | v3 real-data, GroundingHead, Holo-3.1 and audio experiments |
+| [docs/DATASETS_AND_MODELS.md](docs/DATASETS_AND_MODELS.md) | Dataset and model catalog |
+| [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) | Static teardown of OpenAI Skydive |
+| [QUICKSTART.md](QUICKSTART.md) | 60-second tour, connection setup and isolated browser |
+| [training/README.md](training/README.md) | Training, evaluation and serving commands |
 
 ## Development
 
@@ -324,14 +351,32 @@ npm --prefix desktop run typecheck
 npm --prefix desktop run build:web
 ```
 
-## Current Limitations
+## Current limitations
 
-- **OS depth**: Windows is first-class (DXGI capture, `SendInput`, `WH_MOUSE_LL` takeover hook, `EnumWindows` window focus); macOS and Linux real-desktop backends remain best-effort. Windows UIA accessibility-tree actions are not yet integrated.
-- **Media transport**: Local WebSocket JPEG + 16 kHz PCM16 streaming (low latency on LAN/localhost); WebRTC H.264/Opus is planned for WAN remote desktop use.
-- **Completion checks**. An input can be delivered to a window without achieving
-  the intended goal. Measure the final screen, extra actions and stop behavior
-  separately. Use a small step limit and supervise new models.
+- **OS depth.** Windows is first-class (DXGI capture, `SendInput`, `WH_MOUSE_LL` takeover hook, `EnumWindows` window focus); macOS and Linux real-desktop backends are best-effort. Windows UIA accessibility-tree actions are not yet integrated.
+- **Media transport.** Local streaming uses WebSocket JPEG frames + 16 kHz PCM16 audio, which is low-latency on localhost/LAN. WebRTC H.264/Opus is planned for WAN remote-desktop use.
+- **Completion checks.** Delivering an input to a window does not guarantee the intended goal. Measure the final screen, extra actions and stop behavior separately. Use a small step limit and supervise new models.
+- **Model accuracy.** Grounding and local action policies are research previews. The best Grounding Head ensemble scores 48.3% bbox on strat120, and the local L2 policy matches 18/24 virtual tasks. Verify on your own screens before unattended use, and prefer a frontier model or gateway for long or high-stakes tasks.
+
+## 中文快速验证
+
+**环境**：Python 3.10+、Node.js LTS，并在已激活的 Python 环境中运行。
+
+```bash
+git clone https://github.com/wr-web/openskydive.git
+cd openskydive
+python -m pip install -e .
+npm --prefix desktop ci
+npm --prefix desktop run start:demo   # 悬浮球演示（零密钥）
+# 或：python -m openskydive demo     # 浏览器控制台 http://127.0.0.1:9998
+```
+
+1. 接入模型时建议运行 `npm --prefix desktop run start:virtual`。打开悬浮球，点击齿轮，在「网关与模型」中配置支持图像的模型或推理网关；状态栏显示「模拟桌面 · 纯视觉」后，点「画面」观察执行。
+2. 依次尝试 `Open Notes` 和 `Open Files and select expenses.csv`，检查是否点对目标、操作后是否停下，以及有没有多余输入。小模型仍可能漏点、点错或提前结束；`start:demo` 使用内置脚本，不能用来衡量模型正确率。
+3. 从托盘退出客户端，再用 `npm --prefix desktop run start:vision` 测试真实桌面。画面会发给已配置的推理服务，请先关闭隐私窗口，并选择 **Guide**（只读指导）或 **Strict**（严格确认）。
+4. 纯视觉模式关闭系统启动接口、控件标签和本地快指令，保留焦点保护和本机安全检查。远程桌面看不到悬浮球时，先退出旧版，再使用 `start:remote` 或 `start:remote:vision`；任务和确认提示对共享、录屏及模型截图可见，请勿输入隐私信息。
+5. 本机已登录 Codex CLI 时，可在「网关与模型 → 直连模型」选择「Codex CLI (ChatGPT)」，模型 ID 可留空。只支持文字指令，任务、截图和上下文会发给云端并消耗当前账号额度。
 
 ## License
 
-[Apache-2.0](LICENSE). Contributions welcome — open an issue or PR.
+[Apache-2.0](LICENSE). Contributions welcome — open an issue or a pull request.
