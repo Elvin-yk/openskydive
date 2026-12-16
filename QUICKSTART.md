@@ -121,6 +121,24 @@ Transcription runs **on the gateway machine**. A remote gateway receives audio o
 
 Closing the microphone normally attempts to submit the last utterance. To discard queued input and stop the task, press `Ctrl/Cmd + Shift + X`. Reopen the microphone when you want to speak again.
 
+### Independent streaming ASR for either A preset
+
+The recognizer can also run on its own. Keep the vision service running. In another terminal, install the `asr` extra above and start a CPU recognizer. Omit this command when the recognizer is already running.
+
+```shell
+python -m openskydive gateway --host 127.0.0.1 --port 17881 --stt-only --stt-backend sensevoice --preload
+```
+
+In the HUD settings choose A, select Step or Direct and set the speech input to **Separate streaming ASR** (`stream`). Enter `http://127.0.0.1:17881`. Test the speech connection and keep automatic submission off. Only the recognizer receives microphone audio. The selected model receives the final text and screenshots. Review the draft before sending, especially for file names and short English commands. The same recognizer can serve B.
+
+To compare both A presets on the [ten spoken fixtures](#replay-the-virtual-tasks-with-speech), leave the local 4B service on port 30000. Use the synthesis command below once if the fixtures are missing. Skip the Omni service on a single 12 GB GPU.
+
+```shell
+python -m benchmarks.turn_smoke --include-variants --speech-dir .openskydive/turn-voice --asr http://127.0.0.1:17881 --out .openskydive/tasks-a-asr.json
+```
+
+The harness submits one unedited final per task. It checks each fresh virtual desktop independently, runs Step first and then Direct, and exits with code 1 on any failure. Without a local recognizer use the keyboard comparison in section 1.
+
 ## 5. Validate real input separately
 
 Fully quit any existing client from the system tray. `npm --prefix desktop run start:vision` uses the real screen. Verify the connection, select Guide, and close sensitive windows before submitting a task. Vision-only mode controls available information. Guide controls permitted actions. You can use both. Press `Ctrl/Cmd + Shift + X` to stop. See the [desktop guide](desktop/README.md) for other modes and screen-sharing risks.
@@ -176,10 +194,9 @@ On Windows, the [local launcher](examples/continuous.ps1) starts both services o
 .\examples\continuous.ps1 Status
 ```
 
-Alternatively run these commands in **two separate terminals**. The second terminal uses a BF16 decoder with NF4 towers on a 12 GB CUDA card. Set `OPENSKYDIVE_OMNI_WIDE_DECODER=1` in the environment for that terminal. Remove that setting to use the lower-memory path. Leave `OPENSKYDIVE_OMNI_COMPACT` unset or set it to `0`.
+To run in the foreground, start the [independent recognizer](#independent-streaming-asr-for-either-a-preset) in one terminal and run the policy below in a second terminal. This example uses a BF16 decoder with NF4 towers on a 12 GB CUDA card. Set `OPENSKYDIVE_OMNI_WIDE_DECODER=1` in the environment for that terminal. Remove that setting to use the lower-memory path. Leave `OPENSKYDIVE_OMNI_COMPACT` unset or set it to `0`.
 
 ```shell
-python -m openskydive gateway --host 127.0.0.1 --port 17881 --stt-only --stt-backend sensevoice --preload
 python -m openskydive gateway --host 127.0.0.1 --port 17880 --provider local-omni --model .openskydive/models/Qwen2.5-Omni-3B --adapter .openskydive/models/openskydive-omni-3b-lora-v2 --kv-mode prefix --image-max-pixels 262144 --no-stt --preload
 ```
 

@@ -21,8 +21,11 @@ def test_split_or_missing_transcript_is_a_failed_trial(finals):
         asyncio.run(single_transcript(socket))
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_voice_benchmark_delivers_audio_to_one_destination_and_accepts_only_recognized_text(native):
+@pytest.mark.parametrize("transport", ["native", "stream", "step", "direct"])
+def test_voice_benchmark_delivers_audio_to_one_destination_and_accepts_only_recognized_text(transport):
+    native = transport == "native"
+    continuous = transport in {"native", "stream"}
+
     async def run():
         pcm = b"\x02\x01" * 1420
         received = bytearray()
@@ -46,7 +49,9 @@ def test_voice_benchmark_delivers_audio_to_one_destination_and_accepts_only_reco
         app.router.add_get("/{path:.*}", recognize)
         async with TestServer(app) as server:
             settings = Settings(
-                gateway_url="127.0.0.1:17880", gateway_profile="continuous", vision_only=True,
+                provider="openai", base_url="http://127.0.0.1:30000/v1", vision_only=True,
+                gateway_url="" if transport == "direct" else "127.0.0.1:17880",
+                gateway_profile="continuous" if continuous else "step",
                 voice_input="native" if native else "stream", stt_base_url=str(server.make_url("/")),
             )
             link = SimpleNamespace(client=SimpleNamespace(session_capabilities={"audio": native}))
@@ -60,8 +65,12 @@ def test_voice_benchmark_delivers_audio_to_one_destination_and_accepts_only_reco
             try:
                 info = {}
                 assert (await replay(engine, pcm, info))["status"] == "done"
-                engine.speech_started.assert_awaited_once_with(pcm=native)
-                engine.speech_ended.assert_awaited_once_with(pcm=native)
+                if continuous:
+                    engine.speech_started.assert_awaited_once_with(pcm=native)
+                    engine.speech_ended.assert_awaited_once_with(pcm=native)
+                else:
+                    engine.speech_started.assert_not_called()
+                    engine.speech_ended.assert_not_called()
                 sent = b"".join(c.args[0] for c in engine.send_audio.await_args_list)
                 assert (sent, bytes(received)) == ((pcm, b"") if native else (b"", pcm))
                 if native:
@@ -72,8 +81,40 @@ def test_voice_benchmark_delivers_audio_to_one_destination_and_accepts_only_reco
                 settings.vision_only = False
                 with pytest.raises(ValueError, match="virtual desktop"):
                     await replay(engine, pcm, {})
-                engine.open_media.assert_awaited_once()
+                assert engine.open_media.await_count == int(continuous)
             finally:
                 engine.runtime.close()
 
     asyncio.run(run())
+
+
+def test_turn_replay_requires_explicit_local_destinations(tmp_path):
+    from argparse import ArgumentTypeError
+
+    from benchmarks.turn_smoke import main
+
+    with pytest.raises(ValueError, match="streaming ASR"):
+        asyncio.run(main(speech_dir=tmp_path))
+    with pytest.raises(ValueError, match="speech directory"):
+        asyncio.run(main(asr="http://127.0.0.1:17881"))
+    with pytest.raises(ArgumentTypeError, match="Local test endpoints"):
+        asyncio.run(main(speech_dir=tmp_path, asr="https://example.org"))
+
+
+def test_turn_replay_runs_the_same_recordings_on_both_a_paths(monkeypatch):
+    from benchmarks import turn_smoke
+
+    exercise = AsyncMock(return_value={"passed": True})
+    monkeypatch.setattr(turn_smoke, "run_case", exercise)
+    cases = turn_smoke.CASES[:2]
+    recordings = [b"one", b"two"]
+    address = "http://127.0.0.1:17881"
+    for incomplete in (None, recordings[:1], [b"one", None]):
+        with pytest.raises(ValueError, match="one recording"):
+            asyncio.run(turn_smoke.compare_step(cases, recordings=incomplete, asr=address))
+    exercise.assert_not_called()
+    asyncio.run(turn_smoke.compare_step(cases, recordings=recordings, asr=address))
+    assert [bool(call.args[0]) for call in exercise.await_args_list] == [True, True, False, False]
+    assert [call.kwargs for call in exercise.await_args_list] == [
+        {"asr": address, "pcm": data} for data in recordings * 2
+    ]

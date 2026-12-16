@@ -238,13 +238,17 @@ def test_neutral_prompt_replay_keeps_matched_inputs_and_scores_only_final_reques
     current = report["neutral"]
     a, b = current["a"], current["e2"]
     original = report["v4"]["e2"]["native"]["trials"]
+    matched = a["matched_replay"]
+    repeats = [matched[name][route] for name in ("first", "repeat") for route in ("step", "direct")]
     for i, task in enumerate(original):
-        for records in (*a["keyboard"].values(), a["stream"], *(run["trials"] for run in b.values())):
+        for records in (*a["keyboard"].values(), a["stream"], *repeats, *(run["trials"] for run in b.values())):
             assert len(records) == len(original) and records[i]["task"] == task["task"]
             if records[i].get("voice"):
                 assert records[i]["pcm_sha256"] == task["pcm_sha256"]
             if records[i]["first_action_ms"] is None:
                 assert not records[i]["actions"] and not records[i]["passed"]
+        for records in repeats:
+            assert records[i]["voice"] == "stream" and records[i]["recognition_ms"] >= 0
 
     scenes = current["observations"]
     bounds = scenes["paired"]["bounds"]
@@ -255,3 +259,20 @@ def test_neutral_prompt_replay_keeps_matched_inputs_and_scores_only_final_reques
             side = "left" if trial["request"] in {"left", "red"} else "right"
             assert trial["marker"]["type"] == "annotate"
             assert trial["hit"] == on_icon(trial["marker"], bounds[side])
+
+
+def test_omni_recheck_distinguishes_invalid_replies_from_outages():
+    current = json.loads(read("benchmarks/2026-12-17-continuous.json"))["neutral"]
+    trials = current["after_decode_guard"]["trials"]
+    cases = {(lane, i) for lane in current["e2"] for i in range(1, 11)}
+    reclassified = set()
+    for t in trials:
+        key = t["lane"], t["case"]
+        cases.remove(key)
+        original = current["e2"][t["lane"]]["trials"][t["case"] - 1]
+        assert (t["first_action_ms"] is not None) == bool(original["actions"])
+        if original["error_codes"] != t["error_codes"]:
+            assert original["error_codes"] == ["model_unavailable"]
+            assert t["error_codes"] == ["invalid_action"] and not original["passed"]
+            reclassified.add(key)
+    assert not cases and reclassified == {("native", 3), ("stream", 7)}

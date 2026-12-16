@@ -1,4 +1,4 @@
-"""Replay one local speech fixture through the continuous client on a virtual desktop."""
+"""Replay one local speech fixture through A or B on a virtual desktop."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import aiohttp
 
 from benchmarks.continuous_smoke import CHUNK, RATE, loopback
 from openskydive.config import gateway_stt_ws_url
+from openskydive.routing import resolve_connection
 
 
 async def single_transcript(socket: Any) -> str:
@@ -36,19 +37,25 @@ async def replay(engine: Any, pcm: bytes, timings: dict) -> dict:
     from openskydive.backends.virtual import VirtualRuntime
 
     settings = engine.settings
-    native = settings.voice_input == "native"
+    route = resolve_connection(settings)
+    native = route.voice == "native"
     if (not isinstance(engine.runtime, VirtualRuntime) or not settings.vision_only
-            or settings.gateway_profile != "continuous" or settings.voice_input not in {"native", "stream"}):
-        raise ValueError("Speech trials require a continuous vision-only virtual desktop")
-    loopback(settings.gateway_url)
+            or route.problem or route.voice not in {"native", "stream"}
+            or (not route.continuous and settings.gateway_profile != "step")):
+        raise ValueError("Speech trials require a supported vision-only virtual desktop")
+    if not settings.gateway_url and settings.provider != "openai":
+        raise ValueError("The direct trial requires the local OpenAI-compatible service")
+    loopback(settings.gateway_url or settings.effective_base_url)
     if not native:
         loopback(settings.stt_base_url)
     async with AsyncExitStack() as stack:
-        link = await engine.open_media()
-        if link.client.session_capabilities.get("audio") is not native:
-            raise RuntimeError("Wrong audio recipient")
-        send = engine.send_audio
-        if not native:
+        if route.continuous:
+            link = await engine.open_media()
+            if link.client.session_capabilities.get("audio") is not native:
+                raise RuntimeError("Wrong audio recipient")
+        if native:
+            send = engine.send_audio
+        else:
             http = await stack.enter_async_context(aiohttp.ClientSession())
             key = os.getenv("OPENSKYDIVE_ASR_TOKEN")
             socket = await stack.enter_async_context(http.ws_connect(
@@ -58,7 +65,8 @@ async def replay(engine: Any, pcm: bytes, timings: dict) -> dict:
             if ready.get("type") != "ready" or ready.get("sample_rate") != RATE:
                 raise RuntimeError("Expected local streaming ASR")
             send = socket.send_bytes
-        await engine.speech_started(pcm=native)
+        if route.continuous:
+            await engine.speech_started(pcm=native)
         start = time.perf_counter()
         for offset in range(0, len(pcm), CHUNK * 2):
             data = pcm[offset:offset + CHUNK * 2]
@@ -70,7 +78,8 @@ async def replay(engine: Any, pcm: bytes, timings: dict) -> dict:
         timings["pcm_sha256"] = hashlib.sha256(pcm).hexdigest()
         if engine.active:
             raise RuntimeError("Unexpected action loop before endpoint")
-        await engine.speech_ended(pcm=native)
+        if route.continuous:
+            await engine.speech_ended(pcm=native)
         if not native:
             text = await single_transcript(socket)
             timings["recognition_ms"] = round(1000 * (time.perf_counter() - timings["endpoint"]))

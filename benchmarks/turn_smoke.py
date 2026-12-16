@@ -152,24 +152,24 @@ async def run_case(
 async def main(cases: tuple[tuple[str, str, str], ...] = CASES, *,
                continuous_gateway: str | None = None, out: Path | None = None, previous_frame: bool = False,
                speech_dir: Path | None = None, asr: str | None = None) -> bool:
-    if speech_dir is not None and continuous_gateway is None:
-        raise ValueError("Speech trials require a loopback continuous gateway")
+    from benchmarks.continuous_smoke import load_pcm, loopback
+
+    if speech_dir is not None and continuous_gateway is None and asr is None:
+        raise ValueError("A speech trials require a loopback streaming ASR service")
     if asr is not None and speech_dir is None:
         raise ValueError("ASR trials require a speech directory")
+    if asr is not None:
+        asr = loopback(asr)
+    recordings = [load_pcm(speech_dir / f"{i + 1:02}.wav", clip=False) if speech_dir is not None else None
+                  for i in range(len(cases))]
     if continuous_gateway is not None:
-        from benchmarks.continuous_smoke import load_pcm, loopback
-
         url = loopback(continuous_gateway)
-        if asr is not None:
-            asr = loopback(asr)
-        recordings = [load_pcm(speech_dir / f"{i + 1:02}.wav", clip=False) if speech_dir is not None else None
-                      for i in range(len(cases))]
         results = [
             await run_case(url, *case, profile="continuous", previous_frame=previous_frame, pcm=pcm, asr=asr)
-            for case, pcm in zip(cases, recordings)
+            for case, pcm in zip(cases, recordings, strict=True)
         ]
     else:
-        results = await compare_step(cases)
+        results = await compare_step(cases, recordings=recordings, asr=asr)
     report = json.dumps(results, ensure_ascii=False, indent=2)
     if out:
         out.write_text(report + "\n", encoding="utf-8")
@@ -178,7 +178,12 @@ async def main(cases: tuple[tuple[str, str, str], ...] = CASES, *,
     return all(r["passed"] for r in results)
 
 
-async def compare_step(cases: tuple[tuple[str, str, str], ...]) -> list[dict]:
+async def compare_step(cases: tuple[tuple[str, str, str], ...], *,
+                       recordings: list[bytes | None] | None = None, asr: str | None = None) -> list[dict]:
+    if recordings is None:
+        recordings = [None] * len(cases)
+    if len(recordings) != len(cases) or any((pcm is None) != (asr is None) for pcm in recordings):
+        raise ValueError("Provide one recording per task with ASR, or use text for all tasks")
     registry = AdapterRegistry()
     registry.register(SGLangRealtimeAdapter(
         base_url=BASE, model=MODEL, format="compact", constrained=True,
@@ -187,9 +192,9 @@ async def compare_step(cases: tuple[tuple[str, str, str], ...]) -> list[dict]:
     gateway = create_gateway_app(Settings(), registry=registry, stt=GatewaySTT(backend="off"))
     async with TestServer(gateway) as server:
         return [
-            await run_case(url, *case)
+            await run_case(url, *case, pcm=pcm, asr=asr)
             for url in (str(server.make_url("/")), "")
-            for case in cases
+            for case, pcm in zip(cases, recordings, strict=True)
         ]
 
 
@@ -204,8 +209,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.previous_frame and not args.continuous_gateway:
         parser.error("--previous-frame requires --continuous-gateway")
-    if args.speech_dir and not args.continuous_gateway:
-        parser.error("--speech-dir requires --continuous-gateway")
+    if args.speech_dir and not args.continuous_gateway and args.asr is None:
+        parser.error("A speech trials require --asr. Native PCM requires --continuous-gateway.")
     if args.asr is not None and not args.speech_dir:
         parser.error("--asr requires --speech-dir")
     passed = asyncio.run(main(
