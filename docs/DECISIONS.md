@@ -290,6 +290,20 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Always keep the independent frame pump for B continuous sessions. Start new connections with one current observation per proposal. Allow users to include the preceding accepted frame if the negotiated policy supports two. The model may then track change at the cost of extra latency, memory and ambiguity about the current target.
 - Reuse the saved temporal context field. Preserve existing continuous preferences on reload, keep the A and Realtime compatibility presets unchanged and never change voice routing or authorization. Re-enable the option to restore two-frame prompts. Check settings round trips, live frame delivery with history disabled, and shifted-target behavior with both settings.
 
+## D040 — 2026-12-17 — Preserve Compact rectangle annotations
+
+**Adapter correction.** A local v4 replay emitted `annotate rectangle` with opposite corners. The parser passed an unrecognized shape into the generic fallback. Both clients subsequently drew a circle centered at the first corner with a radius equal to the diagonal. This could highlight neighboring controls and distort marker scoring.
+
+- Map the full word `rectangle` to the existing `rect` shape at the Compact boundary. Preserve both corners, label and read-only status. Continue validating the same canonical shapes on the wire. Do not reinterpret explicit circles, move annotations to expected answers or change the target criteria.
+- Test a two-corner marker and round trip its canonical form. Compare the same correction with and without transcript scoping. If the adapter needs to be rolled back, reject the unsupported spelling before rendering rather than guessing at a geometry. No migration or protocol change.
+
+## D041 — 2026-12-17 — Batch independent Omni vision windows on the local GPU
+
+**Opt-in wide CUDA path only.** A 1080p Qwen2.5-Omni image produced 180 local attention windows on the test card. The installed SDPA implementation issued a separate attention call for each window in each local layer. Grouping equal lengths cut one measured visual preparation from 846 ms to about 650 ms. Image embeddings and all language KV tensors matched on single images and image pairs, including a pair with different sizes.
+
+- Under the existing wide decoder opt-in with prefix KV, group windows of equal length into separate batch entries. Keep original rotary positions, projections and output ordering. Never mix attention across windows. Do not touch global attention layers or patch a process-wide class. Compare against the installed layer on each new layout. Disable the optimization if the check fails. Keep unknown layouts on their existing implementation.
+- Index buffers increase transient memory and the first image incurs a comparison. Evaluate moving and static requests at both resolutions with the same model, pixels and speech. Reject drift in the pinned result. Disable the wide path and restart to roll back. There is no setting migration or change to the transmitted image or action semantics.
+
 ## Decision template
 
 ```text

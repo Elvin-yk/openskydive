@@ -91,6 +91,8 @@ For open-ended tasks on a real desktop with UI settling and loop protection enab
 
 Only a continuous loopback client talking to a policy with a 1920 × 1080 or larger pixel budget can raise its normal 1280-pixel transport limit to 1920. The encoder respects the lower negotiated and client limits. The observation retains the original screen dimensions for coordinate conversion. A higher image budget does not change the action protocol or the client's execution checks.
 
+On the wide CUDA prefix path the [local vision worker](../openskydive/gateway/omni_vision.py) can batch equal-length attention windows after applying rotary positions. Each window occupies its own batch entry. Indexing restores the original token order. The worker checks the first local layer against ordinary SDPA whenever the layout changes and disables the optimization on a mismatch. Global attention and unsupported model layouts keep the installed implementation.
+
 ### What the model consumes
 
 | Engine | Before the instruction ends | During a request |
@@ -132,7 +134,7 @@ A native fast model may produce an `IntentCandidate` such as “mark the file on
 
 ## 5. Actions, controls, and execution
 
-[actions.v2](../openskydive/protocol/actions_v2.py) defines gateway actions. A model may emit a constrained Compact line such as `click 412 830 Save`. Direct providers parse JSON and tool calls at their boundary. The gateway sends canonical actions. The fast model need not generate a long explanation. An internal proposal records the frame actually used, even if a newer frame exists when the reply arrives.
+[actions.v2](../openskydive/protocol/actions_v2.py) defines gateway actions. A model may emit a constrained Compact line such as `click 412 830 Save`. The Compact parser maps `annotate rectangle` to `rect` with two opposite corners. A circle instead uses its first point as the center. Direct providers parse JSON and tool calls at their boundary. The gateway sends canonical actions. The fast model need not generate a long explanation. An internal proposal records the frame actually used, even if a newer frame exists when the reply arrives.
 
 | Coordinate domain | Range and conversion |
 | --- | --- |

@@ -233,6 +233,8 @@ To replay synthetic speech without a microphone, supply a local 16 kHz mono PCM1
 python -m benchmarks.continuous_smoke --wav command.wav --repeat 3 --out .openskydive/replay.json
 ```
 
+To compare static and changing 1920 × 1080 inputs, add `--full-hd --lanes deferred native stream`. Use only `--lanes stream` for a visual-only worker. Check `wire_size` in the JSON. A reduced gateway budget can shrink the actual image. A successful replay verifies delivery and timing. Check the target hit separately.
+
 For a closed-loop check with an independent virtual desktop, run the six base tasks and four alternate tasks. This submits text, with audio disabled. The process exits with code 1 if any case fails. Inspect the saved report for each result.
 
 ```shell

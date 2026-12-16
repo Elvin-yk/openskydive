@@ -511,6 +511,11 @@ class _LocalOmniRuntime:
             self._device = device
             if self.kv_mode == "prefix" and not self.swa_window:
                 self._audio_window = window_frames(self._base_model, torch)
+                if self.wide_decoder and use_cuda:
+                    from .omni_vision import batch_windows
+
+                    if batch_windows(torch, thinker):
+                        logger.info("Checking batched local attention on the first frame of each layout")
             self._image_token = str(getattr(processor, "image_token", "<|IMAGE|>"))
             self._audio_token = str(getattr(processor, "audio_token", "<|AUDIO|>"))
 

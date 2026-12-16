@@ -5,7 +5,18 @@ import wave
 
 import pytest
 
-from benchmarks.continuous_smoke import RATE, load_pcm, loopback, valid
+from benchmarks.continuous_smoke import HD_SIZE, HD_TARGET, RATE, SIZE, TARGET, load_pcm, loopback, scene, valid
+
+
+@pytest.mark.parametrize("size,target,hd", [(SIZE, TARGET, False), (HD_SIZE, HD_TARGET, True)])
+def test_motion_changes_only_the_ticker_at_each_resolution(size, target, hd):
+    from PIL import ImageChops
+
+    still, moved = scene(0, full_hd=hd), scene(4, full_hd=hd)
+    assert still.size == moved.size == size
+    x, y, right, bottom = target
+    assert still.getpixel(((x + right) // 2, (y + bottom) // 2)) == (0, 0, 255)
+    assert ImageChops.difference(still, moved).getbbox()[3] < y
 
 
 def record(lane, **changes):

@@ -78,6 +78,18 @@ def test_compact_annotation_can_omit_text():
     assert parse_compact_commands(encode_action_compact(circle))[0].to_dict() == circle
 
 
+@pytest.mark.parametrize("spelling", ["rectangle", "RECTANGLE", "rect", "box"])
+def test_compact_marker_preserves_opposite_corners(spelling):
+    marker, = parse_compact_commands(f"annotate {spelling} 696 238 874 348 target", 960, 600)
+    assert marker.to_dict() == {
+        "type": "annotate", "shape": "rect", "x": 696, "y": 238, "to_x": 874, "to_y": 348, "text": "target",
+    }
+    canonical = encode_action_compact(marker.to_dict())
+    assert canonical == "annotate rect 696 238 874 348 target"
+    circle, = parse_compact_commands("annotate circle 696 238 874 348 target", 960, 600)
+    assert circle.shape == "circle"
+
+
 def test_compact_parser_clamps_and_reports_errors():
     acts = parse_compact_commands("click 9999 -5 Outside", 1280, 800)
     assert 0 <= acts[0].x < 1280 and 0 <= acts[0].y < 800

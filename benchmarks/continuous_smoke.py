@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import io
 import json
 import os
 import time
@@ -26,6 +27,8 @@ from openskydive.protocol.actions_v2 import action_norm1000_to_pixel
 from openskydive.protocol.gateway_v1 import MAX_SPEECH_SAMPLES
 
 SIZE = (960, 600)
+HD_SIZE = (1920, 1080)
+HD_TARGET = (1360, 350, 1635, 475)
 RATE = 16000
 CHUNK = 640
 LANES = ("clip", "deferred", "native", "stream")
@@ -33,13 +36,16 @@ TARGET = (650, 245, 880, 355)
 CLIP_TASK = "Listen to the spoken instruction in the audio clip and act on the screenshot."
 
 
-def scene(tick: int) -> Image.Image:
-    image = Image.new("RGB", SIZE, "white")
+def scene(tick: int, *, full_hd: bool = False) -> Image.Image:
+    size, target = (HD_SIZE, HD_TARGET) if full_hd else (SIZE, TARGET)
+    red = (280, 350, 555, 475) if full_hd else (80, 245, 310, 355)
+    scale = 2 if full_hd else 1
+    image = Image.new("RGB", size, "white")
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((80, 245, 310, 355), 16, fill="red")
-    draw.rounded_rectangle(TARGET, 16, fill="blue")
+    draw.rounded_rectangle(red, 16, fill="red")
+    draw.rounded_rectangle(target, 16, fill="blue")
     left = 25 * tick % 900
-    draw.rectangle((left, 5, left + 40, 30), fill="gray")
+    draw.rectangle(tuple(x * scale for x in (left, 5, left + 40, 30)), fill="gray")
     return image
 
 
@@ -65,7 +71,7 @@ def loopback(address: str) -> str:
     return address
 
 
-async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool) -> dict:
+async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool, *, full_hd: bool = False) -> dict:
     if lane not in LANES:
         raise ValueError("Unknown replay lane")
     live = lane != "clip"
@@ -84,15 +90,22 @@ async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool) 
     def clock():
         return round((time.perf_counter() - start) * 1000)
 
-    client = GatewayClient(loopback(gateway), token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", ""))
+    size, target = (HD_SIZE, HD_TARGET) if full_hd else (SIZE, TARGET)
+    create = GatewayClient.continuous if live else GatewayClient
+    client = create(loopback(gateway), token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", ""))
+    wire_size = None
 
     async def frame(*, pin: bool = False) -> int:
-        nonlocal frames
+        nonlocal frames, wire_size
         # Use the same final pixels in every lane even if recognition is slow.
         tick = final_tick if pin else frames if requesting else min(frames, final_tick - 1)
-        image = scene(tick if moving else 0)
+        image = scene(tick if moving else 0, full_hd=full_hd)
         frames += 1
-        return (await client.send_frame(image, screen_size=SIZE))[0]
+        seq, _, jpeg = await client.send_frame(image, screen_size=size)
+        if pin:
+            with Image.open(io.BytesIO(jpeg)) as wire:
+                wire_size = list(wire.size)
+        return seq
 
     async def video():
         while True:
@@ -195,7 +208,7 @@ async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool) 
                 early += int(not after_request)
                 mismatched += int(event.get("turn_id") != turn_id or event.get("session_id") != client.session_id
                                   or (live and event.get("revision") != client.goal_revision))
-                proposals.append((stamp, action_norm1000_to_pixel(event["action"], *SIZE)))
+                proposals.append((stamp, action_norm1000_to_pixel(event["action"], *size)))
             if event["type"] == "usage":
                 usage = {k: event[k] for k in ("input_tokens", "output_tokens")}
         if live:
@@ -210,14 +223,21 @@ async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool) 
     consumed = sorted({e["samples"] for ms, e in completed if ms < end and e["samples"] < len(pcm) // 2})
     bound = next((e for _, e in media if e["stage"] == "bind"), {})
     proposal_ms, action = proposals[0] if proposals else (None, None)
-    hit = bool(action and action.type == "click" and TARGET[0] <= action.x <= TARGET[2]
-               and TARGET[1] <= action.y <= TARGET[3])
+    hit = bool(action and action.type == "click" and target[0] <= action.x <= target[2]
+               and target[1] <= action.y <= target[3])
+    marker = None
+    if action and action.type == "annotate":
+        # A correction can withdraw the click and request only a marker.
+        # Retain its geometry for evaluation without saving generated text.
+        marker = {key: value for key, value in action.to_dict().items()
+                  if key in {"shape", "x", "y", "to_x", "to_y"}}
     consume_new_frame = [
         e["frame_seq"] for ms, e in media if requested < ms < (proposal_ms or requested)
         and e["stage"] in {"prefill", "vision"} and e.get("frame_seq", 0) > pinned
     ]
     return {
         "lane": lane, "moving": moving, "model_route": created["route"],
+        "screen_size": list(size), "wire_size": wire_size, "target_xyxy": list(target),
         "audio_negotiated": created["capabilities"]["audio"], "frames_sent": frames,
         "replay_ms": end, "endpoint_to_request_ms": requested - end,
         "asr_partial_first_ms": partials[0] if partials else None,
@@ -242,6 +262,7 @@ async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool) 
         "new_frames_processed_during_request": len(consume_new_frame),
         "proposal_after_endpoint_ms": proposal_ms - end if proposal_ms is not None else None,
         "proposal_count": len(proposals), "action": action.type if action else None,
+        "marker": marker,
         "point": [action.x, action.y] if action and action.x is not None else None,
         "hit": hit, "usage": usage,
     }
@@ -274,6 +295,7 @@ async def main() -> None:
     parser.add_argument("--asr", default="http://127.0.0.1:17881", type=loopback)
     parser.add_argument("--wav", type=Path, required=True)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--full-hd", action="store_true", help="Replay a 1920x1080 scene and report the transmitted size")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--lanes", nargs="+", choices=LANES, default=LANES)
     args = parser.parse_args()
@@ -286,7 +308,7 @@ async def main() -> None:
         for moving in (False, True):
             for lane in lanes:
                 try:
-                    result = await run_case(args.gateway, args.asr, pcm, lane, moving)
+                    result = await run_case(args.gateway, args.asr, pcm, lane, moving, full_hd=args.full_hd)
                 except Exception as exc:
                     result = {"lane": lane, "moving": moving, "failed": type(exc).__name__}
                 result["valid"] = valid(result, len(pcm) // 2)
