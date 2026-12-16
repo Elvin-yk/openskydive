@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
-from .providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
+from .providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 
 TIER_MODES = ("auto", "L1", "L2", "L3")
 
@@ -255,6 +255,9 @@ class TieredProvider(Provider):
 
                 try:
                     first_chunk = await asyncio.wait_for(first_content(), timeout=max(0.001, budget_ms / 1000.0))
+                except NormalizedEnvelopeError:
+                    self._copy_usage(self.l2)
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     self.failures += 1
                     if isinstance(exc, asyncio.TimeoutError):

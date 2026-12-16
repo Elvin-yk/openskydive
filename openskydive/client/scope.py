@@ -92,6 +92,10 @@ class TaskScope:
         return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal,
                        editor=editor or self.editor, taskbar_editor=taskbar if editor else self.taskbar_editor)
 
+    @property
+    def activation_only(self) -> bool:
+        return self.taskbar_editor and not self.literal
+
     def expects_editor(self, action: Action) -> bool:
         """An activation hint can delay observation. It never grants input permission."""
         if not self.editor or self.read_only or self.review_only:
@@ -144,6 +148,9 @@ class TaskScope:
         if self.selection_only:
             return (custom.rstrip() + "\nStop as soon as the requested item is selected or highlighted. "
                     "Selection is the only requested result. Do not open, delete, edit or share the selected item.").strip()
+        if self.activation_only:
+            return (custom.rstrip() + "\nClick the requested editor's taskbar button once, or ask if unclear. "
+                    "Do not interact with the contents of the editor.").strip()
         if self.editor and self.literal:
             if self.taskbar_editor:
                 return (custom.rstrip() + "\nOnly before activation, propose one click on the requested editor's "

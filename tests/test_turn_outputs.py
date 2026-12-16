@@ -115,6 +115,8 @@ def test_inclusive_coordinates_are_mapped_to_native_edges_without_intermediate_r
         with pytest.raises(ProviderError):
             _decode_inclusive(json.dumps({"action": {**proposal, "x": wrong}}), ctx)
     for other in (result + result, '{"actions":[]}', '{"action":{"type":"drag","end_x":25}}',
+                  '{"action":{"type":"done"},"action":{"type":"key","keys":"left"}}',
+                  '{"action":{"type":"key","keys":"left","keys":"right"}}',
                   '{"action":{"type":"click","x":2,"y":3,"mouse_button":"right"}}'):
         with pytest.raises(ProviderError):
             _decode_inclusive(other, ctx)

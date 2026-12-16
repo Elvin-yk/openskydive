@@ -20,6 +20,7 @@ from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
     INTERNAL,
+    INVALID_ACTION,
     MODEL_UNAVAILABLE,
     RATE_LIMITED,
     TERMINAL_ACTION_TYPES,
@@ -28,7 +29,7 @@ from ..protocol import (
     action_pixel_to_norm1000,
     validate_norm1000_action,
 )
-from ..providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
+from ..providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
 
@@ -262,6 +263,7 @@ class _StepAdapterSession(AdapterSession):
                         finish_reason = "noop"
             return out
 
+        envelope_error = None
         try:
             async with open_provider_stream(self.provider, ctx) as stream:
                 async for chunk in stream:
@@ -281,6 +283,8 @@ class _StepAdapterSession(AdapterSession):
                 raise asyncio.CancelledError()
         except asyncio.CancelledError:
             raise
+        except NormalizedEnvelopeError as exc:
+            envelope_error = exc
         except Exception as exc:  # noqa: BLE001
             perr = _map_provider_error(exc)
             yield AdapterEvent("error", perr.to_error_dict())
@@ -299,6 +303,9 @@ class _StepAdapterSession(AdapterSession):
                 },
             )
 
+        if envelope_error is not None:
+            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, str(envelope_error)).to_error_dict())
+            return
         if action_count == 0:
             detail = (
                 f"Model returned invalid action JSON: {'; '.join(parse_errors[-2:])}"

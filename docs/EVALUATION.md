@@ -42,6 +42,12 @@ One client ran both paths sequentially against a 1280×800 virtual desktop in vi
 
 **UI regressions.** The built settings page was checked for switching, saving, and reloading in 900×820 and 540×500 windows. HUD checks used headless Chromium, a virtual desktop daemon, synthetic Web Audio signals, simulated Electron events, and a transcription substitute. Closing the microphone manually populated the input. Emergency stop discarded a late transcript and a queued second utterance. Reopening worked. HTTP stop and switching to keyboard-only input released audio tracks. This test excludes system hotkeys, real devices, ASR accuracy, and real desktop focus.
 
+## Ordered inputs and malformed replies
+
+Run `python -m pytest tests/test_snapshot_turns.py -k "direction or envelope or literal_key"`. The loopback HTTP fixture exercises both transports with a scripted restart, a repeated proposal, a batch and a premature finish. Count the actual successful key receipts against the literal order, including duplicates. Check request counts and usage for discarded output. Repeat with a changed window, rejection, cancellation, an exhausted budget and a second malformed response. A successful dispatch sequence does not verify the restart or any score.
+
+For open-ended tests, log each `ui_settle.screen_changed` result. This compares the settled frame with the observation before input. The `changed_fraction` field measures the last pair of settling frames, so it can be zero after a large change. Verify that a visible change breaks the stalled-input count and that five unchanged arrow keys request guidance. Test confirmations with a synthetic physical click, later movement, stale IDs, extra presses and a foreign window. A simulated approval cannot validate real HUD focus restoration.
+
 ## Windows control check
 
 Use a disposable editor and a known initial document for a launch-and-type trial. Compare a cold start with an already focused editor. Count launch attempts, search queries and document writes separately. Record `reobserve` reasons `search_conflict` and `search_loading`, `editor_wait.ready`, wait duration and final `text_verification`. Separate focus errors, timeouts and mismatches. Compare the actual document with an independently prepared expected state. Include a pre-existing copy, typing in the middle of a line, a same-length wrong word and a changed field after approval.

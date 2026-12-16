@@ -59,6 +59,14 @@ Choose the model, engine, hosting location, speech recognizer, input protocol, a
 4. For an explicit single-target annotation, display one marker or ask for clarification. Empty completion is an error. Location questions can still receive text answers. For selection-only tasks, block recognized deletion and external-send risks. After dispatching a recognized single text entry, allow only review, clarification, or termination. See [safety limits](SAFETY.md).
 5. Keep overall `verification=unknown` separate from the local `text_verification` result for a single Windows insertion. The test process can check final state independently. General application verification, automatic handoff and cross-platform control readback remain open.
 
+### Long turns and literal directions
+
+Direct and Step allow one fresh observation per task after an invalid normalized JSON envelope. The adapter buffers the complete object and reports a bounded diagnostic before emitting any action. Step carries this diagnostic in the existing `invalid_action` error. The client checks the revision, remaining steps, token budget and absence of dispatch before requesting another observation. It drops stale frames and adds a format reminder. A second malformed reply stops the task. Invalid coordinates and provider failures do not qualify.
+
+The [direction tracker](../openskydive/client/directions.py) recognizes a literal sequence of two to twelve arrow keys, optionally after an explicit restart. L0 cannot skip the restart. When L0 is off, each key still needs a fresh model proposal. The client counts successful dispatches, binds the sequence to the observed window where available and permits explicitly requested consecutive duplicates. An out-of-order proposal or premature finish can trigger one correction at the same position. The client never inserts a replacement key. Denial, uncertain input and a changed destination stop the sequence. Completion describes only the keys sent.
+
+For open-ended tasks on a real desktop with UI settling and loop protection enabled, three successive arrow keys without a detected screen change prompt a focus check. Five pause the task for user guidance before another inference. A click labeled as a restart conflicts with an explicit continuation request. Screen changes cannot establish application focus, game state, a score or task completion.
+
 ### Invalidation and identity
 
 - The daemon's `connection_revision` protects settings and audio destinations. A route change stops existing capture. Requests issued for an old endpoint cannot use a new one.
@@ -144,6 +152,8 @@ The [direct adapter](../openskydive/providers/openai_compat.py) distinguishes im
 A unique matching label can center a click or a point annotation. Duplicate labels, disabled input targets and large click corrections stop the turn. Partial reads cannot redirect input. The client checks the control under the center again after policy review and confirmation. Pointer dispatch remains the default. The opt-in native path supports Invoke, Toggle and SelectionItem for eligible single clicks. Toggle and selection check state after dispatch. Invoke only acknowledges dispatch. An uncertain outcome stops the task without a second click.
 
 **Primary Windows taskbar.** A named point on the taskbar can use a second, local snapshot rooted at the visible taskbar owned by the shell process. An explicit single-location request may also search it when there is no foreground match. Compare whole application names after removing recognized window counts. Verify both the original foreground identity and the shell owner, then hit-test the button. Taskbar clicks stay on the pointer path. No desktop-root search, secondary taskbar or native taskbar activation is enabled.
+
+For an explicit taskbar editor activation without a write, finish as soon as the requested editor is stably in front. Skip the follow-up screenshot. If the editor already shows protected settings, a separate explicit request to create a new document in the named foreground editor can enter the same approval path described below. A new-document-only request needs no planning frame.
 
 **Windows editor entry.** For a recognized one-time request naming Notepad, Sublime Text, Visual Studio Code or Word, the local dispatcher distinguishes a search query from the requested text. A matching app name can go to Windows search. The requested text requires the editor's foreground process. This focus check works independently of UI Automation. It supplies no process or control data to the model.
 

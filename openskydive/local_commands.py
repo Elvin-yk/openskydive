@@ -215,6 +215,28 @@ _ARROW_EN_SEQ_RE = re.compile(
     re.I,
 )
 _ARROW_ZH_MAP = {"上": "up", "下": "down", "左": "left", "右": "right"}
+_ARROW_SETUP = re.compile(
+    r"^(?:(?:请|先|帮我)\s*)*(?:重新开始|重来|重开|重置)(?:游戏|关卡|本局|当前关卡)?\s*[,，]?\s*(?:然后|再|接着)?\s*"
+    r"|^(?:please\s+)?(?:restart|start over|reset)(?:\s+(?:the\s+)?(?:game|level))?\s*,?\s+(?:and\s+)?then\s+", re.I,
+)
+
+
+def ordered_arrows(text: str) -> tuple[tuple[str, ...], bool]:
+    """Recognize a bounded literal list and distinguish a preceding setup instruction."""
+    text = text.strip().rstrip("。.!！").strip()
+    setup = _ARROW_SETUP.match(text)
+    if setup:
+        text = text[setup.end():]
+    text = re.sub(r"^(?:请)?(?:按照?我说的|按顺序|依次|按下)\s*[,，:：]?\s*", "", text)
+    match = _ARROW_ZH_DIRECT_RE.fullmatch(re.sub(r"(?<=[上下左右])[\s,，、]+(?=[上下左右])", "", text))
+    if match and len(match[1]) > 1:
+        return tuple(_ARROW_ZH_MAP[ch] for ch in match[1]), bool(setup)
+    match = _ARROW_EN_SEQ_RE.fullmatch(text.replace(",", " "))
+    if match and len(match[1].split()) > 1:
+        return tuple(match[1].lower().split()), bool(setup)
+    return (), False
+
+
 _OPEN_AND_TYPE_EN_RE = re.compile(
     r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.\s-]{1,40}?)\s+(?:and|then)\s+(?:type|write|enter)\s+(.{1,500})$",
     re.I,
@@ -238,12 +260,18 @@ _EDITOR_ENTRY = re.compile(
 _TASKBAR_ENTRY = re.compile(
     r"^(?:(?:请|帮我|麻烦)\s*)?(?:"
     r"(?:点击|点开|单击|点一下|打开|切换到)\s*任务栏(?:上|里|中)?的?\s*(\S.{0,59}?)"
-    r"\s*(?:的?(?:图标|按钮))?\s*(?:[,，]\s*)?(?:(?:然后|并且|并|接着)\s*)?"
-    r"(?:打开(?:之)?后\s*)?(?:在(?:里面|其中|里|此处)\s*)?(?:输入|键入|写下|写入)\s*(?:[:：]\s*)?"
+    r"\s*(?:的?(?:图标|按钮))?\s*(?:(?:[,，]\s*)?(?:(?:然后|并且|并|接着)\s*)?"
+    r"(?:打开(?:之)?后\s*)?(?:在(?:里面|其中|里|此处)\s*)?(?:输入|键入|写下|写入)\s*(?:[:：]\s*)?(.+)|[。！]?)"
     r"|(?:please\s+)?(?:click|open)\s+(?:the\s+)?(?:taskbar\s+(.{1,60}?)"
-    r"|(.{1,60}?)\s+on\s+(?:the\s+)?taskbar)\s*,?\s+(?:and(?:\s+then)?|then)"
-    r"\s+(?:type|enter|write)(?:\s+exactly)?(?:\s*:\s*|\s+)"
-    r")(.+)$", re.I,
+    r"|(.{1,60}?)\s+on\s+(?:the\s+)?taskbar)(?:\s*,?\s+(?:and(?:\s+then)?|then)"
+    r"\s+(?:type|enter|write)(?:\s+exactly)?(?:\s*:\s*|\s+)(.+)|[.!]?)"
+    r")$", re.I,
+)
+_NEW_DOCUMENT = re.compile(
+    r"(?:(?:请|帮我|麻烦)\s*)?在\s*(.{1,60}?)\s*(?:里面|中|里)?\s*新建(?:一个|一份)?(?:空白)?(?:文档|文件)"
+    r"(?:\s*[,，]?\s*(?:然后|并且|并|接着)?\s*(?:输入|键入|写入)\s*[:：]?\s*(.+)|[。！]?)"
+    r"|(?:please\s+)?(?:create|open)\s+a\s+new\s+(?:blank\s+)?(?:document|file)\s+in\s+(.{1,60}?)"
+    r"(?:\s*,?\s+(?:and(?:\s+then)?|then)\s+(?:type|enter)\s+(.+)|[.!]?)", re.I,
 )
 
 
@@ -258,16 +286,31 @@ def single_argument(text: str) -> str:
     return "" if _FOLLOW_UP.search(value) else value
 
 
+def new_document_entry(text: str) -> tuple[str, str]:
+    """Only an explicit named new document, optionally followed by one literal."""
+    match = _NEW_DOCUMENT.fullmatch(text.strip())
+    if not match:
+        return "", ""
+    editor = editor_name(match[1] or match[3])
+    raw = match[2] or match[4]
+    literal = single_argument(raw) if raw else ""
+    return (editor, literal) if editor and (not raw or literal) else ("", "")
+
+
 def editor_entry(text: str, *, taskbar: bool = False) -> tuple[str, str]:
     """Recognize a named destination without granting access or selecting L0."""
     match = (_TASKBAR_ENTRY if taskbar else _EDITOR_ENTRY).fullmatch(text.strip())
     if match:
-        label = match[1] or match[2] or match[3]
         if taskbar:
-            label = re.sub(r"\s+(?:icon|button)$", "", label, flags=re.I)
+            label = re.sub(r"\s+(?:icon|button)$", "", match[1] or match[3] or match[4], flags=re.I)
+            raw = match[2] or match[5]
+            if raw is None:
+                return editor_name(label), ""
+        else:
+            label, raw = match[1] or match[2] or match[3], match[4]
         editor = editor_name(label)
         if editor:
-            literal = single_argument(match[4])
+            literal = single_argument(raw)
             if literal:
                 return editor, literal
     return "", ""
@@ -458,9 +501,14 @@ class LocalCommandRouter:
             ]
 
         # 4b) Directional arrow key sequences, such as "up down left right".
+        ordered, setup = ordered_arrows(phrase)
+        if setup:
+            return None
         arrow_keys: list[str] = []
         m_arr_zh = _ARROW_ZH_DIRECT_RE.match(phrase)
-        if m_arr_zh:
+        if ordered:
+            arrow_keys = list(ordered)
+        elif m_arr_zh:
             arrow_keys = [_ARROW_ZH_MAP[ch] for ch in m_arr_zh.group(1)]
         else:
             m_arr_emb = _ARROW_ZH_EMBEDDED_RE.search(phrase)

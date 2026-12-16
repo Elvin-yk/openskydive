@@ -95,8 +95,8 @@ export class DaemonClient {
     this.send({ type: "resume" });
   }
 
-  resolveConfirmation(approved: boolean, requestId: string): boolean {
-    return this.send({ type: "confirm", approved, request_id: requestId });
+  resolveConfirmation(approved: boolean, requestId: string, hudClick = false): boolean {
+    return this.send({ type: "confirm", approved, request_id: requestId, ...(hudClick && { hud_click: true }) });
   }
 
   setRecording(enabled: boolean): void {
@@ -417,6 +417,24 @@ export class DaemonClient {
       this.handlers.onTimeline({
         id: `uia-${now}`, kind: "message", ts: now,
         text: `Windows ${data.surface === "taskbar" ? "任务栏" : "控件"}定位 · ${data.role}  (${data.original}) → (${data.refined})`,
+      });
+      return;
+    }
+
+    if (etype === "key_progress") {
+      this.handlers.onTimeline({
+        id: `direction-${now}-${data.sent}`, kind: "message", ts: now,
+        text: `方向键已发送 ${data.sent}/${data.total} · ${data.key}`,
+      });
+      return;
+    }
+
+    if (etype === "reobserve" && (data.reason === "invalid_envelope" || data.reason === "direction_conflict")) {
+      this.handlers.onTimeline({
+        id: "retry-" + now, kind: "message", ts: now,
+        text: data.reason === "invalid_envelope"
+          ? "模型没有返回单个有效动作，已丢弃本次回复并重新观察。"
+          : "模型建议与指令不符，已拦截并重新观察。",
       });
       return;
     }

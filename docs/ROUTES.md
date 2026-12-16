@@ -114,6 +114,8 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 
 Tool calling takes precedence over the JSON format setting. Use the declared units for every response. The adapter maps normalized endpoints directly to the requested screen size. The step gateway also encodes the result for the wire.
 
+For normalized JSON objects, a malformed response can cost one additional inference per task. See [long turns and literal directions](ARCHITECTURE.md#long-turns-and-literal-directions). The adapter never chooses an action from a rejected batch. The `model_format` event records the failure class without storing the raw reply.
+
 Direct auto routing skips an L2 configuration with the same endpoint and model as the authenticated vision API when L2 lacks an independent credential. The tier event explains the selection. Explicit choices and distinct services keep their routing. Select the vision API alone to exclude all L2 attempts for a direct trial.
 
 The optional `openai_hd_points` setting applies to direct normalized JSON objects, normalized JSON Schema and supported tool calls on real desktops. For one explicitly requested marker it raises the current image width limit to 1920 pixels. Regular JSON inputs retain a 1280-pixel limit and regular tools retain 1440. Pixel JSON, virtual trials and gateway settings are unaffected. The [HD evaluation](EVALUATION.md#windows-control-check) compares this against the default.

@@ -34,6 +34,24 @@ def make_runtime():
     return real.RealRuntime.__new__(real.RealRuntime)
 
 
+@pytest.mark.parametrize("case", ["ok", "later_motion", "held", "additional_press", "other_app", "no_shell", "inactive"])
+def test_only_one_physical_shell_click_can_belong_to_the_approval(monkeypatch, case):
+    rt = make_runtime()
+    hook = rt._mouse_hook = real._PhysicalMouseHook()
+    hook.active = case != "inactive"
+    hook.last_pos = (400, 800)
+    hook.seq = 25
+    hook.press_count = 7 if case == "additional_press" else 6
+    hook.left_press_seq = 24 if case == "later_motion" else 25
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    if case == "no_shell":
+        monkeypatch.delenv("OPENSKYDIVE_SHELL_PID")
+    rt._top_window = lambda x, y: 37
+    rt._window_identity = lambda hwnd: (hwnd, 99 if case == "other_app" else 91)
+    rt.mouse_button_down = lambda: case == "held"
+    assert rt.approval_click_seq(5) == (25 if case == "ok" else None)
+
+
 def capture_inputs(monkeypatch, *, fail_at=None):
     calls = []
 

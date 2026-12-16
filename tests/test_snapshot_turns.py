@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
@@ -19,7 +20,8 @@ from openskydive.client.turns import changed_tiles, wait_for_editor
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
 from openskydive.gateway.stt import GatewaySTT
-from openskydive.providers.base import Provider
+from openskydive.providers.base import Provider, Usage
+from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_inclusive
 from openskydive.store import Store
 from openskydive.tiers import TieredProvider
 from openskydive.ui_elements import Control, ControlSnapshot, EditorFocus
@@ -74,6 +76,194 @@ def assisted(engine, runtime, *, native=False):
     controls.verify = AsyncMock(return_value=True)
     controls.activate = AsyncMock(return_value=ActionResult(True, "UIA Invoke dispatched. Effect unverified."))
     return controls
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_normalized_http_recovery_preserves_the_next_direction(transport):
+    async def scenario():
+        def arrow(name):
+            return {"action": {"type": "key", "keys": name}}
+
+        # The extra direction, batch and early completion must not advance the sequence.
+        script = [
+            {"action": CLICK}, arrow("up"), arrow("up"), arrow("down"),
+            {"actions": [arrow("right")["action"], arrow("down")["action"]]},
+            arrow("left"), arrow("right"), {"action": DONE}, arrow("left"), arrow("left"),
+        ]
+        prompts = []
+
+        async def reply(request):
+            data = await request.json()
+            assert data["response_format"] == {"type": "json_object"}
+            prompts.append(data["messages"][0]["content"])
+            return web.json_response({
+                "choices": [{"index": 0, "message": {"content": json.dumps(script[len(prompts) - 1])}}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15},
+            })
+
+        model = web.Application()
+        model.router.add_post("/v1/chat/completions", reply)
+        async with TestServer(model) as http:
+            provider = OpenAICompatProvider(model="fixture", base_url=str(http.make_url("/v1")),
+                                            api_key="local", json_format="normalized")
+            async with desktop(transport, provider, policy="balanced") as (engine, rt):
+                rt.capture = AsyncMock(side_effect=lambda: Image.new("RGB", rt.size))
+                result = await asyncio.wait_for(engine.run_task("重新开始游戏，然后按我说的，上下左右左左"), 8)
+                assert result["status"] == "done"
+                assert [c.args[0].keys for c in rt.execute.await_args_list] == [
+                    None, "up", "down", "left", "right", "left", "left",
+                ]
+                assert len(prompts) == 10 and engine.session.input_tokens == 110
+                assert "Nothing was dispatched" in prompts[5] and "2 of 6" in prompts[5]
+                assert "4 of 6" in prompts[8]
+                assert [ev["data"]["reason"] for ev in result["events"] if ev["type"] == "model_format"] == [
+                    "batch", "premature_done",
+                ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["correct", "extra_key", "early_done", "wrong_again", "window", "interrupt", "failure"])
+def test_ordered_directions_count_receipts_only(transport, case):
+    async def scenario():
+        expected = ["up", "down", "left", "right", "left", "left"]
+        replies = [[CLICK]] + [[{"type": "key", "keys": k}] for k in expected]
+        if case in {"extra_key", "wrong_again"}:
+            replies.insert(2, [{"type": "key", "keys": "up"}])
+        if case in {"early_done", "wrong_again"}:
+            replies.insert(2, [DONE])
+        plan = Script(*replies)
+        async with desktop(transport, plan, policy="balanced") as (engine, rt):
+            controls = assisted(engine, rt)
+            rt.capture = AsyncMock(side_effect=lambda: Image.new("RGB", rt.size))
+            engine.settings.ui_settle = True
+            engine.settings.local_fast_commands = True
+            if case == "failure":
+                rt.execute.side_effect = [ActionResult(), ActionResult(False, "Application rejected key")]
+
+            async def observe(event):
+                if event["type"] == "key_progress" and event["data"]["sent"] == 1:
+                    if case == "window":
+                        controls.foreground.return_value = (126, 22)
+                    if case == "interrupt":
+                        await engine.stop()
+
+            engine.broadcaster = observe
+            result = await asyncio.wait_for(engine.run_task("重新开始游戏，然后按我说的，上下左右左左"), 8)
+            keys = [c.args[0].keys for c in rt.execute.await_args_list if c.args[0].type == "key"]
+            assert rt.execute.await_args_list[0].args[0].type == "click"
+            counts = [e["data"]["sent"] for e in result["events"] if e["type"] == "key_progress"]
+            if case in {"correct", "extra_key", "early_done"}:
+                assert result["status"] == "done", result["events"][-4:]
+                assert keys == expected and counts == [1, 2, 3, 4, 5, 6]
+                assert plan.requests[-1].response_types == ("key", "ask")
+                assert plan.requests[-1].next_arrow == "left"
+                assert "5 of 6" in plan.requests[-1].direction_instruction
+                assert not any(e["type"] == "loop_guard" for e in result["events"])
+            else:
+                assert result["status"] in {"stopped", "error"}
+                assert keys == ["up"]
+                assert counts == ([] if case == "failure" else [1])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_unchanged_autonomous_directions_request_focus_and_reject_restart(transport):
+    async def scenario():
+        replies = [[{"type": "key", "keys": k}] for k in ["up", "left", "down", "right", "left", "down"]]
+        replies.insert(3, [{**CLICK, "label": "New Game"}])
+        plan = Script(*replies)
+        async with desktop(transport, plan, policy="balanced") as (engine, rt):
+            assisted(engine, rt)
+            rt.capture = AsyncMock(side_effect=lambda: Image.new("RGB", rt.size))
+            engine.settings.ui_settle = True
+            async def stop_when_stalled(event):
+                if event["type"] == "ask":
+                    await engine.stop()
+
+            engine.broadcaster = stop_when_stalled
+            result = await asyncio.wait_for(engine.run_task("继续自己玩，直到超过100分"), 6)
+            assert result["status"] == "stopped" and any(e["type"] == "ask" for e in result["events"])
+            assert "focus" in plan.requests[3].direction_instruction
+            assert len(plan.requests) == 6
+            assert [c.args[0].keys for c in rt.execute.await_args_list] == ["up", "left", "down", "right", "left"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_declining_a_literal_key_ends_the_sequence(transport):
+    async def scenario():
+        plan = Script([{"type": "key", "keys": "left"}], [{"type": "key", "keys": "right"}])
+        async with desktop(transport, plan, policy="strict") as (engine, rt):
+            async def reject(event):
+                if event["type"] == "confirm_request":
+                    assert engine.resolve_confirmation(False, event["data"]["request_id"])
+
+            engine.broadcaster = reject
+            result = await asyncio.wait_for(engine.run_task("press left right"), 4)
+            assert result["status"] == "stopped" and len(plan.requests) == 1
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_literal_key_order_is_shared_by_l0_and_model_turns(local):
+    async def scenario():
+        plan = Script([{"type": "key", "keys": "up"}], [{"type": "key", "keys": "up"}])
+        async with desktop("direct", plan, policy="balanced") as (engine, rt):
+            engine.settings.local_fast_commands = local
+            result = await asyncio.wait_for(engine.run_task("press up up", source="voice"), 4)
+            assert result["status"] == "done"
+            assert [c.args[0].keys for c in rt.execute.await_args_list] == ["up", "up"]
+            assert len(plan.requests) == (0 if local else 2)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["repair", "repeat", "budget", "stop", "max_steps", "coordinates"])
+def test_normalized_envelope_recovery_never_dispatches_a_partial_response(transport, case):
+    class Responses(Script):
+        async def stream_raw(self, ctx):
+            self.requests.append(ctx)
+            self.last_usage = Usage(11, 3, 14)
+            if case == "coordinates":
+                raw = '{"action":{"type":"click","x":1001,"y":0}}'
+            elif len(self.requests) == 1 or case == "repeat":
+                raw = '{"actions":[{"type":"key","keys":"up"},{"type":"done","text":"private-fixture"}]}'
+            else:
+                raw = '{"action":{"type":"done","text":"Review complete"}}'
+            yield _decode_inclusive(raw, ctx)
+
+    async def scenario():
+        provider = Responses()
+        async with desktop(transport, provider, temporal_context=True,
+                           budget_tokens=10 if case == "budget" else 0,
+                           max_steps=1 if case == "max_steps" else 8) as (engine, rt):
+            rt.capture = AsyncMock(side_effect=lambda: Image.new("RGB", rt.size))
+
+            async def interrupt(ev):
+                if case == "stop" and ev["type"] == "reobserve":
+                    await engine.stop()
+
+            engine.broadcaster = interrupt
+            result = await asyncio.wait_for(engine.run_task("Continue the task"), 5)
+            assert "private-fixture" not in str(result)
+            rt.execute.assert_not_awaited()
+            assert result["status"] == {"repair": "done", "budget": "stopped", "stop": "stopped"}.get(case, "error")
+            count = 2 if case in {"repair", "repeat"} else 1
+            assert len(provider.requests) == rt.capture.await_count == count
+            if count == 2:
+                assert provider.requests[1].metadata["retry_envelope"] is True
+                assert provider.requests[1].prev_screen is None
+                assert provider.requests[1].step == 2
+                assert engine.session.input_tokens == 22
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
@@ -243,6 +433,47 @@ def test_gateway_correction_while_sending_frame_never_requests_that_frame():
             assert result["status"] == "done"
             assert [c.corrections for c in plan.requests] == [["cancel that"]]
             assert [e["data"]["obs_seq"] for e in result["events"] if e["type"] == "observation"] == [2]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["approve", "later_move", "ordinary_click", "no_evidence", "replaced"])
+def test_pointer_approval_does_not_swallow_a_takeover(transport, case):
+    async def scenario():
+        plan = Script([CLICK], [DONE])
+        async with desktop(transport, plan, policy="strict", takeover_guard=True) as (engine, rt):
+            rt.mode = "real"
+            rt.foreground_window_title = lambda: "Original"
+            rt.cursor_pos = lambda: (540, 280)
+            seq = 5
+            rt.physical_mouse_seq = lambda: seq
+            rt.pointer_press_count = lambda: 8
+            rt.approval_click_seq = lambda before: 17 if before == 8 and case != "no_evidence" else None
+            frame = Image.new("RGB", rt.size, "black")
+            rt.capture = AsyncMock(side_effect=lambda: frame.copy())
+            pauses = []
+
+            async def approve(ev):
+                nonlocal seq
+                if ev["type"] == "confirm_request":
+                    seq = 17
+                    assert not engine.resolve_confirmation(True, "stale", hud_click=True)
+                    assert engine.resolve_confirmation(True, ev["data"]["request_id"], hud_click=case != "ordinary_click")
+                    if case == "later_move":
+                        seq += 1
+                    if case == "replaced":
+                        frame.paste("white", (0, 0, 220, 220))
+                if ev["type"] == "state" and ev["data"].get("reason") == "mouse_takeover":
+                    pauses.append(True)
+                    await engine.stop()
+
+            engine.broadcaster = approve
+            result = await asyncio.wait_for(engine.run_task("Click the control"), 5)
+            assert bool(pauses) == (case in {"later_move", "ordinary_click", "no_evidence"})
+            assert rt.execute.await_count == int(case == "approve")
+            if case == "approve":
+                assert result["status"] == "done"
 
     asyncio.run(scenario())
 
@@ -858,7 +1089,7 @@ def test_settings_and_untitled_titles_are_scoped_to_the_document(tmp_path, monke
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("case", [
-    "approve", "deny", "changed", "protected", "stop", "normal", "switch", "takeover", "nonempty", "other_tab",
+    "approve", "deny", "changed", "protected", "stop", "normal", "switch", "takeover", "nonempty", "other_tab", "launch",
 ])
 def test_taskbar_entry_withholds_settings_and_checks_the_new_document(transport, case, monkeypatch):
     async def scenario():
@@ -937,14 +1168,18 @@ def test_taskbar_entry_withholds_settings_and_checks_the_new_document(transport,
             rt.capture = capture
             rt.execute.side_effect = act
             engine.broadcaster = answer
-            result = await asyncio.wait_for(
-                engine.run_task("点击任务栏的 sublime text, 然后在里面输入 test"), 5)
+            task = "点开任务栏的sublime text" if case == "launch" else "点击任务栏的 sublime text, 然后在里面输入 test"
+            result = await asyncio.wait_for(engine.run_task(task), 5)
             assert private not in captured
             assert "private-fixture" not in str(result) + str(plan.requests) + str(recorder.mock_calls)
             assert plan.requests[0].response_types == ("click", "ask")
-            assert approvals == ([] if case in {"protected", "normal"} else ["protected_document"])
+            assert approvals == ([] if case in {"protected", "normal", "launch"} else ["protected_document"])
             controls.activate.assert_not_awaited()
-            if case in {"approve", "normal"}:
+            if case == "launch":
+                assert result["status"] == "done" and rt.execute.await_count == 1
+                assert len(plan.requests) == recorder.save_frame.call_count == 1
+                assert any(e["data"].get("reason") == "editor_activated" for e in result["events"])
+            elif case in {"approve", "normal"}:
                 assert result["status"] == "done", result["events"][-4:]
                 assert [c.args[0].type for c in rt.execute.await_args_list] == (
                     ["click", "key", "type"] if case == "approve" else ["click", "type"])
@@ -960,6 +1195,63 @@ def test_taskbar_entry_withholds_settings_and_checks_the_new_document(transport,
             else:
                 assert result["status"] in {"stopped", "error"}
                 assert len(plan.requests) == recorder.save_frame.call_count == rt.execute.await_count == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", [
+    "blank", "type", "wrong_editor", "guide", "denied", "vision", "no_assist", "unsafe", "custom", "unqualified",
+])
+def test_explicit_new_document_on_protected_start_needs_local_approval(transport, case):
+    async def scenario():
+        provider = Script([{"type": "type", "text": "test"}], [DONE])
+        task = "在 sublime text 中新建一个文档，并输入 test" if case == "type" else "在 sublime text 中新建文档"
+        if case == "unsafe":
+            task += "，然后输入 test 并保存"
+        if case == "unqualified":
+            task = "新建文档"
+        async with desktop(transport, provider, policy="guide" if case == "guide" else "balanced",
+                           vision_only=case == "vision") as (engine, rt):
+            controls = assisted(engine, rt)
+            engine.settings.grounding_anchor = case != "no_assist"
+            engine.settings.focus_guard_windows = "private-fixture" if case == "custom" else ""
+            title = r"X:\private-fixture\.openskydive\config.json - Sublime Text"
+            controls.keyboard_focus = lambda win: 4
+            controls.editor_focus = AsyncMock(return_value=EditorFocus(4))
+            rt.foreground_window_title = lambda: title
+            rt.editor_window_role = lambda win, app: "other" if case == "wrong_editor" else "editor"
+            approvals = []
+
+            async def answer(event):
+                if event["type"] == "confirm_request":
+                    assert event["data"]["category"] == "protected_document"
+                    approvals.append(event["data"]["request_id"])
+                    engine.resolve_confirmation(case != "denied", approvals[-1])
+
+            async def execute(action, **kwargs):
+                nonlocal title
+                assert kwargs["target_guard"]()
+                if action.type == "key":
+                    assert action.keys == "ctrl+n"
+                    title = "untitled - Sublime Text"
+                else:
+                    assert action.type == "type" and action.text == "test" and title.startswith("untitled")
+                return ActionResult()
+
+            async def capture():
+                assert title.startswith("untitled")
+                return Image.new("RGB", rt.size)
+
+            engine.broadcaster = answer
+            rt.execute.side_effect = execute
+            rt.capture = AsyncMock(side_effect=capture)
+            result = await asyncio.wait_for(engine.run_task(task), 4)
+            assert len(approvals) == int(case in {"blank", "type", "denied"})
+            assert "private-fixture" not in str(result) + str(provider.requests)
+            assert len(provider.requests) == rt.capture.await_count == (2 if case == "type" else 0)
+            assert rt.execute.await_count == {"blank": 1, "type": 2}.get(case, 0)
+            assert (result["status"] == "done") == (case in {"blank", "type"})
+
     asyncio.run(scenario())
 
 

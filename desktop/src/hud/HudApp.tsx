@@ -258,9 +258,9 @@ export function HudApp() {
     }
   }, []);
 
-  const approve = useCallback((id: string) => {
+  const approve = useCallback((id: string, hudClick = false) => {
     void withTargetFocus(() => {
-      if (!clientRef.current?.resolveConfirmation(true, id)) {
+      if (!clientRef.current?.resolveConfirmation(true, id, hudClick)) {
         setDispatchError("确认未送达，请等连接恢复后重新核对动作。");
       }
     });
@@ -1100,9 +1100,9 @@ export function HudApp() {
               <div className="confirm-head">⚠ 安全拦截 ({confirmReq.category})</div>
               <div className="confirm-desc">{confirmReq.describe}</div>
               <div className="confirm-reason">{confirmReq.reason}</div>
-              {confirmReq.category === "protected_document" && settings?.takeover_guard && (
+              {settings?.takeover_guard && (
                 <div className="confirm-reason">
-                  移动鼠标会中止本次操作。按 Ctrl+Shift+Space，确认“拒绝”按钮获得焦点后，按 Y 允许或 N 拒绝。
+                  点击允许后请暂时不要移动鼠标。也可按 Ctrl+Shift+Space，确认“拒绝”按钮获得焦点后，按 Y 允许或 N 拒绝。
                 </div>
               )}
               <div className="confirm-btns">
@@ -1117,7 +1117,7 @@ export function HudApp() {
                 <button
                   type="button"
                   className="cbtn allow"
-                  onClick={() => approve(confirmReq.request_id)}
+                  onClick={(event) => approve(confirmReq.request_id, event.isTrusted && event.detail > 0)}
                 >
                   允许执行 (Y)
                 </button>

@@ -204,6 +204,29 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Recheck the pinned window and require a stable untitled caption before fresh observation. Limit subsequent input to the requested literal in that destination. Custom [Sublime Text bindings](https://forum.sublimetext.com/t/default-language-for-new-blank-documents/51731) and [VS Code bindings](https://code.visualstudio.com/docs/reference/default-keybindings) can remap shortcuts. If evidence is missing, stop. Do not infer document contents from the caption.
 - No persisted options change. Decline the prompt to stop. Test no model or recording exposure on protected turns, takeover, rejection and stale focus. Roll back the optional new-document proposal separately while retaining the privacy stop.
 
+## D029 — 2026-12-17 — Recover one malformed normalized response in A
+
+**Accepted.** Two long Direct runs stopped on a malformed single-action envelope after 12 and 23 proposals. The log did not contain the raw response. Never choose the first action from a batch or guess a missing field. Reject duplicate fields as well.
+
+- Before any action from that observation, allow one fresh observation per task for an invalid normalized object. Charge the failed response to the reported usage and step budget. Repeat the single-object instruction without copying model output. Direct and Step use existing error and metadata contracts. Keep other provider errors, invalid coordinates, policy failures and a second malformed response terminal.
+- This may cost one extra inference. Check interruption, budget, transport parity and no dispatch of malformed content. Remove the retry to restore immediate failure. No settings migration.
+
+## D030 — 2026-12-17 — Track explicit direction keys in the client
+
+**Accepted.** A model declared a six-key request complete after five successful keys in the wrong order. Never use model commentary or a screen-difference threshold as a counter for literal commands.
+
+- For a bounded explicit list of arrow keys, count successful dispatches only. Keep any requested setup on the normal planning path. Once the sequence starts, allow only the next matching key or clarification. Permit intentional repetitions at their requested positions. Reject premature completion and stop on uncertain dispatch. Preserve a fresh observation per model input and normal policy checks. Do not infer a score, a successful restart or an in-app effect.
+- In open-ended work, one run delivered ten arrow keys without a detected screen change. After three such inputs, advise the planner to check focus and ask if uncertain. After five, require clarification before more input. A request to continue does not authorize a labeled reset. The screen detector can miss small effects, so this guard is separate from literal key counts.
+- The additional checks can stop ambiguous requests. Exercise duplicates, wrong order, prompt restrictions, target changes and cancellation. Removing the tracker restores planner-only progress. No new action or persisted option.
+
+## D031 — 2026-12-17 — Recognize the approval gesture and explicit editor intent
+
+**Accepted.** Three HUD approvals immediately paused for mouse takeover. Two explicit new-document commands stopped before a proposal. An activation-only task clicked the requested editor and then tried to observe its protected file.
+
+- For an approved request with a matching ID, distinguish one trusted pointer click in the launching Electron shell from other mouse activity. Require a native physical event, no other button or wheel event during confirmation, no later movement and a released mouse. Preserve all foreground, control, approval and pixel checks. Fall back to the existing takeover behavior without evidence. Keyboard approval remains available.
+- End a verified taskbar-only editor activation without reading its document. Extend D028 only for explicit new-document requests naming the foreground editor. Keep the document withheld, require separate approval and wait for a stable untitled tab. Never authorize text from a caption.
+- Exercise spoofed or late approvals, unexpected input, custom protection, wrong app and denied or interrupted creation. Remove each exception independently to return to a conservative stop. No new user settings.
+
 ## Decision template
 
 ```text

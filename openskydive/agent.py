@@ -27,22 +27,26 @@ from typing import Any, Awaitable, Callable
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
+from .client.directions import Directions
 from .client.documents import client_settings_visible, extra_protected, untitled_document
 from .client.scope import TaskScope
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .config import Settings
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
-from .local_commands import LocalCommandRouter
+from .local_commands import LocalCommandRouter, new_document_entry
 from .monitor import TwoTierSafety
 from .protocol import (
+    INVALID_ACTION,
     UNSUPPORTED_CAPABILITY,
     ProtocolError,
     action_norm1000_to_pixel,
     action_pixel_to_norm1000,
     now_ms,
 )
-from .providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, Provider, ProviderError, Usage, open_provider_stream
+from .providers.base import (
+    USAGE_DRAIN_TIMEOUT_S, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream,
+)
 from .providers.factory import create_provider
 from .routing import resolve_connection
 from .safety import GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict
@@ -73,6 +77,7 @@ class SessionInfo:
     corrections: list[str] = field(default_factory=list)
     revision: int = 0
     scope: TaskScope = field(default_factory=TaskScope)
+    directions: Directions = field(default_factory=Directions)
     editor_window: WindowId | None = None
     new_document_title: str = field(default="", repr=False)
     search_retry_window: WindowId | None = None
@@ -127,6 +132,7 @@ class AgentEngine:
         self._cancel = asyncio.Event()
         self._confirm_future: asyncio.Future | None = None
         self._confirm_id: str | None = None
+        self._confirmation_presses: int | None = None
         self._ask_event = asyncio.Event()
         self._stream_task: asyncio.Task | None = None
         self._provider: Provider | None = None
@@ -277,6 +283,8 @@ class AgentEngine:
             raise ValueError("No microphone audio received. Repeat the command or type it.")
         session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(), source=source)
         session.scope = TaskScope(read_only=self.settings.policy == "guide").restrict(task)
+        if route.mode == "step" and not session.scope.read_only:
+            session.directions = Directions.from_text(task)
         self.session = session
         self._current_source = source
         self.state = "running"
@@ -499,6 +507,12 @@ class AgentEngine:
         self.session.search_retry_window = None
         self.session.search_refresh_until = 0.0
         self.session.scope = scope
+        self.session.directions = (
+            Directions.from_text(text)
+            if not scope.read_only and not scope.review_only
+            and resolve_connection(self.settings, gateway=self.using_gateway).mode == "step"
+            else Directions()
+        )
         self.session.corrections.append(text)
         self._interrupt_turn()
         await self._emit("user_message", {"text": text, "source": "text"})
@@ -553,11 +567,17 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 pass
 
-    def resolve_confirmation(self, approved: bool, request_id: str | None = None) -> bool:
+    def resolve_confirmation(self, approved: bool, request_id: str | None = None, *, hud_click: bool = False) -> bool:
         if self._confirm_future is None or self._confirm_future.done():
             return False
         if request_id and self._confirm_id and request_id != self._confirm_id:
             return False
+        if approved and hud_click and request_id and self._confirmation_presses is not None:
+            # Consume just the verified press. Never sample a newer motion as part of approval.
+            seq = self.runtime.approval_click_seq(self._confirmation_presses)
+            if seq is not None and seq > self._phys_mouse_seq:
+                self._phys_mouse_seq = seq
+                self._cursor_baseline = self._safe_cursor_pos() or self._cursor_baseline
         self._confirm_future.set_result(bool(approved))
         return True
 
@@ -631,6 +651,7 @@ class AgentEngine:
     def _use_shortcuts(self) -> bool:
         scope = self.session.scope if self.session else TaskScope()
         return (self.settings.local_fast_commands and not self.settings.vision_only
+                and not (self.session and self.session.directions.setup)
                 and not (scope.read_only or scope.review_only))
 
     def _get_grounder(self) -> GroundingRefiner:
@@ -765,7 +786,10 @@ class AgentEngine:
                 session.status = "stopped"
                 return
             if self.settings_in_front():
-                session.status = await self._protected_stop()
+                session.status = await self._start_on_settings(session)
+                if session.status == "replan":
+                    session.status = "running"
+                    session.status = await self._run_turns(session)
                 return
             if self._unexpected_pcm and session.source == "voice":
                 raise ProtocolError(UNSUPPORTED_CAPABILITY, "Choose an explicit audio input before sending PCM.")
@@ -882,6 +906,7 @@ class AgentEngine:
         link = await self._open_gateway(session) if self._gateway is not None else None
         seen_revision = -1
         stale_retries = 0
+        format_retry: tuple[int, int] | None = None
         while not self._cancel.is_set():
             if session.step >= self.settings.max_steps:
                 await self._emit("error", {
@@ -934,6 +959,8 @@ class AgentEngine:
                     await asyncio.sleep(min(0.08, remaining))
                     continue
                 session.search_refresh_until = 0.0
+            if format_retry == (session.step, revision):
+                turn.context.metadata["retry_envelope"] = True
             self._turn = turn
             try:
                 outcome = await self._run_turn(session, turn, link)
@@ -946,6 +973,30 @@ class AgentEngine:
 
             if outcome in {"done", "stopped", "error"}:
                 return outcome
+            if outcome in {"invalid_envelope", "premature_done"}:
+                if self._cancel.is_set() or session.revision != revision:
+                    continue
+                early_done = outcome == "premature_done"
+                can_retry = (bool(session.directions.next_key) and not session.directions.corrected
+                             if early_done else format_retry is None)
+                if (not can_retry or turn.sent_input or session.step != step_before
+                        or session.step + 1 >= self.settings.max_steps or (link and link.mode != "step")):
+                    await self._emit("error", {
+                        "code": outcome,
+                        "message": "The requested key sequence is incomplete." if early_done else
+                                   "Expected one normalized JSON action. Check the model output.",
+                    })
+                    return "error"
+                session.step += 1
+                if early_done:
+                    session.directions.corrected = True
+                else:
+                    format_retry = (session.step, revision)
+                self._pending_frame = self._prev_frame = None
+                await self._emit("reobserve", {
+                    "reason": "direction_conflict" if early_done else outcome, "step": session.step,
+                })
+                continue
             if outcome == "stale_observation":
                 if link is not None:
                     session.corrections[:0] = turn.context.corrections
@@ -962,6 +1013,12 @@ class AgentEngine:
                 await self._settle_observation(session)
                 if session.revision != revision:
                     self._pending_frame = None
+                elif session.directions.stalled and not self._cancel.is_set():
+                    self._pending_frame = self._prev_frame = None
+                    question = ("Five direction keys produced no detectable screen change. "
+                                "Please check focus and tell me how to continue.")
+                    if not await self._ask_user(session, question):
+                        return "stopped"
         return "stopped"
 
     def settings_in_front(self) -> bool:
@@ -999,6 +1056,7 @@ class AgentEngine:
                 and self.runtime.editor_window_role(window_id, session.scope.editor) == "editor"):
             focus = await controls.editor_focus(window_id, assisted=snapshot is not None)
         meta = self._planner_metadata()
+        meta.update(session.directions.metadata())
         if snapshot is not None and session.scope.editor and not session.scope.review_only:
             if session.new_document_title or (
                 session.scope.taskbar_editor and session.editor_window == window_id
@@ -1103,11 +1161,14 @@ class AgentEngine:
             return "replan"
         try:
             outcome = await self._consume_model_turn(session, ctx, provider)
+        except NormalizedEnvelopeError as exc:
+            await self._emit("model_format", {"reason": exc.reason, "step": ctx.step})
+            outcome = exc.outcome
         except ActionError as exc:
             # A single malformed object shouldn't kill the run if the stream is otherwise valid.
             await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
             return "error"
-        if outcome == "replan" or (outcome == "error" and session.scope.editor):
+        if outcome in {"replan", "invalid_envelope", "premature_done"} or (outcome == "error" and session.scope.editor):
             # Early exit can skip the stream's end marker. Account for any
             # usage the provider already reported before starting a new turn.
             await self._apply_usage(session, provider.last_usage)
@@ -1254,6 +1315,11 @@ class AgentEngine:
 
             if etype == "turn.failed":
                 err = ev.get("error") or {}
+                if err.get("code") == INVALID_ACTION and session.step == first_step:
+                    rejected = NormalizedEnvelopeError.from_message(err.get("message", ""))
+                    if rejected:
+                        await self._emit("model_format", {"reason": rejected.reason, "step": first_step + 1})
+                        return rejected.outcome
                 if err.get("code") == "stale_observation":
                     return "stale_observation"
                 await self._emit(
@@ -1423,6 +1489,10 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 changed = None
         self._last_screen_changed = changed
+        if (last_action and history[-1].get("ok") and self.settings.loop_guard
+                and not session.scope.read_only and not session.scope.editor
+                and (not self._gateway_turns or self._gateway_turns.mode == "step")):
+            session.directions.settled(last_action, changed)
         self._pre_action_frame = None
         await self._emit(
             "ui_settle",
@@ -1831,13 +1901,25 @@ class AgentEngine:
             if not session.scope.literal:
                 return await refuse("annotation_cancelled", "The user withdrew the annotation request.")
             return await refuse("input_already_sent", "The requested text was already sent. Check the result before retrying.")
+        directions = session.directions
+        if conflict := directions.conflict(action):
+            if self._turn is None or directions.corrected:
+                return await refuse("direction_conflict", conflict)
+            directions.corrected = True
+            session.history.append({"step": step_no, "kind": "denied", "ok": False, "detail": conflict})
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                ok=False, blocked=True, denied=True, detail=conflict,
+            )
+            await self._emit("reobserve", {"reason": "direction_conflict", "step": step_no, "detail": conflict})
+            return "replan"
         if action.type == "done" and session.scope.single_location:
             # A delivered preview already terminates the turn. A bare 'done'
             # here necessarily means we never received the requested marker.
             return await refuse("missing_annotation", "The model finished without indicating the requested target.")
         controls = getattr(self.runtime, "controls", None)
         editor = session.scope.editor if controls and self.settings.policy != "guide" else ""
-        if editor and action.type == "done" and not session.scope.review_only:
+        if editor and action.type == "done" and not session.scope.review_only and not session.scope.activation_only:
             return await refuse("entry_not_sent", "The requested text was never sent. Check the editor before retrying.")
 
         if emit_thought_message:
@@ -1850,7 +1932,11 @@ class AgentEngine:
 
         turn = self._turn
         snapshot = turn.controls if turn else None
+        if editor and snapshot and session.scope.activation_only and action.type == "done":
+            return await refuse("editor_not_activated", "The requested taskbar button was never activated.")
         window = turn.window_id if turn else (controls.foreground() if controls else None)
+        if directions.window and window != directions.window and action.type in GUIDE_BLOCKED_INPUTS:
+            return await refuse("direction_target_changed", "The destination changed during the key sequence.")
         if session.editor_window and window != session.editor_window and action.type in GUIDE_BLOCKED_INPUTS:
             return await refuse("entry_target_mismatch", "The editor window changed. Check the destination.")
         entering = action.type == "type"
@@ -1952,7 +2038,9 @@ class AgentEngine:
                 if self._interrupted(session):
                     return "replan"
 
-        if self._blocked_repeat_after_unchanged(session, action):
+        intentional_repeat = (action.type == "key" and directions.index > 0
+                              and key == directions.next_key == directions.keys[directions.index - 1])
+        if not intentional_repeat and self._blocked_repeat_after_unchanged(session, action):
             detail = "Blocked repeated identical action: the previous action left the screen unchanged (loop guard)."
             session.history.append(
                 {
@@ -2034,11 +2122,7 @@ class AgentEngine:
             )
             if self._interrupted(session):
                 return "replan"
-            self.state = "waiting_user"
-            self._ask_event.clear()
-            await self._emit("state", {"state": "waiting_user", "session_id": session.id})
-            await self._emit("ask", {"step": step_no, "text": question})
-            if not await self._wait_for_user_input(session):
+            if not await self._ask_user(session, question):
                 return "stopped"
             return "replan"
 
@@ -2175,7 +2259,7 @@ class AgentEngine:
                     safety=safety_summary,
                 )
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message})
-            return "safety_denied"
+            return "stopped" if directions.next_key else "safety_denied"
 
         if verdict.decision == "confirm":
             if self._gateway_turns:
@@ -2222,7 +2306,7 @@ class AgentEngine:
                         safety=safety_summary,
                     )
                 await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
-                return "safety_denied"
+                return "stopped" if directions.next_key else "safety_denied"
 
         # Recheck the pixels only after a human approval delay and before
         # drawing the preview. The extra capture never goes to a model.
@@ -2482,14 +2566,42 @@ class AgentEngine:
             await self._emit("error", {"code": "native_input_uncertain", "message": result.detail})
             return "error"
         if is_mouse_takeover:
-            return "takeover"
+            # A runtime may have dispatched a prefix before the interruption.
+            return "stopped" if directions.next_key else "takeover"
 
         if self._cancel.is_set():
             return "stopped"
         if self._interrupted(session):
             return "replan"
+        if directions.next_key and action.type in {"key", "click"}:
+            if not result.ok or result.cancelled:
+                await self._emit("error", {"code": "sequence_uncertain", "message": "Check the partial key sequence."})
+                return "error"
+            if directions.dispatched(action, window):
+                await self._emit("key_progress", {
+                    "step": step_no, "sent": directions.index, "total": len(directions.keys), "key": key,
+                })
+                if self._interrupted(session):
+                    return "stopped" if self._cancel.is_set() else "replan"
+                if not directions.next_key:
+                    if outcome := await self._finish_usage(session, ctx):
+                        return outcome
+                    await self._emit("done", {
+                        "step": step_no, "session_id": session.id, "reason": "keys_dispatched",
+                        "text": f"Sent {directions.index} direction keys in order. Check the result in the application.",
+                    })
+                    return "done"
         if wait_for_launch and result.ok:
-            return await self._await_editor(session, editor, controls, turn)
+            outcome = await self._await_editor(session, editor, controls, turn)
+            if session.scope.activation_only and session.editor_window and outcome in {"replan", "continue"}:
+                if outcome := await self._finish_usage(session, ctx):
+                    return outcome
+                await self._emit("done", {
+                    "step": step_no, "session_id": session.id, "reason": "editor_activated",
+                    "text": "Clicked the requested taskbar button. The editor is in front.",
+                })
+                return "done"
+            return outcome
         if search_query and result.ok and snapshot is not None:
             session.search_refresh_until = time.monotonic() + 0.5
         if result.cancelled and action.type == "type":
@@ -2552,6 +2664,32 @@ class AgentEngine:
             "message": "OpenSkydive settings are protected. Focus a blank document before retrying.",
         })
         return "error"
+
+    async def _start_on_settings(self, session: SessionInfo) -> str:
+        """A named request for a new document can start without reading the visible file."""
+        editor, literal = new_document_entry(session.task)
+        controls = getattr(self.runtime, "controls", None)
+        if (not editor or not controls or session.scope.read_only or session.revision
+                or self._pending_audio or self._unexpected_pcm or self.settings.vision_only
+                or not self.settings.grounding_anchor
+                or resolve_connection(self.settings, gateway=self.using_gateway).mode != "step"):
+            return await self._protected_stop()
+        window = controls.foreground()
+        if not all(window) or self.runtime.editor_window_role(window, editor) != "editor":
+            return await self._protected_stop()
+        session.scope = TaskScope(editor=editor, literal=literal)
+        session.editor_window = window
+        self._cursor_baseline = self._safe_cursor_pos()
+        outcome = await self._protected_document(session)
+        if outcome != "replan" or literal:
+            return outcome
+        if self._interrupted(session):
+            return "stopped"
+        await self._emit("done", {
+            "step": session.step, "session_id": session.id, "reason": "new_document_ready",
+            "text": "An untitled document appeared in the requested editor. Check the document.",
+        })
+        return "done"
 
     async def _protected_document(self, session: SessionInfo) -> str:
         """Withhold the entire observation. Only an approved new-document command can resume it."""
@@ -2677,10 +2815,14 @@ class AgentEngine:
         }
         try:
             if not self._confirm_future.done():
+                if (self.settings.takeover_guard and self.runtime.mode == "real"
+                        and self._detect_mouse_takeover(self._cursor_baseline) is None):
+                    self._confirmation_presses = self.runtime.pointer_press_count()
                 self._pending_confirm_payload = confirm_payload
                 await self._emit("confirm_request", confirm_payload)
             approved = await self._confirm_future
         finally:
+            self._confirmation_presses = None
             self._confirm_future = None
             self._confirm_id = None
             self._pending_confirm_payload = None
@@ -2810,6 +2952,13 @@ class AgentEngine:
                     },
                 )
                 return
+
+    async def _ask_user(self, session: SessionInfo, question: str) -> bool:
+        self.state = "waiting_user"
+        self._ask_event.clear()
+        await self._emit("state", {"state": "waiting_user", "session_id": session.id})
+        await self._emit("ask", {"step": session.step, "text": question})
+        return await self._wait_for_user_input(session)
 
     async def _wait_for_user_input(self, session: SessionInfo) -> bool:
         await self._ask_event.wait()

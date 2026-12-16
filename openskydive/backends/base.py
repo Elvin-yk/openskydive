@@ -73,6 +73,14 @@ class Runtime(ABC):
         """Monotonic counter bumped only by physical (non-injected) mouse events."""
         return 0
 
+    def pointer_press_count(self) -> int | None:
+        """Count physical button presses and wheel events independently of motion."""
+        return None
+
+    def approval_click_seq(self, previous_presses: int) -> int | None:
+        """Return the exact sequence of one verified shell click, if available."""
+        return None
+
     def foreground_window_title(self) -> str:
         """Title of the currently focused OS window, if observable."""
         return str(self.metadata().get("active_window") or "")

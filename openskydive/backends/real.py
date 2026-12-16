@@ -86,6 +86,8 @@ if IS_WIN:
     WM_RBUTTONDOWN = 0x0204
     WM_MBUTTONDOWN = 0x0207
     WM_MOUSEWHEEL = 0x020A
+    WM_XBUTTONDOWN = 0x020B
+    WM_MOUSEHWHEEL = 0x020E
     _HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
     class _INPUTUNION(ctypes.Union):
@@ -336,6 +338,8 @@ class _PhysicalMouseHook:
     def __init__(self, move_deadzone: int = 6) -> None:
         self._deadzone = max(1, int(move_deadzone))
         self.seq = 0
+        self.press_count = 0
+        self.left_press_seq = 0
         self.last_pos: tuple[int, int] | None = None
         self.active = False
         self._anchor: tuple[int, int] | None = None
@@ -375,8 +379,11 @@ class _PhysicalMouseHook:
                         # Ignore events injected by OpenSkydive SendInput / SetCursorPos.
                         if not (int(ms.flags) & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)):
                             pos = (int(ms.pt.x), int(ms.pt.y))
-                            if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL):
+                            if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN,
+                                           WM_MOUSEWHEEL, WM_MOUSEHWHEEL):
                                 self.seq += 1
+                                self.press_count += 1
+                                self.left_press_seq = self.seq if w_param == WM_LBUTTONDOWN else 0
                                 self.last_pos = pos
                                 self._anchor = pos
                             elif w_param == WM_MOUSEMOVE:
@@ -671,7 +678,7 @@ class RealRuntime(Runtime):
         fn = getattr(_user32, "GetAsyncKeyState", None)
         if fn is None:
             return False
-        for vk in (0x01, 0x02, 0x04):  # VK_LBUTTON, VK_RBUTTON, VK_MBUTTON
+        for vk in (0x01, 0x02, 0x04, 0x05, 0x06):  # Left, right, middle and both auxiliary buttons.
             try:
                 if int(fn(vk)) & 0x8000:
                     return True
@@ -721,6 +728,25 @@ class RealRuntime(Runtime):
                     hook.start()
                     self._mouse_hook = hook
         return int(hook.seq) if hook.active else 0
+
+    def pointer_press_count(self) -> int | None:
+        hook = self._mouse_hook
+        return hook.press_count if hook and hook.active else None
+
+    def approval_click_seq(self, previous_presses: int) -> int | None:
+        """A renderer flag cannot by itself turn a physical takeover into an approval."""
+        hook = self._mouse_hook
+        if not hook or not hook.active or not hook.last_pos:
+            return None
+        seq = hook.seq
+        if not seq or hook.left_press_seq != seq or hook.press_count != previous_presses + 1:
+            return None
+        # The confirmation stays visible until the server acknowledges it. An
+        # independently launched daemon has no shell identity and falls back to pause.
+        _, pid = self._window_identity(self._top_window(*hook.last_pos))
+        if not pid or str(pid) != os.environ.get("OPENSKYDIVE_SHELL_PID") or self.mouse_button_down():
+            return None
+        return seq if hook.active and hook.seq == seq else None
 
     def foreground_window_title(self) -> str:
         if IS_WIN:

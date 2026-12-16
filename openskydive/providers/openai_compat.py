@@ -15,7 +15,7 @@ import aiohttp
 from ..actions import MODEL_SCREEN_MAX_WIDTH, model_screen_size
 from ..protocol import ProtocolError, action_norm1000_to_pixel
 from .base import (
-    VISION_RULE, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
+    VISION_RULE, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
     build_system_prompt, history_feedback, image_data_url,
 )
 from .catalog import probe_provider
@@ -139,7 +139,7 @@ def _desktop_tool(*, vision_only: bool, response_types: tuple[str, ...] | None =
     fields["text"]["description"] = "Literal text for type, annotate, ask or done."
     if response_types:
         fields["type"]["enum"] = list(response_types)
-        if not {"click", "type"}.intersection(response_types):
+        if not {"click", "type", "key"}.intersection(response_types):
             tool["function"]["description"] = "Give a read-only response. Use normalized 0–1000 coordinates for annotations."
             fields["text"]["description"] = "Short label or response to the user."
     return tool
@@ -174,6 +174,8 @@ def _normalized_schema(ctx: PlanContext) -> dict[str, Any]:
             elif key == "shape":
                 shapes = ["circle"] if ctx.metadata.get("requires_annotation") is True else ["circle", "text"]
                 props[key] = {"type": "string", "enum": shapes}
+            elif key == "keys" and ctx.next_arrow:
+                props[key] = {"type": "string", "enum": [ctx.next_arrow]}
             else:
                 props[key] = fields[key]
         options.append({"type": "object", "properties": props, "required": list(props), "additionalProperties": False})
@@ -190,6 +192,8 @@ def _normalized_prompt(ctx: PlanContext) -> str:
     ]
     if ctx.entry_instruction:
         lines.append(ctx.entry_instruction)
+    elif ctx.direction_instruction:
+        lines.append(ctx.direction_instruction)
     elif ctx.metadata.get("requires_annotation") is True:
         lines.append("Return a circle annotation for the target, or ask if the target is not visible.")
     else:
@@ -235,6 +239,7 @@ def _build_tool_system_prompt(ctx: PlanContext) -> str:
         "- Coordinates (x, y, to_x, to_y) are normalized integers in [0, 1000] on both axes (0,0 = top-left, 1000,1000 = bottom-right), independent of screen resolution.",
         *([VISION_RULE] if ctx.vision_only else []),
         *([ctx.entry_instruction] if ctx.entry_instruction else []),
+        *([ctx.direction_instruction] if ctx.direction_instruction else []),
         *([] if ctx.vision_only or ctx.response_types else [
             "- To open or launch an app, folder, or URL, prefer `open_app` (e.g. {\"type\":\"open_app\",\"text\":\"sublime text\"} or \"notepad\", \"chrome\", \"downloads\", \"https://...\") instead of hunting for icons.",
             "- Propose a single action and inspect the new screenshot before the next step.",
@@ -281,27 +286,38 @@ def _convert_tool_steps_to_pixels(steps: list[dict[str, Any]], screen_size: tupl
     return out
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise NormalizedEnvelopeError("duplicate_field")
+    return fields
+
+
 def _decode_inclusive(raw: str, ctx: PlanContext, *, tool_reply: bool = False) -> str:
     """Handle a complete 0..1000 JSON proposal even when a tool model emits content."""
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=_unique_fields)
     except ValueError as exc:
-        raise ProviderError("Invalid normalized JSON response.") from exc
+        raise NormalizedEnvelopeError("syntax") from exc
     if tool_reply and isinstance(data, dict) and "actions" in data and "action" not in data:
         steps = data.pop("actions")
         if not isinstance(steps, list) or len(steps) != 1:
             raise ProviderError("Expected one action in a tool response.")
         data["action"] = steps[0]
     if not isinstance(data, dict) or "actions" in data or "steps" in data:
-        raise ProviderError("Expected a single normalized JSON action.")
+        raise NormalizedEnvelopeError("batch" if isinstance(data, (dict, list)) else "non_object")
     if tool_reply and "type" in data and "action" not in data:
         if data["type"] in ("done", "ask") and not ctx.response_types:
             return raw
         data = {"action": data}
-    if set(data) - {"thought", "message", "action"} or not isinstance(data.get("action"), dict):
-        raise ProviderError("Expected a single normalized JSON action.")
+    if not isinstance(data.get("action"), dict):
+        raise NormalizedEnvelopeError("missing_action")
+    if set(data) - {"thought", "message", "action"}:
+        raise NormalizedEnvelopeError("extra_fields")
     item, = _convert_tool_steps_to_pixels([data["action"]], ctx.screen_size)
     if ctx.response_types and item.get("type") not in ctx.response_types:
+        if item.get("type") == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
+            raise NormalizedEnvelopeError("premature_done")
         raise ProviderError("Unexpected action for a restricted turn.")
     ctx.response_frame_size = ctx.screen_size
     ctx.coordinate_source = "tool_content_0_1000" if tool_reply else "json_0_1000"
@@ -529,7 +545,7 @@ class OpenAICompatProvider(Provider):
                                          normalized=self._inclusive_json)
         if self._normalized_json:
             sys_prompt = _normalized_prompt(ctx)
-            if ctx.history and not ctx.response_types:
+            if ctx.history and not ctx.response_types and not ctx.direction_instruction:
                 text_item["text"] += (
                     "\nCheck the screenshot against the task now. If the target app is open or the requested "
                     "annotation was delivered, stop with done. Avoid unnecessary actions."

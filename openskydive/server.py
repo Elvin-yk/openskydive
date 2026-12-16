@@ -927,6 +927,7 @@ def create_app(
             ok = engine.resolve_confirmation(
                 _parse_bool(msg.get("approved"), False),
                 str(request_id) if request_id is not None else None,
+                hud_click=msg.get("hud_click") is True,
             )
             if not ok:
                 client.enqueue({"type": "error", "message": "No pending confirmation."})

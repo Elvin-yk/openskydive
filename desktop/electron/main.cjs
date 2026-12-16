@@ -320,7 +320,7 @@ async function ensureDaemonRunning() {
     args.push("--provider", EMBEDDED_PROVIDER);
   }
 
-  const childEnv = { ...process.env, PYTHONUTF8: "1" };
+  const childEnv = { ...process.env, PYTHONUTF8: "1", OPENSKYDIVE_SHELL_PID: String(process.pid) };
   if (RUN_MODE === "demo") {
     delete childEnv.OPENSKYDIVE_GATEWAY_URL;
     delete childEnv.OPENSKYDIVE_GATEWAY_TOKEN;
