@@ -63,6 +63,8 @@ Choose the model, engine, hosting location, speech recognizer, input protocol, a
 
 ### Long turns and literal directions
 
+The local Omni decoder releases a Compact line only at a line break or a model stop. A token limit can split a coordinate or an entry. An unfinished tail, an invalid reply or a failed conversion stops the turn with a non-retryable `invalid_action`. Previously delivered actions may have taken effect. Check the result before retrying. The adapter never returns the malformed text in this diagnostic.
+
 Direct and Step allow one fresh observation per task after an invalid normalized JSON envelope. The adapter buffers the complete object and reports a bounded diagnostic before emitting any action. Step carries this diagnostic in the existing `invalid_action` error. The client checks the revision, remaining steps, token budget and absence of dispatch before requesting another observation. It drops stale frames and adds a format reminder. A second malformed reply stops the task. Invalid coordinates and provider failures do not qualify.
 
 The [direction tracker](../openskydive/client/directions.py) recognizes a literal sequence of two to twelve arrow keys, optionally after an explicit restart. L0 cannot skip the restart. When L0 is off, each key still needs a fresh model proposal. The client counts successful dispatches, binds the sequence to the observed window where available and permits explicitly requested consecutive duplicates. An out-of-order proposal or premature finish can trigger one correction at the same position. The client never inserts a replacement key. Denial, uncertain input and a changed destination stop the sequence. Completion describes only the keys sent.

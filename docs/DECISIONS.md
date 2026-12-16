@@ -335,6 +335,14 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - For a simple transcribed open or launch request, block a proposed text entry unrelated to the requested name. Leave free-form and multi-step instructions to the existing checks. An alias can require a clearer request. A raw speech goal has no transcript and retains per-input confirmation.
 - Apply both checks at the shared client boundary. No adapter or settings migration is needed. Test through both transports and replay the failed audio on a fresh virtual desktop. Review transcripts manually or return to Guide if recognition is uncertain.
 
+## D046 — 2026-12-17 — Reject incomplete local Omni commands
+
+**Accepted.** Two v4 virtual replays produced comma-separated click coordinates. The Compact grammar rejected them but the local adapter reported an unavailable model. One proposal also contradicted a pointing request. Separately, the shared decoder flushed its last line even when generation stopped in the middle of a command at the token limit. A partial number or entry can still parse.
+
+- End a Compact line at a newline or a real model stop. At the budget boundary check the already computed next token for an end marker. Discard an unterminated tail and roll back a stateful generation. Preserve previously emitted complete lines. An earlier receipt still needs inspection before retrying.
+- Report invalid and truncated proposals through the existing non-retryable `invalid_action` error without quoting model output. Keep service failures distinct. Do not guess coordinates, silently repair text or replay a turn. No settings, protocol or model migration is needed. The cost is that some long commands require a shorter request.
+- Test early termination, exact-limit replies, multiline commands and malformed actions offline. Check the real worker with the failed replays. Switch to the Step gateway or Guide when reviewing a regression. Do not re-enable truncated writes.
+
 ## Decision template
 
 ```text

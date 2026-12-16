@@ -51,6 +51,7 @@ from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
 from ..omni_images import configure_image_pixels
 from ..protocol import (
     COORDINATE_SPACE,
+    INVALID_ACTION,
     MODEL_UNAVAILABLE,
     TERMINAL_ACTION_TYPES,
     FramePacket,
@@ -755,6 +756,7 @@ class _LocalOmniRuntime:
         cur_pos = int(start_pos)
         decoded_text = ""
         emitted_lines = 0
+        hit_stop = False
 
         for _ in range(max_new):
             if cancel_event is not None and cancel_event.is_set():
@@ -768,7 +770,6 @@ class _LocalOmniRuntime:
 
             # Decode incrementally to check early-stop conditions and emit complete compact lines.
             decoded_text = tok.decode(gen_ids, skip_special_tokens=True)
-            hit_stop = False
             if self.compact:
                 for ss in stop_strings:
                     idx = decoded_text.find(ss)
@@ -817,15 +818,18 @@ class _LocalOmniRuntime:
         if cancel_event is not None and cancel_event.is_set():
             raise TurnCancelledError()
 
-        final_text = decoded_text.strip()
-        if self.compact and on_line is not None and final_text:
-            all_lines = [ln.strip() for ln in final_text.splitlines() if ln.strip()]
-            # Emit any trailing line that wasn't followed by a newline.
-            while emitted_lines < len(all_lines):
-                on_line(all_lines[emitted_lines])
-                emitted_lines += 1
+        if self.compact:
+            # A syntactically valid prefix can still be part of a number or a
+            # longer entry. The final forward pass already predicted the next ID.
+            if (len(gen_ids) == max_new and not hit_stop and decoded_text.rpartition("\n")[2].strip()
+                    and int(next_tok.item()) not in self._stop_ids):
+                raise ActionError("Local Omni truncated a command at the token limit")
+            if on_line is not None:
+                for line in decoded_text.split("\n")[emitted_lines:]:
+                    if line.strip():
+                        on_line(line.strip())
 
-        return final_text, len(gen_ids), cur_pos
+        return decoded_text.strip(), len(gen_ids), cur_pos
 
     def generate(
         self,
@@ -995,12 +999,12 @@ class _LocalOmniRuntime:
                         )
                     session_state.pos_cursor = cur_pos + close_len
                     session_state.turns_in_kv += 1
-            except TurnCancelledError:
+            except (TurnCancelledError, ActionError):
                 if use_stateful and session_state is not None:
                     _rollback_dynamic_cache(kv, pre_turn_kv_len)
                     session_state.pos_cursor = pre_turn_pos
                     logger.info(
-                        "Cancelled turn rolled back KV cleanly to %d tok (pos=%d)",
+                        "Interrupted turn rolled back KV to %d tokens (pos=%d)",
                         pre_turn_kv_len,
                         pre_turn_pos,
                     )
@@ -1238,6 +1242,14 @@ class _LocalOmniRuntime:
         return text, in_len, out_tok, latency_ms
 
 
+def _invalid_reply() -> AdapterEvent:
+    return AdapterEvent("error", {
+        "code": INVALID_ACTION,
+        "message": "Local Omni returned an invalid or incomplete action. Check the last step before retrying.",
+        "retryable": False,
+    })
+
+
 class _LocalOmniSession(AdapterSession):
     """Per-session stateful wrapper holding KV cache, vision cache, audio buffer, and cancel events."""
 
@@ -1360,7 +1372,11 @@ class _LocalOmniSession(AdapterSession):
                         # Defer unparseable partial lines to final parse pass.
                         continue
                     for a in acts:
-                        norm_action = action_pixel_to_norm1000(a, frame_w, frame_h)
+                        try:
+                            norm_action = action_pixel_to_norm1000(a, frame_w, frame_h)
+                        except ProtocolError:
+                            yield _invalid_reply()
+                            return
                         yield AdapterEvent(
                             "action",
                             {"action": norm_action, "thought": pending_thought, "message": ""},
@@ -1375,6 +1391,9 @@ class _LocalOmniSession(AdapterSession):
                 elif kind == "cancelled":
                     raise asyncio.CancelledError()
                 elif kind == "error":
+                    if isinstance(payload, ActionError):
+                        yield _invalid_reply()
+                        return
                     yield AdapterEvent(
                         "error",
                         {"code": MODEL_UNAVAILABLE, "message": f"Local Omni inference failed: {payload}", "retryable": False},
@@ -1414,25 +1433,15 @@ class _LocalOmniSession(AdapterSession):
                     plans = [ParsedPlan(action=a) for a in actions]
                 else:
                     plans = parse_plans(raw_text, frame_w, frame_h)
-            except ActionError as exc:
-                yield AdapterEvent(
-                    "error",
-                    {
-                        "code": MODEL_UNAVAILABLE,
-                        "message": f"Local Omni returned an invalid action ({type(exc).__name__}).",
-                        "retryable": False,
-                    },
-                )
+            except ActionError:
+                yield _invalid_reply()
                 return
 
             for plan in plans:
                 try:
                     norm_action = action_pixel_to_norm1000(plan.action, frame_w, frame_h)
-                except ProtocolError as exc:
-                    yield AdapterEvent(
-                        "error",
-                        {"code": MODEL_UNAVAILABLE, "message": f"Invalid normalized action: {exc}", "retryable": False},
-                    )
+                except ProtocolError:
+                    yield _invalid_reply()
                     return
                 if plan.thought:
                     yield AdapterEvent("thought", {"text": plan.thought})
