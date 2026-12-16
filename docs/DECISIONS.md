@@ -260,6 +260,14 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Keep the full speech calculation on changed prefixes, unknown layouts or other KV modes. Replaying the remaining, noncausal window still costs compute. Reusing it by sample count could leave the final instruction conditioned on obsolete speech.
 - Measure reused encoder and decoder token counts separately, compare proposals to full recomputation and exercise changes in loudness, frame and goal. Revert the optimization on a semantic regression. Select stateful KV for the whole-prefix continuous baseline or Step to disable continuous input. No settings migration or new data destination.
 
+## D036 — 2026-12-17 — Honor a read-only correction within one instruction
+
+**Client safety fix.** A synthetic instruction first requested a click and then explicitly changed to marking a different button. The speech service transcribed both clauses correctly. The old scope matcher only recognized the annotation at the start of the task. The local model still proposed a click on the first target. Waiting for a new transcript or relying on the model to infer the user's correction leaves this case unprotected.
+
+- Recognize explicit English and Chinese corrections that end in a read-only request. Narrow the scope before any command can run. Retain the complete task for display and checks, and present a clear replacement location request to the planner without the withdrawn action. Do not elevate a prior read-only scope. Handle quoted text conservatively.
+- This may withhold input on ambiguous phrasing. Keep Guide and the user's approval boundary. Without an independent transcript, continue requiring confirmation for real native speech actions. Test both A routes and the continuous driver with a model that keeps proposing the withdrawn click.
+- No protocol, credential or configuration changes. If the correction parser needs to be disabled, keep affected requests read-only and ask for a standalone instruction. Do not restore the unsafe permission grant.
+
 ## Decision template
 
 ```text

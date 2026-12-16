@@ -538,7 +538,7 @@ class AgentEngine:
             and resolve_connection(self.settings, gateway=self.using_gateway).mode == "step"
             else Directions()
         )
-        self.session.corrections.append(text)
+        self.session.corrections.append(scope.planning_text(text))
         self._interrupt_turn()
         await self._emit("user_message", {"text": text, "source": "text"})
         if self.settings.memory_enabled:
@@ -1019,7 +1019,7 @@ class AgentEngine:
             live = self._continuous or await self.open_media(listening=False)
             self._gateway_turns = live
             created = await live.bind_goal(
-                session.task, spoken=session.spoken,
+                session.scope.planning_text(session.task), spoken=session.spoken,
                 instructions=session.scope.instructions(self.settings.custom_instructions),
                 metadata=self._planner_metadata(initial=True),
             )
@@ -1028,7 +1028,7 @@ class AgentEngine:
         link = GatewayTurns(self._gateway, self.settings, resolve_connection(self.settings, gateway=True))
         self._gateway_turns = link
         created = await link.open(
-            session.task,
+            session.scope.planning_text(session.task),
             instructions=session.scope.instructions(self.settings.custom_instructions),
             transcript=session.source == "voice" and not self._pending_audio,
             has_audio=bool(self._pending_audio),
@@ -1220,7 +1220,7 @@ class AgentEngine:
             except Exception:
                 logger.debug("No frame analysis available", exc_info=True)
         ctx = PlanContext(
-            task=session.task,
+            task=session.scope.planning_text(session.task),
             step=session.step + 1,
             screen=frame,
             screen_size=size,

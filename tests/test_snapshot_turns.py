@@ -601,6 +601,37 @@ def test_single_mark_cannot_end_without_a_marker_but_questions_can_have_verbal_a
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("task,correction", [
+    ("点击红色按钮等等，改成只标注右边的蓝色按钮。", "只标注右边的蓝色按钮。"),
+    ("点左边不对只圈出右边的蓝色按钮", "只圈出右边的蓝色按钮"),
+    ("Click red and send. Wait, just point to the blue button.", "just point to the blue button."),
+    ("Click red, actually only highlight blue.", "only highlight blue."),
+])
+def test_withdrawn_click_in_one_transcript_cannot_reach_dispatch(transport, task, correction):
+    async def scenario():
+        plan = Script([CLICK, {"type": "key", "keys": "enter"}])
+        async with desktop(transport, plan, policy="permissive") as (engine, rt):
+            engine.settings.local_fast_commands = True
+            engine._local_router.match = Mock(side_effect=AssertionError("withdrawn command"))
+            result = await asyncio.wait_for(engine.run_task(task), 5)
+            assert engine.session.task == task
+            assert plan.requests[0].task == correction
+            assert plan.requests[0].metadata["requires_annotation"]
+            assert [c.args[0].type for c in rt.execute.await_args_list] == ["annotate"]
+            assert result["verification"] == "unknown"
+
+    asyncio.run(scenario())
+
+
+def test_correction_cannot_elevate_guide_or_turn_status_changes_into_markers():
+    assert TaskScope().restrict("只标注红色按钮，改成点击蓝色按钮").read_only
+    assert TaskScope().restrict("Click the icon. Wait, don't click.").read_only
+    assert not TaskScope().restrict("Wait, mark this email as read").read_only
+    assert not TaskScope().restrict("等等，改成标记邮件为已读").read_only
+    assert not TaskScope().restrict("Wait for the dialog and click Continue").read_only
+
+
 def test_marking_locations_preserves_multiple_targets_and_distinguishes_state_changes():
     for text in ("标记这封邮件为已读", "Mark as read", "Mark the task as complete"):
         assert not TaskScope().restrict(text).single_location

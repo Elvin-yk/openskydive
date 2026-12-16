@@ -445,6 +445,24 @@ def test_stream_asr_credentials_isolation_and_late_results():
     asyncio.run(run())
 
 
+def test_continuous_final_transcript_replaces_withdrawn_target_before_planning():
+    async def run():
+        async with (deployment(native=False) as (url, probe, _),
+                    daemon(url, "stream", stt_base_url=url, policy="permissive") as (engine, ws, _)):
+            await state(ws, "listening")
+            await wait_until(lambda: probe.frames)
+            await state(ws, "speaking", utterance="repair")
+            await state(ws, "listening")
+            text = "点击红色按钮等等，改成只标注右边的蓝色按钮。"
+            await ws.send_json(dict(type="task", source="voice", revision=0, utterance="repair", text=text))
+            await wait_until(lambda: probe.goals and not engine.active)
+            assert engine.session.scope.read_only and engine.session.task == text
+            assert probe.goals[0][:2] == ("只标注右边的蓝色按钮。", b"")
+            assert [c.args[0].type for c in engine.runtime.execute.await_args_list] == ["annotate"]
+
+    asyncio.run(run())
+
+
 def test_fail_closed_on_model_prefill_error():
     async def run():
         async with deployment() as (url, probe, gw), daemon(url) as (engine, ws, _):

@@ -29,6 +29,23 @@ _READ_ONLY = re.compile(
     re.IGNORECASE,
 )
 
+_REPAIR = re.compile(
+    r"(?:等等|等一下|等一等|不对|说错了|改成|改为|换成|更正为|算了|还是"
+    r"|\b(?:wait|no|actually|instead|on second thought|i mean|make that|change (?:it|that) to)\b)"
+    r"[\s，。！？、；：,.!?:;…—-]*",
+    re.I,
+)
+
+
+def _read_only_correction(text: str) -> str:
+    """A final transcript can contain a complete request and its withdrawal."""
+    clause = ""
+    for cue in _REPAIR.finditer(text):
+        if _READ_ONLY.match(text[cue.end():cue.end() + 256]):
+            clause = text[cue.end():].strip()
+    return clause
+
+
 _GUIDE_INSTRUCTION = (
     "Read-only task. Locate the requested item using an annotation or answer the user. "
     "Do not click, move the pointer, type, launch apps or change the desktop. Ask if unclear."
@@ -76,8 +93,9 @@ class TaskScope:
         if self.read_only and _CANCEL_MARK.search(user_text):
             # The user can withdraw a requested marker without granting control.
             return TaskScope(read_only=True, review_only=True)
-        if _READ_ONLY.search(user_text.strip()):
-            return TaskScope(read_only=True, single_location=bool(_LOCATE.search(user_text) and not _MULTIPLE.search(user_text)))
+        request = _read_only_correction(user_text) or user_text.strip()
+        if _READ_ONLY.search(request):
+            return TaskScope(read_only=True, single_location=bool(_LOCATE.search(request) and not _MULTIPLE.search(request)))
         if self.single_location and _MULTIPLE.search(user_text):
             return TaskScope(read_only=True)
         if self.read_only:
@@ -91,6 +109,14 @@ class TaskScope:
         select = not literal and bool(_single_argument(_SELECT, user_text))
         return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal,
                        editor=editor or self.editor, taskbar_editor=taskbar if editor else self.taskbar_editor)
+
+    def planning_text(self, text: str) -> str:
+        """Keep withdrawn actions out of the plan without changing the user-facing task."""
+        if self.read_only:
+            correction = _read_only_correction(text)
+            if correction and _LOCATE.search(correction):
+                return correction
+        return text
 
     @property
     def activation_only(self) -> bool:
