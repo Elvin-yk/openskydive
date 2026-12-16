@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from .base import PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt, image_data_url
+from .catalog import probe_provider
 from .sse import iter_sse_data, raise_for_status
 
 
@@ -22,15 +23,6 @@ def _chat_url(base_url: str) -> str:
     if base.endswith("/v1") or base.endswith("/v1beta") or base.endswith("/api/v1"):
         return base + "/chat/completions"
     return base + "/v1/chat/completions"
-
-
-def _models_url(base_url: str) -> str:
-    base = base_url.rstrip("/")
-    if base.endswith("/chat/completions"):
-        base = base[: -len("/chat/completions")]
-    if base.endswith("/v1") or base.endswith("/v1beta") or base.endswith("/api/v1"):
-        return base + "/models"
-    return base + "/v1/models"
 
 
 def _transcriptions_url(base_url: str) -> str:
@@ -189,37 +181,9 @@ async def probe_openai_compat(
     timeout: float = 12.0,
 ) -> dict[str, Any]:
     """Test connectivity + API key against an OpenAI-compatible server and return available model IDs."""
-    url = _models_url(base_url or "https://api.openai.com/v1")
-    headers = {"Accept": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    t0 = time.perf_counter()
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=6)) as session:
-            async with session.get(url, headers=headers) as resp:
-                ms = round((time.perf_counter() - t0) * 1000, 1)
-                if resp.status == 401:
-                    return {"ok": False, "status": 401, "latency_ms": ms, "error": "Invalid API key (HTTP 401).", "models": []}
-                if resp.status == 403:
-                    return {"ok": False, "status": 403, "latency_ms": ms, "error": "Access denied (HTTP 403). Check API key permissions.", "models": []}
-                if resp.status >= 400:
-                    body = (await resp.text(errors="replace"))[:240]
-                    return {"ok": False, "status": resp.status, "latency_ms": ms, "error": f"HTTP {resp.status}: {body}", "models": []}
-                data = await resp.json(content_type=None)
-    except Exception as exc:  # noqa: BLE001
-        ms = round((time.perf_counter() - t0) * 1000, 1)
-        return {"ok": False, "status": 0, "latency_ms": ms, "error": f"Could not reach {url}: {exc}", "models": []}
-
-    raw_list = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
-    models: list[str] = []
-    if isinstance(raw_list, list):
-        for item in raw_list:
-            if isinstance(item, dict) and isinstance(item.get("id"), str):
-                models.append(item["id"])
-            elif isinstance(item, str):
-                models.append(item)
-    models.sort()
-    return {"ok": True, "status": 200, "latency_ms": ms, "models": models, "url": url}
+    return await probe_provider(
+        provider="openai", base_url=base_url or "https://api.openai.com/v1", api_key=api_key, timeout=timeout,
+    )
 
 
 async def transcribe_openai_compat(
@@ -260,7 +224,7 @@ async def transcribe_openai_compat(
     t0 = time.perf_counter()
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=8)) as session:
-            async with session.post(url, headers=headers, data=form) as resp:
+            async with session.post(url, allow_redirects=False, headers=headers, data=form) as resp:
                 ms = round((time.perf_counter() - t0) * 1000, 1)
                 if resp.status == 401:
                     return {
@@ -637,7 +601,7 @@ class OpenAICompatProvider(Provider):
             retry_no_stream_opts = False
             try:
                 while True:
-                    async with session.post(url, headers=self._headers(), json=payload) as resp:
+                    async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload) as resp:
                         if resp.status in (400, 422):
                             body = await resp.text(errors="replace")
                             low = body.lower()
@@ -707,7 +671,7 @@ class OpenAICompatProvider(Provider):
         collected_apc: list[str] = []
         try:
             while True:
-                async with session.post(url, headers=self._headers(), json=payload) as resp:
+                async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload) as resp:
                     if resp.status in (400, 422) and "stream_options" in payload:
                         body = await resp.text(errors="replace")
                         if "stream_options" in body or "include_usage" in body:
@@ -828,7 +792,7 @@ class OpenAICompatProvider(Provider):
             else:
                 owned = True
         try:
-            async with session.post(url, headers=self._headers(), json=payload, timeout=timeout) as resp:
+            async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload, timeout=timeout) as resp:
                 await raise_for_status(resp, "OpenAI-compatible")
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

@@ -33,6 +33,7 @@ from .json_stream import JsonObjectStream
 from .local_commands import LocalCommandRouter
 from .monitor import TwoTierSafety
 from .protocol import (
+    UNSUPPORTED_CAPABILITY,
     ProtocolError,
     action_norm1000_to_pixel,
     action_pixel_to_norm1000,
@@ -718,7 +719,7 @@ class AgentEngine:
             or (session.source == "voice" and has_pending_audio)
         )
         want_audio = bool(want_realtime or session.source == "voice" or has_pending_audio)
-        created = await gateway.create_session(
+        session_options = dict(
             task=session.task,
             mode="realtime" if want_realtime else "step",
             instructions=self.settings.custom_instructions,
@@ -728,6 +729,15 @@ class AgentEngine:
             audio=want_audio,
             metadata=meta,
         )
+        try:
+            created = await gateway.create_session(**session_options)
+        except ProtocolError as exc:
+            # Text turns can use realtime screen streaming without a microphone.
+            # Keep explicit audio required and never downgrade a submitted turn.
+            if exc.code != UNSUPPORTED_CAPABILITY or not want_realtime or has_pending_audio or session.source == "voice":
+                raise
+            session_options["audio"] = False
+            created = await gateway.create_session(**session_options)
         negotiated_mode = str(created.get("mode") or ("realtime" if want_realtime else "step"))
         negotiated_caps = dict(created.get("capabilities") or {})
         await self._emit(

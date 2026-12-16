@@ -6,6 +6,7 @@ const enc = new TextEncoder();
 const POLICIES = {
   permissive: "Ask only before destructive and financial actions; catastrophic commands are always blocked.",
   balanced: "Ask before sending, deleting, paying and system-changing actions; block catastrophic commands.",
+  guide: "Preview actions as annotations without controlling the desktop.",
   strict: "Ask before every click, drag, keystroke and typed action.",
 };
 
@@ -149,7 +150,6 @@ function applySnapshot(data) {
     hideConfirm();
   }
   if ($("version-badge") && data.version) $("version-badge").textContent = "v" + data.version;
-  buildProviderOptions();
   renderAll();
   scrollTimeline(true);
 }
@@ -616,22 +616,92 @@ function resolveConfirm(approved) {
 }
 
 // ─────────────────────────────────────────────────────── Settings modal
+let directChoices = {};
+let probeEpoch = 0;
+
 function buildProviderOptions() {
   const sel = $("set-provider");
   if (!sel || !state.settings) return;
-  const prev = sel.value;
-  const defs = state.settings.provider_defaults || {};
-  sel.innerHTML = Object.entries(defs).map(([id, d]) => `<option value="${esc(id)}">${esc(d.label || id)}</option>`).join("");
-  if (prev && defs[prev]) sel.value = prev;
+  if (state.settings.provider !== "gateway") directChoices = state.settings.provider_defaults || {};
+  sel.replaceChildren();
+  if (state.settings.provider === "gateway") sel.add(new Option("Restore previous direct settings", ""));
+  for (const [id, d] of Object.entries(directChoices)) sel.add(new Option(d.label || id, id));
 }
 
-function updateProviderPlaceholders() {
-  const sel = $("set-provider");
-  const defs = (state.settings && state.settings.provider_defaults) || {};
-  const d = defs[sel.value] || {};
-  $("set-model").placeholder = d.model || "provider default";
-  $("set-base-url").placeholder = d.base_url || "provider default";
-  $("set-api-key-env").placeholder = d.api_key_env || "API_KEY";
+function updateConnection() {
+  const gateway = $("set-connection").value === "gateway";
+  const provider = $("set-provider").value;
+  const api = !gateway && provider && provider !== "mock";
+  for (const el of document.querySelectorAll("[data-route]")) {
+    const visible = el.dataset.route === "model" ? api : (el.dataset.route === "gateway") === gateway;
+    el.classList.toggle("hidden", !visible);
+  }
+  const d = directChoices[provider] || {};
+  $("set-model").placeholder = d.model || "model ID";
+  $("set-base-url").placeholder = d.base_url || "server URL";
+  const base = ($("set-base-url").value.trim() || d.base_url || "").replace(/\/+$/, "");
+  $("set-api-key-env").placeholder = base === d.base_url ? d.api_key_env : "optional";
+  const s = state.settings;
+  const same = s.provider === provider && base === s.effective_base_url;
+  const saved = same && s.has_api_key && !$("clear-api-key").checked;
+  $("set-api-key").placeholder = saved ? "leave blank to keep" : "optional for local servers";
+  const status = $("api-key-status");
+  if (!provider) {
+    status.textContent = "Save to restore your previous direct settings, or select a new protocol.";
+  } else if (provider === "mock") {
+    status.textContent = "Virtual demo only. No model or network required.";
+  } else if (saved) {
+    status.textContent = s.api_key_source.startsWith("env:") ? "Using " + s.api_key_source.slice(4)
+      : "An API key is configured for this endpoint.";
+  } else {
+    status.textContent = "Use a vision model. Changing the protocol or URL clears the old key. " +
+      (s.persist_settings ? "Pasted keys are stored locally in config.json." : "Settings last until this app exits.");
+  }
+  const keep = s.has_gateway_token && s.gateway_url === $("set-gateway-url").value.trim() && !$("clear-gateway-token").checked;
+  $("set-gateway-token").placeholder = keep ? "leave blank to keep" : "optional";
+  $("gateway-status").textContent = "Run SGLang, vLLM or a local model behind an OpenSkydive gateway. Use wss:// for remote servers.";
+  $("model-list").replaceChildren();
+  probeEpoch++;
+}
+
+function selectProtocol() {
+  const s = state.settings;
+  const restore = s.provider === $("set-provider").value;
+  $("set-model").value = restore ? s.model || "" : "";
+  $("set-base-url").value = restore ? s.base_url || "" : "";
+  $("set-api-key-env").value = restore ? s.api_key_env || "" : "";
+  $("set-api-key").value = "";
+  $("clear-api-key").checked = false;
+  updateConnection();
+}
+
+async function testProvider() {
+  const button = $("provider-test-btn");
+  const status = $("api-key-status");
+  const epoch = ++probeEpoch;
+  button.disabled = true;
+  status.textContent = "Requesting model list…";
+  const body = {
+    provider: $("set-provider").value,
+    base_url: $("set-base-url").value.trim(),
+    api_key: $("set-api-key").value.trim(),
+    clear_api_key: $("clear-api-key").checked,
+  };
+  try {
+    const response = await fetch("/api/provider/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (epoch !== probeEpoch) return;
+    if (!data.ok) throw new Error(data.error || "Model list unavailable");
+    $("model-list").replaceChildren(...data.models.map((id) => new Option(id, id)));
+    status.textContent = "Connected in " + data.latency_ms + " ms · " + data.models.length +
+      " models listed. Choose a model that accepts screenshots.";
+  } catch (err) {
+    if (epoch === probeEpoch) status.textContent = err.message + " You can also enter a model ID manually.";
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function renderSettingsForm(fill = true) {
@@ -640,19 +710,12 @@ function renderSettingsForm(fill = true) {
   buildProviderOptions();
   const s = state.settings;
   $("set-gateway-url").value = s.gateway_url || "";
-  $("set-gateway-profile").value = s.gateway_profile || "auto";
+  $("set-gateway-profile").value = s.realtime && s.gateway_profile === "auto" ? "realtime" : (s.gateway_profile || "auto");
   $("set-gateway-token").value = "";
-  const gwStatus = $("gateway-status");
-  if (gwStatus) {
-    gwStatus.textContent = s.gateway_url
-      ? `Gateway mode active → ${s.gateway_url}` + (s.has_gateway_token ? " (token saved)" : "")
-      : "Direct mode (set Gateway URL above to route via gateway).";
-  }
-  $("set-provider").value = s.provider || "openai";
-  $("set-model").value = s.model || "";
-  $("set-base-url").value = s.base_url || "";
-  $("set-api-key").value = "";
-  $("set-api-key-env").value = s.api_key_env || "";
+  $("set-connection").value = s.gateway_url ? "gateway" : "direct";
+  $("clear-gateway-token").checked = false;
+  $("set-provider").value = s.provider === "gateway" ? "" : s.provider;
+  selectProtocol();
   $("set-policy").value = s.policy || "balanced";
   $("set-monitor").value = s.monitor || "auto";
   const speeds = ["0", "600", "1800", "5000"];
@@ -671,22 +734,18 @@ function renderSettingsForm(fill = true) {
   $("set-takeover").checked = s.takeover_guard !== false;
   if ($("set-local-fast")) $("set-local-fast").checked = s.local_fast_commands !== false;
   $("set-temporal").checked = s.temporal_context === true;
-  const status = $("api-key-status");
-  if (s.has_api_key) {
-    status.textContent = s.api_key_source && s.api_key_source.startsWith("env:")
-      ? `API key is configured from environment variable ${s.api_key_source.slice(4)}.`
-      : "API key is saved locally in ~/.openskydive/config.json (never sent to the browser).";
-  } else {
-    const pd = (s.provider_defaults || {})[s.provider] || {};
-    status.textContent = s.provider === "mock"
-      ? "The scripted demo provider needs no API key."
-      : `No API key configured. Set ${pd.api_key_env || "the provider API key"} in your environment or paste a key above.`;
-  }
-  updateProviderPlaceholders();
+
   renderMemories();
 }
 
-function openSettings() {
+async function openSettings() {
+  if (!state.settings) return;
+  if (state.settings.provider === "gateway") {
+    try {
+      const r = await fetch("/api/providers");
+      if (r.ok) directChoices = await r.json();
+    } catch { toast("Could not load direct providers", "err"); }
+  }
   renderSettingsForm(true);
   state.settingsOpen = true;
   $("settings-modal").classList.remove("hidden");
@@ -694,6 +753,8 @@ function openSettings() {
 
 function closeSettings() {
   state.settingsOpen = false;
+  probeEpoch++;
+  $("set-api-key").value = $("set-gateway-token").value = "";
   $("settings-modal").classList.add("hidden");
 }
 
@@ -708,7 +769,8 @@ async function testGateway() {
   if (btn) btn.disabled = true;
   if (statusEl) statusEl.textContent = "Testing gateway handshake…";
   try {
-    const body = { gateway_url: rawUrl };
+    const epoch = ++probeEpoch;
+    const body = { gateway_url: rawUrl, clear_gateway_token: $("clear-gateway-token").checked };
     const tok = $("set-gateway-token").value.trim();
     if (tok) body.gateway_token = tok;
     const r = await fetch("/api/gateway/test", {
@@ -717,6 +779,7 @@ async function testGateway() {
       body: JSON.stringify(body),
     });
     const data = await r.json();
+    if (epoch !== probeEpoch) return;
     if (data.gateway_url) $("set-gateway-url").value = data.gateway_url;
     if (data.ok) {
       const modes = (data.modes || []).join(" / ") || "step";
@@ -734,7 +797,9 @@ async function testGateway() {
 }
 
 async function saveSettings() {
-  const gwUrl = $("set-gateway-url").value.trim();
+  const gateway = $("set-connection").value === "gateway";
+  const gwUrl = gateway ? $("set-gateway-url").value.trim() : "";
+  if (gateway && !gwUrl) return toast("Enter a gateway URL", "err");
   const patch = {
     gateway_url: gwUrl,
     gateway_profile: $("set-gateway-profile").value || "auto",
@@ -744,6 +809,7 @@ async function saveSettings() {
     fps: Number($("set-fps").value),
     max_steps: Number($("set-max-steps").value),
     tier_mode: $("set-tier-mode").value,
+    realtime: gateway && ["realtime", "local-realtime"].includes($("set-gateway-profile").value),
     tier_latency_budget_ms: Number($("set-tier-budget").value),
     l2_base_url: $("set-l2-url").value.trim(),
     l2_model: $("set-l2-model").value.trim(),
@@ -756,14 +822,16 @@ async function saveSettings() {
     local_fast_commands: $("set-local-fast") ? $("set-local-fast").checked : true,
     temporal_context: $("set-temporal").checked,
   };
-  if (!gwUrl) {
+  if (!gwUrl && $("set-provider").value) {
+    patch.clear_api_key = $("clear-api-key").checked;
     patch.provider = $("set-provider").value;
     patch.model = $("set-model").value.trim();
     patch.base_url = $("set-base-url").value.trim();
     patch.api_key_env = $("set-api-key-env").value.trim();
     const key = $("set-api-key").value.trim();
     if (key) patch.api_key = key;
-  } else {
+  } else if (gwUrl) {
+    patch.clear_gateway_token = $("clear-gateway-token").checked;
     const gwTok = $("set-gateway-token").value.trim();
     if (gwTok) patch.gateway_token = gwTok;
   }
@@ -1115,7 +1183,30 @@ function bindEvents() {
   $("settings-cancel").addEventListener("click", closeSettings);
   $("settings-save").addEventListener("click", saveSettings);
   if ($("gateway-test-btn")) $("gateway-test-btn").addEventListener("click", testGateway);
-  $("set-provider").addEventListener("change", updateProviderPlaceholders);
+  $("set-connection").addEventListener("change", updateConnection);
+  $("set-provider").addEventListener("change", selectProtocol);
+  $("provider-test-btn").addEventListener("click", testProvider);
+  $("set-base-url").addEventListener("input", () => {
+    $("set-api-key").value = $("set-api-key-env").value = "";
+    updateConnection();
+  });
+  $("set-gateway-url").addEventListener("input", () => {
+    $("set-gateway-token").value = "";
+    updateConnection();
+  });
+  $("set-gateway-profile").addEventListener("change", () => {
+    $("set-temporal").checked = ["realtime", "local-realtime"].includes($("set-gateway-profile").value);
+  });
+  for (const key of ["api-key", "gateway-token"]) {
+    $("clear-" + key).addEventListener("change", () => {
+      $("set-" + key).value = "";
+      updateConnection();
+    });
+    $("set-" + key).addEventListener("input", () => {
+      $("clear-" + key).checked = false;
+      updateConnection();
+    });
+  }
   $("settings-modal").addEventListener("mousedown", (e) => { if (e.target === $("settings-modal")) closeSettings(); });
 
   // Memory

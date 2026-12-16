@@ -4,7 +4,6 @@ import type { ClientSettings, GatewayTestResult, ProviderTestResult } from "../s
 const DEFAULT_HTTP = "http://127.0.0.1:9998";
 
 const LLM_PRESETS = [
-  { label: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-flash" },
   { label: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4.1" },
   { label: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4.1" },
   { label: "阿里云百炼 (Qwen-VL)", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-vl-max" },
@@ -19,6 +18,7 @@ const STT_MODEL_PRESETS = [
   { label: "SenseVoiceSmall", model: "FunAudioLLM/SenseVoiceSmall" },
 ];
 
+type Protocols = Record<string, { label: string; base_url: string; model: string }>;
 type TabKey = "llm" | "voice" | "safety";
 
 export function SettingsApp() {
@@ -27,7 +27,9 @@ export function SettingsApp() {
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<ClientSettings | null>(null);
 
-  // LLM fields
+  // A gateway never supplies its private model or credentials to a client.
+  const [protocols, setProtocols] = useState<Protocols>({});
+  const [provider, setProvider] = useState("openai");
   const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("gpt-4.1");
@@ -64,10 +66,37 @@ export function SettingsApp() {
   const [saveMsg, setSaveMsg] = useState("");
   const [saveErr, setSaveErr] = useState(false);
 
+  const sameApi = provider === settings?.provider && baseUrl.trim().replace(/\/+$/, "") === settings.effective_base_url;
+  const savedApiKey = sameApi && settings?.has_api_key;
+  const savedToken = settings?.gateway_url === gatewayUrl.trim() && settings?.has_gateway_token;
+  const savedSttKey = settings?.stt_base_url === sttBaseUrl.trim() && settings?.has_stt_api_key;
+  const resetTest = () => {
+    setAvailableModels([]);
+    setApiKey("");
+    setTestMsg("");
+    setTestOk(null);
+  };
+  const chooseProvider = (id: string, preset?: { base_url: string; model: string }) => {
+    const prior = id === settings?.provider ? settings : undefined;
+    const spec = preset || protocols[id];
+    setProvider(id);
+    setBaseUrl((!preset && prior?.effective_base_url) || spec?.base_url || "");
+    setModel((!preset && prior?.effective_model) || spec?.model || "");
+    resetTest();
+    if (!sttBaseUrl.trim()) setSttApiKey("");
+  };
+  const changeGateway = (url: string) => {
+    setGatewayUrl(url);
+    setGatewayToken("");
+    setGwTestMsg("");
+    setGwTestOk(null);
+  };
+
   const hydrate = (s: ClientSettings) => {
     setSettings(s);
-    setBaseUrl(s.base_url || s.effective_base_url || "https://api.openai.com/v1");
-    setModel(s.model || s.effective_model || "gpt-4.1");
+    setProvider(s.gateway_url ? "" : s.provider);
+    setBaseUrl(s.base_url || s.effective_base_url || "");
+    setModel(s.model || s.effective_model || "");
     setSttBaseUrl(s.stt_base_url || "");
     setSttModel(s.stt_model || s.effective_stt_model || "whisper-1");
     setVoiceLang(s.voice_lang || "");
@@ -82,7 +111,7 @@ export function SettingsApp() {
     setLocalFastCommands(s.local_fast_commands !== false);
     setUseGateway(Boolean(s.gateway_url));
     setGatewayUrl(s.gateway_url || "");
-    setGatewayProfile(s.gateway_profile || "auto");
+    setGatewayProfile(s.realtime && s.gateway_profile === "auto" ? "realtime" : s.gateway_profile || "auto");
   };
 
   useEffect(() => {
@@ -99,6 +128,8 @@ export function SettingsApp() {
         if (res.ok) {
           const data = (await res.json()) as ClientSettings;
           if (alive) hydrate(data);
+          const list = await fetch(`${httpBase}/api/providers`);
+          if (alive && list.ok) setProtocols(await list.json());
         }
       } catch {
         // ignore
@@ -122,6 +153,7 @@ export function SettingsApp() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          provider,
           base_url: baseUrl.trim(),
           api_key: apiKey.trim() || undefined,
         }),
@@ -211,14 +243,15 @@ export function SettingsApp() {
         gateway_url: useGateway ? gatewayUrl.trim() : "",
         gateway_profile: gatewayProfile || "auto",
       };
-      if (!useGateway) {
-        patch.provider = "openai";
+      const realtime = useGateway && ["realtime", "local-realtime"].includes(gatewayProfile);
+      patch.realtime = realtime;
+      if (realtime || (useGateway && gatewayProfile === "step")) patch.temporal_context = realtime;
+      if (!useGateway && provider) {
+        patch.provider = provider;
         patch.base_url = baseUrl.trim();
         patch.model = model.trim();
-        patch.openai_tool_calling = true;
-        patch.realtime = false;
         if (apiKey.trim()) patch.api_key = apiKey.trim();
-      } else if (gatewayToken.trim()) {
+      } else if (useGateway && gatewayToken.trim()) {
         patch.gateway_token = gatewayToken.trim();
       }
       if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
@@ -322,7 +355,7 @@ export function SettingsApp() {
                       className={`st-btn ${useGateway ? "primary" : "secondary"}`}
                       onClick={() => {
                         setUseGateway(true);
-                        if (!gatewayUrl.trim()) setGatewayUrl("ws://127.0.0.1:8780/gateway/v1/ws");
+                        if (!gatewayUrl.trim()) changeGateway("ws://127.0.0.1:8780/gateway/v1/ws");
                       }}
                     >
                       推理网关（只需填地址）
@@ -346,7 +379,7 @@ export function SettingsApp() {
                         <button
                           type="button"
                           className="st-chip"
-                          onClick={() => setGatewayUrl("ws://127.0.0.1:8780/gateway/v1/ws")}
+                          onClick={() => changeGateway("ws://127.0.0.1:8780/gateway/v1/ws")}
                         >
                           本机默认 (127.0.0.1:8780)
                         </button>
@@ -356,7 +389,8 @@ export function SettingsApp() {
                         <label>网关地址 (Gateway URL)</label>
                         <input
                           value={gatewayUrl}
-                          onChange={(e) => setGatewayUrl(e.target.value)}
+                          disabled={gwTesting}
+                          onChange={(e) => changeGateway(e.target.value)}
                           placeholder="127.0.0.1:8780 或 ws://127.0.0.1:8780/gateway/v1/ws"
                         />
                       </div>
@@ -365,13 +399,14 @@ export function SettingsApp() {
                         <div className="st-field">
                           <label>
                             Gateway Token（可选）{" "}
-                            {settings?.has_gateway_token && <span className="st-badge">已保存</span>}
+                            {savedToken && <span className="st-badge">已保存</span>}
                           </label>
                           <input
                             type="password"
                             value={gatewayToken}
                             onChange={(e) => setGatewayToken(e.target.value)}
-                            placeholder={settings?.has_gateway_token ? "••••••••（留空保持不变）" : "网关未设鉴权可留空"}
+                            disabled={gwTesting}
+                            placeholder={savedToken ? "••••••••（留空保持不变）" : "网关未设鉴权可留空"}
                           />
                         </div>
                         <div className="st-field">
@@ -404,8 +439,22 @@ export function SettingsApp() {
                     </>
                   ) : (
                     <>
+                      <div className="st-field">
+                        <label>直连接口协议</label>
+                        <select value={provider} disabled={testing} onChange={(e) => chooseProvider(e.target.value)}>
+                          {settings?.gateway_url && <option value="">恢复上次直连配置</option>}
+                          {Object.entries(protocols).map(([key, p]) => (
+                            <option key={key} value={key}>{p.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      {provider === "" ? (
+                        <p className="st-desc">保存后恢复本机的直连配置，或选择接口协议重新配置。</p>
+                      ) : provider === "mock" ? (
+                        <p className="st-desc">仅供虚拟桌面演示，无需 API Key。</p>
+                      ) : (<>
                       <p className="st-desc">
-                        填入任意<strong>支持视觉识图（Vision）</strong>的 OpenAI-Compatible API 地址与 Key（如 GPT-4.1、Claude、Gemini、Qwen-VL 中转或本地 Ollama）即可操控桌面。
+                        请选支持截图输入的视觉模型。更换协议或接口地址会清除原密钥。下方预设均使用 OpenAI 兼容接口。
                       </p>
 
                       <div className="st-presets">
@@ -414,10 +463,8 @@ export function SettingsApp() {
                             key={p.label}
                             type="button"
                             className="st-chip"
-                            onClick={() => {
-                              setBaseUrl(p.base_url);
-                              setModel(p.model);
-                            }}
+                            disabled={testing}
+                            onClick={() => chooseProvider("openai", p)}
                           >
                             {p.label}
                           </button>
@@ -428,8 +475,13 @@ export function SettingsApp() {
                         <label>API Base URL</label>
                         <input
                           value={baseUrl}
-                          onChange={(e) => setBaseUrl(e.target.value)}
-                          placeholder="https://api.openai.com/v1"
+                          disabled={testing}
+                          onChange={(e) => {
+                            setBaseUrl(e.target.value);
+                            resetTest();
+                            if (!sttBaseUrl.trim()) setSttApiKey("");
+                          }}
+                          placeholder={protocols[provider]?.base_url}
                         />
                       </div>
 
@@ -437,14 +489,15 @@ export function SettingsApp() {
                         <label>
                           API Key{" "}
                           <span className="st-badge">
-                            {settings?.has_api_key ? "已保存" : "未设置（本地模型可留空）"}
+                            {savedApiKey ? "已保存" : "未设置（本地模型可留空）"}
                           </span>
                         </label>
                         <input
                           type="password"
                           value={apiKey}
-                          onChange={(e) => setApiKey(e.target.value)}
-                          placeholder={settings?.has_api_key ? "••••••••（留空保持不变）" : "sk-..."}
+                          disabled={testing}
+                          onChange={(e) => { setApiKey(e.target.value); setTestMsg(""); }}
+                          placeholder={savedApiKey ? "••••••••（留空保持不变）" : "sk-..."}
                         />
                       </div>
 
@@ -454,7 +507,7 @@ export function SettingsApp() {
                           list="st-model-list"
                           value={model}
                           onChange={(e) => setModel(e.target.value)}
-                          placeholder="gpt-4.1 / claude-sonnet-4 / gemini-2.5-flash"
+                          placeholder={protocols[provider]?.model || "视觉模型 ID"}
                         />
                         <datalist id="st-model-list">
                           {availableModels.map((m) => (
@@ -478,6 +531,7 @@ export function SettingsApp() {
                           </span>
                         )}
                       </div>
+                      </>)}
                     </>
                   )}
                 </section>
@@ -487,8 +541,8 @@ export function SettingsApp() {
                 <section className="st-section">
                   <h2>语音输入（OpenAI Whisper 兼容）</h2>
                   <p className="st-desc">
-                    默认直接复用「大模型 API」的 Base URL 与 API Key 调用 <code>/audio/transcriptions</code>。
-                    如果主模型接口不支持语音转文字，可在下方单独填写 Groq / OpenAI / 硅基流动 / 本地 Whisper 地址。
+                    默认使用推理网关或同一 OpenAI 兼容接口调用 <code>/audio/transcriptions</code>。
+                    如果主模型不支持转写，请单独配置语音接口和密钥。
                   </p>
 
                   <div className="st-presets">
@@ -528,7 +582,7 @@ export function SettingsApp() {
                     <label>独立 STT Base URL（可选，留空则复用大模型 API 地址）</label>
                     <input
                       value={sttBaseUrl}
-                      onChange={(e) => setSttBaseUrl(e.target.value)}
+                      onChange={(e) => { setSttBaseUrl(e.target.value); setSttApiKey(""); }}
                       placeholder={settings?.effective_base_url || "https://api.openai.com/v1"}
                     />
                   </div>
@@ -536,16 +590,16 @@ export function SettingsApp() {
                   <div className="st-field">
                     <label>
                       独立 STT API Key（可选）{" "}
-                      {settings?.has_stt_api_key && <span className="st-badge">已单独保存</span>}
+                      {savedSttKey && <span className="st-badge">已单独保存</span>}
                     </label>
                     <input
                       type="password"
                       value={sttApiKey}
                       onChange={(e) => setSttApiKey(e.target.value)}
                       placeholder={
-                        settings?.has_stt_api_key
+                        savedSttKey
                           ? "••••••••（留空保持不变）"
-                          : "留空则复用上方大模型 API Key"
+                          : "使用独立地址时，请单独配置密钥"
                       }
                     />
                   </div>

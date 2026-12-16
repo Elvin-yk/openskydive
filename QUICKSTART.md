@@ -63,6 +63,35 @@ part of this runtime. Existing approval checks apply. Actions on a website
 can still have real effects. The preview uses the latest video frame and
 requests a screenshot when the browser stops emitting frames.
 
+## Choose a model connection
+
+In Settings, use **Direct API** for a single vision model or **OpenSkydive
+gateway** for a shared inference service. Finish or stop a task before switching.
+A gateway runs its own adapters. An arbitrary OpenAI-compatible HTTP endpoint
+goes in Direct API, even if vLLM or SGLang serves it.
+
+| Connection | Where to configure | What to supply |
+| --- | --- | --- |
+| OpenAI compatible | Direct API → OpenAI-compatible | Vision model ID and an optional custom /v1 base URL |
+| Claude | Direct API → Anthropic | Anthropic key and Messages model ID |
+| Gemini | Direct API → Google Gemini | Gemini key and model ID |
+| Team or local gateway | OpenSkydive gateway | Gateway URL, optional token and profile |
+
+**Test & list models** queries the provider's model list without sending a
+screenshot. Check that your chosen model accepts images and supports the action
+format. Some proxies disable model discovery, so you can enter the ID manually.
+Gateway Test checks the connection and handshake. Realtime profiles enable
+continuous observation on a compatible gateway. For a step adapter use Auto
+or Step. Native vendor realtime requires the vendor endpoint or an explicit
+WebSocket URL.
+
+Changing a provider or base URL drops its saved key. For custom servers,
+set a separate key or explicitly name an environment variable with
+`--api-key-env MY_SERVER_KEY`. The default cloud key is only read for its
+default endpoint. Configure a separate transcription key for a separate STT
+address. Use HTTPS or WSS outside your machine. Normal console settings
+are saved in the local config file, including any keys you paste.
+
 ## ⚡ 60-second demo — no API key, no permissions
 
 ```bash

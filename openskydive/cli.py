@@ -14,25 +14,28 @@ from typing import Any
 from . import __version__
 from .backends import create_runtime, runtime_capabilities
 from .backends.base import close_runtime
-from .config import Settings, db_path, load_settings, save_settings
+from .config import DIRECT_PROVIDERS, PROVIDER_DEFAULTS, Settings, db_path, load_settings, save_settings
 from .store import Store
 
 
-def _add_common_provider_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "deepseek", "local-omni", "sglang", "mock"], help="Model provider")
+def _add_common_provider_args(p: argparse.ArgumentParser, *, gateway: bool = False) -> None:
+    choices = tuple(PROVIDER_DEFAULTS) if gateway else DIRECT_PROVIDERS
+    p.add_argument("--provider", choices=choices, help="Model provider (local model adapters require a gateway)")
     p.add_argument("--model", help="Model name (overrides saved settings for this run)")
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
     p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
+    p.add_argument("--api-key-env", help="Read a key from this variable, including for custom endpoints")
     p.add_argument("--policy", choices=["strict", "balanced", "permissive", "guide"], help="Safety confirmation policy")
-    p.add_argument("--fps", type=int, help="Screen stream frames per second (1-15)")
+    p.add_argument("--fps", type=int, help="Screen stream frames per second (1-30)")
 
 
 def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
-    for attr in ("provider", "model", "base_url", "api_key", "policy", "fps"):
-        val = getattr(args, attr, None)
-        if val is not None:
-            setattr(settings, attr, val)
-    settings.normalize()
+    options = ("provider", "model", "base_url", "api_key", "api_key_env", "policy", "fps", "l2_base_url")
+    patch = {k: getattr(args, k) for k in options if getattr(args, k, None) is not None}
+    # An explicit direct endpoint wins over a previously saved gateway.
+    if any(k in patch for k in ("provider", "base_url")) and not getattr(args, "gateway_url", None):
+        patch["gateway_url"] = ""
+    settings.update(patch)
 
 
 def _add_browser_args(p: argparse.ArgumentParser) -> None:
@@ -41,6 +44,8 @@ def _add_browser_args(p: argparse.ArgumentParser) -> None:
 
 
 async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
+    if not settings.gateway_url and settings.provider not in DIRECT_PROVIDERS:
+        raise ValueError(f"{settings.provider} requires 'openskydive gateway' and a client --gateway-url")
     if getattr(args, "browser", None) is None:
         return create_runtime(mode)
     if args.demo or (settings.provider == "mock" and not settings.gateway_url):
@@ -92,8 +97,6 @@ async def _run_server(args: argparse.Namespace) -> int:
         settings.cursor_speed = 0
         settings.step_delay_ms = 120
     _apply_overrides(settings, args)
-    if getattr(args, "l2_base_url", None):
-        settings.l2_base_url = args.l2_base_url.strip()
     if getattr(args, "l2_model", None):
         settings.l2_model = args.l2_model.strip()
     if getattr(args, "l2_format", None):
@@ -176,8 +179,6 @@ async def _run_headless(args: argparse.Namespace) -> int:
         settings.provider = "mock"
         settings.cursor_speed = 0
     _apply_overrides(settings, args)
-    if getattr(args, "l2_base_url", None):
-        settings.l2_base_url = args.l2_base_url.strip()
     if getattr(args, "l2_model", None):
         settings.l2_model = args.l2_model.strip()
     if getattr(args, "l2_format", None):
@@ -364,8 +365,6 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
-    if getattr(args, "l2_base_url", None):
-        settings.l2_base_url = args.l2_base_url.strip()
     if getattr(args, "l2_model", None):
         settings.l2_model = args.l2_model.strip()
     if getattr(args, "l2_format", None):
@@ -476,8 +475,6 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     if args.demo:
         settings.cursor_speed = 0
     _apply_overrides(settings, args)
-    if getattr(args, "l2_base_url", None):
-        settings.l2_base_url = args.l2_base_url.strip()
     if getattr(args, "l2_model", None):
         settings.l2_model = args.l2_model.strip()
     if getattr(args, "l2_format", None):
@@ -491,7 +488,7 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     if not gw_url and embedded:
         gw_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
     if gw_url:
-        settings.gateway_url = gw_url
+        settings.update({"gateway_url": gw_url})
     elif args.demo:
         # In --demo without explicit gateway flags, do not inherit a stale persisted gateway_url.
         settings.gateway_url = ""
@@ -504,6 +501,7 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         settings.record_trajectory = True
     if getattr(args, "realtime", False):
         settings.realtime = True
+        settings.temporal_context = True
 
     mode = "virtual" if args.demo else "real"
     try:
@@ -628,7 +626,7 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--stt-api-key", default=None, help="Optional API key for --stt-base-url")
     gw.add_argument("--no-stt", action="store_true", help="Disable gateway-side /gateway/v1/audio/transcriptions")
     gw.add_argument("--preload", action="store_true", help="Load local model onto GPU at startup before accepting clients")
-    _add_common_provider_args(gw)
+    _add_common_provider_args(gw, gateway=True)
 
     daemon = sub.add_parser("daemon", help="Run the decoupled desktop client daemon for the Electron HUD shell")
     daemon.add_argument("--demo", action="store_true", help="Run against the virtual demo desktop")
@@ -640,7 +638,7 @@ def build_parser() -> argparse.ArgumentParser:
     daemon.add_argument("--embedded-gateway", action="store_true", help="Mount a local /gateway/v1/ws on this same port for one-command demos")
     daemon.add_argument("--realtime", action="store_true", help="Enable continuous background frame streaming + realtime audio/interruption mode")
     daemon.add_argument("--record", action="store_true", help="Enable opt-in norm1000 trajectory recording")
-    _add_common_provider_args(daemon)
+    _add_common_provider_args(daemon, gateway=True)
     _add_browser_args(daemon)
 
     version = sub.add_parser("version", help="Print version")

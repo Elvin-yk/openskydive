@@ -77,7 +77,7 @@ class AnthropicProvider(Provider):
         }
         try:
             session = self._ensure_session()
-            async with session.post(_messages_url(self.base_url), headers=headers, json=payload) as resp:
+            async with session.post(_messages_url(self.base_url), allow_redirects=False, headers=headers, json=payload) as resp:
                 await raise_for_status(resp, "Anthropic")
                 content_type = (resp.content_type or "").lower()
                 if "application/json" in content_type:
@@ -148,7 +148,7 @@ class AnthropicProvider(Provider):
         url = _messages_url(self.base_url)
         try:
             session = self._ensure_session()
-            async with session.post(url, headers=headers, json=payload, timeout=timeout) as resp:
+            async with session.post(url, allow_redirects=False, headers=headers, json=payload, timeout=timeout) as resp:
                 await raise_for_status(resp, "Anthropic")
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

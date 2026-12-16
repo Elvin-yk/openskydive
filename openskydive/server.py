@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -19,7 +20,10 @@ from .agent import AgentEngine, BusyError
 from .backends import Runtime, create_runtime
 from .backends.base import close_runtime, encode_jpeg
 from .client import list_recordings
-from .config import Settings, db_path, gateway_stt_url, gateway_stt_ws_url, load_settings, save_settings
+from .config import (
+    Settings, db_path, direct_providers, gateway_stt_url, gateway_stt_ws_url, load_settings,
+    normalize_gateway_url, save_settings,
+)
 from .gateway import GatewayServer, build_default_registry, mount_gateway
 from .store import Store
 from .streaming import FastUICheckHook, StreamingVideoMonitor, apply_fast_ui_hook
@@ -29,6 +33,14 @@ logger = logging.getLogger("openskydive.server")
 WEB_DIR = Path(__file__).parent / "web"
 
 _TRUE_STRINGS = {"1", "true", "yes", "on", "y"}
+
+
+def _check_endpoint(url: str, schemes: tuple[str, ...] = ("http", "https")) -> None:
+    parsed = urlsplit(url)
+    if (parsed.scheme not in schemes or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.fragment or parsed.query
+            or "\\" in url or any(c.isspace() for c in url) or parsed.port == 0):
+        raise ValueError(f"Use a {' or '.join(schemes)} URL without credentials, query or fragment.")
 
 
 def _parse_bool(value: Any, default: bool = False) -> bool:
@@ -274,6 +286,19 @@ def create_app(
     app = web.Application(client_max_size=16 * 1024 * 1024, middlewares=[origin_guard])
 
     # ------------------------------------------------------------------ helpers
+    choices = direct_providers(virtual=runtime.mode == "virtual")
+
+    def public_settings() -> dict[str, Any]:
+        data = settings.public_dict(gateway_mode=engine.using_gateway)
+        if not engine.using_gateway:
+            data["provider_defaults"] = choices
+        data["persist_settings"] = persist_settings
+        return data
+
+    async def api_providers(request: web.Request) -> web.Response:
+        # Static client protocols only. Never expose the gateway's backing model.
+        return web.json_response(choices)
+
     def build_snapshot() -> dict[str, Any]:
         active = engine.session
         sid = active.id if active else None
@@ -288,7 +313,7 @@ def create_app(
         return {
             "version": __version__,
             "status": engine.status(),
-            "settings": settings.public_dict(gateway_mode=engine.using_gateway),
+            "settings": public_settings(),
             "runtime": _public_runtime_info(runtime),
             "session": session_payload,
             "sessions": store.list_sessions(24),
@@ -309,7 +334,7 @@ def create_app(
                 "version": __version__,
                 "status": engine.status(),
                 "runtime": _public_runtime_info(runtime),
-                "settings": settings.public_dict(gateway_mode=engine.using_gateway),
+                "settings": public_settings(),
                 "usage_total": store.total_usage(),
                 "perf": {k: round(v, 2) for k, v in ctx.perf.items()},
                 "streaming": ctx.stream.snapshot(),
@@ -318,32 +343,40 @@ def create_app(
         )
 
     async def api_settings_get(request: web.Request) -> web.Response:
-        return web.json_response(settings.public_dict(gateway_mode=engine.using_gateway))
+        return web.json_response(public_settings())
 
     async def api_settings_put(request: web.Request) -> web.Response:
         patch, err = await _read_json_object(request)
         if err is not None:
             return err
         assert patch is not None
-        for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key"):
+        if "provider" in patch and str(patch["provider"]) not in choices:
+            return web.json_response({"error": "Choose a supported direct provider or use a gateway."}, status=400)
+        for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
             secret = patch.get(key)
-            if key in patch and (
-                secret is None
-                or (isinstance(secret, str) and (not secret.strip() or set(secret.strip()) <= {"*", "•"}))
-            ):
+            if not isinstance(secret, str) or not secret.strip() or set(secret.strip()) <= {"*", "•"}:
                 patch.pop(key, None)
-        if _parse_bool(patch.pop("clear_api_key", False)):
-            settings.api_key = ""
-        if _parse_bool(patch.pop("clear_l2_api_key", False)):
-            settings.l2_api_key = ""
-        if _parse_bool(patch.pop("clear_gateway_token", False)):
-            settings.gateway_token = ""
-        if _parse_bool(patch.pop("clear_stt_api_key", False)):
-            settings.stt_api_key = ""
+            if _parse_bool(patch.pop("clear_" + key, False)):
+                patch[key] = ""
+        candidate = replace(settings)
+        try:
+            candidate.update(patch)
+            if candidate.gateway_url:
+                _check_endpoint(candidate.gateway_url, ("ws", "wss"))
+            elif candidate.provider not in choices and ("provider" in patch or "gateway_url" in patch):
+                raise ValueError("Choose a direct model for this runtime.")
+            elif candidate.effective_base_url:
+                _check_endpoint(candidate.effective_base_url)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        route_keys = ("provider", "model", "base_url", "api_key", "api_key_env", "gateway_url",
+                      "gateway_token", "gateway_profile", "l2_base_url", "l2_model", "realtime")
+        if engine.active and any(getattr(candidate, k) != getattr(settings, k) for k in route_keys):
+            return web.json_response({"error": "Stop the current task before changing connections."}, status=409)
         settings.update(patch)
         if persist_settings:
             save_settings(settings)
-        data = settings.public_dict(gateway_mode=engine.using_gateway)
+        data = public_settings()
         await hub.publish({"type": "settings", "data": data})
         await hub.publish(
             {
@@ -394,19 +427,32 @@ def create_app(
         return web.json_response({"ok": True, "resumed": True})
 
     async def api_provider_test(request: web.Request) -> web.Response:
-        from .providers.openai_compat import probe_openai_compat
+        from .providers.catalog import probe_provider
 
         body, err = await _read_json_object(request)
         if err is not None:
             return err
         assert body is not None
-        base_url = str(body.get("base_url") or settings.effective_base_url or "https://api.openai.com/v1").strip()
+        default = settings.provider if settings.provider in choices and not engine.using_gateway else "openai"
+        name = str(body.get("provider") or ("openai" if default == "mock" else default))
+        if name not in choices or name == "mock":
+            return web.json_response({"ok": False, "error": "Unknown API protocol.", "models": []}, status=400)
+        # Test the proposed destination, not a saved key on an arbitrary URL.
+        probe = replace(settings) if not engine.using_gateway else Settings()
+        patch = {"provider": name}
+        if "base_url" in body:
+            patch["base_url"] = str(body.get("base_url") or "").strip()
         raw_key = body.get("api_key")
-        if isinstance(raw_key, str) and raw_key.strip() and not (set(raw_key.strip()) <= {"*", "•"}):
-            api_key = raw_key.strip()
-        else:
-            api_key = settings.effective_api_key
-        result = await probe_openai_compat(base_url=base_url, api_key=api_key)
+        if isinstance(raw_key, str) and raw_key.strip():
+            patch["api_key"] = raw_key.strip()
+        if body.get("clear_api_key"):
+            patch["api_key"] = ""
+        probe.update(patch)
+        try:
+            _check_endpoint(probe.effective_base_url)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc), "models": []}, status=400)
+        result = await probe_provider(provider=name, base_url=probe.effective_base_url, api_key=probe.effective_api_key)
         return web.json_response(result)
 
     async def api_gateway_test(request: web.Request) -> web.Response:
@@ -417,11 +463,16 @@ def create_app(
             return err
         assert body is not None
         raw_url = str(body.get("gateway_url") or settings.gateway_url or "").strip()
+        try:
+            raw_url = normalize_gateway_url(raw_url)
+            _check_endpoint(raw_url, ("ws", "wss"))
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc), "modes": []}, status=400)
         raw_tok = body.get("gateway_token")
         if isinstance(raw_tok, str) and raw_tok.strip() and not (set(raw_tok.strip()) <= {"*", "•"}):
             token = raw_tok.strip()
         else:
-            token = settings.gateway_token
+            token = settings.gateway_token if settings.gateway_url == raw_url and not body.get("clear_gateway_token") else ""
         result = await probe_gateway(raw_url, token=token)
         return web.json_response(result)
 
@@ -495,7 +546,7 @@ def create_app(
                 headers["Authorization"] = f"Bearer {settings.gateway_token.strip()}"
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as sess:
-                    async with sess.post(gw_stt, data=form, headers=headers) as resp:
+                    async with sess.post(gw_stt, allow_redirects=False, data=form, headers=headers) as resp:
                         data = await resp.json(content_type=None)
                         if isinstance(data, dict):
                             return web.json_response(data, status=resp.status)
@@ -632,7 +683,7 @@ def create_app(
         settings.record_trajectory = enabled
         if persist_settings:
             save_settings(settings)
-        data = settings.public_dict()
+        data = public_settings()
         await hub.publish({"type": "settings", "data": data})
         return web.json_response({"ok": True, "recording": enabled})
 
@@ -755,7 +806,7 @@ def create_app(
             settings.record_trajectory = enabled
             if persist_settings:
                 save_settings(settings)
-            await hub.publish({"type": "settings", "data": settings.public_dict()})
+            await hub.publish({"type": "settings", "data": public_settings()})
             return
         if mtype == "audio_end":
             await engine.end_audio()
@@ -964,6 +1015,7 @@ def create_app(
     app.router.add_get("/api/status", api_status)
     app.router.add_get("/api/settings", api_settings_get)
     app.router.add_put("/api/settings", api_settings_put)
+    app.router.add_get("/api/providers", api_providers)
     app.router.add_post("/api/provider/test", api_provider_test)
     app.router.add_post("/api/gateway/test", api_gateway_test)
     app.router.add_post("/api/audio/transcribe", api_audio_transcribe)

@@ -524,7 +524,7 @@ class AdapterRegistry:
             return []
 
         norm_profile = (profile or "auto").strip() or "auto"
-        if norm_profile == "auto":
+        if norm_profile == "auto" or (norm_profile == "step" and mode == "step"):
             # Only adapters explicitly opting into "auto" may serve default routing;
             # demo/mock adapters must never silently catch real-desktop failures.
             return [a for a in candidates if "auto" in a.profiles]
@@ -694,7 +694,11 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
             )
         )
 
-    if settings.provider in {"gemini", "openai"} and settings.effective_api_key:
+    # A custom HTTP-compatible API key must never be reused for a vendor's
+    # default realtime service. A separate websocket URL is an explicit opt-in.
+    native_url = (settings.effective_base_url == settings.defaults["base_url"].rstrip("/")
+                  or settings.effective_base_url.startswith(("ws://", "wss://")))
+    if settings.provider in {"gemini", "openai"} and settings.effective_api_key and native_url:
         from ..providers.base import ACTION_SCHEMA_DOC
         from ..providers.realtime import GeminiLiveSession, OpenAIRealtimeSession
 

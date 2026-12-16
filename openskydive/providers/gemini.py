@@ -76,7 +76,7 @@ class GeminiProvider(Provider):
         url = _stream_url(self.base_url, self.model, self.api_key)
         try:
             session = self._ensure_session()
-            async with session.post(url, json=self._payload(ctx)) as resp:
+            async with session.post(url, allow_redirects=False, json=self._payload(ctx)) as resp:
                 await raise_for_status(resp, "Gemini")
                 content_type = (resp.content_type or "").lower()
                 if "application/json" in content_type:
@@ -154,7 +154,7 @@ class GeminiProvider(Provider):
         url = _non_stream_url(self.base_url, self.model, self.api_key)
         try:
             session = self._ensure_session()
-            async with session.post(url, json=payload, timeout=timeout) as resp:
+            async with session.post(url, allow_redirects=False, json=payload, timeout=timeout) as resp:
                 await raise_for_status(resp, "Gemini")
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

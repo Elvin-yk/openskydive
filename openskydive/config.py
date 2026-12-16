@@ -60,6 +60,14 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     },
 }
 
+# Local model adapters are constructed on the gateway, never in the client.
+DIRECT_PROVIDERS = ("openai", "anthropic", "gemini", "deepseek", "mock")
+
+
+def direct_providers(*, virtual: bool = False) -> dict[str, dict[str, str]]:
+    return {k: dict(PROVIDER_DEFAULTS[k]) for k in DIRECT_PROVIDERS if virtual or k != "mock"}
+
+
 POLICIES = ("strict", "balanced", "permissive", "guide")
 MUTATING_ACTIONS = {"click", "double_click", "right_click", "drag", "type", "key"}
 GATEWAY_DEFAULT_WS_PATH = "/gateway/v1/ws"
@@ -310,6 +318,10 @@ class Settings:
 
     @property
     def effective_api_key_env(self) -> str:
+        # Implicit cloud credentials only belong to the default endpoint.
+        # Custom servers can opt in with an explicit variable name or key.
+        if self.effective_base_url != self.defaults["base_url"].rstrip("/"):
+            return self.api_key_env.strip()
         return (self.api_key_env or self.defaults["api_key_env"]).strip()
 
     @property
@@ -341,7 +353,7 @@ class Settings:
     def effective_stt_api_key(self) -> str:
         if self.stt_api_key.strip():
             return self.stt_api_key.strip()
-        return self.effective_api_key
+        return self.effective_api_key if self.effective_stt_base_url == self.effective_base_url else ""
 
     @property
     def effective_stt_model(self) -> str:
@@ -374,6 +386,7 @@ class Settings:
             data["effective_base_url"] = ""
             data["effective_api_key_env"] = ""
             data["provider_defaults"] = {}
+            data["effective_stt_base_url"] = self.stt_base_url
         else:
             effective_key = self.effective_api_key
             data["has_api_key"] = bool(effective_key)
@@ -383,14 +396,15 @@ class Settings:
             data["effective_model"] = self.effective_model
             data["effective_base_url"] = self.effective_base_url
             data["effective_api_key_env"] = self.effective_api_key_env
-            data["provider_defaults"] = {
-                k: {"model": v["model"], "base_url": v["base_url"], "api_key_env": v["api_key_env"], "label": v["label"]}
-                for k, v in PROVIDER_DEFAULTS.items()
-            }
+            data["provider_defaults"] = direct_providers(virtual=True)
         data["policies"] = list(POLICIES)
         return data
 
     def update(self, patch: dict[str, Any]) -> None:
+        old_provider, old_url = self.provider, self.effective_base_url
+        old_gateway, old_stt = self.gateway_url, self.effective_stt_base_url
+        old_aux = {name: getattr(self, name + "_base_url") for name in ("l2", "grounder")}
+        supplied: set[str] = set()
         allowed = {f.name for f in fields(self)}
         for key, value in patch.items():
             if key not in allowed or value is None:
@@ -409,11 +423,30 @@ class Settings:
             else:
                 value = str(value)
                 stripped = value.strip()
-                if key in {"api_key", "l2_api_key", "grounder_api_key", "gateway_token"} and stripped and set(stripped) <= {"*", "•"}:
+                if key in {"api_key", "l2_api_key", "grounder_api_key", "gateway_token", "stt_api_key"} and stripped and set(stripped) <= {"*", "•"}:
                     # Masked value echoed back from the UI: keep the existing secret.
                     continue
+            supplied.add(key)
             setattr(self, key, value)
         self.normalize()
+
+        # A masked field is not an explicit replacement credential.
+        def clear_unless_supplied(*names: str) -> None:
+            for name in names:
+                if name not in supplied:
+                    setattr(self, name, "")
+
+        if self.provider != old_provider:
+            clear_unless_supplied("model", "base_url")
+        if self.provider != old_provider or self.effective_base_url != old_url:
+            clear_unless_supplied("api_key", "api_key_env")
+        if self.gateway_url != old_gateway:
+            clear_unless_supplied("gateway_token")
+        if self.effective_stt_base_url != old_stt:
+            clear_unless_supplied("stt_api_key")
+        for name, old in old_aux.items():
+            if old and old.rstrip("/") != getattr(self, name + "_base_url").rstrip("/"):
+                clear_unless_supplied(name + "_api_key", name + "_api_key_env")
 
     def to_file_dict(self) -> dict[str, Any]:
         return asdict(self)

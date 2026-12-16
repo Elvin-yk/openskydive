@@ -172,55 +172,72 @@
       <div class="modal-head">
         <div>
           <h3 id="settings-title">Settings</h3>
-          <p class="sub">Model, voice, safety and speed. API keys stay on this machine.</p>
+          <p class="sub">Choose where screen frames go. Keys are used only with the selected service.</p>
         </div>
         <button id="settings-close" class="icon-btn" aria-label="Close settings">✕</button>
       </div>
       <div class="settings-body">
         <div class="settings-grid">
           <label class="field span-2">
-            <span>Gateway URL（填此项即启用网关模式，客户端无需配置 API Key）</span>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="set-gateway-url" type="text" placeholder="127.0.0.1:8780 或 ws://127.0.0.1:8780/gateway/v1/ws（留空为直连模式）" autocomplete="off" style="flex:1;">
-              <button id="gateway-test-btn" type="button" class="btn subtle small">Test</button>
-            </div>
-          </label>
-          <label class="field">
-            <span>Gateway profile</span>
-            <select id="set-gateway-profile">
-              <option value="auto">auto</option>
-              <option value="realtime">realtime</option>
-              <option value="local-realtime">local-realtime</option>
-              <option value="low-latency">low-latency</option>
-              <option value="step">step</option>
+            <span>Connection</span>
+            <select id="set-connection">
+              <option value="direct">Direct API · cloud or local vision model</option>
+              <option value="gateway">OpenSkydive gateway · team or local inference</option>
             </select>
           </label>
-          <label class="field">
-            <span>Gateway token (optional)</span>
-            <input id="set-gateway-token" type="password" placeholder="leave blank if no auth" autocomplete="new-password">
+          <label class="field span-2" data-route="gateway">
+            <span>Gateway URL</span>
+            <input id="set-gateway-url" type="text" placeholder="127.0.0.1:8780 or wss://team.example.com" autocomplete="off">
           </label>
-          <div class="field span-2" id="gateway-status">Direct mode (set Gateway URL above to route via gateway).</div>
-          <label class="field">
-            <span>Provider</span>
+          <label class="field" data-route="gateway">
+            <span>Gateway profile</span>
+            <select id="set-gateway-profile">
+              <option value="auto">Auto</option>
+              <option value="realtime">Realtime</option>
+              <option value="local-realtime">Local realtime</option>
+              <option value="low-latency">Low latency</option>
+              <option value="step">Step</option>
+            </select>
+          </label>
+          <label class="field" data-route="gateway">
+            <span>Gateway token</span>
+            <input id="set-gateway-token" type="password" placeholder="optional" autocomplete="new-password">
+          </label>
+          <div class="field" data-route="gateway">
+            <button id="gateway-test-btn" type="button" class="btn subtle small">Test gateway</button>
+          </div>
+          <label class="toggle" data-route="gateway">
+            <input type="checkbox" id="clear-gateway-token"><span>Forget token on save</span>
+          </label>
+          <div class="field span-2" id="gateway-status" data-route="gateway" role="status"></div>
+          <label class="field" data-route="direct">
+            <span>API protocol</span>
             <select id="set-provider"></select>
           </label>
-          <label class="field">
-            <span>Model</span>
-            <input id="set-model" type="text" placeholder="provider default" autocomplete="off">
+          <label class="field" data-route="model">
+            <span>Vision model ID</span>
+            <input id="set-model" type="text" list="model-list" placeholder="provider default" autocomplete="off">
+            <datalist id="model-list"></datalist>
           </label>
-          <label class="field span-2">
-            <span>Base URL</span>
+          <label class="field span-2" data-route="model">
+            <span>Base URL · use your local server's /v1 URL for an OpenAI-compatible model</span>
             <input id="set-base-url" type="text" placeholder="provider default" autocomplete="off">
           </label>
-          <label class="field">
-            <span>API key (optional)</span>
-            <input id="set-api-key" type="password" placeholder="leave blank to keep current" autocomplete="new-password">
+          <label class="field" data-route="model">
+            <span>API key</span>
+            <input id="set-api-key" type="password" placeholder="optional for local servers" autocomplete="new-password">
           </label>
-          <label class="field">
-            <span>API key env var</span>
-            <input id="set-api-key-env" type="text" placeholder="OPENAI_API_KEY" autocomplete="off">
+          <label class="field" data-route="model">
+            <span>API key environment variable</span>
+            <input id="set-api-key-env" type="text" autocomplete="off">
           </label>
-          <div class="field span-2" id="api-key-status">No API key configured.</div>
+          <div class="field" data-route="model">
+            <button id="provider-test-btn" type="button" class="btn subtle small">Test &amp; list models</button>
+          </div>
+          <label class="toggle" data-route="model">
+            <input type="checkbox" id="clear-api-key"><span>Forget key on save</span>
+          </label>
+          <div class="field span-2" data-route="direct" id="api-key-status" role="status"></div>
           <label class="field">
             <span>Safety policy</span>
             <select id="set-policy">
@@ -254,7 +271,7 @@
             <span>Max steps</span>
             <input id="set-max-steps" type="number" min="1" max="200" step="1">
           </label>
-          <label class="field">
+          <label class="field" data-route="direct">
             <span>Latency tier mode</span>
             <select id="set-tier-mode">
               <option value="auto">Auto — L1 gate + L2 local + L3 escalate</option>
@@ -263,19 +280,19 @@
               <option value="L3">L3 — external large model only</option>
             </select>
           </label>
-          <label class="field">
+          <label class="field" data-route="direct">
             <span>L2 latency budget (ms)</span>
             <input id="set-tier-budget" type="number" min="50" max="60000" step="50">
           </label>
-          <label class="field">
+          <label class="field" data-route="direct">
             <span>L2 base URL (local OpenAI-compatible)</span>
             <input id="set-l2-url" type="text" placeholder="http://127.0.0.1:8000/v1">
           </label>
-          <label class="field">
+          <label class="field" data-route="direct">
             <span>L2 model</span>
             <input id="set-l2-model" type="text" placeholder="local-omni">
           </label>
-          <label class="field">
+          <label class="field" data-route="direct">
             <span>L2 action format</span>
             <select id="set-l2-format">
               <option value="compact">Compact DSL (fastest)</option>
@@ -295,7 +312,7 @@
             <label class="toggle"><input id="set-memory" type="checkbox"><span>Remember user preferences ("Remember that…")</span></label>
             <label class="toggle"><input id="set-takeover" type="checkbox"><span>Mouse-takeover pause (real desktop)</span></label>
             <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 zero-screenshot local fast commands</span></label>
-            <label class="toggle"><input id="set-temporal" type="checkbox"><span>Include previous frame (two-frame temporal context)</span></label>
+            <label class="toggle"><input id="set-temporal" type="checkbox"><span>Temporal context · stream during actions with a realtime gateway</span></label>
           </div>
         </div>
 
