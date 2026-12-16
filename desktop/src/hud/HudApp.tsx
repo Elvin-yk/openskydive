@@ -121,6 +121,7 @@ export function HudApp() {
   const inputController = useRef(new AbortController());
   const streamAsrRef = useRef<StreamingAudioHandle | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const rejectRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -770,7 +771,8 @@ export function HudApp() {
 
     const offFocus = window.skydiveShell?.onFocusInput(() => {
       setExpanded(true);
-      window.setTimeout(() => inputRef.current?.focus(), 60);
+      // Let the existing keyboard shortcut reach an approval without a mouse takeover.
+      window.setTimeout(() => (rejectRef.current ?? inputRef.current)?.focus(), 60);
     });
     const offToggleInput = window.skydiveShell?.onToggleInput(() => {
       setExpanded((prev) => {
@@ -1098,8 +1100,14 @@ export function HudApp() {
               <div className="confirm-head">⚠ 安全拦截 ({confirmReq.category})</div>
               <div className="confirm-desc">{confirmReq.describe}</div>
               <div className="confirm-reason">{confirmReq.reason}</div>
+              {confirmReq.category === "protected_document" && settings?.takeover_guard && (
+                <div className="confirm-reason">
+                  移动鼠标会中止本次操作。按 Ctrl+Shift+Space，确认“拒绝”按钮获得焦点后，按 Y 允许或 N 拒绝。
+                </div>
+              )}
               <div className="confirm-btns">
                 <button
+                  ref={rejectRef}
                   type="button"
                   className="cbtn deny"
                   onClick={() => clientRef.current?.resolveConfirmation(false, confirmReq.request_id)}

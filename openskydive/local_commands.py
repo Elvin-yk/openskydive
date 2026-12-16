@@ -235,6 +235,16 @@ _EDITOR_ENTRY = re.compile(
     r"\s+(?:type|enter|write)(?:\s+exactly)?(?:\s*:\s*|\s+)"
     r")(.+)$", re.I,
 )
+_TASKBAR_ENTRY = re.compile(
+    r"^(?:(?:请|帮我|麻烦)\s*)?(?:"
+    r"(?:点击|点开|单击|点一下|打开|切换到)\s*任务栏(?:上|里|中)?的?\s*(\S.{0,59}?)"
+    r"\s*(?:的?(?:图标|按钮))?\s*(?:[,，]\s*)?(?:(?:然后|并且|并|接着)\s*)?"
+    r"(?:打开(?:之)?后\s*)?(?:在(?:里面|其中|里|此处)\s*)?(?:输入|键入|写下|写入)\s*(?:[:：]\s*)?"
+    r"|(?:please\s+)?(?:click|open)\s+(?:the\s+)?(?:taskbar\s+(.{1,60}?)"
+    r"|(.{1,60}?)\s+on\s+(?:the\s+)?taskbar)\s*,?\s+(?:and(?:\s+then)?|then)"
+    r"\s+(?:type|enter|write)(?:\s+exactly)?(?:\s*:\s*|\s+)"
+    r")(.+)$", re.I,
+)
 
 
 def single_argument(text: str) -> str:
@@ -248,11 +258,14 @@ def single_argument(text: str) -> str:
     return "" if _FOLLOW_UP.search(value) else value
 
 
-def editor_entry(text: str) -> tuple[str, str]:
+def editor_entry(text: str, *, taskbar: bool = False) -> tuple[str, str]:
     """Recognize a named destination without granting access or selecting L0."""
-    match = _EDITOR_ENTRY.fullmatch(text.strip())
+    match = (_TASKBAR_ENTRY if taskbar else _EDITOR_ENTRY).fullmatch(text.strip())
     if match:
-        editor = editor_name(match[1] or match[2] or match[3])
+        label = match[1] or match[2] or match[3]
+        if taskbar:
+            label = re.sub(r"\s+(?:icon|button)$", "", label, flags=re.I)
+        editor = editor_name(label)
         if editor:
             literal = single_argument(match[4])
             if literal:

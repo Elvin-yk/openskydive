@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .actions import Action
+from .local_commands import editor_name
 
 WindowId = tuple[int, int]  # HWND and process ID
 Box = tuple[int, int, int, int]
@@ -94,8 +95,11 @@ class ControlSnapshot:
             default=None,
         )
 
-    def bind(self, action: Action) -> tuple[Action, Control | None]:
+    def bind(self, action: Action, *, taskbar_editor: str = "") -> tuple[Action, Control | None]:
         """Only exact, unambiguous name matches can redirect an input."""
+        if taskbar_editor and (not self.taskbar or self.status != "ready" or action.type != "click"
+                               or action.x is None or action.y is None):
+            raise TargetConflict("A named taskbar click requires a complete shell observation.")
         if action.x is None or action.y is None or action.type not in {
             "click", "right_click", "double_click", "annotate",
         }:
@@ -105,8 +109,15 @@ class ControlSnapshot:
         label = _name(action.label or action.text or "")
         if self.taskbar:
             label = _task_button_name(label, proposal=True)
-            matches = [c for c in self.items if label and c.role in {"Button", "ListItem"}
-                       and _task_button_name(c.name) == label]
+            buttons = [c for c in self.items if c.role in {"Button", "ListItem"}]
+            if taskbar_editor:
+                if not action.label or editor_name(label) != taskbar_editor:
+                    raise TargetConflict("The proposed taskbar button differs from the requested editor.")
+                matches = [c for c in buttons if editor_name(_task_button_name(c.name)) == taskbar_editor]
+                if not matches:
+                    raise TargetConflict("The requested editor is missing from the taskbar.")
+            else:
+                matches = [c for c in buttons if label and _task_button_name(c.name) == label]
         else:
             matches = [c for c in self.items if label and _name(c.name) == label]
         if not self.taskbar and not matches and label:
@@ -124,7 +135,7 @@ class ControlSnapshot:
         if not target.enabled and action.type != "annotate":
             raise TargetConflict("The requested control is disabled.")
         x, y = target.center
-        if action.type != "annotate" and not target.contains(action.x, action.y):
+        if not taskbar_editor and action.type != "annotate" and not target.contains(action.x, action.y):
             # Bound corrections in screen-relative units, including high-DPI screens.
             if abs(action.x - x) > self.size[0] * .10 or abs(action.y - y) > self.size[1] * .10:
                 raise TargetConflict("The proposed point is too far from the named control.")

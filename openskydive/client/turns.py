@@ -159,6 +159,7 @@ class GatewayTurns:
         """Freeze the frame ring until the gateway acknowledges this observation."""
         ctx = turn.context
         self.stream_enabled.clear()
+        include_prev = self.settings.temporal_context and (self.mode != "step" or ctx.prev_screen is not None)
         async with self.frame_lock:
             if interrupted():
                 return None
@@ -166,7 +167,7 @@ class GatewayTurns:
                 ctx.screen,
                 screen_size=ctx.screen_size,
                 capture_ts_ms=max(now_ms(), self.last_action_ms + 1),
-                prev_frame_seq=(self.client.frame_seq or None) if self.settings.temporal_context else None,
+                prev_frame_seq=(self.client.frame_seq or None) if include_prev else None,
                 telemetry={"capture_ms": turn.capture_ms},
             )
             turn.obs_seq = seq
@@ -175,7 +176,7 @@ class GatewayTurns:
             turn.turn_id = await self.client.request_turn(
                 obs_seq=seq,
                 step=ctx.step,
-                include_prev=self.settings.temporal_context,
+                include_prev=include_prev,
                 history=ctx.history[-18:],
                 user_messages=ctx.corrections,
                 memories=ctx.memories,

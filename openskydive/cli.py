@@ -277,7 +277,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
                 if rid in handled:
                     continue
                 handled.add(rid)
-                if args.yes:
+                if args.yes and ev["data"].get("category") != "protected_document":
                     approved = True
                 elif interactive and not args.json:
                     prompt = f"  Approve this action? [y/N] "
@@ -622,7 +622,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="Run one task headlessly and print the action log")
     run.add_argument("task")
     run.add_argument("--demo", action="store_true", help="Use the virtual demo desktop + scripted planner")
-    run.add_argument("--yes", action="store_true", help="Auto-approve safety confirmations")
+    run.add_argument("--yes", action="store_true", help="Auto-approve ordinary confirmations except protected documents")
     run.add_argument("--json", action="store_true", help="Print the session result as JSON")
     _add_common_provider_args(run)
     _add_client_args(run)

@@ -779,11 +779,25 @@ def create_app(
         await hub.publish({"type": "memories", "data": []})
         return web.json_response({"ok": True, "cleared": n})
 
+    def preview_blocked() -> bool:
+        if not engine.settings_in_front():
+            return False
+        ctx.latest_frame = None
+        ctx.latest_frame_ts = 0
+        return True
+
     async def api_frame(request: web.Request) -> web.Response:
+        if preview_blocked():
+            return web.json_response({"error": "Preview paused for protected settings."}, status=403)
         if ctx.latest_frame is None or time.time() - ctx.latest_frame_ts > 2.0:
             try:
                 img = await runtime.capture()
-                ctx.latest_frame = await asyncio.to_thread(encode_jpeg, img, 74)
+                if preview_blocked():
+                    return web.json_response({"error": "Preview paused for protected settings."}, status=403)
+                jpeg = await asyncio.to_thread(encode_jpeg, img, 74)
+                if preview_blocked():
+                    return web.json_response({"error": "Preview paused for protected settings."}, status=403)
+                ctx.latest_frame = jpeg
                 ctx.latest_frame_ts = time.time()
             except Exception as exc:  # noqa: BLE001
                 return web.json_response({"error": f"Capture failed: {exc}"}, status=503)
@@ -825,7 +839,7 @@ def create_app(
         client.task = asyncio.create_task(client.writer(), name="openskydive-ws-writer")
         try:
             client.enqueue({"type": "snapshot", "data": build_snapshot()})
-            if client.frames and ctx.latest_frame is not None:
+            if client.frames and not preview_blocked() and ctx.latest_frame is not None:
                 client.enqueue(
                     {
                         "type": "frame",
@@ -959,11 +973,13 @@ def create_app(
             # Keep the L1 streaming monitor alive while a task is running even when
             # only the frameless Electron HUD is connected; skip preview JPEG encoding
             # when nobody subscribes to frames.
-            if not have_subscribers and not engine.active:
+            if (not have_subscribers and not engine.active) or preview_blocked():
                 continue
             t0 = time.perf_counter()
             try:
                 img = await runtime.capture()
+                if preview_blocked():
+                    continue
                 t1 = time.perf_counter()
                 # Streaming Video-to-Action front-end: tile diff, local-change regions,
                 # keyframe selection and UI-ready state (bounded in-memory keyframe ring).
@@ -992,7 +1008,7 @@ def create_app(
             encode_ms = (t2 - t_diff) * 1000
             ctx.perf["capture_ms"] = capture_ms if ctx.perf["capture_ms"] == 0 else ctx.perf["capture_ms"] * 0.85 + capture_ms * 0.15
             ctx.perf["diff_ms"] = diff_ms if ctx.perf["diff_ms"] == 0 else ctx.perf["diff_ms"] * 0.85 + diff_ms * 0.15
-            if have_subscribers and jpeg is not None:
+            if have_subscribers and jpeg is not None and not preview_blocked():
                 ctx.latest_frame = jpeg
                 ctx.latest_frame_ts = time.time()
                 ctx.frame_seq += 1

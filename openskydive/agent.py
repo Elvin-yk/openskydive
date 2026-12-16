@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
+from .client.documents import client_settings_visible, extra_protected, untitled_document
 from .client.scope import TaskScope
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .config import Settings
@@ -73,6 +74,7 @@ class SessionInfo:
     revision: int = 0
     scope: TaskScope = field(default_factory=TaskScope)
     editor_window: WindowId | None = None
+    new_document_title: str = field(default="", repr=False)
     search_retry_window: WindowId | None = None
     search_query_sent: bool = False
     search_refresh_until: float = 0.0
@@ -588,6 +590,8 @@ class AgentEngine:
         if self.settings.vision_only:
             return {"mode": self.runtime.mode, "vision_only": True, **restrictions}
         meta = dict(self.runtime.metadata())
+        if client_settings_visible(str(meta.get("active_window") or "")):
+            meta.pop("active_window")
         meta.update(restrictions)
         meta.setdefault("mode", self.runtime.mode)
         if "targets" in meta:
@@ -760,6 +764,9 @@ class AgentEngine:
             if self._cancel.is_set():
                 session.status = "stopped"
                 return
+            if self.settings_in_front():
+                session.status = await self._protected_stop()
+                return
             if self._unexpected_pcm and session.source == "voice":
                 raise ProtocolError(UNSUPPORTED_CAPABILITY, "Choose an explicit audio input before sending PCM.")
             l0_status = None
@@ -901,6 +908,21 @@ class AgentEngine:
             if revision != session.revision or self._cancel.is_set():
                 # Never bind a correction to a frame captured before it arrived.
                 continue
+            if session.new_document_title and not session.scope.review_only:
+                if (turn is None or turn.window_id != session.editor_window
+                        or turn.window != session.new_document_title
+                        or self._safe_foreground_window_title() != session.new_document_title
+                        or not turn.editor_focus or turn.editor_focus.extent not in (None, (0, 0))):
+                    await self._emit("error", {
+                        "code": "new_document_unconfirmed",
+                        "message": "The untitled document changed or may contain text. Check the editor.",
+                    })
+                    return "error"
+            if turn is None or self.settings_in_front():
+                outcome = await self._protected_document(session)
+                if outcome == "replan":
+                    continue
+                return outcome
             if session.search_refresh_until:
                 remaining = session.search_refresh_until - time.monotonic()
                 if (remaining > 0 and turn.controls and turn.controls.status == "ready"
@@ -942,12 +964,21 @@ class AgentEngine:
                     self._pending_frame = None
         return "stopped"
 
-    async def _observe_turn(self, session: SessionInfo) -> Turn:
+    def settings_in_front(self) -> bool:
+        """Share the local foreground check with the preview server."""
+        return self.runtime.mode == "real" and client_settings_visible(self._safe_foreground_window_title())
+
+    async def _observe_turn(self, session: SessionInfo) -> Turn | None:
         revision = session.revision
         size = self.runtime.size
         window = self._safe_foreground_window_title() if self.runtime.mode == "real" else ""
+        if client_settings_visible(window):
+            return None
         controls = getattr(self.runtime, "controls", None)
         window_id = controls.foreground() if controls else None
+        if (session.new_document_title and not session.scope.review_only
+                and (window != session.new_document_title or window_id != session.editor_window)):
+            return None
         if controls:
             # A settle frame predates the window identity checked above.
             self._pending_frame = None
@@ -955,6 +986,8 @@ class AgentEngine:
             self._cursor_baseline = self._safe_cursor_pos()
         start = time.perf_counter()
         frame = await self._capture_observation()
+        if self.settings_in_front():
+            return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
         snapshot = None
         if (controls and self.settings.grounding_anchor and not self.settings.vision_only
@@ -966,6 +999,14 @@ class AgentEngine:
                 and self.runtime.editor_window_role(window_id, session.scope.editor) == "editor"):
             focus = await controls.editor_focus(window_id, assisted=snapshot is not None)
         meta = self._planner_metadata()
+        if snapshot is not None and session.scope.editor and not session.scope.review_only:
+            if session.new_document_title or (
+                session.scope.taskbar_editor and session.editor_window == window_id
+                and focus and focus.extent in (None, (0, 0)) and untitled_document(window)
+            ):
+                meta["entry_stage"] = "literal"
+            elif session.scope.taskbar_editor and not session.editor_window:
+                meta["entry_stage"] = "taskbar"
         if self._provider is not None and not self.settings.vision_only and callable(self.stream_provider):
             try:
                 analysis = self.stream_provider()
@@ -1345,10 +1386,14 @@ class AgentEngine:
         while True:
             if self._cancel.is_set():
                 break
+            if self.settings_in_front():
+                return
             try:
                 frame = await self.runtime.capture()
             except Exception:  # noqa: BLE001
                 break
+            if self.settings_in_front():
+                return
             analysis = detector.analyze(frame)
             last_frame = frame
             last_analysis = analysis
@@ -1737,6 +1782,7 @@ class AgentEngine:
         gateway_action_id: str | None = None,
         gateway_turn_id: str | None = None,
         emit_thought_message: bool = True,
+        new_document_guard: Callable[[], bool] | None = None,
     ) -> str:
         # A single model response or gateway turn can contain multiple plans.
         if self._interrupted(session) or session.step >= self.settings.max_steps:
@@ -1809,7 +1855,26 @@ class AgentEngine:
             return await refuse("entry_target_mismatch", "The editor window changed. Check the destination.")
         entering = action.type == "type"
         launching = session.scope.expects_editor(action)
+        taskbar_editor = (
+            editor if session.scope.taskbar_editor and snapshot is not None
+            and not session.editor_window and action.type in GUIDE_BLOCKED_INPUTS else ""
+        )
+        if taskbar_editor and action.type != "click":
+            return await refuse("taskbar_target", "Expected a click on the requested editor's taskbar button.")
+        if (turn and turn.context.metadata.get("entry_stage") == "literal"
+                and action.type in GUIDE_BLOCKED_INPUTS and not entering):
+            return await refuse("entry_target_mismatch", "Expected text in the active document.")
         key = (action.keys or "").casefold().replace(" ", "") if action.type == "key" else ""
+        if new_document_guard is not None:
+            if turn is not None or key != "ctrl+n" or not new_document_guard():
+                return await self._protected_stop()
+        elif action.type in GUIDE_BLOCKED_INPUTS:
+            if self.settings_in_front():
+                return await self._protected_stop()
+            if session.new_document_title and (
+                not entering or self._safe_foreground_window_title() != session.new_document_title
+            ):
+                return await refuse("entry_target_mismatch", "Expected text in the new untitled document.")
         role = ""
         wait_for_launch = False
         if editor and (entering or launching or key):
@@ -1863,11 +1928,18 @@ class AgentEngine:
             try:
                 snapshot, action, target = await controls.bind(
                     snapshot, action, single_location=session.scope.single_location,
+                    taskbar_editor=taskbar_editor,
                 )
             except TargetConflict as exc:
                 if isinstance(exc, AmbiguousTarget) and launching and role == "search":
                     return await retry_search()
                 return await refuse("control_conflict", str(exc))
+            if taskbar_editor:
+                if not target or not snapshot.taskbar:
+                    return await refuse("taskbar_target", "The requested editor could not be verified.")
+                wait_for_launch = True
+            elif session.scope.taskbar_editor and session.editor_window and snapshot.taskbar and action.type == "click":
+                return await refuse("taskbar_target", "The requested editor is already active.")
             if self._interrupted(session):
                 return "replan"
             if target is not None:
@@ -2042,6 +2114,8 @@ class AgentEngine:
             active_window = self.runtime.metadata().get("active_window")
         except Exception:  # noqa: BLE001
             active_window = None
+        if new_document_guard is not None or client_settings_visible(str(active_window or "")):
+            active_window = None
         verdict, trace = await self._safety.assess(
             action,
             task=session.task,
@@ -2051,6 +2125,10 @@ class AgentEngine:
             active_window=active_window,
             local_point=snapshot is not None,
         )
+        if new_document_guard is not None and verdict.decision != "block":
+            verdict = Verdict("confirm", "protected_document",
+                              "OpenSkydive settings are visible. Press Ctrl+N in the selected editor to "
+                              "request a new blank document before continuing? No text will be sent to settings.")
         safety_summary = {
             "decision": verdict.decision,
             "category": verdict.category,
@@ -2209,7 +2287,10 @@ class AgentEngine:
         # any user-configured extra keywords in settings.focus_guard_windows), while
         # always allowing OS-level app-launch and window-switch hotkeys (Win/Meta, Alt+Tab, etc.).
         focus_blocked_detail: str | None = None
-        if (
+        if new_document_guard is not None:
+            if not new_document_guard():
+                return await self._protected_stop()
+        elif (
             self.settings.focus_guard
             and self.runtime.mode == "real"
             and action.type in {"type", "key"}
@@ -2241,8 +2322,8 @@ class AgentEngine:
                 for protected in protected_names:
                     if protected in fg_low and protected not in task_low:
                         focus_blocked_detail = (
-                            f"Focus guard blocked {action.type} into protected window '{fg_title}'. "
-                            "Click the target application window first."
+                            f"Focus guard blocked {action.type} into a protected window. "
+                            "Focus the target application before retrying."
                         )
                         break
 
@@ -2279,9 +2360,17 @@ class AgentEngine:
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
                     result = await controls.activate(snapshot, target, allowed)
                 elif controls and window and action.type in {"type", "key"}:
+                    # A first keystroke may change an untitled tab's caption.
+                    expected_title = session.new_document_title
+
                     def keyboard_valid() -> bool:
+                        nonlocal expected_title
+                        if expected_title and self._safe_foreground_window_title() != expected_title:
+                            return False
+                        expected_title = ""
                         return (all(window) and self._turn is turn and not self._interrupted(session)
                                 and controls.foreground() == window
+                                and (new_document_guard() if new_document_guard else not self.settings_in_front())
                                 and (entry_focus is None or controls.same_focus(window, entry_focus))
                                 and (not self.settings.takeover_guard
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
@@ -2456,6 +2545,74 @@ class AgentEngine:
             if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session)):
                 return "replan"
         return "continue"
+
+    async def _protected_stop(self) -> str:
+        await self._emit("error", {
+            "code": "protected_document",
+            "message": "OpenSkydive settings are protected. Focus a blank document before retrying.",
+        })
+        return "error"
+
+    async def _protected_document(self, session: SessionInfo) -> str:
+        """Withhold the entire observation. Only an approved new-document command can resume it."""
+        self._prev_frame = self._pending_frame = self._pre_action_frame = None
+        controls = getattr(self.runtime, "controls", None)
+        window, editor = session.editor_window, session.scope.editor
+        title = self._safe_foreground_window_title()
+        if (not controls or not window or not client_settings_visible(title)
+                or editor not in {"sublime text", "vscode"} or session.new_document_title
+                or session.scope.review_only or session.scope.read_only or session.corrections
+                or self.settings.policy == "guide" or self.settings.vision_only or not self.settings.grounding_anchor
+                or (self._gateway_turns and self._gateway_turns.mode != "step")
+                or extra_protected(title, self.settings.focus_guard_windows)):
+            return await self._protected_stop()
+        revision = session.revision
+        size = self.runtime.size
+        focus = controls.keyboard_focus(window) if controls.keyboard_focus else 0
+        if not focus:
+            return await self._protected_stop()
+
+        def interrupted() -> bool:
+            return (self._cancel.is_set() or revision != session.revision or self.runtime.size != size
+                    or controls.foreground() != window
+                    or (self.settings.takeover_guard and self._detect_mouse_takeover(self._cursor_baseline) is not None))
+
+        def same_target() -> bool:
+            return (not interrupted() and self._safe_foreground_window_title() == title
+                    and controls.keyboard_focus(window) == focus
+                    and self.runtime.editor_window_role(window, editor) == "editor")
+
+        outcome = await self._handle_plan(
+            session, None, ParsedPlan(Action(type="key", keys="ctrl+n")), new_document_guard=same_target,
+        )
+        if outcome in {"error", "stopped"}:
+            return outcome
+        if (outcome != "continue" or interrupted() or not session.history
+                or not session.history[-1].get("ok")):
+            return "stopped"
+        candidate = ""
+
+        def same_untitled(current: WindowId) -> bool:
+            nonlocal candidate
+            caption = self._safe_foreground_window_title()
+            if caption != candidate:
+                candidate = caption
+                return False
+            return (current == window and self.runtime.editor_window_role(current, editor) == "editor"
+                    and untitled_document(caption))
+
+        ready = await wait_for_editor(controls.foreground, same_untitled, interrupted, timeout=2.0, stable_for=0.2)
+        if interrupted():
+            return "stopped"
+        if not ready:
+            await self._emit("error", {
+                "code": "new_document_unconfirmed",
+                "message": "An untitled document did not appear in the same window. Check the editor.",
+            })
+            return "error"
+        session.new_document_title = candidate
+        await self._emit("reobserve", {"reason": "new_document_ready", "step": session.step})
+        return "replan"
 
     async def _await_editor(self, session: SessionInfo, editor: str, controls: Any, turn: Turn | None) -> str:
         """A launch receipt does not establish that the editor is ready for input."""

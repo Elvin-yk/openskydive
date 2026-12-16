@@ -827,6 +827,168 @@ def test_editor_readback_is_local_and_cannot_authorize_or_repeat_input(transport
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("task,editor,literal", [
+    ("点击任务栏的 sublime text, 然后在里面输入 test", "sublime text", "test"),
+    ("点击任务栏的 sublime text, 打开后输入 test", "sublime text", "test"),
+    ("请点击任务栏上的记事本图标，打开后输入：你好", "notepad", "你好"),
+    ('Click the VS Code icon on the taskbar, then type "Hello!"', "vscode", "Hello!"),
+    ("Click the taskbar Word button and type notes", "word", "notes"),
+    ("点击任务栏的 Sublime Text，然后输入 test 并保存", "", ""),
+    ("点击任务栏中的浏览器，打开后输入 test", "", "test"),
+    ("圈出任务栏上的 Sublime Text 图标", "", ""),
+])
+def test_explicit_taskbar_entry_is_narrow(task, editor, literal):
+    scope = TaskScope().restrict(task)
+    assert (scope.editor, scope.taskbar_editor, scope.literal) == (editor, bool(editor), literal)
+
+
+def test_settings_and_untitled_titles_are_scoped_to_the_document(tmp_path, monkeypatch):
+    from openskydive.client.documents import client_settings_visible, untitled_document
+
+    monkeypatch.setenv("OPENSKYDIVE_HOME", str(tmp_path))
+    assert client_settings_visible(f"{tmp_path / 'config.json'} • - Editor")
+    assert client_settings_visible(r"C:\Home\.OpenSkydive\CONFIG.JSON - Editor")
+    assert not client_settings_visible("D:/app/.openskydive/config.json.bak - Editor")
+    assert not client_settings_visible("config.json - unrelated project")
+    assert untitled_document("Untitled-1 - Visual Studio Code")
+    assert untitled_document("未命名 3 — Editor")
+    assert not untitled_document("untitled.txt - Sublime Text")
+    assert not untitled_document("untitled - D:/.openskydive/config.json - Editor")
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", [
+    "approve", "deny", "changed", "protected", "stop", "normal", "switch", "takeover", "nonempty", "other_tab",
+])
+def test_taskbar_entry_withholds_settings_and_checks_the_new_document(transport, case, monkeypatch):
+    async def scenario():
+        launch = {"type": "click", "x": 750, "y": 699, "label": "Sublime Text"}
+        plan = Script([launch], [{"type": "type", "text": "test"}], [DONE])
+        private = r"X:\private-fixture\.openskydive\config.json - Sublime Text (UNREGISTERED)"
+        editor = (52, 31)
+        shell = (99, 200)
+        title = "Desktop"
+        sequence = 1
+        recorder = Mock(step_count=0)
+        recorder.save_frame.side_effect = lambda step, jpeg: "fixture.jpg"
+        recorder.finish.return_value = "fixture"
+        monkeypatch.setattr("openskydive.agent.TrajectoryRecorder", Mock(return_value=recorder))
+        async with desktop(transport, plan, policy="balanced", record_trajectory=True,
+                           temporal_context=True, takeover_guard=True) as (engine, rt):
+            controls = assisted(engine, rt, native=True)
+            engine.settings.ui_settle = True
+            if case == "protected":
+                engine.settings.focus_guard_windows = "private-fixture"
+            rt.cursor_pos = lambda: (610, 710)
+            rt.physical_mouse_seq = lambda: sequence
+            rt.foreground_window_title = lambda: title
+            rt.metadata = lambda: {"mode": "real", "active_window": title}
+            rt.editor_window_role = lambda window, app: "editor" if window == editor else "other"
+            controls.keyboard_focus = lambda win: 40
+            controls.editor_focus = AsyncMock(return_value=EditorFocus(40, extent=(2, 0) if case == "nonempty" else None))
+            controls.taskbar = lambda: shell
+            controls.top_window.return_value = shell[0]
+            button = Control((55, 77), "Button", "Sublime Text - 1 running window", (574, 680, 636, 718), True)
+            controls._call = AsyncMock(return_value=ControlSnapshot(shell, rt.size, (button,)))
+            controls.observe.side_effect = lambda window, size: ControlSnapshot(window, size)
+            captured = []
+            approvals = []
+
+            async def capture():
+                captured.append(title)
+                return Image.new("RGB", rt.size, "blue" if title == "Desktop" else "white")
+
+            async def act(action, **kwargs):
+                nonlocal title
+                if action.type == "click":
+                    assert (action.x, action.y) == button.center
+                    controls.foreground.return_value = editor
+                    title = "untitled - Sublime Text" if case == "normal" else private
+                elif action.type == "key":
+                    assert action.keys == "ctrl+n" and title == private and kwargs["target_guard"]()
+                    title = "untitled - Sublime Text (UNREGISTERED)"
+                else:
+                    assert title.startswith("untitled") and kwargs["target_guard"]()
+                    title = "test • - Sublime Text"
+                    assert kwargs["target_guard"]()
+                return ActionResult()
+
+            async def answer(event):
+                nonlocal title, sequence
+                if (case == "other_tab" and event["type"] == "reobserve"
+                        and event["data"]["reason"] == "new_document_ready"):
+                    title = "untitled-2 - Sublime Text"
+                if event["type"] != "confirm_request":
+                    return
+                data = event["data"]
+                approvals.append(data["category"])
+                assert data["action"]["keys"] == "ctrl+n"
+                if case == "stop":
+                    await engine.stop()
+                    return
+                if case == "changed":
+                    title = "Unrelated document"
+                if case == "switch":
+                    controls.foreground.return_value = (53, editor[1])
+                if case == "takeover":
+                    sequence += 1
+                engine.resolve_confirmation(case != "deny", data["request_id"])
+
+            rt.capture = capture
+            rt.execute.side_effect = act
+            engine.broadcaster = answer
+            result = await asyncio.wait_for(
+                engine.run_task("点击任务栏的 sublime text, 然后在里面输入 test"), 5)
+            assert private not in captured
+            assert "private-fixture" not in str(result) + str(plan.requests) + str(recorder.mock_calls)
+            assert plan.requests[0].response_types == ("click", "ask")
+            assert approvals == ([] if case in {"protected", "normal"} else ["protected_document"])
+            controls.activate.assert_not_awaited()
+            if case in {"approve", "normal"}:
+                assert result["status"] == "done", result["events"][-4:]
+                assert [c.args[0].type for c in rt.execute.await_args_list] == (
+                    ["click", "key", "type"] if case == "approve" else ["click", "type"])
+                assert len(plan.requests) == recorder.save_frame.call_count == 3
+                assert plan.requests[1].prev_screen is None
+                assert plan.requests[1].response_types == ("type", "ask")
+                assert plan.requests[2].response_types == ("ask", "done")
+            elif case in {"other_tab", "nonempty"}:
+                assert result["status"] == "error" and rt.execute.await_count == 2
+                assert len(plan.requests) == recorder.save_frame.call_count == 1
+                assert any(e["data"].get("code") == "new_document_unconfirmed" for e in result["events"])
+                assert "untitled-2 - Sublime Text" not in captured
+            else:
+                assert result["status"] in {"stopped", "error"}
+                assert len(plan.requests) == recorder.save_frame.call_count == rt.execute.await_count == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("changed_during_capture", [False, True])
+def test_visible_settings_never_become_a_planning_or_recording_frame(transport, changed_during_capture):
+    async def scenario():
+        plan = Script([DONE])
+        async with desktop(transport, plan, vision_only=True) as (engine, rt):
+            assisted(engine, rt)
+            private = r"X:\private-fixture\.openskydive\config.json - Sublime Text"
+            title = "Desktop" if changed_during_capture else private
+            rt.foreground_window_title = lambda: title
+
+            async def capture():
+                nonlocal title
+                title = private
+                return Image.new("RGB", rt.size)
+
+            rt.capture = AsyncMock(side_effect=capture)
+            result = await asyncio.wait_for(engine.run_task("Describe the screen"), 3)
+            assert result["status"] == "error" and not plan.requests
+            assert rt.capture.await_count == int(changed_during_capture)
+            assert "private-fixture" not in str(result)
+            assert any(e["data"].get("code") == "protected_document" for e in result["events"])
+            rt.execute.assert_not_awaited()
+    asyncio.run(scenario())
+
+
 def test_small_visual_change_cannot_verify_text():
     before = Image.new("RGB", (3840, 2160))
     after = before.copy()

@@ -68,6 +68,7 @@ class TaskScope:
     literal: str = ""
     review_only: bool = False
     editor: str = ""
+    taskbar_editor: bool = False
 
     def restrict(self, user_text: str) -> TaskScope:
         if self.review_only:
@@ -81,12 +82,15 @@ class TaskScope:
             return TaskScope(read_only=True)
         if self.read_only:
             return self
-        editor, literal = editor_entry(user_text)
+        editor, literal = editor_entry(user_text, taskbar=True)
+        taskbar = bool(editor)
+        if not editor:
+            editor, literal = editor_entry(user_text)
         if not literal:
             literal = _single_argument(_LITERAL, user_text)
         select = not literal and bool(_single_argument(_SELECT, user_text))
         return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal,
-                       editor=editor or self.editor)
+                       editor=editor or self.editor, taskbar_editor=taskbar if editor else self.taskbar_editor)
 
     def expects_editor(self, action: Action) -> bool:
         """An activation hint can delay observation. It never grants input permission."""
@@ -141,6 +145,11 @@ class TaskScope:
             return (custom.rstrip() + "\nStop as soon as the requested item is selected or highlighted. "
                     "Selection is the only requested result. Do not open, delete, edit or share the selected item.").strip()
         if self.editor and self.literal:
+            if self.taskbar_editor:
+                return (custom.rstrip() + "\nOnly before activation, propose one click on the requested editor's "
+                        "primary taskbar button with the exact app name as its label. Do not use Search or a launcher. "
+                        "After activation inspect the editor. Never click the taskbar button again. "
+                        "Type the requested text once in an empty document. Ask if the destination is unclear.").strip()
             return (custom.rstrip() + "\nIf Windows Start or Search is open, type the editor name once in "
                     "the empty search box. Wait for the matching app result. Avoid recent files and pinned "
                     "suggestions. Do not use document shortcuts in Search. "

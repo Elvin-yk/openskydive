@@ -265,7 +265,7 @@ class WindowsControls:
         return ControlSnapshot(window, size, status=self.status)
 
     async def bind(self, snapshot: ControlSnapshot, action: Action, *,
-                   single_location: bool) -> tuple[ControlSnapshot, Action, Control | None]:
+                   single_location: bool, taskbar_editor: str = "") -> tuple[ControlSnapshot, Action, Control | None]:
         """Check the primary shell only for a named point, never as a desktop root."""
         named_point = (
             (action.label or action.text) and action.x is not None and action.y is not None
@@ -274,13 +274,15 @@ class WindowsControls:
         )
         shell = self.taskbar() if self.taskbar and named_point else None
         over_bar = bool(shell and self.top_window(action.x, action.y) == shell[0])
+        if taskbar_editor and (not over_bar or action.type != "click"):
+            raise TargetConflict("Expected a named click on the visible primary taskbar.")
         if not over_bar:
             refined, target = snapshot.bind(action)
             if target or not shell or not single_location or action.type != "annotate":
                 return snapshot, refined, target
 
-        # A single marker can be far from the icon. A click must already be
-        # over the taskbar and obey the usual distance and confirmation checks.
+        # A click must start on the taskbar. The snapshot owns the distance
+        # check and the narrow exception for a user-named editor.
         def unchanged():
             return self.foreground() == snapshot.window and self.taskbar() == shell
 
@@ -298,7 +300,7 @@ class WindowsControls:
                 raise TargetConflict("Cannot verify the taskbar button. Check the target before retrying.")
             return snapshot, action, None
         bar = replace(bar, window=snapshot.window, taskbar=shell)
-        refined, target = bar.bind(action)
+        refined, target = bar.bind(action, taskbar_editor=taskbar_editor)
         if target:
             return bar, refined, target
         if over_bar and action.type == "click" and bar.at(action.x, action.y):

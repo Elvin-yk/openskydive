@@ -119,6 +119,38 @@ def test_taskbar_does_not_authorize_ambiguous_distant_or_unrelated_clicks():
     asyncio.run(scenario())
 
 
+def test_explicit_taskbar_editor_needs_user_model_and_unique_shell_agreement():
+    async def scenario():
+        shell = (210, 88)
+        item = replace(SAVE, name="Sublime Text - 1 running window", box=(1792, 2070, 1876, 2154))
+        unrelated = replace(SAVE, name="Other", runtime_id=(3, 4), box=(2220, 2070, 2310, 2154))
+        bar = ControlSnapshot(shell, SCREEN.size, (item, unrelated))
+        controls = windows_uia.WindowsControls(lambda: SCREEN.window, Mock(return_value=shell[0]), lambda: shell)
+        controls._call = AsyncMock(return_value=bar)
+        point = Action("click", x=2269, y=2129, label="Sublime Text")
+        with pytest.raises(TargetConflict):
+            await controls.bind(SCREEN, point, single_location=False)
+        for x, y in [(2269, 2129), (1881, 2122)]:
+            snap, refined, target = await controls.bind(
+                SCREEN, replace(point, x=x, y=y), single_location=False, taskbar_editor="sublime text")
+            assert snap.taskbar == shell and target == item and (refined.x, refined.y) == (1834, 2112)
+        for view, proposal in [
+            (bar, replace(point, label="Other")),
+            (bar, replace(point, type="double_click")),
+            (replace(bar, status="partial"), point),
+            (replace(bar, items=(unrelated,)), point),
+            (replace(bar, items=(replace(item, enabled=False),)), point),
+            (replace(bar, items=(item, replace(item, name="Sublime", runtime_id=(40, 41)))), point),
+        ]:
+            controls._call = AsyncMock(return_value=view)
+            with pytest.raises(TargetConflict):
+                await controls.bind(SCREEN, proposal, single_location=False, taskbar_editor="sublime text")
+        controls.top_window.return_value = SCREEN.window[0]
+        with pytest.raises(TargetConflict):
+            await controls.bind(SCREEN, point, single_location=False, taskbar_editor="sublime text")
+    asyncio.run(scenario())
+
+
 def test_taskbar_candidates_never_use_native_activation():
     async def scenario():
         shell = (210, 88)

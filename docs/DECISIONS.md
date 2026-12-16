@@ -187,6 +187,23 @@ Compare first-marker hits, image bytes and time to first marker with the option 
 
 Give assisted A up to 500 ms from a successful search query, including the existing settling period, to observe a change from a one-control search surface. Only repeat local observations during that interval. Stop polling on a revision, takeover, timeout or changed surface. Deliver the latest observation normally when the budget expires. Do not infer that a larger tree proves a correct result. Compare time to the next proposal and model wait count on matched runs. Revert the delay if extra local captures outweigh the benefit.
 
+## D027 — 2026-12-16 — Bind explicit taskbar editor requests to a named shell button
+
+**Accepted.** Two single-entry commands explicitly named the editor on the taskbar. The parser lost the editor in both. One 4K proposal missed a previously observed center by about 435 pixels, beyond the 384-pixel horizontal correction limit.
+
+- For an assisted A click, use a semantic taskbar target only when the user explicitly requested that editor on the taskbar, the model proposes the same editor there, and the primary shell exposes exactly one complete, enabled match. Use its physical center even for a distant point on that taskbar. Retain normal distance limits otherwise. No fuzzy matching or blind pixel fallback on this path.
+- Use the existing per-turn metadata to request a click or question before activation and a literal or question for an eligible untitled document. Refresh the tool prompt when the stage changes. No control names or document contents are added to this field. Retain the existing coordinate conversions and protocol version.
+- Keep the pointer path, control and owner rechecks, permission, cancellation and post-activation checks. A missing or ambiguous target fails closed. Test localized wording, application aliases, unrelated proposals and disabled assistance. Revert this exception independently of other taskbar behavior. This narrows the distance rule in D019.
+
+## D028 — 2026-12-16 — Withhold visible client settings in A
+
+**Accepted.** A recorded run switched to an editor showing the client configuration. The former title guard blocked a new-document shortcut only after a frame was already used for inference. The model tried another menu route. A filename cannot establish which settings were visible.
+
+- Withhold recognized client configuration windows from A inference, trajectory capture and web preview. Discard pending and cached frames and omit sensitive titles from metadata and receipts. This is a foreground-title check. It cannot detect every editor layout, embedded view or background window.
+- For a single entry after a verified activation of Sublime Text or VS Code, offer one explicit confirmation to request a new untitled document. Never send a replacement action automatically. The local proposal goes through normal dispatch and risk checks. Reject it in Guide, vision-only mode, without assistance, on an extra protected title, on denial or on target change. CLI automatic approval cannot grant it.
+- Recheck the pinned window and require a stable untitled caption before fresh observation. Limit subsequent input to the requested literal in that destination. Custom [Sublime Text bindings](https://forum.sublimetext.com/t/default-language-for-new-blank-documents/51731) and [VS Code bindings](https://code.visualstudio.com/docs/reference/default-keybindings) can remap shortcuts. If evidence is missing, stop. Do not infer document contents from the caption.
+- No persisted options change. Decline the prompt to stop. Test no model or recording exposure on protected turns, takeover, rejection and stale focus. Roll back the optional new-document proposal separately while retaining the privacy stop.
+
 ## Decision template
 
 ```text

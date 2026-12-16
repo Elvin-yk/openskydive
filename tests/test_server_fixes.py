@@ -40,6 +40,44 @@ def test_hud_can_skip_cached_preview_and_subscribe_later(tmp_path):
     asyncio.run(main())
 
 
+def test_settings_preview_suppresses_cached_and_in_flight_frames(tmp_path):
+    async def main():
+        from PIL import Image
+
+        private = r"Z:\profile\.openskydive\config.json - Sublime Text"
+        title = "Safe"
+        captures = 0
+        rt = VirtualRuntime()
+        rt.mode = "real"
+        rt.foreground_window_title = lambda: title
+
+        async def capture():
+            nonlocal captures, title
+            captures += 1
+            if captures == 2:
+                title = private
+            return Image.new("RGB", rt.size)
+
+        rt.capture = capture
+        app, _, _ = make_app(tmp_path, runtime=rt)
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.get("/api/frame.jpg")).status == 200
+            title = private
+            assert (await client.get("/api/frame.jpg")).status == 403
+            assert captures == 1
+            title = "Safe"
+            assert (await client.get("/api/frame.jpg")).status == 403
+            async with client.ws_connect("/ws") as viewer:
+                assert (await viewer.receive_json(timeout=3))["type"] == "snapshot"
+                await asyncio.sleep(0.15)
+                await viewer.send_json({"type": "ping"})
+                assert (await viewer.receive_json(timeout=3))["type"] == "pong"
+                assert captures == 2
+                title = "Safe"
+                assert (await viewer.receive_json(timeout=3))["type"] == "frame"
+    asyncio.run(main())
+
+
 def test_rest_rejects_bad_json_shapes_and_invalid_ints(tmp_path):
     app, settings, runtime = make_app(tmp_path)
 

@@ -202,6 +202,60 @@ def test_structured_json_read_only_schema_and_edges():
     assert decoded["action"]["x"] == 0 and decoded["action"]["y"] == 799
 
 
+@pytest.mark.parametrize("stage,kind", [("taskbar", "click"), ("literal", "type")])
+def test_editor_stage_constrains_the_model_without_granting_permission(stage, kind):
+    ctx = PlanContext("Click the editor and type hello", 1, Image.new("RGB", (640, 480)), (640, 480),
+                      metadata={"entry_stage": stage})
+    prompt = build_system_prompt(ctx, normalized=True)
+    assert ctx.entry_instruction in prompt and f'"type":"{kind}"' in prompt and '"type":"ask"' in prompt
+    assert '"type":"key"' not in prompt and '"type":"done"' not in prompt
+    variants = _normalized_schema(ctx)["properties"]["action"]["anyOf"]
+    assert {k for v in variants for k in v["properties"]["type"]["enum"]} == {kind, "ask"}
+    tool = _desktop_tool(vision_only=False, response_types=ctx.response_types)["function"]
+    assert "read-only" not in tool["description"]
+    assert set(tool["parameters"]["properties"]["steps"]["items"]["properties"]["type"]["enum"]) == {kind, "ask"}
+    with pytest.raises(ProviderError):
+        _decode_normalized('{"action":{"type":"key","keys":"ctrl+n"}}', ctx)
+    ctx.metadata["read_only"] = True
+    assert kind not in ctx.response_types
+
+
+def test_editor_tools_refresh_the_step_and_reject_a_stale_click():
+    async def scenario():
+        payloads = []
+
+        async def handle(request):
+            payloads.append(await request.json())
+            click = {"type": "click", "x": 210, "y": 963, "label": "Sublime Text"}
+            call = {"type": "function", "id": "call", "index": 0,
+                    "function": {"name": "desktop", "arguments": json.dumps({"steps": [click]})}}
+            return web.json_response({"choices": [{"index": 0, "message": {"tool_calls": [call]}}]})
+
+        model = web.Application()
+        model.router.add_post("/v1/chat/completions", handle)
+        async with TestServer(model) as http:
+            client = OpenAICompatProvider(model="fake", base_url=str(http.make_url("/v1")), tool_calling=True)
+            ctx = PlanContext("Click the editor and type hello", 1, Image.new("RGB", (640, 480)), (640, 480),
+                              metadata={"entry_stage": "taskbar"})
+            try:
+                assert [chunk async for chunk in client.stream_raw(ctx)]
+                launch = ctx.entry_instruction
+                ctx.step = 2
+                ctx.history = [{"step": 1, "ok": True, "detail": "Activated the editor."}]
+                ctx.metadata["entry_stage"] = "literal"
+                with pytest.raises(ProviderError, match="single allowed action"):
+                    _ = [chunk async for chunk in client.stream_raw(ctx)]
+                assert launch in payloads[0]["messages"][0]["content"]
+                assert launch not in payloads[1]["messages"][0]["content"]
+                assert ctx.entry_instruction in payloads[1]["messages"][0]["content"]
+                structured = OpenAICompatProvider(model="fake", base_url=str(http.make_url("/v1")), json_format="norm1000")
+                assert "stop with done" not in str(structured._payload(ctx)["messages"])
+            finally:
+                await client.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_normalized_review_prompt_and_schema_exclude_more_input():
     ctx = PlanContext("Check the result", 2, Image.new("RGB", (640, 480)), (640, 480),
                       metadata={"read_only": True, "review_only": True, "text_submitted": True})
