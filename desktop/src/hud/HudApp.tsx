@@ -277,6 +277,7 @@ export function HudApp() {
     async (wav: Blob) => {
       if (!clientRef.current) return;
       const curSettings = settingsRef.current;
+      if (curSettings?.provider === "codex") return;
       const inGateway = Boolean(statusRef.current?.gateway_mode || curSettings?.gateway_url);
       setTranscribing(true);
       setVoiceHint("正在识别语音...");
@@ -285,6 +286,7 @@ export function HudApp() {
           language: curSettings?.voice_lang || "",
           model: curSettings?.effective_stt_model || curSettings?.stt_model || "whisper-1",
         });
+        if (settingsRef.current?.provider === "codex") return;
         if (!res.ok) {
           // If the connected gateway has no STT enabled (e.g. native-audio-only vLLM),
           // gracefully fall back to forwarding the raw PCM16 stream directly to the gateway.
@@ -392,6 +394,7 @@ export function HudApp() {
 
   const dispatchSpokenText = useCallback(
     (rawText: string) => {
+      if (settingsRef.current?.provider === "codex") return;
       const text = rawText.trim();
       if (!text || !clientRef.current) return;
       if (statusRef.current?.active && isVoiceStopCommand(text)) {
@@ -423,6 +426,10 @@ export function HudApp() {
   );
 
   const toggleVoice = useCallback(async () => {
+    if (settingsRef.current?.provider === "codex") {
+      showBriefToast("Codex CLI 暂只支持文字指令", 2400);
+      return;
+    }
     if (micOnRef.current) {
       const pipeline = audioRef.current;
       const streamAsr = streamAsrRef.current;
@@ -615,6 +622,21 @@ export function HudApp() {
       },
     });
   }, [dispatchSpokenText, enqueueRecordedWav, showBriefToast]);
+
+  const useCodex = settings?.provider === "codex";
+  useEffect(() => {
+    if (!useCodex || !micOn) return;
+    // Discard buffered audio when switching to a text-only connection.
+    sttQueueRef.current.length = 0;
+    audioRef.current?.stop();
+    streamAsrRef.current?.close();
+    audioRef.current = null;
+    streamAsrRef.current = null;
+    setMicOn(false);
+    setAudioLevel(0);
+    setVoiceHint("");
+    clientRef.current?.setVoiceState("idle");
+  }, [useCodex, micOn]);
 
   // Connect daemon + wire Electron shell events.
   useEffect(() => {
@@ -867,6 +889,7 @@ export function HudApp() {
     connected &&
     settings !== null &&
     !isGatewayMode &&
+    !useCodex &&
     !settings.has_api_key &&
     !isLocalUrl(settings.base_url || settings.effective_base_url || "");
 
@@ -914,7 +937,7 @@ export function HudApp() {
               ? `执行中 · 第 ${status.step || 1} 步`
               : isGatewayMode
                 ? gatewayHostLabel
-                : settings?.effective_model || settings?.model || "就绪";
+                : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : "就绪");
   const statusText = [
     status?.active && stateLabel,
     shareHud && "共享可见",
@@ -1116,8 +1139,8 @@ export function HudApp() {
               type="button"
               className={`mic-btn ${micOn ? "recording" : ""} ${transcribing ? "busy" : ""}`}
               onClick={() => void toggleVoice()}
-              disabled={!connected}
-              title={micOn ? "关闭自由说麦克风 (Ctrl+Shift+V)" : "开启实时自由说/随时打断 (Ctrl+Shift+V)"}
+              disabled={!connected || useCodex}
+              title={useCodex ? "Codex CLI 暂只支持文字指令" : micOn ? "关闭自由说麦克风 (Ctrl+Shift+V)" : "开启实时自由说/随时打断 (Ctrl+Shift+V)"}
             >
               <MicIcon size={16} />
             </button>

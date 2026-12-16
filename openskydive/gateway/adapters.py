@@ -534,6 +534,8 @@ class AdapterRegistry:
 
 def build_default_registry(settings: Settings, *, include_mock_fallback: bool = False) -> AdapterRegistry:
     """Create an :class:`AdapterRegistry` from server-side provider settings."""
+    if settings.provider == "codex":
+        raise ValueError("Codex CLI is a direct provider only. Choose a different gateway provider.")
     registry = AdapterRegistry()
 
     if settings.provider == "mock":

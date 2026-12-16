@@ -435,6 +435,11 @@ def create_app(
         assert body is not None
         default = settings.provider if settings.provider in choices and not engine.using_gateway else "openai"
         name = str(body.get("provider") or ("openai" if default == "mock" else default))
+        if name == "codex":
+            return web.json_response(
+                {"ok": False, "error": "Codex CLI uses its own login and does not expose an HTTP model list.", "models": []},
+                status=400,
+            )
         if name not in choices or name == "mock":
             return web.json_response({"ok": False, "error": "Unknown API protocol.", "models": []}, status=400)
         # Test the proposed destination, not a saved key on an arbitrary URL.
@@ -528,6 +533,10 @@ def create_app(
                 filename = "voice.ogg"
             elif "mpeg" in content_type.lower() or "mp3" in content_type.lower():
                 filename = "voice.mp3"
+
+        # Recheck the route after receiving the audio in case the user switched providers.
+        if not engine.using_gateway and settings.provider == "codex":
+            return web.json_response({"ok": False, "error": "Use text input with Codex CLI."}, status=400)
 
         # In Gateway mode without a dedicated client-side STT override, proxy
         # voice transcription to the gateway's /gateway/v1/audio/transcriptions
@@ -1043,7 +1052,8 @@ def create_app(
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ws/audio", ws_audio_handler)
     if embed_gateway:
-        gw_registry = build_default_registry(settings)
+        # The embedded gateway must not adopt a later switch to the user's Codex login.
+        gw_registry = build_default_registry(replace(settings))
         mount_gateway(app, GatewayServer(gw_registry, auth_tokens=gateway_auth_tokens))
     if WEB_DIR.exists():
         app.router.add_static("/static", str(WEB_DIR), name="static")

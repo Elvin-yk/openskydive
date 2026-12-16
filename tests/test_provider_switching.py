@@ -41,6 +41,43 @@ def test_cli_direct_override_clears_previous_route_and_keys(monkeypatch):
     assert {"mock", "sglang", "local-omni"}.isdisjoint(direct_providers())
 
 
+def test_codex_is_opt_in_and_uses_its_own_login(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "cloud")
+    assert Settings().provider == "openai"
+    assert direct_providers()["codex"]["label"] == "Codex CLI (ChatGPT)"
+    s = Settings(provider="openai", model="prior", api_key="old", gateway_url="localhost:8780", gateway_token="gw")
+    args = build_parser().parse_args(["run", "test", "--virtual", "--provider", "codex"])
+    _apply_overrides(s, args)
+    assert s.provider == "codex" and not s.gateway_url and not s.gateway_token
+    assert not any((s.effective_model, s.effective_base_url, s.effective_api_key, s.effective_stt_base_url))
+    s.update({"model": "optional", "api_key": "stale", "base_url": "https://example.invalid", "api_key_env": "OPENAI_API_KEY"})
+    assert s.effective_model == "optional" and not any((s.base_url, s.api_key, s.api_key_env))
+    with pytest.raises(ValueError, match="direct provider"):
+        build_default_registry(s)
+    s.update({"provider": "openai"})
+    assert s.effective_api_key == "cloud" and s.effective_model != "optional"
+
+
+def test_codex_avoids_http_model_probe_and_voice_upload(tmp_path, monkeypatch):
+    async def unexpected_request(**kwargs):
+        pytest.fail("Codex must not submit audio or HTTP model probes")
+
+    monkeypatch.setattr("openskydive.providers.catalog.probe_provider", unexpected_request)
+    monkeypatch.setattr("openskydive.providers.openai_compat.transcribe_openai_compat", unexpected_request)
+
+    async def scenario():
+        settings = Settings(provider="gemini", api_key="old", model="previous", stt_base_url="https://example.invalid")
+        async with TestClient(TestServer(_app(settings, tmp_path))) as client:
+            assert "codex" in await (await client.get("/api/providers")).json()
+            result = await (await client.put("/api/settings", json={"provider": "codex"})).json()
+            assert result["provider"] == "codex" and not result["has_api_key"] and not result["effective_model"]
+            for path, params in (("/api/provider/test", {"json": {}}), ("/api/audio/transcribe", {"data": b"test"})):
+                response = await client.post(path, **params)
+                assert response.status == 400 and "Codex" in (await response.json())["error"]
+
+    asyncio.run(scenario())
+
+
 def test_custom_http_credentials_do_not_enable_vendor_realtime():
     for name in ("openai", "gemini"):
         s = Settings(provider=name, base_url="https://model.example/v1", api_key="private")

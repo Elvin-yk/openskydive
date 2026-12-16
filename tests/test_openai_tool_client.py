@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
-from pathlib import Path
+from io import BytesIO
 from typing import Any
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from openskydive.actions import Action, parse_plans
-from openskydive.agent import AgentEngine
+from openskydive.actions import Action, parse_plans, rescale_action_to_screen
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 from openskydive.protocol import validate_norm1000_action
-from openskydive.providers.base import PlanContext
+from openskydive.providers.base import PlanContext, ProviderError, model_frame_size_for_context
+from openskydive.providers.desktop_stream import MAX_ARGUMENT_CHARS, DesktopCall
 from openskydive.providers.openai_compat import OpenAICompatProvider, probe_openai_compat
 from openskydive.server import create_app
 from openskydive.store import Store
@@ -24,6 +26,166 @@ from openskydive.store import Store
 
 def _sse(payload: dict[str, Any]) -> bytes:
     return f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+
+
+def _delta(fragment, *, name="desktop", **kwargs):
+    return {"index": 0, "function": {"name": name, "arguments": fragment}, **kwargs}
+
+
+def _tool_event(delta):
+    return _sse({"choices": [{"delta": {"tool_calls": [delta]}}]})
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_native_tool_emits_first_step_before_rest_of_response(interrupt):
+    async def scenario():
+        requests = []
+        release = asyncio.Event()
+
+        async def handle_chat(request):
+            body = await request.json()
+            requests.append(body)
+            if len(requests) > 1:
+                # Non-streaming JSON from a compatible endpoint still works.
+                call = _delta(json.dumps({"steps": [{"type": "done", "text": "Checked"}]}))
+                return web.json_response({"choices": [{"message": {"tool_calls": [call]}}]})
+
+            resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            await resp.write(_tool_event(_delta('{"ste', name="desk", id="call_first")))
+            await resp.write(_tool_event(_delta('ps":[{"type":"key","keys":"ctrl+l"}', name="top")))
+            # No closing bracket or finish event until the first action arrives.
+            await release.wait()
+            if not interrupt:
+                await resp.write(_tool_event(_delta(',{"type":"type","text":"2048"}]}', name="")))
+                await resp.write(_sse({"choices": [], "usage": {"total_tokens": 17}}))
+                await resp.write(b"data: [DONE]\n\n")
+            return resp
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handle_chat)
+        async with TestServer(app) as srv:
+            provider = OpenAICompatProvider(
+                model="stub", base_url=str(srv.make_url("/v1")), tool_calling=True, reuse_connections=True,
+            )
+            ctx = PlanContext("在地址栏输入2048", 1, Image.new("RGB", (400, 320)), (400, 320))
+            stream = provider.stream_raw(ctx)
+            try:
+                first = await asyncio.wait_for(anext(stream), timeout=5)
+                assert json.loads(first)["action"] == {"type": "key", "keys": "ctrl+l"}
+                if interrupt:
+                    await stream.aclose()
+                release.set()
+                if not interrupt:
+                    rest = [json.loads(chunk) async for chunk in stream]
+                    assert rest == [{"action": {"type": "type", "text": "2048"}}]
+                    assert provider.last_usage.total_tokens == 17
+                ctx.step = 2
+                ctx.corrections = ["现在检查当前页面"]
+                if interrupt:
+                    ctx.history.append({"describe": "press ctrl+l", "ok": False, "detail": "Wrong focus"})
+                result = [json.loads(chunk) async for chunk in provider.stream_raw(ctx)]
+                assert result[0]["action"]["type"] == "done"
+                assistant, feedback, user = requests[1]["messages"][-3:]
+                call = assistant["tool_calls"][0]
+                assert feedback["tool_call_id"] == call["id"] == "call_first"
+                assert len(json.loads(call["function"]["arguments"])["steps"]) == (1 if interrupt else 2)
+                if interrupt:
+                    assert "FAILED" in feedback["content"] and "Wrong focus" in feedback["content"]
+                else:
+                    assert "No execution receipt" in feedback["content"]
+                assert ctx.task in user["content"][0]["text"]
+                assert ctx.corrections[0] in user["content"][0]["text"]
+            finally:
+                release.set()
+                await stream.aclose()
+                await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_desktop_call_handles_every_boundary_in_escaped_json_once():
+    literal = 'A }"}\\], "steps":[{"type":"key","keys":"enter"}] 你好'
+    steps = [{"type": "type", "text": literal}, {"type": "click", "x": 1000, "y": 1000}]
+    args = json.dumps({"message": literal, "steps": steps})
+    call = DesktopCall(vision_only=False)
+    result = []
+    assert call.feed([_delta(None, type="function")]) == []
+    for ch in args:
+        result.extend(call.feed([_delta(ch, name=None, type=None)]))
+    call.finish()
+    assert result == steps
+    assert call.message == literal
+
+
+@pytest.mark.parametrize("arguments", [
+    '{"x":{"steps":[{"type":"done"}]}}',
+    '{"message":"steps","nested":[{"type":"done"}]}',
+    '{"steps":[{"type":"key","keys":"enter","type":"done"}]}',
+    '{"steps":[{"type":"done"}],"steps":[{"type":"done"}]}',
+    '{"steps":[{"type":"type","text":{"type":"done"}}]}',
+    '{"steps":[{"type":"click","x":true,"y":1}]}',
+    '{"steps":[{"type":"click","x":-1,"y":1}]}',
+    '{"steps":[{"type":"click","x":0,"y":1001}]}',
+    '{"steps":[{"type":"bogus"}]}',
+    '{"steps":[{"type":"key"}]}',
+    '{"steps":[{"type":"done"}',
+    '{"steps":[{"type":"done"}]}junk',
+    '{"steps":[]}',
+    json.dumps({"steps": [{"type": "key", "keys": "tab"}] * 9}),
+])
+def test_desktop_call_rejects_invalid_arguments(arguments):
+    with pytest.raises(ProviderError):
+        DesktopCall(vision_only=False).feed([_delta(arguments)], final=True)
+
+
+def test_desktop_call_rejects_ambiguous_calls_or_out_of_scope_actions():
+    valid = '{"steps":[{"type":"done"}]}'
+    for calls in (
+        [_delta(valid, name="send")],
+        [_delta(valid, index=1)],
+        [_delta(valid), _delta(valid)],
+        [_delta('{"steps":[{"type":"open_app","text":"Notes"}]}')],
+        [_delta('{"steps":[{"type":"done"},{"type":"done"}]}')],
+        [_delta(" " * (MAX_ARGUMENT_CHARS + 1))],
+    ):
+        with pytest.raises(ProviderError):
+            DesktopCall(vision_only=True).feed(calls, final=True)
+    call = DesktopCall(vision_only=False)
+    assert call.feed([_delta(valid, name="desk")]) == []
+    with pytest.raises(ProviderError):
+        call.feed([_delta("", name="other")])
+
+
+def test_native_tool_malformed_later_event_never_replays_delivered_step():
+    async def scenario():
+        requests = []
+
+        async def handle_chat(request):
+            requests.append(await request.json())
+            if "stream_options" in requests[-1]:
+                return web.json_response({"error": "stream_options unsupported"}, status=422)
+            prefix = _tool_event(_delta('{"steps":[{"type":"key","keys":"ctrl+l"},'))
+            damaged = b'data: {"choices":\n\n'
+            suffix = _tool_event(_delta('{"type":"key","keys":"enter"}]}', name=""))
+            return web.Response(content_type="text/event-stream", body=prefix + damaged + suffix)
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handle_chat)
+        async with TestServer(app) as srv:
+            provider = OpenAICompatProvider(model="stub", base_url=str(srv.make_url("/v1")), tool_calling=True)
+            ctx = PlanContext("Focus", 1, Image.new("RGB", (400, 320)), (400, 320))
+            try:
+                stream = provider.stream_raw(ctx)
+                assert json.loads(await anext(stream))["action"]["keys"] == "ctrl+l"
+                with pytest.raises(ProviderError, match="Invalid JSON"):
+                    await anext(stream)
+                assert len(requests) == 2
+                assert all("tools" in body for body in requests)
+            finally:
+                await provider.aclose()
+
+    asyncio.run(scenario())
 
 
 def test_openai_tool_calling_multiturn_norm1000_and_image_pruning(tmp_path):
@@ -121,15 +283,20 @@ def test_openai_tool_calling_multiturn_norm1000_and_image_pruning(tmp_path):
                 metadata={"mode": "real", "active_window": "Desktop"},
             )
             raw1 = "".join([c async for c in provider.stream_raw(ctx1)])
-            plans1 = parse_plans(raw1, 3840, 2160)
+            model_size = model_frame_size_for_context(ctx1)
+            image_url = recorded[0]["messages"][-1]["content"][-1]["image_url"]["url"]
+            assert Image.open(BytesIO(base64.b64decode(image_url.split(",")[1]))).size == model_size
+            plans1 = parse_plans(raw1, *model_size)
             assert len(plans1) == 2
             assert plans1[0].action.type == "open_app"
             assert plans1[0].action.text == "notes"
             assert plans1[1].action.type == "click"
-            # norm (500, 500) -> 4K center (~1920, ~1080)
-            assert abs((plans1[1].action.x or 0) - 1920) <= 2
-            assert abs((plans1[1].action.y or 0) - 1080) <= 2
+            # The common dispatcher scales from model pixels to desktop pixels once.
+            native = rescale_action_to_screen(plans1[1].action, model_size, ctx1.screen_size)
+            assert (native.x, native.y) == pytest.approx((1920, 1080), abs=2)
             assert recorded[0]["tools"][0]["function"]["name"] == "desktop"
+            assert "thought" not in recorded[0]["tools"][0]["function"]["parameters"]["properties"]
+            assert provider.last_usage.total_tokens == 535
 
             # Turn 2: verify tool result is sent and Turn 1's base64 image was pruned!
             ctx2 = PlanContext(
@@ -155,6 +322,9 @@ def test_openai_tool_calling_multiturn_norm1000_and_image_pruning(tmp_path):
             assert not any(p.get("type") == "image_url" for p in msgs2[1]["content"])
             assert any(p.get("type") == "image_url" for p in msgs2[4]["content"])
             assert "Active window: Notes" in msgs2[4]["content"][0]["text"]
+            assert "Task: Open notes and click center" in msgs2[4]["content"][0]["text"]
+            assert "Launched Notes" in msgs2[3]["content"]
+            assert provider.last_usage.total_tokens == 432
             await provider.aclose()
 
     asyncio.run(scenario())

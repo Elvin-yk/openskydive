@@ -672,6 +672,11 @@ class RealRuntime(Runtime):
                     self._mouse_hook = hook
         return int(hook.seq) if hook.active else 0
 
+    def foreground_window_id(self) -> int | None:
+        if IS_WIN:
+            return int(_user32.GetForegroundWindow() or 0)
+        return None
+
     def foreground_window_title(self) -> str:
         if IS_WIN:
             try:

@@ -22,6 +22,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "OPENAI_API_KEY",
         "label": "OpenAI-compatible",
     },
+    "codex": {
+        "model": "",
+        "base_url": "",
+        "api_key_env": "",
+        "label": "Codex CLI (ChatGPT)",
+    },
     "anthropic": {
         "model": "claude-sonnet-4-5",
         "base_url": "https://api.anthropic.com",
@@ -67,7 +73,7 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
 }
 
 # Local model adapters are constructed on the gateway, never in the client.
-DIRECT_PROVIDERS = ("openai", "anthropic", "gemini", "deepseek", "mock")
+DIRECT_PROVIDERS = ("openai", "codex", "anthropic", "gemini", "deepseek", "mock")
 
 
 def direct_providers(*, virtual: bool = False) -> dict[str, dict[str, str]]:
@@ -252,6 +258,9 @@ class Settings:
     def normalize(self) -> None:
         if not isinstance(self.provider, str) or self.provider not in PROVIDER_DEFAULTS:
             self.provider = "openai"
+        if self.provider == "codex":
+            # Codex owns its own login. Never inherit a previous HTTP endpoint or key.
+            self.base_url = self.api_key = self.api_key_env = ""
         if not isinstance(self.policy, str) or self.policy not in POLICIES:
             self.policy = "balanced"
         self.fps = max(1, min(30, _safe_int(self.fps or 4, 4)))
@@ -355,10 +364,14 @@ class Settings:
 
     @property
     def effective_stt_base_url(self) -> str:
+        if self.provider == "codex" and not self.stt_base_url:
+            return ""
         return (self.stt_base_url or self.effective_base_url or "https://api.openai.com/v1").strip().rstrip("/")
 
     @property
     def effective_stt_api_key(self) -> str:
+        if not self.effective_stt_base_url:
+            return ""
         if self.stt_api_key.strip():
             return self.stt_api_key.strip()
         return self.effective_api_key if self.effective_stt_base_url == self.effective_base_url else ""

@@ -314,6 +314,8 @@ def summarize_json_objects(text: str) -> list[str]:
 class Provider(ABC):
     name: str = "provider"
     streaming: bool = True
+    # Re-observe before following a window change or accepting completion.
+    verify_actions: bool = False
 
     def __init__(self) -> None:
         self.last_usage = Usage()

@@ -73,6 +73,10 @@ class Runtime(ABC):
         """Monotonic counter bumped only by physical (non-injected) mouse events."""
         return 0
 
+    def foreground_window_id(self) -> int | None:
+        """Opaque local input target for detecting focus changes during inference."""
+        return None
+
     def foreground_window_title(self) -> str:
         """Title of the currently focused OS window, if observable."""
         return str(self.metadata().get("active_window") or "")

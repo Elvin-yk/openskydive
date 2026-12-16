@@ -420,6 +420,9 @@ function renderStatus() {
     const pd = (settings.provider_defaults || {})[settings.provider] || {};
     $("provider-label").textContent = pd.label || settings.provider;
     $("model-label").textContent = st.model || settings.effective_model || settings.model || "—";
+    const codex = settings.provider === "codex";
+    if (codex && state.voice.listening) stopVoice();
+    $("task-mic").disabled = $("voice-toggle-btn").disabled = codex;
     const pol = settings.policy || "balanced";
     $("policy-desc").textContent = POLICIES[pol] || "";
     document.querySelectorAll("#policy-seg button").forEach((b) => b.classList.toggle("active", b.dataset.policy === pol));
@@ -633,13 +636,17 @@ function buildProviderOptions() {
 function updateConnection() {
   const gateway = $("set-connection").value === "gateway";
   const provider = $("set-provider").value;
-  const api = !gateway && provider && provider !== "mock";
+  const codex = provider === "codex";
+  const hasModel = !gateway && provider && provider !== "mock";
+  const routes = {
+    gateway, direct: !gateway, tier: !gateway && !codex,
+    "model-id": hasModel, model: hasModel && !codex,
+  };
   for (const el of document.querySelectorAll("[data-route]")) {
-    const visible = el.dataset.route === "model" ? api : (el.dataset.route === "gateway") === gateway;
-    el.classList.toggle("hidden", !visible);
+    el.classList.toggle("hidden", !routes[el.dataset.route]);
   }
   const d = directChoices[provider] || {};
-  $("set-model").placeholder = d.model || "model ID";
+  $("set-model").placeholder = codex ? "optional · Codex default" : d.model || "model ID";
   $("set-base-url").placeholder = d.base_url || "server URL";
   const base = ($("set-base-url").value.trim() || d.base_url || "").replace(/\/+$/, "");
   $("set-api-key-env").placeholder = base === d.base_url ? d.api_key_env : "optional";
@@ -652,6 +659,10 @@ function updateConnection() {
     status.textContent = "Save to restore your previous direct settings, or select a new protocol.";
   } else if (provider === "mock") {
     status.textContent = "Virtual demo only. No model or network required.";
+  } else if (codex) {
+    status.textContent = "Sign in locally with codex login. Tasks and screenshots go to the cloud. " +
+      "Codex suggests actions and OpenSkydive applies your safety policy. Text input only. " +
+      "Switching clears the previous direct API key.";
   } else if (saved) {
     status.textContent = s.api_key_source.startsWith("env:") ? "Using " + s.api_key_source.slice(4)
       : "An API key is configured for this endpoint.";
@@ -891,6 +902,7 @@ async function toggleVoice() {
 
 async function startVoice() {
   if (state.voice.listening) return;
+  if (state.settings?.provider === "codex") return toast("Use text input with Codex CLI.", "warn");
   state.voice.listening = true;
   state.voice.interim = "";
   state.voice.final = "";
@@ -902,6 +914,10 @@ async function startVoice() {
   try {
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioContext) {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      if (!state.voice.listening) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const ctx = new AudioContext({ sampleRate: 16000 });
       const src = ctx.createMediaStreamSource(stream);
       const processor = ctx.createScriptProcessor(2048, 1, 1);
@@ -926,6 +942,7 @@ async function startVoice() {
     console.warn("mic stream unavailable", err);
   }
   // 2) Browser speech recognition for command transcripts (Chrome/Edge).
+  if (!state.voice.listening) return;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (SR) {
     const rec = new SR();
@@ -933,6 +950,7 @@ async function startVoice() {
     rec.interimResults = true;
     rec.lang = (state.settings && state.settings.voice_lang) || navigator.language || "en-US";
     rec.onresult = (ev) => {
+      if (state.settings?.provider === "codex") return;
       let interim = "", final = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const r = ev.results[i];

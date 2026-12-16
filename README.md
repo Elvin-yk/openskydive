@@ -51,6 +51,34 @@ uses a [separate GPU process](docs/QWEN_STREAM.md). A successful model list
 request only confirms connectivity. The selected model must accept images.
 The demo discards connection changes on exit.
 
+### Use a signed-in Codex CLI
+
+Install a recent [Codex CLI](https://developers.openai.com/codex/cli/) on the
+client machine. Run `codex login` with ChatGPT, then check `codex login status`
+in the environment that starts OpenSkydive. Try a task on synthetic pixels first.
+
+```sh
+python -m openskydive run "Open Notes and type hello" --virtual --vision-only --provider codex
+```
+
+In the orb, select **网关与模型 → 直连模型 → Codex CLI (ChatGPT)**. Leave
+the model ID empty for the CLI default or specify an image-capable model
+available to your account. Saving a provider switch clears the previous direct
+HTTP key. Text tasks only. Codex is unavailable as a shared gateway.
+
+Each observation starts a read-only, ephemeral `codex exec` process. Images
+are written to a temporary directory that is removed when the call ends.
+The CLI uses your account and sends the task, context and screenshots to
+the cloud. OpenSkydive validates the returned plan and applies your local
+approval policy. Allow for CLI startup and inference latency on every turn.
+
+For lower first-action latency, a direct OpenAI-compatible vision endpoint
+can stream individual `desktop` steps as they become complete. Predictable
+shortcuts and typing can share a turn. Failed input drops the remaining batch.
+Both planners require a fresh observation after an app launch and before
+accepting a completion claim following an action. Pixel-only mode keeps one
+action per observation.
+
 The orb opens in the lower-right corner of the primary display. In a remote
 session, quit the existing tray app and use `start:remote` if the orb is
 invisible. This exposes task text and approvals to screen capture, including
@@ -80,6 +108,11 @@ session history can persist on disk. Prefer environment variables for secrets.
 如果切换了显示器，可在托盘右键菜单选择「将悬浮球移回主屏右下角」。设置窗口保持独立的捕获保护。
 需要验证系统快捷执行时，关闭纯视觉并启用本地快指令。
 `start:demo` 使用内置脚本，不能用它衡量模型正确率。
+
+本机已安装并登录 Codex CLI 时，可在「网关与模型 → 直连模型」选择
+「Codex CLI (ChatGPT)」，模型 ID 可留空。只支持文字指令。任务、截图和上下文会发给云端，
+消耗当前账号额度。每轮会临时写入截图，调用结束时清理。切换后会清除原直连接口的密钥。
+例如，在空白浏览器窗口试试「在地址栏输入 2048，不要回车」。关闭本地快指令可单独测试模型规划。
 
 ### Compare the same model across screens
 

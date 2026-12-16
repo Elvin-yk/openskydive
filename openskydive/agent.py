@@ -8,8 +8,8 @@ Design highlights
   monitor) with human confirmation for sensitive actions.
 * Mid-task user corrections, ask/user-input pauses, stop + Esc×2, and
   mouse-takeover pause detection for real desktops.
-* Everything is persisted as a structured event audit trail; frames/audio are
-  never written to disk.
+* Structured event audit trail, optional trajectory recording and task-scoped
+  temporary images for CLI planners.
 """
 
 from __future__ import annotations
@@ -145,6 +145,7 @@ class AgentEngine:
         self._max_pending_audio_bytes = 16000 * 2 * 6
         # L1 post-action settle cache & loop-guard state (real desktop).
         self._pending_frame: Any = None
+        self._observed_window: int | None = None
         self._pre_action_frame: Any = None
         self._last_screen_changed: bool | None = None
         self._last_settle_analysis: Any = None
@@ -250,6 +251,7 @@ class AgentEngine:
         self._last_frame_rel = None
         self._prev_frame_rel = None
         self._pending_frame = None
+        self._observed_window = None
         self._pre_action_frame = None
         self._last_screen_changed = None
         self._last_settle_analysis = None
@@ -298,7 +300,7 @@ class AgentEngine:
             self._safety = TwoTierSafety(
                 SafetyPolicy(self.settings.policy, vision_only=self.settings.vision_only),
                 monitor_provider=monitor,
-                mode=self.settings.monitor if self._provider.name != "mock" else "off",
+                mode=self.settings.monitor if monitor is not None and self._provider.name != "mock" else "off",
             )
             store_provider = self._provider.name
             store_model = self.settings.effective_model
@@ -355,7 +357,7 @@ class AgentEngine:
                 timeout=8.0,
                 reuse_connections=True,
             )
-        if self._provider_override is not None:
+        if self._provider_override is not None or self.settings.provider == "codex":
             return None
         try:
             provider = create_provider(self.settings)
@@ -546,10 +548,12 @@ class AgentEngine:
         return self.settings.local_fast_commands and not self.settings.vision_only
 
     def _get_grounder(self) -> GroundingRefiner:
+        use_codex = self.settings.provider == "codex" and not self.using_gateway
+        base_url = "" if use_codex else self.settings.grounder_base_url
         if (
             self._grounder is None
             or self._grounder.anchor_enabled != (self.settings.grounding_anchor and not self.settings.vision_only)
-            or self._grounder.base_url != self.settings.grounder_base_url
+            or self._grounder.base_url != base_url
             or self._grounder.model != self.settings.grounder_model
             or self._grounder.zoom_crop != bool(self.settings.grounder_zoom_crop)
             or self._grounder.offload_embeddings != bool(self.settings.grounder_offload_embeddings)
@@ -557,9 +561,9 @@ class AgentEngine:
         ):
             self._grounder = GroundingRefiner(
                 anchor_enabled=(self.settings.grounding_anchor and not self.settings.vision_only),
-                base_url=self.settings.grounder_base_url,
+                base_url=base_url,
                 model=self.settings.grounder_model,
-                api_key=self.settings.effective_grounder_api_key,
+                api_key="" if use_codex else self.settings.effective_grounder_api_key,
                 zoom_crop=bool(self.settings.grounder_zoom_crop),
                 offload_embeddings=bool(self.settings.grounder_offload_embeddings),
                 prefill_graph=bool(self.settings.grounder_prefill_graph),
@@ -1257,6 +1261,8 @@ class AgentEngine:
                 )
                 return "error"
             step_before_turn = session.step
+            if self.runtime.mode == "real" and self.settings.focus_guard:
+                self._observed_window = self.runtime.foreground_window_id()
             frame = await self._capture_observation()
             frame_seq_local += 1
             self._prev_frame_rel = self._last_frame_rel
@@ -1332,7 +1338,10 @@ class AgentEngine:
                 if actual.get("fallback") or actual.get("used_tier") != tier_info.get("tier"):
                     self.last_tier = actual
                     await self._emit("tier_result", actual)
-            if (outcome == "continue" or (self.settings.vision_only and outcome == "replan")) and session.step > step_before_turn:
+            observe_replan = outcome == "replan" and (
+                self.settings.vision_only or getattr(provider, "verify_actions", False)
+            )
+            if (outcome == "continue" or observe_replan) and session.step > step_before_turn:
                 await self._settle_observation(session)
             if outcome in {"done", "stopped", "error"}:
                 return outcome
@@ -1463,6 +1472,9 @@ class AgentEngine:
             for obj_text in objects:
                 for p in self._parse_objects(obj_text, ctx):
                     outcome = await self._handle_plan(session, ctx, p)
+                    if outcome == "takeover":
+                        await self._wait_for_mouse_idle(session, self._safe_cursor_pos() or (0, 0))
+                        return "replan"
                     if outcome in {"done", "stopped", "replan", "safety_denied"}:
                         return "replan" if outcome == "safety_denied" else outcome
             return "continue"
@@ -1752,9 +1764,20 @@ class AgentEngine:
         # A single model response or gateway turn can contain multiple plans.
         if self._interrupted(session, ctx) or session.step >= self.settings.max_steps:
             return "replan"
-        if self.settings.vision_only and ctx is not None and session.step >= ctx.step:
-            return "replan"
         action = plan.action
+        if ctx is not None and session.step >= ctx.step:
+            if self.settings.vision_only:
+                return "replan"
+            if getattr(self._provider, "verify_actions", False):
+                # The screenshot predates this batch. A completion claim or
+                # another action after a window change needs a fresh observation.
+                previous = session.history[-1].get("action", {}) if session.history else {}
+                if (
+                    action.type == "done"
+                    or previous.get("type") in {"open_app", "wait"}
+                    or previous.get("keys") in {"enter", "return", "alt+tab", "cmd+tab", "win", "cmd+space"}
+                ):
+                    return "replan"
         canonical_action = norm_action
         if canonical_action is None:
             try:
@@ -2094,6 +2117,16 @@ class AgentEngine:
                         )
                         break
 
+        # A slow response, a preceding click or the confirmation UI may have
+        # changed the input target. Keep native handles local, even in pixel-only mode.
+        if (
+            ctx is not None and self._observed_window is not None
+            and getattr(self._provider, "verify_actions", False)
+            and action.type in {"type", "key", "click", "double_click", "right_click", "drag", "scroll"}
+            and self.runtime.foreground_window_id() != self._observed_window
+        ):
+            focus_blocked_detail = "Foreground window changed since capture. Inspect the new screen before acting."
+
         # ---- Execute ------------------------------------------------------
         started = time.perf_counter()
         if focus_blocked_detail is not None:
@@ -2189,6 +2222,9 @@ class AgentEngine:
             return "replan"
         if result.cancelled:
             return "stopped"
+        if ctx is not None and not result.ok:
+            # No later input in this batch can assume the failed action took effect.
+            return "replan"
         if self.settings.step_delay_ms > 0 and not (self.settings.ui_settle and self.runtime.mode == "real"):
             if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session, ctx)):
                 return "replan"
@@ -2290,6 +2326,7 @@ class AgentEngine:
         or submits new guidance (``session.corrections``), or stops on cancel.
         """
         self._ownership = "user"
+        guidance_at_pause = len(session.corrections)
         self._resume_event.clear()
         self.state = "paused"
         await self._emit(
@@ -2338,7 +2375,7 @@ class AgentEngine:
 
             # When the user sends explicit new guidance while paused, wait briefly
             # for their hand to settle so we don't yank the mouse on Enter, then resume.
-            if session.corrections and time.monotonic() - settled_since >= 0.35 and not self._cancel.is_set():
+            if len(session.corrections) > guidance_at_pause and time.monotonic() - settled_since >= 0.35 and not self._cancel.is_set():
                 self._cursor_baseline = current or pos
                 self._phys_mouse_seq = self._safe_physical_mouse_seq()
                 self._ownership = "agent"

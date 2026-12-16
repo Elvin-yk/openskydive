@@ -221,6 +221,12 @@ class TieredProvider(Provider):
         return self.l3.name
 
     @property
+    def verify_actions(self) -> bool:
+        used_local = self.last_decision and self.last_decision.get("used_tier") == "L2"
+        active = self.l2 if used_local and self.l2 is not None else self.l3
+        return getattr(active, "verify_actions", False)
+
+    @property
     def l2_available(self) -> bool:
         return self.l2 is not None
 

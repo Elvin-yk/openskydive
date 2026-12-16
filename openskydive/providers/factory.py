@@ -39,6 +39,13 @@ def _create_external(settings: Settings) -> Provider:
 
 def create_provider(settings: Settings) -> Provider:
     """Build the L3 external provider and optional L2 local provider, wrapped in TieredProvider."""
+    if settings.provider == "codex":
+        # A separate opt-in connection. Never route these screenshots through
+        # an HTTP fallback or a local tier from a previous configuration.
+        from .codex import CodexProvider
+
+        return CodexProvider(model=settings.effective_model)
+
     # Local import avoids a circular import when openskydive.tiers is imported first.
     from ..tiers import TierPolicy, TieredProvider
 

@@ -181,7 +181,7 @@
           <label class="field span-2">
             <span>Connection</span>
             <select id="set-connection">
-              <option value="direct">Direct API · cloud or local vision model</option>
+              <option value="direct">Direct API or Codex CLI</option>
               <option value="gateway">OpenSkydive gateway · team or local inference</option>
             </select>
           </label>
@@ -211,10 +211,10 @@
           </label>
           <div class="field span-2" id="gateway-status" data-route="gateway" role="status"></div>
           <label class="field" data-route="direct">
-            <span>API protocol</span>
+            <span>Model provider</span>
             <select id="set-provider"></select>
           </label>
-          <label class="field" data-route="model">
+          <label class="field" data-route="model-id">
             <span>Vision model ID</span>
             <input id="set-model" type="text" list="model-list" placeholder="provider default" autocomplete="off">
             <datalist id="model-list"></datalist>
@@ -271,7 +271,7 @@
             <span>Max steps</span>
             <input id="set-max-steps" type="number" min="1" max="200" step="1">
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tier">
             <span>Latency tier mode</span>
             <select id="set-tier-mode">
               <option value="auto">Auto — L1 gate + L2 local + L3 escalate</option>
@@ -280,19 +280,19 @@
               <option value="L3">L3 — external large model only</option>
             </select>
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tier">
             <span>L2 latency budget (ms)</span>
             <input id="set-tier-budget" type="number" min="50" max="60000" step="50">
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tier">
             <span>L2 base URL (local OpenAI-compatible)</span>
             <input id="set-l2-url" type="text" placeholder="http://127.0.0.1:8000/v1">
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tier">
             <span>L2 model</span>
             <input id="set-l2-model" type="text" placeholder="local-omni">
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tier">
             <span>L2 action format</span>
             <select id="set-l2-format">
               <option value="compact">Compact DSL (fastest)</option>

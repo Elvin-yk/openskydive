@@ -67,6 +67,7 @@ export function SettingsApp() {
   const [saveMsg, setSaveMsg] = useState("");
   const [saveErr, setSaveErr] = useState(false);
 
+  const useCodex = !useGateway && provider === "codex";
   const sameApi = provider === settings?.provider && baseUrl.trim().replace(/\/+$/, "") === settings.effective_base_url;
   const savedApiKey = sameApi && settings?.has_api_key;
   const savedToken = settings?.gateway_url === gatewayUrl.trim() && settings?.has_gateway_token;
@@ -251,13 +252,15 @@ export function SettingsApp() {
       if (realtime || (useGateway && gatewayProfile === "step")) patch.temporal_context = realtime;
       if (!useGateway && provider) {
         patch.provider = provider;
-        patch.base_url = baseUrl.trim();
         patch.model = model.trim();
-        if (apiKey.trim()) patch.api_key = apiKey.trim();
+        if (!useCodex) {
+          patch.base_url = baseUrl.trim();
+          if (apiKey.trim()) patch.api_key = apiKey.trim();
+        }
       } else if (useGateway && gatewayToken.trim()) {
         patch.gateway_token = gatewayToken.trim();
       }
-      if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
+      if (!useCodex && sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
 
       const res = await fetch(`${daemonHttp}/api/settings`, {
         method: "PUT",
@@ -368,7 +371,7 @@ export function SettingsApp() {
                       className={`st-btn ${!useGateway ? "primary" : "secondary"}`}
                       onClick={() => setUseGateway(false)}
                     >
-                      直连大模型 API
+                      直连模型
                     </button>
                   </div>
 
@@ -443,7 +446,7 @@ export function SettingsApp() {
                   ) : (
                     <>
                       <div className="st-field">
-                        <label>直连接口协议</label>
+                        <label>模型后端</label>
                         <select value={provider} disabled={testing} onChange={(e) => chooseProvider(e.target.value)}>
                           {settings?.gateway_url && <option value="">恢复上次直连配置</option>}
                           {Object.entries(protocols).map(([key, p]) => (
@@ -455,6 +458,17 @@ export function SettingsApp() {
                         <p className="st-desc">保存后恢复本机的直连配置，或选择接口协议重新配置。</p>
                       ) : provider === "mock" ? (
                         <p className="st-desc">仅供虚拟桌面演示，无需 API Key。</p>
+                      ) : useCodex ? (
+                        <>
+                          <p className="st-desc">
+                            请先在本机运行 <code>codex login</code> 登录 ChatGPT。任务和截图会发送到云端。
+                            Codex 只返回动作建议，OpenSkydive 按当前安全策略执行。切换后会清除之前的直连密钥。
+                          </p>
+                          <div className="st-field">
+                            <label>模型 ID（可选）</label>
+                            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="使用 Codex 默认模型" />
+                          </div>
+                        </>
                       ) : (<>
                       <p className="st-desc">
                         请选支持截图输入的视觉模型。更换协议或接口地址会清除原密钥。下方预设均使用 OpenAI 兼容接口。
@@ -540,7 +554,13 @@ export function SettingsApp() {
                 </section>
               )}
 
-              {tab === "voice" && (
+              {tab === "voice" && useCodex && (
+                <section className="st-section">
+                  <h2>语音输入</h2>
+                  <p className="st-desc">Codex CLI 暂只支持文字指令，请在悬浮球中输入任务。</p>
+                </section>
+              )}
+              {tab === "voice" && !useCodex && (
                 <section className="st-section">
                   <h2>语音输入（OpenAI Whisper 兼容）</h2>
                   <p className="st-desc">

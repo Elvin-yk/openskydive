@@ -20,7 +20,7 @@ from .store import Store
 
 def _add_common_provider_args(p: argparse.ArgumentParser, *, gateway: bool = False) -> None:
     choices = tuple(PROVIDER_DEFAULTS) if gateway else DIRECT_PROVIDERS
-    p.add_argument("--provider", choices=choices, help="Model provider (local model adapters require a gateway)")
+    p.add_argument("--provider", choices=choices, help="Model provider (Codex CLI is direct only, local GPU models require a gateway)")
     p.add_argument("--model", help="Model name (overrides saved settings for this run)")
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
     p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
@@ -319,11 +319,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"  provider        : {settings.provider} ({settings.defaults.get('label', '')})")
     print(f"  model           : {settings.effective_model}")
     print(f"  base url        : {settings.effective_base_url or '(none)'}")
-    env = settings.effective_api_key_env
-    key_ok = bool(settings.effective_api_key)
-    print(f"  api key         : {'configured' if key_ok else 'MISSING'}" + (f" (from env {env})" if env and os.environ.get(env) else ""))
-    if not key_ok and settings.provider != "mock":
-        print(f"  hint            : export {env or 'OPENAI_API_KEY'}=... or paste a key in the web console Settings")
+    if settings.provider == "codex":
+        print("  account         : check with `codex login status`")
+    else:
+        env = settings.effective_api_key_env
+        key_ok = bool(settings.effective_api_key)
+        print(f"  api key         : {'configured' if key_ok else 'MISSING'}" + (f" (from env {env})" if env and os.environ.get(env) else ""))
+        if not key_ok and settings.provider != "mock":
+            print(f"  hint            : export {env or 'OPENAI_API_KEY'}=... or paste a key in the web console Settings")
     print("\nSafety:")
     print(f"  policy          : {settings.policy}")
     print(f"  reasoning monitor: {settings.monitor}")
@@ -382,6 +385,9 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
+    if settings.provider == "codex":
+        print("Codex CLI is direct only. Start a client with --provider codex or choose a different gateway provider.", file=sys.stderr)
+        return 2
     if getattr(args, "l2_model", None):
         settings.l2_model = args.l2_model.strip()
     if getattr(args, "l2_format", None):
@@ -520,7 +526,11 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     settings.normalize()
 
     embedded = bool(getattr(args, "embedded_gateway", False))
-    gw_url = (getattr(args, "gateway_url", "") or os.environ.get("OPENSKYDIVE_GATEWAY_URL") or "").strip()
+    if embedded and settings.provider == "codex":
+        print("Codex CLI is direct only. Omit --embedded-gateway.", file=sys.stderr)
+        return 2
+    env_gateway = "" if args.provider == "codex" else os.environ.get("OPENSKYDIVE_GATEWAY_URL")
+    gw_url = (getattr(args, "gateway_url", "") or env_gateway or "").strip()
     if not gw_url and embedded:
         gw_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
     if gw_url:
