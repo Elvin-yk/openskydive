@@ -56,7 +56,7 @@ class ProbeRuntime:
         self.frames.append((jpeg, b""))
         return True
 
-    def prefill_media(self, state, jpeg, pcm, previous, *, visual=None, speech=None):
+    def prefill_media(self, state, jpeg, pcm, previous, *, visual=None, speech=None, prior=None):
         self.prefilling.set()
         if self.fail:
             raise RuntimeError("unavailable")

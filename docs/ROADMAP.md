@@ -18,7 +18,7 @@ Both A presets share one desktop task loop and have been tested on a virtual des
 
 - **Implemented.** Desktop and gateway negotiate a persistent media session before a task exists. Local Omni runs growing speech prefixes and changed images, with a single pinned proposal per observation. An independent streaming recognizer can supply final text while the visual session stays open. Both drivers use the same execution controller. Legacy task-bound Realtime connections remain available.
 - **Verified.** [Contract tests](../tests/test_continuous.py) exercise interruption, duplicate and missing samples, stale actions, permission checks, target changes, media shutdown, and recognition without raw policy audio. [Local replays](EVALUATION.md) compare whole clips, delayed PCM, live speech and streaming ASR. A correct transport can still produce a wrong target or premature completion.
-- **Open.** Improve grounding, measure interruption-to-stop on target devices and test multiple simultaneous sessions. Investigate early localization, explicit preview withdrawal, context growth, asymmetric language coverage and GPU scheduling. Native prefix refresh still re-encodes speech. Real input requires a complete goal and all client checks. Roll back by selecting A.
+- **Open.** Improve grounding, measure interruption-to-stop on target devices and test multiple simultaneous sessions. Investigate early localization, explicit preview withdrawal, context growth, asymmetric language coverage and GPU scheduling. Native prefix refresh still recomputes incomplete or changed attention windows. Real input requires a complete goal and all client checks. Roll back by selecting A.
 
 ## M3 — Independent verification and handoff
 

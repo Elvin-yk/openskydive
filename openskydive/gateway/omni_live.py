@@ -1,8 +1,8 @@
 """Bounded, speculative multimodal prefill for a single local Omni session.
 
-The Thinker audio tower uses noncausal attention. Refresh the complete available
-prefix, never splice independently encoded PCM blocks. GPU work is serialized
-with generation. A decoder can service a newer input between its own tokens.
+The Thinker audio tower uses noncausal attention within each window. The
+runtime verifies processed windows before reuse. GPU work is serialized with
+generation. A decoder can service a newer input between its own tokens.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any
 
 from ..protocol import AUDIO_SAMPLE_RATE, FramePacket
 from .continuous import ContinuousInput
+from .omni_speech import SpeechFeatures
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +27,11 @@ class MediaPrefix:
     cache: Any
     position: int
     tokens: int
-    # Audio prefixes point back to their immutable visual boundary. Reuse
-    # never appends new audio to a KV cache containing older speech.
+    # The visual boundary is immutable and shared only within this goal.
     visual: MediaPrefix | None = None
-    speech: dict[str, Any] | None = None
+    speech: SpeechFeatures | None = None
+    encoder_tokens_reused: int = 0
+    decoder_tokens_reused: int = 0
 
 
 _MediaKey = tuple[bytes, bytes, bytes]
@@ -55,7 +57,7 @@ def _key(jpeg: bytes, pcm: bytes, previous: bytes) -> _MediaKey:
 
 def _reuse(
     current: tuple[_MediaKey, MediaPrefix] | None, key: _MediaKey,
-) -> tuple[MediaPrefix | None, dict[str, Any] | None]:
+) -> tuple[MediaPrefix | None, SpeechFeatures | None]:
     """Match visual KV and speech embeddings independently, within one goal."""
     if current is None:
         return None, None
@@ -189,6 +191,7 @@ class LiveOmniInput:
         visual, speech = _reuse(current, key)
         result = self.runtime.prefill_media(
             self.state, batch.frame.data, batch.pcm, batch.previous, visual=visual, speech=speech,
+            prior=current[1] if current else None,
         )
         self._last_update = time.perf_counter()
         with self._lock:
@@ -198,6 +201,8 @@ class LiveOmniInput:
         self._notify(batch.generation, {
             "stage": "prefill", "frame_seq": batch.frame.frame_seq, "visual_reused": visual is not None,
             "speech_reused": speech is not None,
+            "encoder_tokens_reused": result.encoder_tokens_reused,
+            "decoder_tokens_reused": result.decoder_tokens_reused,
             "utterance": batch.utterance, "samples": len(batch.pcm) // 2,
             "tokens": result.tokens, "images": 2 if batch.previous else 1, "coalesced": self._coalesced,
             "elapsed_ms": round(1000 * (self._last_update - started), 1),
@@ -224,6 +229,7 @@ class LiveOmniInput:
         visual, speech = _reuse(current, key)
         result = current[1] if hit else self.runtime.prefill_media(
             self.state, jpeg, pcm, previous, visual=visual, speech=speech,
+            prior=current[1] if current else None,
         )
         with self._lock:
             if generation != self._generation or self._closed:
@@ -233,6 +239,8 @@ class LiveOmniInput:
         self._notify(generation, {
             "stage": "bind", "reused": hit, "visual_reused": visual is not None,
             "speech_reused": speech is not None,
+            "encoder_tokens_reused": 0 if hit else result.encoder_tokens_reused,
+            "decoder_tokens_reused": 0 if hit else result.decoder_tokens_reused,
             "tokens": result.tokens, "samples": len(pcm) // 2,
             "utterance": self.media.utterance if pcm else 0, "images": 2 if previous else 1,
         })

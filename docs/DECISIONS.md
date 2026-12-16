@@ -252,6 +252,14 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Set `OPENSKYDIVE_OMNI_WIDE_DECODER=1` before starting the local Omni gateway to opt in. On compatible full-attention CUDA models, check greedy token parity on the system prefix before enabling fixed-size scratch KV for continuous decode. Keep session and multimodal prefill caches separate. Clear scratch after each use. Longer sequences and unsupported graph layouts use the same weights with eager decoding.
 - Compare both modes on the same virtual scenes. Disable by unsetting the variable and restarting. Do not enable by default without repeatable latency gains, acceptable peak memory and equivalent task quality across target GPUs. No migration or model download is required.
 
+## D035 — 2026-12-17 — Reuse only verified audio windows in continuous prefix mode
+
+**Limited to the opt-in continuous driver.** In the first single-GPU replay, a static frame reused visual KV, but all six growing speech prefixes required a new audio forward. The local Qwen2.5-Omni audio encoder attends within 200-frame windows. Appending speech can change earlier log-mel values, including an entire window when a later sound changes the normalization floor. PCM offsets alone cannot prove that embeddings remain valid.
+
+- In prefix mode with the supported audio layout, compare complete windows of the processed features. Reuse a contiguous, equal prefix of audio tower output. Only reuse language KV when both ordered images also match. Remove the prior provisional tail and audio end marker before extending the sequence. Retain a single revision, with no cross-goal or cross-client reuse.
+- Keep the full speech calculation on changed prefixes, unknown layouts or other KV modes. Replaying the remaining, noncausal window still costs compute. Reusing it by sample count could leave the final instruction conditioned on obsolete speech.
+- Measure reused encoder and decoder token counts separately, compare proposals to full recomputation and exercise changes in loudness, frame and goal. Revert the optimization on a semantic regression. Select stateful KV for the whole-prefix continuous baseline or Step to disable continuous input. No settings migration or new data destination.
+
 ## Decision template
 
 ```text

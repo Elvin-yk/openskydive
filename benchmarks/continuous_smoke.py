@@ -223,11 +223,17 @@ async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool) 
         "asr_partial_first_ms": partials[0] if partials else None,
         "asr_final_after_endpoint_ms": final_ms - end if final_ms is not None else None,
         "prefilled_sample_counts_before_endpoint": consumed,
+        "audio_cache_before_endpoint": [
+            [e["samples"], e.get("encoder_tokens_reused", 0), e.get("decoder_tokens_reused", 0)]
+            for ms, e in completed if ms < end and e.get("encoder_tokens_reused")
+        ],
         "frames_processed_before_endpoint": len({
             e["frame_seq"] for ms, e in media if ms < end and e["stage"] in {"prefill", "vision"}
             and e.get("frame_seq") and not e.get("failed")
         }),
         "bound_samples": bound.get("samples"), "prefix_reused": bound.get("reused"),
+        "bound_encoder_tokens_reused": bound.get("encoder_tokens_reused", 0),
+        "bound_decoder_tokens_reused": bound.get("decoder_tokens_reused", 0),
         "bound_visual_reused": bound.get("visual_reused"),
         "bound_speech_reused": bound.get("speech_reused"),
         "visual_reuse_count": sum(bool(e.get("visual_reused")) for _, e in completed),

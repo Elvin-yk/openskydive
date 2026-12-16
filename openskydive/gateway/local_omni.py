@@ -67,6 +67,7 @@ from .adapters import (
 )
 from .omni_decode import DecodeGraph
 from .omni_live import LiveOmniInput, MediaPrefix
+from .omni_speech import SpeechFeatures, encode_speech, window_frames
 
 logger = logging.getLogger("openskydive.gateway.local_omni")
 
@@ -406,6 +407,7 @@ class _LocalOmniRuntime:
         self.load_in_4bit = bool(load_in_4bit)
         self.wide_decoder = wide_decoder
         self._decode_graph: DecodeGraph | None = None
+        self._audio_window = 0
         self.dtype_name = dtype_name
         self.device_name = device
         self.image_max_pixels = int(image_max_pixels)
@@ -542,6 +544,8 @@ class _LocalOmniRuntime:
             self._base_model = model if hasattr(model, "get_rope_index") else model.get_base_model()
             self._dtype = dtype
             self._device = device
+            if self.kv_mode == "prefix" and not self.swa_window:
+                self._audio_window = window_frames(self._base_model, torch)
             self._image_token = str(getattr(processor, "image_token", "<|IMAGE|>"))
             self._audio_token = str(getattr(processor, "audio_token", "<|AUDIO|>"))
 
@@ -1057,12 +1061,21 @@ class _LocalOmniRuntime:
                 self._torch.cuda.current_stream(self._device).synchronize()
             return True
 
-    def _forward_prefix(self, inp: dict[str, Any], pos: Any, base: MediaPrefix) -> MediaPrefix:
+    def _forward_prefix(self, inp: dict[str, Any], pos: Any, base: MediaPrefix,
+                        *, crop: int | None = None) -> MediaPrefix:
         """Commit one complete media segment without mutating its reusable KV."""
         torch = self._torch
         ids = inp["input_ids"]
         length = ids.shape[1]
         kv = _clone_dynamic_cache(base.cache)
+        if crop is not None:
+            remove = int(kv.get_seq_length()) - crop
+            if remove <= 0:
+                raise ValueError("Expected a provisional audio tail")
+            # Both legacy and current DynamicCache accept negative deltas.
+            kv.crop(-remove)
+            if int(kv.get_seq_length()) != crop:
+                raise ValueError("Unexpected audio cache boundary")
         total = int(kv.get_seq_length()) + length
         attention = torch.ones((1, total), dtype=torch.long, device=self._device)
         self._model(input_ids=ids, position_ids=pos, attention_mask=attention, past_key_values=kv,
@@ -1073,7 +1086,7 @@ class _LocalOmniRuntime:
             raise ValueError("Omni did not commit the expected prefix")
         return MediaPrefix(kv, cursor, base.tokens + length)
 
-    def _prepare_speech(self, pcm: bytes) -> dict[str, Any]:
+    def _prepare_speech(self, pcm: bytes, prior: SpeechFeatures | None) -> tuple[SpeechFeatures, int]:
         """Only the audio tower output is independent of the current image."""
         import numpy as np
 
@@ -1081,27 +1094,14 @@ class _LocalOmniRuntime:
         enc = self._processor(text=[self._speech_tokens()], audio=[audio], return_tensors="pt")
         if enc.get("feature_attention_mask") is None or enc.get("input_features") is None:
             raise ValueError("Omni processor omitted the audio features")
-        inp = self._to_device(enc)
-        base = self._base_model
-        if not all(callable(getattr(base, name, None)) for name in
-                   ("get_input_embeddings", "get_audio_features", "get_placeholder_mask")):
-            return inp
-        output = base.get_audio_features(inp["input_features"], inp["feature_attention_mask"], return_dict=True)
-        features = getattr(output, "last_hidden_state", None)
-        if features is None:
-            return inp
-        ids = inp["input_ids"]
-        embeds = base.get_input_embeddings()(ids)
-        _, _, mask = base.get_placeholder_mask(ids, inputs_embeds=embeds)
-        if int(mask.sum().item()) != features.shape[0]:
-            raise ValueError("Omni speech tokens and embeddings have different lengths")
-        return {"input_ids": ids, "inputs_embeds": embeds.masked_scatter(mask, features.to(embeds))}
+        return encode_speech(self._base_model, self._torch, self._to_device(enc), self._audio_window, prior)
 
     def prefill_media(
         self, state: _SessionKVState, jpeg: bytes, pcm: bytes, previous: bytes = b"",
-        *, visual: MediaPrefix | None = None, speech: dict[str, Any] | None = None,
+        *, visual: MediaPrefix | None = None, speech: SpeechFeatures | None = None,
+        prior: MediaPrefix | None = None,
     ) -> MediaPrefix:
-        """Reuse unchanged pixels and recompute the noncausal speech prefix in full."""
+        """Reuse verified audio windows, with language KV tied to the same visual input."""
         torch = self._torch
         with torch.no_grad():
             if visual is None:
@@ -1118,13 +1118,25 @@ class _LocalOmniRuntime:
 
             # Qwen2.5-Omni uses ordinary sequential positions on all three
             # M-RoPE axes for standalone speech following the image EOS.
+            reused = 0
             if speech is None:
-                speech = self._prepare_speech(pcm)
-            length = speech["input_ids"].shape[1]
-            pos = torch.arange(visual.position, visual.position + length, device=self._device)
-            full = self._forward_prefix(speech, pos.view(1, 1, -1).expand(3, 1, -1), visual)
+                speech, reused = self._prepare_speech(pcm, prior.speech if prior else None)
+            inputs = speech.inputs
+            base, crop = visual, None
+            if (reused and prior and prior.visual is visual and callable(getattr(prior.cache, "crop", None))):
+                # Keep BOS and the stable audio features. Discard the open
+                # window and old EOS in a private copy before appending.
+                keep = 1 + reused
+                crop = int(visual.cache.get_seq_length()) + keep
+                base = MediaPrefix(prior.cache, visual.position + keep, visual.tokens + keep)
+                inputs = {k: v[:, keep:] for k, v in inputs.items()}
+            length = inputs["input_ids"].shape[1]
+            pos = torch.arange(base.position, base.position + length, device=self._device)
+            full = self._forward_prefix(inputs, pos.view(1, 1, -1).expand(3, 1, -1), base, crop=crop)
             full.visual = visual
-            if "inputs_embeds" in speech:
+            full.encoder_tokens_reused = reused
+            full.decoder_tokens_reused = reused if crop is not None else 0
+            if "inputs_embeds" in inputs:
                 full.speech = speech
             return full
 
