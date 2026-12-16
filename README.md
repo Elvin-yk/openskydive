@@ -25,7 +25,10 @@ Open desktop settings, choose an inference architecture, and configure its prese
 | --- | --- | --- |
 | A · Direct API | An endpoint that accepts screenshots, a model, credentials if required, and an action format | Use an existing vision API, Ollama, or an OpenAI-compatible service. Optionally transcribe on the same endpoint or a separate Whisper-compatible service. |
 | A · Step gateway | An OpenSkydive gateway URL and optional token | Run on a consumer GPU or a shared server. Choose gateway ASR, independent transcription, or experimental whole-clip Omni input. |
-| B · Continuous session | A gateway with a native Realtime adapter | Test raw audio transport. The current implementation buffers initial audio. Mid-utterance understanding remains unverified. |
+| B · Continuous stream | A gateway advertising `continuous.v1` | Stream changing frames during speech. Use native audio on local Omni, a separate streaming recognizer, streaming ASR at the gateway or keyboard only. See the [local setup](QUICKSTART.md#b-local-audiovisual-streaming-on-one-gpu). |
+| B · Realtime compatibility | A task-bound Realtime adapter | Keep an existing provider connection. Initial audio may be buffered. |
+
+In B, enabling the HUD microphone also starts sending screen updates to the policy gateway, even between tasks. Stop the microphone to end this session. With independent ASR the recognizer receives the audio and the policy receives only the final text and screen observations.
 
 Review the data destinations and execution policy before saving. Choose keyboard-only input to keep the microphone off. The [configuration matrix](docs/ROUTES.md) explains speech recognition, inference, action formats, and permissions.
 

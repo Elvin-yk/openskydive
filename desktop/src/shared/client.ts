@@ -22,7 +22,7 @@ export interface StreamingAudioHandlers {
 export interface StreamingAudioHandle {
   sendPcm: (pcm16: ArrayBuffer) => void;
   setAgentActive: (active: boolean) => void;
-  flush: () => void;
+  flush: () => Promise<boolean>;
   reset: () => void;
   close: () => void;
   isOpen: () => boolean;
@@ -79,8 +79,8 @@ export class DaemonClient {
     this.send({ type: "frames", enabled });
   }
 
-  startTask(text: string, source: "text" | "voice" = "text"): boolean {
-    return this.send({ type: "task", text, source, revision: this.revision });
+  startTask(text: string, source: "text" | "voice" = "text", utterance?: string): boolean {
+    return this.send({ type: "task", text, source, utterance, revision: this.revision });
   }
 
   sendGuidance(text: string): boolean {
@@ -107,18 +107,25 @@ export class DaemonClient {
     this.send({ type: "clear_annotations" });
   }
 
-  setVoiceState(state: "idle" | "listening" | "speaking"): void {
-    this.send({ type: "voice_state", state, revision: this.revision });
+  setVoiceState(state: "idle" | "listening" | "speaking", utterance?: string): void {
+    this.send({ type: "voice_state", state, utterance, revision: this.revision });
   }
 
-  sendAudioChunk(pcm16: ArrayBuffer): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(pcm16);
+  sendAudioChunk(pcm16: ArrayBuffer): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount + pcm16.byteLength > 32000) {
+      return false;
     }
+    ws.send(pcm16);
+    return true;
   }
 
   endAudio(): void {
     this.send({ type: "audio_end", revision: this.revision });
+  }
+
+  interruptForSpeech(): void {
+    this.send({ type: "speech_interrupt", revision: this.revision });
   }
 
   openStreamingAudio(handlers: StreamingAudioHandlers, revision?: number): StreamingAudioHandle {
@@ -128,6 +135,7 @@ export class DaemonClient {
     ws.binaryType = "arraybuffer";
     let settled = false;
     let ready = false;
+    let flushed: ((ok: boolean) => void) | undefined;
 
     const failTimer = window.setTimeout(() => {
       if (!settled) {
@@ -139,7 +147,7 @@ export class DaemonClient {
         }
         handlers.onUnavailable?.("streaming_timeout");
       }
-    }, 2500);
+    }, 8000);
 
     ws.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
@@ -154,6 +162,11 @@ export class DaemonClient {
         if (settled) return;
         window.clearTimeout(failTimer);
         settled = true;
+        if (msg.sample_rate !== undefined && msg.sample_rate !== 16000) {
+          ws.close();
+          handlers.onUnavailable?.("incompatible_sample_rate");
+          return;
+        }
         ready = true;
         handlers.onReady?.(String(msg.backend || "sherpa-onnx"));
       } else if (mtype === "unavailable" || mtype === "error") {
@@ -171,6 +184,8 @@ export class DaemonClient {
         }
       } else if (!ready) {
         return; // A failed probe must not deliver a second command via late ASR events.
+      } else if (mtype === "flushed") {
+        flushed?.(true);
       } else if (mtype === "vad") {
         handlers.onVad?.(Boolean(msg.speaking));
       } else if (mtype === "partial") {
@@ -189,6 +204,7 @@ export class DaemonClient {
     };
 
     ws.onclose = () => {
+      flushed?.(false);
       window.clearTimeout(failTimer);
       if (!settled) {
         settled = true;
@@ -202,6 +218,12 @@ export class DaemonClient {
     return {
       sendPcm: (pcm16: ArrayBuffer) => {
         if (ready && ws.readyState === WebSocket.OPEN) {
+          if (ws.bufferedAmount + pcm16.byteLength > 32000) {
+            ws.close();
+            ready = false;
+            handlers.onClose?.();
+            return;
+          }
           ws.send(pcm16);
         }
       },
@@ -210,10 +232,17 @@ export class DaemonClient {
           ws.send(JSON.stringify({ type: "mode", active: Boolean(active) }));
         }
       },
-      flush: () => {
-        if (ready && ws.readyState === WebSocket.OPEN) {
+      flush: async () => {
+        if (!ready || ws.readyState !== WebSocket.OPEN || flushed) return false;
+        return new Promise<boolean>((resolve) => {
+          const timer = window.setTimeout(() => flushed?.(false), 2500);
+          flushed = ok => {
+            window.clearTimeout(timer);
+            flushed = undefined;
+            resolve(ok);
+          };
           ws.send(JSON.stringify({ type: "flush" }));
-        }
+        });
       },
       reset: () => {
         if (ready && ws.readyState === WebSocket.OPEN) {
@@ -221,6 +250,7 @@ export class DaemonClient {
         }
       },
       close: () => {
+        flushed?.(false);
         window.clearTimeout(failTimer);
         settled = true;
         ready = false;

@@ -70,6 +70,14 @@ def test_cli_profile_flags_match_the_ui(command):
     cli._client_profile(parser.parse_args([*flags, "--profile", "step"]), settings)
     assert resolve_connection(settings).mode == "step"
     assert not settings.temporal_context and not settings.realtime
+    continuous = parser.parse_args([*flags, "--profile", "continuous"])
+    cli._client_profile(continuous, settings)
+    assert resolve_connection(settings).continuous and resolve_connection(settings).voice == "off"
+    assert settings.realtime and settings.temporal_context and settings.voice_input == "auto"
+    prior = Settings(gateway_url="localhost:8780", voice_input="whisper", stt_base_url="http://localhost:8181")
+    with pytest.raises(ValueError, match="voice input"):
+        cli._client_profile(continuous, prior)
+    assert prior.voice_input == "whisper"
     cli._client_profile(parser.parse_args([*flags, "--profile", "native-realtime"]), settings)
     assert resolve_connection(settings).architecture == "B"
     assert settings.temporal_context and settings.realtime

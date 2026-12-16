@@ -66,7 +66,8 @@ class QwenStreamAdapter(InferenceAdapter):
         self._queue = asyncio.Lock()
 
     def capabilities(self) -> AdapterCapabilities:
-        return AdapterCapabilities(modes=("step", "realtime"), audio=False, temporal_frames=1, max_fps=30)
+        return AdapterCapabilities(modes=("step", "realtime"), audio=False, live_vision=True,
+                                   temporal_frames=1, max_fps=30)
 
     def _call(self, fn: Callable, *args: Any) -> Any:
         # Cancelling an asyncio task cannot stop a running CUDA call. Keep this
@@ -130,6 +131,9 @@ class VisualSession(AdapterSession):
         if not self._closed:
             self.stats["encoded"] += 1
             self.frames[key] = block
+            if self.cfg.media:
+                await self.cfg.media.report({"stage": "vision", "frame_seq": frame.frame_seq,
+                                             "samples": 0, "coalesced": self.stats["coalesced"]})
             while len(self.frames) > 2:
                 self.frames.popitem(last=False)
         return block
@@ -225,6 +229,12 @@ class VisualSession(AdapterSession):
     async def cancel(self, turn_id: str) -> None:
         if self._turn == turn_id:
             self._turn = None
+
+    async def clear_goal(self) -> None:
+        self._turn = None
+        self._previous = b""
+        self._corrections = ()
+        self._blocked = frozenset()
 
     async def close(self) -> None:
         self._closed = True

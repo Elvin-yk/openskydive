@@ -184,7 +184,8 @@
             <select id="set-connection">
               <option value="direct">A · Direct vision API</option>
               <option value="gateway">A · Step gateway</option>
-              <option value="native">B · Native Realtime gateway (experimental)</option>
+              <option value="continuous">B · Continuous video with selectable speech (experimental)</option>
+              <option value="native">B · Realtime gateway (compatibility)</option>
               <option value="legacy">A · Existing gateway profile (compatibility)</option>
             </select>
           </label>
@@ -254,12 +255,14 @@
           </label>
           <div class="field span-2" data-route="direct" id="api-key-status" role="status"></div>
           <label class="field span-2" data-route="turn">
-            <span>Voice input · the browser submits one recording at a time</span>
+            <span>Voice input · streaming and native microphone modes require the desktop HUD</span>
             <select id="set-voice-input">
               <option value="off">Keyboard only</option>
               <option value="shared">Transcription at the vision API</option>
               <option value="whisper">Independent Whisper-compatible API</option>
               <option value="gateway">Gateway ASR</option>
+              <option value="stream">Independent streaming ASR</option>
+              <option value="native">Native incremental audio</option>
               <option value="clip">Recorded audio to Omni · up to 6 seconds (experimental)</option>
             </select>
           </label>

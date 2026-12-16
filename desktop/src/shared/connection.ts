@@ -4,19 +4,22 @@ import type { ClientSettings, VoiceInput, VoiceRoute } from "./types";
 export const CONNECTION_PRESETS = [
   { name: "API 直连", architecture: "A", profile: null },
   { name: "分步网关", architecture: "A", profile: "step" },
-  { name: "Realtime", architecture: "B", profile: "native-realtime" },
+  { name: "Realtime 兼容", architecture: "B", profile: "native-realtime" },
+  { name: "持续推流", architecture: "B", profile: "continuous" },
 ] as const;
 
 export const LOCAL_GATEWAY = "ws://127.0.0.1:8780/gateway/v1/ws";
+export const LOCAL_CONTINUOUS = "ws://127.0.0.1:17880/gateway/v1/ws";
+export const LOCAL_ASR = "http://127.0.0.1:17881";
 
 export function connectionFields(
   useGateway: boolean, url: string, profile: string,
   saved?: Pick<ClientSettings, "gateway_profile" | "realtime" | "temporal_context"> | null,
 ) {
   const selected = useGateway ? profile || "auto" : "auto";
-  const keepAdvanced = selected !== "step" && selected !== "native-realtime" && saved?.gateway_profile === selected;
+  const keepAdvanced = selected !== "step" && architectureFor(selected) === "A" && saved?.gateway_profile === selected;
   const realtime = useGateway && (keepAdvanced ? saved.realtime :
-    ["realtime", "local-realtime", "native-realtime"].includes(selected));
+    ["realtime", "local-realtime", "native-realtime", "continuous"].includes(selected));
   return {
     gateway_url: useGateway ? url.trim() : "",
     gateway_profile: selected,
@@ -33,7 +36,7 @@ export function profileOf(s: Pick<ClientSettings, "gateway_url" | "gateway_profi
 }
 
 export function architectureFor(profile: string | null) {
-  return profile === "native-realtime" ? "B" : "A";
+  return profile === "native-realtime" || profile === "continuous" ? "B" : "A";
 }
 
 export function supportsSharedStt(provider?: string) {
@@ -41,22 +44,24 @@ export function supportsSharedStt(provider?: string) {
 }
 
 export function voiceChoices(profile: string | null, provider?: string): VoiceInput[] {
-  if (architectureFor(profile) === "B") return [];
-  if (profile === null) return supportsSharedStt(provider) ? ["off", "shared", "whisper"] : ["off", "whisper"];
-  return profile === "step" ? ["off", "gateway", "whisper", "clip"] : ["off", "gateway", "whisper"];
+  if (profile === "native-realtime") return [];
+  if (profile === "continuous") return ["off", "native", "stream", "gateway"];
+  if (profile === null) return supportsSharedStt(provider) ? ["off", "shared", "whisper", "stream"] : ["off", "whisper", "stream"];
+  return profile === "step" ? ["off", "gateway", "stream", "whisper", "clip"] : ["off", "gateway", "stream", "whisper"];
 }
 
 /** Resolve drafts and older daemons locally. For a live connection prefer the daemon's decision. */
 export function voiceRoute(s: VoiceSettings): VoiceRoute {
   if (s.connection) return s.connection.voice;
   const profile = profileOf(s);
-  if (architectureFor(profile) === "B") return "native";
+  if (profile === "native-realtime") return "native";
   const selection = s.voice_input ?? "auto";
   if (selection !== "auto") {
     if (!voiceChoices(profile, s.provider).includes(selection)) return "unavailable";
-    if (selection === "whisper" && !s.stt_base_url?.trim()) return "unavailable";
+    if ((selection === "whisper" || selection === "stream") && !s.stt_base_url?.trim()) return "unavailable";
     return selection;
   }
+  if (profile === "continuous") return "off";
   if (s.stt_base_url?.trim()) return "whisper";
   if (profile !== null) return s.has_stt_api_key ? "unavailable" : "gateway";
   return supportsSharedStt(s.provider) ? "shared" : "off";
@@ -66,7 +71,7 @@ export function voiceRoute(s: VoiceSettings): VoiceRoute {
 export function voiceInput(settings: VoiceSettings | null) {
   if (!settings) return "unavailable";
   const route = voiceRoute(settings);
-  if (route === "gateway") return "probe";
+  if (route === "gateway" || route === "stream") return "probe";
   if (route === "shared" || route === "whisper") return "transcribe";
   return route;
 }
@@ -75,6 +80,7 @@ export function voiceInput(settings: VoiceSettings | null) {
 export function resolveRecordedInput(settings: VoiceSettings | null, backend?: string) {
   const input = voiceInput(settings);
   if (input !== "probe") return input;
+  if (settings?.gateway_profile === "continuous" || (settings && voiceRoute(settings) === "stream")) return "unavailable";
   if (backend !== "off") return "transcribe";
   return (settings?.voice_input ?? "auto") === "auto" &&
     ["realtime", "local-realtime"].includes(settings?.gateway_profile ?? "") ? "native" : "unavailable";
@@ -141,7 +147,13 @@ export function draftVoice(draft: ConnectionDraft, saved: ClientSettings): Voice
 export function changeProfile(draft: ConnectionDraft, profile: string | null): ConnectionDraft {
   const voice = draft.voice;
   const keep = profile === "native-realtime" || voice === "auto" || voiceChoices(profile, draft.provider).includes(voice);
-  return { ...draft, profile, voice: keep ? voice : "off" };
+  const live = draft.live;
+  const defaultUrl = draft.profile === "continuous" ? LOCAL_CONTINUOUS : LOCAL_GATEWAY;
+  const useDefault = !live.token && live.url === defaultUrl && architectureFor(profile) === "B";
+  return {
+    ...draft, profile, voice: keep ? voice : "off",
+    live: useDefault ? { url: profile === "continuous" ? LOCAL_CONTINUOUS : LOCAL_GATEWAY, token: "" } : live,
+  };
 }
 
 export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record<string, unknown> {
@@ -177,7 +189,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
   }
   patch.max_steps = Number(d.maxSteps);
   patch.stream_actions = d.stream;
-  if (architectureFor(d.profile) === "B") return patch;
+  if (d.profile === "native-realtime") return patch;
 
   if (!useGateway && saved.l2_base_url && d.provider && d.provider !== "mock") patch.tier_mode = d.tier;
   if (!useGateway && d.provider) {
@@ -195,13 +207,13 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
     }
   }
   const input = draftVoice(d, saved);
-  if (input === "unavailable" || input === "native" || !voiceChoices(d.profile, d.provider).includes(input)) {
+  if (input === "unavailable" || !voiceChoices(d.profile, d.provider).includes(input)) {
     throw new Error("请为当前连接选择可用的语音输入。");
   }
   // Make a standard choice explicit when switching away from a gateway
   // with a masked direct provider. The daemon might restore a different API.
   patch.voice_input = !useGateway && !d.provider ? input : d.voice;
-  if (input === "whisper") {
+  if (input === "whisper" || input === "stream") {
     if (!d.sttUrl.trim()) throw new Error("请填写独立转写服务的地址。");
     patch.stt_base_url = d.sttUrl.trim();
     if (d.sttKey.trim()) patch.stt_api_key = d.sttKey.trim();
@@ -210,8 +222,8 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
     if (!d.sttModel.trim()) throw new Error("请填写转写模型。");
     patch.stt_model = d.sttModel.trim();
   }
-  if (["gateway", "whisper", "shared"].includes(input)) {
-    patch.voice_lang = d.language;
+  if (["gateway", "whisper", "shared", "stream"].includes(input)) {
+    if (input !== "stream" && d.profile !== "continuous") patch.voice_lang = d.language;
     patch.voice_auto_send = d.autoSend;
   }
   return patch;

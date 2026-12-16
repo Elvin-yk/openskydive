@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  CONNECTION_PRESETS, LOCAL_GATEWAY, architectureFor, changeProfile, connectionDraft, connectionFields,
+  CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, architectureFor, changeProfile, connectionDraft, connectionFields,
   draftVoice, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
 } from "../src/shared/connection.ts";
 import { DaemonClient } from "../src/shared/client.ts";
+import { VoiceAudioPipeline } from "../src/shared/audio.ts";
 
 const gateway = { gateway_profile: "realtime", gateway_url: "http://localhost:9000" };
 
@@ -127,11 +128,12 @@ test("recipes resolve to existing connection fields and round trip without a pre
     { gateway_url: "", gateway_profile: "auto", realtime: false, temporal_context: false },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "step", realtime: false, temporal_context: false },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "native-realtime", realtime: true, temporal_context: true },
+    { gateway_url: LOCAL_GATEWAY, gateway_profile: "continuous", realtime: true, temporal_context: true },
   ]);
   for (const fields of modules) {
     assert.deepEqual(connectionFields(!!fields.gateway_url, fields.gateway_url, fields.gateway_profile, fields), fields);
   }
-  assert.deepEqual(modules.map(voiceInput), ["transcribe", "probe", "native"]);
+  assert.deepEqual(modules.map(voiceInput), ["transcribe", "probe", "native", "off"]);
   assert.equal(voiceInput({ ...modules[2], stt_base_url: "http://localhost:8178" }), "native");
   assert.equal(voiceInput({ ...modules[1], stt_base_url: "http://localhost:8178" }), "transcribe");
 });
@@ -190,7 +192,169 @@ test("the ASR probe chooses at most one pipeline, including a late ready event",
     socket.onclose();
     handle.close();
     assert.deepEqual(choices, ["native", "transcribe", "stream", "closed"]);
+    const incompatible = client.openStreamingAudio({
+      onReady: () => assert.fail("Started a microphone on the wrong sample rate"),
+      onUnavailable: reason => choices.push(reason),
+    });
+    socket.onmessage({ data: JSON.stringify({ type: "ready", sample_rate: 24000 }) });
+    send("ready");
+    incompatible.close();
+    assert.equal(choices.at(-1), "incompatible_sample_rate");
   } finally {
     Object.assign(globalThis, original);
+  }
+});
+
+test("continuous speech round trips without sending inactive secrets or switching to file recognition", () => {
+  const base = changeProfile(connectionDraft(saved), "continuous");
+  assert.equal(base.live.url, LOCAL_CONTINUOUS);
+  assert.equal(base.voice, "off");
+  for (const voice of ["off", "stream", "gateway", "native"]) {
+    const draft = { ...base, voice, sttUrl: LOCAL_ASR, sttKey: "speech-only", apiKey: "direct-only" };
+    const patch = settingsPatch(draft, saved);
+    assert.equal(patch.voice_input, voice);
+    assert.equal(patch.gateway_profile, "continuous");
+    assert.equal(patch.stt_api_key, voice === "stream" ? "speech-only" : undefined);
+    assert.equal(patch.api_key, undefined);
+    assert.equal(patch.stt_model, undefined);
+    const reloaded = { ...saved, ...patch };
+    const next = connectionDraft(reloaded);
+    assert.equal(draftVoice(next, reloaded), voice);
+    assert.equal(next.live.url, LOCAL_CONTINUOUS);
+    assert.equal(next.sttKey, "");
+    assert.equal(voiceInput(reloaded), ["stream", "gateway"].includes(voice) ? "probe" : voice);
+    if (["stream", "gateway"].includes(voice)) {
+      for (const backend of ["off", "whisper", undefined]) {
+        assert.equal(resolveRecordedInput(reloaded, backend), "unavailable");
+      }
+    }
+  }
+  for (const profile of [null, "step"]) {
+    const draft = { ...changeProfile(base, profile), voice: "stream", sttUrl: LOCAL_ASR };
+    const patch = settingsPatch(draft, saved);
+    assert.equal(voiceInput({ ...saved, ...patch }), "probe");
+    assert.equal(resolveRecordedInput({ ...saved, ...patch }, "off"), "unavailable");
+    assert.throws(() => settingsPatch({ ...draft, voice: "native" }, saved));
+  }
+});
+
+test("flush waits for a final, close suppresses stale transcripts, and backpressure retires input", async () => {
+  let socket;
+  const original = { window: globalThis.window, WebSocket: globalThis.WebSocket };
+  globalThis.window = globalThis;
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    bufferedAmount = 0;
+    constructor() { socket = this; }
+    send(data) { this.data = data; }
+    close() { this.readyState = 3; }
+  };
+  try {
+    const client = new DaemonClient("http://localhost", "ws://localhost/ws", {});
+    const finals = [];
+    const send = (type, text) => socket.onmessage({ data: JSON.stringify({ type, text }) });
+    const stream = client.openStreamingAudio({ onFinal: text => finals.push(text) });
+    send("ready");
+    const flushed = stream.flush();
+    assert.equal(JSON.parse(socket.data).type, "flush");
+    send("final", "one");
+    send("flushed");
+    assert.ok(await flushed);
+    stream.close();
+    send("final", "late");
+    assert.deepEqual(finals, ["one"]);
+    const overrun = client.openStreamingAudio({ onClose: () => finals.push("closed") });
+    send("ready");
+    socket.bufferedAmount = 32000;
+    overrun.sendPcm(new ArrayBuffer(20));
+    assert.deepEqual(finals, ["one", "closed"]);
+    assert.equal(overrun.isOpen(), false);
+    client.ws = new WebSocket();
+    assert.ok(client.sendAudioChunk(new ArrayBuffer(1280)));
+    socket.bufferedAmount = 32000;
+    assert.equal(client.sendAudioChunk(new ArrayBuffer(1280)), false);
+  } finally {
+    Object.assign(globalThis, original);
+  }
+});
+
+test("native audio starts before pre-roll, ends on media time and never exports a second command", async () => {
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const audio = globalThis.AudioContext;
+  let processor, ended, rate = 48000;
+  const track = { stop() {}, addEventListener(name, fn) { if (name === "ended") ended = fn; } };
+  const node = () => ({ gain: {}, connect() {}, disconnect() {} });
+  Object.defineProperty(globalThis, "navigator", { configurable: true,
+    value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } } });
+  globalThis.AudioContext = class {
+    sampleRate = rate;
+    createMediaStreamSource = node;
+    createGain = node;
+    createScriptProcessor() { return processor = node(); }
+    async close() {}
+  };
+  try {
+    const events = [];
+    const pipeline = new VoiceAudioPipeline({
+      onSpeechStart: () => events.push("begin"), onPcmChunk: () => events.push("pcm"),
+      onSpeechEnd: () => events.push("end"), onUtterance: () => events.push("wav"),
+      onError: () => events.push("error"),
+    });
+    const feed = (value, n) => {
+      for (let i = 0; i < n; i++) {
+        processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(2048).fill(value) } });
+      }
+    };
+    await pipeline.start({ continuous: true });
+    feed(0, 4);
+    feed(0.5, 2);
+    assert.deepEqual(events, []);
+    feed(0.5, 1);
+    assert.deepEqual(events, ["begin", ...Array(7).fill("pcm")]);
+    feed(0, 13);
+    assert.equal(events.at(-1), "end");
+    assert.equal(events.filter(e => e === "end").length, 1);
+    assert(!events.includes("wav"));
+    ended();
+    assert.equal(events.at(-1), "error");
+    assert(!pipeline.active);
+    feed(0.5, 4);
+    assert.equal(events.at(-1), "error");
+    events.length = 0;
+    await pipeline.start({ continuous: true });
+    feed(0.5, 360);
+    assert(!events.includes("end"));
+    assert.equal(events.at(-1), "error");
+    assert(!pipeline.active);
+    events.length = 0;
+    await pipeline.start({ streamOnly: true });
+    feed(0.5, 4);
+    feed(0, 13);
+    assert.equal(events.filter(e => e === "pcm").length, 17);
+    assert.equal(events.filter(e => e === "begin").length, 1);
+    assert(!events.includes("end") && !events.includes("wav"));
+    pipeline.stop();
+    for (rate of [44100, 48000]) {
+      const samples = new Float32Array(2048 * 75).map((_, i) => Math.sin(i * 0.125));
+      const resample = async blockSize => {
+        const buffers = [];
+        const stream = new VoiceAudioPipeline({ onPcmChunk: b => buffers.push(Buffer.from(b)) });
+        await stream.start({ streamOnly: true });
+        for (let i = 0; i < samples.length; i += blockSize) {
+          const data = samples.subarray(i, i + blockSize);
+          processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
+        }
+        stream.stop();
+        return Buffer.concat(buffers);
+      };
+      const actual = await resample(2048);
+      assert.equal(actual.length / 2, Math.floor((samples.length - 1) * 16000 / rate) + 1);
+      assert.deepEqual(actual, await resample(samples.length));
+    }
+  } finally {
+    if (navigator) Object.defineProperty(globalThis, "navigator", navigator);
+    else delete globalThis.navigator;
+    globalThis.AudioContext = audio;
   }
 });

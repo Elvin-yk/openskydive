@@ -1,7 +1,7 @@
 """Resolve the client configuration without connecting to a service or opening a device.
 
-Profiles select a transport. Only native-realtime opts into the experimental B
-contract. Legacy realtime *transport* can also carry turn-based inference.
+Continuous sessions negotiate a media extension. Legacy realtime transport
+can also carry turn-based inference.
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ if TYPE_CHECKING:
     from .config import Settings
 
 
-VOICE_INPUTS = ("auto", "off", "shared", "whisper", "gateway", "clip")
-VoiceRoute = Literal["off", "shared", "whisper", "gateway", "clip", "native", "unavailable"]
+VOICE_INPUTS = ("auto", "off", "shared", "whisper", "gateway", "clip", "stream", "native")
+VoiceRoute = Literal["off", "shared", "whisper", "gateway", "clip", "native", "stream", "unavailable"]
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,10 @@ class ConnectionPlan:
     voice: VoiceRoute
     problem: str = ""
     legacy_pcm: bool = False
+
+    @property
+    def continuous(self) -> bool:
+        return self.profile == "continuous"
 
     @property
     def accepts_live_pcm(self) -> bool:
@@ -47,6 +51,14 @@ def resolve_connection(settings: Settings, *, gateway: bool | None = None) -> Co
     profile = settings.gateway_profile if use_gateway else "auto"
     if profile == "native-realtime":
         return ConnectionPlan("B", "gateway", profile, "realtime", "native")
+    if profile == "continuous":
+        voice = "off" if settings.voice_input == "auto" else settings.voice_input
+        problem = ""
+        if voice not in {"off", "native", "gateway", "stream"}:
+            problem = "Continuous sessions require a keyboard, native audio or streaming ASR."
+        elif voice == "stream" and not settings.stt_base_url:
+            problem = "Enter the independent streaming ASR URL."
+        return ConnectionPlan("B", "gateway", profile, "realtime", "unavailable" if problem else voice, problem)
 
     live_transport = use_gateway and profile != "step" and (
         settings.realtime or profile in {"realtime", "local-realtime"}
@@ -67,8 +79,10 @@ def resolve_connection(settings: Settings, *, gateway: bool | None = None) -> Co
     if voice == "shared" and (use_gateway or settings.provider not in {"openai", "deepseek"}
                               or not settings.effective_base_url):
         problem = "Shared transcription requires a direct OpenAI-compatible endpoint."
-    elif voice == "whisper" and not settings.stt_base_url:
+    elif voice in {"whisper", "stream"} and not settings.stt_base_url:
         problem = "Enter the independent transcription URL."
+    elif voice == "native":
+        problem = "Native microphone input requires the continuous profile."
     elif voice == "gateway" and not use_gateway:
         problem = "Gateway transcription requires a gateway."
     elif voice == "clip" and profile != "step":

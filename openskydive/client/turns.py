@@ -90,7 +90,7 @@ class Turn:
         if current.size != before.size:
             return False
         points = [(action.x, action.y)]
-        if action.type == "drag":
+        if action.type == "drag" or (action.type == "annotate" and action.to_x is not None):
             points.append((action.to_x, action.to_y))
         width, height = self.context.screen_size
         for x, y in points:
@@ -159,7 +159,9 @@ class GatewayTurns:
         """Freeze the frame ring until the gateway acknowledges this observation."""
         ctx = turn.context
         self.stream_enabled.clear()
-        include_prev = self.settings.temporal_context and (self.mode != "step" or ctx.prev_screen is not None)
+        include_prev = self.settings.temporal_context and (
+            ctx.prev_screen is not None or (self.mode != "step" and not self.plan.continuous)
+        )
         async with self.frame_lock:
             if interrupted():
                 return None
@@ -167,8 +169,10 @@ class GatewayTurns:
                 ctx.screen,
                 screen_size=ctx.screen_size,
                 capture_ts_ms=max(now_ms(), self.last_action_ms + 1),
-                prev_frame_seq=(self.client.frame_seq or None) if include_prev else None,
-                telemetry={"capture_ms": turn.capture_ms},
+                prev_frame_seq=(self.client.frame_seq or None) if include_prev and not self.plan.continuous else None,
+                telemetry={"capture_ms": turn.capture_ms, **(
+                    {"capture_mono_ms": int(time.monotonic() * 1000 - turn.capture_ms)} if self.plan.continuous else {}
+                )},
             )
             turn.obs_seq = seq
             if interrupted():

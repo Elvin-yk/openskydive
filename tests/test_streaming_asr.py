@@ -9,11 +9,13 @@ import sys
 from typing import Any
 
 import aiohttp
+import pytest
 from aiohttp.test_utils import TestServer
 
 from openskydive.config import Settings, gateway_stt_ws_url
 from openskydive.gateway import AdapterRegistry, create_gateway_app
 from openskydive.gateway.streaming_asr import (
+    SenseVoiceVadSession,
     SherpaStreamingASR,
     StreamingASRSession,
     sherpa_onnx_installed,
@@ -119,7 +121,7 @@ def test_gateway_audio_stream_websocket_and_health():
 def test_gateway_audio_stream_live_sherpa_websocket():
     """End-to-end real sherpa-onnx Streaming Paraformer + Silero VAD WebSocket handshake & feed."""
     if not sherpa_onnx_installed():
-        return
+        pytest.skip("Install the optional ASR extra for local model tests")
 
     async def scenario():
         stt = GatewaySTT(backend="sherpa")
@@ -200,3 +202,109 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert _clean_transcript("请下载这个文件。") == "请下载这个文件。"
     assert _clean_transcript("继续听下去。") == "继续听下去。"
     assert _clean_transcript("听一下音乐。") == "听一下音乐。"
+
+
+class _EnergyVad:
+    speaking = False
+
+    def accept_waveform(self, samples):
+        assert len(samples) == 512
+        self.speaking = bool(samples[0])
+
+    def is_speech_detected(self):
+        return self.speaking
+
+    def empty(self):
+        return True
+
+    def reset(self):
+        self.speaking = False
+
+
+def _session(model):
+    if model == "sensevoice":
+        session = SenseVoiceVadSession(None, _EnergyVad())
+        session._transcribe_partial = lambda samples: "Open Notes."
+        session._transcribe_samples = lambda samples: "Open Notes and wait."
+        return session
+    return StreamingASRSession(_FakeRecognizer(["Open Notes and wait."], endpoint_at=1), _EnergyVad())
+
+
+@pytest.mark.parametrize("model", ["sensevoice", "paraformer"])
+def test_asr_uses_sample_boundaries_and_clears_the_idle_tail(model):
+    speech = b"\x00\x10" * 512
+    quiet = bytes(1024)
+    pcm = speech * 18 + quiet * 6 + speech * 15 + quiet * 18
+    for n in (1280, 190, 8192, len(pcm)):
+        session = _session(model)
+        events = []
+        for i in range(0, len(pcm), n):
+            events += session.feed_pcm16(pcm[i:i+n])
+        assert [e["speaking"] for e in events if e["type"] == "vad"] == [True, False]
+        assert [e["text"] for e in events if e["type"] == "final"] == ["Open Notes and wait."]
+        assert session.feed_pcm16(speech[:900]) == []
+        assert session.flush() == []
+        assert session.feed_pcm16(quiet) == []
+        assert session.flush() == []
+        with pytest.raises(ValueError):
+            session.feed_pcm16(b"\x01")
+
+
+@pytest.mark.parametrize("model", ["sensevoice", "paraformer"])
+def test_overflow_is_not_an_actionable_utterance(model):
+    speech = b"\x00\x10" * 512
+    session = _session(model)
+    events = session.feed_pcm16(speech * 471)
+    assert events[-1]["type"] == "error"
+    assert not [e for e in events if e["type"] == "final"]
+    assert session.flush() == []
+    with pytest.raises(ValueError):
+        session.feed_pcm16(speech)
+    session.reset()
+    assert session.feed_pcm16(speech * 15)[0] == {"type": "vad", "speaking": True}
+    assert session.flush()[-1]["reason"] == "flush"
+    assert session.flush() == []
+
+
+def test_stt_only_gateway_flush_ack_and_incomplete_pcm(monkeypatch):
+    async def run():
+        stt = GatewaySTT(backend="off")
+        stt.mode = "sensevoice"
+        monkeypatch.setattr(stt, "create_stream_session", lambda: _session("sensevoice"))
+        app = create_gateway_app(Settings(), registry=AdapterRegistry(), stt=stt, auth_tokens={"local"})
+        async with TestServer(app) as server, aiohttp.ClientSession() as http:
+            async with http.get(server.make_url("/gateway/v1/health")) as resp:
+                capabilities = await resp.json()
+                assert capabilities["modes"] == []
+                assert capabilities["active_audio_requests"] == 0
+                assert capabilities["stt_streaming"]
+            async with http.get(server.make_url("/gateway/v1/ws")) as resp:
+                assert resp.status == 404
+            url = server.make_url("/gateway/v1/audio/stream")
+            with pytest.raises(aiohttp.WSServerHandshakeError):
+                await http.ws_connect(url)
+            async with http.ws_connect(url, headers={"Authorization": "Bearer local"}) as ws:
+                assert (await ws.receive_json())["type"] == "ready"
+                async with http.get(server.make_url("/gateway/v1/health")) as resp:
+                    assert (await resp.json())["active_audio_requests"] == 1
+                await ws.send_bytes(b"\x00\x10" * 8000)
+                await ws.send_json({"type": "flush"})
+                events = []
+                while not events or events[-1]["type"] != "flushed":
+                    events.append(await ws.receive_json(timeout=2))
+                assert [e["type"] for e in events] == ["vad", "partial", "vad", "final", "flushed"]
+                await ws.send_bytes(b"\x01")
+                assert (await ws.receive_json(timeout=2))["type"] == "error"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("args", [
+    ["--no-stt"], ["--stt-backend", "remote"], ["--stt-base-url", "https://example.invalid"],
+    ["--provider", "mock"], ["--demo"],
+])
+def test_standalone_recognition_rejects_remote_and_planner_options(args, capsys):
+    from openskydive.cli import main
+
+    assert main(["gateway", "--stt-only", *args]) == 2
+    assert "local STT backend" in capsys.readouterr().err

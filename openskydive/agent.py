@@ -29,6 +29,7 @@ from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.directions import Directions
 from .client.documents import client_settings_visible, extra_protected, untitled_document
+from .client.continuous import ContinuousTurns
 from .client.scope import TaskScope
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .config import Settings
@@ -71,6 +72,7 @@ class SessionInfo:
     task: str
     started_at: float
     source: str = "text"
+    spoken: bool = False
     status: str = "running"
     step: int = 0
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -139,6 +141,8 @@ class AgentEngine:
         self._gateway: GatewayClient | None = None
         self._turn: Turn | None = None
         self._gateway_turns: GatewayTurns | None = None
+        self._continuous: ContinuousTurns | None = None
+        self._opening_media = asyncio.Lock()
         self._active_turn_id: str | None = None
         self._recorder: TrajectoryRecorder | None = None
         self._last_frame_seq: int | None = None
@@ -171,6 +175,7 @@ class AgentEngine:
         self._pending_frame: Any = None
         self._pre_action_frame: Any = None
         self._last_screen_changed: bool | None = None
+        self._last_live_click: tuple[Turn, Action] | None = None
         self._last_settle_analysis: Any = None
         # Reuse one GatewayClient/WebSocket across tasks on this engine.
         self._gateway_client: GatewayClient | None = None
@@ -205,6 +210,7 @@ class AgentEngine:
             "model": (self._gateway.route if self._gateway else self.settings.gateway_profile) if gateway_mode else self.settings.effective_model,
             "gateway_mode": gateway_mode,
             "connection": resolve_connection(self.settings, gateway=gateway_mode).public(),
+            "continuous": bool(self._continuous and not self._continuous.closing),
             "revision": s.revision if s else 0,
             "read_only": (s.scope.read_only or s.scope.review_only) if s and self.active else self.settings.policy == "guide",
             "gateway_url": self.settings.gateway_url if gateway_mode else "",
@@ -263,13 +269,22 @@ class AgentEngine:
         """Start one A task with a complete recording, never a live stream."""
         return self.start_task(_LEGACY_AUDIO_TASK, source="voice", clip=pcm)
 
-    def start_task(self, task: str, *, source: str = "text", clip: bytes | None = None) -> str:
+    def start_task(self, task: str, *, source: str = "text", clip: bytes | None = None,
+                   spoken: bool = False) -> str:
         if self.active:
             raise BusyError("A task is already running. Send guidance or stop it first.")
         task = (task or "").strip()
-        if not task:
-            raise ValueError("Task text is empty.")
         route = resolve_connection(self.settings, gateway=self.using_gateway)
+        if route.continuous and route.problem:
+            raise ValueError(route.problem)
+        if self._continuous and self._continuous.speaking:
+            raise BusyError("Finish the current utterance before starting a task.")
+        if spoken:
+            if (not route.continuous or not self._continuous or route.voice != "native"
+                    or source != "voice" or task or clip):
+                raise ValueError("Expected a complete native spoken goal.")
+        elif not task:
+            raise ValueError("Task text is empty.")
         if clip is not None:
             if route.voice != "clip" or source != "voice":
                 raise ValueError("Recorded audio is not enabled for this connection.")
@@ -281,7 +296,8 @@ class AgentEngine:
             self.discard_pending_audio()
         if source == "voice" and task == _LEGACY_AUDIO_TASK and not self._pending_audio:
             raise ValueError("No microphone audio received. Repeat the command or type it.")
-        session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(), source=source)
+        session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(),
+                              source=source, spoken=spoken)
         session.scope = TaskScope(read_only=self.settings.policy == "guide").restrict(task)
         if route.mode == "step" and not session.scope.read_only:
             session.directions = Directions.from_text(task)
@@ -323,7 +339,9 @@ class AgentEngine:
             )
         if self.using_gateway:
             self._provider = None
-            if self._gateway_override is not None:
+            if route.continuous:
+                self._gateway = self._continuous.client if self._continuous else self._new_live_client()
+            elif self._gateway_override is not None:
                 self._gateway = self._gateway_override
             else:
                 key = (self.settings.gateway_url, self.settings.gateway_token)
@@ -443,9 +461,14 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 pass
 
-    async def stop(self, reason: str = "user") -> bool:
+    async def stop(self, reason: str = "user", *, keep_listening: bool = False) -> bool:
         self.discard_pending_audio()
+        link = self._continuous
+        if link and not keep_listening:
+            link.listening = False
         if not self.active:
+            if link and not keep_listening:
+                await self.close_media()
             return False
         self.stop_reason = reason
         self._cancel.set()
@@ -461,6 +484,8 @@ class AgentEngine:
             await self._runner
         except Exception:  # noqa: BLE001
             logger.exception("runner crashed while stopping")
+        if not keep_listening:
+            await self.close_media()
         return True
 
     async def send_message(self, text: str) -> bool:
@@ -525,6 +550,90 @@ class AgentEngine:
                     await self._emit("memory", {"text": content, "action": "added"})
         return True
 
+    def _new_live_client(self) -> GatewayClient:
+        return self._gateway_override or GatewayClient(self.settings.gateway_url, token=self.settings.gateway_token)
+
+    def _suspend_capture(self) -> bool:
+        if self.state in {"paused", "waiting_confirmation", "waiting_user"}:
+            return True
+        if self.runtime.mode != "real":
+            return False
+        title = self._safe_foreground_window_title()
+        return (client_settings_visible(title) or "openskydive" in title.casefold()
+                or extra_protected(title, self.settings.focus_guard_windows))
+
+    async def open_media(self, *, listening: bool = True) -> ContinuousTurns:
+        """Called on explicit microphone activation or when starting a keyboard task."""
+        async with self._opening_media:
+            route = resolve_connection(self.settings, gateway=self.using_gateway)
+            if (not route.continuous or route.problem or (listening and route.voice == "off")):
+                raise ValueError(route.problem or "Continuous input is disabled")
+            if self._continuous:
+                self._continuous.check()
+                if listening:
+                    self._continuous.listening = True
+                return self._continuous
+            client = self._gateway or self._new_live_client()
+            live = ContinuousTurns(client, self.settings, route)
+            self._continuous = live
+
+            def failed(reason: str) -> None:
+                if self._continuous is live:
+                    self._cancel.set()
+                    self._interrupt_turn()
+                    asyncio.create_task(self._failed_media(live, reason))
+
+            try:
+                await live.start(self.runtime, self._suspend_capture, failed, listening=listening)
+                if self._continuous is not live:
+                    raise GatewayConnectionError("Media activation was cancelled")
+                return live
+            except BaseException:
+                if self._continuous is live:
+                    self._continuous = None
+                await live.close()
+                raise
+
+    async def _failed_media(self, link: ContinuousTurns, reason: str) -> None:
+        if self._continuous is not link:
+            return
+        await self.stop("media_failed")
+        if self._continuous is None and self.broadcaster:
+            await self.broadcaster({"type": "media_failed", "data": {"message": reason}, "ts": time.time()})
+
+    async def close_media(self) -> None:
+        live, self._continuous = self._continuous, None
+        if live:
+            await live.close()
+
+    async def speech_started(self, *, pcm: bool) -> None:
+        """Invalidate every pre-speech proposal before waiting for a transcript or network."""
+        live = self._continuous
+        if live is None or not live.listening or (pcm and live.plan.voice != "native"):
+            raise GatewayConnectionError("No authorized microphone session")
+        live.check()
+        if live.speaking:
+            return
+        live.speaking = True
+        capture_ms = int(time.monotonic() * 1000)
+        if self.active:
+            await self.stop("speech_onset", keep_listening=True)
+        if pcm:
+            await live.client.begin_speech(capture_ms)
+
+    async def speech_ended(self, *, pcm: bool) -> None:
+        live = self._continuous
+        if live is None or not live.speaking or pcm != (live.plan.voice == "native"):
+            raise GatewayConnectionError("Speech endpoint does not match an active utterance")
+        live.check()
+        if pcm:
+            await live.client.end_audio()
+        if live is not self._continuous or not live.listening:
+            raise GatewayConnectionError("Microphone was closed")
+        live.speaking = False
+        if pcm:
+            self.start_task("", source="voice", spoken=True)
+
     def discard_pending_audio(self) -> None:
         """Drop unbound microphone input on stop or a destination change."""
         self._pending_audio.clear()
@@ -535,6 +644,13 @@ class AgentEngine:
         if not pcm16:
             return
         route = resolve_connection(self.settings, gateway=self.using_gateway)
+        if route.continuous:
+            live = self._continuous
+            if live is None or not live.speaking or route.voice != "native":
+                raise GatewayConnectionError("Start native speech before sending audio")
+            live.check()
+            await live.client.send_audio(pcm16)
+            return
         if not route.accepts_live_pcm:
             # Ignore stray microphone packets on A. The legacy auto client
             # still needs an explicit rejection instead of a transcript retry.
@@ -585,6 +701,7 @@ class AgentEngine:
         self._pending_audio.clear()
         if self.active:
             await self.stop("shutdown")
+        await self.close_media()
         if self._provider is not None:
             try:
                 await self._provider.aclose()
@@ -785,6 +902,10 @@ class AgentEngine:
             if self._cancel.is_set():
                 session.status = "stopped"
                 return
+            if (resolve_connection(self.settings, gateway=self.using_gateway).continuous
+                    and self._suspend_capture()):
+                session.status = await self._protected_stop()
+                return
             if self.settings_in_front():
                 session.status = await self._start_on_settings(session)
                 if session.status == "replan":
@@ -794,7 +915,7 @@ class AgentEngine:
             if self._unexpected_pcm and session.source == "voice":
                 raise ProtocolError(UNSUPPORTED_CAPABILITY, "Choose an explicit audio input before sending PCM.")
             l0_status = None
-            if not self._pending_audio and not session.revision:
+            if not self._pending_audio and not session.revision and not session.spoken:
                 l0_status = await self._try_l0_local_commands(session)
             session.status = l0_status or await self._run_turns(session)
         except asyncio.CancelledError:
@@ -813,7 +934,18 @@ class AgentEngine:
             # and local commands that never entered the gateway loop.
             self.discard_pending_audio()
             self._turn = None
-            if self._gateway_turns is not None:
+            self._last_live_click = None
+            if isinstance(self._gateway_turns, ContinuousTurns):
+                link = self._gateway_turns
+                try:
+                    await link.finish_goal()
+                except Exception:
+                    link.listening = False
+                    logger.warning("Discarding continuous session after a failed goal reset")
+                if not link.listening and self._continuous is link:
+                    await self.close_media()
+                self._gateway_turns = None
+            elif self._gateway_turns is not None:
                 await self._gateway_turns.close()
                 self._gateway_turns = None
             ended = time.time()
@@ -870,6 +1002,8 @@ class AgentEngine:
                 except Exception:  # noqa: BLE001
                     pass
                 self._monitor_provider = None
+            if self._continuous and self._continuous.client is self._gateway:
+                self._gateway = None
             if self._gateway is not None and self._gateway_override is None:
                 try:
                     # Keep the persistent WebSocket/HTTP pool for the next task and only
@@ -881,6 +1015,16 @@ class AgentEngine:
 
     async def _open_gateway(self, session: SessionInfo) -> GatewayTurns:
         assert self._gateway is not None
+        if resolve_connection(self.settings, gateway=True).continuous:
+            live = self._continuous or await self.open_media(listening=False)
+            self._gateway_turns = live
+            created = await live.bind_goal(
+                session.task, spoken=session.spoken,
+                instructions=session.scope.instructions(self.settings.custom_instructions),
+                metadata=self._planner_metadata(initial=True),
+            )
+            await self._emit("gateway_session", created)
+            return live
         link = GatewayTurns(self._gateway, self.settings, resolve_connection(self.settings, gateway=True))
         self._gateway_turns = link
         created = await link.open(
@@ -902,7 +1046,7 @@ class AgentEngine:
         return link
 
     async def _run_turns(self, session: SessionInfo) -> str:
-        """Single A task loop, also used by the legacy request-based Realtime bridge."""
+        """Both drivers use the same observation, revision, proposal and dispatch checks."""
         link = await self._open_gateway(session) if self._gateway is not None else None
         seen_revision = -1
         stale_retries = 0
@@ -1027,6 +1171,9 @@ class AgentEngine:
 
     async def _observe_turn(self, session: SessionInfo) -> Turn | None:
         revision = session.revision
+        live = isinstance(self._gateway_turns, ContinuousTurns)
+        if live and self._suspend_capture():
+            return None
         size = self.runtime.size
         window = self._safe_foreground_window_title() if self.runtime.mode == "real" else ""
         if client_settings_visible(window):
@@ -1043,12 +1190,12 @@ class AgentEngine:
             self._cursor_baseline = self._safe_cursor_pos()
         start = time.perf_counter()
         frame = await self._capture_observation()
-        if self.settings_in_front():
+        if self.settings_in_front() or (live and self._suspend_capture()):
             return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
         snapshot = None
         if (controls and self.settings.grounding_anchor and not self.settings.vision_only
-                and (self._gateway_turns is None or self._gateway_turns.mode == "step")):
+                and (live or self._gateway_turns is None or self._gateway_turns.mode == "step")):
             snapshot = await controls.observe(window_id, size)
         focus = None
         if (controls and controls.keyboard_focus and session.scope.editor and not session.scope.review_only
@@ -1241,7 +1388,7 @@ class AgentEngine:
 
             if ev is None:
                 # Attempt bounded reconnect & event_seq resume before failing the session.
-                if not self._cancel.is_set() and reconnect_attempts < 2:
+                if not gateway.session_capabilities.get("continuous") and not self._cancel.is_set() and reconnect_attempts < 2:
                     reconnect_attempts += 1
                     try:
                         resumed = await gateway.reconnect_and_resume()
@@ -1257,6 +1404,8 @@ class AgentEngine:
             if etype == "transport.closed":
                 continue
             if etype == "route.changed":
+                if isinstance(self._gateway_turns, ContinuousTurns):
+                    raise GatewayConnectionError("Continuous sessions cannot switch routes")
                 gateway.route = ev.get("route") or gateway.route
                 if isinstance(ev.get("capabilities"), dict):
                     gateway.session_capabilities = dict(ev["capabilities"])
@@ -1264,6 +1413,9 @@ class AgentEngine:
                 continue
 
             ev_turn = ev.get("turn_id")
+            if gateway.session_capabilities.get("continuous") and ev_turn:
+                if ev.get("revision") != gateway.goal_revision or ev.get("session_id") != gateway.session_id:
+                    continue
             if ev_turn and ev_turn != turn_id:
                 # A correction can retire actions before the previous turn's
                 # trailing usage reaches us. Charge it only to its own session.
@@ -1358,7 +1510,7 @@ class AgentEngine:
                 if action_id and action_id in executed_action_ids:
                     # Idempotency on reconnect/replay (openskydive.actions.v2 §2.3).
                     continue
-                if self.settings.vision_only and session.step > first_step:
+                if (self.settings.vision_only or isinstance(self._gateway_turns, ContinuousTurns)) and session.step > first_step:
                     # A second proposal must use an observation after the input.
                     await gateway.cancel_turn(turn_id, reason="fresh_observation")
                     return "continue"
@@ -1811,6 +1963,19 @@ class AgentEngine:
             return (t, action.x, action.y, action.amount)
         return (t, action.describe())
 
+    def _repeated_live_click(self, turn: Turn | None, action: Action) -> bool:
+        """A changing video or cursor elsewhere is not evidence of a changed target."""
+        if (not self.settings.loop_guard or turn is None or self._last_live_click is None
+                or action.type not in {"click", "double_click", "right_click"}):
+            return False
+        previous, click = self._last_live_click
+        return (previous.revision == turn.revision and previous.window_id == turn.window_id
+                and previous.window == turn.window and previous.context.screen_size == turn.context.screen_size
+                and click.type == action.type and click.x is not None and click.y is not None
+                and action.x is not None and action.y is not None
+                and abs(click.x - action.x) <= 3 and abs(click.y - action.y) <= 3
+                and previous.same_pointer_target(action, turn.context.screen))
+
     def _blocked_repeat_after_unchanged(self, session: SessionInfo, action: Action) -> bool:
         if not self.settings.loop_guard or self.runtime.mode != "real":
             return False
@@ -2038,6 +2203,11 @@ class AgentEngine:
                 if self._interrupted(session):
                     return "replan"
 
+        if self._repeated_live_click(turn, action):
+            detail = "Stopped a repeated click on an unchanged target. Check the screen before retrying."
+            await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
+            return await refuse("repeated_click", detail)
+
         intentional_repeat = (action.type == "key" and directions.index > 0
                               and key == directions.next_key == directions.keys[directions.index - 1])
         if not intentional_repeat and self._blocked_repeat_after_unchanged(session, action):
@@ -2209,6 +2379,10 @@ class AgentEngine:
             active_window=active_window,
             local_point=snapshot is not None,
         )
+        if (session.spoken and self.runtime.mode == "real" and action.type in GUIDE_BLOCKED_INPUTS
+                and verdict.decision == "allow"):
+            verdict = Verdict("confirm", "native_speech",
+                              "Check the proposed input. Native audio has no independent transcript.")
         if new_document_guard is not None and verdict.decision != "block":
             verdict = Verdict("confirm", "protected_document",
                               "OpenSkydive settings are visible. Press Ctrl+N in the selected editor to "
@@ -2308,11 +2482,15 @@ class AgentEngine:
                 await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
                 return "stopped" if directions.next_key else "safety_denied"
 
-        # Recheck the pixels only after a human approval delay and before
-        # drawing the preview. The extra capture never goes to a model.
+        # Live video can change under a pinned proposal. Validate the target
+        # again before drawing an overlay. The extra capture stays local.
         change_reason = ""
-        if (turn is not None and self.runtime.mode == "real" and verdict.decision == "confirm"
-                and action.type in {"click", "double_click", "right_click", "drag"}):
+        live = isinstance(self._gateway_turns, ContinuousTurns)
+        if live and self._suspend_capture():
+            return await refuse("protected_screen", "The active screen is protected.")
+        located_preview = live and action.type == "annotate" and action.x is not None and action.y is not None
+        if (turn is not None and self.runtime.mode == "real" and (verdict.decision == "confirm" or live)
+                and (action.type in {"click", "double_click", "right_click", "drag", "move"} or located_preview)):
             try:
                 if not turn.same_pointer_target(action, await self.runtime.capture()):
                     change_reason = "pixels_changed"
@@ -2341,6 +2519,9 @@ class AgentEngine:
                 }[change_reason]
                 return await refuse("control_changed", detail + " Check the target and retry.", cause=change_reason)
 
+        if located_preview and turn and (change_reason or turn.context.screen_size != self.runtime.size
+                or (turn.window and turn.window != self._safe_foreground_window_title())):
+            return await refuse("target_changed", "The preview target changed. Check the screen before retrying.")
         # ---- Auto-derived overlay -----------------------------------------
         if not change_reason:
             await self._emit_auto_overlay(step_no, action, canonical_action)
@@ -2412,7 +2593,10 @@ class AgentEngine:
                         break
 
         # ---- Execute ------------------------------------------------------
-        native = (target is not None and not snapshot.taskbar and target.pattern and action.type == "click"
+        if isinstance(self._gateway_turns, ContinuousTurns):
+            # A media error or disconnect may arrive during human confirmation.
+            self._gateway_turns.check()
+        native = (not live and target is not None and not snapshot.taskbar and target.pattern and action.type == "click"
                   and self.settings.windows_uia_actions and not self.settings.vision_only
                   and self.settings.policy != "guide" and not session.scope.read_only)
         started = time.perf_counter()
@@ -2503,6 +2687,9 @@ class AgentEngine:
                 result = ActionResult(False, "UIA effect uncertain. No retry.", cancelled=True) if native else (
                     ActionResult(False, f"{type(exc).__name__}: {exc}"))
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        if live and turn is not None and result.ok and action.type in GUIDE_BLOCKED_INPUTS:
+            self._last_live_click = ((turn, action)
+                                     if action.type in {"click", "double_click", "right_click"} else None)
         is_mouse_takeover = bool(result.cancelled and "takeover" in (result.detail or "").lower())
         if (
             not is_mouse_takeover
@@ -2641,7 +2828,8 @@ class AgentEngine:
                     "text": "Verified the requested text at the insertion point. Check the document.",
                 })
                 return "done"
-        if ((preview_only and self.settings.policy != "guide")
+        if ((preview_only and (self.settings.policy != "guide" or live))
+                or (session.spoken and session.scope.read_only and action.type == "annotate")
                 or (session.scope.single_location and action.type == "annotate")):
             # A requested single preview is a deliverable. Its accuracy has
             # not been verified. Do not let the model redraw it indefinitely.

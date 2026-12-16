@@ -30,6 +30,8 @@ Try an isolated page first.
 
 The client is a separate process and needs no PyTorch installation.
 
+For continuous video without native speech, select **B → Continuous stream** and choose the separate streaming recognizer in the [local setup](../QUICKSTART.md#b-local-audiovisual-streaming-on-one-gpu). Use this worker as the policy gateway instead of Omni. Set the port to match the selected policy URL. The adapter advertises `live_vision` with audio disabled. Choosing native audio fails negotiation. Test the visual and speech destinations independently. Replay that combination with `python -m benchmarks.continuous_smoke --wav command.wav --lanes stream`. The server encodes pending frames while waiting for speech and serializes its own encoding and decisions on one GPU.
+
 ```bash
 python -m pip install -e ".[browser]"
 python -m openskydive serve --browser https://example.org --vision-only --gateway-url 127.0.0.1:8780 --realtime --fps 16 --max-steps 12

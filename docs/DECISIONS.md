@@ -227,6 +227,31 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - End a verified taskbar-only editor activation without reading its document. Extend D028 only for explicit new-document requests naming the foreground editor. Keep the document withheld, require separate approval and wait for a stable untitled tab. Never authorize text from a caption.
 - Exercise spoofed or late approvals, unexpected input, custom protection, wrong app and denied or interrupted creation. Remove each exception independently to return to a conservative stop. No new user settings.
 
+## D032 — 2026-12-17 — Separate streaming recognition from the policy endpoint
+
+**Accepted.** A local replay of a single Mandarin command produced multiple Paraformer finals. SenseVoice relied on wall time, so queued audio could have different boundaries from live audio. The HUD could only open a streaming recognizer on the policy gateway.
+
+- Measure speech boundaries in samples. Let Silero and trailing silence govern finalization while the recognizer supplies partial text. Reject truncation and malformed PCM. A partial result can update a caption or stop a task. It cannot authorize ordinary input.
+- Add explicit independent OpenSkydive streaming recognition using the existing transcription URL and its own key. Support an ASR-only gateway without a planner. During recognition only the chosen ASR service receives PCM. The planner receives the final instruction. Keep file transcription and existing gateway settings available. Do not retry a failed stream against a different recipient.
+- Running a separate service costs CPU and another connection. Check split packets, pauses, failure, reset, cancellation and credential isolation. Restore the previous voice selection and stop the local service to roll back. Existing defaults stay unchanged.
+
+## D033 — 2026-12-17 — Negotiate continuous perception separately from execution
+
+**Opt-in experiment under D005 and D006.** A stock task-bound gateway requires a goal at session creation. The local Omni adapter previously retained only six seconds of PCM and first processed it at a turn request. A whole-clip replay proved that the local v2 policy can read speech, without establishing its ability to use prefixes.
+
+- Add an explicit continuous profile with a negotiated gateway.v1 extension. Leave legacy task-bound Realtime and Step contracts intact. Start media only after user activation and successful negotiation. Keep a single authenticated client session across speech and goal changes. Never resume this media after disconnection. Accept asynchronous progress without granting execution rights.
+- Keep the video lane active for keyboard, native audio or selected streaming ASR. Require advertised visual processing and, for native audio, incremental audio processing. Sample indices, frame sequences and client capture time bind input. Cancel and invalidate on speech onset, gaps, takeover, stop and corrections. Use a complete goal, the shared observation checks and one client executor for actions. Retain only bounded session-local media and discard provisional state on changes.
+- Without a transcript the client cannot independently classify a spoken goal as read-only. Require human confirmation for every real input proposed for native speech. Keep Guide and denials binding. Choosing streaming recognition restores text-based scope checks.
+- Test whether encoding frames during speech and refreshing the multimodal prefix before the endpoint reduces post-utterance work compared with a whole-clip turn. Recomputing a growing noncausal prefix costs more GPU time than a single final pass. Measure model consumption, cache reuse, and latency separately. Require zero pre-goal or stale actions. Withhold native capability on unsupported engines. Disable the experiment by choosing Step. Existing settings require no migration.
+
+## D034 — 2026-12-17 — Optional wide local decoder for a single GPU
+
+**Experimental, off by default.** On a 12 GiB RTX 4070, the per-token overhead of 4-bit language projections dominated one local JSON decode. With the same wide language weights and a pinned audio and image prefix, an initial 33-token decode took 2.24 s in eager mode and 0.65 s with a captured CUDA graph. This measures decoder work on one synthetic case only.
+
+- Test whether a BF16 language stack with merged language LoRA and 4-bit encoders reduces end-to-proposal latency at acceptable peak memory. Keep the fully quantized eager baseline for smaller GPUs. Requantizing the merged language weights would also change the policy.
+- Set `OPENSKYDIVE_OMNI_WIDE_DECODER=1` before starting the local Omni gateway to opt in. On compatible full-attention CUDA models, check greedy token parity on the system prefix before enabling fixed-size scratch KV for continuous decode. Keep session and multimodal prefill caches separate. Clear scratch after each use. Longer sequences and unsupported graph layouts use the same weights with eager decoding.
+- Compare both modes on the same virtual scenes. Disable by unsetting the variable and restarting. Do not enable by default without repeatable latency gains, acceptable peak memory and equivalent task quality across target GPUs. No migration or model download is required.
+
 ## Decision template
 
 ```text

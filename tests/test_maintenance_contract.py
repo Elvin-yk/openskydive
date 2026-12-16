@@ -82,7 +82,15 @@ def test_quickstart_uses_the_real_parser_and_isolates_model_trials(capsys):
         parser.parse_args(run_help)
     assert help_exit.value.code == 0 and "--profile" in capsys.readouterr().out
     examples = [parser.parse_args(args) for args in commands if args != run_help]
-    gateway, = [item for item in examples if item.command == "gateway"]
+    servers = [item for item in examples if item.command == "gateway"]
+    assert len(servers) == 3 and all(s.host == "127.0.0.1" for s in servers)
+    gateway, = [s for s in servers if s.provider == "sglang"]
+    omni, = [s for s in servers if s.provider == "local-omni"]
+    speech, = [s for s in servers if s.stt_only]
+    assert omni.no_stt and omni.preload and omni.adapter.endswith("lora-v2")
+    assert omni.kv_mode == "prefix" and omni.image_max_pixels == 262144
+    assert speech.stt_backend == "sensevoice" and speech.preload
+    assert (omni.port, speech.port) == (17880, 17881)
     assert gateway.host == "127.0.0.1"
     assert (gateway.provider, gateway.model) == ("sglang", "local-omni")
     assert gateway.sglang_format == "compact" and gateway.sglang_constrained
@@ -92,7 +100,9 @@ def test_quickstart_uses_the_real_parser_and_isolates_model_trials(capsys):
     for trial in trials:
         assert trial.virtual and trial.vision_only and trial.json and not trial.yes and not trial.realtime
         assert trial.max_steps and 0 < trial.max_steps <= 6
-    step, = [trial for trial in trials if trial.gateway_url]
+    step, = [trial for trial in trials if trial.profile == "step"]
+    live, = [trial for trial in trials if trial.profile == "continuous"]
+    assert live.gateway_url == f"{omni.host}:{omni.port}"
     assert step.profile == "step" and step.gateway_url == f"{gateway.host}:{gateway.port}"
     direct, = [trial for trial in trials if not trial.gateway_url]
     assert (direct.provider, direct.model) == ("deepseek", "deepseek-flash")

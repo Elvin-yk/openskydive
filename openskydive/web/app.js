@@ -660,24 +660,29 @@ function updateConnection() {
   const route = $("set-connection").value;
   const gateway = route !== "direct";
   const turn = route !== "native";
+  const continuous = route === "continuous";
   const provider = $("set-provider").value;
   const model = !gateway && !!provider && provider !== "mock";
   const openai = model && ["openai", "deepseek"].includes(provider);
   const audio = $("set-voice-input");
   for (const opt of audio.options) {
     opt.hidden = opt.disabled = (opt.value === "shared" && !openai)
+      || (opt.value === "native" && !continuous)
+      || (opt.value === "whisper" && continuous)
       || (opt.value === "clip" && route !== "gateway")
       || (opt.value === "gateway" && !gateway);
   }
   if (turn && audio.selectedOptions[0]?.disabled) audio.value = "off";
-  const whisper = turn && audio.value === "whisper";
-  const transcriber = whisper || (turn && audio.value === "shared");
+  const whisper = turn && ["whisper", "stream"].includes(audio.value);
+  const transcriber = turn && ["whisper", "shared"].includes(audio.value);
+  $("set-stt-url").placeholder = audio.value === "stream" ? "http://127.0.0.1:17881" : "http://127.0.0.1:8178/v1";
+  $("set-gateway-url").placeholder = continuous ? "127.0.0.1:17880" : "127.0.0.1:8780 or wss://team.example.com";
   const uia = !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
     && (route === "direct" || route === "gateway") && !$("set-vision-only").checked
     && $("set-anchor").checked && $("set-policy").value !== "guide";
   const visible = { gateway, direct: !gateway, model, openai, turn, legacy: route === "legacy",
     uia, hdPoints: openai && $("set-output").value !== "pixel",
-    whisper, transcriber, asr: transcriber || (turn && audio.value === "gateway") };
+    whisper, transcriber, asr: transcriber || (turn && ["gateway", "stream"].includes(audio.value)) };
   for (const el of document.querySelectorAll("[data-route]")) {
     el.classList.toggle("hidden", !visible[el.dataset.route]);
   }
@@ -706,7 +711,9 @@ function updateConnection() {
   $("set-gateway-token").placeholder = keep ? "leave blank to keep" : "optional";
   $("set-stt-key").placeholder = s.has_stt_api_key && s.stt_base_url === $("set-stt-url").value.trim()
     ? "leave blank to keep" : "optional";
-  $("gateway-status").textContent = turn
+  $("gateway-status").textContent = continuous
+    ? "The desktop HUD sends live frames while the microphone is on. Keyboard tasks stream only while running."
+    : turn
     ? "The gateway selects its model and output format. Use wss:// for remote servers."
     : "Experimental. Use the desktop client for native audio. The web console supports keyboard commands only in B.";
   $("model-list").replaceChildren();
@@ -761,7 +768,8 @@ function renderSettingsForm(fill = true) {
   formRevision = s.connection_revision;
   $("set-gateway-url").value = s.gateway_url || "";
   const profile = s.gateway_profile || "auto";
-  const route = !s.gateway_url ? "direct" : s.connection.architecture === "B" ? "native"
+  const route = !s.gateway_url ? "direct" : profile === "continuous" ? "continuous"
+    : s.connection.architecture === "B" ? "native"
     : profile === "step" ? "gateway" : "legacy";
   const profiles = $("set-gateway-profile");
   if (route === "legacy" && ![...profiles.options].some(o => o.value === profile)) {
@@ -770,7 +778,7 @@ function renderSettingsForm(fill = true) {
   profiles.value = route === "legacy" ? profile : "auto";
   $("set-gateway-token").value = "";
   $("set-connection").value = route;
-  $("set-voice-input").value = ["unavailable", "native"].includes(s.connection.voice) ? "off" : s.connection.voice;
+  $("set-voice-input").value = s.connection.voice === "unavailable" || route === "native" ? "off" : s.connection.voice;
   $("set-stt-url").value = s.stt_base_url || "";
   $("set-stt-key").value = "";
   $("set-stt-model").value = s.stt_model || "whisper-1";
@@ -841,6 +849,10 @@ async function testGateway() {
   try {
     const epoch = ++probeEpoch;
     const body = { gateway_url: rawUrl, clear_gateway_token: $("clear-gateway-token").checked };
+    if ($("set-connection").value === "continuous") {
+      body.gateway_profile = "continuous";
+      body.voice_input = $("set-voice-input").value;
+    }
     const tok = $("set-gateway-token").value.trim();
     if (tok) body.gateway_token = tok;
     const r = await fetch("/api/gateway/test", {
@@ -869,7 +881,7 @@ async function testGateway() {
 async function saveSettings() {
   const route = $("set-connection").value;
   const gateway = route !== "direct";
-  const profile = { direct: "auto", gateway: "step", native: "native-realtime" }[route] || $("set-gateway-profile").value;
+  const profile = { direct: "auto", gateway: "step", continuous: "continuous", native: "native-realtime" }[route] || $("set-gateway-profile").value;
   const sameLegacy = route === "legacy" && profile === state.settings.gateway_profile;
   const gwUrl = gateway ? $("set-gateway-url").value.trim() : "";
   if (gateway && !gwUrl) return toast("Enter a gateway URL", "err");
@@ -882,14 +894,14 @@ async function saveSettings() {
     cursor_speed: Number($("set-speed").value),
     fps: Number($("set-fps").value),
     max_steps: Number($("set-max-steps").value),
-    realtime: sameLegacy ? state.settings.realtime : ["realtime", "local-realtime", "native-realtime"].includes(profile),
+    realtime: sameLegacy ? state.settings.realtime : ["realtime", "local-realtime", "native-realtime", "continuous"].includes(profile),
     budget_tokens: Number($("set-budget").value),
     custom_instructions: $("set-instructions").value,
     memory_enabled: $("set-memory").checked,
     takeover_guard: $("set-takeover").checked,
     vision_only: $("set-vision-only").checked,
     stream_actions: $("set-stream-actions").checked,
-    temporal_context: route === "legacy" ? $("set-temporal").checked : route === "native",
+    temporal_context: route === "legacy" ? $("set-temporal").checked : ["native", "continuous"].includes(route),
   };
   if (state.settings.windows_uia) {
     patch.windows_uia_actions = !$("set-uia").closest("label").classList.contains("hidden") && $("set-uia").checked;
@@ -902,14 +914,14 @@ async function saveSettings() {
     const voice = $("set-voice-input").value;
     patch.voice_input = sameLegacy && voice === state.settings.connection.voice && state.settings.voice_input === "auto"
       ? "auto" : voice;
-    if (voice === "whisper") {
+    if (voice === "whisper" || voice === "stream") {
       patch.stt_base_url = $("set-stt-url").value.trim();
       if (!patch.stt_base_url) return toast("Enter the independent transcription URL.", "err");
       const key = $("set-stt-key").value.trim();
       if (key) patch.stt_api_key = key;
     }
     if (["whisper", "shared"].includes(voice)) patch.stt_model = $("set-stt-model").value.trim();
-    if (["whisper", "shared", "gateway"].includes(voice)) patch.voice_auto_send = $("set-auto-send").checked;
+    if (["whisper", "shared", "gateway", "stream"].includes(voice)) patch.voice_auto_send = $("set-auto-send").checked;
   }
   if (!gateway) {
     patch.tier_mode = $("set-tier-mode").value;
@@ -985,7 +997,8 @@ function renderMemories() {
 // A recording has exactly one recipient, captured before asking for a device.
 // Never open an additional, browser-managed transcription service.
 function voiceAvailable() {
-  return ["shared", "whisper", "gateway", "clip"].includes(state.settings?.connection?.voice);
+  return state.settings?.connection?.architecture === "A" &&
+    ["shared", "whisper", "gateway", "clip"].includes(state.settings.connection.voice);
 }
 
 function wavBlob(chunks, bytes) {

@@ -4,8 +4,8 @@ Both A presets share one desktop task loop and have been tested on a virtual des
 
 ## M1 — Architecture selection and input routing
 
-- **Implemented.** [Desktop settings](../desktop/src/settings/SettingsApp.tsx) select A or B first and configure the chosen route in place. Presets have no independent persisted state. The CLI, daemon, and desktop share [connection cases](../tests/connection_cases.json). The web console uses the same audio routing. A accepts text and final transcripts. The step gateway can also accept a whole clip. Failure does not redirect speech to another model.
-- **Verified.** The [run record](../benchmarks/2026-12-16-architecture-a.json) covers both A presets with a real local model. Additional tests cover [audio capability](../tests/test_turn_audio.py), [transcription](../tests/test_gateway_voice_inputs.py), [switching and saving](../tests/test_connection_plan.py), and [desktop routing](../desktop/tests/voice-input.test.mjs). Whole-clip Omni has protocol tests with substitutes only. Real audio model validation is pending.
+- **Implemented.** [Desktop settings](../desktop/src/settings/SettingsApp.tsx) select A or B first and configure the chosen route in place. Presets have no independent persisted state. The CLI, daemon, and desktop share [connection cases](../tests/connection_cases.json). The web console shares connection settings. Use the HUD for streaming ASR and native speech. A accepts text and final transcripts. The step gateway can also accept a whole clip. Failure does not redirect speech to another model.
+- **Verified.** The [run record](../benchmarks/2026-12-16-architecture-a.json) covers both A presets with a real local model. Additional tests cover [audio capability](../tests/test_turn_audio.py), [transcription](../tests/test_gateway_voice_inputs.py), [switching and saving](../tests/test_connection_plan.py), and [desktop routing](../desktop/tests/voice-input.test.mjs). Local whole-clip and continuous Omni have synthetic speech replays on a real GPU. These do not validate a live microphone or real desktop outcomes.
 - **Open.** Short synthetic English commands exposed truncation and unwanted actions. Prioritize clarification for uncertain input and transcript review. Real devices, target systems, and external Realtime services need separate authorization and validation. To roll back, select keyboard-only input and keep the transcription settings.
 
 ## M2 — Shared observation, proposals, and execution
@@ -16,9 +16,9 @@ Both A presets share one desktop task loop and have been tested on a virtual des
 
 ## Independent experiment — B. Continuous sessions
 
-The current native gateway still requires a task before inference. Decouple capture from tasks and add asynchronous events, cancellation, response IDs, a shared media timeline, and initial audio handling. Prevent duplicate triggers from automatic provider responses and explicit client requests.
-
-Compare self-hosted audiovisual streaming with whole-clip Omni. Replay synthetic speech and virtual frames at their original pace. On one GPU, measure localization before speech ends, corrections, cache growth, and memory. Follow the [native streaming evaluation](EVALUATION.md). Disabling the experiment must leave A unchanged.
+- **Implemented.** Desktop and gateway negotiate a persistent media session before a task exists. Local Omni runs growing speech prefixes and changed images, with a single pinned proposal per observation. An independent streaming recognizer can supply final text while the visual session stays open. Both drivers use the same execution controller. Legacy task-bound Realtime connections remain available.
+- **Verified.** [Contract tests](../tests/test_continuous.py) exercise interruption, duplicate and missing samples, stale actions, permission checks, target changes, media shutdown, and recognition without raw policy audio. [Local replays](EVALUATION.md) compare whole clips, delayed PCM, live speech and streaming ASR. A correct transport can still produce a wrong target or premature completion.
+- **Open.** Improve grounding, measure interruption-to-stop on target devices and test multiple simultaneous sessions. Investigate early localization, explicit preview withdrawal, context growth, asymmetric language coverage and GPU scheduling. Native prefix refresh still re-encodes speech. Real input requires a complete goal and all client checks. Roll back by selecting A.
 
 ## M3 — Independent verification and handoff
 

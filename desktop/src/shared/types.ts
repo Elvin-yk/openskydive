@@ -91,7 +91,7 @@ export interface DaemonStatus {
   confirmation: ConfirmRequest | null;
 }
 
-export type VoiceInput = "auto" | "off" | "shared" | "whisper" | "gateway" | "clip";
+export type VoiceInput = "auto" | "off" | "shared" | "whisper" | "gateway" | "clip" | "stream" | "native";
 export type VoiceRoute = Exclude<VoiceInput, "auto"> | "native" | "unavailable";
 
 export interface ClientSettings {
@@ -169,6 +169,7 @@ export interface GatewayTestResult {
   version?: string;
   modes: string[];
   active_sessions?: number;
+  capabilities?: { continuous?: string; live_vision?: boolean; incremental_audio?: boolean };
   code?: string;
   error?: string;
 }

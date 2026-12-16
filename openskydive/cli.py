@@ -15,6 +15,7 @@ from . import __version__
 from .backends import create_runtime, runtime_capabilities
 from .backends.base import close_runtime
 from .config import DIRECT_PROVIDERS, PROVIDER_DEFAULTS, Settings, db_path, load_settings, save_settings
+from .routing import resolve_connection
 from .store import Store
 
 
@@ -68,14 +69,18 @@ async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
 def _client_profile(args: argparse.Namespace, settings: Settings) -> None:
     """Use the same one-run overrides for daemon, serve and run."""
     requested = (getattr(args, "profile", None) or "").strip()
-    if requested == "native-realtime" and not settings.gateway_url:
-        raise ValueError("--profile native-realtime requires a gateway URL.")
+    if requested in {"native-realtime", "continuous"} and not settings.gateway_url:
+        raise ValueError(f"--profile {requested} requires a gateway URL.")
     if requested == "step" and getattr(args, "realtime", False):
         raise ValueError("--profile step and --realtime cannot be combined.")
     if requested:
         settings.gateway_profile = requested
-        if requested in {"step", "native-realtime"}:
-            settings.realtime = settings.temporal_context = requested == "native-realtime"
+        if requested in {"step", "native-realtime", "continuous"}:
+            settings.realtime = settings.temporal_context = requested != "step"
+        if requested == "continuous":
+            route = resolve_connection(settings)
+            if route.problem:
+                raise ValueError(f"{route.problem} Check the voice input in Settings.")
     if getattr(args, "realtime", False):
         if settings.gateway_profile == "step":
             settings.gateway_profile = "auto"
@@ -117,7 +122,7 @@ def _add_control_args(p: argparse.ArgumentParser) -> None:
 def _add_client_args(p: argparse.ArgumentParser) -> None:
     _add_control_args(p)
     p.add_argument("--gateway-url", help="Inference gateway. Token via OPENSKYDIVE_GATEWAY_TOKEN")
-    p.add_argument("--profile", help="Override the gateway profile, e.g. step or native-realtime")
+    p.add_argument("--profile", help="Override the gateway profile, e.g. step, continuous or native-realtime")
     p.add_argument("--realtime", action="store_true", help="Enable continuous observation with a realtime gateway")
     p.add_argument("--max-steps", type=int, help="Task step budget (1–200)")
 
@@ -395,10 +400,11 @@ def _connectable_host(host: str) -> str:
 
 async def _run_gateway(args: argparse.Namespace) -> int:
     from aiohttp import web
-    from .gateway import build_default_registry, create_gateway_app
+    from .gateway import AdapterRegistry, build_default_registry, create_gateway_app
     from .gateway.stt import GatewaySTT
 
-    settings = load_settings()
+    speech_only = getattr(args, "stt_only", False)
+    settings = Settings() if speech_only else load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
@@ -449,7 +455,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_SGLANG_MAX_TOKENS"] = str(args.sglang_max_tokens)
 
     try:
-        registry = build_default_registry(settings)
+        registry = AdapterRegistry() if speech_only else build_default_registry(settings)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -465,13 +471,23 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     stt_backend = "off" if getattr(args, "no_stt", False) else (
         getattr(args, "stt_backend", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_BACKEND") or "auto"
     )
+    if speech_only:
+        # A standalone local recognizer must never inherit a remote fallback.
+        stt_backend = getattr(args, "stt_backend", None) or "sensevoice"
+        if (stt_backend not in {"sensevoice", "sherpa", "paraformer", "whisper"}
+                or args.no_stt or args.stt_base_url or args.demo or getattr(args, "provider", None)):
+            print("error: --stt-only requires a local STT backend and no planner.", file=sys.stderr)
+            return 2
     stt = GatewaySTT(
         backend=stt_backend,
         model=(getattr(args, "stt_model", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_MODEL") or "small"),
         device=(getattr(args, "stt_device", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_DEVICE") or "cpu"),
-        base_url=(getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
-        api_key=(getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
+        base_url="" if speech_only else (getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
+        api_key="" if speech_only else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
     )
+    if not stt.available and stt_backend not in {"auto", "off"}:
+        print(f"error: STT backend '{stt_backend}' unavailable. Install openskydive[asr] or faster-whisper.", file=sys.stderr)
+        return 2
     if getattr(args, "preload", False) and stt.mode in {"sensevoice", "paraformer", "local"}:
         print(f"Preloading gateway STT ({stt.backend_name})...", flush=True)
         await asyncio.to_thread(stt.preload)
@@ -480,10 +496,15 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
     await site.start()
-    ws_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
-    print(f"OpenSkydive Gateway {__version__} listening on {ws_url}")
-    print(f"  backend route   : {settings.provider} ({settings.effective_model})")
-    if settings.provider == "qwen-stream":
+    base = f"{_connectable_host(args.host)}:{args.port}/gateway/v1"
+    if speech_only:
+        print(f"OpenSkydive local ASR {__version__} listening on http://{base}/audio/transcriptions")
+        if stt.supports_streaming:
+            print(f"  streaming       : ws://{base}/audio/stream")
+    else:
+        print(f"OpenSkydive Gateway {__version__} listening on ws://{base}/ws")
+        print(f"  backend route   : {settings.provider} ({settings.effective_model})")
+    if not speech_only and settings.provider == "qwen-stream":
         adapter = registry.adapters[0]
         print(f"  visual stream   : {adapter.pixels} pixels, cache={adapter.kv_mode}")
         print(f"  action set      : {', '.join(adapter.words)}")
@@ -511,7 +532,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         )
     print(f"  stt             : {stt.backend_name}")
     print(f"  auth            : {'Bearer token required' if tokens else 'open (local dev)'}")
-    print("  press Ctrl+C to stop")
+    print("  press Ctrl+C to stop", flush=True)
     try:
         await asyncio.Event().wait()
     except (KeyboardInterrupt, asyncio.CancelledError):
@@ -684,6 +705,7 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--stt-device", default=None, help="Local faster-whisper device: cpu (default, 0 VRAM) or cuda")
     gw.add_argument("--stt-base-url", default=None, help="Optional remote OpenAI-compatible STT base URL for the gateway")
     gw.add_argument("--stt-api-key", default=None, help="Optional API key for --stt-base-url")
+    gw.add_argument("--stt-only", action="store_true", help="Serve only local speech recognition (default: SenseVoice)")
     gw.add_argument("--no-stt", action="store_true", help="Disable gateway-side /gateway/v1/audio/transcriptions")
     gw.add_argument("--preload", action="store_true", help="Load local model onto GPU at startup before accepting clients")
     _add_common_provider_args(gw, gateway=True)

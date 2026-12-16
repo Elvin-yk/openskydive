@@ -32,6 +32,7 @@ from ..protocol import (
 from ..providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
+from .continuous import ContinuousInput
 
 
 @dataclass
@@ -44,6 +45,8 @@ class AdapterCapabilities:
     max_fps: int = 4
     max_frame_width: int = 1280
     modes: tuple[str, ...] = ("step",)
+    live_vision: bool = False
+    incremental_audio: bool = False
 
 
 @dataclass
@@ -55,6 +58,7 @@ class SessionConfig:
     profile: str = "auto"
     requirements: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    media: ContinuousInput | None = None
 
     @property
     def requires_clip(self) -> bool:
@@ -87,6 +91,12 @@ class AdapterEvent:
 
 
 class AdapterSession(ABC):
+    async def media_changed(self) -> None:
+        """Notify an opted-in adapter of new speech or a goal boundary."""
+
+    async def clear_goal(self) -> None:
+        """Drop all instruction-specific state while keeping the visual stream."""
+
     @abstractmethod
     async def push_frame(self, frame: FramePacket) -> None:
         raise NotImplementedError
@@ -548,6 +558,10 @@ class AdapterRegistry:
             return []
 
         norm_profile = (profile or "auto").strip() or "auto"
+        if norm_profile == "continuous":
+            # Never route a live session to an ordinary image/clip backend.
+            return [a for a in candidates if a.capabilities().live_vision
+                    and (not need_audio or a.capabilities().incremental_audio)][:1]
         if norm_profile == "auto" or (norm_profile == "step" and mode == "step"):
             # Only adapters explicitly opting into "auto" may serve default routing;
             # demo/mock adapters must never silently catch real-desktop failures.
@@ -603,6 +617,7 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
                 model_id=settings.effective_model,
                 adapter_id=adapter_id,
                 load_in_4bit=load_4bit,
+                wide_decoder=os.environ.get("OPENSKYDIVE_OMNI_WIDE_DECODER") == "1",
                 image_max_pixels=max_px,
                 compact=compact_flag,
                 kv_mode=kv_mode,

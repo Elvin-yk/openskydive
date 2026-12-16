@@ -203,8 +203,8 @@ class Settings:
     openai_json_format: str = "pixel"  # pixel, normalized (0..1000 JSON), or norm1000 (0..999 schema)
     openai_hd_points: bool = False  # larger current frame only for single-target, normalized markers
     voice_lang: str = ""
-    voice_input: str = "auto"  # A input selection. B always uses the explicit native gateway.
-    stt_base_url: str = ""  # optional dedicated OpenAI-compatible STT endpoint (empty = reuse LLM base_url)
+    voice_input: str = "auto"  # Resolved independently from the policy by resolve_connection.
+    stt_base_url: str = ""  # Dedicated file transcription or OpenSkydive streaming ASR URL.
     stt_api_key: str = ""  # dedicated transcription key, separate from a shared API
     stt_model: str = "whisper-1"
     voice_auto_send: bool = True  # auto-submit transcribed voice command
@@ -384,7 +384,7 @@ class Settings:
     def effective_stt_api_key(self) -> str:
         if self.voice_input == "shared":
             return self.effective_api_key
-        if self.voice_input == "whisper" or self.stt_api_key.strip():
+        if self.voice_input in {"whisper", "stream"} or self.stt_api_key.strip():
             return self.stt_api_key.strip()
         # Only old auto configurations can implicitly reuse a same-address key.
         return self.effective_api_key if self.effective_stt_base_url == self.effective_base_url else ""

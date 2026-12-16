@@ -1,4 +1,4 @@
-"""Run A on the local model in QUICKSTART.md. Invoke with python -m benchmarks.turn_smoke.
+"""Check A locally, or run the same virtual tasks on a loopback B gateway.
 
 No live desktop, microphone, saved user settings or paid endpoint. The model sees
 only the user request and pixels. The verifier inspects state after the run.
@@ -6,9 +6,11 @@ only the user request and pixels. The verifier inspects state after the run.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 from aiohttp.test_utils import TestServer
@@ -78,12 +80,13 @@ def verdict(desktop: VirtualDesktop, expected: str, goal: str, status: str, acti
     )
 
 
-async def run_case(gateway_url: str, task: str, expected: str, goal: str) -> dict:
+async def run_case(gateway_url: str, task: str, expected: str, goal: str, *, profile: str = "step") -> dict:
     runtime, store = VirtualRuntime(), Store(":memory:")
     settings = Settings(
         provider="openai", base_url=BASE, model=MODEL, api_key="local", openai_tool_calling=False,
-        openai_json_format="norm1000", gateway_url=gateway_url, gateway_profile="step",
+        openai_json_format="norm1000", gateway_url=gateway_url, gateway_profile=profile,
         vision_only=True, voice_input="off", local_fast_commands=False, monitor="off",
+        temporal_context=profile == "continuous",
         memory_enabled=False, max_steps=6, step_delay_ms=0, policy="balanced",
     )
     timings = []
@@ -111,7 +114,7 @@ async def run_case(gateway_url: str, task: str, expected: str, goal: str) -> dic
                   and verdict(runtime.desktop, expected, goal, status, actions))
         # Keep the report free of screenshots, generated text, and session identifiers.
         return {
-            "route": "step" if gateway_url else "direct",
+            "route": profile if gateway_url else "direct",
             "task": task, "status": status, "active_app": runtime.desktop.active_app, "passed": passed,
             "actions": [{k: a[k] for k in ("type", "shape", "x", "y", "to_x", "to_y") if k in a} for a in actions],
             "elapsed_ms": timings, "error_codes": errors, "human_requests": interventions,
@@ -119,14 +122,31 @@ async def run_case(gateway_url: str, task: str, expected: str, goal: str) -> dic
             **({"selected": runtime.desktop.selected_file == expected} if goal == "select" else {}),
         }
     except asyncio.TimeoutError:
-        return {"route": "step" if gateway_url else "direct", "task": task, "status": "timeout", "passed": False}
+        return {"route": profile if gateway_url else "direct", "task": task, "status": "timeout", "passed": False}
     finally:
         await engine.close()
         runtime.close()
         store.close()
 
 
-async def main(cases: tuple[tuple[str, str, str], ...] = CASES) -> bool:
+async def main(cases: tuple[tuple[str, str, str], ...] = CASES, *,
+               continuous_gateway: str | None = None, out: Path | None = None) -> bool:
+    if continuous_gateway is not None:
+        from benchmarks.continuous_smoke import loopback
+
+        url = loopback(continuous_gateway)
+        results = [await run_case(url, *case, profile="continuous") for case in cases]
+    else:
+        results = await compare_step(cases)
+    report = json.dumps(results, ensure_ascii=False, indent=2)
+    if out:
+        out.write_text(report + "\n", encoding="utf-8")
+    else:
+        print(report)
+    return all(r["passed"] for r in results)
+
+
+async def compare_step(cases: tuple[tuple[str, str, str], ...]) -> list[dict]:
     registry = AdapterRegistry()
     registry.register(SGLangRealtimeAdapter(
         base_url=BASE, model=MODEL, format="compact", constrained=True,
@@ -134,14 +154,21 @@ async def main(cases: tuple[tuple[str, str, str], ...] = CASES) -> bool:
     ))
     gateway = create_gateway_app(Settings(), registry=registry, stt=GatewaySTT(backend="off"))
     async with TestServer(gateway) as server:
-        results = [
+        return [
             await run_case(url, *case)
             for url in (str(server.make_url("/")), "")
             for case in cases
         ]
-    print(json.dumps(results, ensure_ascii=False, indent=2))
-    return all(r["passed"] for r in results)
 
 
 if __name__ == "__main__":
-    raise SystemExit(0 if asyncio.run(main()) else 1)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--continuous-gateway", help="Test a local continuous policy instead of the A comparison")
+    parser.add_argument("--include-variants", action="store_true", help="Append the four alternate tasks")
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    passed = asyncio.run(main(
+        CASES + VARIANTS if args.include_variants else CASES, continuous_gateway=args.continuous_gateway,
+        out=args.out,
+    ))
+    raise SystemExit(0 if passed else 1)

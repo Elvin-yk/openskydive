@@ -153,3 +153,63 @@ For a separate visual-only comparison, turn on **Vision only**. On a direct Open
 An empty or partial tree cannot establish a unique match. Custom-drawn controls may expose no usable label. The planner can still propose screen coordinates. Stay in Guide when the marker is wrong. See [Windows validation](docs/EVALUATION.md#windows-control-check) for a local test without a model.
 
 [Home](README.md) · [Routes and legacy settings](docs/ROUTES.md) · [Evaluation](docs/EVALUATION.md)
+
+## B. Local audiovisual streaming on one GPU
+
+Start in the virtual desktop. This opt-in experiment accepts a live video stream and either native audio or **one** streaming recognizer. A connection test sends no recording. Enabling the HUD microphone also enables continuous screen transmission to the selected policy gateway until you stop it. A typed task only needs screen access during the task. Keep Guide mode enabled while checking results. A model can point at the wrong control or report success without changing anything.
+
+### Prepare the two services
+
+Use a separate Python environment with a working CUDA build of PyTorch and torchvision. Install the optional dependencies from the repository root. The sample below uses the pinned JSON adapter. The alternative Compact adapter requires a different decoder and must be paired with its own weights.
+
+```shell
+python -m pip install -e ".[asr,omni]"
+hf download Qwen/Qwen2.5-Omni-3B --revision f75b40e3da2003cdd6e1829b1f420ca70797c34e --local-dir .openskydive/models/Qwen2.5-Omni-3B
+hf download rui232/openskydive-omni-3b-lora-v2 --revision a1570e085c945aa42e7f31bc6d5aa268b8a6fe23 --local-dir .openskydive/models/openskydive-omni-3b-lora-v2
+python -c "from openskydive.gateway.streaming_asr import ensure_sensevoice_models; ensure_sensevoice_models()"
+```
+
+On Windows, the [local launcher](examples/continuous.ps1) starts both services on loopback with Hugging Face offline. Supply the path of the Python interpreter containing the extra packages. Pass `-Model` and `-Adapter` for existing directories. Use `-Service Asr` to start the recognizer alone. Check logs under `.openskydive/continuous`. Stop refuses active media sessions and speech requests.
+
+```powershell
+.\examples\continuous.ps1 Start -Python (Get-Command python).Source
+.\examples\continuous.ps1 Status
+```
+
+Alternatively run these commands in **two separate terminals**. The second terminal uses a BF16 decoder with NF4 towers on a 12 GB CUDA card. Set `OPENSKYDIVE_OMNI_WIDE_DECODER=1` in the environment for that terminal. Remove that setting to use the lower-memory path. Leave `OPENSKYDIVE_OMNI_COMPACT` unset or set it to `0`.
+
+```shell
+python -m openskydive gateway --host 127.0.0.1 --port 17881 --stt-only --stt-backend sensevoice --preload
+python -m openskydive gateway --host 127.0.0.1 --port 17880 --provider local-omni --model .openskydive/models/Qwen2.5-Omni-3B --adapter .openskydive/models/openskydive-omni-3b-lora-v2 --kv-mode prefix --image-max-pixels 262144 --no-stt --preload
+```
+
+### Connect the desktop
+
+Run `npm --prefix desktop run start:virtual`. In Settings select **B → Continuous stream** (`continuous`) and the local policy gateway `ws://127.0.0.1:17880/gateway/v1/ws`. Choose a single input on that page.
+
+| Input | Audio destination | What to check |
+| --- | --- | --- |
+| Keyboard only | None | For a CLI check use the command below. |
+| Native speech | Policy gateway | Requires both `live_vision` and `incremental_audio`. A speech prefix can be processed before the instruction ends. No preview is requested until the endpoint. |
+| Separate streaming ASR | `http://127.0.0.1:17881` | Enter this address under speech recognition. Only final text and frames reach the policy. Use this choice with a visual-only gateway. |
+| Gateway ASR | Policy gateway's speech service | Requires streaming ASR on the same gateway. The example above deliberately runs it separately. |
+
+Test the selected connections, save and enable the HUD microphone with `Ctrl/Cmd + Shift + V`. Disable automatic transcript submission to review ASR output first. Native audio has no transcript. Closing a microphone session cancels its pending task. Stop and reopen after changing the destination. A missing capability stops the connection. Nothing switches to a different endpoint.
+
+```shell
+python -m openskydive run --virtual --vision-only --gateway-url 127.0.0.1:17880 --profile continuous --max-steps 3 --json "Point out the Notes icon"
+```
+
+To replay synthetic speech without a microphone, supply a local 16 kHz mono PCM16 WAV asking to click the blue button on the right. Use a 1–6 second recording for comparison with A. See [evaluation](docs/EVALUATION.md) for interpretation.
+
+```shell
+python -m benchmarks.continuous_smoke --wav command.wav --repeat 3 --out .openskydive/replay.json
+```
+
+For a closed-loop check with an independent virtual desktop, run the six base tasks and four alternate tasks. This submits text, with audio disabled. The process exits with code 1 if any case fails. Inspect the saved report for each result.
+
+```shell
+python -m benchmarks.turn_smoke --continuous-gateway 127.0.0.1:17880 --include-variants --out .openskydive/tasks.json
+```
+
+Return to A by selecting **Step gateway** or **Direct API** and a supported input, then saving. Close test clients and use `.\examples\continuous.ps1 Stop` for managed services or `Ctrl+C` in both foreground terminals. Keep the loopback endpoints private. A team deployment needs authenticated gateways and transport encryption.

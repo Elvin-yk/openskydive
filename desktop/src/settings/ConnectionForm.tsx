@@ -1,6 +1,6 @@
 import React from "react";
 import {
-  activeGateway, architectureFor, draftVoice, LOCAL_GATEWAY, supportsSharedStt, voiceChoices,
+  activeGateway, architectureFor, draftVoice, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, supportsSharedStt, voiceChoices,
   type ConnectionDraft,
 } from "../shared/connection";
 import type { ClientSettings, VoiceInput, VoiceRoute } from "../shared/types";
@@ -24,6 +24,7 @@ const voiceLabels: Record<VoiceRoute, string> = {
   off: "只用键盘",
   shared: "使用视觉 API 的转写接口",
   whisper: "独立 Whisper 兼容服务",
+  stream: "独立流式 ASR · OpenSkydive",
   gateway: "网关 ASR",
   clip: "整段音频给 Omni（实验）",
   native: "原生音频",
@@ -135,14 +136,15 @@ export function GatewayFields({ saved, draft, update }: Editor) {
   return (
     <>
       <div className="field">
-        <div className="row"><label htmlFor="gw-url">{live ? "Realtime 网关地址" : "网关地址"}</label>
-          <button className="link" type="button" onClick={() => change(LOCAL_GATEWAY, "")}>使用本机</button></div>
+        <div className="row"><label htmlFor="gw-url">{draft.profile === "continuous" ? "推理网关地址" : live ? "Realtime 网关地址" : "网关地址"}</label>
+          <button className="link" type="button" onClick={() => change(draft.profile === "continuous" ? LOCAL_CONTINUOUS : LOCAL_GATEWAY, "")}>使用本机</button></div>
         <input id="gw-url" value={gw.url} spellCheck={false} onChange={e => change(e.target.value, "")}
-          placeholder="127.0.0.1:8780 或 wss://team.example.com" />
+          placeholder={draft.profile === "continuous" ? LOCAL_CONTINUOUS : "127.0.0.1:8780 或 wss://team.example.com"} />
       </div>
       <Secret label="Gateway Token" value={gw.token} saved={gw.url.trim() === saved.gateway_url && saved.has_gateway_token}
         change={token => change(gw.url, token)} />
-      <p>{live ? "服务端需配置 OpenAI Realtime 或 Gemini Live。当前首段音频仍按任务启动，尚未验证句中推理。"
+      <p>{draft.profile === "continuous" ? "开麦期间持续向此网关发送桌面画面，包括说话前和任务间。关闭麦克风或急停可结束推流。仅用键盘时只在任务期间发送。"
+        : live ? "服务端需配置 OpenAI Realtime 或 Gemini Live。当前首段音频仍按任务启动，尚未验证句中推理。"
         : "填写 OpenSkydive 网关地址。模型、Compact 或 JSON 输出及缓存由网关配置。"}</p>
     </>
   );
@@ -150,11 +152,12 @@ export function GatewayFields({ saved, draft, update }: Editor) {
 
 export function VoiceFields({ draft: d, saved, update }: Editor) {
   const voice = draftVoice(d, saved);
-  const transcribes = ["shared", "whisper", "gateway"].includes(voice);
+  const transcribes = ["shared", "whisper", "gateway", "stream"].includes(voice);
+  const streaming = voice === "stream" || (d.profile === "continuous" && voice === "gateway");
   const legacy = d.voice === "auto" && ["local-realtime", "realtime"].includes(d.profile || "") && voice === "gateway";
   return (
     <>
-      {voice === "native" ? <p>开麦后原始语音交给上方网关，跳过 A 的转写服务。键盘指令仍可使用。</p> :
+      {d.profile !== "native-realtime" &&
         <label className="field">
           语音输入
           <select value={voice} onChange={e => update({ voice: e.target.value as VoiceInput })}>
@@ -163,22 +166,31 @@ export function VoiceFields({ draft: d, saved, update }: Editor) {
               <option value={id} key={id}>{voiceLabels[id]}</option>)}
           </select>
         </label>}
+      {voice === "native" && <p>语音直接交给上方网关的模型，不经过转写。键盘指令仍可使用。</p>}
+      {d.profile === "continuous" && voice === "native" &&
+        <p>语音命令限 15 秒。真实桌面上每次输入都需确认，建议先用只读指导。</p>}
       {voice === "off" && <p>麦克风已停用，已有转写配置会保留。</p>}
       {voice === "clip" && <p>断句后上传整段录音，限 6 秒。需要支持音频的模型。任务中请用文字修正。</p>}
-      {voice === "gateway" && <p>{legacy ? "兼容模式下，网关明确关闭转写时使用原始音频。" :
+      {streaming && <p>语音仅发给选定的流式识别服务，定稿后把文字交给视觉模型。识别服务不可用时停止录音。</p>}
+      {voice === "gateway" && !streaming && <p>{legacy ? "兼容模式下，网关明确关闭转写时使用原始音频。" :
         "优先使用网关流式识别，不支持流式时在同一网关按句转写。服务端决定识别模型。"}</p>}
       {voice === "shared" && <p>同一地址需支持音频转写。仅支持图片的模型服务可另选独立转写。</p>}
-      {voice === "whisper" && <>
-        <label className="field">
-          独立转写地址
-          <input value={d.sttUrl} spellCheck={false} placeholder="例如 http://127.0.0.1:8178/v1"
-            onChange={e => update({ voice: "whisper", sttUrl: e.target.value, sttKey: "" })} />
-        </label>
+      {(voice === "whisper" || voice === "stream") && <>
+        <div className="field">
+          <div className="row">
+            <label htmlFor="asr-url">独立转写地址</label>
+            {voice === "stream" && <button type="button" className="link"
+              onClick={() => update({ sttUrl: LOCAL_ASR, sttKey: "" })}>使用本机</button>}
+          </div>
+          <input id="asr-url" value={d.sttUrl} spellCheck={false}
+            placeholder={voice === "stream" ? LOCAL_ASR : "例如 http://127.0.0.1:8178/v1"}
+            onChange={e => update({ voice, sttUrl: e.target.value, sttKey: "" })} />
+        </div>
         <Secret label="转写 API Key" value={d.sttKey} saved={!!saved.has_stt_api_key && saved.stt_base_url === d.sttUrl.trim()}
           change={sttKey => update({ sttKey })} />
       </>}
       {transcribes && <>
-        <div className={voice === "gateway" ? "" : "fields"}>
+        {!streaming && <div className={voice === "gateway" ? "" : "fields"}>
           {voice !== "gateway" && <label className="field">
             转写模型
             <input list="stt-list" value={d.sttModel} onChange={e => update({ sttModel: e.target.value })} />
@@ -193,7 +205,7 @@ export function VoiceFields({ draft: d, saved, update }: Editor) {
               {d.language && !["zh", "en", "ja"].includes(d.language) && <option value={d.language}>{d.language}</option>}
             </select>
           </label>
-        </div>
+        </div>}
         <Toggle label="转写定稿后自动发送" checked={d.autoSend} change={autoSend => update({ autoSend })} />
       </>}
       <Toggle label="朗读提问和任务结果" checked={d.tts} change={tts => update({ tts })} />
@@ -208,7 +220,7 @@ export function Destinations({ draft: d, saved }: Editor) {
     : d.provider === "mock" ? "虚拟脚本" : d.baseUrl.trim() || "上次直连配置";
   const local = d.profile === null && d.provider !== "mock" && d.tier !== "L3" && saved.l2_base_url;
   const monitor = d.profile === null ? (d.provider === "mock" ? "" : target) : saved.gateway_monitor_origin;
-  const audioTarget = voice === "off" ? "已关闭" : voice === "whisper" ? d.sttUrl.trim() || "待填写转写地址"
+  const audioTarget = voice === "off" ? "已关闭" : voice === "whisper" || voice === "stream" ? d.sttUrl.trim() || "待填写转写地址"
     : voice === "shared" ? "同一视觉 API" : voice === "clip" ? "整段录音 → 网关" : voice === "native" ? "原始音频 → 网关"
     : voice === "gateway" ? "网关 ASR" : "尚未配置";
   return (

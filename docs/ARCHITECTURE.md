@@ -1,22 +1,22 @@
 # Architecture v1 — one desktop controller, two inference drivers
 
-**A. Turn-based inference** is the current implementation. The direct API and step gateway share one task loop. **B. Continuous sessions** target native audiovisual streaming. The existing Realtime implementation still starts a session per task. Desktop settings let users choose a driver, preset, connection, and input on one page. See the [capability matrix](ROUTES.md) and [decisions D008–D016](DECISIONS.md).
+**A. Turn-based inference** is the default. The direct API and step gateway share a task loop with **B. Continuous sessions**, an opt-in local streaming experiment. The desktop resolves the preset and audio destination before connecting. The older task-bound Realtime connection remains available for compatibility. See the [capability matrix](ROUTES.md) and [decisions D032–D034](DECISIONS.md).
 
 ## 1. How the model consumes input
 
 | | A. Turn-based inference | B. Continuous sessions |
 | --- | --- | --- |
-| Inference trigger | Once an instruction or clip is ready, the controller requests a turn for the current observation. | The target is to update one model session with audio and frames before the utterance ends. |
-| Speech | Final transcripts and keyboard input share a text path. A step gateway can also receive an explicitly selected whole clip. | The desktop sends raw audio to the native gateway and bypasses A's transcription endpoint. |
-| Shortcuts | L0 handles matching text. Other instructions go to the model. | Keyboard shortcuts remain available. L0 does not infer commands from raw PCM. |
-| Frames | Capture on demand and observe again after acting. Parse complete proposals as output arrives. | The design associates frames, audio, responses, and cancellation with capture time. |
-| Status | Direct and step paths support independent transcription. Step also covers gateway ASR and capability checks for recorded audio. | Experimental. Initial audio is buffered. Incremental understanding remains unverified. |
+| Inference trigger | Request a turn after text or a complete recording is available. | Process incoming media immediately. Request one proposal only for a complete instruction and a fresh observation. |
+| Speech | Keyboard and final transcripts share a text path. A step gateway can also receive a whole clip. | Select native PCM, streaming recognition on the policy gateway, a separate streaming recognizer, or keyboard only. |
+| Shortcuts | L0 handles matching text. Other instructions go to the model. | L0 requires text. It cannot infer commands from raw PCM. |
+| Frames | Observe on demand and again after acting. | Capture changes and heartbeats independently of the goal. Pin each proposal to one observation. |
+| Status | Direct and step support independent transcription. Step adds gateway ASR and whole-clip Omni. | Experimental on local Omni and visual-only qwen-stream. Incremental audio prefill is available on local Omni. |
 
 ```mermaid
 flowchart TB
   UI["Desktop settings, HUD, web console or CLI"] --> Plan["Resolve connection and audio destination"]
   Plan --> A["A. Turn-based inference"]
-  Plan -.-> B["B. Continuous sessions · experimental"]
+  Plan --> B["B. Continuous sessions · experimental"]
   A --> Text["Keyboard or final transcript"]
   A --> Clip["Explicit whole clip"]
   Text --> Command{"Allowed local command?"}
@@ -27,7 +27,9 @@ flowchart TB
   Frame -->|Gateway| Step["Step gateway and model adapter"]
   HTTP --> Proposal
   Step --> Proposal
-  B -.-> Proposal
+  B --> Live["Frame stream plus negotiated speech or text"]
+  Live --> Prefill["Bounded model prefill"]
+  Prefill -->|Complete goal and pinned observation| Proposal
   Proposal --> Gate["Check scope, permissions, confirmation, takeover and target"]
   Gate -->|Read only| Preview["Annotate or answer"]
   Gate -->|Allowed| Runtime["Dispatch once through the platform runtime"]
@@ -74,41 +76,30 @@ For open-ended tasks on a real desktop with UI settling and loop protection enab
 - Task `revision` invalidates responses after a correction. Observation `obs_seq` identifies the frame for a model request. Check these independently.
 - Gateway `turn_id` and `action_id` support cancellation and deduplication. They cannot establish whether an application changed.
 
-## 3. Continuous sessions — design and gaps
+## 3. Continuous sessions
 
-This section describes **planned behavior**. Current Realtime adapters can exchange some media but still require a nonempty task and `turn.request`. File transcription, streaming ASR, and whole-clip Omni input in A work independently of these changes.
+[ContinuousTurns](../openskydive/client/continuous.py) owns the frame pump. The [agent](../openskydive/agent.py) owns task scope, approvals, corrections and dispatch for both architectures. A listening session may outlive several goals. No session is opened by merely saving settings. A connection test negotiates capabilities with an empty session and sends no pixels or PCM.
 
-The session owns continuous perception. The task defines permitted effects. Only authorized and supported media can reach a model. Turn-based backends can wait for a complete task before connecting. Native backends may process media earlier. No desktop operation is authorized before a goal exists.
+### From activation to dispatch
 
-### From microphone activation to dispatch
+1. **Activate.** The HUD opens a microphone session after explicit activation. A keyboard task can open a session for that task alone. The client requests the `continuous.v1` extension of [gateway.v1](../openskydive/protocol/gateway_v1.py) with an empty task. Require `live_vision` and, for native speech, `incremental_audio`. Refuse missing capabilities and route changes.
+2. **Observe.** The frame pump sends changed images and a one-second heartbeat using [vision.v1](../openskydive/protocol/vision_v1.py). It suspends during pause, confirmation, user questions and protected foreground windows. The client sends an explicit new frame after binding a goal and after each input. A newer background frame cannot replace the pinned observation. Optional temporal context uses the previous accepted action's observation when the display size matches and pixels differ.
+3. **Listen.** The HUD sends native mono PCM16 at 16 kHz on `/ws`. [ContinuousInput](../openskydive/gateway/continuous.py) checks utterance number, monotonic capture time, sample offsets and final count. Duplicate bytes at an already received offset are harmless. Gaps, conflicting samples, stale requests and overflow invalidate the stream. The supported utterance length is 0.1–15 seconds.
+4. **Transcribe when selected.** Streaming ASR instead uses `/ws/audio` with its own connection and credentials. A local speech onset interrupts pending work before the transcript arrives. Partials can update the HUD or stop the agent. Only a final transcript for the active utterance can start a goal. The policy session receives frames and text with audio disabled. Closing either connection revokes active continuous capture.
+5. **Propose and check.** `goal.set` binds a revision and either final text or the completed native utterance. One `turn.request` binds a new frame sequence. The client checks session, revision, turn and action IDs. It rechecks the target locally and stops identical clicks on an unchanged target when the loop guard is enabled. Guide permits previews only. Every real input proposed for raw speech requires human confirmation because the client lacks a transcript to check intent.
+6. **Interrupt or release.** Speech onset retires pending proposals. Corrections and takeover invalidate old turns and confirmations. `goal.clear` cancels outstanding work and retires the speech buffer, temporal reference and live prefix. Stop, permission loss and disconnect also close the media session. Reopening requires fresh negotiation. Continuous sessions do not participate in replay.
 
-1. **Open a session.** Prewarming requires no capture. Once the user enables input and authorizes the endpoint and media, the client may open a session before a task exists. Track source (`keyboard` or `speech`) separately from payload (`text` or `pcm`). Upload only negotiated media. On close, permission revocation, or disconnect, stop sending and clear transient media and context. Reconnect with a new session.
-2. **Align audio and screen.** Timestamp capture with the client's monotonic clock. Append PCM by sample sequence, deduplicate chunks, and pause affected proposals on gaps. If recovery fails, ask the user to repeat. Sample frames on changes, voice activity, and heartbeats. Coalesce ordinary pending frames and retain a bounded history to resolve references such as “this.” If the corresponding frame is missing, ask before selecting a control that appeared later.
-3. **Schedule by capability.** File ASR sends one request at the end of speech. Streaming ASR may use a stable prefix for reversible targeting. Discard it if the final text, revision, or frame disagrees. Native services accept audio and return candidates through session events. None of these paths requires continuously posting the screen to an HTTP endpoint.
-4. **Preview before committing.** Continue listening when evidence is incomplete. Candidates may be updated or withdrawn. Limit them to precomputation and previews that leave application state unchanged. Initially, real input waits for a complete instruction. Before allowing mid-speech execution, verify in a virtual desktop that a subcommand is complete, explicitly authorized, and free of pending corrections. Only that step enters the shared checks. High-risk actions require separate approval. Model output, partial transcripts, and silence cannot grant it.
-5. **Prioritize interruptions.** If new speech begins with an action pending, freeze local dispatch immediately, without waiting for the network or transcript. Corrections, stop, and takeover invalidate the previous `revision`, confirmations, and queued actions. Cancel model requests and reject late results. Check the effect of any action already sent. Receiving another chunk of continuous speech alone does not change the instruction revision.
+### What the model consumes
 
-For “the file on the left… actually the one on the right, circle it,” the first phrase permits locating candidates. It leaves the intended effect unresolved. The correction withdraws the left preview. “Circle it” allows an annotation only. The client can start locating targets before the utterance ends without clicking anything.
+| Engine | Before the instruction ends | During a request |
+| --- | --- | --- |
+| [Local Omni](../openskydive/gateway/omni_live.py) | Process the latest pending frame and refresh the current speech prefix at intervals of at least 8,000 new samples or at the endpoint. A progress event follows the completed model forward. | Bind exact ordered images and PCM by digest. Interleave new vision work between decoder tokens on the same GPU. Later images remain separate from the pinned proposal. |
+| [qwen-stream](../openskydive/gateway/qwen_stream.py) | Encode changed frames while waiting for text. Use keyboard or streaming ASR. | Keep the newest pending frame during a serialized GPU decision. Reject stale targets. |
+| Legacy Realtime | The compatibility connection requires a task. Initial audio can be buffered. | Provider-specific request and output streaming provide no evidence of incremental model input. |
 
-### Gateway scheduling
+The Qwen2.5-Omni audio tower uses noncausal attention. Each refresh re-encodes the entire speech prefix available at that point. An unchanged frame pair can reuse visual KV. An unchanged utterance can reuse speech embeddings when new frames arrive. Clone the matching cache before inference and drop obsolete work by generation. The optional wide decoder can replay one token at a time in a private CUDA scratch buffer. Its contents are cleared after use. Long contexts and unsupported devices use eager execution with the same weights.
 
-[AdapterSession](../openskydive/gateway/adapters.py) currently exposes events through `infer(TurnRequest)`. Keep this interface for turn-based APIs, cancel requests on the client, and discard late results. The following changes apply to persistent sessions.
-
-| Trigger | Planned response |
-| --- | --- |
-| Audio or frame arrives | `push_audio` and `push_frame` validate input and enqueue it with bounded capacity. Keep the WebSocket receiver independent of GPU work. Under load, coalesce ordinary frames first and report audio overflow as an explicit gap. |
-| Model is ready for another chunk | One scheduler per session updates model context in order and prioritizes cancellation. Report consumption progress, previews, and withdrawals even without a `TurnRequest`. Legacy turn adapters retain `infer`. |
-| Client establishes or revises a goal | Bind revision and scope. Reuse valid model state in the same session. Only a one-step proposal for the current goal can reach action checks. Avoid starting another inference request that consumes the same audio twice. |
-
-### Capability evidence
-
-The HUD uses `/ws` and `/ws/audio`. The daemon communicates with the gateway through [gateway.v1](../openskydive/protocol/gateway_v1.py) and [vision.v1](../openskydive/protocol/vision_v1.py). Test whole-clip input, incremental audio prefill, pre-endpoint candidate generation, and interruption cancellation separately inside the adapter. Legacy `audio=true`, `realtime`, or SSE output cannot prove those capabilities. Negotiate extensions or a new version before introducing new semantics across processes. Never invent a task to start capture on a legacy endpoint.
-
-Bind HTTP proposals to the image and text revision at request time. Correlate Realtime responses by response ID or tool-call ID. Cancel after interruptions, discard late events, and pause if attribution is unclear. If the service hides model consumption progress, report it as unknown and measure observable interaction only.
-
-For self-hosted experiments, log gateway receipt, audio encoding completion, and the last sample and frame the fast model actually consumed. Alternate incremental prefill with short decoding steps at the model's processing cadence. Never attribute new input to an older result. Isolate caches by tenant, session, model, and revision. Compare bounded context against recomputation under the [evaluation protocol](EVALUATION.md).
-
-Frame metadata retains device, window, layout, dimensions, viewport, coordinate transform, and focus. In `vision_only` mode, hidden state is available only to local permission checks. Withhold window titles, controls, simulator answers, and internal execution details from the model.
+`media.progress` reports completed prefill, vision and binding work separately from action events. It never authorizes input. The [evaluation protocol](EVALUATION.md) separates media receipt, model usage, preview, dispatch and verified effect. Mid-speech proposal generation, arbitrary references to older frames, causal audio KV extension and simultaneous speech synthesis remain open research. No model output, partial transcript or silence can grant approval.
 
 ## 4. Planning and handoff
 

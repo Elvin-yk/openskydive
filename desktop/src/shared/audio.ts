@@ -9,6 +9,8 @@ export interface AudioPipelineCallbacks {
   onLevel?: (level: number, speaking: boolean) => void;
   /** Fired as soon as sustained speech onset is detected (for instant TTS mute / barge-in). */
   onSpeechStart?: () => void;
+  /** Native input has already sent the PCM by the time the endpoint arrives. */
+  onSpeechEnd?: () => void;
   /** Fired in continuous mode after each finished utterance without closing the microphone. */
   onUtterance?: (wav: Blob, durationMs: number) => void;
   /** Fired in one-shot mode when silence or maxDuration auto-stops recording. */
@@ -38,7 +40,7 @@ const BASE_VAD_THRESHOLD = 0.016;
 const MIN_SPEECH_MS = 120;
 const MIN_VALID_AUDIO_MS = 260;
 
-function resampleTo16kPcm16(input: Float32Array, srcRate: number): ArrayBuffer {
+function resampleTo16kPcm16(input: Float32Array, srcRate: number, offset: number, previous: number): ArrayBuffer {
   if (srcRate === TARGET_SAMPLE_RATE) {
     const out = new Int16Array(input.length);
     for (let i = 0; i < input.length; i += 1) {
@@ -47,18 +49,18 @@ function resampleTo16kPcm16(input: Float32Array, srcRate: number): ArrayBuffer {
     }
     return out.buffer;
   }
-  // Linear-interpolated anti-aliased resampling (avoids 44.1kHz -> 16kHz boxcar jitter
-  // that distorts high-frequency fricatives like 'f', 's', 'x' in "Firefox").
-  const ratio = srcRate / TARGET_SAMPLE_RATE;
-  const outLen = Math.max(1, Math.round(input.length / ratio));
-  const out = new Int16Array(outLen);
-  const lastIdx = input.length - 1;
-  for (let i = 0; i < outLen; i += 1) {
-    const pos = i * ratio;
-    const i0 = Math.min(lastIdx, Math.floor(pos));
-    const i1 = Math.min(lastIdx, i0 + 1);
-    const frac = pos - i0;
-    const sample = input[i0] * (1 - frac) + input[i1] * frac;
+  // Interpolate on one sample clock. Rounding the output length for each
+  // 2048-sample block adds one extra sample every three blocks at 48 kHz.
+  const first = Math.max(0, Math.floor((offset - 1) * TARGET_SAMPLE_RATE / srcRate) + 1);
+  const end = Math.floor((offset + input.length - 1) * TARGET_SAMPLE_RATE / srcRate) + 1;
+  const out = new Int16Array(end - first);
+  for (let i = 0; i < out.length; i += 1) {
+    const phase = (first + i) * srcRate - offset * TARGET_SAMPLE_RATE;
+    const i0 = Math.floor(phase / TARGET_SAMPLE_RATE);
+    const i1 = Math.min(input.length - 1, i0 + 1);
+    const frac = (phase - i0 * TARGET_SAMPLE_RATE) / TARGET_SAMPLE_RATE;
+    const left = i0 < 0 ? previous : input[i0];
+    const sample = left * (1 - frac) + input[i1] * frac;
     const clamped = Math.max(-1, Math.min(1, sample));
     out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
   }
@@ -193,11 +195,20 @@ export class VoiceAudioPipeline {
       this.silentGain.gain.value = 0;
 
       const srcRate = ctx.sampleRate;
-      const frameDurationMs = (2048 / Math.max(8000, srcRate)) * 1000;
+      let sampleCount = 0;
+      let previousSample = 0;
+      for (const track of stream.getTracks()) {
+        track.addEventListener("ended", () => {
+          if (gen !== this.generation) return;
+          this.stop();
+          this.callbacks.onError?.("麦克风连接已中断，请重新开启。");
+        }, { once: true });
+      }
 
       this.processor.onaudioprocess = (ev) => {
         if (!this.running || gen !== this.generation) return;
         const input = ev.inputBuffer.getChannelData(0);
+        if (!input.length) return;
         let sumSq = 0;
         for (let i = 0; i < input.length; i += 1) {
           sumSq += input[i] * input[i];
@@ -206,16 +217,34 @@ export class VoiceAudioPipeline {
         const onsetThresh = Math.max(BASE_VAD_THRESHOLD, this.noiseFloor * 2.4);
         const holdThresh = Math.max(BASE_VAD_THRESHOLD * 0.72, onsetThresh * 0.72);
         const speaking = this.inSpeech ? rms >= holdThresh : rms >= onsetThresh;
-        const now = performance.now();
+        // A busy renderer can deliver several chunks in a burst. A wall-clock
+        // gap between callbacks must not turn a pause into a second command.
+        const frameDurationMs = input.length * 1000 / srcRate;
+        sampleCount += input.length;
+        const now = this.startedAt + sampleCount * 1000 / srcRate;
 
         if (!this.inSpeech && rms < onsetThresh * 1.1) {
           this.noiseFloor = Math.max(0.004, Math.min(0.032, this.noiseFloor * 0.94 + rms * 0.06));
         }
 
         this.callbacks.onLevel?.(Math.min(1, rms * 10), speaking || this.inSpeech);
-        const pcm = resampleTo16kPcm16(input, srcRate);
+        const pcm = resampleTo16kPcm16(input, srcRate, sampleCount - input.length, previousSample);
+        previousSample = input[input.length - 1];
 
         if (this.streamOnly) {
+          // A local onset freezes dispatch while the ASR WebSocket is busy.
+          // Only the recognizer can publish a transcript.
+          if (speaking) {
+            this.lastVoiceAt = now;
+            this.speechMs += frameDurationMs;
+            if (!this.inSpeech && this.speechMs >= MIN_SPEECH_MS) {
+              this.inSpeech = true;
+              this.callbacks.onSpeechStart?.();
+            }
+          } else {
+            this.speechMs = 0;
+            if (now - this.lastVoiceAt >= this.utteranceSilenceMs) this.inSpeech = false;
+          }
           this.callbacks.onPcmChunk?.(pcm);
           return;
         }
@@ -239,10 +268,12 @@ export class VoiceAudioPipeline {
                 this.totalBytes = this.preRollBytes;
                 this.preRollChunks = [];
                 this.preRollBytes = 0;
+                this.callbacks.onSpeechStart?.();
                 for (const pre of this.pcmChunks) {
+                  if (!this.running || gen !== this.generation) return;
                   this.callbacks.onPcmChunk?.(pre);
                 }
-                this.callbacks.onSpeechStart?.();
+                if (this.callbacks.onSpeechEnd) this.pcmChunks = [];
               }
             } else {
               // Reset transient clicks/noise bursts before reaching MIN_SPEECH_MS.
@@ -252,9 +283,15 @@ export class VoiceAudioPipeline {
           }
 
           // Currently inside an active spoken utterance.
-          this.pcmChunks.push(pcm);
+          if (!this.callbacks.onSpeechEnd) this.pcmChunks.push(pcm);
           this.totalBytes += pcm.byteLength;
+          if (this.callbacks.onSpeechEnd && this.totalBytes > TARGET_SAMPLE_RATE * 2 * 15) {
+            this.stop();
+            this.callbacks.onError?.("语音超过 15 秒，已停止。请分成较短的指令。");
+            return;
+          }
           this.callbacks.onPcmChunk?.(pcm);
+          if (!this.running || gen !== this.generation) return;
           if (speaking) {
             this.lastVoiceAt = now;
           }
@@ -270,7 +307,9 @@ export class VoiceAudioPipeline {
             this.totalBytes = 0;
             this.inSpeech = false;
             this.speechMs = 0;
-            if (chunks.length > 0 && durationMs >= MIN_VALID_AUDIO_MS) {
+            if (this.callbacks.onSpeechEnd) {
+              this.callbacks.onSpeechEnd();
+            } else if (chunks.length > 0 && durationMs >= MIN_VALID_AUDIO_MS) {
               const wav = encodePcm16Wav(chunks, TARGET_SAMPLE_RATE);
               this.callbacks.onUtterance?.(wav, durationMs);
             }
@@ -335,6 +374,9 @@ export class VoiceAudioPipeline {
   stop(): void {
     this.generation += 1;
     this.running = false;
+    this.pcmChunks = [];
+    this.preRollChunks = [];
+    this.totalBytes = this.preRollBytes = 0;
     if (this.processor) {
       try {
         this.processor.disconnect();

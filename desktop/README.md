@@ -19,9 +19,11 @@ Use a Python environment with OpenSkydive installed. Activate that environment, 
 
 ## Configure the connection in one place
 
-1. At the top of Settings, choose **A. Turn-based inference** or **B. Continuous sessions**. A offers Direct API and Step gateway. B shows the experimental Realtime connection and native audio options.
+1. At the top of Settings, choose **A. Turn-based inference** or **B. Continuous sessions**. A offers Direct API and Step gateway. B offers Continuous stream and Realtime compatibility. In Continuous stream choose keyboard, native audio, streaming ASR at the gateway, or a separate streaming recognizer. Follow the [local setup](../QUICKSTART.md#b-local-audiovisual-streaming-on-one-gpu) for loopback addresses and the virtual test.
 2. Use the [configuration matrix](../docs/ROUTES.md) to select the service and input. Start with keyboard-only input to check the vision path. Configure speech, narration, observation, and execution on the same page. Connection tests run on demand.
 3. Review data destinations and choose the execution policy. Stop any active task before saving connection changes. Save and reopen the microphone after changing presets. If another client changed the settings, reopen the window and review the current configuration.
+
+In Continuous stream, enabling the microphone also authorizes screen updates between tasks. Stop the microphone to close the session. Independent ASR receives audio only. Its final text and the screen stream go to the policy gateway. A partial transcript can trigger a stop. It cannot authorize another action. Native speech bypasses transcription and requires confirmation for every real input.
 
 Remote visibility affects HUD capture only. The settings window has separate capture protection that depends on the operating system.
 

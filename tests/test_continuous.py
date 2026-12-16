@@ -1,0 +1,642 @@
+"""Real client and WebSocket transports. Model and desktop are isolated doubles."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import threading
+import time
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from unittest.mock import AsyncMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from PIL import Image
+
+from openskydive.agent import AgentEngine
+from openskydive.backends.virtual import VirtualRuntime
+from openskydive.client.gateway_client import GatewayClient, GatewayConnectionError
+from openskydive.config import Settings
+from openskydive.gateway import AdapterRegistry, create_gateway_app
+from openskydive.gateway.continuous import ContinuousInput
+from openskydive.gateway.local_omni import LocalOmniAdapter, TurnCancelledError
+from openskydive.gateway.omni_live import MediaPrefix
+from openskydive.gateway.server import GATEWAY_APP_KEY
+from openskydive.gateway.stt import GatewaySTT
+from openskydive.protocol import ProtocolError
+from openskydive.protocol.gateway_v1 import MAX_SPEECH_SAMPLES
+from openskydive.server import create_app
+from openskydive.store import Store
+
+
+class ProbeRuntime:
+    """Exercise the real prefill mailbox and decoder scheduling without torch."""
+
+    compact = False
+    kv_mode = "prefix"
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.frames = []
+        self.goals = []
+        self.decoding = threading.Event()
+        self.hold = threading.Event()
+        self.hold_prefill = threading.Event()
+        self.prefilling = threading.Event()
+        self.fail = False
+        self.reply = {"action": {"type": "click", "x": 34, "y": 42}}
+
+    def ensure_loaded(self):
+        pass
+
+    def prefetch_vision(self, state, jpeg):
+        self.frames.append((jpeg, b""))
+        return True
+
+    def prefill_media(self, state, jpeg, pcm, previous, *, visual=None, speech=None):
+        self.prefilling.set()
+        if self.fail:
+            raise RuntimeError("unavailable")
+        deadline = time.monotonic() + 3
+        while self.hold_prefill.is_set() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.frames.append((jpeg, pcm))
+        if visual is not None:
+            assert visual.cache == (jpeg, b"", previous)
+        else:
+            visual = MediaPrefix((jpeg, b"", previous), 8, 8)
+        if speech is not None:
+            assert pcm and speech == {"pcm": pcm}
+        return MediaPrefix((jpeg, pcm, previous), 10, 10, visual, {"pcm": pcm}) if pcm else visual
+
+    def generate(self, *, session_state, task, curr_jpeg, audio_pcm16, cancel_event, **kwargs):
+        with self._lock:
+            live = session_state.live
+            pcm = audio_pcm16 or b""
+            prev = kwargs["prev_jpeg"] or b""
+            assert live.bind(curr_jpeg, pcm, prev).cache == (curr_jpeg, pcm, prev)
+            self.goals.append((task, pcm, curr_jpeg))
+            self.decoding.set()
+            deadline = time.monotonic() + 4
+            while self.hold.is_set() and time.monotonic() < deadline:
+                if cancel_event.wait(0.005):
+                    raise TurnCancelledError
+                live.between_tokens()
+            return json.dumps(self.reply), 10, 5, 0
+
+
+@asynccontextmanager
+async def deployment(*, native=True, vision=True, tokens=None):
+    registry = AdapterRegistry()
+    adapter = LocalOmniAdapter(kv_mode="prefix", route="probe")
+    adapter._runtime = probe = ProbeRuntime()
+    adapter._caps = replace(adapter.capabilities(), live_vision=vision, incremental_audio=native)
+    registry.register(adapter)
+    app = create_gateway_app(Settings(), registry=registry, stt=GatewaySTT(backend="off"), auth_tokens=tokens)
+    async with TestServer(app) as server:
+        yield str(server.make_url("/")).rstrip("/"), probe, app[GATEWAY_APP_KEY]
+
+
+@asynccontextmanager
+async def session(url, audio=True):
+    client = GatewayClient(url)
+    try:
+        await client.connect()
+        await client.create_session(mode="realtime", profile="continuous", task="", audio=audio)
+        yield client
+    finally:
+        await client.close()
+
+
+async def frame(client, color="white"):
+    image = Image.new("RGB", (320, 192), color)
+    seq, _, jpeg = await client.send_frame(image, screen_size=image.size)
+    return seq, jpeg
+
+
+async def wait_until(condition, seconds=3):
+    async def wait():
+        while not condition():
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(wait(), seconds)
+
+
+async def progress(client, stage="prefill", **fields):
+    async def wait():
+        while True:
+            e = await client.media_events.get()
+            if e["stage"] == stage and all(e.get(k) == v for k, v in fields.items()):
+                return e
+
+    return await asyncio.wait_for(wait(), 3)
+
+
+async def drain(client, until="turn.completed"):
+    events = []
+    while True:
+        e = await client.next_event(timeout=3)
+        assert e, events
+        events.append(e)
+        if e["type"] == until:
+            return events
+        assert e["type"] not in {"turn.failed", "error", "turn.cancelled"}, e
+
+
+def test_no_implicit_route_or_placeholder_task():
+    async def run():
+        async with deployment(native=False) as (url, probe, _):
+            async with session(url, audio=False) as client:
+                assert client.session_capabilities["live_vision"]
+                assert not client.session_capabilities["incremental_audio"]
+                with pytest.raises(GatewayConnectionError):
+                    await client.begin_speech(0)
+            async with deployment(vision=False) as (other, _, _):
+                with pytest.raises(ProtocolError):
+                    async with session(other, audio=False):
+                        pytest.fail("clip-only adapter accepted a continuous session")
+            with pytest.raises(ProtocolError):
+                async with session(url):
+                    pytest.fail("visual adapter accepted speech")
+            client = GatewayClient(url)
+            try:
+                await client.connect()
+                with pytest.raises(ProtocolError):
+                    await client.create_session(mode="realtime", profile="continuous", task="placeholder")
+            finally:
+                await client.close()
+            assert not probe.goals
+
+    asyncio.run(run())
+
+
+def test_media_sequence_and_revision_validation():
+    media = ContinuousInput(True, AsyncMock())
+    start = dict(type="media.begin", utterance=1, capture_ms=1)
+    pcm = b"\x02\x01" * 1600
+    chunk = dict(type="media.append", utterance=1, offset=0, pcm=base64.b64encode(pcm).decode())
+    end = dict(type="media.end", utterance=1, offset=1600)
+    with pytest.raises(ProtocolError):
+        media.audio(chunk)
+    media.audio(start)
+    assert media.audio(chunk)
+    assert not media.audio(chunk)
+    for invalid in [
+        start, dict(chunk, offset=1601), dict(chunk, pcm="!"), dict(chunk, pcm="AA=="),
+        dict(chunk, pcm="AAAAAA=="), dict(chunk, utterance=2), dict(chunk, offset=True),
+        dict(end, offset=1601), dict(end, offset=0), dict(chunk, pcm="A" * 45_000),
+    ]:
+        with pytest.raises(ProtocolError):
+            media.audio(invalid)
+    assert bytes(media.pcm) == pcm
+    with pytest.raises(ProtocolError):
+        media.activate({"revision": 1, "text": "early"}, 0)
+    assert media.audio(end)
+    with pytest.raises(ProtocolError):
+        media.activate({"revision": 1, "text": "substitution"}, 0)
+    assert media.activate({"revision": 1, "utterance": 1}, 5) == ""
+    for request, seq in [({"revision": 1}, 5), ({"revision": 0}, 6), ({}, 8)]:
+        with pytest.raises(ProtocolError):
+            media.require_goal(request, seq)
+    media.require_goal({"revision": 1}, 6)
+    with pytest.raises(ProtocolError):
+        media.require_goal({"revision": 1}, 6)
+    media.clear()
+    assert not media.pcm
+    with pytest.raises(ProtocolError):
+        media.activate({"revision": 1, "text": "stale"}, 6)
+    with pytest.raises(ProtocolError):
+        media.audio(start)
+    media.audio(dict(start, utterance=2))
+    media.pcm.extend(bytes(MAX_SPEECH_SAMPLES * 2))
+    with pytest.raises(ProtocolError):
+        media.audio(dict(chunk, utterance=2, offset=MAX_SPEECH_SAMPLES))
+
+
+def test_incremental_media_before_goal_and_while_decoding():
+    async def run():
+        async with deployment() as (url, probe, gw), session(url) as client:
+            sid = client.session_id
+            _, pinned = await frame(client)
+            await progress(client, samples=0)
+            await client.begin_speech(100)
+            pcm = b"\x01\x02" * 8000
+            await client.send_audio(pcm)
+            await progress(client, samples=8000, utterance=1, visual_reused=True)
+            assert probe.frames[-1] == (pinned, pcm)
+            assert not probe.goals and not gw.sessions[sid].live.media.complete
+            await client.send_audio(pcm[:1600])
+            await client.end_audio()
+            await progress(client, samples=8800, visual_reused=True)
+            assert not probe.goals
+            await client.set_goal("", spoken=True)
+            seq, _ = await frame(client)
+            probe.hold.set()
+            await client.request_turn(obs_seq=seq, step=1, include_prev=False)
+            await progress(client, "bind", reused=True)
+            await wait_until(probe.decoding.is_set)
+            changed, new_frame = await frame(client, "red")
+            await progress(client, "vision", frame_seq=changed, samples=0)
+            probe.hold.clear()
+            events = await drain(client)
+            assert all(e["revision"] == 1 for e in events)
+            assert [e["type"] for e in events].count("action") == 1
+            assert probe.goals == [("", pcm + pcm[:1600], pinned)]
+            assert probe.frames[-1][0] == new_frame
+            await client.media_control("goal.clear")
+            assert not gw.sessions[sid].live.media.pcm
+            await client.set_goal("new goal")
+            seq, new_frame = await frame(client, "blue")
+            await client.request_turn(obs_seq=seq, step=1, include_prev=False)
+            assert all(e["revision"] == 2 for e in await drain(client))
+            assert probe.goals[-1] == ("new goal", b"", new_frame)
+        assert not gw.sessions
+
+    asyncio.run(run())
+
+
+def test_reject_early_or_stale_turn_and_late_pcm():
+    async def run():
+        async with deployment() as (url, probe, gw):
+            for state in ("before", "stale", "gap"):
+                async with session(url) as client:
+                    sid = client.session_id
+                    seq, _ = await frame(client)
+                    if state == "gap":
+                        await client.begin_speech(0)
+                        await client._send_json({"type": "media.append", "session_id": sid,
+                                                 "utterance": 1, "offset": 10, "pcm": "AAAAAA=="})
+                    else:
+                        if state == "stale":
+                            await client.set_goal("click")
+                        await client.request_turn(obs_seq=seq, step=1, include_prev=False)
+                    await wait_until(lambda: client.media_error)
+                    await wait_until(lambda: sid not in gw.sessions)
+                    with pytest.raises(GatewayConnectionError):
+                        await client.set_goal("retired")
+            assert not probe.goals
+
+    asyncio.run(run())
+
+
+def test_bounded_prefill_cancellation_and_isolation():
+    async def run():
+        async with deployment() as (url, probe, gw), session(url) as a, session(url, False) as b:
+            probe.hold_prefill.set()
+            await frame(a)
+            await wait_until(probe.prefilling.is_set)
+            await a.begin_speech(1)
+            await a.send_audio(b"\x01\x00" * 8000)
+            for i in range(16):
+                seq, latest = await frame(a, (i * 10, 0, 0))
+            await wait_until(lambda: gw.sessions[a.session_id].last_frame_seq == seq)
+            probe.hold_prefill.clear()
+            e = await progress(a, frame_seq=seq)
+            assert e["coalesced"] >= 15 and not e["visual_reused"]
+            assert len(probe.frames) == 2 and probe.frames[-1][0] == latest
+            await b.set_goal("first")
+            seq, _ = await frame(b)
+            probe.hold.set()
+            turn = await b.request_turn(obs_seq=seq, step=1, include_prev=False)
+            await wait_until(probe.decoding.is_set)
+            await b.cancel_turn(turn)
+            events = await drain(b, "turn.cancelled")
+            assert not any(e["type"] == "action" for e in events)
+            await b.media_control("goal.clear")
+            assert probe.goals[-1][1] == b""
+            assert gw.sessions[a.session_id].live.media.samples == 8000
+            probe.hold.clear()
+            await b.set_goal("replacement")
+            seq, _ = await frame(b)
+            await b.request_turn(obs_seq=seq, step=1, include_prev=False)
+            assert any(e["type"] == "action" for e in await drain(b))
+            assert probe.goals[-1][:2] == ("replacement", b"")
+
+    asyncio.run(run())
+
+
+@asynccontextmanager
+async def daemon(url, voice="native", **options):
+    settings = Settings(**{
+        "gateway_url": url, "gateway_profile": "continuous", "voice_input": voice, "vision_only": True,
+        "realtime": True, "policy": "guide", "monitor": "off", "fps": 4, "step_delay_ms": 0,
+        "cursor_speed": 0, "max_steps": 1, **options,
+    })
+    settings.normalize()
+    runtime = VirtualRuntime()
+    runtime.execute = AsyncMock(wraps=runtime.execute)
+    store = Store(":memory:")
+    engine = AgentEngine(settings, runtime, store)
+    app = create_app(settings, runtime=runtime, engine=engine, store=store, persist_settings=False)
+    async with TestClient(TestServer(app)) as http:
+        async with http.ws_connect("/ws") as ws:
+            yield engine, ws, http
+
+
+async def state(ws, value, **fields):
+    await ws.send_json(dict(type="voice_state", state=value, revision=0, **fields))
+
+
+async def receive_type(ws, kind):
+    async def get():
+        while True:
+            msg = await ws.receive_json()
+            if msg["type"] == kind:
+                return msg
+
+    return await asyncio.wait_for(get(), 3)
+
+
+def test_daemon_native_audio_barge_in_and_disconnect():
+    async def run():
+        async with deployment() as (url, probe, gw), daemon(url) as (engine, ws, http):
+            await state(ws, "listening")
+            await wait_until(lambda: probe.frames)
+            assert not engine.active and not probe.goals
+            link = engine._continuous
+            sid = link.client.session_id
+            async with http.ws_connect("/ws") as other:
+                await state(other, "listening")
+                assert "owns" in (await receive_type(other, "error"))["message"]
+                await other.send_bytes(b"\x78\x01" * 1600)
+            probe.hold.set()
+            await ws.send_json({"type": "task", "text": "click a button", "revision": 0})
+            await wait_until(probe.decoding.is_set)
+            pcm = b"\x35\x00" * 8000
+            await state(ws, "speaking")
+            await ws.send_bytes(pcm)
+            await wait_until(lambda: not engine.active and probe.frames[-1][1] == pcm)
+            assert engine._continuous is link and link.speaking
+            assert len(probe.goals) == 1 and not engine.runtime.execute.called
+            probe.hold.clear()
+            await ws.send_json({"type": "audio_end", "revision": 0})
+            await wait_until(lambda: len(probe.goals) == 2 and not engine.active)
+            assert probe.goals[-1][:2] == ("", pcm)
+            assert engine._continuous is link and not gw.sessions[sid].live.media.pcm
+            assert [c.args[0].type for c in engine.runtime.execute.await_args_list] == ["annotate"]
+            await state(ws, "speaking")
+            await ws.send_bytes(pcm)
+            await wait_until(lambda: gw.sessions[sid].live.media.samples == 8000)
+            await ws.close()
+            await wait_until(lambda: not gw.sessions and not engine.status()["continuous"])
+            assert len(probe.goals) == 2
+
+    asyncio.run(run())
+
+
+def test_stream_asr_credentials_isolation_and_late_results():
+    async def run():
+        received = []
+        headers = []
+
+        async def speech(request):
+            headers.append(request.headers.get("Authorization"))
+            stream = web.WebSocketResponse()
+            await stream.prepare(request)
+            await stream.send_json({"type": "ready", "backend": "test-only"})
+            async for packet in stream:
+                received.append(packet.data)
+                for msg in [{"type": "vad", "speaking": True}, {"type": "partial", "text": "not yet"},
+                            {"type": "vad", "speaking": False}, {"type": "final", "text": "click a button"}]:
+                    await stream.send_json(msg)
+            return stream
+
+        service = web.Application()
+        service.router.add_get("/gateway/v1/audio/stream", speech)
+        async with (TestServer(service) as stt, deployment(native=False, tokens={"model-only"}) as (url, probe, gw),
+                    daemon(url, "stream", gateway_token="model-only", stt_base_url=str(stt.make_url("/")),
+                           stt_api_key="asr-only") as (engine, ws, http)):
+            await state(ws, "listening")
+            await wait_until(lambda: probe.frames)
+            await state(ws, "listening")
+            async with http.ws_connect("/ws/audio?revision=0") as audio:
+                assert (await audio.receive_json())["type"] == "ready"
+                pcm = b"\x05\x01" * 1024
+                await audio.send_bytes(pcm)
+                await ws.send_json({"type": "speech_interrupt", "revision": 0})
+                assert (await receive_type(audio, "vad"))["speaking"] is True
+                await state(ws, "speaking", utterance="first")
+                await receive_type(audio, "partial")
+                assert not engine.active
+                assert (await receive_type(audio, "vad"))["speaking"] is False
+                await state(ws, "listening")
+                final = await receive_type(audio, "final")
+                assert not probe.goals
+                command = dict(type="task", source="voice", revision=0, utterance="first", text=final["text"])
+                await ws.send_json(command)
+                await wait_until(lambda: probe.goals and not engine.active)
+                assert probe.goals[0][:2] == (final["text"], b"")
+                assert not any(frame[1] for frame in probe.frames)
+                assert headers == ["Bearer asr-only"] and received == [pcm]
+                await ws.send_json(command)
+                assert "Expired" in (await receive_type(ws, "error"))["message"]
+                await state(ws, "speaking", utterance="second")
+                await state(ws, "listening")
+                await ws.send_json({"type": "stop"})
+                await audio.receive(timeout=3)
+                await ws.send_json(dict(command, utterance="second"))
+                assert "Expired" in (await receive_type(ws, "error"))["message"]
+                await wait_until(lambda: not gw.sessions)
+                assert len(probe.goals) == 1
+
+    asyncio.run(run())
+
+
+def test_fail_closed_on_model_prefill_error():
+    async def run():
+        async with deployment() as (url, probe, gw), daemon(url) as (engine, ws, _):
+            probe.fail = True
+            await state(ws, "listening")
+            await wait_until(probe.prefilling.is_set)
+            await wait_until(lambda: not gw.sessions and not engine.status()["continuous"])
+            assert not probe.goals and not engine.active
+
+    asyncio.run(run())
+
+
+def test_multiple_proposals_need_a_fresh_frame():
+    async def run():
+        async with deployment() as (url, probe, _), session(url, False) as client:
+            probe.reply = {"actions": [{"type": "click", "x": 34, "y": 42}, {"type": "key", "key": "enter"}]}
+            await client.set_goal("click")
+            seq, _ = await frame(client)
+            await client.request_turn(obs_seq=seq, step=1, include_prev=False)
+            events = await drain(client)
+            assert [e["action"]["type"] for e in events if e["type"] == "action"] == ["click"]
+            assert events[-1]["action_count"] == 1
+
+    asyncio.run(run())
+
+
+def test_temporal_reference_uses_only_acknowledged_goals_and_survives_streaming():
+    async def run():
+        async with deployment() as (url, probe, gw), session(url, False) as client:
+            media = gw.sessions[client.session_id].live.media
+            await client.set_goal("click")
+            seq, first = await frame(client)
+            turn = await client.request_turn(obs_seq=seq, step=1, include_prev=True)
+            event = next(e for e in await drain(client) if e["type"] == "action")
+            assert (await progress(client, "bind"))["images"] == 1
+            await client.send_action_result(turn_id=turn, action_id="old", ok=True, detail="")
+            for color in ("red", "green", "blue"):
+                await frame(client, color)
+            assert media.previous is None
+            await client.send_action_result(turn_id=turn, action_id=event["action_id"], ok=True, detail="")
+            await wait_until(lambda: media.previous is not None)
+            assert media.previous.data == first
+            seq, _ = await frame(client, "yellow")
+            await progress(client, frame_seq=seq, images=2)
+            await client.request_turn(obs_seq=seq, step=2, include_prev=True)
+            assert (await progress(client, "bind", images=2))["reused"]
+            await drain(client)
+            await client.media_control("goal.clear")
+            assert media.previous is media.pending is None
+            await client.set_goal("replacement")
+            seq, _ = await frame(client, "yellow")
+            await client.request_turn(obs_seq=seq, step=1, include_prev=True)
+            assert (await progress(client, "bind"))["images"] == 1
+            await drain(client)
+
+    asyncio.run(run())
+
+
+def test_negotiation_probes_do_not_transmit_audio_or_screen_pixels():
+    async def run():
+        async with deployment(native=False) as (url, probe, gw), daemon(url) as (_, ws, http):
+            live = {"gateway_url": url, "gateway_profile": "continuous"}
+            for voice, ok in (("off", True), ("native", False)):
+                async with http.post("/api/gateway/test", json=dict(live, voice_input=voice)) as response:
+                    result = await response.json()
+                    assert result["ok"] is ok
+                    if ok:
+                        assert result["capabilities"]["continuous"] == "continuous.v1"
+            async with http.post("/api/audio/stream/test", json=dict(live, voice_input="gateway")) as response:
+                assert not (await response.json())["ok"]
+            await wait_until(lambda: not gw.sessions)
+            assert not probe.frames and not probe.goals
+            await state(ws, "listening")
+            assert "stopped" in (await receive_type(ws, "error"))["message"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_live_repeat_guard_uses_the_clicked_region_with_temporal_context_off(changed):
+    async def run():
+        async with deployment() as (url, probe, _), daemon(
+            url, "off", policy="balanced", max_steps=2, temporal_context=False,
+        ) as (engine, ws, _):
+            runtime = engine.runtime
+
+            async def capture():
+                img = Image.new("RGB", runtime.size, "white")
+                if runtime.execute.await_count:
+                    # Only change the half containing the proposed target in the positive case.
+                    w, h = img.size
+                    img.paste("black", (0 if changed else w // 2, 0, w, h))
+                return img
+
+            runtime.capture = capture
+            sid = engine.start_task("click a button")
+            await wait_until(lambda: not engine.active)
+            assert len(probe.goals) == 2
+            assert runtime.execute.await_count == (2 if changed else 1)
+            if not changed:
+                errors = [e["data"]["code"] for e in engine.store.get_events(sid) if e["type"] == "error"]
+                assert errors == ["repeated_click"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["approve", "interrupt", "changed"])
+def test_native_speech_requires_confirmation_and_rechecks_pixels_on_dispatch(outcome):
+    async def run():
+        async with deployment() as (url, probe, _), daemon(
+            url, policy="balanced", takeover_guard=False,
+        ) as (engine, ws, _):
+            runtime = engine.runtime
+            # Exercise real-mode policy on a memory-only runtime without OS APIs.
+            runtime.mode = "real"
+            runtime.foreground_window_title = lambda: "Example"
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "white"))
+            await state(ws, "listening")
+            await state(ws, "speaking")
+            await ws.send_bytes(b"\x35\x00" * 8000)
+            await ws.send_json({"type": "audio_end", "revision": 0})
+            await wait_until(lambda: engine.status()["confirmation"])
+            confirmation = engine.status()["confirmation"]
+            assert not runtime.execute.called
+            assert len(probe.goals) == 1
+            if outcome == "interrupt":
+                await state(ws, "speaking")
+                await wait_until(lambda: not engine.active)
+                assert not engine.resolve_confirmation(True, confirmation["request_id"])
+            else:
+                if outcome == "changed":
+                    runtime.capture.return_value = Image.new("RGB", runtime.size, "black")
+                assert engine.resolve_confirmation(True, confirmation["request_id"])
+                await wait_until(lambda: not engine.active)
+            assert runtime.execute.await_count == int(outcome == "approve")
+
+    asyncio.run(run())
+
+
+def test_lost_asr_connection_stops_capture_and_invalidates_unsubmitted_transcript():
+    async def run():
+        disconnect = asyncio.Event()
+
+        async def upstream(request):
+            socket = web.WebSocketResponse()
+            await socket.prepare(request)
+            await socket.send_json({"type": "ready", "backend": "test-only"})
+            await disconnect.wait()
+            await socket.close()
+            return socket
+
+        app = web.Application()
+        app.router.add_get("/gateway/v1/audio/stream", upstream)
+        async with (TestServer(app) as stt, deployment(native=False) as (url, probe, gw),
+                    daemon(url, "stream", stt_base_url=str(stt.make_url("/"))) as (engine, ws, http),
+                    http.ws_connect("/ws/audio?revision=0") as audio):
+            await receive_type(audio, "ready")
+            await state(ws, "listening")
+            await wait_until(lambda: probe.frames)
+            await state(ws, "speaking", utterance="lost")
+            await state(ws, "listening")
+            await ws.send_json({"type": "ping"})
+            await receive_type(ws, "pong")
+            disconnect.set()
+            await wait_until(lambda: not gw.sessions and engine._continuous is None)
+            await ws.send_json({"type": "task", "source": "voice", "revision": 0,
+                                "utterance": "lost", "text": "click"})
+            assert "Expired" in (await receive_type(ws, "error"))["message"]
+            assert not probe.goals and not engine.runtime.execute.called
+
+    asyncio.run(run())
+
+
+def test_image_and_speech_reuse_match_only_their_own_bytes_and_goal():
+    async def run():
+        async with deployment() as (url, _, _), session(url) as client:
+            await frame(client)
+            await progress(client, samples=0)
+            await client.begin_speech(10)
+            pcm = b"\x01\x02" * 8000
+            await client.send_audio(pcm)
+            await progress(client, samples=8000, visual_reused=True, speech_reused=False)
+            await client.send_audio(pcm)
+            await progress(client, samples=16000, visual_reused=True, speech_reused=False)
+            await client.end_audio()
+            red, _ = await frame(client, "red")
+            await progress(client, frame_seq=red, samples=16000, visual_reused=False, speech_reused=True)
+            await client.set_goal("", spoken=True)
+            await client.media_control("goal.clear")
+            await client.begin_speech(20)
+            await client.send_audio(pcm + pcm)
+            await progress(client, utterance=2, samples=16000, visual_reused=False, speech_reused=False)
+        assert client._media_closed.is_set()
+
+    asyncio.run(run())

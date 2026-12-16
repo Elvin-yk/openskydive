@@ -267,7 +267,7 @@ export function HudApp() {
   }, [withTargetFocus]);
 
   const submitCommand = useCallback(
-    (rawText?: string, source: "text" | "voice" = "text") => {
+    (rawText?: string, source: "text" | "voice" = "text", utterance?: string) => {
       // Keep the voice callbacks and the socket effect stable while editing.
       const text = (rawText ?? inputRef.current?.value ?? "").trim();
       if (!text || !clientRef.current || !statusRef.current) return;
@@ -278,19 +278,20 @@ export function HudApp() {
       const client = clientRef.current;
       void withTargetFocus(() => {
         const current = statusRef.current;
-        if (clientRef.current !== client || active !== current?.active || session_id !== current?.session_id ||
+        if (clientRef.current !== client || (!utterance && (active !== current?.active || session_id !== current?.session_id)) ||
             revision !== settingsRef.current?.connection_revision || signal.aborted) {
           setExpanded(true);
           setDispatchError("任务已切换，请检查输入后重新发送。");
           return;
         }
-        const sent = active ? client.sendGuidance(text) : client.startTask(text, source);
+        const guide = active && !utterance;
+        const sent = guide ? client.sendGuidance(text) : client.startTask(text, source, utterance);
         if (!sent) {
           setExpanded(true);
           setDispatchError("连接已断开，内容未发送。请在连接恢复后重试。");
           return;
         }
-        if (active) showBriefToast("已发送补充指令", 1800);
+        if (guide) showBriefToast("已发送补充指令", 1800);
         if (rawText === undefined) setInput((value) => value.trim() === text ? "" : value);
       });
     },
@@ -298,10 +299,10 @@ export function HudApp() {
   );
 
   const dispatchSpokenText = useCallback(
-    (rawText: string) => {
+    (rawText: string, utterance?: string) => {
       const text = rawText.trim();
       if (!text || !clientRef.current) return;
-      if (statusRef.current?.active && isVoiceStopCommand(text)) {
+      if ((utterance || statusRef.current?.active) && isVoiceStopCommand(text)) {
         stopAll("voice_stop");
         showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
         return;
@@ -317,7 +318,7 @@ export function HudApp() {
         } else {
           showBriefToast(`🎙 ${text.slice(0, 34)}`, 2600);
         }
-        submitCommand(text, "voice");
+        submitCommand(text, "voice", utterance);
       } else {
         setInput(text);
         setExpanded(true);
@@ -450,22 +451,25 @@ export function HudApp() {
   }, [enqueueRecordedWav, invalidateCapture, showBriefToast, submitCommand, withTargetFocus]);
 
   const toggleVoice = useCallback(async () => {
+    const continuous = settingsRef.current?.gateway_profile === "continuous" && !!settingsRef.current?.gateway_url;
     if (micOnRef.current) {
+      if (continuous) {
+        invalidateCapture();
+        clientRef.current?.setVoiceState("idle");
+        return;
+      }
       const pipeline = audioRef.current;
       const streamAsr = streamAsrRef.current;
       audioRef.current = null;
-      streamAsrRef.current = null;
       micOnRef.current = false;
       setMicOn(false);
       setAudioLevel(0);
       if (streamAsr) {
         pipeline?.stop();
-        if (streamAsr.isOpen()) {
-          streamAsr.flush();
-          window.setTimeout(() => streamAsr.close(), 260);
-        } else {
-          streamAsr.close();
-        }
+        if (streamAsr.isOpen()) await streamAsr.flush();
+        streamAsr.close();
+        if (streamAsrRef.current !== streamAsr) return;
+        streamAsrRef.current = null;
         setVoiceHint("");
         clientRef.current?.setVoiceState("idle");
         return;
@@ -484,6 +488,7 @@ export function HudApp() {
       return;
     }
 
+    if (streamAsrRef.current || audioRef.current) return;
     cancelNarration();
 
     const capture = inputController.current.signal;
@@ -501,21 +506,32 @@ export function HudApp() {
       setVoiceHint(native ? "原生语音 · 音频发送至实时网关" : input === "clip" ? "整段音频 · 断句后发送，限 6 秒" : "断句后转写");
       const pipeline = new VoiceAudioPipeline({
         onPcmChunk: native ? (chunk) => {
-          if (!capture.aborted) clientRef.current?.sendAudioChunk(chunk);
+          if (!capture.aborted && !clientRef.current?.sendAudioChunk(chunk)) {
+            stopAll("audio_backpressure");
+            showBriefToast("语音连接中断或积压，请重新说一次。", 3000);
+          }
         } : undefined,
         onLevel: (lvl, speaking) => {
           setAudioLevel(lvl);
           if (speaking) cancelNarration();
         },
         onSpeechStart: () => {
+          if (continuous && native && !capture.aborted) clientRef.current?.setVoiceState("speaking");
           cancelNarration();
           setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
         },
+        onSpeechEnd: continuous && native ? () => {
+          if (!capture.aborted) {
+            clientRef.current?.endAudio();
+            setVoiceHint("持续推流中 · 等待模型响应");
+          }
+        } : undefined,
         onUtterance: (wav) => {
           if (!capture.aborted) void finishUtterance(wav, input);
         },
         onError: (msg) => {
           if (capture.aborted || audioRef.current !== pipeline) return;
+          if (continuous) clientRef.current?.setVoiceState("idle");
           audioRef.current = null;
           setMicOn(false);
           setAudioLevel(0);
@@ -542,6 +558,7 @@ export function HudApp() {
         return;
       }
       if (pipeline.active) {
+        micOnRef.current = true;
         setMicOn(true);
         clientRef.current?.setVoiceState("listening");
       } else {
@@ -557,6 +574,7 @@ export function HudApp() {
       return;
     }
     setVoiceHint("正在连接流式语音...");
+    let utterance: string | undefined;
     let handle: StreamingAudioHandle | null = null;
     handle = client.openStreamingAudio({
       onReady: async () => {
@@ -569,11 +587,15 @@ export function HudApp() {
         // /ws as well duplicated audio and triggered 6s pre-session buffering.
         const pipeline = new VoiceAudioPipeline({
           onPcmChunk: (chunk) => {
-            handle?.sendPcm(chunk);
+            if (!capture.aborted) handle?.sendPcm(chunk);
+          },
+          onSpeechStart: () => {
+            if (continuous && !capture.aborted) client.interruptForSpeech();
           },
           onLevel: (lvl) => setAudioLevel(lvl),
           onError: (msg) => {
             if (capture.aborted || audioRef.current !== pipeline) return;
+            if (continuous) client.setVoiceState("idle");
             handle?.close();
             streamAsrRef.current = null;
             audioRef.current = null;
@@ -598,9 +620,10 @@ export function HudApp() {
           return;
         }
         if (pipeline.active) {
+          micOnRef.current = true;
           setMicOn(true);
           handle?.setAgentActive(Boolean(statusRef.current?.active));
-          setVoiceHint("网关流式转写 · 随时开口打断");
+          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
           clientRef.current?.setVoiceState("listening");
         } else {
           handle?.close();
@@ -611,12 +634,16 @@ export function HudApp() {
       },
       onVad: (speaking) => {
         if (capture.aborted) return;
+        if (continuous) {
+          if (speaking) utterance = crypto.randomUUID();
+          client.setVoiceState(speaking ? "speaking" : "listening", utterance);
+        }
         if (speaking) {
           cancelNarration();
           setToastText("");
           setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
         } else if (micOnRef.current) {
-          setVoiceHint("网关流式转写 · 随时开口打断");
+          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
         }
       },
       onPartial: (text) => {
@@ -636,10 +663,12 @@ export function HudApp() {
         if (capture.aborted) return;
         const clean = text.trim();
         if (micOnRef.current) {
-          setVoiceHint("网关流式转写 · 随时开口打断");
+          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
         }
-        if (!clean) return;
-        dispatchSpokenText(clean);
+        const completed = utterance;
+        utterance = undefined;
+        if (!clean || (continuous && !completed)) return;
+        dispatchSpokenText(clean, completed);
       },
       onUnavailable: (_reason, backend) => {
         if (streamAsrRef.current === handle) {
@@ -658,6 +687,7 @@ export function HudApp() {
         }
       },
     }, settingsRef.current?.connection_revision);
+    streamAsrRef.current = handle;
   }, [dispatchSpokenText, finishUtterance, invalidateCapture, showBriefToast, stopAll]);
 
   // Connect daemon + wire Electron shell events.

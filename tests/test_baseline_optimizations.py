@@ -570,7 +570,7 @@ def test_sensevoice_partial_and_semantic_endpoint_defaults():
     assert sess_default._active_silence_s == 0.33
 
     rec = _FakeSenseRecognizer(["打开记事本", "打开记事本。"])
-    vad = _FakeVAD([True] * 10 + [False] * 10)
+    vad = _FakeVAD([True] * 10 + [False] * 16)
     sess = SenseVoiceVadSession(
         rec,
         vad,
@@ -587,10 +587,17 @@ def test_sensevoice_partial_and_semantic_endpoint_defaults():
     assert any(e["type"] == "vad" and e["speaking"] is True for e in evs_all)
     assert any(e["type"] == "partial" and e["text"] == "打开记事本" for e in evs_all)
     assert any(e["type"] == "partial" and e["text"] == "打开记事本。" for e in evs_all)
-    # Wait past the 120ms semantic-endpoint silence gate, then feed a silent VAD frame.
-    time.sleep(0.13)
-    evs2 = sess.feed_pcm16(struct.pack("<" + "h" * 512, *([0] * 512)))
-    assert any(e["type"] == "final" and e.get("reason") == "semantic" for e in evs2)
+    # Neither punctuation nor a stall in delivery can authorize a command.
+    quiet = bytes(512 * 2)
+    assert not any(e["type"] == "final" for e in sess.feed_pcm16(quiet * 8))
+    assert not any(e["type"] == "final" for e in sess.feed_pcm16(quiet * 2))
+    assert any(e["type"] == "final" and e["reason"] == "silence" for e in sess.feed_pcm16(quiet * 6))
+
+    stop = SenseVoiceVadSession(
+        _FakeSenseRecognizer(["停下。"]), _FakeVAD([True] * 12 + [False] * 4),
+    )
+    events = stop.feed_pcm16(frame * 12 + quiet * 4)
+    assert [e["reason"] for e in events if e["type"] == "final"] == ["semantic"]
 
 
 # ------------------------------------------- SGLang preload / safety / L0 / live bench
