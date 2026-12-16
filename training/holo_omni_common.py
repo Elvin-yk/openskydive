@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import soundfile as sf
 import torch
 import torch.nn as nn
 
@@ -65,6 +64,8 @@ def load_tts_map(tsv: str | Path) -> dict[str, str]:
 
 
 def _read_16k_mono(wav_path: str | Path) -> tuple[np.ndarray, float]:
+    import soundfile as sf
+
     wav, sr = sf.read(str(wav_path), always_2d=False)
     if getattr(wav, "ndim", 1) > 1:
         wav = wav.mean(axis=-1)
