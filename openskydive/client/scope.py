@@ -66,6 +66,14 @@ _LITERAL = re.compile(
     r"(?:\btype(?:\s+exactly)?(?:\s*:\s*|\s+)|(?:输入|键入|写下|写入)(?:\s*[:：]\s*|\s+))(.+)$",
     re.I,
 )
+_JOINED_ENTRY = re.compile(
+    r"^(?:(?:请|麻烦|帮我)\s*)*(?:在[^，。！？；\n]{1,60}?(?:里面|里|中|内)\s*)?"
+    r"(?:输入(?!法|框|栏|区|设备|模式|设置|源)|键入|写下|写入)([^\s:：，。！？；].*)$"
+)
+_OPEN_NAME = re.compile(
+    r"^(?:(?:please\s+)?(?:open|launch)\s+|(?:(?:请|麻烦|帮我)\s*)*(?:打开|启动)\s*)(.{1,100})$",
+    re.I,
+)
 _SELECT = re.compile(r"(?:\bselect\s+|选中\s*)(.+)$", re.I)
 
 
@@ -75,6 +83,16 @@ def _single_argument(pattern: re.Pattern[str], text: str) -> str:
         return ""
     match = pattern.search(text.strip())
     return single_argument(match[1]) if match else ""
+
+
+def _same_phrase(first: str, second: str) -> bool:
+    """Only for restricting input. Never rewrite a command or verify an edit."""
+    def compare(value: str) -> str:
+        value = value.strip().casefold()
+        return value[:-1].rstrip() if value and value[-1] in ".!?。！？" else value
+
+    name = compare(first)
+    return bool(name) and name == compare(second)
 
 
 @dataclass(frozen=True)
@@ -105,7 +123,7 @@ class TaskScope:
         if not editor:
             editor, literal = editor_entry(user_text)
         if not literal:
-            literal = _single_argument(_LITERAL, user_text)
+            literal = _single_argument(_LITERAL, user_text) or _single_argument(_JOINED_ENTRY, user_text)
         select = not literal and bool(_single_argument(_SELECT, user_text))
         return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal,
                        editor=editor or self.editor, taskbar_editor=taskbar if editor else self.taskbar_editor)
@@ -141,9 +159,19 @@ class TaskScope:
     def after_dispatch(self, action: Action) -> TaskScope:
         # A matching input may already have taken effect even when the OS
         # reports a timeout. Only a fresh task can authorize a second write.
-        if self.literal and action.type == "type" and action.text == self.literal:
+        if self.literal and action.type == "type" and (
+            action.text == self.literal or _same_phrase(self.literal, action.text or "")
+        ):
             return replace(self, review_only=True)
         return self
+
+    def conflicts_with_spoken_launch(self, text: str, action: Action) -> bool:
+        """A short request to open a name does not authorize unrelated typing."""
+        if action.type != "type" or self.literal or self.selection_only:
+            return False
+        target = _single_argument(_OPEN_NAME, text)
+        query = action.text or ""
+        return bool(target and (not query.isprintable() or not _same_phrase(target, query)))
 
     def conflicts_with_selection(self, action: Action, point: str | None = None) -> bool:
         if not self.selection_only:

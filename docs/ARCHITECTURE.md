@@ -176,6 +176,8 @@ After a named launch, a matching click from another process or Enter in search, 
 | `mismatch` | A second range check after 80 ms still contradicts the insertion. Stop and ask the user to inspect the document. |
 | `unknown` | No reliable range is available. Retain the one-write limit. Model turns may only review, ask or finish. |
 
+**Text after transcription.** The client uses the user's final text to limit an entry to one attempt. A Mandarin verb may be joined directly to its argument. A comparison that ignores case or one sentence-ending mark can only prevent another write. A proposed search query for a simple spoken launch must match its named target. Search queries and final editor entry have separate guards. These checks grant no permissions and never supply replacement text. See [D045](DECISIONS.md#d045--2026-12-17--narrow-text-dispatch-after-speech-recognition).
+
 **Single markers.** The [task scope](../openskydive/client/scope.py) recognizes explicit single-target marking requests, including “标记 … 位置”. Both A transports stop after the first delivered marker. An explicit multi-target request retains multiple turns. In normalized JSON object mode the model receives a narrower prompt for one circle or a question. The client records the current model image dimensions when available. An optional higher-resolution frame changes image encoding only.
 
 **Replies and ownership.** Submitting a reply to a pending question samples the pointer again while the agent still owns the task and no button is held. Later movement can pause execution. A reply such as “定位” requests a single read-only marker. Replies cannot expand a read-only task or approve a pending action through this path.

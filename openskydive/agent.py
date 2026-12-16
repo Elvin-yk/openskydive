@@ -2078,6 +2078,11 @@ class AgentEngine:
             if not session.scope.literal:
                 return await refuse("annotation_cancelled", "The user withdrew the annotation request.")
             return await refuse("input_already_sent", "The requested text was already sent. Check the result before retrying.")
+        if session.source == "voice" and session.scope.conflicts_with_spoken_launch(
+            session.corrections[-1] if session.corrections else session.task, action
+        ):
+            return await refuse("spoken_launch_mismatch",
+                                "The proposed text differs from the spoken launch target. Check the transcript.")
         directions = session.directions
         if conflict := directions.conflict(action):
             if self._turn is None or directions.corrected:
@@ -2626,7 +2631,8 @@ class AgentEngine:
                     if search_query:
                         session.search_query_sent = True
                         session.search_retry_window = None
-                    session.scope = session.scope.after_dispatch(action)
+                    else:
+                        session.scope = session.scope.after_dispatch(action)
                 use_takeover_abort = (
                     self.settings.takeover_guard
                     and self.runtime.mode == "real"

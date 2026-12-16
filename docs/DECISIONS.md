@@ -327,6 +327,14 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - The Compact prompt is also used to build future training records. Existing checkpoints and recorded results stay unchanged. Report prior trials separately, including the risk that the worked example helped familiar tasks. A prompt change can affect outputs and requires new prefix KV. Restart affected policy workers. No saved settings change.
 - Compare matched speech, image and keyboard tasks without giving a verifier to the model. Check A on SGLang and B on local Omni. Test the JSON contract without a paid provider. If prompting regresses, use an earlier pinned build for diagnosis and compare a neutral grammar. Keep test answers out of the product.
 
+## D045 — 2026-12-17 — Narrow text dispatch after speech recognition
+
+**Accepted.** In a virtual A run with independent ASR, the recognizer omitted the separator after a Mandarin dictation verb and added a full stop. The first insertion left out that punctuation. The client then accepted four more writes. In another trial a truncated spoken launch request was followed by a proposal to type an unrelated filename.
+
+- Recognize a single Mandarin entry after a direct verb or a named destination even without a colon. Keep explicit sequences outside this restriction. After dispatch, an entry matching apart from sentence punctuation or case can also lock further input. This comparison can only narrow the task. Never rewrite a transcript, infer missing words, authorize a mismatched editor destination, change a proposed text or claim verification from the comparison.
+- For a simple transcribed open or launch request, block a proposed text entry unrelated to the requested name. Leave free-form and multi-step instructions to the existing checks. An alias can require a clearer request. A raw speech goal has no transcript and retains per-input confirmation.
+- Apply both checks at the shared client boundary. No adapter or settings migration is needed. Test through both transports and replay the failed audio on a fresh virtual desktop. Review transcripts manually or return to Guide if recognition is uncertain.
+
 ## Decision template
 
 ```text

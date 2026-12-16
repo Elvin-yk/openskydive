@@ -1398,3 +1398,48 @@ def test_disabled_control_labels_stay_out_of_observations(transport):
             rt.ui_elements.assert_not_called()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize(("utterance", "content"), [
+    ("在便签里写下明早九点。", "明早九点"),
+    ("帮我输入项目计划", "项目计划"),
+    ("Type Good Morning.", "good morning"),
+])
+def test_final_transcript_without_separator_or_period_cannot_repeat_entry(transport, utterance, content):
+    async def scenario():
+        write = {"type": "type", "text": content}
+        plan = Script([write], [write], [DONE])
+        async with desktop(transport, plan, policy="balanced") as (engine, rt):
+            result = await asyncio.wait_for(engine.run_task(utterance, source="voice"), 5)
+            assert [c.args[0].text for c in rt.execute.await_args_list] == [content]
+            assert engine.session.task == utterance
+            assert result["status"] == "error" and result["text_verification"] == "unknown"
+            assert plan.requests[1].response_types == ("ask", "done")
+            assert any(e["data"].get("code") == "input_already_sent" for e in result["events"])
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("task", ["Open Ca.", "请打开图册。"])
+def test_transcribed_launch_cannot_type_an_unrelated_target(transport, task):
+    async def scenario():
+        plan = Script([{"type": "type", "text": "unrequested.txt"}], [DONE])
+        async with desktop(transport, plan, policy="balanced") as (engine, rt):
+            result = await asyncio.wait_for(engine.run_task(task, source="voice"), 5)
+            assert result["status"] == "error"
+            assert any(e["data"].get("code") == "spoken_launch_mismatch" for e in result["events"])
+            rt.execute.assert_not_called()
+    asyncio.run(scenario())
+
+
+def test_transcription_guards_do_not_infer_literals_or_relax_destination_checks():
+    for task in ("切换输入法", "输入框在哪里", "打开输入设置", "在搜索框里输入文件然后回车", "键入甲两次"):
+        assert not TaskScope().restrict(task).literal
+    editor = TaskScope(editor="notepad", literal="Good Morning.")
+    assert not editor.matches_entry("good morning", "editor", pinned=True)
+    assert not editor.after_dispatch(Action(type="type", text="notepad")).review_only
+    assert TaskScope().conflicts_with_spoken_launch("Open Calendar", Action(type="type", text="Calendar\n"))
+    for task, query in (("Please open Calendar.", "calendar"), ("请打开日历。", "日历"),
+                        ("Open the app and type a message", "search"), ("打开图册然后搜索照片", "照片")):
+        assert not TaskScope().conflicts_with_spoken_launch(task, Action(type="type", text=query))
