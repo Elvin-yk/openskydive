@@ -458,6 +458,7 @@ class AgentEngine:
             or self._grounder.base_url != self.settings.grounder_base_url
             or self._grounder.model != self.settings.grounder_model
             or self._grounder.zoom_crop != bool(self.settings.grounder_zoom_crop)
+            or self._grounder.offload_embeddings != bool(self.settings.grounder_offload_embeddings)
         ):
             self._grounder = GroundingRefiner(
                 anchor_enabled=bool(self.settings.grounding_anchor),
@@ -465,6 +466,7 @@ class AgentEngine:
                 model=self.settings.grounder_model,
                 api_key=self.settings.effective_grounder_api_key,
                 zoom_crop=bool(self.settings.grounder_zoom_crop),
+                offload_embeddings=bool(self.settings.grounder_offload_embeddings),
             )
         return self._grounder
 

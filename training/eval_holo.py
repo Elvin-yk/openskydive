@@ -121,7 +121,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data", type=Path, required=True, help="Root for screenshot paths")
     parser.add_argument("--eval-file", type=Path, required=True)
     parser.add_argument("--out", type=Path, help="Save per-example predictions to a new JSON file")
-    parser.add_argument("--no-graph", action="store_true", help="Use Transformers generate")
+    decoding = parser.add_mutually_exclusive_group()
+    decoding.add_argument("--no-graph", action="store_true", help="Use Transformers generate")
+    decoding.add_argument("--offload-embeddings", action="store_true", help="Keep the tied Holo vocabulary on CPU")
     parser.add_argument("--max-records", type=int, default=0, help="0 means all")
     parser.add_argument("--budget-ms", type=float, default=500)
     args = parser.parse_args(argv)
@@ -131,7 +133,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--out must be a new file")
     payload = args.eval_file.read_bytes()
     records = [json.loads(line) for line in payload.splitlines() if line.strip()]
-    locator = HoloLocator(str(args.model), use_graph=not args.no_graph)
+    locator = HoloLocator(
+        str(args.model), use_graph=not args.no_graph, offload_embeddings=args.offload_embeddings
+    )
     summary = evaluate(locator, args.data, records[:args.max_records or None], args.budget_ms)
     import torch
     import transformers
@@ -139,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
     summary.update(
         model=args.model.name, eval_sha256=hashlib.sha256(payload).hexdigest(),
         graph_requested=not args.no_graph, gpu=torch.cuda.get_device_name(),
+        offload_embeddings_requested=args.offload_embeddings,
+        embeddings_offloaded=locator.embeddings_offloaded,
+        peak_allocated_mib=round(torch.cuda.max_memory_allocated() / 2**20, 2),
         torch_version=torch.__version__, transformers_version=transformers.__version__,
     )
     if args.out:

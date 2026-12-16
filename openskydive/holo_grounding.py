@@ -140,7 +140,8 @@ class _Graph:
         self.limit = limit
         self.cache = StaticCache(config=cfg, max_cache_len=limit)
         self.tokens = _CoordinateTokens(tokenizer)
-        self.weight = model.lm_head.weight.detach()[self.tokens.vocab].contiguous()
+        # Only the output rows for the coordinate grammar are needed on the GPU.
+        self.weight = model.lm_head.weight.detach()[self.tokens.vocab].contiguous().to("cuda")
         self.arg = torch.zeros((1, 1), dtype=torch.long, device="cuda")
         self.offset = torch.zeros((1,), dtype=torch.long, device="cuda")
         self.delta = torch.zeros_like(self.offset)
@@ -219,15 +220,44 @@ class _Graph:
 class HoloLocator:
     """Load one local safetensors checkpoint on demand. Each request yields at most one point."""
 
-    def __init__(self, model_dir: str, *, use_graph: bool = True) -> None:
+    def __init__(self, model_dir: str, *, use_graph: bool = True, offload_embeddings: bool = False) -> None:
         self.path = Path(model_dir).expanduser()
         self.use_graph = use_graph
+        self.offload_embeddings = offload_embeddings
         self._lock = Lock()
         self._model: Any = None
         self._processor: Any = None
         self._graph: _Graph | None = None
+        self._host_embedding: Any = None
         self._limit = 1600
         self.last_decoder: str | None = None
+
+    @property
+    def embeddings_offloaded(self) -> bool:
+        """True while the loaded graph uses a host-resident vocabulary."""
+        return self._host_embedding is not None
+
+    @staticmethod
+    def _install_prompt_embeddings(model: Any, graph: _Graph) -> Any:
+        from .holo_embeddings import PromptEmbeddings
+
+        original = model.get_input_embeddings()
+        if original.weight is not model.lm_head.weight or model.lm_head.bias is not None:
+            raise ValueError("expected tied Holo embeddings and a bias-free output head")
+        syntax = graph.tokens.digits + [token for part in graph.tokens.parts for token in part]
+        cache = PromptEmbeddings(original.weight, syntax, graph.limit)
+        model.model.language_model.set_input_embeddings(cache)
+        return original
+
+    def _restore_embeddings(self) -> None:
+        """Unrestricted generation needs the full vocabulary and a matching output head."""
+        if self._host_embedding is not None:
+            # A captured graph would still point to the old cache buffers.
+            self._graph = None
+            embedding = self._host_embedding.to("cuda")
+            self._model.model.language_model.set_input_embeddings(embedding)
+            self._model.lm_head.weight = embedding.weight
+            self._host_embedding = None
 
     def _load(self) -> None:
         if self._model is not None:
@@ -245,15 +275,25 @@ class HoloLocator:
         model = Qwen3_5ForConditionalGeneration.from_pretrained(
             self.path, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True,
             trust_remote_code=False, use_safetensors=True,
-        ).to("cuda").eval().requires_grad_(False)
+        ).eval().requires_grad_(False)
         # These tensor cache layouts are version-specific. Default to normal
         # generation on untested layouts.
         cache_arg = _cache_argument(transformers.__version__, torch.__version__)
+        graph = host_embedding = None
         if self.use_graph and cache_arg is not None:
             try:
-                self._graph = _Graph(torch, model, processor.tokenizer, self._limit, cache_arg=cache_arg)
+                graph = _Graph(torch, model, processor.tokenizer, self._limit, cache_arg=cache_arg)
+                if self.offload_embeddings:
+                    host_embedding = self._install_prompt_embeddings(model, graph)
             except (AttributeError, TypeError, ValueError, ImportError, RuntimeError) as exc:
+                graph = None
                 logger.warning("Holo graph not supported (%s), using generate", type(exc).__name__)
+        if host_embedding is None:
+            model.to("cuda")
+        else:
+            # Leave the tied output head and original embedding on the CPU.
+            model.model.to("cuda")
+        self._graph, self._host_embedding = graph, host_embedding
         self._model, self._processor = model, processor
 
     def locate(self, image: Image.Image, target: str) -> tuple[int, int] | None:
@@ -288,16 +328,20 @@ class HoloLocator:
             return None
         enc = {k: v.to("cuda", dtype=torch.bfloat16 if v.is_floating_point() else v.dtype) for k, v in inputs.items()}
         if self._graph is not None and length + 20 <= self._limit:
-            prefill = self._model.model(**enc, use_cache=True, return_dict=True)
             try:
-                point = self._graph.locate(prefill, length)
+                if self._host_embedding is not None:
+                    self._model.get_input_embeddings().prepare(inputs["input_ids"])
+                prefill = self._model.model(**enc, use_cache=True, return_dict=True)
+                try:
+                    point = self._graph.locate(prefill, length)
+                finally:
+                    del prefill
                 self.last_decoder = "graph"
                 return point
             except (RuntimeError, AttributeError, TypeError, ValueError) as exc:
                 self._graph = None
                 logger.warning("Holo graph failed (%s), using generate", type(exc).__name__)
-            finally:
-                del prefill
+        self._restore_embeddings()
         tok = self._processor.tokenizer
         out = self._model.generate(
             **enc, max_new_tokens=24, do_sample=False, use_cache=True,

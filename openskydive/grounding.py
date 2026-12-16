@@ -227,6 +227,7 @@ class GroundingRefiner:
         model: str = "",
         api_key: str = "",
         zoom_crop: bool = True,
+        offload_embeddings: bool = False,
         timeout_s: float = 8.0,
     ) -> None:
         self.anchor_enabled = bool(anchor_enabled)
@@ -234,6 +235,7 @@ class GroundingRefiner:
         self.model = (model or "").strip()
         self.api_key = (api_key or "").strip()
         self.zoom_crop = bool(zoom_crop)
+        self.offload_embeddings = bool(offload_embeddings)
         self.timeout_s = max(1.0, float(timeout_s))
         self._session: aiohttp.ClientSession | None = None
         self._holo: Any = None
@@ -362,7 +364,7 @@ class GroundingRefiner:
                 if self._holo is None:
                     from .holo_grounding import HoloLocator
 
-                    self._holo = HoloLocator(self.model)
+                    self._holo = HoloLocator(self.model, offload_embeddings=self.offload_embeddings)
                 return await asyncio.wait_for(
                     asyncio.to_thread(self._holo.locate, img, target), timeout=self.timeout_s
                 )

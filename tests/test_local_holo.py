@@ -133,6 +133,72 @@ def test_local_holo_refines_full_frame_and_crop_without_http(monkeypatch):
     asyncio.run(run())
 
 
+def test_embedding_offload_is_opt_in_and_propagates_to_local_holo(monkeypatch):
+    from openskydive.agent import AgentEngine
+    from openskydive.config import Settings
+
+    assert not Settings().grounder_offload_embeddings
+    settings = Settings(
+        grounder_base_url="local://holo", grounder_model="mock", grounder_offload_embeddings="false"
+    )
+    engine = SimpleNamespace(settings=settings, _grounder=None)
+    initial = AgentEngine._get_grounder(engine)
+    assert not initial.offload_embeddings
+    settings.grounder_offload_embeddings = True
+    ref = AgentEngine._get_grounder(engine)
+    assert ref is not initial and AgentEngine._get_grounder(engine) is ref
+    monkeypatch.setattr(HoloLocator, "locate", lambda self, image, target: (1, 2))
+    assert asyncio.run(ref._query_grounder(Image.new("RGB", (128, 128)), "Save")) == (1, 2)
+    assert ref._holo.offload_embeddings
+
+
+def test_prompt_embeddings_refresh_in_place_without_stale_tokens():
+    torch = pytest.importorskip("torch")
+    from openskydive.holo_embeddings import PromptEmbeddings
+
+    source = torch.arange(120, dtype=torch.bfloat16).view(30, 4)
+    cache = PromptEmbeddings(source, [3, 3, 29], capacity=5)
+    buffers = [x.data_ptr() for x in cache.buffers()]
+    for values in [[0, 9, 2, 2, 9], [5], [2, 12, 3]]:
+        ids = torch.tensor([values])
+        cache.prepare(ids)
+        assert torch.equal(cache(ids), source[ids])
+        assert torch.equal(cache(torch.tensor([3, 29])), source[[3, 29]])
+        assert [x.data_ptr() for x in cache.buffers()] == buffers
+    assert torch.isnan(cache(torch.tensor([5, 9]))).all()
+    with pytest.raises(ValueError, match="too long"):
+        cache.prepare(torch.tensor([[0, 1, 2, 5]]))
+    with pytest.raises(ValueError, match="CPU BF16"):
+        PromptEmbeddings(source.float(), [3], 5)
+
+
+def test_offload_requires_tied_weights_and_restores_them_for_generate(monkeypatch):
+    torch = pytest.importorskip("torch")
+    embedding = torch.nn.Embedding(64, 4, dtype=torch.bfloat16)
+    head = torch.nn.Linear(4, 64, bias=False, dtype=torch.bfloat16)
+    llm = SimpleNamespace(embedding=embedding)
+    llm.set_input_embeddings = lambda value: setattr(llm, "embedding", value)
+    loc = HoloLocator("mock", offload_embeddings=True)
+    loc._model = SimpleNamespace(
+        get_input_embeddings=lambda: llm.embedding, lm_head=head, model=SimpleNamespace(language_model=llm)
+    )
+    loc._graph = SimpleNamespace(limit=32, tokens=SimpleNamespace(digits=[3, 5], parts=[[7], [9, 11], [12]]))
+    with pytest.raises(ValueError, match="tied"):
+        loc._install_prompt_embeddings(loc._model, loc._graph)
+    assert llm.embedding is embedding
+    head.weight = embedding.weight
+    loc._host_embedding = loc._install_prompt_embeddings(loc._model, loc._graph)
+    llm.embedding.prepare(torch.tensor([[1, 2]]))
+    needed = torch.tensor([1, 2, 3, 5, 7, 9, 11, 12])
+    assert torch.equal(llm.embedding(needed), embedding(needed))
+    # Emulate a device transfer that changes the parameter object.
+    restored = torch.nn.Embedding.from_pretrained(embedding.weight.clone())
+    monkeypatch.setattr(embedding, "to", lambda device: restored)
+    loc._restore_embeddings()
+    assert loc._graph is None and loc._host_embedding is None
+    assert llm.embedding is restored and head.weight is restored.weight
+
+
 def test_unavailable_local_holo_preserves_planner_action(tmp_path):
     ref = GroundingRefiner(base_url="local://holo", model=str(tmp_path), anchor_enabled=False)
     action = Action(type="click", x=2, y=3, label="Save")

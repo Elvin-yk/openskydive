@@ -278,7 +278,8 @@ python training/check_dataset.py training/data/agentnet_sample training/data/pro
 ### Local Holo point refinement
 
 The optional `local://holo` backend accepts a local safetensors directory for
-[Holo-3.1-0.8B](https://huggingface.co/Hcompany/Holo-3.1-0.8B) with processor
+[Holo-3.1-0.8B](https://huggingface.co/Hcompany/Holo-3.1-0.8B) or
+[Holo-3.1-4B](https://huggingface.co/Hcompany/Holo-3.1-4B) with processor
 files. It requires a BF16-capable NVIDIA GPU, PyTorch, torchvision and
 Transformers with Qwen3.5 support. Model downloads and remote code are disabled.
 Set these fields in your existing OpenSkydive `config.json` and replace the
@@ -323,6 +324,20 @@ compatible versions use regular generation. Pass `use_graph=False` to
 a different target. The locator supplies a single point and needs a separate
 planner to choose the next action.
 
+On GPUs with limited memory, set `"grounder_offload_embeddings": true`
+in the same configuration, or pass `offload_embeddings=True` to `HoloLocator`.
+This is off by default. The graph keeps the shared BF16 vocabulary on the CPU.
+Each request copies only the input rows for that prompt and the coordinate
+grammar. The output projection still uses the same 12 rows. This trades
+host memory and a small transfer per prompt for lower GPU memory usage.
+An unsupported model, long prompt or graph failure can require the full
+vocabulary on the GPU for regular generation. After that fallback, reload
+the locator to use embedding offload again.
+
+Validate that the requested control is present and enabled before acting on
+a suggested point. The coordinate grammar has no way to express an absent
+target. A match against a trusted, current control list can help with this.
+
 #### Benchmark a local checkpoint
 
 Run the same locator on boxed single-step GroundCUA or ScreenSpot JSONL records
@@ -340,6 +355,9 @@ python training/eval_holo.py \
 
 Use a new output filename for each run. For a quick check, add
 `--max-records 10`. Repeat with `--no-graph` to measure regular generation.
+Use `--offload-embeddings` in a separate graph run to measure the memory
+tradeoff. Compare `peak_allocated_mib` (PyTorch allocations on the device)
+and `embeddings_offloaded` (the active setting at the end of the run).
 Check `decoder_counts` for automatic fallbacks. The first request loads the
 model and warms up the decoder. Its time is reported as `cold_ms`, then the
 first example is scored again. Warm timings include preprocessing and

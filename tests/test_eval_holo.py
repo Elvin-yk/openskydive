@@ -30,6 +30,15 @@ def sample(root: Path):
     }
 
 
+def test_embedding_offload_cannot_be_combined_with_generate(tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        eval_holo.main([
+            "--model", str(tmp_path), "--data", str(tmp_path), "--eval-file", "unused",
+            "--no-graph", "--offload-embeddings",
+        ])
+    assert exc.value.code == 2
+
+
 def test_holo_eval_replays_the_prompt_without_labels_and_keeps_misses(tmp_path, monkeypatch):
     rec = sample(tmp_path)
     # ScreenSpot-v2 used xywh before explicit bbox_format was introduced.
