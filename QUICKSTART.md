@@ -233,6 +233,26 @@ To replay synthetic speech without a microphone, supply a local 16 kHz mono PCM1
 python -m benchmarks.continuous_smoke --wav command.wav --repeat 3 --out .openskydive/replay.json
 ```
 
+On Windows with the Mandarin Huihui Desktop voice installed, this optional PowerShell check creates a local synthetic recording. It does not play audio or use the microphone. The same command can use `Microsoft Zira Desktop` and the sentence “Click the blue button on the right.” for English. Run from the repository root with the gateway services running.
+
+```powershell
+$root = Join-Path (Get-Location) ".openskydive"
+New-Item -ItemType Directory -Force -Path $root | Out-Null
+$wav = Join-Path $root "synthetic-command.wav"
+if (Test-Path -LiteralPath $wav) { throw "Choose a new name or reuse the existing fixture." }
+Add-Type -AssemblyName System.Speech
+$voice = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+try {
+    $voice.SelectVoice("Microsoft Huihui Desktop")
+    $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000, "Sixteen", "Mono")
+    $voice.SetOutputToWaveFile($wav, $format)
+    $voice.Speak("请点击屏幕右边的蓝色按钮。")
+} finally {
+    $voice.Dispose()
+}
+python -m benchmarks.continuous_smoke --wav $wav --lanes native stream --out .openskydive/speech-check.json
+```
+
 To compare static and changing 1920 × 1080 inputs, add `--full-hd --lanes deferred native stream`. Use only `--lanes stream` for a visual-only worker. Check `wire_size` in the JSON. A reduced gateway budget can shrink the actual image. A successful replay verifies delivery and timing. Check the target hit separately.
 
 For a closed-loop check with an independent virtual desktop, run the six base tasks and four alternate tasks. This submits text, with audio disabled. The process exits with code 1 if any case fails. Inspect the saved report for each result.
@@ -240,5 +260,17 @@ For a closed-loop check with an independent virtual desktop, run the six base ta
 ```shell
 python -m benchmarks.turn_smoke --continuous-gateway 127.0.0.1:17880 --include-variants --out .openskydive/tasks.json
 ```
+
+### Replay the virtual tasks with speech
+
+Use the same ten tasks to measure what changes when the keyboard instruction is unavailable. From Windows PowerShell with the Zira and Huihui Desktop voices installed, render each public instruction to a new file. Only the numbered WAV files supply the model input. The app names, target files and intended text are checked after the run. Use an empty output directory for synthesis. Existing fixtures can be replayed directly.
+
+```powershell
+.\benchmarks\synthesize_turns.ps1 -Python (Get-Command python).Source
+python -m benchmarks.turn_smoke --continuous-gateway 127.0.0.1:17880 --include-variants --speech-dir .openskydive/turn-voice --out .openskydive/tasks-native.json
+python -m benchmarks.turn_smoke --continuous-gateway 127.0.0.1:17880 --include-variants --speech-dir .openskydive/turn-voice --asr http://127.0.0.1:17881 --out .openskydive/tasks-asr.json
+```
+
+The first replay streams PCM to the policy. The second sends it to ASR and submits the single final transcript. Both keep video active. On other platforms provide `01.wav` through `10.wav` in [task order](benchmarks/turn_smoke.py), each with one spoken instruction, mono 16 kHz PCM16 and 1–15 seconds long. Leave out the native replay for a visual-only policy. The report contains the public prompt for comparison and the audio hash. It excludes the recognized text and recordings. The virtual checks run with balanced permissions, vision-only input and no manual corrections. Keep Guide and transcript review on when testing a real desktop.
 
 Return to A by selecting **Step gateway** or **Direct API** and a supported input, then saving. Close test clients and use `.\examples\continuous.ps1 Stop` for managed services or `Ctrl+C` in both foreground terminals. Keep the loopback endpoints private. A team deployment needs authenticated gateways and transport encryption.

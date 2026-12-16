@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -82,16 +83,20 @@ def verdict(desktop: VirtualDesktop, expected: str, goal: str, status: str, acti
 
 async def run_case(
     gateway_url: str, task: str, expected: str, goal: str, *, profile: str = "step", previous_frame: bool = False,
+    pcm: bytes | None = None, asr: str | None = None,
 ) -> dict:
+    voice = "off" if pcm is None else "stream" if asr else "native"
     runtime, store = VirtualRuntime(), Store(":memory:")
     settings = Settings(
         provider="openai", base_url=BASE, model=MODEL, api_key="local", openai_tool_calling=False,
         openai_json_format="norm1000", gateway_url=gateway_url, gateway_profile=profile,
-        vision_only=True, voice_input="off", local_fast_commands=False, monitor="off",
+        vision_only=True, voice_input=voice, stt_base_url=asr or "", local_fast_commands=False, monitor="off",
+        gateway_token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", "") if profile == "continuous" else "",
         temporal_context=profile == "continuous" and previous_frame,
         memory_enabled=False, max_steps=6, step_delay_ms=0, policy="balanced",
     )
     timings = []
+    speech = {}
     start = time.perf_counter()
 
     async def collect(event):
@@ -101,11 +106,18 @@ async def run_case(
         if kind == "ask":
             await engine.stop("needs_human")
         if kind in {"observation", "action", "error", "done"}:
-            timings.append([kind, round(1000 * (time.perf_counter() - start))])
+            origin = speech.get("endpoint", start)
+            timings.append([kind, round(1000 * (time.perf_counter() - origin))])
 
     engine = AgentEngine(settings, runtime, store, broadcaster=collect)
     try:
-        result = await asyncio.wait_for(engine.run_task(task), timeout=45)
+        if pcm is None:
+            result = await asyncio.wait_for(engine.run_task(task), timeout=45)
+        else:
+            from benchmarks.voice_replay import replay
+
+            result = await asyncio.wait_for(replay(engine, pcm, speech), timeout=60)
+            speech.pop("endpoint")
         status = result["status"]
         events = result["events"]
         receipts = [e["data"] for e in events if e["type"] == "action"]
@@ -117,6 +129,7 @@ async def run_case(
         # Keep the report free of screenshots, generated text, and session identifiers.
         return {
             "route": profile if gateway_url else "direct",
+            **({"voice": voice, **speech} if pcm is not None else {}),
             "task": task, "status": status, "active_app": runtime.desktop.active_app, "passed": passed,
             "actions": [{k: a[k] for k in ("type", "shape", "x", "y", "to_x", "to_y") if k in a} for a in actions],
             "elapsed_ms": timings, "error_codes": errors, "human_requests": interventions,
@@ -125,6 +138,11 @@ async def run_case(
         }
     except asyncio.TimeoutError:
         return {"route": profile if gateway_url else "direct", "task": task, "status": "timeout", "passed": False}
+    except Exception as exc:
+        if pcm is None:
+            raise
+        return {"route": profile, "task": task, "voice": voice, "status": "error",
+                "error_codes": [type(exc).__name__], "passed": False}
     finally:
         await engine.close()
         runtime.close()
@@ -132,12 +150,24 @@ async def run_case(
 
 
 async def main(cases: tuple[tuple[str, str, str], ...] = CASES, *,
-               continuous_gateway: str | None = None, out: Path | None = None, previous_frame: bool = False) -> bool:
+               continuous_gateway: str | None = None, out: Path | None = None, previous_frame: bool = False,
+               speech_dir: Path | None = None, asr: str | None = None) -> bool:
+    if speech_dir is not None and continuous_gateway is None:
+        raise ValueError("Speech trials require a loopback continuous gateway")
+    if asr is not None and speech_dir is None:
+        raise ValueError("ASR trials require a speech directory")
     if continuous_gateway is not None:
-        from benchmarks.continuous_smoke import loopback
+        from benchmarks.continuous_smoke import load_pcm, loopback
 
         url = loopback(continuous_gateway)
-        results = [await run_case(url, *case, profile="continuous", previous_frame=previous_frame) for case in cases]
+        if asr is not None:
+            asr = loopback(asr)
+        recordings = [load_pcm(speech_dir / f"{i + 1:02}.wav", clip=False) if speech_dir is not None else None
+                      for i in range(len(cases))]
+        results = [
+            await run_case(url, *case, profile="continuous", previous_frame=previous_frame, pcm=pcm, asr=asr)
+            for case, pcm in zip(cases, recordings)
+        ]
     else:
         results = await compare_step(cases)
     report = json.dumps(results, ensure_ascii=False, indent=2)
@@ -168,12 +198,18 @@ if __name__ == "__main__":
     parser.add_argument("--continuous-gateway", help="Test a local continuous policy instead of the A comparison")
     parser.add_argument("--include-variants", action="store_true", help="Append the four alternate tasks")
     parser.add_argument("--previous-frame", action="store_true", help="Request two observations on a continuous gateway")
+    parser.add_argument("--speech-dir", type=Path, help="Replay 01.wav onwards instead of providing text to the policy")
+    parser.add_argument("--asr", help="With --speech-dir, send PCM to this local recognizer instead of the policy")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.previous_frame and not args.continuous_gateway:
         parser.error("--previous-frame requires --continuous-gateway")
+    if args.speech_dir and not args.continuous_gateway:
+        parser.error("--speech-dir requires --continuous-gateway")
+    if args.asr is not None and not args.speech_dir:
+        parser.error("--asr requires --speech-dir")
     passed = asyncio.run(main(
         CASES + VARIANTS if args.include_variants else CASES, continuous_gateway=args.continuous_gateway,
-        out=args.out, previous_frame=args.previous_frame,
+        out=args.out, previous_frame=args.previous_frame, speech_dir=args.speech_dir, asr=args.asr,
     ))
     raise SystemExit(0 if passed else 1)
