@@ -697,14 +697,16 @@ def create_app(
     async def ws_handler(request: web.Request) -> web.StreamResponse:
         if not _same_origin_ok(request):
             return web.Response(status=403, text="Cross-origin WebSocket rejected")
-        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=8 * 1024 * 1024)
+        # The client stream is local and preview JPEGs are already compressed.
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=8 * 1024 * 1024, compress=False)
         await ws.prepare(request)
         client = WsClient(ws)
+        client.frames = request.query.get("frames") != "0"
         hub.add(client)
         client.task = asyncio.create_task(client.writer(), name="openskydive-ws-writer")
         try:
             client.enqueue({"type": "snapshot", "data": build_snapshot()})
-            if ctx.latest_frame is not None:
+            if client.frames and ctx.latest_frame is not None:
                 client.enqueue(
                     {
                         "type": "frame",

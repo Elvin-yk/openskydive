@@ -412,7 +412,8 @@ function renderStatus() {
   $("state-label").textContent = stateLabels[s] || s;
   const mode = state.runtime.mode || st.runtime || "virtual";
   const mb = $("mode-badge");
-  mb.textContent = mode === "virtual" ? "Virtual demo" : mode === "browser" ? "Isolated browser" : "Live desktop";
+  const screenName = mode === "virtual" ? "Virtual desktop" : mode === "browser" ? "Isolated browser" : "Live desktop";
+  mb.textContent = state.settings?.vision_only ? screenName + " · Vision only" : screenName;
   mb.className = "badge" + (mode === "virtual" ? " sim" : "");
   const settings = state.settings;
   if (settings) {
@@ -490,13 +491,14 @@ function renderSessions() {
 
 function renderQuickTasks() {
   const virtual = (state.runtime.mode || "virtual") === "virtual";
+  // The gateway can hide the planner's identity. Use tasks that work
+  // both with the scripted demo and with a vision model.
   state.quickTasks = virtual
     ? [
-        "⭐ Star wr-web/openskydive on GitHub",
-        "Write a note: Skydive streams live screen video + voice into the model",
-        "Send a message: Launch checklist is ready",
-        "Delete roadmap.md",
-        "Annotate the photo",
+        "Open Notes",
+        'Open Notes, then type "Blue river" in the note.',
+        "Open Files and select expenses.csv",
+        "Open Photos",
       ]
     : state.runtime.mode === "browser" ? [
         "Describe the visible page without clicking",

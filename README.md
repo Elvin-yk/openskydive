@@ -32,7 +32,7 @@ npm --prefix desktop ci
 npm --prefix desktop run start:demo
 ```
 
-Click the orb, enter `Write a note: hello` and press Enter. Click **画面** to
+Enter `Write a note: hello` in the orb and press Enter. Click **画面** to
 inspect the simulated screen. The demo uses a scripted planner with no API key.
 Quit from the tray before switching targets. Hiding the orb leaves its service running.
 
@@ -41,6 +41,8 @@ Quit from the tray before switching targets. Hiding the orb leaves its service r
 | `npm --prefix desktop run start:demo` | Simulated apps | Offline script for checking the interface |
 | `npm --prefix desktop run start:virtual` | Simulated apps | Your chosen vision model, with pixel-only planning enabled |
 | `npm --prefix desktop run start:vision` | Your computer | Your chosen vision model, with pixel-only planning enabled |
+| `npm --prefix desktop run start:remote` | Your computer with a shareable orb | Saved settings, including optional local shortcuts |
+| `npm --prefix desktop run start:remote:vision` | Your computer with a shareable orb | Pixel-only planning |
 | `npm --prefix desktop start` | Your computer | Saved settings, including optional local shortcuts |
 
 In **Settings → 网关与模型**, choose a direct vision API or enter a gateway
@@ -48,6 +50,12 @@ address such as `127.0.0.1:8780`. Test the connection and save. Local inference
 uses a [separate GPU process](docs/QWEN_STREAM.md). A successful model list
 request only confirms connectivity. The selected model must accept images.
 The demo discards connection changes on exit.
+
+The orb opens in the lower-right corner of the primary display. In a remote
+session, quit the existing tray app and use `start:remote` if the orb is
+invisible. This exposes task text and approvals to screen capture, including
+your vision model. Keep private information out of the orb. The settings
+window keeps its separate capture protection where the OS supports it.
 
 Press **Ctrl/Cmd + Shift + Space** to toggle text input. Submit another
 instruction mid-task to steer it. **Ctrl/Cmd + Shift + X** requests an emergency
@@ -66,6 +74,10 @@ session history can persist on disk. Prefer environment variables for secrets.
 从托盘退出客户端，再用 `npm --prefix desktop run start:vision` 测试真实桌面。
 画面会发给已配置的推理服务。请先关掉隐私窗口，选择只读指导或严格确认。
 纯视觉模式关闭系统启动接口、控件标签和本地快指令，保留焦点保护和本机安全检查。
+远程桌面看不到悬浮球时，先从托盘退出旧版，再运行 `npm --prefix desktop run start:remote`。
+远程版沿用保存的设置。要单独评估纯视觉能力，可改用 `npm --prefix desktop run start:remote:vision`。
+悬浮球会在主屏右下角展开，任务和确认提示对远程共享、录屏及模型截图可见，请避免输入隐私信息。
+如果切换了显示器，可在托盘右键菜单选择「将悬浮球移回主屏右下角」。设置窗口保持独立的捕获保护。
 需要验证系统快捷执行时，关闭纯视觉并启用本地快指令。
 `start:demo` 使用内置脚本，不能用它衡量模型正确率。
 

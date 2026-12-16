@@ -14,6 +14,17 @@ This builds the Vite UI, auto-spawns `openskydive daemon --demo --embedded-gatew
 - **Floating HUD Capsule** (`Ctrl/Cmd+Shift+Space` to toggle, `Ctrl/Cmd+Shift+X` or double `Esc` to emergency stop)
 - **Click-Through Full-Screen Overlay** (auto-derived click ripples, drag paths, scroll indicators, and edge aura — excluded from capture frames via `setContentProtection(true)`)
 
+## Remote desktop
+
+Quit the old instance from the tray. Start a real desktop session with
+`npm run start:remote` to share the floating input and approvals with remote
+viewers and screen capture. The orb opens at the bottom right without taking
+keyboard focus. The tray includes an option to bring it back to the primary
+display. Use `npm run start:vision` to restore normal capture protection.
+The remote entry uses saved settings, including optional local commands.
+Use `npm run start:remote:vision` for a shareable orb with pixel-only planning.
+Settings keep separate capture protection where the OS supports it.
+
 ## Real Desktop + Standalone Inference Gateway
 
 Terminal 1 — Inference Gateway (holds model provider credentials / adapters):

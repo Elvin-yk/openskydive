@@ -77,12 +77,12 @@ export class DaemonClient {
     this.send({ type: "frames", enabled });
   }
 
-  startTask(text: string, source: "text" | "voice" = "text"): void {
-    this.send({ type: "task", text, source });
+  startTask(text: string, source: "text" | "voice" = "text"): boolean {
+    return this.send({ type: "task", text, source });
   }
 
-  sendGuidance(text: string): void {
-    this.send({ type: "message", text });
+  sendGuidance(text: string): boolean {
+    return this.send({ type: "message", text });
   }
 
   stop(reason = "user"): void {
@@ -93,8 +93,8 @@ export class DaemonClient {
     this.send({ type: "resume" });
   }
 
-  resolveConfirmation(approved: boolean, requestId: string): void {
-    this.send({ type: "confirm", approved, request_id: requestId });
+  resolveConfirmation(approved: boolean, requestId: string): boolean {
+    return this.send({ type: "confirm", approved, request_id: requestId });
   }
 
   setRecording(enabled: boolean): void {
@@ -274,18 +274,22 @@ export class DaemonClient {
     return (await res.json()) as ClientSettings;
   }
 
-  private send(payload: Record<string, unknown>): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(payload));
-    }
+  private send(payload: Record<string, unknown>): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(payload));
+    return true;
   }
 
   private openSocket(): void {
     if (this.destroyed) return;
-    const ws = new WebSocket(this.wsUrl);
+    // Opt out before the server queues a potentially large first screenshot.
+    const url = new URL(this.wsUrl);
+    if (!this.wantFrames) url.searchParams.set("frames", "0");
+    const ws = new WebSocket(url);
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws || this.destroyed) return;
       this.handlers.onConnectionChange(true);
       this.send({ type: "frames", enabled: this.wantFrames });
     };
@@ -303,7 +307,7 @@ export class DaemonClient {
     };
 
     ws.onmessage = (ev) => {
-      if (typeof ev.data !== "string") return;
+      if (this.ws !== ws || this.destroyed || typeof ev.data !== "string") return;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(ev.data) as Record<string, unknown>;

@@ -2,6 +2,7 @@ export interface ShellConfig {
   daemonHttp: string;
   daemonWs: string;
   runMode: string;
+  shareHud?: boolean;
   platform: string;
   alwaysOnTop?: boolean;
 }
@@ -29,6 +30,7 @@ export interface SkydiveShellBridge {
   minimizeSettings: () => void;
   minimizeHud: () => void;
   releaseFocus: () => void;
+  yieldFocus?: () => Promise<boolean>;
   togglePin: () => void;
   openInspector: () => void;
   quit: () => void;

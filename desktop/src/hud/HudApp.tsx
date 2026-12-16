@@ -103,13 +103,16 @@ export function HudApp() {
   const [history, setHistory] = useState<TimelineItem[]>([]);
   const [showHistory, setShowHistory] = useState(false);
 
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
+  const [shareHud, setShareHud] = useState(false);
+  const [demo, setDemo] = useState(false);
   const [input, setInput] = useState("");
   const [micOn, setMicOn] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [voiceHint, setVoiceHint] = useState("");
   const [toastText, setToastText] = useState("");
+  const [dispatchError, setDispatchError] = useState("");
 
   const clientRef = useRef<DaemonClient | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
@@ -208,28 +211,66 @@ export function HudApp() {
     return () => ro.disconnect();
   }, [expanded, confirmReq, syncWindowLayout]);
 
-  const submitCommand = useCallback(
-    (rawText?: string, source: "text" | "voice" = "text") => {
-      const text = (rawText ?? input).trim();
-      if (!text || !clientRef.current) return;
-      cancelNarration();
-      const st = statusRef.current;
-      if (st?.active) {
-        clientRef.current.sendGuidance(text);
-        showBriefToast(`已发送插话：${text.slice(0, 26)}`, 2200);
-      } else {
-        clientRef.current.startTask(text, source);
-        if (st?.runtime === "real") {
-          setExpanded(false);
-          setShowHistory(false);
-          window.setTimeout(() => window.skydiveShell?.releaseFocus(), 40);
+  const handingOff = useRef(false);
+  const stopGeneration = useRef(0);
+  const withTargetFocus = useCallback(async (dispatch: () => void) => {
+    if (handingOff.current) return;
+    const generation = stopGeneration.current;
+    setDispatchError("");
+    handingOff.current = true;
+    try {
+      if (statusRef.current?.runtime === "real" && window.skydiveShell?.yieldFocus) {
+        setExpanded(false);
+        setShowHistory(false);
+        if (!await window.skydiveShell.yieldFocus()) {
+          setExpanded(true);
+          setDispatchError("请先切换回目标窗口，再重试。");
+          return;
         }
       }
-      if (rawText === undefined) {
-        setInput("");
+      if (generation === stopGeneration.current) dispatch();
+    } catch {
+      setExpanded(true);
+      setDispatchError("任务未发送，请检查连接和目标窗口后重试。");
+    } finally {
+      handingOff.current = false;
+    }
+  }, []);
+
+  const approve = useCallback((id: string) => {
+    void withTargetFocus(() => {
+      if (!clientRef.current?.resolveConfirmation(true, id)) {
+        setDispatchError("确认未送达，请等连接恢复后重新核对动作。");
       }
+    });
+  }, [withTargetFocus]);
+
+  const submitCommand = useCallback(
+    (rawText?: string, source: "text" | "voice" = "text") => {
+      // Keep the voice callbacks and the socket effect stable while editing.
+      const text = (rawText ?? inputRef.current?.value ?? "").trim();
+      if (!text || !clientRef.current || !statusRef.current) return;
+      cancelNarration();
+      const { active, session_id } = statusRef.current;
+      const client = clientRef.current;
+      void withTargetFocus(() => {
+        const current = statusRef.current;
+        if (clientRef.current !== client || active !== current?.active || session_id !== current?.session_id) {
+          setExpanded(true);
+          setDispatchError("任务已切换，请检查输入后重新发送。");
+          return;
+        }
+        const sent = active ? client.sendGuidance(text) : client.startTask(text, source);
+        if (!sent) {
+          setExpanded(true);
+          setDispatchError("连接已断开，内容未发送。请在连接恢复后重试。");
+          return;
+        }
+        if (active) showBriefToast("已发送补充指令", 1800);
+        if (rawText === undefined) setInput((value) => value.trim() === text ? "" : value);
+      });
     },
-    [input, showBriefToast],
+    [showBriefToast, withTargetFocus],
   );
 
   const processRecordedWav = useCallback(
@@ -281,6 +322,7 @@ export function HudApp() {
         // Instant voice emergency stop while running (no VLM round-trip needed!).
         if (statusRef.current?.active && isVoiceStopCommand(text)) {
           cancelNarration();
+          stopGeneration.current++;
           clientRef.current.stop("voice_stop");
           showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
           return;
@@ -354,6 +396,7 @@ export function HudApp() {
       if (!text || !clientRef.current) return;
       if (statusRef.current?.active && isVoiceStopCommand(text)) {
         cancelNarration();
+        stopGeneration.current++;
         clientRef.current.stop("voice_stop");
         showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
         return;
@@ -533,6 +576,7 @@ export function HudApp() {
         // Instant mid-utterance stop barge-in: no need to wait for trailing silence!
         if (statusRef.current?.active && !partialStoppedRef.current && isVoiceStopCommand(clean)) {
           partialStoppedRef.current = true;
+          stopGeneration.current++;
           clientRef.current?.stop("voice_stop");
           showBriefToast(`🛑 瞬间急停（“${clean}”）`, 2200);
         }
@@ -580,12 +624,25 @@ export function HudApp() {
     async function init() {
       const cfg = window.skydiveShell
         ? await window.skydiveShell.getConfig()
-        : { daemonHttp: DEFAULT_HTTP, daemonWs: DEFAULT_WS, runMode: "real", platform: "web", alwaysOnTop: true };
+        : { daemonHttp: DEFAULT_HTTP, daemonWs: DEFAULT_WS, runMode: "real", platform: "web", alwaysOnTop: true, shareHud: false };
       if (!mounted) return;
       setPinned(Boolean(cfg.alwaysOnTop ?? true));
+      setShareHud(Boolean(cfg.shareHud));
+      setDemo(cfg.runMode === "demo");
 
       client = new DaemonClient(cfg.daemonHttp, cfg.daemonWs, {
-        onConnectionChange: (ok) => setConnected(ok),
+        onConnectionChange: (ok) => {
+          setConnected(ok);
+          if (!ok) {
+            stopGeneration.current++;
+            if (handingOff.current) {
+              setExpanded(true);
+              setDispatchError("连接已断开，请在恢复后重新核对任务。");
+            }
+            setStatus(null);
+            setConfirmReq(null);
+          }
+        },
         onSnapshot: (st, cfgSettings) => {
           setStatus(st);
           setSettings(cfgSettings);
@@ -620,7 +677,10 @@ export function HudApp() {
           ) {
             setLatestNotice(item);
           }
-          if (item.kind === "done" || item.kind === "ask") {
+          if (item.kind === "ask") {
+            setShowHistory(false);
+            setExpanded(true);
+          } else if (item.kind === "done") {
             showBriefToast(item.text.slice(0, 64), 4200);
           } else if (item.kind === "error") {
             showBriefToast(`错误：${item.text.slice(0, 48)}`, 4500);
@@ -663,8 +723,7 @@ export function HudApp() {
       void toggleVoice();
     });
     const offPauseResume = window.skydiveShell?.onTogglePauseResume(() => {
-      clientRef.current?.resume();
-      window.setTimeout(() => window.skydiveShell?.releaseFocus(), 40);
+      void withTargetFocus(() => clientRef.current?.resume());
     });
     const offToggleRec = window.skydiveShell?.onToggleRecording(() => {
       const nextRec = !Boolean(settingsRef.current?.record_trajectory);
@@ -672,6 +731,7 @@ export function HudApp() {
       showBriefToast(nextRec ? "已开启轨迹录制 (IR)" : "已停止轨迹录制", 2000);
     });
     const offStop = window.skydiveShell?.onEmergencyStop((d) => {
+      stopGeneration.current++;
       cancelNarration();
       clientRef.current?.stop(d?.reason || "hotkey");
       showBriefToast("已紧急停止任务", 2000);
@@ -692,9 +752,10 @@ export function HudApp() {
       }
       audioRef.current?.stop();
       streamAsrRef.current?.close();
+      if (clientRef.current === client) clientRef.current = null;
       client?.disconnect();
     };
-  }, [showBriefToast, toggleVoice]);
+  }, [showBriefToast, toggleVoice, withTargetFocus]);
 
   // Keyboard shortcuts inside orb window: Esc collapses, double Esc stops, Y/N resolves confirm.
   useEffect(() => {
@@ -704,6 +765,7 @@ export function HudApp() {
         const now = performance.now();
         if (statusRef.current?.active && now - lastEsc < 800) {
           cancelNarration();
+          stopGeneration.current++;
           clientRef.current?.stop("esc_twice");
           lastEsc = 0;
           return;
@@ -714,9 +776,9 @@ export function HudApp() {
           setShowHistory(false);
           window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
         }
-      } else if (confirmReq && document.activeElement !== inputRef.current) {
+      } else if (confirmReq && !ev.repeat && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && document.activeElement !== inputRef.current) {
         if (ev.key.toLowerCase() === "y") {
-          clientRef.current?.resolveConfirmation(true, confirmReq.request_id);
+          approve(confirmReq.request_id);
         } else if (ev.key.toLowerCase() === "n") {
           clientRef.current?.resolveConfirmation(false, confirmReq.request_id);
         }
@@ -724,7 +786,7 @@ export function HudApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmReq]);
+  }, [confirmReq, approve]);
 
   // Pointer drag vs click handling on the floating orb.
   const onOrbPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -837,6 +899,7 @@ export function HudApp() {
   })();
 
   const surface = status?.runtime === "virtual" ? "模拟桌面" : status?.runtime === "browser" ? "隔离网页" : "真实桌面";
+  const planner = demo ? "脚本演示" : settings?.vision_only ? "纯视觉" : settings?.local_fast_commands ? "混合" : "模型";
   const stateLabel = !connected
     ? "正在连接..."
     : micOn
@@ -845,11 +908,20 @@ export function HudApp() {
         ? "识别中"
         : engineState === "paused"
           ? "已暂停（你已接管鼠标）"
-          : status?.active
-            ? `执行中 · 第 ${status.step || 1} 步`
-            : isGatewayMode
-              ? gatewayHostLabel
-              : settings?.effective_model || settings?.model || "就绪";
+          : engineState === "waiting_user"
+            ? "等待补充指令"
+            : status?.active
+              ? `执行中 · 第 ${status.step || 1} 步`
+              : isGatewayMode
+                ? gatewayHostLabel
+                : settings?.effective_model || settings?.model || "就绪";
+  const statusText = [
+    status?.active && stateLabel,
+    shareHud && "共享可见",
+    connected && status && surface,
+    connected && status && planner,
+    !status?.active && stateLabel,
+  ].filter(Boolean).join(" · ");
 
   return (
     <div className="orb-stage">
@@ -881,8 +953,8 @@ export function HudApp() {
         <div ref={popoverRef} className="orb-popover">
           <div className="pop-header">
             <span className={`pop-dot ${orbMood}`} />
-            <span className="pop-status" title={stateLabel}>
-              {connected && status ? surface + (settings?.vision_only ? " · 纯视觉 · " : " · ") : ""}{stateLabel}
+            <span className="pop-status" title={shareHud ? `${statusText}（任务和确认内容可能被录屏）` : statusText}>
+              {statusText}
             </span>
             <span className="pop-spacer" />
 
@@ -895,9 +967,7 @@ export function HudApp() {
                 type="button"
                 className="pop-pill resume"
                 onClick={() => {
-                  clientRef.current?.resume();
-                  setExpanded(false);
-                  window.setTimeout(() => window.skydiveShell?.releaseFocus(), 40);
+                  void withTargetFocus(() => clientRef.current?.resume());
                 }}
               >
                 ▶ 继续
@@ -910,6 +980,7 @@ export function HudApp() {
                 className="pop-pill stop"
                 onClick={() => {
                   cancelNarration();
+                  stopGeneration.current++;
                   clientRef.current?.stop("user");
                 }}
               >
@@ -982,7 +1053,7 @@ export function HudApp() {
                 <button
                   type="button"
                   className="cbtn allow"
-                  onClick={() => clientRef.current?.resolveConfirmation(true, confirmReq.request_id)}
+                  onClick={() => approve(confirmReq.request_id)}
                 >
                   允许执行 (Y)
                 </button>
@@ -1002,7 +1073,8 @@ export function HudApp() {
             </div>
           )}
 
-          {!showHistory && latestNotice && (
+          {dispatchError && <div className="notice-line error" role="alert">{dispatchError}</div>}
+          {!showHistory && latestNotice && !dispatchError && (
             <div className={`notice-line ${latestNotice.kind}`}>
               <span className="notice-text">{latestNotice.text}</span>
             </div>
@@ -1032,9 +1104,11 @@ export function HudApp() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={
-                status?.active
-                  ? "输入文字回车中途插话或改指令..."
-                  : "说一句或输入任务，回车执行..."
+                engineState === "waiting_user"
+                  ? "补充目标名称或位置，回车继续..."
+                  : status?.active
+                    ? "输入文字回车中途插话或改指令..."
+                    : "说一句或输入任务，回车执行..."
               }
               disabled={!connected}
             />
@@ -1050,7 +1124,7 @@ export function HudApp() {
             <button
               type="submit"
               className="send-circle-btn"
-              disabled={!connected || !input.trim()}
+              disabled={!connected || !status || !input.trim()}
               title="发送执行"
             >
               <SendIcon size={14} />

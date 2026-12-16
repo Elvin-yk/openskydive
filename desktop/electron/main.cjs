@@ -32,6 +32,7 @@ const EMBEDDED_PROVIDER = RUN_MODE === "demo" ? "mock" : process.env.OPENSKYDIVE
 const AUTO_SPAWN = (process.env.OPENSKYDIVE_AUTO_SPAWN || "1") !== "0";
 const VITE_DEV_URL = process.env.VITE_DEV_SERVER_URL || "";
 
+const SHARE_HUD = RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE === "1";
 const ORB_COLLAPSED_SIZE = 92;
 
 let hudWin = null;
@@ -194,6 +195,13 @@ function startDistStaticServer() {
         res.writeHead(200, {
           "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
           "Cache-Control": "no-cache",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": [
+            "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:", "media-src 'self' blob:", "worker-src 'self' blob:",
+            `connect-src 'self' ${new URL(DAEMON_HTTP).origin} ${new URL(DAEMON_WS).origin}`,
+            "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
+          ].join("; "),
         });
         const stream = fs.createReadStream(fileReal);
         stream.on("error", () => {
@@ -438,6 +446,16 @@ function clampBoundsToDisplay(x, y, width, height) {
   };
 }
 
+function resetHudPosition() {
+  if (!hudWin || hudWin.isDestroyed()) return;
+  const { width, height } = hudWin.getBounds();
+  const wa = screen.getPrimaryDisplay().workArea;
+  const x = wa.x + Math.max(4, wa.width - width - 24);
+  const y = wa.y + Math.max(4, wa.height - height - 28);
+  orbAnchor = { right: x + width, bottom: y + height };
+  hudWin.setPosition(x, y, false);
+}
+
 function createHudWindow(baseUrl) {
   const display = screen.getPrimaryDisplay();
   const wa = display.workArea;
@@ -467,7 +485,7 @@ function createHudWindow(baseUrl) {
     hasShadow: false,
     alwaysOnTop: true,
     skipTaskbar: true,
-    show: true,
+    show: false,
     backgroundColor: "#00000000",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -482,7 +500,7 @@ function createHudWindow(baseUrl) {
   hudWin.setAlwaysOnTop(true, "pop-up-menu");
   hudWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
-  if (RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE !== "1") {
+  if (RUN_MODE === "real" && !SHARE_HUD) {
     try {
       hudWin.setContentProtection(true);
     } catch (_) {
@@ -493,15 +511,17 @@ function createHudWindow(baseUrl) {
   hudWin.webContents.on("did-fail-load", (_e, code, desc, url) => {
     console.error(`[openskydive] Orb UI failed to load ${url}: (${code}) ${desc}`);
   });
-  hudWin.webContents.on("console-message", (_e, level, msg) => {
-    if (level >= 2) {
-      console.error(`[orb console] ${msg}`);
+  hudWin.webContents.on("console-message", (event) => {
+    if (event.level === "warning" || event.level === "error") {
+      console.error(`[orb console] ${event.message}`);
     }
   });
 
   hudWin.once("ready-to-show", () => {
     if (hudWin && !hudWin.isDestroyed()) {
       hudWin.showInactive();
+      console.log("[openskydive] Orb ready at bottom right. Ctrl/Cmd + Shift + Space opens input.");
+      if (SHARE_HUD) console.log("[openskydive] Remote mode shares the orb, tasks and approval prompts with screen capture.");
     }
   });
 
@@ -561,7 +581,8 @@ function openSettingsWindow() {
   settingsWin.removeMenu();
   hardenWebContents(settingsWin, uiBaseUrl);
 
-  if (RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE !== "1") {
+  // The remote view is only for the orb. Settings may show credentials.
+  if (RUN_MODE === "real") {
     try {
       settingsWin.setContentProtection(true);
     } catch (_) {
@@ -634,6 +655,13 @@ function buildTrayMenu() {
     },
     { type: "separator" },
     {
+      label: "将悬浮球移回主屏右下角",
+      click: () => {
+        resetHudPosition();
+        showAndFocusInput();
+      },
+    },
+    {
       label: visible ? "隐藏悬浮球" : "显示悬浮球",
       click: () => {
         if (!hudWin || hudWin.isDestroyed()) {
@@ -697,12 +725,11 @@ function createSystemTray() {
 function registerShortcuts() {
   globalShortcut.register("CommandOrControl+Shift+Space", () => {
     if (!hudWin || hudWin.isDestroyed()) return;
-    if (!hudWin.isVisible()) {
-      hudWin.show();
-      hudWin.focus();
-      hudWin.webContents.send("hud:focus-input");
+    // The orb starts expanded without focus. The first shortcut should
+    // accept typing, even though the popover is already visible.
+    if (!hudWin.isVisible() || !hudWin.isFocused()) {
+      showAndFocusInput();
     } else {
-      hudWin.focus();
       hudWin.webContents.send("hud:toggle-input");
     }
   });
@@ -723,6 +750,7 @@ function setupIpc() {
     daemonHttp: DAEMON_HTTP,
     daemonWs: DAEMON_WS,
     runMode: RUN_MODE,
+    shareHud: SHARE_HUD,
     platform: process.platform,
     alwaysOnTop: hudWin && !hudWin.isDestroyed() ? hudWin.isAlwaysOnTop() : true,
   }));
@@ -862,6 +890,22 @@ function setupIpc() {
     if (hudWin && !hudWin.isDestroyed()) hudWin.hide();
   });
 
+  // A button in the HUD can itself become the active typing target. Yield
+  // focus before dispatching task text, corrections or an approved input.
+  ipcMain.handle("hud:yield-focus", async (event) => {
+    const win = hudWin;
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
+    if (win.isFocused()) {
+      win.blur();
+      if (win.isFocused()) {
+        win.hide();
+        win.showInactive();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 45));
+    }
+    return !win.isDestroyed() && !win.isFocused();
+  });
+
   ipcMain.on("hud:release-focus", () => {
     if (hudWin && !hudWin.isDestroyed() && hudWin.isFocused()) {
       hudWin.blur();
@@ -958,12 +1002,22 @@ if (!gotLock) {
       showAndFocusInput();
     });
 
-    screen.on("display-metrics-changed", () => {
+    // Remote sessions can remove a display or change the primary display's scale.
+    const refreshDisplays = () => {
+      if (hudWin && !hudWin.isDestroyed()) {
+        const b = hudWin.getBounds();
+        const visible = screen.getAllDisplays().some(({ workArea: w }) =>
+          b.x >= w.x && b.y >= w.y && b.x + b.width <= w.x + w.width && b.y + b.height <= w.y + w.height
+        );
+        if (!visible) resetHudPosition();
+      }
       if (overlayWin && !overlayWin.isDestroyed()) {
         const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
         overlayWin.setBounds({ x, y, width, height });
       }
-    });
+    };
+    screen.on("display-removed", refreshDisplays);
+    screen.on("display-metrics-changed", refreshDisplays);
   });
 
   app.on("before-quit", () => {

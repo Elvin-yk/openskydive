@@ -18,6 +18,28 @@ def make_app(tmp_path, **kwargs):
     return app, settings, runtime
 
 
+def test_hud_can_skip_cached_preview_and_subscribe_later(tmp_path):
+    async def main():
+        app, _, _ = make_app(tmp_path)
+        async with TestClient(TestServer(app)) as client:
+            # Prime the first preview before any websocket subscribes.
+            preview = await client.get("/api/frame.jpg")
+            assert preview.status == 200 and await preview.read()
+            async with client.ws_connect("/ws?frames=0") as hud:
+                assert (await hud.receive_json(timeout=5))["type"] == "snapshot"
+                await hud.send_json({"type": "ping"})
+                assert (await hud.receive_json(timeout=5))["type"] == "pong"
+                await hud.send_json({"type": "frames", "enabled": True})
+                frame = await hud.receive_json(timeout=5)
+                assert frame["type"] == "frame" and frame["data"]["jpeg"]
+            # Existing preview clients still get a frame on connect.
+            async with client.ws_connect("/ws") as viewer:
+                assert (await viewer.receive_json(timeout=5))["type"] == "snapshot"
+                assert (await viewer.receive_json(timeout=5))["type"] == "frame"
+
+    asyncio.run(main())
+
+
 def test_rest_rejects_bad_json_shapes_and_invalid_ints(tmp_path):
     app, settings, runtime = make_app(tmp_path)
 

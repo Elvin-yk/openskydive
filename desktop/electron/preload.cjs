@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("skydiveShell", {
   minimizeSettings: () => ipcRenderer.send("settings:minimize"),
   minimizeHud: () => ipcRenderer.send("hud:minimize"),
   releaseFocus: () => ipcRenderer.send("hud:release-focus"),
+  yieldFocus: () => ipcRenderer.invoke("hud:yield-focus"),
   togglePin: () => ipcRenderer.send("hud:toggle-pin"),
   openInspector: () => ipcRenderer.send("hud:open-inspector"),
   quit: () => ipcRenderer.send("hud:quit"),

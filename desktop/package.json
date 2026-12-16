@@ -12,6 +12,8 @@
     "start": "npm run build:web && electron .",
     "start:virtual": "npm run build:web && cross-env OPENSKYDIVE_MODE=virtual OPENSKYDIVE_VISION_ONLY=1 electron .",
     "start:vision": "npm run build:web && cross-env OPENSKYDIVE_MODE=real OPENSKYDIVE_VISION_ONLY=1 electron .",
+    "start:remote": "npm run build:web && cross-env OPENSKYDIVE_MODE=real OPENSKYDIVE_HUD_ALLOW_CAPTURE=1 electron .",
+    "start:remote:vision": "npm run build:web && cross-env OPENSKYDIVE_MODE=real OPENSKYDIVE_VISION_ONLY=1 OPENSKYDIVE_HUD_ALLOW_CAPTURE=1 electron .",
     "start:demo": "npm run build:web && cross-env OPENSKYDIVE_MODE=demo electron .",
     "typecheck": "tsc --noEmit"
   },
