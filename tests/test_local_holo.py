@@ -239,7 +239,7 @@ def test_only_a_first_explicit_click_can_supply_the_missing_local_holo_label(mon
             "点击保存然后退出", "双击文件名", "点击右键", "点击按钮再点结束", "点击按钮", "Click 10x300",
         ):
             assert (await local.refine(action, **options, first_click_task=task)).action is action
-        for kind in ("right_click", "double_click", "annotate", "scroll"):
+        for kind in ("annotate", "scroll"):
             other = Action(type=kind, x=8, y=6)
             assert (await local.refine(other, **options, first_click_task="Click Save")).action is other
         assert (await remote.refine(action, **options, first_click_task="Click Save")).action is action
@@ -249,9 +249,34 @@ def test_only_a_first_explicit_click_can_supply_the_missing_local_holo_label(mon
             assert result.refined and result.refined_xy == (300, 50)
             assert result.action.label == label == queries[-1]
         assert len(queries) == 2
+        # Explicit click instructions are authoritative over a drifting model label.
         named = Action(type="click", x=8, y=6, label="Open")
-        assert (await local.refine(named, **options, first_click_task="Click Save")).action.label == "Open"
-        assert queries[-1] == "Open"
+        result = await local.refine(named, **options, first_click_task="Click Save")
+        assert result.refined and result.action.label == "Save" and queries[-1] == "Save"
+        for kind in ("right_click", "double_click"):
+            other = Action(type=kind, x=8, y=6)
+            result = await local.refine(other, **options, first_click_task="Click Save")
+            assert result.refined and result.refined_xy == (300, 50)
+            assert result.action.label == "Save"
+        # GroundCUA-style prose with a quoted visual label extracts the label itself.
+        for task, label in (
+            ('Click the others labeled "Content".', "Content"),
+            ("Click the element with text 'Save'.", "Save"),
+            ("点击“保存”按钮。", "保存"),
+        ):
+            result = await local.refine(action, **options, first_click_task=task)
+            assert result.refined and result.action.label == label == queries[-1]
+        for task, label in (
+            ('Click the menu labeled "Sort Type".', "Sort Type"),
+            ('Click the others labeled "| Import vector data".', "| Import vector data"),
+            ('Click the button labeled "david & c...".', "david & c..."),
+            ('Click the input elements labeled "Delete cookies when Firefox is closed".',
+             "Delete cookies when Firefox is closed"),
+            ("Click the users \"Save\" button.", "Save"),
+        ):
+            result = await local.refine(action, **options, first_click_task=task)
+            assert result.refined and result.action.label == label == queries[-1]
+        assert (await local.refine(action, **options, first_click_task='Click "Save" then "Cancel"')).action is action
 
     asyncio.run(run())
 
@@ -320,3 +345,15 @@ def test_failed_graph_after_prefill_generates_from_the_original_prompt():
     assert locator._predict(None, Image.new("RGB", (10, 10)), "Save") == (45, 67)
     assert not locator.last_prefill_graph and locator.last_decoder == "generate"
     assert locator._graph is None and locator._prompts is None
+
+
+def test_local_holo_pixel_budget_is_configurable_for_1080p(monkeypatch):
+    from openskydive.grounding import GroundingRefiner
+    from openskydive.holo_grounding import HoloLocator
+
+    locator = HoloLocator("mock", image_max_pixels=2359296)
+    assert locator.image_max_pixels == 2359296
+    ref = GroundingRefiner(base_url="local://holo", model="mock", holo_max_pixels=2097152)
+    assert ref.holo_max_pixels == 2097152
+    monkeypatch.setenv("OPENSKYDIVE_HOLO_MAX_PIXELS", "1769472")
+    assert GroundingRefiner(base_url="local://holo", model="mock").holo_max_pixels == 1769472
