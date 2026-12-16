@@ -95,7 +95,18 @@ if IS_WIN:
         _anonymous_ = ("u",)
         _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
 
+    class _GUITHREADINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+            ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
+            ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+            ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
+            ("rcCaret", wintypes.RECT),
+        ]
+
     _user32 = ctypes.windll.user32
+    _user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+    _user32.GetGUIThreadInfo.restype = wintypes.BOOL
     _user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     _user32.SendInput.restype = wintypes.UINT
     _user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
@@ -434,7 +445,8 @@ class RealRuntime(Runtime):
         self._dxcam_lock = threading.Lock()
         if IS_WIN:
             from .windows_uia import WindowsControls
-            self.controls = WindowsControls(self._foreground_identity, self._top_window, self._taskbar_identity)
+            self.controls = WindowsControls(self._foreground_identity, self._top_window, self._taskbar_identity,
+                                            keyboard_focus=self._keyboard_focus)
 
     # ------------------------------------------------------------------ basics
     def _detect_size(self) -> tuple[int, int]:
@@ -1567,6 +1579,20 @@ class RealRuntime(Runtime):
     @staticmethod
     def _foreground_identity() -> tuple[int, int]:
         return RealRuntime._window_identity(_user32.GetForegroundWindow())
+
+    @staticmethod
+    def _keyboard_focus(window: tuple[int, int]) -> int:
+        """Pin the receiving child window without attaching to another thread's input queue."""
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not _user32.GetGUIThreadInfo(0, ctypes.byref(info)) or info.hwndActive != window[0]:
+            return 0
+        hwnd = info.hwndFocus
+        if (not hwnd or info.hwndMenuOwner or info.hwndMoveSize
+                or _user32.GetAncestor(hwnd, GA_ROOT) != window[0]
+                or RealRuntime._window_identity(hwnd)[1] != window[1]):
+            return 0
+        return int(hwnd)
 
     def editor_window_role(self, window: tuple[int, int], editor: str) -> str:
         """Classify only the observed foreground process. Keep its path local."""

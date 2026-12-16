@@ -22,7 +22,8 @@ Compare self-hosted audiovisual streaming with whole-clip Omni. Replay synthetic
 
 ## M3 — Independent verification and handoff
 
-Extend virtual assertions to controlled test applications. Define independent success conditions for opening, selecting, exact text entry, and checking a box. Observe and verify after execution before requesting another step. Use authorized local state or visible regions. Report uncertain results as unverified, check model `done` claims, and never replay a write with an unknown effect.
+- **Implemented.** The [Windows range check](../openskydive/backends/windows_text.py) can verify one insertion in an accessible field. A matching insertion ends that request locally. The [Win32 fixture](EVALUATION.md#windows-control-check) uses real control ranges with a synthetic caret. Live focus in each supported editor remains unverified.
+- **Open.** Extend independent checks to document identity, opening, selecting and checking a box. Use authorized local state or visible regions. Report uncertain results as unverified, check model `done` claims and never replay a write with an unknown effect.
 
 Pause on dialogs, ambiguity, permission changes, or evidence that contradicts the goal. Reobserve when progress stalls. Initially hand off after at most two consecutive observations without meaningful progress. Do not issue another write just to reach that limit. Start with manual handoff. Before enabling an optional planner, test late results, cancellation, timeouts, and redaction.
 

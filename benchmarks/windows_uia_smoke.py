@@ -14,6 +14,8 @@ from ctypes import wintypes as w
 
 from openskydive.backends.real import RealRuntime, _enable_dpi_awareness
 from openskydive.backends.windows_uia import WindowsControls
+from openskydive.backends.windows_text import caret_extent, compare_insertion
+from openskydive.ui_elements import EditorFocus
 
 
 def fixture(ready: Future, stop: threading.Event) -> None:
@@ -30,13 +32,14 @@ def fixture(ready: Future, stop: threading.Event) -> None:
     try:
         # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
         parent = ui.CreateWindowExW(0x08080088, "STATIC", "UIA fixture", 0x80000000,
-                                    120, 120, 420, 260, None, None, None, None)
+                                    120, 120, 420, 300, None, None, None, None)
         if not parent or not ui.SetLayeredWindowAttributes(parent, 0, 1, 2):
             raise ctypes.WinError()
         handles = {}
         for index, (name, kind, style) in enumerate([
             ("Sample", "BUTTON", 0), ("Choice", "BUTTON", 3), ("Mode", "BUTTON", 9),
             ("Disabled", "BUTTON", 0x08000000), ("Password", "EDIT", 0x20),
+            ("", "EDIT", 0x04),
         ]):
             child = ui.CreateWindowExW(0, kind, name, 0x50000000 | style,
                                        20, 10 + index * 46, 240, 36, parent, index + 1, None, None)
@@ -99,7 +102,41 @@ async def check() -> None:
             fresh = await reader.observe(identity, size)
             updated = next(c for c in fresh.items if c.name == "Choice")
             assert updated.state == 1 and await reader.verify(fresh, updated)
-            print("Passed: 4 physical centers, disabled state, password exclusion and stale state rejection.")
+            # Use only our own unfocused multiline edit. Construct a synthetic
+            # caret inside a real UIA range without acquiring keyboard focus.
+            edit = handles[""]
+
+            def sample(offset, before=None, expected=""):
+                def read(client, valid):
+                    u = client.u
+                    node = client.api.ElementFromHandle(edit)
+                    pattern = node.GetCurrentPattern(u.UIA_TextPatternId).QueryInterface(u.IUIAutomationTextPattern)
+                    caret = pattern.DocumentRange.Clone()
+                    caret.MoveEndpointByRange(u.TextPatternRangeEndpoint_End, caret, u.TextPatternRangeEndpoint_Start)
+                    if offset:
+                        assert caret.Move(u.TextUnit_Character, offset) == offset
+                    focus = EditorFocus(edit, tuple(node.GetRuntimeId()), caret_extent(u, caret))
+                    status = compare_insertion(u, caret, before, focus, expected) if before else "unknown"
+                    return focus, status
+                return read
+
+            def set_text(text):
+                buf = ctypes.create_unicode_buffer(text)
+                assert ui.SendMessageW(edit, 0x000C, 0, ctypes.addressof(buf))  # WM_SETTEXT
+
+            set_text("left right")
+            baseline = await reader._call(sample(5), 1.0)
+            assert baseline and baseline[0].extent == (5, 5), baseline
+            set_text("left abcdright")
+            actual = await reader._call(sample(9, baseline[0], "abcd"), 1.0)
+            assert actual and actual[1] == "matched", actual
+            wrong = await reader._call(sample(9, baseline[0], "abce"), 1.0)
+            assert wrong and wrong[1] == "mismatch", wrong
+            set_text("left 你好right")
+            unicode_check = await reader._call(sample(7, baseline[0], "你好"), 1.0)
+            assert unicode_check and unicode_check[1] == "matched", unicode_check
+            print("Passed: 4 physical centers, disabled state, password exclusion, stale state rejection, "
+                  "matching English and Chinese insertions and mismatching editor ranges.")
         finally:
             reader.close()
     finally:

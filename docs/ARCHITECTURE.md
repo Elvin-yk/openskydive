@@ -57,7 +57,7 @@ Choose the model, engine, hosting location, speech recognizer, input protocol, a
 2. Bind the observation to the current `revision`, image, screen size, window, and history. In `vision_only` mode, disable L0, native launchers, and control assistance. Keep internal runtime state out of the decision path. Discard frames captured across a correction. Store the actual gateway frame sequence or direct local sequence in `obs_seq`.
 3. For the new presets, dispatch at most one state-changing model action per observation. Observe again before another input. Stop, corrections, and takeover invalidate old proposals and pending confirmations. On real desktops, recheck the window and size. After human approval, also check the pointer target region. These checks cannot detect every scene change.
 4. For an explicit single-target annotation, display one marker or ask for clarification. Empty completion is an error. Location questions can still receive text answers. For selection-only tasks, block recognized deletion and external-send risks. After dispatching a recognized single text entry, allow only review, clarification, or termination. See [safety limits](SAFETY.md).
-5. Normal termination still reports `verification=unknown`. The test process can check final state independently. General application verification, automatic handoff, and cross-platform control readback remain open.
+5. Keep overall `verification=unknown` separate from the local `text_verification` result for a single Windows insertion. The test process can check final state independently. General application verification, automatic handoff and cross-platform control readback remain open.
 
 ### Invalidation and identity
 
@@ -147,7 +147,17 @@ A unique matching label can center a click or a point annotation. Duplicate labe
 
 **Windows editor entry.** For a recognized one-time request naming Notepad, Sublime Text, Visual Studio Code or Word, the local dispatcher distinguishes a search query from the requested text. A matching app name can go to Windows search. The requested text requires the editor's foreground process. This focus check works independently of UI Automation. It supplies no process or control data to the model.
 
+**Search recovery.** Match English and Chinese Start and Search labels on the shell taskbar only. Repeated labels remain ambiguous. In an assisted A turn, a rejected editor launch from Windows Search or an inappropriate shortcut can trigger one fresh proposal for the same search window. Permit only the matching application query as input during this retry. The model may ask for help. Never repeat the query. For the first 500 ms after submission, a one-control Search observation can be refreshed locally at 80 ms intervals. A timeout sends the newest available observation through normal checks. The control count cannot authorize a launch.
+
 After a named launch, a matching click from another process or Enter in search, wait up to four seconds for the same editor window and process to stay in front for at least 100 ms. Bind further inputs to that window. A Direct or Step turn discards the old proposal and observes again. An enabled L0 macro checks the destination before its next action. Check the foreground before each character. Reject premature completion, stop on timeout or interrupted entry and restrict a submitted literal to review. See [D022](DECISIONS.md#d022--2026-12-16--wait-for-an-explicitly-named-editor-before-writing).
+
+**Editor focus and readback.** Pin the native keyboard destination at observation and check it before each character. With control assistance, the [Windows text verifier](../openskydive/backends/windows_text.py) also checks field identity and the collapsed caret before dispatch. It measures at most 4,096 character units on either side and compares the newly inserted range with a requested printable literal of up to 256 code points. The UI Automation worker returns only local identity, counts and a verdict. No field values or offsets enter a model request.
+
+| Local insertion result | Controller behavior |
+| --- | --- |
+| `matched` | The same field showed the expected caret advance, unchanged trailing length and exact inserted text. Finish the single-entry request locally without another model turn. |
+| `mismatch` | A second range check after 80 ms still contradicts the insertion. Stop and ask the user to inspect the document. |
+| `unknown` | No reliable range is available. Retain the one-write limit. Model turns may only review, ask or finish. |
 
 **Single markers.** The [task scope](../openskydive/client/scope.py) recognizes explicit single-target marking requests, including “标记 … 位置”. Both A transports stop after the first delivered marker. An explicit multi-target request retains multiple turns. In normalized JSON object mode the model receives a narrower prompt for one circle or a question. The client records the current model image dimensions when available. An optional higher-resolution frame changes image encoding only.
 

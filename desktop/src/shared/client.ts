@@ -421,6 +421,22 @@ export class DaemonClient {
       return;
     }
 
+    if (etype === "reobserve" && data.reason === "search_conflict") {
+      this.handlers.onTimeline({
+        id: "search-" + now, kind: "message", ts: now,
+        text: "已拦截不确定的搜索操作，正在重新查看搜索框。",
+      });
+      return;
+    }
+
+    if (etype === "entry_verification" && data.status === "unknown") {
+      this.handlers.onTimeline({
+        id: "entry-" + now, kind: "message", ts: now,
+        text: "已发送输入，编辑器未提供足够信息核对文字。请检查文档。",
+      });
+      return;
+    }
+
     if (etype === "thought") {
       this.handlers.onTimeline({
         id: `t-${now}-${Math.random()}`,
@@ -504,8 +520,9 @@ export class DaemonClient {
 
     if (etype === "done") {
       const result = String(data.text || "任务已结束。");
-      const text = data.verification === "unknown" && data.reason !== "preview_only"
-        ? "结果待核对 · " + result : result;
+      const text = data.reason === "entry_checked" && data.text_verification === "matched"
+        ? "已在光标处核对输入文字，请确认目标文档。"
+        : data.verification === "unknown" && data.reason !== "preview_only" ? "结果待核对 · " + result : result;
       this.handlers.onTimeline({
         id: `done-${now}-${Math.random()}`,
         kind: "done",

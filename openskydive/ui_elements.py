@@ -13,6 +13,16 @@ WindowId = tuple[int, int]  # HWND and process ID
 Box = tuple[int, int, int, int]
 
 
+@dataclass(frozen=True, repr=False)
+class EditorFocus:
+    """Ephemeral local evidence. Never serialize handles, IDs or positions."""
+
+    handle: int
+    runtime_id: tuple[int, ...] = ()
+    # Number of character units before and after a collapsed selection.
+    extent: tuple[int, int] | None = None
+
+
 @dataclass(frozen=True)
 class Control:
     runtime_id: tuple[int, ...]
@@ -37,6 +47,10 @@ class TargetConflict(ValueError):
     """A control contradicts the proposed target. Never try a blind click."""
 
 
+class AmbiguousTarget(TargetConflict):
+    """The surface exposes multiple controls with the requested name."""
+
+
 def _name(text: str) -> str:
     # Retain punctuation in file names, menu entries, and operators.
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
@@ -53,6 +67,7 @@ _PRODUCT_NAMES = {
     "microsoft edge": "edge", "mozilla firefox": "firefox",
     "visual studio code": "vscode", "vs code": "vscode",
 }
+_SHELL_NAMES = {"搜索": "search", "开始": "start"}
 
 
 def _task_button_name(text: str, *, proposal: bool = False) -> str:
@@ -61,7 +76,7 @@ def _task_button_name(text: str, *, proposal: bool = False) -> str:
         name = re.sub(r"^(?:the )?(?:taskbar |任务栏(?:上)?的?\s*)", "", name)
         name = re.sub(r"(?: (?:taskbar )?(?:icon|button)|(?:的)?(?:图标|按钮|位置))$", "", name).strip()
     name = _WINDOW_COUNT.sub("", name)
-    return _PRODUCT_NAMES.get(name, name)
+    return _SHELL_NAMES.get(name, _PRODUCT_NAMES.get(name, name))
 
 
 @dataclass(frozen=True)
@@ -99,7 +114,7 @@ class ControlSnapshot:
             short = re.sub(r"(?: (?:button|tab|link|checkbox|menu item)|按钮|选项卡|复选框)$", "", label).strip()
             matches = [c for c in self.items if short and _name(c.name) == short]
         if len(matches) > 1:
-            raise TargetConflict("Multiple controls have that name. Specify the intended target.")
+            raise AmbiguousTarget("Multiple controls have that name. Specify the intended target.")
         hit = self.at(action.x, action.y)
         if not matches or self.status != "ready":
             if hit and not hit.enabled and action.type != "annotate":

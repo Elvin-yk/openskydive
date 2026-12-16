@@ -12,8 +12,9 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from ..actions import Action
-from ..ui_elements import Control, ControlSnapshot, TargetConflict, WindowId
+from ..ui_elements import Control, ControlSnapshot, EditorFocus, TargetConflict, WindowId
 from .base import ActionResult
+from .windows_text import inspect_focus
 
 
 # Deliberately omit document content, static text, values, and custom containers.
@@ -129,10 +130,12 @@ class WindowsControls:
     """Limit outstanding calls to one. Timeouts invalidate work before dispatch."""
 
     def __init__(self, foreground: Callable[[], WindowId], top_window: Callable[[int, int], int],
-                 taskbar: Callable[[], WindowId | None] | None = None) -> None:
+                 taskbar: Callable[[], WindowId | None] | None = None, *,
+                 keyboard_focus: Callable[[WindowId], int] | None = None) -> None:
         self.foreground = foreground
         self.top_window = top_window
         self.taskbar = taskbar
+        self.keyboard_focus = keyboard_focus
         self.status = "idle" if importlib.util.find_spec("comtypes") else "unavailable"
         self.count = 0
         self._jobs: queue.Queue = queue.Queue()
@@ -194,6 +197,53 @@ class WindowsControls:
             return None
         finally:
             future.cancel()
+
+    def same_focus(self, window: WindowId, focus: EditorFocus) -> bool:
+        return (self.keyboard_focus is not None and self.foreground() == window
+                and self.keyboard_focus(window) == focus.handle)
+
+    async def editor_focus(self, window: WindowId, *, assisted: bool) -> EditorFocus | None:
+        if not self.keyboard_focus or self.foreground() != window:
+            return None
+        handle = self.keyboard_focus(window)
+        if not handle:
+            return None
+        native = EditorFocus(handle)
+        if not assisted or self.status == "unavailable":
+            return native
+
+        def read(client, valid):
+            current = lambda: valid() and self.same_focus(window, native)
+            return inspect_focus(client, window, handle, current) if current() else None
+
+        sample = await self._call(read, 0.45)
+        return sample[0] if sample and self.same_focus(window, native) else None
+
+    async def verify_insertion(self, window: WindowId, before: EditorFocus, expected: str,
+                               permitted: Callable[[], bool]) -> str:
+        if before.extent is None or not before.runtime_id:
+            return "unknown"
+
+        def current():
+            return permitted() and self.same_focus(window, before)
+
+        def read(client, valid):
+            active = lambda: valid() and current()
+            return inspect_focus(client, window, before.handle, active, before, expected) if active() else None
+
+        # Some editors update their accessibility ranges on the next UI tick.
+        # Retry the observation once, never the input.
+        for delay in (0, 0.08):
+            if delay:
+                await asyncio.sleep(delay)
+            if not current():
+                return "unknown"
+            sample = await self._call(read, 0.35)
+            if not sample or not current():
+                return "unknown"
+            if sample[1] != "mismatch":
+                return sample[1]
+        return "mismatch"
 
     async def observe(self, window: WindowId, size: tuple[int, int]) -> ControlSnapshot:
         def read(client, valid):

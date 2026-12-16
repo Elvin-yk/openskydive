@@ -142,6 +142,8 @@ For a taskbar check, choose an app with a visible, unique button on the primary 
 
 To test a Windows launch and a single write, use an isolated desktop with no valuable or restored documents. Choose **Strict**, leave L0 off and try `Open Notepad and type "sample"`. Check each proposal. Approve the final text only in an empty document with a visible caret. The [editor checks](docs/SAFETY.md#turn-based-task-safeguards) stop on an unexpected destination or timeout. Verify the document contains exactly one copy before starting another test.
 
+With control assistance, Windows can compare the inserted range locally. Native click activation is optional. A match ends the single-entry request without another model call. If the editor exposes no usable text range, the HUD asks you to check the result. A mismatch stops the run. Inspect the document before retrying. See [the three possible results](docs/ARCHITECTURE.md#5-actions-controls-and-execution).
+
 For a separate visual-only comparison, turn on **Vision only**. On a direct OpenAI-compatible connection with normalized output you can enable **HD single markers**. An explicit single-marker request can then send a current screenshot up to 1920 pixels wide. The larger image exposes more detail to the same service and may increase latency and input charges. It is off by default.
 
 An empty or partial tree cannot establish a unique match. Custom-drawn controls may expose no usable label. The planner can still propose screen coordinates. Stay in Guide when the marker is wrong. See [Windows validation](docs/EVALUATION.md#windows-control-check) for a local test without a model.

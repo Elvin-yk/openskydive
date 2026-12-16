@@ -165,6 +165,28 @@ Compare first-marker hits, image bytes and time to first marker with the option 
 
 **Accepted.** Two Guide replies immediately entered a user-owned pause because pointer movement during a question was compared with the earlier screenshot. Treat an explicit reply to a pending question as a new observation boundary. Sample pointer state at submission, discard the previous turn and retain the read-only scope. New movement, held buttons, pending approvals and already paused sessions retain their guards. A single location reply requests exactly one marker. Test both A transports and preserve multiple-target guidance. Revert the reply handling if a later physical input can be ignored.
 
+## D024 — 2026-12-16 — Recover from a rejected Windows Search proposal once
+
+**Accepted.** Two Windows Search turns stopped on repeated application names. Another used a localized label for the taskbar search button and one proposed a document shortcut while search still owned focus.
+
+- Normalize English and Chinese Start and Search labels only on the shell taskbar. Retain the owner, distance, display and hit tests. Do not choose the nearest of several controls or disable the ambiguity check.
+- For a named, single-entry task in Windows Search, discard an ambiguous launch proposal or a premature document shortcut before dispatch. Give A one fresh turn to propose the application name in the visible search box or ask for help. Never synthesize a click or a key, replay a query or change providers. Stop if the retry is unsafe. This can cost one more request.
+- Test both A transports, repeated rejection, handoff and stale proposals. Revert the bounded recovery and taskbar aliases to restore immediate conflict failure.
+
+## D025 — 2026-12-16 — Verify a single editor insertion locally
+
+**Accepted.** A small edit changed local pixels without changing the coarse frame flag. Neither pixel counts nor a model response can establish that the requested text reached the intended field.
+
+- Pin the Windows keyboard focus for named single-entry requests. With control assistance, reject contradictory focus evidence and compare the focused control before and after confirmation. A custom editor may expose only a native focus handle. Keep its text outcome unknown.
+- With control assistance, use the [focused element](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomation-getfocusedelement) and a single [insertion point](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextpattern-getselection) in the requested editor. Compare bounded character counts on both sides. After dispatch read at most the expected inserted span with a [bounded range query](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextrange-gettext). Never read a password, full document value or clipboard. Keep range text, focus IDs and positions inside the client. Vision-only mode skips UI Automation.
+- Report the insertion separately from overall goal verification. Stop on a conflicting result. Missing evidence leaves review available without another write. Verification adds local work and some providers cannot supply reliable ranges. Disable control assistance to skip UI Automation, or revert the focus and readback changes together. Test timeouts, focus replacement, existing text, mismatched writes and data isolation.
+
+## D026 — 2026-12-16 — Delay a sparse Windows Search observation within a fixed budget
+
+**Accepted.** A recorded Start search still had a single control after the first settle. A model round proposing a wait took about four seconds including the wait itself. A later observation had 37 controls. This is evidence of delayed results in one run, not an expected speedup.
+
+Give assisted A up to 500 ms from a successful search query, including the existing settling period, to observe a change from a one-control search surface. Only repeat local observations during that interval. Stop polling on a revision, takeover, timeout or changed surface. Deliver the latest observation normally when the budget expires. Do not infer that a larger tree proves a correct result. Compare time to the next proposal and model wait count on matched runs. Revert the delay if extra local captures outweigh the benefit.
+
 ## Decision template
 
 ```text

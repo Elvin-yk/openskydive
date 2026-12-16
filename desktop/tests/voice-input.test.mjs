@@ -43,7 +43,9 @@ test("unverified results remain explicit in HUD and narration", () => {
   const finish = data => client.handleMessage({ type: "event", event: { type: "done", data } });
   finish({ verification: "unknown", text: "Sent" });
   finish({ verification: "unknown", reason: "preview_only", text: "请核对标注" });
-  assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注"]);
+  finish({ verification: "unknown", reason: "entry_checked", text_verification: "matched" });
+  finish({ verification: "unknown", reason: "entry_checked", text_verification: "unknown", text: "Sent" });
+  assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已在光标处核对输入文字，请确认目标文档。", "结果待核对 · Sent"]);
   assert.deepEqual(speech, timeline);
 });
 

@@ -256,7 +256,9 @@ function handleEngineEvent(ev) {
   }
   if (ev.type === "done") {
     setNarration(completionText(d));
-    toast(d.verification === "unknown" ? "Run ended · check the result" : "Run ended", "info");
+    toast(d.reason === "entry_checked" && d.text_verification === "matched"
+      ? "Text matched · check the document"
+      : d.verification === "unknown" ? "Run ended · check the result" : "Run ended", "info");
   }
   if (ev.type === "error") {
     setNarration(d.message || "Error");
@@ -311,6 +313,12 @@ function eventHTML(ev) {
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon info">◆</div></div><div class="ev-body"><div class="ev-message">${esc(d.text)}</div></div></div>`;
     case "observation":
       return "";
+    case "reobserve":
+      return d.reason === "search_conflict"
+        ? '<div class="ev-system">Skipped an uncertain action. Checking Windows Search again.</div>' : "";
+    case "entry_verification":
+      return d.status === "unknown"
+        ? '<div class="ev-system">Input sent. The editor did not provide enough evidence to verify the text.</div>' : "";
     case "safety": {
       if (d.decision !== "block") return "";
       const tiers = tiersHTML(d.tiers, d.decision);
@@ -644,6 +652,7 @@ function buildProviderOptions() {
 
 function completionText(data) {
   const message = data.text || "Run ended.";
+  if (data.reason === "entry_checked" && data.text_verification === "matched") return message;
   return data.verification === "unknown" ? "Unverified · " + message : message;
 }
 

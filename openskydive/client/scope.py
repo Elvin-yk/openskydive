@@ -141,7 +141,10 @@ class TaskScope:
             return (custom.rstrip() + "\nStop as soon as the requested item is selected or highlighted. "
                     "Selection is the only requested result. Do not open, delete, edit or share the selected item.").strip()
         if self.editor and self.literal:
-            return (custom.rstrip() + "\nCheck that the requested editor and its editing area are visible before "
+            return (custom.rstrip() + "\nIf Windows Start or Search is open, type the editor name once in "
+                    "the empty search box. Wait for the matching app result. Avoid recent files and pinned "
+                    "suggestions. Do not use document shortcuts in Search. "
+                    "Check that the requested editor and its editing area are visible before "
                     "typing the requested text once. Searching for the app does not complete the task. "
                     "After a launch, inspect the new screen before acting. Ask if the destination is unclear.").strip()
         if not self.read_only:

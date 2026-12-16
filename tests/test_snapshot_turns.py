@@ -22,7 +22,7 @@ from openskydive.gateway.stt import GatewaySTT
 from openskydive.providers.base import Provider
 from openskydive.store import Store
 from openskydive.tiers import TieredProvider
-from openskydive.ui_elements import Control, ControlSnapshot
+from openskydive.ui_elements import Control, ControlSnapshot, EditorFocus
 
 
 class Script(Provider):
@@ -484,6 +484,91 @@ def test_guide_reply_uses_new_pointer_baseline_and_finishes_one_marker(transport
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("first", ["ambiguous", "shortcut"])
+@pytest.mark.parametrize("followup", ["query", "repeat", "changed"])
+def test_windows_search_recovers_once_without_dispatching_the_rejected_action(transport, first, followup):
+    async def scenario():
+        launch = {**CLICK, "label": "Sublime Text"}
+        rejected = launch if first == "ambiguous" else {"type": "key", "keys": "ctrl+n"}
+        query = {"type": "type", "text": "Sublime Text"}
+        write = {"type": "type", "text": "hello world"}
+        plan = Script([rejected, write], [rejected if followup == "repeat" else query], [launch], [write], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            foreground = controls.foreground()
+            search, editor = foreground, (456, 20)
+            controls.foreground.side_effect = lambda: foreground
+            rt.editor_window_role = lambda win, app: "editor" if win == editor else "search"
+            item = Control((12, 1), "Button", "Sublime Text", (72, 90, 150, 120), True)
+            duplicate = Control((12, 2), "Button", "Sublime Text", (80, 230, 160, 290), True)
+
+            async def refresh(win, size):
+                items = (item, duplicate) if not rt.execute.await_count else ()
+                return ControlSnapshot(win, size, items)
+
+            async def act(action, **kwargs):
+                nonlocal foreground
+                if action.type == "click":
+                    foreground = editor
+                return ActionResult()
+
+            async def on_event(event):
+                nonlocal foreground
+                if event["type"] == "reobserve" and followup == "changed":
+                    foreground = (search[0] + 1, search[1])
+
+            controls.observe.side_effect = refresh
+            rt.execute.side_effect = act
+            engine.broadcaster = on_event
+            result = await asyncio.wait_for(engine.run_task("在 Sublime Text 输入 hello world"), 5)
+            retries = [e for e in result["events"] if e["data"].get("reason") == "search_conflict"]
+            assert len(retries) == 1
+            assert plan.requests[1].history[-1]["kind"] == "denied"
+            assert "application name" in plan.requests[1].history[-1]["detail"]
+            if followup == "query":
+                assert result["status"] == "done"
+                assert [(a.args[0].type, a.args[0].text) for a in rt.execute.await_args_list] == [
+                    ("type", "Sublime Text"), ("click", None), ("type", "hello world"),
+                ]
+            else:
+                assert result["status"] == "error" and len(plan.requests) == 2
+                rt.execute.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("load", ["ready", "timeout", "stop"])
+def test_sparse_search_observations_are_local_and_bounded(transport, load):
+    async def scenario():
+        query = {"type": "type", "text": "Notepad"}
+        plan = Script([query], [query])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            rt.editor_window_role = lambda win, app: "search"
+            sparse = controls.observe.return_value
+            full = ControlSnapshot(sparse.window, sparse.size, sparse.items * 2)
+            if load == "ready":
+                controls.observe.side_effect = [sparse, sparse, full]
+
+            async def interrupt(event):
+                if event["data"].get("reason") == "search_loading" and load == "stop":
+                    await engine.stop()
+
+            engine.broadcaster = interrupt
+            result = await asyncio.wait_for(engine.run_task("Open Notepad and type Sample"), 3)
+            waits = [e for e in result["events"] if e["data"].get("reason") == "search_loading"]
+            assert waits and rt.execute.await_count == 1
+            if load == "stop":
+                assert len(plan.requests) == 1 and result["status"] == "stopped"
+            else:
+                assert len(plan.requests) == 2 and result["status"] == "error"
+                assert any(e["data"].get("code") == "search_query_sent" for e in result["events"])
+                if load == "ready":
+                    assert len(waits) == 1 and controls.observe.await_count == 3
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("wrong_window", [False, True])
 def test_editor_launch_waits_through_transient_windows_and_pins_destination(transport, wrong_window):
     async def scenario():
@@ -678,6 +763,67 @@ def test_editor_l0_honors_destination_and_preserves_literal_without_a_model():
                 ("open_app", "notepad"), ("type", "A  B!"),
             ]
             controls.observe.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("outcome", ["matched", "mismatch", "unknown", "changed", "blocked", "interrupted", "vision"])
+def test_editor_readback_is_local_and_cannot_authorize_or_repeat_input(transport, outcome):
+    async def scenario():
+        plan = Script([{"type": "type", "text": "hello"}], [DONE])
+        async with desktop(transport, plan, policy="strict", vision_only=outcome == "vision") as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.keyboard_focus = Mock(return_value=71)
+            rt.editor_window_role = lambda win, app: "editor"
+            focus = EditorFocus(71, (123456789, 99), (2, 7))
+            if outcome != "vision":
+                controls.editor_focus = AsyncMock(return_value=None if outcome == "blocked" else focus)
+                controls.verify_insertion = AsyncMock(return_value=outcome)
+            else:
+                controls._call = AsyncMock(side_effect=AssertionError("No access to UI Automation in vision-only"))
+            approvals = []
+
+            async def confirm(event):
+                if event["type"] == "confirm_request":
+                    approvals.append(event["data"]["request_id"])
+                    if outcome == "changed":
+                        controls.editor_focus.return_value = EditorFocus(71, focus.runtime_id, (3, 6))
+                    engine.resolve_confirmation(True, approvals[-1])
+
+            async def send(action, *, target_guard, **kwargs):
+                assert target_guard()
+                if outcome == "interrupted":
+                    controls.keyboard_focus.return_value = 72
+                    assert not target_guard()
+                    return ActionResult(False, "Editor focus changed", cancelled=True)
+                return ActionResult()
+
+            engine.broadcaster = confirm
+            rt.execute.side_effect = send
+            result = await asyncio.wait_for(engine.run_task("在记事本输入 hello"), 5)
+            assert result["verification"] == "unknown"
+            assert len(approvals) == int(outcome != "blocked")
+            assert rt.execute.await_count == int(outcome not in {"changed", "blocked"})
+            assert "123456789" not in str(result) and "123456789" not in str(plan.requests)
+            if outcome in {"changed", "blocked", "interrupted", "mismatch"}:
+                assert result["status"] == "error" and len(plan.requests) == 1
+                error = {"changed": "entry_focus_changed", "blocked": "entry_focus",
+                         "interrupted": "input_uncertain", "mismatch": "entry_mismatch"}[outcome]
+                assert any(e["data"].get("code") == error for e in result["events"])
+                if outcome != "mismatch":
+                    controls.verify_insertion.assert_not_awaited()
+            elif outcome == "matched":
+                assert result["status"] == "done" and len(plan.requests) == 1
+                assert result["text_verification"] == "matched"
+                assert any(e["type"] == "done" and e["data"]["reason"] == "entry_checked"
+                           for e in result["events"])
+            else:
+                assert result["status"] == "done" and len(plan.requests) == 2
+                assert result["text_verification"] == "unknown"
+                assert plan.requests[-1].response_types == ("ask", "done")
+                if outcome == "vision":
+                    controls.observe.assert_not_awaited()
+                    controls._call.assert_not_awaited()
     asyncio.run(scenario())
 
 

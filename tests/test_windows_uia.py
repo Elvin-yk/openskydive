@@ -57,6 +57,8 @@ def test_reacquisition_requires_the_same_control_at_the_same_position():
     ("Google Chrome - 2 running windows", "任务栏 Chrome 图标"),
     ("Microsoft Edge - 2 个正在运行的窗口", "Edge"),
     ("Editor - 3 open windows", "Editor icon"),
+    ("Search", "搜索"),
+    ("开始", "Start button"),
 ])
 def test_taskbar_uses_whole_names_and_rechecks_the_shell_owner(name, proposal):
     async def scenario():
@@ -78,6 +80,19 @@ def test_taskbar_uses_whole_names_and_rechecks_the_shell_owner(name, proposal):
         controls.foreground = lambda: (33, 20)
         assert not controls.current(snap, item)
     asyncio.run(scenario())
+
+
+def test_localized_shell_labels_are_scoped_and_keep_the_distance_limit():
+    search = replace(SAVE, name="Search", box=(134, 2070, 534, 2154))
+    click = Action("click", x=718, y=2090, label="搜索")
+    window = replace(SCREEN, items=(search,))
+    assert window.bind(click)[1] is None
+    bar = replace(window, taskbar=(5, 6))
+    assert bar.bind(click)[1] == search
+    with pytest.raises(TargetConflict):
+        bar.bind(replace(click, x=719))
+    with pytest.raises(TargetConflict):
+        replace(bar, items=(search, replace(search, name="搜索", runtime_id=(1, 2)))).bind(click)
 
 
 def test_taskbar_does_not_authorize_ambiguous_distant_or_unrelated_clicks():

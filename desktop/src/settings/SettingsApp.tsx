@@ -31,6 +31,7 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
         <p>{uia.status === "unavailable" ? "Windows UI Automation 不可用，请在客户端 Python 环境安装 comtypes 并重启。" :
           uia.status === "idle" ? "Windows UI Automation 将在下一轮读取前台窗口。控件树留在本机。" :
           `Windows UI Automation · 上次读取 ${uia.count} 个控件（${uia.status}）`}</p>
+        {d.policy !== "guide" && <p>单次输入时会检查编辑器焦点。支持的控件可在本机核对新插入的文字。关闭控件辅助可停用此读取。</p>}
         <Toggle label="允许通过 Windows 控件执行已核验的单击" checked={d.nativeControls && d.policy !== "guide"}
           disabled={d.policy === "guide" || uia.status === "unavailable"}
           change={nativeControls => update({ nativeControls })} />

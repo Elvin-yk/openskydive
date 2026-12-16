@@ -47,7 +47,7 @@ from .routing import resolve_connection
 from .safety import GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict
 from .store import Store
 from .streaming import ScreenDiffDetector
-from .ui_elements import TargetConflict, WindowId
+from .ui_elements import AmbiguousTarget, TargetConflict, WindowId
 
 logger = logging.getLogger("openskydive.agent")
 
@@ -73,6 +73,10 @@ class SessionInfo:
     revision: int = 0
     scope: TaskScope = field(default_factory=TaskScope)
     editor_window: WindowId | None = None
+    search_retry_window: WindowId | None = None
+    search_query_sent: bool = False
+    search_refresh_until: float = 0.0
+    text_verification: str = "unknown"
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -228,6 +232,8 @@ class AgentEngine:
             }
             if type_ == "done":
                 data["verification"] = "unknown"
+                if session.scope.editor and session.scope.review_only:
+                    data["text_verification"] = session.text_verification
         sid = session.id if session else ""
         ts = time.time()
         event: dict[str, Any] = {"session_id": sid, "ts": ts, "type": type_, "data": data}
@@ -358,6 +364,7 @@ class AgentEngine:
             "session_id": self.session.id,
             "status": self.session.status,
             "verification": "unknown",
+            "text_verification": self.session.text_verification,
             "stop_reason": self.stop_reason,
             "steps": self.session.step,
             "input_tokens": self.session.input_tokens,
@@ -486,6 +493,9 @@ class AgentEngine:
         scope = self.session.scope.restrict(text)
         if scope.editor != self.session.scope.editor:
             self.session.editor_window = None
+            self.session.search_query_sent = False
+        self.session.search_retry_window = None
+        self.session.search_refresh_until = 0.0
         self.session.scope = scope
         self.session.corrections.append(text)
         self._interrupt_turn()
@@ -797,6 +807,7 @@ class AgentEngine:
                     "session_id": session.id,
                     "status": session.status,
                     "verification": "unknown",
+                    "text_verification": session.text_verification,
                     "stop_reason": self.stop_reason,
                     "steps": session.step,
                     "input_tokens": session.input_tokens,
@@ -890,6 +901,17 @@ class AgentEngine:
             if revision != session.revision or self._cancel.is_set():
                 # Never bind a correction to a frame captured before it arrived.
                 continue
+            if session.search_refresh_until:
+                remaining = session.search_refresh_until - time.monotonic()
+                if (remaining > 0 and turn.controls and turn.controls.status == "ready"
+                        and len(turn.controls.items) == 1 and session.scope.editor
+                        and self.runtime.editor_window_role(turn.window_id, session.scope.editor) == "search"):
+                    # An empty search surface may settle before its results load.
+                    # Discard this frame locally without requesting a model wait.
+                    await self._emit("reobserve", {"reason": "search_loading", "step": session.step})
+                    await asyncio.sleep(min(0.08, remaining))
+                    continue
+                session.search_refresh_until = 0.0
             self._turn = turn
             try:
                 outcome = await self._run_turn(session, turn, link)
@@ -938,6 +960,11 @@ class AgentEngine:
         if (controls and self.settings.grounding_anchor and not self.settings.vision_only
                 and (self._gateway_turns is None or self._gateway_turns.mode == "step")):
             snapshot = await controls.observe(window_id, size)
+        focus = None
+        if (controls and controls.keyboard_focus and session.scope.editor and not session.scope.review_only
+                and self.settings.policy != "guide" and (not self._gateway_turns or self._gateway_turns.mode == "step")
+                and self.runtime.editor_window_role(window_id, session.scope.editor) == "editor"):
+            focus = await controls.editor_focus(window_id, assisted=snapshot is not None)
         meta = self._planner_metadata()
         if self._provider is not None and not self.settings.vision_only and callable(self.stream_provider):
             try:
@@ -960,7 +987,7 @@ class AgentEngine:
             action_speed=self._speed_name(),
             prev_screen=self._prev_frame if self.settings.temporal_context else None,
         )
-        return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot)
+        return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot, editor_focus=focus)
 
     async def _run_turn(self, session: SessionInfo, turn: Turn, link: GatewayTurns | None) -> str:
         ctx = turn.context
@@ -1039,7 +1066,7 @@ class AgentEngine:
             # A single malformed object shouldn't kill the run if the stream is otherwise valid.
             await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
             return "error"
-        if outcome == "replan":
+        if outcome == "replan" or (outcome == "error" and session.scope.editor):
             # Early exit can skip the stream's end marker. Account for any
             # usage the provider already reported before starting a new turn.
             await self._apply_usage(session, provider.last_usage)
@@ -1361,7 +1388,8 @@ class AgentEngine:
                 "stable_frames": last_analysis.stable_frames if last_analysis is not None else 0,
                 "changed_fraction": round(last_analysis.changed_fraction, 5) if last_analysis is not None else 0.0,
                 "screen_changed": changed,
-                **({"changed_tiles": tile_count, "text_verification": "unknown"} if kind == "type" else {}),
+                **({"changed_tiles": tile_count, "text_verification": session.text_verification}
+                   if kind == "type" else {}),
             },
         )
 
@@ -1540,6 +1568,20 @@ class AgentEngine:
                 errors.append(str(exc))
                 return []
             raise
+
+    async def _finish_usage(self, session: SessionInfo, ctx: PlanContext | None) -> str | None:
+        """Drain late usage on ordinary and locally verified completion without executing queued actions."""
+        producer = self._stream_task
+        if ctx is not None and producer is not None and not producer.done():
+            await asyncio.wait({producer}, timeout=USAGE_DRAIN_TIMEOUT_S)
+            if self._interrupted(session):
+                return "replan"
+        if self._provider is not None and self._provider.last_usage:
+            await self._apply_usage(session, self._provider.last_usage)
+            self._provider.last_usage = Usage()
+        if await self._budget_reached(session):
+            return "stopped"
+        return "replan" if self._interrupted(session) else None
 
     async def _apply_usage(self, session: SessionInfo, usage: Usage | None) -> None:
         if usage is None or (
@@ -1767,16 +1809,54 @@ class AgentEngine:
             return await refuse("entry_target_mismatch", "The editor window changed. Check the destination.")
         entering = action.type == "type"
         launching = session.scope.expects_editor(action)
-        enter_key = action.type == "key" and (action.keys or "").lower() in {"enter", "return"}
+        key = (action.keys or "").casefold().replace(" ", "") if action.type == "key" else ""
+        role = ""
         wait_for_launch = False
-        if editor and (entering or launching or enter_key):
+        if editor and (entering or launching or key):
             role = self.runtime.editor_window_role(window, editor)
             if entering and not session.scope.matches_entry(
                 action.text or "", role, pinned=session.editor_window is not None,
             ):
                 return await refuse("entry_target_mismatch", "Cannot verify the intended text destination. "
                                     "Focus the requested editor and check the text before retrying.")
-            wait_for_launch = (launching and role != "editor") or (enter_key and role == "search")
+            wait_for_launch = (launching and role != "editor") or (key in {"enter", "return"} and role == "search")
+        search_query = entering and role == "search"
+        if search_query and session.search_query_sent:
+            return await refuse("search_query_sent", "The search query was already sent. Check the results.")
+        if session.search_retry_window and action.type in GUIDE_BLOCKED_INPUTS and (
+            not search_query or window != session.search_retry_window
+        ):
+            return await refuse("search_conflict", "Search needs a matching application name in the original window.")
+
+        async def retry_search() -> str:
+            # One fresh model proposal, never a client-generated replacement input.
+            if (not turn or not snapshot or role != "search" or session.search_query_sent
+                    or session.search_retry_window or window != controls.foreground()):
+                return await refuse("search_conflict", "Cannot identify a unique application in Windows Search.")
+            session.search_retry_window = window
+            detail = ("No input sent. If the Windows search box is visible and empty, type only the "
+                      "requested application name. Otherwise ask the user. Do not click a suggestion.")
+            session.history.append({"step": step_no, "kind": "denied", "action": action.to_dict(),
+                                    "ok": False, "detail": detail})
+            await self._report_gateway_result(gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                                              ok=False, denied=True, blocked=True, detail=detail)
+            await self._emit("reobserve", {"reason": "search_conflict", "obs_seq": turn.obs_seq})
+            return "replan"
+
+        if role == "search" and key and key not in {"enter", "return", "esc", "escape", "tab", "up", "down"}:
+            return await retry_search()
+        if editor and key in {"ctrl+n", "ctrl+shift+n", "ctrl+v", "ctrl+o", "ctrl+s"} and role != "editor":
+            return await refuse("entry_target_mismatch", "The requested editor is not in front.")
+        entry_focus = None
+        if (entering and role == "editor" and controls.keyboard_focus
+                and (not self._gateway_turns or self._gateway_turns.mode == "step")):
+            assisted = self.settings.grounding_anchor and not self.settings.vision_only
+            entry_focus = turn.editor_focus if turn else await controls.editor_focus(window, assisted=assisted)
+            if self._interrupted(session):
+                return "replan"
+            if not entry_focus:
+                return await refuse("entry_focus", "Cannot confirm an editable destination. "
+                                    "Focus the document at an empty insertion point and retry.")
         target = None
         if snapshot is not None:
             original = action
@@ -1785,6 +1865,8 @@ class AgentEngine:
                     snapshot, action, single_location=session.scope.single_location,
                 )
             except TargetConflict as exc:
+                if isinstance(exc, AmbiguousTarget) and launching and role == "search":
+                    return await retry_search()
                 return await refuse("control_conflict", str(exc))
             if self._interrupted(session):
                 return "replan"
@@ -1837,20 +1919,8 @@ class AgentEngine:
 
         if action.type == "done":
             summary = action.text or plan.message or "Task complete."
-            # A streaming provider can report usage just after the final action.
-            # Wait for its producer without dispatching any more queued commands.
-            producer = self._stream_task
-            if ctx is not None and producer is not None and not producer.done():
-                await asyncio.wait({producer}, timeout=USAGE_DRAIN_TIMEOUT_S)
-                if self._interrupted(session):
-                    return "replan"
-            if self._provider is not None and self._provider.last_usage:
-                await self._apply_usage(session, self._provider.last_usage)
-                self._provider.last_usage = Usage()
-            if await self._budget_reached(session):
-                return "stopped"
-            if self._interrupted(session):
-                return "replan"
+            if outcome := await self._finish_usage(session, ctx):
+                return outcome
             session.history.append(
                 {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary}
             )
@@ -2114,6 +2184,12 @@ class AgentEngine:
             await self._emit_auto_overlay(step_no, action, canonical_action)
         if self._interrupted(session):
             return "replan"
+        if entry_focus:
+            current_focus = await controls.editor_focus(window, assisted=assisted)
+            if self._interrupted(session):
+                return "replan"
+            if current_focus != entry_focus:
+                return await refuse("entry_focus_changed", "The field or insertion point changed before typing.")
         if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
             if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
@@ -2186,6 +2262,9 @@ class AgentEngine:
                 if action.type in GUIDE_BLOCKED_INPUTS:
                     if turn is not None:
                         turn.sent_input = True
+                    if search_query:
+                        session.search_query_sent = True
+                        session.search_retry_window = None
                     session.scope = session.scope.after_dispatch(action)
                 use_takeover_abort = (
                     self.settings.takeover_guard
@@ -2203,6 +2282,7 @@ class AgentEngine:
                     def keyboard_valid() -> bool:
                         return (all(window) and self._turn is turn and not self._interrupted(session)
                                 and controls.foreground() == window
+                                and (entry_focus is None or controls.same_focus(window, entry_focus))
                                 and (not self.settings.takeover_guard
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
 
@@ -2321,6 +2401,8 @@ class AgentEngine:
             return "replan"
         if wait_for_launch and result.ok:
             return await self._await_editor(session, editor, controls, turn)
+        if search_query and result.ok and snapshot is not None:
+            session.search_refresh_until = time.monotonic() + 0.5
         if result.cancelled and action.type == "type":
             await self._emit("error", {
                 "code": "input_uncertain", "message": "Typing was interrupted. Check the document before retrying.",
@@ -2333,6 +2415,31 @@ class AgentEngine:
                 "code": "input_uncertain", "message": "Input may be incomplete. Check the result before retrying.",
             })
             return "error"
+        if entry_focus and result.ok:
+            started = time.monotonic()
+            status = await controls.verify_insertion(window, entry_focus, session.scope.literal, keyboard_valid)
+            if self._interrupted(session):
+                return "stopped" if self._cancel.is_set() else "replan"
+            session.text_verification = status
+            await self._emit("entry_verification", {
+                "step": step_no, "status": status, "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
+            })
+            if self._interrupted(session):
+                return "stopped" if self._cancel.is_set() else "replan"
+            if status == "mismatch":
+                await self._emit("error", {"code": "entry_mismatch",
+                                           "message": "The text change did not match the request. Check the document."})
+                return "error"
+            if status == "matched":
+                # The final literal is the only outstanding step. Do not send a
+                # new screenshot just to ask a model to check a local result.
+                if outcome := await self._finish_usage(session, ctx):
+                    return outcome
+                await self._emit("done", {
+                    "step": step_no, "session_id": session.id, "reason": "entry_checked",
+                    "text": "Verified the requested text at the insertion point. Check the document.",
+                })
+                return "done"
         if ((preview_only and self.settings.policy != "guide")
                 or (session.scope.single_location and action.type == "annotate")):
             # A requested single preview is a deliverable. Its accuracy has
@@ -2480,6 +2587,7 @@ class AgentEngine:
         if self._gateway_turns:
             self._gateway_turns.stream_enabled.clear()
         paused_revision = session.revision
+        session.search_refresh_until = 0.0
         self._ownership = "user"
         self._resume_event.clear()
         self.state = "paused"

@@ -145,6 +145,27 @@ def test_typing_stops_on_a_stale_destination_even_for_short_text(monkeypatch, te
     assert len(calls) == accepted
 
 
+@pytest.mark.parametrize("root,pid,menu,expected", [(10, 100, 0, 11), (12, 100, 0, 0),
+                                                   (10, 101, 0, 0), (10, 100, 12, 0)])
+def test_editor_child_must_belong_to_the_pinned_window(monkeypatch, root, pid, menu, expected):
+    def thread_info(thread, pointer):
+        info = pointer._obj
+        assert thread == 0 and info.cbSize == ctypes.sizeof(real._GUITHREADINFO)
+        info.hwndActive, info.hwndFocus, info.hwndMenuOwner = 10, 11, menu
+        return True
+
+    def window_thread(hwnd, pointer):
+        assert hwnd == 11
+        pointer._obj.value = pid
+        return 123
+
+    fake = SimpleNamespace(GetGUIThreadInfo=thread_info, GetAncestor=lambda hwnd, flag: root,
+                           GetWindowThreadProcessId=window_thread)
+    monkeypatch.setattr(real, "_user32", fake)
+    assert real.RealRuntime._keyboard_focus((10, 100)) == expected
+    assert not real.RealRuntime._keyboard_focus((12, 100))
+
+
 def test_windows_editor_guard_uses_process_and_releases_query_handle(monkeypatch):
     window = (50, 90)
     closed = []
