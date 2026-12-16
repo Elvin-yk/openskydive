@@ -8,8 +8,7 @@ Design highlights
   monitor) with human confirmation for sensitive actions.
 * Mid-task user corrections, ask/user-input pauses, stop + Esc×2, and
   mouse-takeover pause detection for real desktops.
-* Structured event audit trail, optional trajectory recording and task-scoped
-  temporary images for CLI planners.
+* Structured event audit trail and optional trajectory recording.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ from .protocol import (
 )
 from .providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from .providers.factory import create_provider
+from .providers.codex_server import CodexAppServer
 from .safety import SafetyPolicy, Verdict, downgrade_for_guide
 from .store import Store
 from .streaming import ScreenDiffDetector
@@ -115,6 +115,7 @@ class AgentEngine:
         self._ask_event = asyncio.Event()
         self._stream_task: asyncio.Task | None = None
         self._provider: Provider | None = None
+        self._codex_server = CodexAppServer()
         self._gateway: GatewayClient | None = None
         self._active_turn_id: str | None = None
         self._recorder: TrajectoryRecorder | None = None
@@ -334,7 +335,20 @@ class AgentEngine:
     def _make_provider(self) -> Provider:
         if self._provider_override is not None:
             return self._provider_override
+        if self.settings.provider == "codex":
+            return create_provider(self.settings, codex_server=self._codex_server)
         return create_provider(self.settings)
+
+    async def prepare_codex(self) -> None:
+        """Warm the local process only. No image or task is sent before user input."""
+        if self._provider_override is not None or self.using_gateway or self.settings.provider != "codex":
+            await self._codex_server.aclose()
+            return
+        try:
+            await self._codex_server.start()
+        except ProviderError as exc:
+            # The user can still open Settings or install the CLI and retry.
+            logger.warning("Codex prewarm failed: %s", exc)
 
     def _make_monitor_provider(self) -> Provider | None:
         if self.settings.monitor != "auto":
@@ -370,8 +384,14 @@ class AgentEngine:
         if self._confirm_future is not None and not self._confirm_future.done():
             self._confirm_future.set_result(False)
         self._ask_event.set()
-        if self._stream_task is not None and not self._stream_task.done():
-            self._stream_task.cancel()
+        self._cancel_stream()
+
+    def _cancel_stream(self) -> None:
+        # Claim cancellation once. A second cancel during provider cleanup can
+        # interrupt turn/interrupt or thread/unsubscribe on a shared server.
+        stream, self._stream_task = self._stream_task, None
+        if stream is not None and not stream.done():
+            stream.cancel()
 
     def _interrupted(self, session: SessionInfo, ctx: PlanContext | None) -> bool:
         # Local turns snapshot the full history. Gateway turns drain pending
@@ -500,6 +520,7 @@ class AgentEngine:
                 await self._provider.aclose()
             except Exception:  # noqa: BLE001
                 pass
+        await self._codex_server.aclose()
         if self._grounder is not None:
             try:
                 await self._grounder.aclose()
@@ -864,13 +885,8 @@ class AgentEngine:
 
                 # If the physical user grabbed the mouse between steps, yield before
                 # capturing or scheduling another turn.
-                if (
-                    session.step > 0
-                    and self.settings.takeover_guard
-                    and self.runtime.mode == "real"
-                    and self._cursor_baseline is not None
-                ):
-                    takeover_pos = self._detect_mouse_takeover(self._cursor_baseline)
+                if session.step > 0:
+                    takeover_pos = self._detect_mouse_takeover()
                     if takeover_pos is not None:
                         pump_allowed.clear()
                         await self._wait_for_mouse_idle(session, takeover_pos)
@@ -1021,17 +1037,7 @@ class AgentEngine:
         pump_allowed: asyncio.Event | None = None,
         idle_timeout_s: float = 90.0,
     ) -> str:
-        baseline: tuple[int, int] | None = None
-        if self.settings.takeover_guard and self.runtime.mode == "real":
-            if session.step > 0 and self._cursor_baseline is not None:
-                baseline = self._cursor_baseline
-            else:
-                try:
-                    baseline = self.runtime.cursor_pos()
-                except Exception:  # noqa: BLE001
-                    baseline = None
-                self._phys_mouse_seq = self._safe_physical_mouse_seq()
-        got_first_event = False
+        self._init_mouse_baseline()
         outcome = "continue"
         first_step = session.step
         pending_stop_turn = False
@@ -1045,9 +1051,9 @@ class AgentEngine:
             if session.corrections:
                 return "guidance"
 
-            watch_mouse = not got_first_event and baseline is not None
+            watch_mouse = not pending_stop_turn and self._watch_mouse()
             if watch_mouse:
-                pos = self._detect_mouse_takeover(baseline)
+                pos = self._detect_mouse_takeover()
                 if pos is not None:
                     if pump_allowed is not None:
                         pump_allowed.clear()
@@ -1114,9 +1120,6 @@ class AgentEngine:
                 if pump_allowed is not None:
                     pump_allowed.set()
                 continue
-
-            if etype in {"thought", "message", "action"}:
-                got_first_event = True
 
             if etype == "thought":
                 text = str(ev.get("text") or "")
@@ -1191,17 +1194,6 @@ class AgentEngine:
                     return "continue"
                 norm_action = ev.get("action")
                 pixel_action = action_norm1000_to_pixel(norm_action, *self.runtime.size)
-                if (
-                    baseline is not None
-                    and pixel_action.type in {"click", "double_click", "right_click", "move", "drag", "scroll"}
-                ):
-                    takeover_pos = self._detect_mouse_takeover(baseline)
-                    if takeover_pos is not None:
-                        if pump_allowed is not None:
-                            pump_allowed.clear()
-                        await gateway.cancel_turn(turn_id, reason="mouse_takeover")
-                        await self._wait_for_mouse_idle(session, takeover_pos)
-                        return "replan"
                 plan = ParsedPlan(
                     action=pixel_action,
                     thought=str(ev.get("thought") or ""),
@@ -1222,11 +1214,9 @@ class AgentEngine:
                     if pump_allowed is not None:
                         pump_allowed.clear()
                     await gateway.cancel_turn(turn_id, reason="mouse_takeover")
-                    pos_now = self._safe_cursor_pos() or baseline or (0, 0)
+                    pos_now = self._safe_cursor_pos() or self._cursor_baseline or (0, 0)
                     await self._wait_for_mouse_idle(session, pos_now)
                     return "replan"
-                if self._cursor_baseline is not None:
-                    baseline = self._cursor_baseline
                 if self._interrupted(session, None):
                     continue
                 if res_outcome in {"done", "stopped"}:
@@ -1436,6 +1426,7 @@ class AgentEngine:
 
     # -------------------------------------------------------------- model turn
     async def _consume_model_turn(self, session: SessionInfo, ctx: PlanContext, provider: Provider) -> str:
+        self._init_mouse_baseline()
         if not self.settings.stream_actions or not getattr(provider, "streaming", True):
             chunks: list[str] = []
 
@@ -1510,25 +1501,18 @@ class AgentEngine:
         scanner = JsonObjectStream()
         preview = ""
         parse_errors: list[str] = []
-        got_any_chunk = False
         had_valid = False
-        baseline: tuple[int, int] | None = None
-        if self.settings.takeover_guard and self.runtime.mode == "real":
-            try:
-                baseline = self.runtime.cursor_pos()
-            except Exception:  # noqa: BLE001
-                baseline = None
         try:
             while True:
                 if self._interrupted(session, ctx):
                     return "replan"
-                # Mouse-takeover pause while waiting for the first model tokens.
-                if not got_any_chunk and baseline is not None:
-                    pos = self._detect_mouse_takeover(baseline)
+                # A later action can stall just as long as the first one.
+                if self._watch_mouse():
+                    pos = self._detect_mouse_takeover()
                     if pos is not None:
                         # A response to the pre-takeover screenshot is stale,
                         # even if tokens arrive while the user is moving.
-                        producer.cancel()
+                        self._cancel_stream()
                         await self._wait_for_mouse_idle(session, pos)
                         return "replan"
                     try:
@@ -1562,7 +1546,6 @@ class AgentEngine:
                         )
                     return "continue"
                 # kind == "chunk"
-                got_any_chunk = True
                 chunk = str(payload)
                 if len(preview) < 160:
                     preview += chunk[: 160 - len(preview)]
@@ -1571,17 +1554,15 @@ class AgentEngine:
                         had_valid = True
                         outcome = await self._handle_plan(session, ctx, p)
                         if outcome == "takeover":
-                            producer.cancel()
-                            pos_now = self._safe_cursor_pos() or baseline or (0, 0)
+                            self._cancel_stream()
+                            pos_now = self._safe_cursor_pos() or self._cursor_baseline or (0, 0)
                             await self._wait_for_mouse_idle(session, pos_now)
                             return "replan"
                         if outcome in {"done", "stopped", "replan", "safety_denied"}:
                             return "replan" if outcome == "safety_denied" else outcome
         finally:
             if self._stream_task is producer:
-                self._stream_task = None
-            if not producer.done():
-                producer.cancel()
+                self._cancel_stream()
             try:
                 await producer
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
@@ -1769,6 +1750,11 @@ class AgentEngine:
         # A single model response or gateway turn can contain multiple plans.
         if self._interrupted(session, ctx) or session.step >= self.settings.max_steps:
             return "replan"
+        # The cursor can change during a queue read or between two steps in
+        # the same chunk. Drop the old plan, including pending keyboard input.
+        model_plan = ctx is not None or gateway_turn_id is not None
+        if model_plan and self._detect_mouse_takeover() is not None:
+            return "takeover"
         action = plan.action
         if ctx is not None and session.step >= ctx.step:
             if self.settings.vision_only:
@@ -2137,6 +2123,9 @@ class AgentEngine:
             focus_blocked_detail = "Foreground window changed since capture. Inspect the new screen before acting."
 
         # ---- Execute ------------------------------------------------------
+        # Grounding, confirmation and safety review can all yield control.
+        if model_plan and self._detect_mouse_takeover() is not None:
+            return "takeover"
         started = time.perf_counter()
         if focus_blocked_detail is not None:
             result = ActionResult(ok=False, detail=focus_blocked_detail)
@@ -2309,13 +2298,16 @@ class AgentEngine:
         except Exception:  # noqa: BLE001
             return ""
 
-    def _detect_mouse_takeover(
-        self,
-        baseline: tuple[int, int] | None,
-        *,
-        threshold: int = 16,
-    ) -> tuple[int, int] | None:
-        if baseline is None:
+    def _init_mouse_baseline(self) -> None:
+        if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
+            self._cursor_baseline = self._safe_cursor_pos()
+
+    def _watch_mouse(self) -> bool:
+        return self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is not None
+
+    def _detect_mouse_takeover(self, *, threshold: int = 16) -> tuple[int, int] | None:
+        baseline = self._cursor_baseline
+        if baseline is None or not self._watch_mouse():
             return None
         pos = self._safe_cursor_pos()
         phys_seq = self._safe_physical_mouse_seq()

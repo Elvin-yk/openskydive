@@ -94,7 +94,11 @@ class DesktopCall:
         self.name += name or ""
         if not "desktop".startswith(self.name):
             raise ProviderError("Unexpected function, expected desktop.")
-        self._append(fragment or "")
+        return self.feed_arguments(fragment or "", final=final)
+
+    def feed_arguments(self, fragment: str, *, final: bool = False) -> list[dict[str, Any]]:
+        """Read an append-only desktop plan from a tool call or structured output."""
+        self._append(fragment)
         if final:
             self.finish()
         if self.name != "desktop" or (self.vision_only and not self._closed):

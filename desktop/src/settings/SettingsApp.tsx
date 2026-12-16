@@ -30,6 +30,7 @@ export function SettingsApp() {
   // A gateway never supplies its private model or credentials to a client.
   const [protocols, setProtocols] = useState<Protocols>({});
   const [provider, setProvider] = useState("openai");
+  const [codexFast, setCodexFast] = useState(false);
   const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("gpt-4.1");
@@ -82,8 +83,9 @@ export function SettingsApp() {
     const prior = id === settings?.provider ? settings : undefined;
     const spec = preset || protocols[id];
     setProvider(id);
+    setCodexFast(id === "codex" && prior?.codex_fast === true);
     setBaseUrl((!preset && prior?.effective_base_url) || spec?.base_url || "");
-    setModel((!preset && prior?.effective_model) || spec?.model || "");
+    setModel(id === "codex" ? prior?.model || "" : (!preset && prior?.effective_model) || spec?.model || "");
     resetTest();
     if (!sttBaseUrl.trim()) setSttApiKey("");
   };
@@ -97,8 +99,10 @@ export function SettingsApp() {
   const hydrate = (s: ClientSettings) => {
     setSettings(s);
     setProvider(s.gateway_url ? "" : s.provider);
+    setCodexFast(s.provider === "codex" && s.codex_fast === true);
     setBaseUrl(s.base_url || s.effective_base_url || "");
-    setModel(s.model || s.effective_model || "");
+    // Keep the blank model override distinct from the default supplied by Fast.
+    setModel(s.provider === "codex" ? s.model || "" : s.model || s.effective_model || "");
     setSttBaseUrl(s.stt_base_url || "");
     setSttModel(s.stt_model || s.effective_stt_model || "whisper-1");
     setVoiceLang(s.voice_lang || "");
@@ -253,7 +257,9 @@ export function SettingsApp() {
       if (!useGateway && provider) {
         patch.provider = provider;
         patch.model = model.trim();
-        if (!useCodex) {
+        if (useCodex) {
+          patch.codex_fast = codexFast;
+        } else {
           patch.base_url = baseUrl.trim();
           if (apiKey.trim()) patch.api_key = apiKey.trim();
         }
@@ -466,8 +472,19 @@ export function SettingsApp() {
                           </p>
                           <div className="st-field">
                             <label>模型 ID（可选）</label>
-                            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="使用 Codex 默认模型" />
+                            <input
+                              value={model}
+                              onChange={(e) => setModel(e.target.value)}
+                              placeholder={codexFast ? "gpt-6.3-astra" : "使用 Codex 默认模型"}
+                            />
                           </div>
+                          <label className="st-toggle">
+                            <input type="checkbox" checked={codexFast} onChange={(e) => setCodexFast(e.target.checked)} />
+                            <span>请求 Fast 加速（可选）</span>
+                          </label>
+                          <p className="st-desc">
+                            开启后，模型 ID 留空时使用 <code>gpt-6.3-astra</code>。该模型的 Fast 档通常消耗标准档的 2 倍额度，以你的 ChatGPT 套餐为准。
+                          </p>
                         </>
                       ) : (<>
                       <p className="st-desc">

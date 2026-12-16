@@ -219,6 +219,10 @@
             <input id="set-model" type="text" list="model-list" placeholder="provider default" autocomplete="off">
             <datalist id="model-list"></datalist>
           </label>
+          <label class="toggle span-2" data-route="codex">
+            <input type="checkbox" id="set-codex-fast">
+            <span>Request Fast (optional). A blank model ID selects gpt-6.3-astra, which typically uses 2× the Standard allowance on Fast. Rates vary by ChatGPT plan.</span>
+          </label>
           <label class="field span-2" data-route="model">
             <span>Base URL · use your local server's /v1 URL for an OpenAI-compatible model</span>
             <input id="set-base-url" type="text" placeholder="provider default" autocomplete="off">

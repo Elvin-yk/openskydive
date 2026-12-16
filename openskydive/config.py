@@ -204,6 +204,7 @@ class Settings:
     focus_guard: bool = True  # block typing/keys into OpenSkydive's own console window
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
+    codex_fast: bool = False  # explicit opt-in to higher usage with the direct Codex CLI provider
     voice_lang: str = ""
     stt_base_url: str = ""  # optional dedicated OpenAI-compatible STT endpoint (empty = reuse LLM base_url)
     stt_api_key: str = ""  # optional dedicated STT API key (empty = reuse LLM api_key)
@@ -286,6 +287,7 @@ class Settings:
         self.temporal_context = _safe_bool(self.temporal_context)
         self.budget_tokens = max(0, _safe_int(self.budget_tokens or 0, 0))
         self.gateway_url = normalize_gateway_url(str(self.gateway_url or ""))
+        self.codex_fast = self.provider == "codex" and not self.gateway_url and _safe_bool(self.codex_fast)
         self.gateway_token = str(self.gateway_token or "").strip()
         self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
         self.auto_overlay = _safe_bool(self.auto_overlay)
@@ -327,6 +329,8 @@ class Settings:
 
     @property
     def effective_model(self) -> str:
+        if self.provider == "codex" and self.codex_fast:
+            return self.model.strip() or "gpt-6.3-astra"
         return (self.model or self.defaults["model"]).strip()
 
     @property

@@ -30,7 +30,7 @@ def _add_common_provider_args(p: argparse.ArgumentParser, *, gateway: bool = Fal
 
 
 def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
-    options = ("provider", "model", "base_url", "api_key", "api_key_env", "policy", "fps", "l2_base_url")
+    options = ("provider", "model", "base_url", "api_key", "api_key_env", "policy", "fps", "l2_base_url", "codex_fast")
     patch = {k: getattr(args, k) for k in options if getattr(args, k, None) is not None}
     # An explicit direct endpoint wins over a previously saved gateway.
     if any(k in patch for k in ("provider", "base_url")) and not getattr(args, "gateway_url", None):
@@ -44,6 +44,8 @@ def _add_browser_args(p: argparse.ArgumentParser) -> None:
 
 
 async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
+    if getattr(args, "codex_fast", False) and (args.demo or not settings.codex_fast):
+        raise ValueError("--codex-fast requires the direct Codex CLI provider. Use --provider codex without a gateway.")
     if not settings.gateway_url and settings.provider not in DIRECT_PROVIDERS:
         raise ValueError(f"{settings.provider} requires 'openskydive gateway' and a client --gateway-url")
     if getattr(args, "virtual", False):
@@ -91,6 +93,10 @@ def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
 
 def _add_control_args(p: argparse.ArgumentParser) -> None:
     _add_browser_args(p)
+    p.add_argument(
+        "--codex-fast", action=argparse.BooleanOptionalAction, default=None,
+        help="Request Fast with direct Codex CLI (defaults to gpt-6.3-astra, typically 2x Standard usage on ChatGPT)",
+    )
     p.add_argument("--virtual", action="store_true", help="Run the selected model on the isolated simulated desktop")
     p.add_argument("--vision-only", action="store_true", help="Plan from pixels without shortcuts, UI labels or open_app")
 
@@ -321,6 +327,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"  base url        : {settings.effective_base_url or '(none)'}")
     if settings.provider == "codex":
         print("  account         : check with `codex login status`")
+        print(f"  request Fast    : {settings.codex_fast}")
     else:
         env = settings.effective_api_key_env
         key_ok = bool(settings.effective_api_key)

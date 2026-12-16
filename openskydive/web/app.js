@@ -418,7 +418,7 @@ function renderStatus() {
   const settings = state.settings;
   if (settings) {
     const pd = (settings.provider_defaults || {})[settings.provider] || {};
-    $("provider-label").textContent = pd.label || settings.provider;
+    $("provider-label").textContent = (pd.label || settings.provider) + (settings.codex_fast ? " · Fast requested" : "");
     $("model-label").textContent = st.model || settings.effective_model || settings.model || "—";
     const codex = settings.provider === "codex";
     if (codex && state.voice.listening) stopVoice();
@@ -639,14 +639,15 @@ function updateConnection() {
   const codex = provider === "codex";
   const hasModel = !gateway && provider && provider !== "mock";
   const routes = {
-    gateway, direct: !gateway, tier: !gateway && !codex,
+    gateway, direct: !gateway, tier: !gateway && !codex, codex: !gateway && codex,
     "model-id": hasModel, model: hasModel && !codex,
   };
   for (const el of document.querySelectorAll("[data-route]")) {
     el.classList.toggle("hidden", !routes[el.dataset.route]);
   }
   const d = directChoices[provider] || {};
-  $("set-model").placeholder = codex ? "optional · Codex default" : d.model || "model ID";
+  const codexDefault = $("set-codex-fast").checked ? "gpt-6.3-astra" : "optional · Codex default";
+  $("set-model").placeholder = codex ? codexDefault : d.model || "model ID";
   $("set-base-url").placeholder = d.base_url || "server URL";
   const base = ($("set-base-url").value.trim() || d.base_url || "").replace(/\/+$/, "");
   $("set-api-key-env").placeholder = base === d.base_url ? d.api_key_env : "optional";
@@ -680,6 +681,7 @@ function updateConnection() {
 function selectProtocol() {
   const s = state.settings;
   const restore = s.provider === $("set-provider").value;
+  $("set-codex-fast").checked = restore && s.codex_fast === true;
   $("set-model").value = restore ? s.model || "" : "";
   $("set-base-url").value = restore ? s.base_url || "" : "";
   $("set-api-key-env").value = restore ? s.api_key_env || "" : "";
@@ -841,6 +843,7 @@ async function saveSettings() {
   if (!gwUrl && $("set-provider").value) {
     patch.clear_api_key = $("clear-api-key").checked;
     patch.provider = $("set-provider").value;
+    if (patch.provider === "codex") patch.codex_fast = $("set-codex-fast").checked;
     patch.model = $("set-model").value.trim();
     patch.base_url = $("set-base-url").value.trim();
     patch.api_key_env = $("set-api-key-env").value.trim();
@@ -1210,6 +1213,7 @@ function bindEvents() {
     $("set-local-fast").disabled = $("set-vision-only").checked;
   });
   $("set-connection").addEventListener("change", updateConnection);
+  $("set-codex-fast").addEventListener("change", updateConnection);
   $("set-provider").addEventListener("change", selectProtocol);
   $("provider-test-btn").addEventListener("click", testProvider);
   $("set-base-url").addEventListener("input", () => {

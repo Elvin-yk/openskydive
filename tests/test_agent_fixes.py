@@ -332,6 +332,78 @@ def test_mouse_takeover_pauses_and_stop_cleans_up():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("movement", ["stalled", "same_chunk", "safety", "buffered", "agent_only"])
+def test_mouse_takeover_between_steps_discards_stale_key(movement):
+    class Desktop(VirtualRuntime):
+        mode = "real"
+        pos = (0, 0)
+
+        def cursor_pos(self):
+            return self.pos
+
+        async def execute(self, action, **kwargs):
+            if action.type == "move":
+                self.pos = (action.x, action.y)
+            return await super().execute(action, **kwargs)
+
+    async def scenario():
+        runtime = Desktop()
+        moved = asyncio.Event()
+        resumed = asyncio.Event()
+        cleaned = asyncio.Event()
+
+        class TwoSteps(Provider):
+            async def stream_raw(self, ctx):
+                if ctx.history:
+                    if movement == "stalled":
+                        assert cleaned.is_set()
+                    yield '{"type":"done","text":"Fresh screen"}'
+                    return
+                if movement == "stalled":
+                    yield '{"type":"move","x":120,"y":120}'
+                    await moved.wait()
+                    runtime.pos = (400, 400)
+                    try:
+                        await asyncio.Event().wait()  # Only takeover can retire this stream.
+                    finally:
+                        # Simulate slow unsubscribe finishing after a quick Resume.
+                        await asyncio.wait_for(resumed.wait(), 2)
+                        cleaned.set()
+                yield '{"actions":[{"type":"move","x":120,"y":120},{"type":"key","keys":"left"}]}'
+
+        settings = Settings(provider="mock", stream_actions=movement != "buffered",
+                            step_delay_ms=0, ui_settle=False, takeover_guard=True)
+        engine, _, store, events, control = make_engine(settings=settings, runtime=runtime, provider=TwoSteps())
+
+        async def on_event(event):
+            data = event["data"]
+            if event["type"] == "action" and data["action"]["type"] == "move":
+                moved.set()
+                if movement in {"same_chunk", "buffered"}:
+                    runtime.pos = (400, 400)
+            if event["type"] == "safety" and data["step"] == 2 and movement == "safety":
+                runtime.pos = (400, 400)
+            if event["type"] == "state" and data.get("reason") == "mouse_takeover":
+                await engine.resume()
+            if event["type"] == "state" and data.get("reason") == "user_resumed":
+                resumed.set()
+
+        control["on_event"] = on_event
+        try:
+            result = await asyncio.wait_for(engine.run_task("Follow the pointer"), 4)
+            assert result["status"] == "done"
+            paused = [e for e in events if e["type"] == "state" and e["data"].get("reason") == "mouse_takeover"]
+            assert len(paused) == (0 if movement == "agent_only" else 1)
+            assert sum(e["type"] == "observation" for e in events) == 2
+            keys = [e for e in events if e["type"] == "action" and e["data"]["action"]["type"] == "key"]
+            assert len(keys) == (1 if movement == "agent_only" else 0)
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("move_after_approval", [False, True])
 def test_approval_click_is_not_takeover_but_subsequent_motion_is(move_after_approval):
     class Keys(Provider):

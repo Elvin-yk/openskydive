@@ -66,18 +66,29 @@ the model ID empty for the CLI default or specify an image-capable model
 available to your account. Saving a provider switch clears the previous direct
 HTTP key. Text tasks only. Codex is unavailable as a shared gateway.
 
-Each observation starts a read-only, ephemeral `codex exec` process. Images
-are written to a temporary directory that is removed when the call ends.
-The CLI uses your account and sends the task, context and screenshots to
-the cloud. OpenSkydive validates the returned plan and applies your local
-approval policy. Allow for CLI startup and inference latency on every turn.
+The orb keeps a local [Codex App Server](https://developers.openai.com/codex/app-server/)
+running over private stdio. Each task gets a read-only, ephemeral thread that
+can reuse up to 12 observations before rotating. OpenSkydive sends images in
+memory. **The CLI sends your task, context and screenshots to the cloud using
+your ChatGPT account.** Starting the orb alone sends no screen to Codex.
 
-For lower first-action latency, a direct OpenAI-compatible vision endpoint
-can stream individual `desktop` steps as they become complete. Predictable
-shortcuts and typing can share a turn. Failed input drops the remaining batch.
-Both planners require a fresh observation after an app launch and before
-accepting a completion claim following an action. Pixel-only mode keeps one
-action per observation.
+With action streaming enabled, OpenSkydive can act on a complete, validated
+step from the final answer while the model generates later steps. Each step
+still goes through your local safety policy. A shortcut and typing can share
+a turn. A failed input drops the rest of the batch. The planner needs a fresh
+screen after an app launch and before confirming success following input.
+Pixel-only mode keeps one action per observation. If a stream breaks, check
+the screen before retrying because earlier steps may have already run.
+
+To try **GPT-6.3 Astra Fast**, enable **请求 Fast 加速** with a blank model ID
+or pass `--codex-fast`. Fast is opt-in and [typically uses twice the credits
+of Standard](https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast)
+for this model, depending on your plan. If Fast is unavailable for your
+account or model, disable it or pass `--no-codex-fast`.
+
+```sh
+python -m openskydive run "Open Notes and type hello" --virtual --vision-only --provider codex --codex-fast
+```
 
 The orb opens in the lower-right corner of the primary display. In a remote
 session, quit the existing tray app and use `start:remote` if the orb is
@@ -111,7 +122,13 @@ session history can persist on disk. Prefer environment variables for secrets.
 
 本机已安装并登录 Codex CLI 时，可在「网关与模型 → 直连模型」选择
 「Codex CLI (ChatGPT)」，模型 ID 可留空。只支持文字指令。任务、截图和上下文会发给云端，
-消耗当前账号额度。每轮会临时写入截图，调用结束时清理。切换后会清除原直连接口的密钥。
+消耗当前账号额度。切换后会清除原直连接口的密钥。
+悬浮球复用一个常驻的 Codex App Server，每个任务独立开临时会话，每 12 轮换一次会话。
+截图通过内存传递。开启流式执行后，一条完整动作通过校验和本机安全检查即可执行。
+如果中途断线，先看一下哪些动作已经完成。纯视觉模式仍然每次看图只做一步。
+
+勾选「请求 Fast 加速」并留空模型 ID，即可使用 GPT-6.3 Astra Fast。默认关闭，
+该模型的 Fast 档通常消耗标准档的两倍额度，具体以[套餐说明](https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast)为准。
 例如，在空白浏览器窗口试试「在地址栏输入 2048，不要回车」。关闭本地快指令可单独测试模型规划。
 
 ### Compare the same model across screens

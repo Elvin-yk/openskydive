@@ -99,6 +99,7 @@ export interface ClientSettings {
   effective_base_url: string;
   has_api_key: boolean;
   openai_tool_calling?: boolean;
+  codex_fast?: boolean;
   focus_guard?: boolean;
   focus_guard_windows?: string;
   voice_lang?: string;

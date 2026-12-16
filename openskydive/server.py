@@ -369,11 +369,14 @@ def create_app(
                 _check_endpoint(candidate.effective_base_url)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        route_keys = ("provider", "model", "base_url", "api_key", "api_key_env", "gateway_url",
+        route_keys = ("provider", "model", "codex_fast", "base_url", "api_key", "api_key_env", "gateway_url",
                       "gateway_token", "gateway_profile", "l2_base_url", "l2_model", "realtime", "vision_only")
         if engine.active and any(getattr(candidate, k) != getattr(settings, k) for k in route_keys):
             return web.json_response({"error": "Stop the current task before changing connections."}, status=409)
+        was_codex = settings.provider == "codex" and not settings.gateway_url
         settings.update(patch)
+        if was_codex != (settings.provider == "codex" and not settings.gateway_url):
+            await engine.prepare_codex()
         if persist_settings:
             save_settings(settings)
         data = public_settings()
@@ -903,6 +906,8 @@ def create_app(
                     logger.debug("frame publish failed", exc_info=True)
 
     async def on_startup(app: web.Application) -> None:
+        if settings.provider == "codex" and not engine.using_gateway:
+            await engine.prepare_codex()
         ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
         if runtime.mode == "real":
             loop = asyncio.get_running_loop()

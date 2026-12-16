@@ -945,6 +945,7 @@ export function HudApp() {
     shareHud && "共享可见",
     connected && status && surface,
     connected && status && planner,
+    useCodex && settings?.codex_fast && "已请求 Fast",
     !status?.active && stateLabel,
   ].filter(Boolean).join(" · ");
 
