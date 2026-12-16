@@ -1,7 +1,40 @@
 import asyncio
 
+import pytest
+
 from openskydive.actions import Action
+from openskydive.backends import virtual
 from openskydive.backends.virtual import VirtualDesktop, VirtualRuntime
+
+
+def test_han_font_selected_for_user_text(monkeypatch):
+    calls = []
+    original = virtual.font
+
+    def observe(size, weight="regular"):
+        calls.append((size, weight))
+        return original(size, weight)
+
+    monkeypatch.setattr(virtual, "font", observe)
+    VirtualDesktop(active_app="notes", notes_text="Plan 明天见").render()
+    assert (17, "han") in calls
+    calls.clear()
+    VirtualDesktop(active_app="messages", draft="明天见", messages=["收到了"]).render()
+    assert calls.count((15, "han")) == 2
+    calls.clear()
+    VirtualDesktop(active_app="messages", draft="abc").render()
+    assert (15, "han") not in calls
+
+
+def test_chinese_drafts_are_distinguishable_when_font_installed():
+    if getattr(virtual.font(15, "han"), "path", None) not in virtual._FONT_PATHS["han"]:
+        pytest.skip("No supported Chinese system font installed")
+
+    def render(text):
+        d = VirtualDesktop(active_app="messages", focus="messages:compose", draft=text)
+        return d.render().crop(d.compose_rect()).tobytes()
+
+    assert render("明天见") != render("明天去")
 
 
 def test_virtual_desktop_actions_and_metadata():
