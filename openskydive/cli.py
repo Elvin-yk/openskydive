@@ -408,7 +408,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_OMNI_4BIT"] = "0"
     if getattr(args, "compact", False):
         os.environ["OPENSKYDIVE_OMNI_COMPACT"] = "1"
-    if settings.provider == "qwen-stream":
+    if settings.provider in {"qwen-stream", "qwen-hybrid"}:
         if not settings.effective_model:
             print("error: supply --model with a local Qwen3.5 checkpoint directory", file=sys.stderr)
             return 2
@@ -480,6 +480,12 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         adapter = registry.adapters[0]
         print(f"  visual stream   : {adapter.pixels} pixels, cache={adapter.kv_mode}")
         print(f"  action set      : {', '.join(adapter.words)}")
+    elif settings.provider == "qwen-hybrid":
+        adapter = registry.adapters[0]
+        print(
+            f"  hybrid kv       : cruise={adapter.cruise_pixels}px inspect={adapter.inspect_pixels}px "
+            f"max_kv={adapter.max_kv_tokens} gate={adapter.enable_activation_gate} inspect_gate={adapter.enable_dynamic_inspect}"
+        )
     elif settings.provider == "local-omni":
         print(f"  omni adapter    : {os.environ.get('OPENSKYDIVE_OMNI_ADAPTER', 'rui232/openskydive-omni-3b-lora-v2')}")
         print(f"  4-bit NF4       : {os.environ.get('OPENSKYDIVE_OMNI_4BIT', '1') != '0'}")

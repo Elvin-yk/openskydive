@@ -52,6 +52,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "",
         "label": "Local Qwen3.5 visual stream (GPU gateway)",
     },
+    "qwen-hybrid": {
+        "model": "",
+        "base_url": "",
+        "api_key_env": "",
+        "label": "Local Qwen3.5 Cross-Frame HybridCache + Activation Gating (GPU gateway)",
+    },
     "local-omni": {
         "model": "Qwen/Qwen2.5-Omni-3B",
         "base_url": "",

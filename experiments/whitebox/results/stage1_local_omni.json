@@ -1,0 +1,1179 @@
+{
+  "stage": "stage1_local_omni",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "torch_version": "2.14.0+cu130",
+  "model": "/data/models/Qwen2.5-Omni-3B",
+  "adapter": "/data/models/openskydive-omni-3b-compact-v2-lora",
+  "dtype": "bf16_merged_lora",
+  "max_pixels": 262144,
+  "load_time_s": 12.01,
+  "system_prefix_tokens": 208,
+  "modes": {
+    "stateless": {
+      "mode_name": "stateless",
+      "kv_mode": "stateless",
+      "max_kv_turns": 4,
+      "summary": {
+        "num_turns": 12,
+        "p50_wall_ms": 349.8,
+        "mean_wall_ms": 348.83,
+        "steady_p50_ms": 350.27,
+        "steady_mean_ms": 350.19,
+        "steady_hz": 2.86,
+        "min_wall_ms": 333.89,
+        "max_wall_ms": 354.37,
+        "max_kv_seq_len": 0,
+        "rebase_turns": [],
+        "peak_vram_mb": 9450.0,
+        "bbox_hits": 0,
+        "bbox_hit_rate": 0.0,
+        "median_dist_px": 121.64
+      },
+      "turns": [
+        {
+          "turn": 1,
+          "in_tokens": 553,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 333.89,
+          "inner_ms": 333.76,
+          "vram_alloc_mb": 9109.8,
+          "vram_peak_mb": 9294.1,
+          "raw_text": "click 106 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              106,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 25.32
+          }
+        },
+        {
+          "turn": 2,
+          "in_tokens": 886,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 350.28,
+          "inner_ms": 350.16,
+          "vram_alloc_mb": 9111.1,
+          "vram_peak_mb": 9406.9,
+          "raw_text": "click 266 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              266,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 25.71
+          }
+        },
+        {
+          "turn": 3,
+          "in_tokens": 899,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 350.96,
+          "inner_ms": 350.84,
+          "vram_alloc_mb": 9112.3,
+          "vram_peak_mb": 9412.3,
+          "raw_text": "click 406 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              406,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 34.66
+          }
+        },
+        {
+          "turn": 4,
+          "in_tokens": 912,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 349.33,
+          "inner_ms": 349.21,
+          "vram_alloc_mb": 9113.6,
+          "vram_peak_mb": 9417.8,
+          "raw_text": "click 406 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              406,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 116.71
+          }
+        },
+        {
+          "turn": 5,
+          "in_tokens": 925,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 348.34,
+          "inner_ms": 348.23,
+          "vram_alloc_mb": 9114.8,
+          "vram_peak_mb": 9423.3,
+          "raw_text": "click 506 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              506,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 142.62
+          }
+        },
+        {
+          "turn": 6,
+          "in_tokens": 938,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 348.45,
+          "inner_ms": 348.34,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9429.1,
+          "raw_text": "click 506 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              506,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 243.81
+          }
+        },
+        {
+          "turn": 7,
+          "in_tokens": 951,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 348.41,
+          "inner_ms": 348.3,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9433.5,
+          "raw_text": "click 266 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              266,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 184.66
+          }
+        },
+        {
+          "turn": 8,
+          "in_tokens": 964,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 348.56,
+          "inner_ms": 348.45,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9438.0,
+          "raw_text": "click 106 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              106,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 61.0
+          }
+        },
+        {
+          "turn": 9,
+          "in_tokens": 977,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 350.81,
+          "inner_ms": 350.69,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9442.4,
+          "raw_text": "click 106 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              106,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 126.57
+          }
+        },
+        {
+          "turn": 10,
+          "in_tokens": 990,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 354.37,
+          "inner_ms": 354.19,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9445.8,
+          "raw_text": "click 266 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              266,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 126.57
+          }
+        },
+        {
+          "turn": 11,
+          "in_tokens": 1003,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 352.35,
+          "inner_ms": 352.24,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9450.0,
+          "raw_text": "click 406 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              406,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 96.1
+          }
+        },
+        {
+          "turn": 12,
+          "in_tokens": 1003,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 350.27,
+          "inner_ms": 350.17,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9450.0,
+          "raw_text": "click 506 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              506,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 200.55
+          }
+        }
+      ]
+    },
+    "prefix": {
+      "mode_name": "prefix",
+      "kv_mode": "prefix",
+      "max_kv_turns": 4,
+      "summary": {
+        "num_turns": 12,
+        "p50_wall_ms": 343.34,
+        "mean_wall_ms": 340.9,
+        "steady_p50_ms": 343.42,
+        "steady_mean_ms": 343.76,
+        "steady_hz": 2.91,
+        "min_wall_ms": 309.42,
+        "max_wall_ms": 353.58,
+        "max_kv_seq_len": 0,
+        "rebase_turns": [],
+        "peak_vram_mb": 9388.7,
+        "bbox_hits": 1,
+        "bbox_hit_rate": 0.0833,
+        "median_dist_px": 60.48
+      },
+      "turns": [
+        {
+          "turn": 1,
+          "in_tokens": 345,
+          "out_tokens": 8,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 309.42,
+          "inner_ms": 309.29,
+          "vram_alloc_mb": 9109.8,
+          "vram_peak_mb": 9232.3,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 28.65
+          }
+        },
+        {
+          "turn": 2,
+          "in_tokens": 677,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 347.64,
+          "inner_ms": 347.5,
+          "vram_alloc_mb": 9111.1,
+          "vram_peak_mb": 9343.7,
+          "raw_text": "click 260 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              260,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 34.0
+          }
+        },
+        {
+          "turn": 3,
+          "in_tokens": 690,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 343.17,
+          "inner_ms": 343.04,
+          "vram_alloc_mb": 9112.3,
+          "vram_peak_mb": 9350.3,
+          "raw_text": "click 390 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              390,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 52.5
+          }
+        },
+        {
+          "turn": 4,
+          "in_tokens": 703,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 342.49,
+          "inner_ms": 342.36,
+          "vram_alloc_mb": 9113.6,
+          "vram_peak_mb": 9356.0,
+          "raw_text": "click 518 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              518,
+              124
+            ],
+            "hit_bbox": true,
+            "dist_px": 16.12
+          }
+        },
+        {
+          "turn": 5,
+          "in_tokens": 716,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 343.25,
+          "inner_ms": 343.12,
+          "vram_alloc_mb": 9114.8,
+          "vram_peak_mb": 9361.8,
+          "raw_text": "click 518 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              518,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 138.71
+          }
+        },
+        {
+          "turn": 6,
+          "in_tokens": 729,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 343.13,
+          "inner_ms": 343.02,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9367.5,
+          "raw_text": "click 518 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              518,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 248.52
+          }
+        },
+        {
+          "turn": 7,
+          "in_tokens": 742,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 343.42,
+          "inner_ms": 343.29,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9373.0,
+          "raw_text": "click 260 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              260,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 174.0
+          }
+        },
+        {
+          "turn": 8,
+          "in_tokens": 755,
+          "out_tokens": 8,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 316.77,
+          "inner_ms": 316.66,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9376.3,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 60.01
+          }
+        },
+        {
+          "turn": 9,
+          "in_tokens": 767,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 344.96,
+          "inner_ms": 344.82,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9380.2,
+          "raw_text": "click 260 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              260,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 60.96
+          }
+        },
+        {
+          "turn": 10,
+          "in_tokens": 780,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 352.0,
+          "inner_ms": 351.85,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9384.4,
+          "raw_text": "click 518 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              518,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 145.46
+          }
+        },
+        {
+          "turn": 11,
+          "in_tokens": 793,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 353.58,
+          "inner_ms": 353.45,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9388.6,
+          "raw_text": "click 518 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              518,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 34.13
+          }
+        },
+        {
+          "turn": 12,
+          "in_tokens": 794,
+          "out_tokens": 9,
+          "kv_seq_len": 0,
+          "rebased": false,
+          "wall_ms": 350.99,
+          "inner_ms": 350.84,
+          "vram_alloc_mb": 9116.1,
+          "vram_peak_mb": 9388.7,
+          "raw_text": "click 518 124",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              518,
+              124
+            ],
+            "hit_bbox": false,
+            "dist_px": 208.71
+          }
+        }
+      ]
+    },
+    "stateful_default_4": {
+      "mode_name": "stateful_default_4",
+      "kv_mode": "stateful",
+      "max_kv_turns": 4,
+      "summary": {
+        "num_turns": 12,
+        "p50_wall_ms": 360.16,
+        "mean_wall_ms": 354.75,
+        "steady_p50_ms": 360.17,
+        "steady_mean_ms": 356.43,
+        "steady_hz": 2.81,
+        "min_wall_ms": 335.8,
+        "max_wall_ms": 376.52,
+        "max_kv_seq_len": 2061,
+        "rebase_turns": [
+          5,
+          9
+        ],
+        "peak_vram_mb": 9384.3,
+        "bbox_hits": 0,
+        "bbox_hit_rate": 0.0,
+        "median_dist_px": 250.67
+      },
+      "turns": [
+        {
+          "turn": 1,
+          "in_tokens": 345,
+          "out_tokens": 8,
+          "kv_seq_len": 563,
+          "rebased": false,
+          "wall_ms": 336.28,
+          "inner_ms": 335.96,
+          "vram_alloc_mb": 9129.6,
+          "vram_peak_mb": 9235.7,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 28.65
+          }
+        },
+        {
+          "turn": 2,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 920,
+          "rebased": false,
+          "wall_ms": 335.8,
+          "inner_ms": 335.48,
+          "vram_alloc_mb": 9143.4,
+          "vram_peak_mb": 9253.1,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 165.89
+          }
+        },
+        {
+          "turn": 3,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 1277,
+          "rebased": false,
+          "wall_ms": 336.0,
+          "inner_ms": 335.69,
+          "vram_alloc_mb": 9157.2,
+          "vram_peak_mb": 9269.3,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 334.93
+          }
+        },
+        {
+          "turn": 4,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 1634,
+          "rebased": false,
+          "wall_ms": 336.13,
+          "inner_ms": 335.81,
+          "vram_alloc_mb": 9171.0,
+          "vram_peak_mb": 9285.9,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 424.74
+          }
+        },
+        {
+          "turn": 5,
+          "in_tokens": 713,
+          "out_tokens": 9,
+          "kv_seq_len": 932,
+          "rebased": true,
+          "wall_ms": 376.52,
+          "inner_ms": 376.2,
+          "vram_alloc_mb": 9147.6,
+          "vram_peak_mb": 9365.8,
+          "raw_text": "click 500 166",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              500,
+              166
+            ],
+            "hit_bbox": false,
+            "dist_px": 93.04
+          }
+        },
+        {
+          "turn": 6,
+          "in_tokens": 348,
+          "out_tokens": 9,
+          "kv_seq_len": 1291,
+          "rebased": false,
+          "wall_ms": 360.15,
+          "inner_ms": 359.84,
+          "vram_alloc_mb": 9161.4,
+          "vram_peak_mb": 9365.8,
+          "raw_text": "click 500 166",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              500,
+              166
+            ],
+            "hit_bbox": false,
+            "dist_px": 211.98
+          }
+        },
+        {
+          "turn": 7,
+          "in_tokens": 348,
+          "out_tokens": 9,
+          "kv_seq_len": 1650,
+          "rebased": false,
+          "wall_ms": 360.7,
+          "inner_ms": 360.39,
+          "vram_alloc_mb": 9174.1,
+          "vram_peak_mb": 9365.8,
+          "raw_text": "click 500 166",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              500,
+              166
+            ],
+            "hit_bbox": false,
+            "dist_px": 369.67
+          }
+        },
+        {
+          "turn": 8,
+          "in_tokens": 348,
+          "out_tokens": 9,
+          "kv_seq_len": 2009,
+          "rebased": false,
+          "wall_ms": 360.96,
+          "inner_ms": 360.64,
+          "vram_alloc_mb": 9186.7,
+          "vram_peak_mb": 9365.8,
+          "raw_text": "click 500 166",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              500,
+              166
+            ],
+            "hit_bbox": false,
+            "dist_px": 405.1
+          }
+        },
+        {
+          "turn": 9,
+          "in_tokens": 765,
+          "out_tokens": 9,
+          "kv_seq_len": 984,
+          "rebased": true,
+          "wall_ms": 374.28,
+          "inner_ms": 373.96,
+          "vram_alloc_mb": 9150.6,
+          "vram_peak_mb": 9384.3,
+          "raw_text": "click 100 166",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              100,
+              166
+            ],
+            "hit_bbox": false,
+            "dist_px": 120.07
+          }
+        },
+        {
+          "turn": 10,
+          "in_tokens": 348,
+          "out_tokens": 9,
+          "kv_seq_len": 1343,
+          "rebased": false,
+          "wall_ms": 360.95,
+          "inner_ms": 360.63,
+          "vram_alloc_mb": 9163.3,
+          "vram_peak_mb": 9384.3,
+          "raw_text": "click 100 166",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              100,
+              166
+            ],
+            "hit_bbox": false,
+            "dist_px": 280.03
+          }
+        },
+        {
+          "turn": 11,
+          "in_tokens": 348,
+          "out_tokens": 9,
+          "kv_seq_len": 1702,
+          "rebased": false,
+          "wall_ms": 360.17,
+          "inner_ms": 359.86,
+          "vram_alloc_mb": 9175.9,
+          "vram_peak_mb": 9384.3,
+          "raw_text": "click 100 166",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              100,
+              166
+            ],
+            "hit_bbox": false,
+            "dist_px": 406.25
+          }
+        },
+        {
+          "turn": 12,
+          "in_tokens": 348,
+          "out_tokens": 9,
+          "kv_seq_len": 2061,
+          "rebased": false,
+          "wall_ms": 359.06,
+          "inner_ms": 358.75,
+          "vram_alloc_mb": 9217.5,
+          "vram_peak_mb": 9384.3,
+          "raw_text": "click 100 166",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              100,
+              166
+            ],
+            "hit_bbox": false,
+            "dist_px": 221.31
+          }
+        }
+      ]
+    },
+    "stateful_norebase_16": {
+      "mode_name": "stateful_norebase_16",
+      "kv_mode": "stateful",
+      "max_kv_turns": 16,
+      "summary": {
+        "num_turns": 12,
+        "p50_wall_ms": 335.96,
+        "mean_wall_ms": 336.45,
+        "steady_p50_ms": 336.69,
+        "steady_mean_ms": 336.64,
+        "steady_hz": 2.97,
+        "min_wall_ms": 333.83,
+        "max_wall_ms": 340.55,
+        "max_kv_seq_len": 4490,
+        "rebase_turns": [],
+        "peak_vram_mb": 9414.3,
+        "bbox_hits": 0,
+        "bbox_hit_rate": 0.0,
+        "median_dist_px": 247.36
+      },
+      "turns": [
+        {
+          "turn": 1,
+          "in_tokens": 345,
+          "out_tokens": 8,
+          "kv_seq_len": 563,
+          "rebased": false,
+          "wall_ms": 334.36,
+          "inner_ms": 334.04,
+          "vram_alloc_mb": 9129.6,
+          "vram_peak_mb": 9235.7,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 28.65
+          }
+        },
+        {
+          "turn": 2,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 920,
+          "rebased": false,
+          "wall_ms": 335.22,
+          "inner_ms": 334.91,
+          "vram_alloc_mb": 9143.4,
+          "vram_peak_mb": 9253.1,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 165.89
+          }
+        },
+        {
+          "turn": 3,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 1277,
+          "rebased": false,
+          "wall_ms": 336.73,
+          "inner_ms": 336.42,
+          "vram_alloc_mb": 9157.2,
+          "vram_peak_mb": 9269.3,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 334.93
+          }
+        },
+        {
+          "turn": 4,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 1634,
+          "rebased": false,
+          "wall_ms": 337.53,
+          "inner_ms": 337.22,
+          "vram_alloc_mb": 9171.0,
+          "vram_peak_mb": 9285.9,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 424.74
+          }
+        },
+        {
+          "turn": 5,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 1991,
+          "rebased": false,
+          "wall_ms": 334.23,
+          "inner_ms": 333.91,
+          "vram_alloc_mb": 9184.8,
+          "vram_peak_mb": 9303.0,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 388.23
+          }
+        },
+        {
+          "turn": 6,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 2348,
+          "rebased": false,
+          "wall_ms": 333.89,
+          "inner_ms": 333.58,
+          "vram_alloc_mb": 9217.7,
+          "vram_peak_mb": 9338.5,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 258.5
+          }
+        },
+        {
+          "turn": 7,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 2705,
+          "rebased": false,
+          "wall_ms": 333.83,
+          "inner_ms": 333.52,
+          "vram_alloc_mb": 9243.6,
+          "vram_peak_mb": 9367.0,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 141.99
+          }
+        },
+        {
+          "turn": 8,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 3062,
+          "rebased": false,
+          "wall_ms": 334.52,
+          "inner_ms": 334.21,
+          "vram_alloc_mb": 9244.5,
+          "vram_peak_mb": 9370.6,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 60.01
+          }
+        },
+        {
+          "turn": 9,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 3419,
+          "rebased": false,
+          "wall_ms": 340.25,
+          "inner_ms": 339.94,
+          "vram_alloc_mb": 9268.9,
+          "vram_peak_mb": 9397.8,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 135.65
+          }
+        },
+        {
+          "turn": 10,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 3776,
+          "rebased": false,
+          "wall_ms": 336.69,
+          "inner_ms": 336.37,
+          "vram_alloc_mb": 9268.4,
+          "vram_peak_mb": 9400.9,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 289.28
+          }
+        },
+        {
+          "turn": 11,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 4133,
+          "rebased": false,
+          "wall_ms": 339.61,
+          "inner_ms": 339.3,
+          "vram_alloc_mb": 9269.8,
+          "vram_peak_mb": 9404.6,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 404.49
+          }
+        },
+        {
+          "turn": 12,
+          "in_tokens": 347,
+          "out_tokens": 8,
+          "kv_seq_len": 4490,
+          "rebased": false,
+          "wall_ms": 340.55,
+          "inner_ms": 340.24,
+          "vram_alloc_mb": 9277.0,
+          "vram_peak_mb": 9414.3,
+          "raw_text": "click 96 115",
+          "eval": {
+            "parsed": true,
+            "action_type": "click",
+            "pred_px": [
+              96,
+              115
+            ],
+            "hit_bbox": false,
+            "dist_px": 236.22
+          }
+        }
+      ]
+    }
+  },
+  "cancel_rollback": {
+    "cancelled_raised": true,
+    "cancel_roundtrip_ms": 95.93,
+    "pre_kv_len": 563,
+    "post_cancel_kv_len": 563,
+    "exact_kv_rollback": true,
+    "pre_pos_cursor": 287,
+    "post_cancel_pos_cursor": 287,
+    "exact_pos_rollback": true,
+    "turns_unchanged": true,
+    "recovery_ok": true,
+    "recovery_raw_text": "click 110 90",
+    "recovery_ms": 331.66,
+    "post_recovery_kv_len": 920
+  }
+}

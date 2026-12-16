@@ -1,0 +1,3823 @@
+{
+  "stage": "stage2_qwen_stream_baseline",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "torch_version": "2.14.0+cu130",
+  "pixels": 262144,
+  "kv_mode_ablation": {
+    "Holo-3.1-0.8B": {
+      "stateless": {
+        "load_time_s": 3.47,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 72.74,
+        "score_p50_ms": 66.92,
+        "point_p50_ms": 303.25,
+        "total_click_p50_ms": 442.93,
+        "action_only_p50_ms": 139.07,
+        "click_hz": 2.26,
+        "action_only_hz": 7.19,
+        "peak_vram_mb": 1254.7,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          801,
+          501
+        ]
+      },
+      "prefix": {
+        "load_time_s": 0.75,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 16.56,
+        "score_p50_ms": 60.7,
+        "point_p50_ms": 295.97,
+        "total_click_p50_ms": 373.68,
+        "action_only_p50_ms": 77.41,
+        "click_hz": 2.68,
+        "action_only_hz": 12.92,
+        "peak_vram_mb": 1276.2,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          801,
+          501
+        ]
+      },
+      "stateful": {
+        "load_time_s": 0.75,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 72.05,
+        "score_p50_ms": 47.27,
+        "point_p50_ms": 295.82,
+        "total_click_p50_ms": 415.66,
+        "action_only_p50_ms": 119.41,
+        "click_hz": 2.41,
+        "action_only_hz": 8.37,
+        "peak_vram_mb": 1298.7,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          801,
+          501
+        ]
+      },
+      "auto": {
+        "load_time_s": 0.75,
+        "visual_tokens": 252,
+        "graphs_active": true,
+        "decoder_graph_active": true,
+        "prefill_graph_windows": [
+          384,
+          512
+        ],
+        "encode_p50_ms": 8.71,
+        "score_p50_ms": 27.77,
+        "point_p50_ms": 85.2,
+        "total_click_p50_ms": 121.69,
+        "action_only_p50_ms": 36.47,
+        "click_hz": 8.22,
+        "action_only_hz": 27.42,
+        "peak_vram_mb": 1320.2,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          800,
+          501
+        ]
+      }
+    },
+    "Qwen3.5-4B": {
+      "stateless": {
+        "load_time_s": 1.75,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 23.6,
+        "score_p50_ms": 79.4,
+        "point_p50_ms": 402.19,
+        "total_click_p50_ms": 506.03,
+        "action_only_p50_ms": 102.92,
+        "click_hz": 1.98,
+        "action_only_hz": 9.72,
+        "peak_vram_mb": 7717.4,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          844,
+          396
+        ]
+      },
+      "prefix": {
+        "load_time_s": 1.86,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 20.93,
+        "score_p50_ms": 80.38,
+        "point_p50_ms": 403.32,
+        "total_click_p50_ms": 506.03,
+        "action_only_p50_ms": 101.35,
+        "click_hz": 1.98,
+        "action_only_hz": 9.87,
+        "peak_vram_mb": 7771.0,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          844,
+          396
+        ]
+      },
+      "stateful": {
+        "load_time_s": 1.79,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 100.23,
+        "score_p50_ms": 63.77,
+        "point_p50_ms": 412.14,
+        "total_click_p50_ms": 577.98,
+        "action_only_p50_ms": 164.35,
+        "click_hz": 1.73,
+        "action_only_hz": 6.08,
+        "peak_vram_mb": 7833.6,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          844,
+          396
+        ]
+      },
+      "auto": {
+        "load_time_s": 1.94,
+        "visual_tokens": 252,
+        "graphs_active": true,
+        "decoder_graph_active": true,
+        "prefill_graph_windows": [
+          384,
+          512
+        ],
+        "encode_p50_ms": 14.26,
+        "score_p50_ms": 55.44,
+        "point_p50_ms": 174.24,
+        "total_click_p50_ms": 244.15,
+        "action_only_p50_ms": 69.68,
+        "click_hz": 4.1,
+        "action_only_hz": 14.35,
+        "peak_vram_mb": 7855.4,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          842,
+          396
+        ]
+      }
+    },
+    "Qwen3.5-9B": {
+      "stateless": {
+        "load_time_s": 3.67,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 25.5,
+        "score_p50_ms": 81.56,
+        "point_p50_ms": 411.1,
+        "total_click_p50_ms": 518.15,
+        "action_only_p50_ms": 107.29,
+        "click_hz": 1.93,
+        "action_only_hz": 9.32,
+        "peak_vram_mb": 14259.9,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          812,
+          412
+        ]
+      },
+      "prefix": {
+        "load_time_s": 3.26,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 25.34,
+        "score_p50_ms": 82.96,
+        "point_p50_ms": 411.75,
+        "total_click_p50_ms": 520.09,
+        "action_only_p50_ms": 108.34,
+        "click_hz": 1.92,
+        "action_only_hz": 9.23,
+        "peak_vram_mb": 14309.9,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          812,
+          412
+        ]
+      },
+      "stateful": {
+        "load_time_s": 3.14,
+        "visual_tokens": 252,
+        "graphs_active": false,
+        "decoder_graph_active": false,
+        "prefill_graph_windows": [],
+        "encode_p50_ms": 100.84,
+        "score_p50_ms": 63.0,
+        "point_p50_ms": 408.07,
+        "total_click_p50_ms": 572.06,
+        "action_only_p50_ms": 163.71,
+        "click_hz": 1.75,
+        "action_only_hz": 6.11,
+        "peak_vram_mb": 14371.7,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          812,
+          412
+        ]
+      },
+      "auto": {
+        "load_time_s": 3.13,
+        "visual_tokens": 252,
+        "graphs_active": true,
+        "decoder_graph_active": true,
+        "prefill_graph_windows": [
+          384,
+          512
+        ],
+        "encode_p50_ms": 16.4,
+        "score_p50_ms": 69.18,
+        "point_p50_ms": 218.74,
+        "total_click_p50_ms": 304.31,
+        "action_only_p50_ms": 85.59,
+        "click_hz": 3.29,
+        "action_only_hz": 11.68,
+        "peak_vram_mb": 14401.1,
+        "sample_action": "Click",
+        "sample_point_norm1000": [
+          812,
+          412
+        ]
+      }
+    }
+  },
+  "browser_cua_baseline": {
+    "Holo-3.1-0.8B_262k": {
+      "model": "/data/models/Holo-3.1-0.8B",
+      "model_tag": "Holo-3.1-0.8B",
+      "pixels": 262144,
+      "kv_mode": "auto",
+      "passed": 1,
+      "total": 4,
+      "pass_rate": 0.25,
+      "tasks": [
+        {
+          "task_id": "click_submit",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": false,
+          "steps_taken": 4,
+          "max_steps": 4,
+          "p50_step_ms": 123.13,
+          "mean_step_ms": 296.43,
+          "final_state": {
+            "done": false,
+            "wrong": 0,
+            "clicks": [
+              [
+                768,
+                270
+              ],
+              [
+                768,
+                270
+              ],
+              [
+                768,
+                270
+              ],
+              [
+                768,
+                270
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 768,
+                "y": 270,
+                "norm1000": [
+                  800,
+                  501
+                ]
+              },
+              "pred_px": [
+                768,
+                270
+              ],
+              "exec_ok": true,
+              "step_ms": 817.56,
+              "in_tokens": 345,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    768,
+                    270
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 768,
+                "y": 270,
+                "norm1000": [
+                  800,
+                  501
+                ]
+              },
+              "pred_px": [
+                768,
+                270
+              ],
+              "exec_ok": true,
+              "step_ms": 122.08,
+              "in_tokens": 349,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    768,
+                    270
+                  ],
+                  [
+                    768,
+                    270
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 768,
+                "y": 270,
+                "norm1000": [
+                  800,
+                  501
+                ]
+              },
+              "pred_px": [
+                768,
+                270
+              ],
+              "exec_ok": true,
+              "step_ms": 124.19,
+              "in_tokens": 351,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    768,
+                    270
+                  ],
+                  [
+                    768,
+                    270
+                  ],
+                  [
+                    768,
+                    270
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 768,
+                "y": 270,
+                "norm1000": [
+                  800,
+                  501
+                ]
+              },
+              "pred_px": [
+                768,
+                270
+              ],
+              "exec_ok": true,
+              "step_ms": 121.87,
+              "in_tokens": 353,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    768,
+                    270
+                  ],
+                  [
+                    768,
+                    270
+                  ],
+                  [
+                    768,
+                    270
+                  ],
+                  [
+                    768,
+                    270
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "two_step_modal",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": false,
+          "steps_taken": 6,
+          "max_steps": 6,
+          "p50_step_ms": 121.77,
+          "mean_step_ms": 121.89,
+          "final_state": {
+            "opened": true,
+            "done": false,
+            "clicks": [
+              [
+                874,
+                16
+              ],
+              [
+                884,
+                16
+              ],
+              [
+                884,
+                16
+              ],
+              [
+                884,
+                16
+              ],
+              [
+                884,
+                16
+              ],
+              [
+                884,
+                16
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 874,
+                "y": 16,
+                "norm1000": [
+                  911,
+                  31
+                ]
+              },
+              "pred_px": [
+                874,
+                16
+              ],
+              "exec_ok": true,
+              "step_ms": 122.69,
+              "in_tokens": 347,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    874,
+                    16
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 884,
+                "y": 16,
+                "norm1000": [
+                  921,
+                  31
+                ]
+              },
+              "pred_px": [
+                884,
+                16
+              ],
+              "exec_ok": true,
+              "step_ms": 122.02,
+              "in_tokens": 351,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    874,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 884,
+                "y": 16,
+                "norm1000": [
+                  921,
+                  31
+                ]
+              },
+              "pred_px": [
+                884,
+                16
+              ],
+              "exec_ok": true,
+              "step_ms": 121.8,
+              "in_tokens": 353,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    874,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 884,
+                "y": 16,
+                "norm1000": [
+                  921,
+                  31
+                ]
+              },
+              "pred_px": [
+                884,
+                16
+              ],
+              "exec_ok": true,
+              "step_ms": 121.53,
+              "in_tokens": 355,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    874,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 884,
+                "y": 16,
+                "norm1000": [
+                  921,
+                  31
+                ]
+              },
+              "pred_px": [
+                884,
+                16
+              ],
+              "exec_ok": true,
+              "step_ms": 121.56,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    874,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 6,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 884,
+                "y": 16,
+                "norm1000": [
+                  921,
+                  31
+                ]
+              },
+              "pred_px": [
+                884,
+                16
+              ],
+              "exec_ok": true,
+              "step_ms": 121.74,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    874,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ],
+                  [
+                    884,
+                    16
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dynamic_track_5",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 5,
+          "max_steps": 10,
+          "p50_step_ms": 121.46,
+          "mean_step_ms": 121.67,
+          "final_state": {
+            "hits": 5,
+            "done": true,
+            "clicks": [
+              [
+                163,
+                138
+              ],
+              [
+                777,
+                149
+              ],
+              [
+                739,
+                417
+              ],
+              [
+                201,
+                410
+              ],
+              [
+                480,
+                270
+              ]
+            ],
+            "target_pos": [
+              420,
+              210
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 163,
+                "y": 138,
+                "norm1000": [
+                  170,
+                  257
+                ]
+              },
+              "pred_px": [
+                163,
+                138
+              ],
+              "exec_ok": true,
+              "step_ms": 122.61,
+              "in_tokens": 351,
+              "post_hoc_state": {
+                "hits": 1,
+                "done": false,
+                "clicks": [
+                  [
+                    163,
+                    138
+                  ]
+                ],
+                "target_pos": [
+                  720,
+                  90
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 777,
+                "y": 149,
+                "norm1000": [
+                  810,
+                  277
+                ]
+              },
+              "pred_px": [
+                777,
+                149
+              ],
+              "exec_ok": true,
+              "step_ms": 121.72,
+              "in_tokens": 355,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    163,
+                    138
+                  ],
+                  [
+                    777,
+                    149
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 739,
+                "y": 417,
+                "norm1000": [
+                  770,
+                  773
+                ]
+              },
+              "pred_px": [
+                739,
+                417
+              ],
+              "exec_ok": true,
+              "step_ms": 121.46,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "hits": 3,
+                "done": false,
+                "clicks": [
+                  [
+                    163,
+                    138
+                  ],
+                  [
+                    777,
+                    149
+                  ],
+                  [
+                    739,
+                    417
+                  ]
+                ],
+                "target_pos": [
+                  150,
+                  350
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 201,
+                "y": 410,
+                "norm1000": [
+                  210,
+                  760
+                ]
+              },
+              "pred_px": [
+                201,
+                410
+              ],
+              "exec_ok": true,
+              "step_ms": 121.39,
+              "in_tokens": 359,
+              "post_hoc_state": {
+                "hits": 4,
+                "done": false,
+                "clicks": [
+                  [
+                    163,
+                    138
+                  ],
+                  [
+                    777,
+                    149
+                  ],
+                  [
+                    739,
+                    417
+                  ],
+                  [
+                    201,
+                    410
+                  ]
+                ],
+                "target_pos": [
+                  420,
+                  210
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 480,
+                "y": 270,
+                "norm1000": [
+                  500,
+                  501
+                ]
+              },
+              "pred_px": [
+                480,
+                270
+              ],
+              "exec_ok": true,
+              "step_ms": 121.18,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 5,
+                "done": true,
+                "clicks": [
+                  [
+                    163,
+                    138
+                  ],
+                  [
+                    777,
+                    149
+                  ],
+                  [
+                    739,
+                    417
+                  ],
+                  [
+                    201,
+                    410
+                  ],
+                  [
+                    480,
+                    270
+                  ]
+                ],
+                "target_pos": [
+                  420,
+                  210
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dense_toolbar",
+          "viewport": [
+            1280,
+            800
+          ],
+          "success": false,
+          "steps_taken": 5,
+          "max_steps": 5,
+          "p50_step_ms": 135.41,
+          "mean_step_ms": 135.88,
+          "final_state": {
+            "done": false,
+            "wrong": 5,
+            "clicks": [
+              [
+                956,
+                21
+              ],
+              [
+                956,
+                21
+              ],
+              [
+                956,
+                21
+              ],
+              [
+                956,
+                21
+              ],
+              [
+                956,
+                21
+              ]
+            ],
+            "target_bbox": [
+              899,
+              6,
+              938,
+              30
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 956,
+                "y": 21,
+                "norm1000": [
+                  747,
+                  27
+                ]
+              },
+              "pred_px": [
+                956,
+                21
+              ],
+              "exec_ok": true,
+              "step_ms": 137.72,
+              "in_tokens": 336,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 1,
+                "clicks": [
+                  [
+                    956,
+                    21
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 956,
+                "y": 21,
+                "norm1000": [
+                  747,
+                  27
+                ]
+              },
+              "pred_px": [
+                956,
+                21
+              ],
+              "exec_ok": true,
+              "step_ms": 135.14,
+              "in_tokens": 340,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 2,
+                "clicks": [
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 956,
+                "y": 21,
+                "norm1000": [
+                  747,
+                  27
+                ]
+              },
+              "pred_px": [
+                956,
+                21
+              ],
+              "exec_ok": true,
+              "step_ms": 135.0,
+              "in_tokens": 342,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 3,
+                "clicks": [
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 956,
+                "y": 21,
+                "norm1000": [
+                  747,
+                  27
+                ]
+              },
+              "pred_px": [
+                956,
+                21
+              ],
+              "exec_ok": true,
+              "step_ms": 135.41,
+              "in_tokens": 344,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 4,
+                "clicks": [
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 956,
+                "y": 21,
+                "norm1000": [
+                  747,
+                  27
+                ]
+              },
+              "pred_px": [
+                956,
+                21
+              ],
+              "exec_ok": true,
+              "step_ms": 136.14,
+              "in_tokens": 346,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 5,
+                "clicks": [
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ],
+                  [
+                    956,
+                    21
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Qwen3.5-4B_262k": {
+      "model": "/data/models/Qwen3.5-4B",
+      "model_tag": "Qwen3.5-4B",
+      "pixels": 262144,
+      "kv_mode": "auto",
+      "passed": 2,
+      "total": 4,
+      "pass_rate": 0.5,
+      "tasks": [
+        {
+          "task_id": "click_submit",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 1,
+          "max_steps": 4,
+          "p50_step_ms": 1209.17,
+          "mean_step_ms": 1209.17,
+          "final_state": {
+            "done": true,
+            "wrong": 0,
+            "clicks": [
+              [
+                808,
+                213
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 808,
+                "y": 213,
+                "norm1000": [
+                  842,
+                  396
+                ]
+              },
+              "pred_px": [
+                808,
+                213
+              ],
+              "exec_ok": true,
+              "step_ms": 1209.17,
+              "in_tokens": 345,
+              "post_hoc_state": {
+                "done": true,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    808,
+                    213
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "two_step_modal",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": false,
+          "steps_taken": 6,
+          "max_steps": 6,
+          "p50_step_ms": 244.28,
+          "mean_step_ms": 244.32,
+          "final_state": {
+            "opened": true,
+            "done": false,
+            "clicks": [
+              [
+                880,
+                27
+              ],
+              [
+                880,
+                24
+              ],
+              [
+                880,
+                24
+              ],
+              [
+                880,
+                24
+              ],
+              [
+                880,
+                24
+              ],
+              [
+                880,
+                24
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 880,
+                "y": 27,
+                "norm1000": [
+                  917,
+                  50
+                ]
+              },
+              "pred_px": [
+                880,
+                27
+              ],
+              "exec_ok": true,
+              "step_ms": 244.55,
+              "in_tokens": 347,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    880,
+                    27
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 880,
+                "y": 24,
+                "norm1000": [
+                  917,
+                  46
+                ]
+              },
+              "pred_px": [
+                880,
+                24
+              ],
+              "exec_ok": true,
+              "step_ms": 245.05,
+              "in_tokens": 351,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    880,
+                    27
+                  ],
+                  [
+                    880,
+                    24
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 880,
+                "y": 24,
+                "norm1000": [
+                  917,
+                  46
+                ]
+              },
+              "pred_px": [
+                880,
+                24
+              ],
+              "exec_ok": true,
+              "step_ms": 243.8,
+              "in_tokens": 353,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    880,
+                    27
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 880,
+                "y": 24,
+                "norm1000": [
+                  917,
+                  46
+                ]
+              },
+              "pred_px": [
+                880,
+                24
+              ],
+              "exec_ok": true,
+              "step_ms": 244.0,
+              "in_tokens": 355,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    880,
+                    27
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 880,
+                "y": 24,
+                "norm1000": [
+                  917,
+                  46
+                ]
+              },
+              "pred_px": [
+                880,
+                24
+              ],
+              "exec_ok": true,
+              "step_ms": 245.13,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    880,
+                    27
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 6,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 880,
+                "y": 24,
+                "norm1000": [
+                  917,
+                  46
+                ]
+              },
+              "pred_px": [
+                880,
+                24
+              ],
+              "exec_ok": true,
+              "step_ms": 243.38,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    880,
+                    27
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ],
+                  [
+                    880,
+                    24
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dynamic_track_5",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": false,
+          "steps_taken": 10,
+          "max_steps": 10,
+          "p50_step_ms": 243.55,
+          "mean_step_ms": 243.67,
+          "final_state": {
+            "hits": 2,
+            "done": false,
+            "clicks": [
+              [
+                192,
+                140
+              ],
+              [
+                745,
+                152
+              ],
+              [
+                813,
+                405
+              ],
+              [
+                813,
+                405
+              ],
+              [
+                813,
+                405
+              ],
+              [
+                813,
+                405
+              ],
+              [
+                813,
+                405
+              ],
+              [
+                813,
+                405
+              ],
+              [
+                813,
+                405
+              ],
+              [
+                813,
+                405
+              ]
+            ],
+            "target_pos": [
+              690,
+              360
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 192,
+                "y": 140,
+                "norm1000": [
+                  200,
+                  260
+                ]
+              },
+              "pred_px": [
+                192,
+                140
+              ],
+              "exec_ok": true,
+              "step_ms": 243.92,
+              "in_tokens": 351,
+              "post_hoc_state": {
+                "hits": 1,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ]
+                ],
+                "target_pos": [
+                  720,
+                  90
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 745,
+                "y": 152,
+                "norm1000": [
+                  777,
+                  282
+                ]
+              },
+              "pred_px": [
+                745,
+                152
+              ],
+              "exec_ok": true,
+              "step_ms": 243.4,
+              "in_tokens": 355,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 813,
+                "y": 405,
+                "norm1000": [
+                  847,
+                  750
+                ]
+              },
+              "pred_px": [
+                813,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 243.92,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ],
+                  [
+                    813,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 813,
+                "y": 405,
+                "norm1000": [
+                  847,
+                  750
+                ]
+              },
+              "pred_px": [
+                813,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 243.52,
+              "in_tokens": 359,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 813,
+                "y": 405,
+                "norm1000": [
+                  847,
+                  750
+                ]
+              },
+              "pred_px": [
+                813,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 243.86,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 6,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 813,
+                "y": 405,
+                "norm1000": [
+                  847,
+                  750
+                ]
+              },
+              "pred_px": [
+                813,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 243.32,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 7,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 813,
+                "y": 405,
+                "norm1000": [
+                  847,
+                  750
+                ]
+              },
+              "pred_px": [
+                813,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 243.44,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 8,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 813,
+                "y": 405,
+                "norm1000": [
+                  847,
+                  750
+                ]
+              },
+              "pred_px": [
+                813,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 243.09,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 9,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 813,
+                "y": 405,
+                "norm1000": [
+                  847,
+                  750
+                ]
+              },
+              "pred_px": [
+                813,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 243.57,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 10,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 813,
+                "y": 405,
+                "norm1000": [
+                  847,
+                  750
+                ]
+              },
+              "pred_px": [
+                813,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 244.63,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    745,
+                    152
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ],
+                  [
+                    813,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dense_toolbar",
+          "viewport": [
+            1280,
+            800
+          ],
+          "success": true,
+          "steps_taken": 1,
+          "max_steps": 5,
+          "p50_step_ms": 262.96,
+          "mean_step_ms": 262.96,
+          "final_state": {
+            "done": true,
+            "wrong": 0,
+            "clicks": [
+              [
+                910,
+                19
+              ]
+            ],
+            "target_bbox": [
+              899,
+              6,
+              938,
+              30
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 910,
+                "y": 19,
+                "norm1000": [
+                  711,
+                  24
+                ]
+              },
+              "pred_px": [
+                910,
+                19
+              ],
+              "exec_ok": true,
+              "step_ms": 262.96,
+              "in_tokens": 336,
+              "post_hoc_state": {
+                "done": true,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    910,
+                    19
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Qwen3.5-9B_262k": {
+      "model": "/data/models/Qwen3.5-9B",
+      "model_tag": "Qwen3.5-9B",
+      "pixels": 262144,
+      "kv_mode": "auto",
+      "passed": 2,
+      "total": 4,
+      "pass_rate": 0.5,
+      "tasks": [
+        {
+          "task_id": "click_submit",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 1,
+          "max_steps": 4,
+          "p50_step_ms": 1288.73,
+          "mean_step_ms": 1288.73,
+          "final_state": {
+            "done": true,
+            "wrong": 0,
+            "clicks": [
+              [
+                779,
+                222
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 779,
+                "y": 222,
+                "norm1000": [
+                  812,
+                  412
+                ]
+              },
+              "pred_px": [
+                779,
+                222
+              ],
+              "exec_ok": true,
+              "step_ms": 1288.73,
+              "in_tokens": 345,
+              "post_hoc_state": {
+                "done": true,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    779,
+                    222
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "two_step_modal",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": false,
+          "steps_taken": 6,
+          "max_steps": 6,
+          "p50_step_ms": 306.22,
+          "mean_step_ms": 305.92,
+          "final_state": {
+            "opened": true,
+            "done": false,
+            "clicks": [
+              [
+                873,
+                27
+              ],
+              [
+                871,
+                29
+              ],
+              [
+                871,
+                29
+              ],
+              [
+                871,
+                29
+              ],
+              [
+                871,
+                29
+              ],
+              [
+                871,
+                29
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 873,
+                "y": 27,
+                "norm1000": [
+                  910,
+                  50
+                ]
+              },
+              "pred_px": [
+                873,
+                27
+              ],
+              "exec_ok": true,
+              "step_ms": 309.41,
+              "in_tokens": 347,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    873,
+                    27
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 871,
+                "y": 29,
+                "norm1000": [
+                  908,
+                  54
+                ]
+              },
+              "pred_px": [
+                871,
+                29
+              ],
+              "exec_ok": true,
+              "step_ms": 304.23,
+              "in_tokens": 351,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    873,
+                    27
+                  ],
+                  [
+                    871,
+                    29
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 871,
+                "y": 29,
+                "norm1000": [
+                  908,
+                  54
+                ]
+              },
+              "pred_px": [
+                871,
+                29
+              ],
+              "exec_ok": true,
+              "step_ms": 309.0,
+              "in_tokens": 353,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    873,
+                    27
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 871,
+                "y": 29,
+                "norm1000": [
+                  908,
+                  54
+                ]
+              },
+              "pred_px": [
+                871,
+                29
+              ],
+              "exec_ok": true,
+              "step_ms": 308.21,
+              "in_tokens": 355,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    873,
+                    27
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 871,
+                "y": 29,
+                "norm1000": [
+                  908,
+                  54
+                ]
+              },
+              "pred_px": [
+                871,
+                29
+              ],
+              "exec_ok": true,
+              "step_ms": 302.72,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    873,
+                    27
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 6,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 871,
+                "y": 29,
+                "norm1000": [
+                  908,
+                  54
+                ]
+              },
+              "pred_px": [
+                871,
+                29
+              ],
+              "exec_ok": true,
+              "step_ms": 301.94,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    873,
+                    27
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ],
+                  [
+                    871,
+                    29
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dynamic_track_5",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 6,
+          "max_steps": 10,
+          "p50_step_ms": 302.18,
+          "mean_step_ms": 266.0,
+          "final_state": {
+            "hits": 5,
+            "done": true,
+            "clicks": [
+              [
+                167,
+                147
+              ],
+              [
+                768,
+                156
+              ],
+              [
+                784,
+                418
+              ],
+              [
+                192,
+                405
+              ],
+              [
+                480,
+                270
+              ]
+            ],
+            "target_pos": [
+              420,
+              210
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 167,
+                "y": 147,
+                "norm1000": [
+                  174,
+                  274
+                ]
+              },
+              "pred_px": [
+                167,
+                147
+              ],
+              "exec_ok": true,
+              "step_ms": 302.5,
+              "in_tokens": 351,
+              "post_hoc_state": {
+                "hits": 1,
+                "done": false,
+                "clicks": [
+                  [
+                    167,
+                    147
+                  ]
+                ],
+                "target_pos": [
+                  720,
+                  90
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Wait",
+              "action": {
+                "type": "wait",
+                "duration_ms": 120
+              },
+              "pred_px": null,
+              "exec_ok": true,
+              "step_ms": 83.27,
+              "in_tokens": 355,
+              "post_hoc_state": {
+                "hits": 1,
+                "done": false,
+                "clicks": [
+                  [
+                    167,
+                    147
+                  ]
+                ],
+                "target_pos": [
+                  720,
+                  90
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 768,
+                "y": 156,
+                "norm1000": [
+                  800,
+                  290
+                ]
+              },
+              "pred_px": [
+                768,
+                156
+              ],
+              "exec_ok": true,
+              "step_ms": 301.85,
+              "in_tokens": 357,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    167,
+                    147
+                  ],
+                  [
+                    768,
+                    156
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 784,
+                "y": 418,
+                "norm1000": [
+                  817,
+                  775
+                ]
+              },
+              "pred_px": [
+                784,
+                418
+              ],
+              "exec_ok": true,
+              "step_ms": 301.76,
+              "in_tokens": 359,
+              "post_hoc_state": {
+                "hits": 3,
+                "done": false,
+                "clicks": [
+                  [
+                    167,
+                    147
+                  ],
+                  [
+                    768,
+                    156
+                  ],
+                  [
+                    784,
+                    418
+                  ]
+                ],
+                "target_pos": [
+                  150,
+                  350
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 192,
+                "y": 405,
+                "norm1000": [
+                  200,
+                  750
+                ]
+              },
+              "pred_px": [
+                192,
+                405
+              ],
+              "exec_ok": true,
+              "step_ms": 303.45,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 4,
+                "done": false,
+                "clicks": [
+                  [
+                    167,
+                    147
+                  ],
+                  [
+                    768,
+                    156
+                  ],
+                  [
+                    784,
+                    418
+                  ],
+                  [
+                    192,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  420,
+                  210
+                ]
+              }
+            },
+            {
+              "step": 6,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 480,
+                "y": 270,
+                "norm1000": [
+                  500,
+                  500
+                ]
+              },
+              "pred_px": [
+                480,
+                270
+              ],
+              "exec_ok": true,
+              "step_ms": 303.19,
+              "in_tokens": 361,
+              "post_hoc_state": {
+                "hits": 5,
+                "done": true,
+                "clicks": [
+                  [
+                    167,
+                    147
+                  ],
+                  [
+                    768,
+                    156
+                  ],
+                  [
+                    784,
+                    418
+                  ],
+                  [
+                    192,
+                    405
+                  ],
+                  [
+                    480,
+                    270
+                  ]
+                ],
+                "target_pos": [
+                  420,
+                  210
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dense_toolbar",
+          "viewport": [
+            1280,
+            800
+          ],
+          "success": false,
+          "steps_taken": 5,
+          "max_steps": 5,
+          "p50_step_ms": 318.2,
+          "mean_step_ms": 319.16,
+          "final_state": {
+            "done": false,
+            "wrong": 5,
+            "clicks": [
+              [
+                832,
+                22
+              ],
+              [
+                832,
+                22
+              ],
+              [
+                832,
+                22
+              ],
+              [
+                832,
+                22
+              ],
+              [
+                832,
+                22
+              ]
+            ],
+            "target_bbox": [
+              899,
+              6,
+              938,
+              30
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 832,
+                "y": 22,
+                "norm1000": [
+                  650,
+                  28
+                ]
+              },
+              "pred_px": [
+                832,
+                22
+              ],
+              "exec_ok": true,
+              "step_ms": 321.71,
+              "in_tokens": 336,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 1,
+                "clicks": [
+                  [
+                    832,
+                    22
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 832,
+                "y": 22,
+                "norm1000": [
+                  650,
+                  28
+                ]
+              },
+              "pred_px": [
+                832,
+                22
+              ],
+              "exec_ok": true,
+              "step_ms": 317.98,
+              "in_tokens": 340,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 2,
+                "clicks": [
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 832,
+                "y": 22,
+                "norm1000": [
+                  650,
+                  28
+                ]
+              },
+              "pred_px": [
+                832,
+                22
+              ],
+              "exec_ok": true,
+              "step_ms": 317.93,
+              "in_tokens": 342,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 3,
+                "clicks": [
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 832,
+                "y": 22,
+                "norm1000": [
+                  650,
+                  28
+                ]
+              },
+              "pred_px": [
+                832,
+                22
+              ],
+              "exec_ok": true,
+              "step_ms": 319.98,
+              "in_tokens": 344,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 4,
+                "clicks": [
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 832,
+                "y": 22,
+                "norm1000": [
+                  650,
+                  28
+                ]
+              },
+              "pred_px": [
+                832,
+                22
+              ],
+              "exec_ok": true,
+              "step_ms": 318.2,
+              "in_tokens": 346,
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 5,
+                "clicks": [
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ],
+                  [
+                    832,
+                    22
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Qwen3.5-4B_1m": {
+      "model": "/data/models/Qwen3.5-4B",
+      "model_tag": "Qwen3.5-4B",
+      "pixels": 1048576,
+      "kv_mode": "auto",
+      "passed": 3,
+      "total": 4,
+      "pass_rate": 0.75,
+      "tasks": [
+        {
+          "task_id": "click_submit",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 1,
+          "max_steps": 4,
+          "p50_step_ms": 1044.78,
+          "mean_step_ms": 1044.78,
+          "final_state": {
+            "done": true,
+            "wrong": 0,
+            "clicks": [
+              [
+                803,
+                212
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 803,
+                "y": 212,
+                "norm1000": [
+                  837,
+                  394
+                ]
+              },
+              "pred_px": [
+                803,
+                212
+              ],
+              "exec_ok": true,
+              "step_ms": 1044.78,
+              "in_tokens": 603,
+              "post_hoc_state": {
+                "done": true,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    803,
+                    212
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "two_step_modal",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": false,
+          "steps_taken": 6,
+          "max_steps": 6,
+          "p50_step_ms": 324.5,
+          "mean_step_ms": 324.79,
+          "final_state": {
+            "opened": true,
+            "done": false,
+            "clicks": [
+              [
+                864,
+                27
+              ],
+              [
+                870,
+                28
+              ],
+              [
+                870,
+                28
+              ],
+              [
+                870,
+                28
+              ],
+              [
+                870,
+                28
+              ],
+              [
+                870,
+                28
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 864,
+                "y": 27,
+                "norm1000": [
+                  900,
+                  50
+                ]
+              },
+              "pred_px": [
+                864,
+                27
+              ],
+              "exec_ok": true,
+              "step_ms": 326.03,
+              "in_tokens": 605,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    864,
+                    27
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 870,
+                "y": 28,
+                "norm1000": [
+                  907,
+                  52
+                ]
+              },
+              "pred_px": [
+                870,
+                28
+              ],
+              "exec_ok": true,
+              "step_ms": 325.85,
+              "in_tokens": 609,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    864,
+                    27
+                  ],
+                  [
+                    870,
+                    28
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 870,
+                "y": 28,
+                "norm1000": [
+                  907,
+                  52
+                ]
+              },
+              "pred_px": [
+                870,
+                28
+              ],
+              "exec_ok": true,
+              "step_ms": 323.89,
+              "in_tokens": 611,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    864,
+                    27
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 870,
+                "y": 28,
+                "norm1000": [
+                  907,
+                  52
+                ]
+              },
+              "pred_px": [
+                870,
+                28
+              ],
+              "exec_ok": true,
+              "step_ms": 323.94,
+              "in_tokens": 613,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    864,
+                    27
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 870,
+                "y": 28,
+                "norm1000": [
+                  907,
+                  52
+                ]
+              },
+              "pred_px": [
+                870,
+                28
+              ],
+              "exec_ok": true,
+              "step_ms": 324.96,
+              "in_tokens": 615,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    864,
+                    27
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 6,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 870,
+                "y": 28,
+                "norm1000": [
+                  907,
+                  52
+                ]
+              },
+              "pred_px": [
+                870,
+                28
+              ],
+              "exec_ok": true,
+              "step_ms": 324.05,
+              "in_tokens": 615,
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    864,
+                    27
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ],
+                  [
+                    870,
+                    28
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dynamic_track_5",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 5,
+          "max_steps": 10,
+          "p50_step_ms": 323.36,
+          "mean_step_ms": 323.76,
+          "final_state": {
+            "hits": 5,
+            "done": true,
+            "clicks": [
+              [
+                159,
+                140
+              ],
+              [
+                750,
+                147
+              ],
+              [
+                778,
+                415
+              ],
+              [
+                239,
+                412
+              ],
+              [
+                480,
+                267
+              ]
+            ],
+            "target_pos": [
+              420,
+              210
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 159,
+                "y": 140,
+                "norm1000": [
+                  166,
+                  260
+                ]
+              },
+              "pred_px": [
+                159,
+                140
+              ],
+              "exec_ok": true,
+              "step_ms": 326.34,
+              "in_tokens": 609,
+              "post_hoc_state": {
+                "hits": 1,
+                "done": false,
+                "clicks": [
+                  [
+                    159,
+                    140
+                  ]
+                ],
+                "target_pos": [
+                  720,
+                  90
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 750,
+                "y": 147,
+                "norm1000": [
+                  782,
+                  274
+                ]
+              },
+              "pred_px": [
+                750,
+                147
+              ],
+              "exec_ok": true,
+              "step_ms": 323.36,
+              "in_tokens": 613,
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    159,
+                    140
+                  ],
+                  [
+                    750,
+                    147
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 778,
+                "y": 415,
+                "norm1000": [
+                  811,
+                  770
+                ]
+              },
+              "pred_px": [
+                778,
+                415
+              ],
+              "exec_ok": true,
+              "step_ms": 322.85,
+              "in_tokens": 615,
+              "post_hoc_state": {
+                "hits": 3,
+                "done": false,
+                "clicks": [
+                  [
+                    159,
+                    140
+                  ],
+                  [
+                    750,
+                    147
+                  ],
+                  [
+                    778,
+                    415
+                  ]
+                ],
+                "target_pos": [
+                  150,
+                  350
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 239,
+                "y": 412,
+                "norm1000": [
+                  249,
+                  764
+                ]
+              },
+              "pred_px": [
+                239,
+                412
+              ],
+              "exec_ok": true,
+              "step_ms": 322.25,
+              "in_tokens": 617,
+              "post_hoc_state": {
+                "hits": 4,
+                "done": false,
+                "clicks": [
+                  [
+                    159,
+                    140
+                  ],
+                  [
+                    750,
+                    147
+                  ],
+                  [
+                    778,
+                    415
+                  ],
+                  [
+                    239,
+                    412
+                  ]
+                ],
+                "target_pos": [
+                  420,
+                  210
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 480,
+                "y": 267,
+                "norm1000": [
+                  500,
+                  496
+                ]
+              },
+              "pred_px": [
+                480,
+                267
+              ],
+              "exec_ok": true,
+              "step_ms": 324.0,
+              "in_tokens": 619,
+              "post_hoc_state": {
+                "hits": 5,
+                "done": true,
+                "clicks": [
+                  [
+                    159,
+                    140
+                  ],
+                  [
+                    750,
+                    147
+                  ],
+                  [
+                    778,
+                    415
+                  ],
+                  [
+                    239,
+                    412
+                  ],
+                  [
+                    480,
+                    267
+                  ]
+                ],
+                "target_pos": [
+                  420,
+                  210
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dense_toolbar",
+          "viewport": [
+            1280,
+            800
+          ],
+          "success": true,
+          "steps_taken": 1,
+          "max_steps": 5,
+          "p50_step_ms": 1174.38,
+          "mean_step_ms": 1174.38,
+          "final_state": {
+            "done": true,
+            "wrong": 0,
+            "clicks": [
+              [
+                916,
+                15
+              ]
+            ],
+            "target_bbox": [
+              899,
+              6,
+              938,
+              30
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "top_word": "Click",
+              "action": {
+                "type": "click",
+                "x": 916,
+                "y": 15,
+                "norm1000": [
+                  716,
+                  19
+                ]
+              },
+              "pred_px": [
+                916,
+                15
+              ],
+              "exec_ok": true,
+              "step_ms": 1174.38,
+              "in_tokens": 1096,
+              "post_hoc_state": {
+                "done": true,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    916,
+                    15
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

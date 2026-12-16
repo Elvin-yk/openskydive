@@ -570,6 +570,16 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         ))
         return registry
 
+    if settings.provider == "qwen-hybrid":
+        from .qwen_hybrid_adapter import QwenHybridKVAdapter
+
+        registry.register(QwenHybridKVAdapter(
+            settings.effective_model,
+            cruise_pixels=int(os.environ.get("OPENSKYDIVE_QWEN_PIXELS", "262144")),
+            inspect_pixels=int(os.environ.get("OPENSKYDIVE_QWEN_INSPECT_PIXELS", "1048576")),
+        ))
+        return registry
+
     if settings.provider == "local-omni":
         from .local_omni import DEFAULT_OMNI_ADAPTER, LocalOmniAdapter
 

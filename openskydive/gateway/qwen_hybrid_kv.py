@@ -1,0 +1,723 @@
+"""White-box Cross-Frame Append-Only HybridCache & Activation-Gated Visual Policy for Qwen3.5.
+
+Directly manipulates Qwen3.5's 3:1 hybrid attention architecture in PyTorch:
+  - 75% Gated DeltaNet linear-attention layers: O(1) in-place conv_states + recurrent_states
+  - 25% Full-Attention layers: append-only KV cache (DynamicLayer)
+  - Cross-frame monotonic 3D M-RoPE position_ids stacked as 4-row [text_1d; T; H; W]
+  - Zero copy.deepcopy per turn, zero history re-prefill, unified single-pass action + coordinate decode
+  - White-box internal activation telemetry:
+      * Pre-LLM ViT patch cosine/L2 drift (frame-to-frame visual change + max-patch localization)
+      * Last-layer hidden state norm & cosine stability across long streams
+      * DeltaNet recurrent state norm & exact GPU tensor memory breakdown (DeltaNet vs Full-Attn KV)
+      * Action logit entropy & Wait-margin for 0-token <SILENT>/Wait early exit (with canonical [NOOP] commit)
+      * Coordinate-digit entropy & no-effect visual feedback for dynamic dual-budget inspect (262K -> 1M px)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import inspect
+import math
+from pathlib import Path
+import time
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+from ..holo_grounding import _CoordinateTokens, location_prompt
+from ..omni_images import configure_image_pixels
+from .qwen_stream_graphs import ImageGraph
+
+
+ACTION_VOCAB: tuple[str, ...] = (
+    "Click", "Wait", "Done", "Type", "Enter", "Tab", "Escape", "Space", "Left", "Right", "Up", "Down", "Scroll",
+)
+
+
+@dataclass
+class ActivationTelemetry:
+    """White-box internal signals captured directly from PyTorch forward tensors."""
+
+    frame_idx: int
+    seq_len: int
+    pos_cursor: int
+    visual_tokens: int
+    pixel_budget: int
+    # Pre-LLM ViT signals
+    vis_cos_sim: float | None = None
+    vis_max_patch_l2: float | None = None
+    # Post-LLM hidden & cache signals
+    hidden_l2_norm: float = 0.0
+    hidden_cos_prev: float | None = None
+    hidden_cos_first: float | None = None
+    deltanet_state_norm: float = 0.0
+    deltanet_mem_mb: float = 0.0
+    full_attn_kv_mb: float = 0.0
+    # Action distribution signals
+    top_action: str = ""
+    top_action_prob: float = 0.0
+    top2_margin: float = 0.0
+    action_entropy_norm: float = 0.0
+    wait_prob: float = 0.0
+    wait_margin: float = 0.0
+    # Coordinate uncertainty signals (when Click is decoded)
+    coord_entropy_x: float | None = None
+    coord_entropy_y: float | None = None
+    coord_min_prob: float | None = None
+    # Dynamic gating outcomes
+    early_exit_silent: bool = False
+    triggered_inspect: bool = False
+    inspect_reason: str = ""
+    # Breakdown latencies (ms)
+    vit_ms: float = 0.0
+    prefill_ms: float = 0.0
+    decode_ms: float = 0.0
+    commit_ms: float = 0.0
+    total_ms: float = 0.0
+
+
+@dataclass
+class HybridKVSession:
+    """Mutable per-session Append-Only live HybridCache state."""
+
+    task: str
+    cache: Any = None
+    pos_cursor: int = 0
+    seq_len: int = 0
+    frame_count: int = 0
+    prev_vis_features: torch.Tensor | None = None
+    prev_hidden: torch.Tensor | None = None
+    first_hidden: torch.Tensor | None = None
+    last_action_str: str = "NONE"
+    last_click_norm1000: tuple[int, int] | None = None
+    consecutive_no_effect: int = 0
+    pending_commit_ids: list[int] = field(default_factory=list)
+    telemetry: list[ActivationTelemetry] = field(default_factory=list)
+
+
+def _iter_state_tensors(obj: Any) -> list[torch.Tensor]:
+    if torch.is_tensor(obj):
+        return [obj]
+    if isinstance(obj, dict):
+        return [t for t in obj.values() if torch.is_tensor(t)]
+    if isinstance(obj, (list, tuple)):
+        return [t for t in obj if torch.is_tensor(t)]
+    return []
+
+
+def measure_hybrid_cache_memory(cache: Any, layer_types: list[str]) -> tuple[float, float, float]:
+    """Inspect actual GPU tensor memory of DeltaNet vs Full-Attention layers + DeltaNet state norm.
+
+    Supports transformers 5.x DynamicRecurrentLayer (dict-valued conv_states/recurrent_states)
+    as well as list/tuple/tensor layouts.
+    Returns (deltanet_mem_mb, full_attn_kv_mb, mean_deltanet_recurrent_norm).
+    """
+    if cache is None or not hasattr(cache, "layers"):
+        return 0.0, 0.0, 0.0
+    delta_bytes = 0
+    full_bytes = 0
+    rec_norms: list[float] = []
+
+    for kind, layer in zip(layer_types, cache.layers):
+        if kind == "linear_attention":
+            for attr in ("conv_states", "conv_state"):
+                for t in _iter_state_tensors(getattr(layer, attr, None)):
+                    delta_bytes += t.numel() * t.element_size()
+            for attr in ("recurrent_states", "recurrent_state"):
+                for t in _iter_state_tensors(getattr(layer, attr, None)):
+                    delta_bytes += t.numel() * t.element_size()
+                    rec_norms.append(float(t.float().norm().item()))
+        elif kind == "full_attention":
+            k = getattr(layer, "keys", None)
+            v = getattr(layer, "values", None)
+            if torch.is_tensor(k):
+                full_bytes += k.numel() * k.element_size()
+            if torch.is_tensor(v):
+                full_bytes += v.numel() * v.element_size()
+
+    mean_norm = sum(rec_norms) / len(rec_norms) if rec_norms else 0.0
+    return delta_bytes / (1024**2), full_bytes / (1024**2), mean_norm
+
+
+def _shannon_entropy_norm(logits: torch.Tensor) -> tuple[float, float, float, int]:
+    """Return (normalized_entropy, top1_prob, top1_top2_margin, argmax_idx)."""
+    probs = F.softmax(logits.float(), dim=-1)
+    log_probs = F.log_softmax(logits.float(), dim=-1)
+    ent = float(-(probs * log_probs).sum().item())
+    max_ent = math.log(max(2, int(logits.numel())))
+    top2 = torch.topk(probs, k=min(2, int(logits.numel())))
+    p1 = float(top2.values[0].item())
+    p2 = float(top2.values[1].item()) if top2.values.numel() > 1 else 0.0
+    idx = int(logits.argmax().item())
+    return ent / max_ent, p1, p1 - p2, idx
+
+
+class QwenHybridKVEngine:
+    """White-box Qwen3.5 engine with true cross-frame Append-Only HybridCache and activation gating."""
+
+    def __init__(
+        self,
+        model_dir: str,
+        *,
+        cruise_pixels: int = 262144,
+        inspect_pixels: int = 1048576,
+        dtype: torch.dtype = torch.bfloat16,
+        use_vision_graph: bool = True,
+        device: str = "cuda",
+    ) -> None:
+        path = Path(model_dir).expanduser()
+        if not path.is_dir() or not (path / "config.json").is_file():
+            raise ValueError(f"Expected local Qwen3.5 checkpoint directory: {model_dir}")
+
+        from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
+
+        self.model_dir = str(path)
+        self.cruise_pixels = int(cruise_pixels)
+        self.inspect_pixels = int(inspect_pixels)
+        self.dtype = dtype
+        self.device = torch.device(device)
+        self.use_vision_graph = bool(use_vision_graph and dtype == torch.bfloat16)
+
+        self.processor = AutoProcessor.from_pretrained(path, local_files_only=True, trust_remote_code=False)
+        configure_image_pixels(self.processor, self.cruise_pixels)
+        self.tokenizer = self.processor.tokenizer
+
+        model = Qwen3_5ForConditionalGeneration.from_pretrained(
+            path,
+            local_files_only=True,
+            trust_remote_code=False,
+            use_safetensors=True,
+            dtype=dtype,
+            attn_implementation="sdpa",
+        ).eval().requires_grad_(False)
+        model.to(self.device)
+
+        self.model = model
+        self.core = model.model
+        self.lang = self.core.language_model
+        self.lm_head = model.lm_head
+        self.embed_tokens = self.core.get_input_embeddings()
+        self.image_id = int(model.config.image_token_id)
+        self.layer_types = list(model.config.text_config.layer_types)
+        self.num_linear_layers = self.layer_types.count("linear_attention")
+        self.num_full_layers = self.layer_types.count("full_attention")
+        self.cache_arg = "cache" if "cache" in inspect.signature(self.lang.forward).parameters else "past_key_values"
+
+        # Precompute compact action projection and coordinate digit projection on GPU
+        self.action_words = ACTION_VOCAB
+        word_ids = [self.tokenizer.encode(w, add_special_tokens=False) for w in self.action_words]
+        if any(len(ids) != 1 for ids in word_ids):
+            raise ValueError(f"Non-single-token action word in {self.action_words}")
+        self.action_token_ids = [ids[0] for ids in word_ids]
+        self.action_proj = self.lm_head.weight[self.action_token_ids].detach().float()
+
+        self.coordinate = _CoordinateTokens(self.tokenizer)
+        self.coord_proj = self.lm_head.weight[self.coordinate.vocab].detach().float()
+        self.coord_prefix_ids = self.coordinate.parts[0]  # tokens for '{"x":'
+
+        # Cache of special framing token IDs matching Qwen3.5 chat template exactly
+        self._tok_im_start = self._encode_exact("<|im_start|>")
+        self._tok_im_end = self._encode_exact("<|im_end|>")
+        self._tok_vis_start = self._encode_exact("<|vision_start|>")
+        self._tok_vis_end = self._encode_exact("<|vision_end|>")
+        self._tok_nl = self.tokenizer.encode("\n", add_special_tokens=False)
+        self._tok_user_hdr = self.tokenizer.encode("<|im_start|>user\n<|vision_start|>", add_special_tokens=False)
+        self._tok_vis_end_nl = self.tokenizer.encode("<|vision_end|>", add_special_tokens=False)
+        self._tok_asst_hdr = self.tokenizer.encode(
+            "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", add_special_tokens=False
+        )
+        # Verify exact chat template assistant header from tokenizer itself
+        sample_chat = self.processor.apply_chat_template(
+            [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "PING"}]}],
+            tokenize=False,
+            enable_thinking=False,
+            add_generation_prompt=True,
+        )
+        # Extract exact delimiter strings around image and assistant generation prompt
+        before_ping, after_ping = sample_chat.split("PING", 1)
+        self._asst_open_str = after_ping
+        self._tok_asst_open = self.tokenizer.encode(self._asst_open_str, add_special_tokens=False)
+        self._tok_turn_close = self.tokenizer.encode("<|im_end|>\n", add_special_tokens=False)
+
+        # Optional CUDA Graph for fixed-geometry cruise ViT encoding
+        self._vision_graphs: dict[tuple[int, int, int], ImageGraph] = {}
+
+    def _encode_exact(self, token_str: str) -> int:
+        tid = self.tokenizer.convert_tokens_to_ids(token_str)
+        if not isinstance(tid, int) or tid < 0:
+            ids = self.tokenizer.encode(token_str, add_special_tokens=False)
+            return ids[0]
+        return tid
+
+    def encode_image(self, image: Image.Image, *, pixel_budget: int | None = None) -> tuple[torch.Tensor, torch.Tensor, float]:
+        """Encode one RGB frame through Qwen3.5 ViT (uses CUDA Graph at cruise geometry when enabled)."""
+        budget = int(pixel_budget or self.cruise_pixels)
+        configure_image_pixels(self.processor, budget)
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        with torch.inference_mode():
+            inputs = self.processor.image_processor(images=[image.convert("RGB")], return_tensors="pt")
+            grid = inputs["image_grid_thw"]  # CPU (1, 3)
+            pixels = inputs["pixel_values"].to(self.device, dtype=self.dtype)
+            key = tuple(int(x) for x in grid.reshape(-1).tolist())
+
+            features: torch.Tensor | None = None
+            if self.use_vision_graph and budget == self.cruise_pixels and len(key) == 3 and key[0] == 1:
+                if key not in self._vision_graphs and len(self._vision_graphs) < 2:
+                    try:
+                        g = ImageGraph(self.core.visual, pixels, grid)
+                        self._vision_graphs[key] = g
+                    except Exception:
+                        self.use_vision_graph = False
+                if key in self._vision_graphs:
+                    features = self._vision_graphs[key].run(pixels)
+
+            if features is None:
+                features = self.core.get_image_features(
+                    pixels, grid.to(self.device), return_dict=True
+                ).pooler_output[0]
+
+        torch.cuda.synchronize()
+        vit_ms = (time.perf_counter() - t0) * 1000.0
+        return grid, features, vit_ms
+
+    def _build_4d_positions(
+        self,
+        ids: torch.Tensor,
+        grid: torch.Tensor | None,
+        seq_offset: int,
+        pos_cursor: int,
+    ) -> tuple[torch.Tensor, int]:
+        """Construct exact 4-row position_ids [text_1d; T; H; W] for Qwen3_5TextModel.forward.
+
+        Guarantees exact additive equivalence with full-sequence get_rope_index.
+        """
+        seq_len = int(ids.shape[1])
+        text_pos = (torch.arange(seq_len, device=self.device, dtype=torch.long) + seq_offset).view(1, 1, -1)
+        if grid is None:
+            mrope = (torch.arange(seq_len, device=self.device, dtype=torch.long) + pos_cursor).view(1, 1, -1).expand(3, 1, -1)
+            next_cursor = pos_cursor + seq_len
+        else:
+            types = ids.eq(self.image_id).to(dtype=torch.long)
+            rel_pos, _ = self.core.get_rope_index(ids, types, image_grid_thw=grid)
+            mrope = rel_pos.to(self.device) + pos_cursor
+            # Exact next cursor matches get_rope_index's current_pos tracking:
+            # if sequence ends with text token (always true here), max(mrope) + 1 == exact current_pos
+            next_cursor = int(mrope.max().item()) + 1
+        pos4 = torch.cat([text_pos, mrope], dim=0)  # (4, 1, seq_len)
+        return pos4, next_cursor
+
+    def _forward_chunk(
+        self,
+        ids: torch.Tensor,
+        *,
+        vis_features: torch.Tensor | None,
+        grid: torch.Tensor | None,
+        cache: Any,
+        seq_offset: int,
+        pos_cursor: int,
+    ) -> tuple[torch.Tensor, Any, int, int]:
+        """Run one incremental forward chunk into ``cache`` without recomputing prior tokens."""
+        ids_gpu = ids.to(self.device)
+        embeds = self.embed_tokens(ids_gpu)
+        if vis_features is not None:
+            mask = ids_gpu[0].eq(self.image_id)
+            if int(mask.sum().item()) != int(vis_features.shape[0]):
+                raise ValueError(
+                    f"Image token count mismatch: placeholders={int(mask.sum().item())} vs features={int(vis_features.shape[0])}"
+                )
+            embeds = embeds.clone()
+            embeds[0, mask] = vis_features.to(device=embeds.device, dtype=embeds.dtype)
+
+        pos4, next_cursor = self._build_4d_positions(ids, grid, seq_offset, pos_cursor)
+        out = self.lang(
+            inputs_embeds=embeds,
+            position_ids=pos4,
+            use_cache=True,
+            return_dict=True,
+            **{self.cache_arg: cache},
+        )
+        new_seq_len = seq_offset + int(ids.shape[1])
+        return out.last_hidden_state, getattr(out, self.cache_arg), new_seq_len, next_cursor
+
+    def build_system_prefix_ids(self, system_prompt: str) -> torch.Tensor:
+        text = f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
+        ids = self.tokenizer.encode(text, add_special_tokens=False)
+        return torch.tensor([ids], dtype=torch.long)
+
+    def build_frame_turn_ids(self, num_vis_tokens: int, user_text: str) -> torch.Tensor:
+        clean_text = user_text.replace("<|", "< |")
+        text_ids = self.tokenizer.encode(clean_text, add_special_tokens=False)
+        seq = (
+            self._tok_user_hdr
+            + [self.image_id] * num_vis_tokens
+            + self._tok_vis_end_nl
+            + text_ids
+            + self._tok_asst_open
+        )
+        return torch.tensor([seq], dtype=torch.long)
+
+    def build_assistant_commit_ids(self, action_text: str) -> torch.Tensor:
+        ids = self.tokenizer.encode(action_text, add_special_tokens=False) + self._tok_turn_close
+        return torch.tensor([ids], dtype=torch.long)
+
+    def init_session(self, task: str, *, system_prompt: str | None = None) -> HybridKVSession:
+        """Create a live Append-Only HybridCache session and prefill the immutable system+task prefix once."""
+        from transformers import DynamicCache
+
+        sys_text = system_prompt or (
+            "You are a high-frequency pixel-only GUI control agent observing a continuous video stream.\n"
+            f"Goal: {task}\n"
+            "Rules:\n"
+            "- On each new frame, pick ONE action word from: "
+            + ", ".join(self.action_words)
+            + ".\n"
+            "- If the page is still loading or no action is needed yet, choose Wait.\n"
+            "- If the goal is already visibly completed on screen, choose Done.\n"
+            "- If Click, reply: Click: <short visual description of the clickable UI element> (never output coordinates).\n"
+            "- Never repeat an action that already completed a prior step; always advance to the next step."
+        )
+        sys_ids = self.build_system_prefix_ids(sys_text)
+        cache = DynamicCache(config=self.lang.config)
+        with torch.inference_mode():
+            _, cache, seq_len, pos_cursor = self._forward_chunk(
+                sys_ids,
+                vis_features=None,
+                grid=None,
+                cache=cache,
+                seq_offset=0,
+                pos_cursor=0,
+            )
+        return HybridKVSession(task=task, cache=cache, pos_cursor=pos_cursor, seq_len=seq_len)
+
+    def append_frame_step(
+        self,
+        session: HybridKVSession,
+        image: Image.Image,
+        step_text: str,
+        *,
+        pixel_budget: int | None = None,
+    ) -> tuple[torch.Tensor, dict[str, float], ActivationTelemetry, torch.Tensor, torch.Tensor]:
+        """Incrementally inject one frame into the live HybridCache and inspect internal activations.
+
+        Returns (last_hidden, action_scores_dict, telemetry, grid, vis_features).
+        """
+        budget = int(pixel_budget or self.cruise_pixels)
+        t_all0 = time.perf_counter()
+
+        grid, vis_features, vit_ms = self.encode_image(image, pixel_budget=budget)
+
+        # Pre-LLM ViT patch cosine similarity & localized max-patch drift
+        vis_cos: float | None = None
+        vis_max_l2: float | None = None
+        if session.prev_vis_features is not None and session.prev_vis_features.shape == vis_features.shape:
+            a = session.prev_vis_features.float()
+            b = vis_features.float()
+            vis_cos = float(F.cosine_similarity(a, b, dim=-1).mean().item())
+            vis_max_l2 = float((a - b).norm(dim=-1).max().item())
+
+        turn_ids = self.build_frame_turn_ids(int(vis_features.shape[0]), step_text)
+        if session.pending_commit_ids:
+            prefix = torch.tensor([session.pending_commit_ids], dtype=torch.long)
+            turn_ids = torch.cat([prefix, turn_ids], dim=1)
+            session.pending_commit_ids.clear()
+
+        torch.cuda.synchronize()
+        t_pf0 = time.perf_counter()
+        with torch.inference_mode():
+            hidden_seq, session.cache, session.seq_len, session.pos_cursor = self._forward_chunk(
+                turn_ids,
+                vis_features=vis_features,
+                grid=grid,
+                cache=session.cache,
+                seq_offset=session.seq_len,
+                pos_cursor=session.pos_cursor,
+            )
+            last_hidden = hidden_seq[:, -1, :]  # (1, D)
+            action_logits = F.linear(last_hidden.float(), self.action_proj)[0]
+        torch.cuda.synchronize()
+        prefill_ms = (time.perf_counter() - t_pf0) * 1000.0
+
+        # White-box internal activation & uncertainty signals
+        ent_norm, p1, margin12, top_idx = _shannon_entropy_norm(action_logits)
+        top_word = self.action_words[top_idx]
+        scores_list = action_logits.tolist()
+        scores_dict = dict(zip(self.action_words, scores_list))
+
+        wait_idx = self.action_words.index("Wait")
+        probs = F.softmax(action_logits, dim=-1)
+        wait_prob = float(probs[wait_idx].item())
+        other_max = max(scores_list[i] for i in range(len(scores_list)) if i != wait_idx)
+        wait_margin = scores_list[wait_idx] - other_max
+
+        h_vec = last_hidden[0].float()
+        h_norm = float(h_vec.norm().item())
+        h_cos_prev = (
+            float(F.cosine_similarity(h_vec, session.prev_hidden, dim=0).item())
+            if session.prev_hidden is not None
+            else None
+        )
+        if session.first_hidden is None:
+            session.first_hidden = h_vec.clone()
+        h_cos_first = float(F.cosine_similarity(h_vec, session.first_hidden, dim=0).item())
+
+        delta_mb, full_mb, delta_norm = measure_hybrid_cache_memory(session.cache, self.layer_types)
+
+        session.frame_count += 1
+        session.prev_vis_features = vis_features.detach()
+        session.prev_hidden = h_vec.detach()
+
+        tel = ActivationTelemetry(
+            frame_idx=session.frame_count,
+            seq_len=session.seq_len,
+            pos_cursor=session.pos_cursor,
+            visual_tokens=int(vis_features.shape[0]),
+            pixel_budget=budget,
+            vis_cos_sim=round(vis_cos, 5) if vis_cos is not None else None,
+            vis_max_patch_l2=round(vis_max_l2, 4) if vis_max_l2 is not None else None,
+            hidden_l2_norm=round(h_norm, 3),
+            hidden_cos_prev=round(h_cos_prev, 5) if h_cos_prev is not None else None,
+            hidden_cos_first=round(h_cos_first, 5),
+            deltanet_state_norm=round(delta_norm, 3),
+            deltanet_mem_mb=round(delta_mb, 3),
+            full_attn_kv_mb=round(full_mb, 3),
+            top_action=top_word,
+            top_action_prob=round(p1, 4),
+            top2_margin=round(margin12, 4),
+            action_entropy_norm=round(ent_norm, 4),
+            wait_prob=round(wait_prob, 4),
+            wait_margin=round(wait_margin, 4),
+            vit_ms=round(vit_ms, 2),
+            prefill_ms=round(prefill_ms, 2),
+            total_ms=round((time.perf_counter() - t_all0) * 1000.0, 2),
+        )
+        return last_hidden, scores_dict, tel, grid, vis_features
+
+    def queue_action_commit(self, session: HybridKVSession, action_text: str, *, last_action_label: str | None = None) -> float:
+        """Defer canonical assistant turn close so it fuses into the NEXT frame's single forward pass (0 ms)."""
+        ids = (self.tokenizer.encode(action_text, add_special_tokens=False) if action_text else []) + self._tok_turn_close
+        session.pending_commit_ids.extend(ids)
+        session.last_action_str = last_action_label if last_action_label is not None else (action_text or session.last_action_str)
+        return 0.0
+
+    def commit_action(self, session: HybridKVSession, action_text: str) -> float:
+        """Commit canonical assistant action + <|im_end|>\\n immediately into live HybridCache."""
+        commit_ids = self.build_assistant_commit_ids(action_text)
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        with torch.inference_mode():
+            _, session.cache, session.seq_len, session.pos_cursor = self._forward_chunk(
+                commit_ids,
+                vis_features=None,
+                grid=None,
+                cache=session.cache,
+                seq_offset=session.seq_len,
+                pos_cursor=session.pos_cursor,
+            )
+        torch.cuda.synchronize()
+        session.last_action_str = action_text
+        return (time.perf_counter() - t0) * 1000.0
+
+    def decode_point_from_live_cache(
+        self,
+        session: HybridKVSession,
+        target_hint: str | None = None,
+    ) -> tuple[tuple[int, int] | None, dict[str, float], float]:
+        """Decode constrained norm1000 JSON coordinate DIRECTLY off the live HybridCache!
+
+        Avoids a second full image re-prefill AND retains full cross-frame visual memory.
+        Returns (point_norm1000, uncertainty_metrics, decode_ms).
+        """
+        prefix_str = f'Click {target_hint}: ' if target_hint else 'Click '
+        prefix_ids = self.tokenizer.encode(prefix_str, add_special_tokens=False) + self.coord_prefix_ids
+        pref_tensor = torch.tensor([prefix_ids], dtype=torch.long)
+
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        digit_entropies: list[float] = []
+        digit_probs: list[float] = []
+        generated_tokens: list[int] = list(prefix_ids)
+
+        with torch.inference_mode():
+            hidden_seq, session.cache, session.seq_len, session.pos_cursor = self._forward_chunk(
+                pref_tensor,
+                vis_features=None,
+                grid=None,
+                cache=session.cache,
+                seq_offset=session.seq_len,
+                pos_cursor=session.pos_cursor,
+            )
+            first_logits = F.linear(hidden_seq[:, -1, :].float(), self.coord_proj)[0]
+            e0, p0, _, _ = _shannon_entropy_norm(first_logits)
+            digit_entropies.append(e0)
+            digit_probs.append(p0)
+
+            def _step(tok_id: int) -> torch.Tensor:
+                generated_tokens.append(tok_id)
+                t_in = torch.tensor([[tok_id]], dtype=torch.long)
+                h_step, session.cache, session.seq_len, session.pos_cursor = self._forward_chunk(
+                    t_in,
+                    vis_features=None,
+                    grid=None,
+                    cache=session.cache,
+                    seq_offset=session.seq_len,
+                    pos_cursor=session.pos_cursor,
+                )
+                logits = F.linear(h_step[:, -1, :].float(), self.coord_proj)[0]
+                ent, prob, _, _ = _shannon_entropy_norm(logits)
+                digit_entropies.append(ent)
+                digit_probs.append(prob)
+                return logits
+
+            point = self.coordinate.decode(_step, after_prefix=first_logits)
+            # Close turn cleanly with '}' + '<|im_end|>\n'
+            close_ids = self.coordinate.parts[2] + self._tok_turn_close
+            _, session.cache, session.seq_len, session.pos_cursor = self._forward_chunk(
+                torch.tensor([close_ids], dtype=torch.long),
+                vis_features=None,
+                grid=None,
+                cache=session.cache,
+                seq_offset=session.seq_len,
+                pos_cursor=session.pos_cursor,
+            )
+        torch.cuda.synchronize()
+        decode_ms = (time.perf_counter() - t0) * 1000.0
+
+        mid = max(1, len(digit_entropies) // 2)
+        unc = {
+            "coord_entropy_x": round(sum(digit_entropies[:mid]) / mid, 4),
+            "coord_entropy_y": round(sum(digit_entropies[mid:]) / max(1, len(digit_entropies) - mid), 4),
+            "coord_min_prob": round(min(digit_probs), 4) if digit_probs else 0.0,
+            "decode_steps": len(generated_tokens) - len(prefix_ids),
+        }
+        return point, unc, decode_ms
+
+    def localize_with_uncertainty(
+        self,
+        image: Image.Image,
+        target: str,
+        *,
+        pixel_budget: int | None = None,
+        vis_features_and_grid: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[tuple[int, int] | None, dict[str, float], float]:
+        """Dedicated single-frame grounded locator with white-box digit-entropy measurement.
+
+        Used when inspecting at high-res (1M px) or when comparing against single-frame grounding.
+        """
+        from transformers import DynamicCache
+
+        budget = int(pixel_budget or self.cruise_pixels)
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        if vis_features_and_grid is not None:
+            grid, vis_features = vis_features_and_grid
+        else:
+            grid, vis_features, _ = self.encode_image(image, pixel_budget=budget)
+
+        loc_prompt = location_prompt(target)
+        turn_ids = self.build_frame_turn_ids(int(vis_features.shape[0]), loc_prompt)
+        full_ids = torch.cat([turn_ids, torch.tensor([self.coord_prefix_ids], dtype=torch.long)], dim=1)
+
+        cache = DynamicCache(config=self.lang.config)
+        digit_entropies: list[float] = []
+        digit_probs: list[float] = []
+
+        with torch.inference_mode():
+            hidden_seq, cache, seq_len, pos_cursor = self._forward_chunk(
+                full_ids,
+                vis_features=vis_features,
+                grid=grid,
+                cache=cache,
+                seq_offset=0,
+                pos_cursor=0,
+            )
+            first_logits = F.linear(hidden_seq[:, -1, :].float(), self.coord_proj)[0]
+            e0, p0, _, _ = _shannon_entropy_norm(first_logits)
+            digit_entropies.append(e0)
+            digit_probs.append(p0)
+
+            def _step(tok_id: int) -> torch.Tensor:
+                nonlocal cache, seq_len, pos_cursor
+                t_in = torch.tensor([[tok_id]], dtype=torch.long)
+                h_step, cache, seq_len, pos_cursor = self._forward_chunk(
+                    t_in,
+                    vis_features=None,
+                    grid=None,
+                    cache=cache,
+                    seq_offset=seq_len,
+                    pos_cursor=pos_cursor,
+                )
+                logits = F.linear(h_step[:, -1, :].float(), self.coord_proj)[0]
+                ent, prob, _, _ = _shannon_entropy_norm(logits)
+                digit_entropies.append(ent)
+                digit_probs.append(prob)
+                return logits
+
+            point = self.coordinate.decode(_step, after_prefix=first_logits)
+
+        torch.cuda.synchronize()
+        ms = (time.perf_counter() - t0) * 1000.0
+        mid = max(1, len(digit_entropies) // 2)
+        unc = {
+            "coord_entropy_x": round(sum(digit_entropies[:mid]) / mid, 4),
+            "coord_entropy_y": round(sum(digit_entropies[mid:]) / max(1, len(digit_entropies) - mid), 4),
+            "coord_min_prob": round(min(digit_probs), 4) if digit_probs else 0.0,
+        }
+        return point, unc, ms
+
+    def decide_from_context_text(
+        self,
+        session: HybridKVSession,
+        image: Image.Image,
+        step_text: str,
+        *,
+        max_new_tokens: int = 24,
+    ) -> tuple[str, float]:
+        """Generate a short free-form subgoal / target phrase directly from the live HybridCache!
+
+        Because the live HybridCache holds all prior frames and actions, the model can resolve
+        multi-step workflows (e.g., modal opened -> now target 'Confirm Save' instead of 'Open Settings').
+        """
+        stop_ids = {self._tok_im_end}
+        if isinstance(self.tokenizer.eos_token_id, int):
+            stop_ids.add(self.tokenizer.eos_token_id)
+
+        last_hidden, _, _, _, _ = self.append_frame_step(session, image, step_text)
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        gen_ids: list[int] = []
+        with torch.inference_mode():
+            logits = self.lm_head(last_hidden)[0]
+            next_id = int(logits.argmax(dim=-1).item())
+            for _ in range(max_new_tokens):
+                if next_id in stop_ids:
+                    break
+                gen_ids.append(next_id)
+                t_in = torch.tensor([[next_id]], dtype=torch.long)
+                h_step, session.cache, session.seq_len, session.pos_cursor = self._forward_chunk(
+                    t_in,
+                    vis_features=None,
+                    grid=None,
+                    cache=session.cache,
+                    seq_offset=session.seq_len,
+                    pos_cursor=session.pos_cursor,
+                )
+                if self.tokenizer.decode(gen_ids, skip_special_tokens=True).endswith("\n"):
+                    break
+                logits = self.lm_head(h_step[:, -1, :])[0]
+                next_id = int(logits.argmax(dim=-1).item())
+
+            # Commit turn end cleanly
+            _, session.cache, session.seq_len, session.pos_cursor = self._forward_chunk(
+                torch.tensor([self._tok_turn_close], dtype=torch.long),
+                vis_features=None,
+                grid=None,
+                cache=session.cache,
+                seq_offset=session.seq_len,
+                pos_cursor=session.pos_cursor,
+            )
+        torch.cuda.synchronize()
+        text = self.tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
+        return text, (time.perf_counter() - t0) * 1000.0

@@ -1,0 +1,5623 @@
+{
+  "stage": "stage3_stage4_whitebox_hybrid_kv",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "torch_version": "2.14.0+cu130",
+  "model": "/data/models/Qwen3.5-4B",
+  "model_tag": "Qwen3.5-4B",
+  "part1_numerical_equivalence": {
+    "bfloat16": {
+      "dtype": "bfloat16",
+      "num_frames": 4,
+      "total_tokens": 752,
+      "position_ids_max_diff": 0,
+      "position_ids_exact": true,
+      "hidden_max_abs_diff": 0.5625,
+      "hidden_mean_abs_diff": 0.082617,
+      "hidden_cosine_sim": 0.9992816,
+      "action_logits_max_abs_diff": 0.226729,
+      "top1_action_match": true,
+      "top5_inc": [
+        "Wait",
+        "Click",
+        "Scroll",
+        "Enter",
+        "Right"
+      ],
+      "top5_full": [
+        "Wait",
+        "Click",
+        "Scroll",
+        "Enter",
+        "Right"
+      ]
+    },
+    "float32": {
+      "dtype": "float32",
+      "num_frames": 4,
+      "total_tokens": 752,
+      "position_ids_max_diff": 0,
+      "position_ids_exact": true,
+      "hidden_max_abs_diff": 7.8e-05,
+      "hidden_mean_abs_diff": 1.2e-05,
+      "hidden_cosine_sim": 0.9999999,
+      "action_logits_max_abs_diff": 2.4e-05,
+      "top1_action_match": true,
+      "top5_inc": [
+        "Wait",
+        "Click",
+        "Scroll",
+        "Right",
+        "Enter"
+      ],
+      "top5_full": [
+        "Wait",
+        "Click",
+        "Scroll",
+        "Right",
+        "Enter"
+      ]
+    }
+  },
+  "part2_60frame_scaling": {
+    "summary": {
+      "model_tag": "Qwen3.5-4B",
+      "num_linear_layers": 24,
+      "num_full_layers": 8,
+      "num_frames": 60,
+      "final_seq_len": 14899,
+      "hybrid_early_p50_ms": 83.89,
+      "hybrid_late_p50_ms": 86.19,
+      "hybrid_all_p50_ms": 84.96,
+      "hybrid_steady_hz": 11.77,
+      "hybrid_late_hz": 11.6,
+      "hybrid_peak_vram_mb": 9566.6,
+      "deltanet_mem_f1_mb": 49.5,
+      "deltanet_mem_f60_mb": 49.5,
+      "full_attn_kv_f1_mb": 12.281,
+      "full_attn_kv_f60_mb": 465.594,
+      "kv_mb_per_frame": 7.683,
+      "deltanet_norm_f1": 8.022,
+      "deltanet_norm_f60": 8.527,
+      "hidden_cos_f60_to_f1": 0.63019,
+      "stateless_at_frame": 20,
+      "stateless_last_ms": 649.67,
+      "hybrid_at_same_frame_ms": 84.65,
+      "speedup_vs_stateless_at_frame": 7.67,
+      "single_frame_p50_ms": 83.65
+    },
+    "hybrid_frames": [
+      {
+        "frame_idx": 1,
+        "seq_len": 393,
+        "pos_cursor": 193,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": null,
+        "vis_max_patch_l2": null,
+        "hidden_l2_norm": 159.75,
+        "hidden_cos_prev": null,
+        "hidden_cos_first": 1.0,
+        "deltanet_state_norm": 8.022,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 12.281,
+        "top_action": "Click",
+        "top_action_prob": 0.9937,
+        "top2_margin": 0.9875,
+        "action_entropy_norm": 0.0153,
+        "wait_prob": 0.0062,
+        "wait_margin": -5.0817,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.6,
+        "prefill_ms": 74.38,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.98,
+        "vram_alloc_mb": 8846.2
+      },
+      {
+        "frame_idx": 2,
+        "seq_len": 638,
+        "pos_cursor": 238,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.77211,
+        "vis_max_patch_l2": 15.073,
+        "hidden_l2_norm": 151.852,
+        "hidden_cos_prev": 0.73601,
+        "hidden_cos_first": 0.73601,
+        "deltanet_state_norm": 8.03,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 19.938,
+        "top_action": "Click",
+        "top_action_prob": 0.8362,
+        "top2_margin": 0.7485,
+        "action_entropy_norm": 0.2317,
+        "wait_prob": 0.0877,
+        "wait_margin": -2.2547,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.28,
+        "prefill_ms": 73.15,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.43,
+        "vram_alloc_mb": 8857.2
+      },
+      {
+        "frame_idx": 3,
+        "seq_len": 883,
+        "pos_cursor": 283,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.7706,
+        "vis_max_patch_l2": 14.9705,
+        "hidden_l2_norm": 151.949,
+        "hidden_cos_prev": 0.94532,
+        "hidden_cos_first": 0.75412,
+        "deltanet_state_norm": 8.082,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 27.594,
+        "top_action": "Click",
+        "top_action_prob": 0.9637,
+        "top2_margin": 0.9437,
+        "action_entropy_norm": 0.0727,
+        "wait_prob": 0.02,
+        "wait_margin": -3.8749,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.17,
+        "prefill_ms": 72.72,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 83.89,
+        "vram_alloc_mb": 8863.7
+      },
+      {
+        "frame_idx": 4,
+        "seq_len": 1128,
+        "pos_cursor": 328,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.75461,
+        "vis_max_patch_l2": 15.1885,
+        "hidden_l2_norm": 153.495,
+        "hidden_cos_prev": 0.99168,
+        "hidden_cos_first": 0.75194,
+        "deltanet_state_norm": 8.101,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 35.25,
+        "top_action": "Click",
+        "top_action_prob": 0.9809,
+        "top2_margin": 0.9688,
+        "action_entropy_norm": 0.0433,
+        "wait_prob": 0.0121,
+        "wait_margin": -4.3954,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.21,
+        "prefill_ms": 72.34,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 83.55,
+        "vram_alloc_mb": 8870.7
+      },
+      {
+        "frame_idx": 5,
+        "seq_len": 1373,
+        "pos_cursor": 373,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 153.413,
+        "hidden_cos_prev": 0.9902,
+        "hidden_cos_first": 0.75129,
+        "deltanet_state_norm": 8.059,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 42.906,
+        "top_action": "Click",
+        "top_action_prob": 0.9629,
+        "top2_margin": 0.9428,
+        "action_entropy_norm": 0.073,
+        "wait_prob": 0.0201,
+        "wait_margin": -3.8675,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.12,
+        "prefill_ms": 72.68,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 83.8,
+        "vram_alloc_mb": 8877.9
+      },
+      {
+        "frame_idx": 6,
+        "seq_len": 1618,
+        "pos_cursor": 418,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.70069,
+        "vis_max_patch_l2": 13.9524,
+        "hidden_l2_norm": 142.453,
+        "hidden_cos_prev": 0.94892,
+        "hidden_cos_first": 0.70446,
+        "deltanet_state_norm": 8.064,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 50.562,
+        "top_action": "Click",
+        "top_action_prob": 0.6959,
+        "top2_margin": 0.3957,
+        "action_entropy_norm": 0.2486,
+        "wait_prob": 0.3002,
+        "wait_margin": -0.8408,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.16,
+        "prefill_ms": 72.66,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 83.82,
+        "vram_alloc_mb": 8886.0
+      },
+      {
+        "frame_idx": 7,
+        "seq_len": 1863,
+        "pos_cursor": 463,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.75187,
+        "vis_max_patch_l2": 12.7921,
+        "hidden_l2_norm": 142.238,
+        "hidden_cos_prev": 0.99473,
+        "hidden_cos_first": 0.69762,
+        "deltanet_state_norm": 8.106,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 58.219,
+        "top_action": "Click",
+        "top_action_prob": 0.6955,
+        "top2_margin": 0.4,
+        "action_entropy_norm": 0.2563,
+        "wait_prob": 0.2955,
+        "wait_margin": -0.856,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.13,
+        "prefill_ms": 72.48,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 83.61,
+        "vram_alloc_mb": 8894.1
+      },
+      {
+        "frame_idx": 8,
+        "seq_len": 2108,
+        "pos_cursor": 508,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.75234,
+        "vis_max_patch_l2": 12.9871,
+        "hidden_l2_norm": 142.436,
+        "hidden_cos_prev": 0.99751,
+        "hidden_cos_first": 0.69691,
+        "deltanet_state_norm": 8.137,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 65.875,
+        "top_action": "Click",
+        "top_action_prob": 0.6344,
+        "top2_margin": 0.2733,
+        "action_entropy_norm": 0.2658,
+        "wait_prob": 0.3612,
+        "wait_margin": -0.5634,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.16,
+        "prefill_ms": 72.89,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.05,
+        "vram_alloc_mb": 8900.3
+      },
+      {
+        "frame_idx": 9,
+        "seq_len": 2353,
+        "pos_cursor": 553,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.69297,
+        "vis_max_patch_l2": 13.024,
+        "hidden_l2_norm": 147.483,
+        "hidden_cos_prev": 0.99112,
+        "hidden_cos_first": 0.72191,
+        "deltanet_state_norm": 8.162,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 73.531,
+        "top_action": "Click",
+        "top_action_prob": 0.8524,
+        "top2_margin": 0.7092,
+        "action_entropy_norm": 0.1713,
+        "wait_prob": 0.1432,
+        "wait_margin": -1.7836,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.2,
+        "prefill_ms": 72.9,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.1,
+        "vram_alloc_mb": 8907.4
+      },
+      {
+        "frame_idx": 10,
+        "seq_len": 2599,
+        "pos_cursor": 599,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 140.236,
+        "hidden_cos_prev": 0.98224,
+        "hidden_cos_first": 0.68253,
+        "deltanet_state_norm": 8.15,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 81.219,
+        "top_action": "Wait",
+        "top_action_prob": 0.5509,
+        "top2_margin": 0.1126,
+        "action_entropy_norm": 0.2885,
+        "wait_prob": 0.5509,
+        "wait_margin": 0.2287,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.16,
+        "prefill_ms": 78.13,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 89.29,
+        "vram_alloc_mb": 8916.4
+      },
+      {
+        "frame_idx": 11,
+        "seq_len": 2845,
+        "pos_cursor": 645,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.68505,
+        "vis_max_patch_l2": 13.1709,
+        "hidden_l2_norm": 144.449,
+        "hidden_cos_prev": 0.98039,
+        "hidden_cos_first": 0.69923,
+        "deltanet_state_norm": 8.184,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 88.906,
+        "top_action": "Click",
+        "top_action_prob": 0.8546,
+        "top2_margin": 0.7103,
+        "action_entropy_norm": 0.1643,
+        "wait_prob": 0.1443,
+        "wait_margin": -1.7784,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.47,
+        "prefill_ms": 73.49,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.96,
+        "vram_alloc_mb": 8923.7
+      },
+      {
+        "frame_idx": 12,
+        "seq_len": 3091,
+        "pos_cursor": 691,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.75229,
+        "vis_max_patch_l2": 13.7303,
+        "hidden_l2_norm": 143.762,
+        "hidden_cos_prev": 0.99245,
+        "hidden_cos_first": 0.69619,
+        "deltanet_state_norm": 8.205,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 96.594,
+        "top_action": "Click",
+        "top_action_prob": 0.6919,
+        "top2_margin": 0.3869,
+        "action_entropy_norm": 0.2481,
+        "wait_prob": 0.305,
+        "wait_margin": -0.8192,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.19,
+        "prefill_ms": 73.04,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.23,
+        "vram_alloc_mb": 8931.7
+      },
+      {
+        "frame_idx": 13,
+        "seq_len": 3337,
+        "pos_cursor": 737,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.73099,
+        "vis_max_patch_l2": 13.961,
+        "hidden_l2_norm": 146.569,
+        "hidden_cos_prev": 0.99585,
+        "hidden_cos_first": 0.70673,
+        "deltanet_state_norm": 8.206,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 104.281,
+        "top_action": "Click",
+        "top_action_prob": 0.8175,
+        "top2_margin": 0.6364,
+        "action_entropy_norm": 0.1889,
+        "wait_prob": 0.181,
+        "wait_margin": -1.5076,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.12,
+        "prefill_ms": 75.23,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.35,
+        "vram_alloc_mb": 8939.5
+      },
+      {
+        "frame_idx": 14,
+        "seq_len": 3583,
+        "pos_cursor": 783,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.77784,
+        "vis_max_patch_l2": 13.2906,
+        "hidden_l2_norm": 146.597,
+        "hidden_cos_prev": 0.99801,
+        "hidden_cos_first": 0.70252,
+        "deltanet_state_norm": 8.22,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 111.969,
+        "top_action": "Click",
+        "top_action_prob": 0.8117,
+        "top2_margin": 0.6258,
+        "action_entropy_norm": 0.1938,
+        "wait_prob": 0.186,
+        "wait_margin": -1.4736,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.33,
+        "prefill_ms": 72.81,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.14,
+        "vram_alloc_mb": 8945.9
+      },
+      {
+        "frame_idx": 15,
+        "seq_len": 3829,
+        "pos_cursor": 829,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 138.758,
+        "hidden_cos_prev": 0.98007,
+        "hidden_cos_first": 0.65854,
+        "deltanet_state_norm": 8.222,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 119.656,
+        "top_action": "Wait",
+        "top_action_prob": 0.6836,
+        "top2_margin": 0.3699,
+        "action_entropy_norm": 0.2494,
+        "wait_prob": 0.6836,
+        "wait_margin": 0.7788,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.44,
+        "prefill_ms": 73.66,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.1,
+        "vram_alloc_mb": 8955.1
+      },
+      {
+        "frame_idx": 16,
+        "seq_len": 4075,
+        "pos_cursor": 875,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.68014,
+        "vis_max_patch_l2": 13.1866,
+        "hidden_l2_norm": 143.448,
+        "hidden_cos_prev": 0.98113,
+        "hidden_cos_first": 0.69067,
+        "deltanet_state_norm": 8.261,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 127.344,
+        "top_action": "Click",
+        "top_action_prob": 0.8486,
+        "top2_margin": 0.6981,
+        "action_entropy_norm": 0.168,
+        "wait_prob": 0.1505,
+        "wait_margin": -1.7298,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.37,
+        "prefill_ms": 72.94,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.31,
+        "vram_alloc_mb": 8961.4
+      },
+      {
+        "frame_idx": 17,
+        "seq_len": 4321,
+        "pos_cursor": 921,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.77359,
+        "vis_max_patch_l2": 13.4134,
+        "hidden_l2_norm": 145.101,
+        "hidden_cos_prev": 0.99582,
+        "hidden_cos_first": 0.6965,
+        "deltanet_state_norm": 8.283,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 135.031,
+        "top_action": "Click",
+        "top_action_prob": 0.8011,
+        "top2_margin": 0.6045,
+        "action_entropy_norm": 0.1995,
+        "wait_prob": 0.1966,
+        "wait_margin": -1.4047,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.14,
+        "prefill_ms": 73.24,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.38,
+        "vram_alloc_mb": 8968.9
+      },
+      {
+        "frame_idx": 18,
+        "seq_len": 4567,
+        "pos_cursor": 967,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.76626,
+        "vis_max_patch_l2": 14.248,
+        "hidden_l2_norm": 144.297,
+        "hidden_cos_prev": 0.9979,
+        "hidden_cos_first": 0.69254,
+        "deltanet_state_norm": 8.302,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 142.719,
+        "top_action": "Click",
+        "top_action_prob": 0.7422,
+        "top2_margin": 0.4874,
+        "action_entropy_norm": 0.2292,
+        "wait_prob": 0.2548,
+        "wait_margin": -1.0693,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.38,
+        "prefill_ms": 73.22,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.6,
+        "vram_alloc_mb": 8976.3
+      },
+      {
+        "frame_idx": 19,
+        "seq_len": 4813,
+        "pos_cursor": 1013,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.77063,
+        "vis_max_patch_l2": 14.0273,
+        "hidden_l2_norm": 145.374,
+        "hidden_cos_prev": 0.9977,
+        "hidden_cos_first": 0.69771,
+        "deltanet_state_norm": 8.32,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 150.406,
+        "top_action": "Click",
+        "top_action_prob": 0.8042,
+        "top2_margin": 0.616,
+        "action_entropy_norm": 0.2056,
+        "wait_prob": 0.1882,
+        "wait_margin": -1.4525,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.36,
+        "prefill_ms": 73.29,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.65,
+        "vram_alloc_mb": 8984.3
+      },
+      {
+        "frame_idx": 20,
+        "seq_len": 5059,
+        "pos_cursor": 1059,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 139.121,
+        "hidden_cos_prev": 0.98143,
+        "hidden_cos_first": 0.65986,
+        "deltanet_state_norm": 8.342,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 158.094,
+        "top_action": "Wait",
+        "top_action_prob": 0.8162,
+        "top2_margin": 0.6361,
+        "action_entropy_norm": 0.1932,
+        "wait_prob": 0.8162,
+        "wait_margin": 1.511,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.25,
+        "prefill_ms": 73.4,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.65,
+        "vram_alloc_mb": 8993.2
+      },
+      {
+        "frame_idx": 21,
+        "seq_len": 5305,
+        "pos_cursor": 1105,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.70729,
+        "vis_max_patch_l2": 13.5325,
+        "hidden_l2_norm": 145.637,
+        "hidden_cos_prev": 0.9649,
+        "hidden_cos_first": 0.69392,
+        "deltanet_state_norm": 8.327,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 165.781,
+        "top_action": "Click",
+        "top_action_prob": 0.9134,
+        "top2_margin": 0.8271,
+        "action_entropy_norm": 0.1158,
+        "wait_prob": 0.0863,
+        "wait_margin": -2.3591,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.14,
+        "prefill_ms": 73.32,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.46,
+        "vram_alloc_mb": 8999.7
+      },
+      {
+        "frame_idx": 22,
+        "seq_len": 5551,
+        "pos_cursor": 1151,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.7786,
+        "vis_max_patch_l2": 13.5172,
+        "hidden_l2_norm": 147.89,
+        "hidden_cos_prev": 0.99597,
+        "hidden_cos_first": 0.69754,
+        "deltanet_state_norm": 8.347,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 173.469,
+        "top_action": "Click",
+        "top_action_prob": 0.8907,
+        "top2_margin": 0.7818,
+        "action_entropy_norm": 0.1359,
+        "wait_prob": 0.1089,
+        "wait_margin": -2.1017,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.19,
+        "prefill_ms": 73.46,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.65,
+        "vram_alloc_mb": 9007.8
+      },
+      {
+        "frame_idx": 23,
+        "seq_len": 5797,
+        "pos_cursor": 1197,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.7175,
+        "vis_max_patch_l2": 13.5978,
+        "hidden_l2_norm": 151.099,
+        "hidden_cos_prev": 0.99373,
+        "hidden_cos_first": 0.71088,
+        "deltanet_state_norm": 8.348,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 181.156,
+        "top_action": "Click",
+        "top_action_prob": 0.9209,
+        "top2_margin": 0.8426,
+        "action_entropy_norm": 0.1097,
+        "wait_prob": 0.0783,
+        "wait_margin": -2.4646,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.15,
+        "prefill_ms": 73.23,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.38,
+        "vram_alloc_mb": 9015.0
+      },
+      {
+        "frame_idx": 24,
+        "seq_len": 6043,
+        "pos_cursor": 1243,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.79241,
+        "vis_max_patch_l2": 18.2752,
+        "hidden_l2_norm": 143.691,
+        "hidden_cos_prev": 0.98793,
+        "hidden_cos_first": 0.68654,
+        "deltanet_state_norm": 8.365,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 188.844,
+        "top_action": "Click",
+        "top_action_prob": 0.7943,
+        "top2_margin": 0.5891,
+        "action_entropy_norm": 0.1995,
+        "wait_prob": 0.2052,
+        "wait_margin": -1.3534,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.14,
+        "prefill_ms": 73.34,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.48,
+        "vram_alloc_mb": 9023.4
+      },
+      {
+        "frame_idx": 25,
+        "seq_len": 6289,
+        "pos_cursor": 1289,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 137.832,
+        "hidden_cos_prev": 0.97746,
+        "hidden_cos_first": 0.64529,
+        "deltanet_state_norm": 8.378,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 196.531,
+        "top_action": "Wait",
+        "top_action_prob": 0.8617,
+        "top2_margin": 0.7239,
+        "action_entropy_norm": 0.1581,
+        "wait_prob": 0.8617,
+        "wait_margin": 1.833,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.13,
+        "prefill_ms": 73.58,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.71,
+        "vram_alloc_mb": 9031.1
+      },
+      {
+        "frame_idx": 26,
+        "seq_len": 6535,
+        "pos_cursor": 1335,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.69379,
+        "vis_max_patch_l2": 15.0298,
+        "hidden_l2_norm": 146.618,
+        "hidden_cos_prev": 0.96075,
+        "hidden_cos_first": 0.69091,
+        "deltanet_state_norm": 8.376,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 204.219,
+        "top_action": "Click",
+        "top_action_prob": 0.926,
+        "top2_margin": 0.8522,
+        "action_entropy_norm": 0.1035,
+        "wait_prob": 0.0738,
+        "wait_margin": -2.5294,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.12,
+        "prefill_ms": 73.77,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.89,
+        "vram_alloc_mb": 9038.9
+      },
+      {
+        "frame_idx": 27,
+        "seq_len": 6781,
+        "pos_cursor": 1381,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.76919,
+        "vis_max_patch_l2": 14.1913,
+        "hidden_l2_norm": 145.76,
+        "hidden_cos_prev": 0.99402,
+        "hidden_cos_first": 0.68773,
+        "deltanet_state_norm": 8.382,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 211.906,
+        "top_action": "Click",
+        "top_action_prob": 0.8679,
+        "top2_margin": 0.7373,
+        "action_entropy_norm": 0.1556,
+        "wait_prob": 0.1306,
+        "wait_margin": -1.8941,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.15,
+        "prefill_ms": 73.76,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.91,
+        "vram_alloc_mb": 9045.8
+      },
+      {
+        "frame_idx": 28,
+        "seq_len": 7027,
+        "pos_cursor": 1427,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.75681,
+        "vis_max_patch_l2": 13.2325,
+        "hidden_l2_norm": 147.034,
+        "hidden_cos_prev": 0.99783,
+        "hidden_cos_first": 0.68718,
+        "deltanet_state_norm": 8.388,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 219.594,
+        "top_action": "Click",
+        "top_action_prob": 0.863,
+        "top2_margin": 0.7265,
+        "action_entropy_norm": 0.1573,
+        "wait_prob": 0.1364,
+        "wait_margin": -1.8445,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.11,
+        "prefill_ms": 73.52,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.63,
+        "vram_alloc_mb": 9054.7
+      },
+      {
+        "frame_idx": 29,
+        "seq_len": 7273,
+        "pos_cursor": 1473,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.74438,
+        "vis_max_patch_l2": 12.7117,
+        "hidden_l2_norm": 146.312,
+        "hidden_cos_prev": 0.99815,
+        "hidden_cos_first": 0.68714,
+        "deltanet_state_norm": 8.379,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 227.281,
+        "top_action": "Click",
+        "top_action_prob": 0.8845,
+        "top2_margin": 0.7701,
+        "action_entropy_norm": 0.1418,
+        "wait_prob": 0.1144,
+        "wait_margin": -2.0451,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.17,
+        "prefill_ms": 73.78,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.95,
+        "vram_alloc_mb": 9061.2
+      },
+      {
+        "frame_idx": 30,
+        "seq_len": 7519,
+        "pos_cursor": 1519,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 138.575,
+        "hidden_cos_prev": 0.97106,
+        "hidden_cos_first": 0.64234,
+        "deltanet_state_norm": 8.393,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 234.969,
+        "top_action": "Wait",
+        "top_action_prob": 0.8857,
+        "top2_margin": 0.7725,
+        "action_entropy_norm": 0.1408,
+        "wait_prob": 0.8857,
+        "wait_margin": 2.0567,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.13,
+        "prefill_ms": 73.93,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.06,
+        "vram_alloc_mb": 9069.3
+      },
+      {
+        "frame_idx": 31,
+        "seq_len": 7765,
+        "pos_cursor": 1565,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.66412,
+        "vis_max_patch_l2": 13.4705,
+        "hidden_l2_norm": 144.697,
+        "hidden_cos_prev": 0.96986,
+        "hidden_cos_first": 0.6848,
+        "deltanet_state_norm": 8.404,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 242.656,
+        "top_action": "Click",
+        "top_action_prob": 0.9197,
+        "top2_margin": 0.8409,
+        "action_entropy_norm": 0.1118,
+        "wait_prob": 0.0788,
+        "wait_margin": -2.4567,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.16,
+        "prefill_ms": 73.55,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.71,
+        "vram_alloc_mb": 9076.7
+      },
+      {
+        "frame_idx": 32,
+        "seq_len": 8011,
+        "pos_cursor": 1611,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.7689,
+        "vis_max_patch_l2": 13.4822,
+        "hidden_l2_norm": 144.19,
+        "hidden_cos_prev": 0.99509,
+        "hidden_cos_first": 0.67587,
+        "deltanet_state_norm": 8.415,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 250.344,
+        "top_action": "Click",
+        "top_action_prob": 0.8479,
+        "top2_margin": 0.6964,
+        "action_entropy_norm": 0.1677,
+        "wait_prob": 0.1515,
+        "wait_margin": -1.7219,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.12,
+        "prefill_ms": 73.64,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.76,
+        "vram_alloc_mb": 9085.0
+      },
+      {
+        "frame_idx": 33,
+        "seq_len": 8257,
+        "pos_cursor": 1657,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.75153,
+        "vis_max_patch_l2": 12.643,
+        "hidden_l2_norm": 145.737,
+        "hidden_cos_prev": 0.9974,
+        "hidden_cos_first": 0.68792,
+        "deltanet_state_norm": 8.41,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 258.031,
+        "top_action": "Click",
+        "top_action_prob": 0.8819,
+        "top2_margin": 0.7642,
+        "action_entropy_norm": 0.1429,
+        "wait_prob": 0.1177,
+        "wait_margin": -2.0143,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.15,
+        "prefill_ms": 73.77,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.92,
+        "vram_alloc_mb": 9091.9
+      },
+      {
+        "frame_idx": 34,
+        "seq_len": 8503,
+        "pos_cursor": 1703,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.74855,
+        "vis_max_patch_l2": 14.5567,
+        "hidden_l2_norm": 142.986,
+        "hidden_cos_prev": 0.99544,
+        "hidden_cos_first": 0.67535,
+        "deltanet_state_norm": 8.422,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 265.719,
+        "top_action": "Click",
+        "top_action_prob": 0.8302,
+        "top2_margin": 0.6606,
+        "action_entropy_norm": 0.178,
+        "wait_prob": 0.1697,
+        "wait_margin": -1.5879,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.14,
+        "prefill_ms": 74.32,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.46,
+        "vram_alloc_mb": 9100.3
+      },
+      {
+        "frame_idx": 35,
+        "seq_len": 8749,
+        "pos_cursor": 1749,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 138.693,
+        "hidden_cos_prev": 0.97492,
+        "hidden_cos_first": 0.6352,
+        "deltanet_state_norm": 8.439,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 273.406,
+        "top_action": "Wait",
+        "top_action_prob": 0.9307,
+        "top2_margin": 0.8615,
+        "action_entropy_norm": 0.0985,
+        "wait_prob": 0.9307,
+        "wait_margin": 2.5989,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.13,
+        "prefill_ms": 76.85,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 87.98,
+        "vram_alloc_mb": 9107.3
+      },
+      {
+        "frame_idx": 36,
+        "seq_len": 8995,
+        "pos_cursor": 1795,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.72285,
+        "vis_max_patch_l2": 14.6077,
+        "hidden_l2_norm": 149.324,
+        "hidden_cos_prev": 0.93572,
+        "hidden_cos_first": 0.69355,
+        "deltanet_state_norm": 8.435,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 281.094,
+        "top_action": "Click",
+        "top_action_prob": 0.969,
+        "top2_margin": 0.9379,
+        "action_entropy_norm": 0.0541,
+        "wait_prob": 0.031,
+        "wait_margin": -3.4418,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.13,
+        "prefill_ms": 73.73,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.86,
+        "vram_alloc_mb": 9115.0
+      },
+      {
+        "frame_idx": 37,
+        "seq_len": 9241,
+        "pos_cursor": 1841,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.71001,
+        "vis_max_patch_l2": 13.4336,
+        "hidden_l2_norm": 150.58,
+        "hidden_cos_prev": 0.98978,
+        "hidden_cos_first": 0.68995,
+        "deltanet_state_norm": 8.423,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 288.781,
+        "top_action": "Click",
+        "top_action_prob": 0.9654,
+        "top2_margin": 0.931,
+        "action_entropy_norm": 0.0593,
+        "wait_prob": 0.0344,
+        "wait_margin": -3.3354,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.15,
+        "prefill_ms": 73.9,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.05,
+        "vram_alloc_mb": 9122.7
+      },
+      {
+        "frame_idx": 38,
+        "seq_len": 9487,
+        "pos_cursor": 1887,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.68492,
+        "vis_max_patch_l2": 14.0,
+        "hidden_l2_norm": 147.421,
+        "hidden_cos_prev": 0.99082,
+        "hidden_cos_first": 0.68966,
+        "deltanet_state_norm": 8.433,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 296.469,
+        "top_action": "Click",
+        "top_action_prob": 0.8587,
+        "top2_margin": 0.7183,
+        "action_entropy_norm": 0.1611,
+        "wait_prob": 0.1404,
+        "wait_margin": -1.8109,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.16,
+        "prefill_ms": 74.66,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.82,
+        "vram_alloc_mb": 9130.4
+      },
+      {
+        "frame_idx": 39,
+        "seq_len": 9733,
+        "pos_cursor": 1933,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.76492,
+        "vis_max_patch_l2": 12.5567,
+        "hidden_l2_norm": 144.46,
+        "hidden_cos_prev": 0.99679,
+        "hidden_cos_first": 0.67823,
+        "deltanet_state_norm": 8.42,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 304.156,
+        "top_action": "Click",
+        "top_action_prob": 0.8247,
+        "top2_margin": 0.6504,
+        "action_entropy_norm": 0.1834,
+        "wait_prob": 0.1743,
+        "wait_margin": -1.5541,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.16,
+        "prefill_ms": 74.29,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.45,
+        "vram_alloc_mb": 9143.0
+      },
+      {
+        "frame_idx": 40,
+        "seq_len": 9979,
+        "pos_cursor": 1979,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 140.717,
+        "hidden_cos_prev": 0.9721,
+        "hidden_cos_first": 0.63665,
+        "deltanet_state_norm": 8.432,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 311.844,
+        "top_action": "Wait",
+        "top_action_prob": 0.9649,
+        "top2_margin": 0.93,
+        "action_entropy_norm": 0.0601,
+        "wait_prob": 0.9649,
+        "wait_margin": 3.3219,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.17,
+        "prefill_ms": 73.47,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 84.64,
+        "vram_alloc_mb": 9148.8
+      },
+      {
+        "frame_idx": 41,
+        "seq_len": 10225,
+        "pos_cursor": 2025,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.69807,
+        "vis_max_patch_l2": 13.3989,
+        "hidden_l2_norm": 146.808,
+        "hidden_cos_prev": 0.95094,
+        "hidden_cos_first": 0.68404,
+        "deltanet_state_norm": 8.436,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 319.531,
+        "top_action": "Click",
+        "top_action_prob": 0.9464,
+        "top2_margin": 0.8941,
+        "action_entropy_norm": 0.0841,
+        "wait_prob": 0.0522,
+        "wait_margin": -2.8966,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.17,
+        "prefill_ms": 74.39,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.56,
+        "vram_alloc_mb": 9153.6
+      },
+      {
+        "frame_idx": 42,
+        "seq_len": 10471,
+        "pos_cursor": 2071,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.76649,
+        "vis_max_patch_l2": 13.1604,
+        "hidden_l2_norm": 148.197,
+        "hidden_cos_prev": 0.99634,
+        "hidden_cos_first": 0.6826,
+        "deltanet_state_norm": 8.444,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 327.219,
+        "top_action": "Click",
+        "top_action_prob": 0.9308,
+        "top2_margin": 0.8627,
+        "action_entropy_norm": 0.1004,
+        "wait_prob": 0.0681,
+        "wait_margin": -2.6154,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.12,
+        "prefill_ms": 74.08,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.2,
+        "vram_alloc_mb": 9161.1
+      },
+      {
+        "frame_idx": 43,
+        "seq_len": 10717,
+        "pos_cursor": 2117,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.74968,
+        "vis_max_patch_l2": 13.6112,
+        "hidden_l2_norm": 148.545,
+        "hidden_cos_prev": 0.99782,
+        "hidden_cos_first": 0.6832,
+        "deltanet_state_norm": 8.443,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 334.906,
+        "top_action": "Click",
+        "top_action_prob": 0.9419,
+        "top2_margin": 0.8845,
+        "action_entropy_norm": 0.0882,
+        "wait_prob": 0.0573,
+        "wait_margin": -2.7992,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.12,
+        "prefill_ms": 75.05,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.17,
+        "vram_alloc_mb": 9168.9
+      },
+      {
+        "frame_idx": 44,
+        "seq_len": 10963,
+        "pos_cursor": 2163,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.74281,
+        "vis_max_patch_l2": 13.5024,
+        "hidden_l2_norm": 138.91,
+        "hidden_cos_prev": 0.97851,
+        "hidden_cos_first": 0.65428,
+        "deltanet_state_norm": 8.455,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 342.594,
+        "top_action": "Click",
+        "top_action_prob": 0.741,
+        "top2_margin": 0.4821,
+        "action_entropy_norm": 0.2234,
+        "wait_prob": 0.2589,
+        "wait_margin": -1.0515,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.36,
+        "prefill_ms": 73.88,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.24,
+        "vram_alloc_mb": 9177.7
+      },
+      {
+        "frame_idx": 45,
+        "seq_len": 11209,
+        "pos_cursor": 2209,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 138.257,
+        "hidden_cos_prev": 0.97945,
+        "hidden_cos_first": 0.6213,
+        "deltanet_state_norm": 8.449,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 350.281,
+        "top_action": "Wait",
+        "top_action_prob": 0.9544,
+        "top2_margin": 0.9089,
+        "action_entropy_norm": 0.0725,
+        "wait_prob": 0.9544,
+        "wait_margin": 3.0431,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.39,
+        "prefill_ms": 73.82,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.21,
+        "vram_alloc_mb": 9184.5
+      },
+      {
+        "frame_idx": 46,
+        "seq_len": 11455,
+        "pos_cursor": 2255,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.68084,
+        "vis_max_patch_l2": 15.1869,
+        "hidden_l2_norm": 148.811,
+        "hidden_cos_prev": 0.92918,
+        "hidden_cos_first": 0.68759,
+        "deltanet_state_norm": 8.475,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 357.969,
+        "top_action": "Click",
+        "top_action_prob": 0.9741,
+        "top2_margin": 0.9482,
+        "action_entropy_norm": 0.047,
+        "wait_prob": 0.0259,
+        "wait_margin": -3.6276,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 12.51,
+        "prefill_ms": 73.72,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.23,
+        "vram_alloc_mb": 9191.9
+      },
+      {
+        "frame_idx": 47,
+        "seq_len": 11701,
+        "pos_cursor": 2301,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.75697,
+        "vis_max_patch_l2": 15.6243,
+        "hidden_l2_norm": 150.645,
+        "hidden_cos_prev": 0.99044,
+        "hidden_cos_first": 0.69001,
+        "deltanet_state_norm": 8.467,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 365.656,
+        "top_action": "Click",
+        "top_action_prob": 0.9597,
+        "top2_margin": 0.9197,
+        "action_entropy_norm": 0.0663,
+        "wait_prob": 0.0401,
+        "wait_margin": -3.1759,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.76,
+        "prefill_ms": 73.93,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.69,
+        "vram_alloc_mb": 9199.6
+      },
+      {
+        "frame_idx": 48,
+        "seq_len": 11947,
+        "pos_cursor": 2347,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.76313,
+        "vis_max_patch_l2": 13.5641,
+        "hidden_l2_norm": 145.993,
+        "hidden_cos_prev": 0.99152,
+        "hidden_cos_first": 0.67242,
+        "deltanet_state_norm": 8.48,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 373.344,
+        "top_action": "Click",
+        "top_action_prob": 0.88,
+        "top2_margin": 0.7599,
+        "action_entropy_norm": 0.1433,
+        "wait_prob": 0.12,
+        "wait_margin": -1.9923,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.42,
+        "prefill_ms": 75.2,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.62,
+        "vram_alloc_mb": 9207.6
+      },
+      {
+        "frame_idx": 49,
+        "seq_len": 12193,
+        "pos_cursor": 2393,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.71855,
+        "vis_max_patch_l2": 13.6269,
+        "hidden_l2_norm": 146.503,
+        "hidden_cos_prev": 0.99313,
+        "hidden_cos_first": 0.68145,
+        "deltanet_state_norm": 8.477,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 381.031,
+        "top_action": "Click",
+        "top_action_prob": 0.9117,
+        "top2_margin": 0.8237,
+        "action_entropy_norm": 0.1173,
+        "wait_prob": 0.088,
+        "wait_margin": -2.3383,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.64,
+        "prefill_ms": 74.53,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.17,
+        "vram_alloc_mb": 9215.1
+      },
+      {
+        "frame_idx": 50,
+        "seq_len": 12439,
+        "pos_cursor": 2439,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 139.165,
+        "hidden_cos_prev": 0.95664,
+        "hidden_cos_first": 0.62488,
+        "deltanet_state_norm": 8.495,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 388.719,
+        "top_action": "Wait",
+        "top_action_prob": 0.9569,
+        "top2_margin": 0.914,
+        "action_entropy_norm": 0.07,
+        "wait_prob": 0.9569,
+        "wait_margin": 3.1053,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.38,
+        "prefill_ms": 75.31,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.69,
+        "vram_alloc_mb": 9222.6
+      },
+      {
+        "frame_idx": 51,
+        "seq_len": 12685,
+        "pos_cursor": 2485,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.72057,
+        "vis_max_patch_l2": 12.4966,
+        "hidden_l2_norm": 148.205,
+        "hidden_cos_prev": 0.94212,
+        "hidden_cos_first": 0.68494,
+        "deltanet_state_norm": 8.471,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 396.406,
+        "top_action": "Click",
+        "top_action_prob": 0.9681,
+        "top2_margin": 0.9366,
+        "action_entropy_norm": 0.0561,
+        "wait_prob": 0.0315,
+        "wait_margin": -3.4253,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.5,
+        "prefill_ms": 74.52,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.02,
+        "vram_alloc_mb": 9230.3
+      },
+      {
+        "frame_idx": 52,
+        "seq_len": 12931,
+        "pos_cursor": 2531,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.68853,
+        "vis_max_patch_l2": 14.2499,
+        "hidden_l2_norm": 151.307,
+        "hidden_cos_prev": 0.99476,
+        "hidden_cos_first": 0.69291,
+        "deltanet_state_norm": 8.495,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 404.094,
+        "top_action": "Click",
+        "top_action_prob": 0.9741,
+        "top2_margin": 0.9485,
+        "action_entropy_norm": 0.0475,
+        "wait_prob": 0.0256,
+        "wait_margin": -3.6403,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 12.84,
+        "prefill_ms": 75.28,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 88.12,
+        "vram_alloc_mb": 9238.5
+      },
+      {
+        "frame_idx": 53,
+        "seq_len": 13177,
+        "pos_cursor": 2577,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.77906,
+        "vis_max_patch_l2": 13.2085,
+        "hidden_l2_norm": 148.834,
+        "hidden_cos_prev": 0.9951,
+        "hidden_cos_first": 0.68663,
+        "deltanet_state_norm": 8.502,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 411.781,
+        "top_action": "Click",
+        "top_action_prob": 0.9485,
+        "top2_margin": 0.8975,
+        "action_entropy_norm": 0.0804,
+        "wait_prob": 0.051,
+        "wait_margin": -2.9237,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.45,
+        "prefill_ms": 74.34,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.79,
+        "vram_alloc_mb": 9245.9
+      },
+      {
+        "frame_idx": 54,
+        "seq_len": 13423,
+        "pos_cursor": 2623,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.7477,
+        "vis_max_patch_l2": 12.5807,
+        "hidden_l2_norm": 144.376,
+        "hidden_cos_prev": 0.99272,
+        "hidden_cos_first": 0.66726,
+        "deltanet_state_norm": 8.506,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 419.469,
+        "top_action": "Click",
+        "top_action_prob": 0.8525,
+        "top2_margin": 0.7054,
+        "action_entropy_norm": 0.164,
+        "wait_prob": 0.1472,
+        "wait_margin": -1.7566,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.44,
+        "prefill_ms": 74.75,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.19,
+        "vram_alloc_mb": 9253.4
+      },
+      {
+        "frame_idx": 55,
+        "seq_len": 13669,
+        "pos_cursor": 2669,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 139.375,
+        "hidden_cos_prev": 0.97037,
+        "hidden_cos_first": 0.62447,
+        "deltanet_state_norm": 8.513,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 427.156,
+        "top_action": "Wait",
+        "top_action_prob": 0.9574,
+        "top2_margin": 0.9148,
+        "action_entropy_norm": 0.0691,
+        "wait_prob": 0.9574,
+        "wait_margin": 3.1143,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.37,
+        "prefill_ms": 74.47,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.84,
+        "vram_alloc_mb": 9261.0
+      },
+      {
+        "frame_idx": 56,
+        "seq_len": 13915,
+        "pos_cursor": 2715,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.68454,
+        "vis_max_patch_l2": 13.1234,
+        "hidden_l2_norm": 145.795,
+        "hidden_cos_prev": 0.95658,
+        "hidden_cos_first": 0.67508,
+        "deltanet_state_norm": 8.501,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 434.844,
+        "top_action": "Click",
+        "top_action_prob": 0.9431,
+        "top2_margin": 0.8863,
+        "action_entropy_norm": 0.0855,
+        "wait_prob": 0.0568,
+        "wait_margin": -2.8099,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.5,
+        "prefill_ms": 74.77,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.27,
+        "vram_alloc_mb": 9269.4
+      },
+      {
+        "frame_idx": 57,
+        "seq_len": 14161,
+        "pos_cursor": 2761,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.738,
+        "vis_max_patch_l2": 13.244,
+        "hidden_l2_norm": 152.317,
+        "hidden_cos_prev": 0.98511,
+        "hidden_cos_first": 0.69293,
+        "deltanet_state_norm": 8.505,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 442.531,
+        "top_action": "Click",
+        "top_action_prob": 0.9847,
+        "top2_margin": 0.9696,
+        "action_entropy_norm": 0.0311,
+        "wait_prob": 0.0151,
+        "wait_margin": -4.1744,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.4,
+        "prefill_ms": 74.42,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 85.82,
+        "vram_alloc_mb": 9276.8
+      },
+      {
+        "frame_idx": 58,
+        "seq_len": 14407,
+        "pos_cursor": 2807,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.74781,
+        "vis_max_patch_l2": 12.8932,
+        "hidden_l2_norm": 149.978,
+        "hidden_cos_prev": 0.99449,
+        "hidden_cos_first": 0.68134,
+        "deltanet_state_norm": 8.503,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 450.219,
+        "top_action": "Click",
+        "top_action_prob": 0.9614,
+        "top2_margin": 0.9229,
+        "action_entropy_norm": 0.0638,
+        "wait_prob": 0.0385,
+        "wait_margin": -3.2171,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.43,
+        "prefill_ms": 74.9,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.33,
+        "vram_alloc_mb": 9284.1
+      },
+      {
+        "frame_idx": 59,
+        "seq_len": 14653,
+        "pos_cursor": 2853,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 0.69352,
+        "vis_max_patch_l2": 12.8869,
+        "hidden_l2_norm": 152.697,
+        "hidden_cos_prev": 0.99291,
+        "hidden_cos_first": 0.69413,
+        "deltanet_state_norm": 8.52,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 457.906,
+        "top_action": "Click",
+        "top_action_prob": 0.9738,
+        "top2_margin": 0.9478,
+        "action_entropy_norm": 0.0478,
+        "wait_prob": 0.026,
+        "wait_margin": -3.6241,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.39,
+        "prefill_ms": 74.8,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.19,
+        "vram_alloc_mb": 9291.8
+      },
+      {
+        "frame_idx": 60,
+        "seq_len": 14899,
+        "pos_cursor": 2899,
+        "visual_tokens": 220,
+        "pixel_budget": 262144,
+        "vis_cos_sim": 1.0,
+        "vis_max_patch_l2": 0.0,
+        "hidden_l2_norm": 143.204,
+        "hidden_cos_prev": 0.92243,
+        "hidden_cos_first": 0.63019,
+        "deltanet_state_norm": 8.527,
+        "deltanet_mem_mb": 49.5,
+        "full_attn_kv_mb": 465.594,
+        "top_action": "Wait",
+        "top_action_prob": 0.9844,
+        "top2_margin": 0.9689,
+        "action_entropy_norm": 0.0314,
+        "wait_prob": 0.9844,
+        "wait_margin": 4.1492,
+        "coord_entropy_x": null,
+        "coord_entropy_y": null,
+        "coord_min_prob": null,
+        "early_exit_silent": false,
+        "triggered_inspect": false,
+        "inspect_reason": "",
+        "vit_ms": 11.41,
+        "prefill_ms": 75.19,
+        "decode_ms": 0.0,
+        "commit_ms": 0.0,
+        "total_ms": 86.6,
+        "vram_alloc_mb": 9300.4
+      }
+    ],
+    "single_frames": [
+      {
+        "frame_idx": 1,
+        "seq_len": 393,
+        "vit_ms": 12.67,
+        "prefill_ms": 78.62,
+        "total_ms": 91.29
+      },
+      {
+        "frame_idx": 2,
+        "seq_len": 393,
+        "vit_ms": 12.5,
+        "prefill_ms": 72.27,
+        "total_ms": 84.77
+      },
+      {
+        "frame_idx": 3,
+        "seq_len": 393,
+        "vit_ms": 11.55,
+        "prefill_ms": 74.84,
+        "total_ms": 86.39
+      },
+      {
+        "frame_idx": 4,
+        "seq_len": 393,
+        "vit_ms": 11.47,
+        "prefill_ms": 72.07,
+        "total_ms": 83.54
+      },
+      {
+        "frame_idx": 5,
+        "seq_len": 393,
+        "vit_ms": 11.35,
+        "prefill_ms": 72.3,
+        "total_ms": 83.65
+      },
+      {
+        "frame_idx": 6,
+        "seq_len": 393,
+        "vit_ms": 11.2,
+        "prefill_ms": 73.07,
+        "total_ms": 84.27
+      },
+      {
+        "frame_idx": 7,
+        "seq_len": 393,
+        "vit_ms": 11.3,
+        "prefill_ms": 72.55,
+        "total_ms": 83.85
+      },
+      {
+        "frame_idx": 8,
+        "seq_len": 393,
+        "vit_ms": 11.19,
+        "prefill_ms": 72.29,
+        "total_ms": 83.48
+      },
+      {
+        "frame_idx": 9,
+        "seq_len": 393,
+        "vit_ms": 15.05,
+        "prefill_ms": 72.12,
+        "total_ms": 87.17
+      },
+      {
+        "frame_idx": 10,
+        "seq_len": 394,
+        "vit_ms": 11.18,
+        "prefill_ms": 72.08,
+        "total_ms": 83.26
+      },
+      {
+        "frame_idx": 11,
+        "seq_len": 394,
+        "vit_ms": 11.19,
+        "prefill_ms": 71.73,
+        "total_ms": 82.92
+      },
+      {
+        "frame_idx": 12,
+        "seq_len": 394,
+        "vit_ms": 11.37,
+        "prefill_ms": 71.66,
+        "total_ms": 83.03
+      },
+      {
+        "frame_idx": 13,
+        "seq_len": 394,
+        "vit_ms": 11.38,
+        "prefill_ms": 71.82,
+        "total_ms": 83.2
+      },
+      {
+        "frame_idx": 14,
+        "seq_len": 394,
+        "vit_ms": 11.38,
+        "prefill_ms": 72.26,
+        "total_ms": 83.64
+      },
+      {
+        "frame_idx": 15,
+        "seq_len": 394,
+        "vit_ms": 12.59,
+        "prefill_ms": 72.15,
+        "total_ms": 84.74
+      },
+      {
+        "frame_idx": 16,
+        "seq_len": 394,
+        "vit_ms": 11.42,
+        "prefill_ms": 72.06,
+        "total_ms": 83.48
+      },
+      {
+        "frame_idx": 17,
+        "seq_len": 394,
+        "vit_ms": 11.16,
+        "prefill_ms": 73.0,
+        "total_ms": 84.16
+      },
+      {
+        "frame_idx": 18,
+        "seq_len": 394,
+        "vit_ms": 11.65,
+        "prefill_ms": 72.0,
+        "total_ms": 83.65
+      },
+      {
+        "frame_idx": 19,
+        "seq_len": 394,
+        "vit_ms": 11.6,
+        "prefill_ms": 72.51,
+        "total_ms": 84.11
+      },
+      {
+        "frame_idx": 20,
+        "seq_len": 394,
+        "vit_ms": 11.18,
+        "prefill_ms": 73.07,
+        "total_ms": 84.25
+      }
+    ],
+    "stateless_frames": [
+      {
+        "frame_idx": 1,
+        "seq_len": 257,
+        "vit_ms": 11.74,
+        "prefill_ms": 77.41,
+        "total_ms": 89.15
+      },
+      {
+        "frame_idx": 2,
+        "seq_len": 502,
+        "vit_ms": 11.28,
+        "prefill_ms": 89.2,
+        "total_ms": 100.48
+      },
+      {
+        "frame_idx": 3,
+        "seq_len": 747,
+        "vit_ms": 11.2,
+        "prefill_ms": 109.36,
+        "total_ms": 120.55
+      },
+      {
+        "frame_idx": 4,
+        "seq_len": 992,
+        "vit_ms": 11.29,
+        "prefill_ms": 143.61,
+        "total_ms": 154.91
+      },
+      {
+        "frame_idx": 5,
+        "seq_len": 1237,
+        "vit_ms": 11.36,
+        "prefill_ms": 172.26,
+        "total_ms": 183.63
+      },
+      {
+        "frame_idx": 6,
+        "seq_len": 1482,
+        "vit_ms": 12.48,
+        "prefill_ms": 208.83,
+        "total_ms": 221.31
+      },
+      {
+        "frame_idx": 7,
+        "seq_len": 1727,
+        "vit_ms": 11.91,
+        "prefill_ms": 235.67,
+        "total_ms": 247.58
+      },
+      {
+        "frame_idx": 8,
+        "seq_len": 1972,
+        "vit_ms": 11.34,
+        "prefill_ms": 266.92,
+        "total_ms": 278.27
+      },
+      {
+        "frame_idx": 9,
+        "seq_len": 2217,
+        "vit_ms": 13.61,
+        "prefill_ms": 297.12,
+        "total_ms": 310.73
+      },
+      {
+        "frame_idx": 10,
+        "seq_len": 2463,
+        "vit_ms": 11.68,
+        "prefill_ms": 325.94,
+        "total_ms": 337.62
+      },
+      {
+        "frame_idx": 11,
+        "seq_len": 2709,
+        "vit_ms": 11.7,
+        "prefill_ms": 366.32,
+        "total_ms": 378.02
+      },
+      {
+        "frame_idx": 12,
+        "seq_len": 2955,
+        "vit_ms": 13.01,
+        "prefill_ms": 394.7,
+        "total_ms": 407.71
+      },
+      {
+        "frame_idx": 13,
+        "seq_len": 3201,
+        "vit_ms": 12.56,
+        "prefill_ms": 424.61,
+        "total_ms": 437.17
+      },
+      {
+        "frame_idx": 14,
+        "seq_len": 3447,
+        "vit_ms": 12.66,
+        "prefill_ms": 446.56,
+        "total_ms": 459.22
+      },
+      {
+        "frame_idx": 15,
+        "seq_len": 3693,
+        "vit_ms": 12.81,
+        "prefill_ms": 481.84,
+        "total_ms": 494.65
+      },
+      {
+        "frame_idx": 16,
+        "seq_len": 3939,
+        "vit_ms": 12.54,
+        "prefill_ms": 512.37,
+        "total_ms": 524.91
+      },
+      {
+        "frame_idx": 17,
+        "seq_len": 4185,
+        "vit_ms": 13.93,
+        "prefill_ms": 555.8,
+        "total_ms": 569.72
+      },
+      {
+        "frame_idx": 18,
+        "seq_len": 4431,
+        "vit_ms": 11.88,
+        "prefill_ms": 581.27,
+        "total_ms": 593.15
+      },
+      {
+        "frame_idx": 19,
+        "seq_len": 4677,
+        "vit_ms": 12.09,
+        "prefill_ms": 611.16,
+        "total_ms": 623.24
+      },
+      {
+        "frame_idx": 20,
+        "seq_len": 4923,
+        "vit_ms": 12.01,
+        "prefill_ms": 637.66,
+        "total_ms": 649.67
+      }
+    ]
+  },
+  "part3_browser_cua_ablation": {
+    "hybrid_kv_cruise_only": {
+      "passed": 3,
+      "total": 5,
+      "pass_rate": 0.6,
+      "total_silent_early_exits": 0,
+      "total_inspect_triggers": 0,
+      "tasks": [
+        {
+          "task_id": "click_submit",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 1,
+          "max_steps": 4,
+          "p50_step_ms": 811.35,
+          "mean_step_ms": 811.35,
+          "silent_early_exits": 0,
+          "inspect_triggers": 0,
+          "final_seq_len": 419,
+          "final_state": {
+            "done": true,
+            "wrong": 0,
+            "clicks": [
+              [
+                810,
+                213
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Click",
+              "resolved_target": "绿色 Publish 按钮",
+              "pred_px": [
+                810,
+                213
+              ],
+              "pred_norm1000": [
+                844,
+                396
+              ],
+              "probs": {
+                "Click": 0.977,
+                "Wait": 0.023,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 412,
+                "pos_cursor": 181,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 156.451,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.321,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 12.875,
+                "top_action": "Click",
+                "top_action_prob": 0.9774,
+                "top2_margin": 0.9548,
+                "action_entropy_norm": 0.0422,
+                "wait_prob": 0.0226,
+                "wait_margin": -3.7673,
+                "coord_entropy_x": 0.3532,
+                "coord_entropy_y": 0.4432,
+                "coord_min_prob": 0.1293,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 71.29,
+                "prefill_ms": 80.93,
+                "decode_ms": 659.13,
+                "commit_ms": 0.0,
+                "total_ms": 811.35
+              },
+              "post_hoc_state": {
+                "done": true,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    810,
+                    213
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "two_step_modal",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 2,
+          "max_steps": 6,
+          "p50_step_ms": 648.29,
+          "mean_step_ms": 648.29,
+          "silent_early_exits": 0,
+          "inspect_triggers": 0,
+          "final_seq_len": 724,
+          "final_state": {
+            "opened": true,
+            "done": true,
+            "clicks": [
+              [
+                898,
+                22
+              ],
+              [
+                634,
+                324
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Click",
+              "resolved_target": "Open Settings",
+              "pred_px": [
+                898,
+                22
+              ],
+              "pred_norm1000": [
+                936,
+                42
+              ],
+              "probs": {
+                "Click": 0.149,
+                "Wait": 0.851,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 414,
+                "pos_cursor": 183,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 156.2,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.262,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 12.938,
+                "top_action": "Wait",
+                "top_action_prob": 0.8506,
+                "top2_margin": 0.7012,
+                "action_entropy_norm": 0.1644,
+                "wait_prob": 0.8506,
+                "wait_margin": 1.7395,
+                "coord_entropy_x": 0.4308,
+                "coord_entropy_y": 0.5985,
+                "coord_min_prob": 0.1112,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.25,
+                "prefill_ms": 78.4,
+                "decode_ms": 555.39,
+                "commit_ms": 0.0,
+                "total_ms": 648.04
+              },
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    898,
+                    22
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "decision": "Click",
+              "resolved_target": "Confirm Save",
+              "pred_px": [
+                634,
+                324
+              ],
+              "pred_norm1000": [
+                661,
+                600
+              ],
+              "probs": {
+                "Click": 0.992,
+                "Wait": 0.005,
+                "Done": 0.003
+              },
+              "telemetry": {
+                "frame_idx": 2,
+                "seq_len": 719,
+                "pos_cursor": 257,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 0.6407,
+                "vis_max_patch_l2": 12.6468,
+                "hidden_l2_norm": 154.97,
+                "hidden_cos_prev": 0.77942,
+                "hidden_cos_first": 0.77942,
+                "deltanet_state_norm": 8.456,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 22.469,
+                "top_action": "Click",
+                "top_action_prob": 0.9921,
+                "top2_margin": 0.9873,
+                "action_entropy_norm": 0.0201,
+                "wait_prob": 0.0048,
+                "wait_margin": -5.3297,
+                "coord_entropy_x": 0.3845,
+                "coord_entropy_y": 0.4323,
+                "coord_min_prob": 0.1446,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 13.47,
+                "prefill_ms": 78.82,
+                "decode_ms": 556.25,
+                "commit_ms": 0.0,
+                "total_ms": 648.54
+              },
+              "post_hoc_state": {
+                "opened": true,
+                "done": true,
+                "clicks": [
+                  [
+                    898,
+                    22
+                  ],
+                  [
+                    634,
+                    324
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dynamic_track_5",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": false,
+          "steps_taken": 10,
+          "max_steps": 10,
+          "p50_step_ms": 726.47,
+          "mean_step_ms": 726.32,
+          "silent_early_exits": 0,
+          "inspect_triggers": 0,
+          "final_seq_len": 3207,
+          "final_state": {
+            "hits": 2,
+            "done": false,
+            "clicks": [
+              [
+                192,
+                140
+              ],
+              [
+                747,
+                153
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                816,
+                405
+              ]
+            ],
+            "target_pos": [
+              690,
+              360
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                192,
+                140
+              ],
+              "pred_norm1000": [
+                200,
+                260
+              ],
+              "probs": {
+                "Click": 0.635,
+                "Wait": 0.365,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 418,
+                "pos_cursor": 187,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 150.219,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.333,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 13.062,
+                "top_action": "Click",
+                "top_action_prob": 0.6346,
+                "top2_margin": 0.2694,
+                "action_entropy_norm": 0.257,
+                "wait_prob": 0.3651,
+                "wait_margin": -0.5527,
+                "coord_entropy_x": 0.5017,
+                "coord_entropy_y": 0.4629,
+                "coord_min_prob": 0.1273,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 13.06,
+                "prefill_ms": 78.49,
+                "decode_ms": 631.92,
+                "commit_ms": 0.0,
+                "total_ms": 723.47
+              },
+              "post_hoc_state": {
+                "hits": 1,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ]
+                ],
+                "target_pos": [
+                  720,
+                  90
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                747,
+                153
+              ],
+              "pred_norm1000": [
+                779,
+                284
+              ],
+              "probs": {
+                "Click": 0.984,
+                "Wait": 0.016,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 2,
+                "seq_len": 727,
+                "pos_cursor": 265,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 0.78444,
+                "vis_max_patch_l2": 13.6196,
+                "hidden_l2_norm": 157.243,
+                "hidden_cos_prev": 0.80999,
+                "hidden_cos_first": 0.80999,
+                "deltanet_state_norm": 8.518,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 22.719,
+                "top_action": "Click",
+                "top_action_prob": 0.9839,
+                "top2_margin": 0.968,
+                "action_entropy_norm": 0.0323,
+                "wait_prob": 0.016,
+                "wait_margin": -4.1201,
+                "coord_entropy_x": 0.4934,
+                "coord_entropy_y": 0.5117,
+                "coord_min_prob": 0.1174,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 12.89,
+                "prefill_ms": 78.01,
+                "decode_ms": 632.48,
+                "commit_ms": 0.0,
+                "total_ms": 723.38
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.995,
+                "Wait": 0.005,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 3,
+                "seq_len": 1036,
+                "pos_cursor": 343,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 0.8063,
+                "vis_max_patch_l2": 13.8163,
+                "hidden_l2_norm": 156.534,
+                "hidden_cos_prev": 0.94448,
+                "hidden_cos_first": 0.79088,
+                "deltanet_state_norm": 8.612,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 32.375,
+                "top_action": "Click",
+                "top_action_prob": 0.9948,
+                "top2_margin": 0.9896,
+                "action_entropy_norm": 0.0128,
+                "wait_prob": 0.0052,
+                "wait_margin": -5.2552,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 13.39,
+                "prefill_ms": 77.65,
+                "decode_ms": 636.93,
+                "commit_ms": 0.0,
+                "total_ms": 727.97
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.231,
+                "Wait": 0.768,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 4,
+                "seq_len": 1345,
+                "pos_cursor": 421,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 155.598,
+                "hidden_cos_prev": 0.91309,
+                "hidden_cos_first": 0.79761,
+                "deltanet_state_norm": 8.673,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 42.031,
+                "top_action": "Wait",
+                "top_action_prob": 0.7684,
+                "top2_margin": 0.5371,
+                "action_entropy_norm": 0.2119,
+                "wait_prob": 0.7684,
+                "wait_margin": 1.2007,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 13.15,
+                "prefill_ms": 78.55,
+                "decode_ms": 636.83,
+                "commit_ms": 0.0,
+                "total_ms": 728.53
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.938,
+                "Wait": 0.061,
+                "Done": 0.001
+              },
+              "telemetry": {
+                "frame_idx": 5,
+                "seq_len": 1654,
+                "pos_cursor": 499,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 155.235,
+                "hidden_cos_prev": 0.96482,
+                "hidden_cos_first": 0.80331,
+                "deltanet_state_norm": 8.708,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 51.688,
+                "top_action": "Click",
+                "top_action_prob": 0.9381,
+                "top2_margin": 0.8769,
+                "action_entropy_norm": 0.0923,
+                "wait_prob": 0.0611,
+                "wait_margin": -2.7309,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 13.12,
+                "prefill_ms": 77.75,
+                "decode_ms": 638.02,
+                "commit_ms": 0.0,
+                "total_ms": 728.89
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 6,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.927,
+                "Wait": 0.068,
+                "Done": 0.005
+              },
+              "telemetry": {
+                "frame_idx": 6,
+                "seq_len": 1963,
+                "pos_cursor": 577,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 153.744,
+                "hidden_cos_prev": 0.98421,
+                "hidden_cos_first": 0.83007,
+                "deltanet_state_norm": 8.731,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 61.344,
+                "top_action": "Click",
+                "top_action_prob": 0.9273,
+                "top2_margin": 0.8596,
+                "action_entropy_norm": 0.1086,
+                "wait_prob": 0.0678,
+                "wait_margin": -2.6162,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 13.1,
+                "prefill_ms": 78.24,
+                "decode_ms": 637.86,
+                "commit_ms": 0.0,
+                "total_ms": 729.2
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 7,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.948,
+                "Wait": 0.034,
+                "Done": 0.018
+              },
+              "telemetry": {
+                "frame_idx": 7,
+                "seq_len": 2272,
+                "pos_cursor": 655,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 150.759,
+                "hidden_cos_prev": 0.98913,
+                "hidden_cos_first": 0.83825,
+                "deltanet_state_norm": 8.763,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 71.0,
+                "top_action": "Click",
+                "top_action_prob": 0.9484,
+                "top2_margin": 0.9145,
+                "action_entropy_norm": 0.0921,
+                "wait_prob": 0.034,
+                "wait_margin": -3.3296,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 13.26,
+                "prefill_ms": 78.24,
+                "decode_ms": 635.0,
+                "commit_ms": 0.0,
+                "total_ms": 726.5
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 8,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.854,
+                "Wait": 0.068,
+                "Done": 0.078
+              },
+              "telemetry": {
+                "frame_idx": 8,
+                "seq_len": 2581,
+                "pos_cursor": 733,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 146.254,
+                "hidden_cos_prev": 0.9906,
+                "hidden_cos_first": 0.84298,
+                "deltanet_state_norm": 8.802,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 80.656,
+                "top_action": "Click",
+                "top_action_prob": 0.8538,
+                "top2_margin": 0.7759,
+                "action_entropy_norm": 0.2016,
+                "wait_prob": 0.0683,
+                "wait_margin": -2.5253,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 12.93,
+                "prefill_ms": 78.71,
+                "decode_ms": 632.05,
+                "commit_ms": 0.0,
+                "total_ms": 723.69
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 9,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.824,
+                "Wait": 0.07,
+                "Done": 0.106
+              },
+              "telemetry": {
+                "frame_idx": 9,
+                "seq_len": 2890,
+                "pos_cursor": 811,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 143.417,
+                "hidden_cos_prev": 0.99644,
+                "hidden_cos_first": 0.84053,
+                "deltanet_state_norm": 8.838,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 90.312,
+                "top_action": "Click",
+                "top_action_prob": 0.824,
+                "top2_margin": 0.7179,
+                "action_entropy_norm": 0.2275,
+                "wait_prob": 0.0698,
+                "wait_margin": -2.4689,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 12.83,
+                "prefill_ms": 78.61,
+                "decode_ms": 635.0,
+                "commit_ms": 0.0,
+                "total_ms": 726.44
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 10,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.816,
+                "Wait": 0.046,
+                "Done": 0.139
+              },
+              "telemetry": {
+                "frame_idx": 10,
+                "seq_len": 3200,
+                "pos_cursor": 890,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 141.976,
+                "hidden_cos_prev": 0.99766,
+                "hidden_cos_first": 0.83486,
+                "deltanet_state_norm": 8.868,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 100.0,
+                "top_action": "Click",
+                "top_action_prob": 0.8155,
+                "top2_margin": 0.6769,
+                "action_entropy_norm": 0.2267,
+                "wait_prob": 0.0458,
+                "wait_margin": -2.8797,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 12.87,
+                "prefill_ms": 78.06,
+                "decode_ms": 634.19,
+                "commit_ms": 0.0,
+                "total_ms": 725.12
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dense_toolbar",
+          "viewport": [
+            1280,
+            800
+          ],
+          "success": false,
+          "steps_taken": 5,
+          "max_steps": 5,
+          "p50_step_ms": 852.97,
+          "mean_step_ms": 875.9,
+          "silent_early_exits": 0,
+          "inspect_triggers": 0,
+          "final_seq_len": 1625,
+          "final_state": {
+            "done": false,
+            "wrong": 5,
+            "clicks": [
+              [
+                942,
+                19
+              ],
+              [
+                942,
+                19
+              ],
+              [
+                942,
+                19
+              ],
+              [
+                942,
+                19
+              ],
+              [
+                942,
+                19
+              ]
+            ],
+            "target_bbox": [
+              899,
+              6,
+              938,
+              30
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Click",
+              "resolved_target": "小橙色 Export CSV 图标按钮",
+              "pred_px": [
+                942,
+                19
+              ],
+              "pred_norm1000": [
+                736,
+                24
+              ],
+              "probs": {
+                "Click": 0.028,
+                "Wait": 0.972,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 403,
+                "pos_cursor": 183,
+                "visual_tokens": 240,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 157.717,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.374,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 12.594,
+                "top_action": "Wait",
+                "top_action_prob": 0.9716,
+                "top2_margin": 0.9433,
+                "action_entropy_norm": 0.0505,
+                "wait_prob": 0.9716,
+                "wait_margin": 3.5363,
+                "coord_entropy_x": 0.4599,
+                "coord_entropy_y": 0.6021,
+                "coord_min_prob": 0.1071,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 78.04,
+                "prefill_ms": 80.8,
+                "decode_ms": 762.53,
+                "commit_ms": 0.0,
+                "total_ms": 921.37
+              },
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 1,
+                "clicks": [
+                  [
+                    942,
+                    19
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "decision": "Click",
+              "resolved_target": "小橙色 Export CSV 图标按钮",
+              "pred_px": [
+                942,
+                19
+              ],
+              "pred_norm1000": [
+                736,
+                24
+              ],
+              "probs": {
+                "Click": 0.141,
+                "Wait": 0.826,
+                "Done": 0.033
+              },
+              "telemetry": {
+                "frame_idx": 2,
+                "seq_len": 706,
+                "pos_cursor": 266,
+                "visual_tokens": 240,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 156.231,
+                "hidden_cos_prev": 0.79609,
+                "hidden_cos_first": 0.79609,
+                "deltanet_state_norm": 8.679,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 22.062,
+                "top_action": "Wait",
+                "top_action_prob": 0.8259,
+                "top2_margin": 0.6849,
+                "action_entropy_norm": 0.2133,
+                "wait_prob": 0.8259,
+                "wait_margin": 1.7672,
+                "coord_entropy_x": 0.4599,
+                "coord_entropy_y": 0.6021,
+                "coord_min_prob": 0.1071,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 18.31,
+                "prefill_ms": 80.9,
+                "decode_ms": 806.79,
+                "commit_ms": 0.0,
+                "total_ms": 906.0
+              },
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 2,
+                "clicks": [
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "decision": "Click",
+              "resolved_target": "小橙色 Export CSV 图标按钮",
+              "pred_px": [
+                942,
+                19
+              ],
+              "pred_norm1000": [
+                736,
+                24
+              ],
+              "probs": {
+                "Click": 0.364,
+                "Wait": 0.633,
+                "Done": 0.003
+              },
+              "telemetry": {
+                "frame_idx": 3,
+                "seq_len": 1009,
+                "pos_cursor": 349,
+                "visual_tokens": 240,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 153.146,
+                "hidden_cos_prev": 0.9295,
+                "hidden_cos_first": 0.763,
+                "deltanet_state_norm": 8.742,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 31.531,
+                "top_action": "Wait",
+                "top_action_prob": 0.6333,
+                "top2_margin": 0.2693,
+                "action_entropy_norm": 0.2623,
+                "wait_prob": 0.6333,
+                "wait_margin": 0.5537,
+                "coord_entropy_x": 0.4599,
+                "coord_entropy_y": 0.6021,
+                "coord_min_prob": 0.1071,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 17.55,
+                "prefill_ms": 77.94,
+                "decode_ms": 757.48,
+                "commit_ms": 0.0,
+                "total_ms": 852.97
+              },
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 3,
+                "clicks": [
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "decision": "Click",
+              "resolved_target": "小橙色 Export CSV 图标按钮",
+              "pred_px": [
+                942,
+                19
+              ],
+              "pred_norm1000": [
+                736,
+                24
+              ],
+              "probs": {
+                "Click": 0.532,
+                "Wait": 0.463,
+                "Done": 0.005
+              },
+              "telemetry": {
+                "frame_idx": 4,
+                "seq_len": 1312,
+                "pos_cursor": 432,
+                "visual_tokens": 240,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 153.407,
+                "hidden_cos_prev": 0.98371,
+                "hidden_cos_first": 0.7409,
+                "deltanet_state_norm": 8.807,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 41.0,
+                "top_action": "Click",
+                "top_action_prob": 0.5319,
+                "top2_margin": 0.0685,
+                "action_entropy_norm": 0.2797,
+                "wait_prob": 0.4634,
+                "wait_margin": -0.1379,
+                "coord_entropy_x": 0.4599,
+                "coord_entropy_y": 0.6021,
+                "coord_min_prob": 0.1071,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 16.85,
+                "prefill_ms": 77.53,
+                "decode_ms": 754.01,
+                "commit_ms": 0.0,
+                "total_ms": 848.39
+              },
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 4,
+                "clicks": [
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "decision": "Click",
+              "resolved_target": "小橙色 Export CSV 图标按钮",
+              "pred_px": [
+                942,
+                19
+              ],
+              "pred_norm1000": [
+                736,
+                24
+              ],
+              "probs": {
+                "Click": 0.738,
+                "Wait": 0.258,
+                "Done": 0.005
+              },
+              "telemetry": {
+                "frame_idx": 5,
+                "seq_len": 1615,
+                "pos_cursor": 515,
+                "visual_tokens": 240,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 153.153,
+                "hidden_cos_prev": 0.99126,
+                "hidden_cos_first": 0.7283,
+                "deltanet_state_norm": 8.867,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 50.469,
+                "top_action": "Click",
+                "top_action_prob": 0.7377,
+                "top2_margin": 0.4801,
+                "action_entropy_norm": 0.2338,
+                "wait_prob": 0.2575,
+                "wait_margin": -1.0524,
+                "coord_entropy_x": 0.4599,
+                "coord_entropy_y": 0.6021,
+                "coord_min_prob": 0.1071,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 17.02,
+                "prefill_ms": 77.7,
+                "decode_ms": 756.03,
+                "commit_ms": 0.0,
+                "total_ms": 850.75
+              },
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 5,
+                "clicks": [
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ],
+                  [
+                    942,
+                    19
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "delayed_button_wait",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 3,
+          "max_steps": 10,
+          "p50_step_ms": 560.6,
+          "mean_step_ms": 564.56,
+          "silent_early_exits": 0,
+          "inspect_triggers": 0,
+          "final_seq_len": 1030,
+          "final_state": {
+            "ready": true,
+            "done": true,
+            "early_clicks": 1,
+            "clicks": [
+              [
+                480,
+                270
+              ],
+              [
+                480,
+                270
+              ],
+              [
+                480,
+                219
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Click",
+              "resolved_target": "the green Continue button",
+              "pred_px": [
+                480,
+                270
+              ],
+              "pred_norm1000": [
+                500,
+                500
+              ],
+              "probs": {
+                "Click": 0.0,
+                "Wait": 1.0,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 417,
+                "pos_cursor": 186,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 159.551,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.294,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 13.031,
+                "top_action": "Wait",
+                "top_action_prob": 1.0,
+                "top2_margin": 1.0,
+                "action_entropy_norm": 0.0,
+                "wait_prob": 1.0,
+                "wait_margin": 15.5191,
+                "coord_entropy_x": 0.4862,
+                "coord_entropy_y": 0.6441,
+                "coord_min_prob": 0.1894,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 15.1,
+                "prefill_ms": 77.32,
+                "decode_ms": 481.45,
+                "commit_ms": 0.0,
+                "total_ms": 573.87
+              },
+              "post_hoc_state": {
+                "ready": false,
+                "done": false,
+                "early_clicks": 1,
+                "clicks": [
+                  [
+                    480,
+                    270
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "decision": "Click",
+              "resolved_target": "the green Continue button",
+              "pred_px": [
+                480,
+                270
+              ],
+              "pred_norm1000": [
+                500,
+                500
+              ],
+              "probs": {
+                "Click": 0.017,
+                "Wait": 0.982,
+                "Done": 0.001
+              },
+              "telemetry": {
+                "frame_idx": 2,
+                "seq_len": 722,
+                "pos_cursor": 260,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 152.356,
+                "hidden_cos_prev": 0.78505,
+                "hidden_cos_first": 0.78505,
+                "deltanet_state_norm": 8.422,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 22.562,
+                "top_action": "Wait",
+                "top_action_prob": 0.9817,
+                "top2_margin": 0.9647,
+                "action_entropy_norm": 0.0374,
+                "wait_prob": 0.9817,
+                "wait_margin": 4.0559,
+                "coord_entropy_x": 0.4862,
+                "coord_entropy_y": 0.6441,
+                "coord_min_prob": 0.1894,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.67,
+                "prefill_ms": 77.88,
+                "decode_ms": 468.05,
+                "commit_ms": 0.0,
+                "total_ms": 560.6
+              },
+              "post_hoc_state": {
+                "ready": true,
+                "done": false,
+                "early_clicks": 1,
+                "clicks": [
+                  [
+                    480,
+                    270
+                  ],
+                  [
+                    480,
+                    270
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "decision": "Click",
+              "resolved_target": "the green Continue button",
+              "pred_px": [
+                480,
+                219
+              ],
+              "pred_norm1000": [
+                500,
+                406
+              ],
+              "probs": {
+                "Click": 0.851,
+                "Wait": 0.052,
+                "Done": 0.097
+              },
+              "telemetry": {
+                "frame_idx": 3,
+                "seq_len": 1027,
+                "pos_cursor": 334,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 0.75068,
+                "vis_max_patch_l2": 13.3824,
+                "hidden_l2_norm": 148.674,
+                "hidden_cos_prev": 0.88572,
+                "hidden_cos_first": 0.64947,
+                "deltanet_state_norm": 8.428,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 32.094,
+                "top_action": "Click",
+                "top_action_prob": 0.8507,
+                "top2_margin": 0.7533,
+                "action_entropy_norm": 0.202,
+                "wait_prob": 0.0518,
+                "wait_margin": -2.7988,
+                "coord_entropy_x": 0.2503,
+                "coord_entropy_y": 0.3884,
+                "coord_min_prob": 0.1677,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.41,
+                "prefill_ms": 76.75,
+                "decode_ms": 468.05,
+                "commit_ms": 0.0,
+                "total_ms": 559.21
+              },
+              "post_hoc_state": {
+                "ready": true,
+                "done": true,
+                "early_clicks": 1,
+                "clicks": [
+                  [
+                    480,
+                    270
+                  ],
+                  [
+                    480,
+                    270
+                  ],
+                  [
+                    480,
+                    219
+                  ]
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "hybrid_kv_plus_activation_gate_inspect": {
+      "passed": 4,
+      "total": 5,
+      "pass_rate": 0.8,
+      "total_silent_early_exits": 8,
+      "total_inspect_triggers": 3,
+      "tasks": [
+        {
+          "task_id": "click_submit",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 1,
+          "max_steps": 4,
+          "p50_step_ms": 716.49,
+          "mean_step_ms": 716.49,
+          "silent_early_exits": 0,
+          "inspect_triggers": 0,
+          "final_seq_len": 419,
+          "final_state": {
+            "done": true,
+            "wrong": 0,
+            "clicks": [
+              [
+                810,
+                213
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Click",
+              "resolved_target": "绿色 Publish 按钮",
+              "pred_px": [
+                810,
+                213
+              ],
+              "pred_norm1000": [
+                844,
+                396
+              ],
+              "probs": {
+                "Click": 0.977,
+                "Wait": 0.023,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 412,
+                "pos_cursor": 181,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 156.451,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.321,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 12.875,
+                "top_action": "Click",
+                "top_action_prob": 0.9774,
+                "top2_margin": 0.9548,
+                "action_entropy_norm": 0.0422,
+                "wait_prob": 0.0226,
+                "wait_margin": -3.7673,
+                "coord_entropy_x": 0.3532,
+                "coord_entropy_y": 0.4432,
+                "coord_min_prob": 0.1293,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 16.03,
+                "prefill_ms": 77.12,
+                "decode_ms": 623.34,
+                "commit_ms": 0.0,
+                "total_ms": 716.49
+              },
+              "post_hoc_state": {
+                "done": true,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    810,
+                    213
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "two_step_modal",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 3,
+          "max_steps": 6,
+          "p50_step_ms": 789.43,
+          "mean_step_ms": 558.19,
+          "silent_early_exits": 1,
+          "inspect_triggers": 0,
+          "final_seq_len": 1034,
+          "final_state": {
+            "opened": true,
+            "done": true,
+            "clicks": [
+              [
+                899,
+                28
+              ],
+              [
+                634,
+                324
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Wait_SilentEarlyExit",
+              "probs": {
+                "Click": 0.149,
+                "Wait": 0.851,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 414,
+                "pos_cursor": 183,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 156.2,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.262,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 12.938,
+                "top_action": "Wait",
+                "top_action_prob": 0.8506,
+                "top2_margin": 0.7012,
+                "action_entropy_norm": 0.1644,
+                "wait_prob": 0.8506,
+                "wait_margin": 1.7395,
+                "coord_entropy_x": null,
+                "coord_entropy_y": null,
+                "coord_min_prob": null,
+                "early_exit_silent": true,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 15.05,
+                "prefill_ms": 77.12,
+                "decode_ms": 0.0,
+                "commit_ms": 0.0,
+                "total_ms": 92.17
+              },
+              "post_hoc_state": {
+                "opened": false,
+                "done": false,
+                "clicks": []
+              }
+            },
+            {
+              "step": 2,
+              "decision": "Click",
+              "resolved_target": "蓝色“Open Settings”按钮",
+              "pred_px": [
+                899,
+                28
+              ],
+              "pred_norm1000": [
+                937,
+                52
+              ],
+              "probs": {
+                "Click": 0.994,
+                "Wait": 0.006,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 2,
+                "seq_len": 712,
+                "pos_cursor": 250,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 157.558,
+                "hidden_cos_prev": 0.85225,
+                "hidden_cos_first": 0.85225,
+                "deltanet_state_norm": 8.379,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 22.25,
+                "top_action": "Click",
+                "top_action_prob": 0.9944,
+                "top2_margin": 0.9887,
+                "action_entropy_norm": 0.0136,
+                "wait_prob": 0.0056,
+                "wait_margin": -5.1711,
+                "coord_entropy_x": 0.4415,
+                "coord_entropy_y": 0.6084,
+                "coord_min_prob": 0.115,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.61,
+                "prefill_ms": 76.53,
+                "decode_ms": 701.83,
+                "commit_ms": 0.0,
+                "total_ms": 792.97
+              },
+              "post_hoc_state": {
+                "opened": true,
+                "done": false,
+                "clicks": [
+                  [
+                    899,
+                    28
+                  ]
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "decision": "Click",
+              "resolved_target": "绿色“Confirm Save”按钮",
+              "pred_px": [
+                634,
+                324
+              ],
+              "pred_norm1000": [
+                661,
+                600
+              ],
+              "probs": {
+                "Click": 0.91,
+                "Wait": 0.06,
+                "Done": 0.03
+              },
+              "telemetry": {
+                "frame_idx": 3,
+                "seq_len": 1025,
+                "pos_cursor": 332,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 0.6407,
+                "vis_max_patch_l2": 12.6468,
+                "hidden_l2_norm": 151.425,
+                "hidden_cos_prev": 0.84612,
+                "hidden_cos_first": 0.77361,
+                "deltanet_state_norm": 8.573,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 32.031,
+                "top_action": "Click",
+                "top_action_prob": 0.9101,
+                "top2_margin": 0.8499,
+                "action_entropy_norm": 0.1401,
+                "wait_prob": 0.0602,
+                "wait_margin": -2.7162,
+                "coord_entropy_x": 0.3764,
+                "coord_entropy_y": 0.4391,
+                "coord_min_prob": 0.1363,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.45,
+                "prefill_ms": 76.21,
+                "decode_ms": 698.77,
+                "commit_ms": 0.0,
+                "total_ms": 789.43
+              },
+              "post_hoc_state": {
+                "opened": true,
+                "done": true,
+                "clicks": [
+                  [
+                    899,
+                    28
+                  ],
+                  [
+                    634,
+                    324
+                  ]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dynamic_track_5",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": false,
+          "steps_taken": 10,
+          "max_steps": 10,
+          "p50_step_ms": 712.65,
+          "mean_step_ms": 617.41,
+          "silent_early_exits": 3,
+          "inspect_triggers": 2,
+          "final_seq_len": 3178,
+          "final_state": {
+            "hits": 2,
+            "done": false,
+            "clicks": [
+              [
+                192,
+                140
+              ],
+              [
+                747,
+                153
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                815,
+                421
+              ],
+              [
+                816,
+                405
+              ],
+              [
+                815,
+                421
+              ]
+            ],
+            "target_pos": [
+              690,
+              360
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                192,
+                140
+              ],
+              "pred_norm1000": [
+                200,
+                260
+              ],
+              "probs": {
+                "Click": 0.635,
+                "Wait": 0.365,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 418,
+                "pos_cursor": 187,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 150.219,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.333,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 13.062,
+                "top_action": "Click",
+                "top_action_prob": 0.6346,
+                "top2_margin": 0.2694,
+                "action_entropy_norm": 0.257,
+                "wait_prob": 0.3651,
+                "wait_margin": -0.5527,
+                "coord_entropy_x": 0.5017,
+                "coord_entropy_y": 0.4629,
+                "coord_min_prob": 0.1273,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.84,
+                "prefill_ms": 76.38,
+                "decode_ms": 621.71,
+                "commit_ms": 0.0,
+                "total_ms": 712.93
+              },
+              "post_hoc_state": {
+                "hits": 1,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ]
+                ],
+                "target_pos": [
+                  720,
+                  90
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                747,
+                153
+              ],
+              "pred_norm1000": [
+                779,
+                284
+              ],
+              "probs": {
+                "Click": 0.984,
+                "Wait": 0.016,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 2,
+                "seq_len": 727,
+                "pos_cursor": 265,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 0.78444,
+                "vis_max_patch_l2": 13.6196,
+                "hidden_l2_norm": 157.243,
+                "hidden_cos_prev": 0.80999,
+                "hidden_cos_first": 0.80999,
+                "deltanet_state_norm": 8.518,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 22.719,
+                "top_action": "Click",
+                "top_action_prob": 0.9839,
+                "top2_margin": 0.968,
+                "action_entropy_norm": 0.0323,
+                "wait_prob": 0.016,
+                "wait_margin": -4.1201,
+                "coord_entropy_x": 0.4934,
+                "coord_entropy_y": 0.5117,
+                "coord_min_prob": 0.1174,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.36,
+                "prefill_ms": 75.51,
+                "decode_ms": 618.87,
+                "commit_ms": 0.0,
+                "total_ms": 708.74
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 3,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.995,
+                "Wait": 0.005,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 3,
+                "seq_len": 1036,
+                "pos_cursor": 343,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 0.8063,
+                "vis_max_patch_l2": 13.8163,
+                "hidden_l2_norm": 156.534,
+                "hidden_cos_prev": 0.94448,
+                "hidden_cos_first": 0.79088,
+                "deltanet_state_norm": 8.612,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 32.375,
+                "top_action": "Click",
+                "top_action_prob": 0.9948,
+                "top2_margin": 0.9896,
+                "action_entropy_norm": 0.0128,
+                "wait_prob": 0.0052,
+                "wait_margin": -5.2552,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.63,
+                "prefill_ms": 75.55,
+                "decode_ms": 622.19,
+                "commit_ms": 0.0,
+                "total_ms": 712.37
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 4,
+              "decision": "Wait_SilentEarlyExit",
+              "probs": {
+                "Click": 0.231,
+                "Wait": 0.768,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 4,
+                "seq_len": 1345,
+                "pos_cursor": 421,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 155.598,
+                "hidden_cos_prev": 0.91309,
+                "hidden_cos_first": 0.79761,
+                "deltanet_state_norm": 8.673,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 42.031,
+                "top_action": "Wait",
+                "top_action_prob": 0.7684,
+                "top2_margin": 0.5371,
+                "action_entropy_norm": 0.2119,
+                "wait_prob": 0.7684,
+                "wait_margin": 1.2007,
+                "coord_entropy_x": null,
+                "coord_entropy_y": null,
+                "coord_min_prob": null,
+                "early_exit_silent": true,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.6,
+                "prefill_ms": 76.23,
+                "decode_ms": 0.0,
+                "commit_ms": 0.0,
+                "total_ms": 90.83
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 5,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.999,
+                "Wait": 0.001,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 5,
+                "seq_len": 1643,
+                "pos_cursor": 488,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 156.986,
+                "hidden_cos_prev": 0.86416,
+                "hidden_cos_first": 0.81043,
+                "deltanet_state_norm": 8.684,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 51.344,
+                "top_action": "Click",
+                "top_action_prob": 0.9992,
+                "top2_margin": 0.9984,
+                "action_entropy_norm": 0.0025,
+                "wait_prob": 0.0008,
+                "wait_margin": -7.1637,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.23,
+                "prefill_ms": 75.91,
+                "decode_ms": 623.63,
+                "commit_ms": 0.0,
+                "total_ms": 713.77
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 6,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                815,
+                421
+              ],
+              "pred_norm1000": [
+                849,
+                780
+              ],
+              "probs": {
+                "Click": 0.91,
+                "Wait": 0.087,
+                "Done": 0.004
+              },
+              "telemetry": {
+                "frame_idx": 6,
+                "seq_len": 1952,
+                "pos_cursor": 566,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 143.664,
+                "hidden_cos_prev": 0.90481,
+                "hidden_cos_first": 0.85058,
+                "deltanet_state_norm": 8.708,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 61.0,
+                "top_action": "Click",
+                "top_action_prob": 0.9097,
+                "top2_margin": 0.8229,
+                "action_entropy_norm": 0.1242,
+                "wait_prob": 0.0867,
+                "wait_margin": -2.3502,
+                "coord_entropy_x": 0.543,
+                "coord_entropy_y": 0.6564,
+                "coord_min_prob": 0.111,
+                "early_exit_silent": false,
+                "triggered_inspect": true,
+                "inspect_reason": "no_visual_effect",
+                "vit_ms": 14.32,
+                "prefill_ms": 75.92,
+                "decode_ms": 1082.57,
+                "commit_ms": 0.0,
+                "total_ms": 1172.81
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    815,
+                    421
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 7,
+              "decision": "Wait_SilentEarlyExit",
+              "probs": {
+                "Click": 0.198,
+                "Wait": 0.798,
+                "Done": 0.005
+              },
+              "telemetry": {
+                "frame_idx": 7,
+                "seq_len": 2261,
+                "pos_cursor": 644,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 141.023,
+                "hidden_cos_prev": 0.96723,
+                "hidden_cos_first": 0.85442,
+                "deltanet_state_norm": 8.753,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 70.656,
+                "top_action": "Wait",
+                "top_action_prob": 0.7975,
+                "top2_margin": 0.5997,
+                "action_entropy_norm": 0.2052,
+                "wait_prob": 0.7975,
+                "wait_margin": 1.3943,
+                "coord_entropy_x": null,
+                "coord_entropy_y": null,
+                "coord_min_prob": null,
+                "early_exit_silent": true,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.51,
+                "prefill_ms": 76.35,
+                "decode_ms": 0.0,
+                "commit_ms": 0.0,
+                "total_ms": 90.86
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    815,
+                    421
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 8,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                816,
+                405
+              ],
+              "pred_norm1000": [
+                850,
+                750
+              ],
+              "probs": {
+                "Click": 0.995,
+                "Wait": 0.005,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 8,
+                "seq_len": 2559,
+                "pos_cursor": 711,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 154.687,
+                "hidden_cos_prev": 0.8941,
+                "hidden_cos_first": 0.80536,
+                "deltanet_state_norm": 8.752,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 79.969,
+                "top_action": "Click",
+                "top_action_prob": 0.9952,
+                "top2_margin": 0.9905,
+                "action_entropy_norm": 0.0118,
+                "wait_prob": 0.0048,
+                "wait_margin": -5.3447,
+                "coord_entropy_x": 0.5159,
+                "coord_entropy_y": 0.675,
+                "coord_min_prob": 0.1519,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.23,
+                "prefill_ms": 75.96,
+                "decode_ms": 623.98,
+                "commit_ms": 0.0,
+                "total_ms": 714.17
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    815,
+                    421
+                  ],
+                  [
+                    816,
+                    405
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 9,
+              "decision": "Click",
+              "resolved_target": "红色 TARGET 按钮",
+              "pred_px": [
+                815,
+                421
+              ],
+              "pred_norm1000": [
+                849,
+                780
+              ],
+              "probs": {
+                "Click": 0.625,
+                "Wait": 0.299,
+                "Done": 0.076
+              },
+              "telemetry": {
+                "frame_idx": 9,
+                "seq_len": 2868,
+                "pos_cursor": 789,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 142.622,
+                "hidden_cos_prev": 0.8969,
+                "hidden_cos_first": 0.83741,
+                "deltanet_state_norm": 8.801,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 89.625,
+                "top_action": "Click",
+                "top_action_prob": 0.6254,
+                "top2_margin": 0.3269,
+                "action_entropy_norm": 0.3316,
+                "wait_prob": 0.2985,
+                "wait_margin": -0.7395,
+                "coord_entropy_x": 0.543,
+                "coord_entropy_y": 0.6564,
+                "coord_min_prob": 0.111,
+                "early_exit_silent": false,
+                "triggered_inspect": true,
+                "inspect_reason": "no_visual_effect",
+                "vit_ms": 14.42,
+                "prefill_ms": 76.17,
+                "decode_ms": 1075.64,
+                "commit_ms": 0.0,
+                "total_ms": 1166.23
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    815,
+                    421
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    815,
+                    421
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            },
+            {
+              "step": 10,
+              "decision": "Wait_SilentEarlyExit",
+              "probs": {
+                "Click": 0.285,
+                "Wait": 0.622,
+                "Done": 0.093
+              },
+              "telemetry": {
+                "frame_idx": 10,
+                "seq_len": 3178,
+                "pos_cursor": 868,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 140.434,
+                "hidden_cos_prev": 0.9908,
+                "hidden_cos_first": 0.83966,
+                "deltanet_state_norm": 8.849,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 99.312,
+                "top_action": "Wait",
+                "top_action_prob": 0.6224,
+                "top2_margin": 0.3377,
+                "action_entropy_norm": 0.3406,
+                "wait_prob": 0.6224,
+                "wait_margin": 0.7823,
+                "coord_entropy_x": null,
+                "coord_entropy_y": null,
+                "coord_min_prob": null,
+                "early_exit_silent": true,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.54,
+                "prefill_ms": 76.81,
+                "decode_ms": 0.0,
+                "commit_ms": 0.0,
+                "total_ms": 91.35
+              },
+              "post_hoc_state": {
+                "hits": 2,
+                "done": false,
+                "clicks": [
+                  [
+                    192,
+                    140
+                  ],
+                  [
+                    747,
+                    153
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    815,
+                    421
+                  ],
+                  [
+                    816,
+                    405
+                  ],
+                  [
+                    815,
+                    421
+                  ]
+                ],
+                "target_pos": [
+                  690,
+                  360
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "dense_toolbar",
+          "viewport": [
+            1280,
+            800
+          ],
+          "success": true,
+          "steps_taken": 2,
+          "max_steps": 5,
+          "p50_step_ms": 669.33,
+          "mean_step_ms": 669.33,
+          "silent_early_exits": 1,
+          "inspect_triggers": 1,
+          "final_seq_len": 696,
+          "final_state": {
+            "done": true,
+            "wrong": 0,
+            "clicks": [
+              [
+                920,
+                17
+              ]
+            ],
+            "target_bbox": [
+              899,
+              6,
+              938,
+              30
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Wait_SilentEarlyExit",
+              "probs": {
+                "Click": 0.028,
+                "Wait": 0.972,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 403,
+                "pos_cursor": 183,
+                "visual_tokens": 240,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 157.717,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.374,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 12.594,
+                "top_action": "Wait",
+                "top_action_prob": 0.9716,
+                "top2_margin": 0.9433,
+                "action_entropy_norm": 0.0505,
+                "wait_prob": 0.9716,
+                "wait_margin": 3.5363,
+                "coord_entropy_x": null,
+                "coord_entropy_y": null,
+                "coord_min_prob": null,
+                "early_exit_silent": true,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 17.09,
+                "prefill_ms": 76.33,
+                "decode_ms": 0.0,
+                "commit_ms": 0.0,
+                "total_ms": 93.42
+              },
+              "post_hoc_state": {
+                "done": false,
+                "wrong": 0,
+                "clicks": [],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            },
+            {
+              "step": 2,
+              "decision": "Click",
+              "resolved_target": "橙色 CSV 按钮",
+              "pred_px": [
+                920,
+                17
+              ],
+              "pred_norm1000": [
+                719,
+                22
+              ],
+              "probs": {
+                "Click": 0.974,
+                "Wait": 0.024,
+                "Done": 0.002
+              },
+              "telemetry": {
+                "frame_idx": 2,
+                "seq_len": 689,
+                "pos_cursor": 249,
+                "visual_tokens": 240,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 155.961,
+                "hidden_cos_prev": 0.85921,
+                "hidden_cos_first": 0.85921,
+                "deltanet_state_norm": 8.595,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 21.531,
+                "top_action": "Click",
+                "top_action_prob": 0.9745,
+                "top2_margin": 0.9505,
+                "action_entropy_norm": 0.0487,
+                "wait_prob": 0.024,
+                "wait_margin": -3.7056,
+                "coord_entropy_x": 0.3732,
+                "coord_entropy_y": 0.5363,
+                "coord_min_prob": 0.1146,
+                "early_exit_silent": false,
+                "triggered_inspect": true,
+                "inspect_reason": "high_coord_entropy",
+                "vit_ms": 16.94,
+                "prefill_ms": 75.86,
+                "decode_ms": 1152.43,
+                "commit_ms": 0.0,
+                "total_ms": 1245.23
+              },
+              "post_hoc_state": {
+                "done": true,
+                "wrong": 0,
+                "clicks": [
+                  [
+                    920,
+                    17
+                  ]
+                ],
+                "target_bbox": [
+                  899,
+                  6,
+                  938,
+                  30
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "task_id": "delayed_button_wait",
+          "viewport": [
+            960,
+            540
+          ],
+          "success": true,
+          "steps_taken": 4,
+          "max_steps": 10,
+          "p50_step_ms": 90.48,
+          "mean_step_ms": 245.81,
+          "silent_early_exits": 3,
+          "inspect_triggers": 0,
+          "final_seq_len": 1318,
+          "final_state": {
+            "ready": true,
+            "done": true,
+            "early_clicks": 0,
+            "clicks": [
+              [
+                478,
+                219
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "step": 1,
+              "decision": "Wait_SilentEarlyExit",
+              "probs": {
+                "Click": 0.0,
+                "Wait": 1.0,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 1,
+                "seq_len": 417,
+                "pos_cursor": 186,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": null,
+                "vis_max_patch_l2": null,
+                "hidden_l2_norm": 159.551,
+                "hidden_cos_prev": null,
+                "hidden_cos_first": 1.0,
+                "deltanet_state_norm": 8.294,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 13.031,
+                "top_action": "Wait",
+                "top_action_prob": 1.0,
+                "top2_margin": 1.0,
+                "action_entropy_norm": 0.0,
+                "wait_prob": 1.0,
+                "wait_margin": 15.5191,
+                "coord_entropy_x": null,
+                "coord_entropy_y": null,
+                "coord_min_prob": null,
+                "early_exit_silent": true,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.56,
+                "prefill_ms": 76.05,
+                "decode_ms": 0.0,
+                "commit_ms": 0.0,
+                "total_ms": 90.61
+              },
+              "post_hoc_state": {
+                "ready": false,
+                "done": false,
+                "early_clicks": 0,
+                "clicks": []
+              }
+            },
+            {
+              "step": 2,
+              "decision": "Wait_SilentEarlyExit",
+              "probs": {
+                "Click": 0.0,
+                "Wait": 1.0,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 2,
+                "seq_len": 715,
+                "pos_cursor": 253,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 159.612,
+                "hidden_cos_prev": 0.83664,
+                "hidden_cos_first": 0.83664,
+                "deltanet_state_norm": 8.38,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 22.344,
+                "top_action": "Wait",
+                "top_action_prob": 1.0,
+                "top2_margin": 1.0,
+                "action_entropy_norm": 0.0,
+                "wait_prob": 1.0,
+                "wait_margin": 16.6888,
+                "coord_entropy_x": null,
+                "coord_entropy_y": null,
+                "coord_min_prob": null,
+                "early_exit_silent": true,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.29,
+                "prefill_ms": 75.52,
+                "decode_ms": 0.0,
+                "commit_ms": 0.0,
+                "total_ms": 89.81
+              },
+              "post_hoc_state": {
+                "ready": false,
+                "done": false,
+                "early_clicks": 0,
+                "clicks": []
+              }
+            },
+            {
+              "step": 3,
+              "decision": "Wait_SilentEarlyExit",
+              "probs": {
+                "Click": 0.0,
+                "Wait": 1.0,
+                "Done": 0.0
+              },
+              "telemetry": {
+                "frame_idx": 3,
+                "seq_len": 1013,
+                "pos_cursor": 320,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 1.0,
+                "vis_max_patch_l2": 0.0,
+                "hidden_l2_norm": 158.461,
+                "hidden_cos_prev": 0.94662,
+                "hidden_cos_first": 0.81267,
+                "deltanet_state_norm": 8.418,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 31.656,
+                "top_action": "Wait",
+                "top_action_prob": 1.0,
+                "top2_margin": 1.0,
+                "action_entropy_norm": 0.0,
+                "wait_prob": 1.0,
+                "wait_margin": 15.2601,
+                "coord_entropy_x": null,
+                "coord_entropy_y": null,
+                "coord_min_prob": null,
+                "early_exit_silent": true,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.13,
+                "prefill_ms": 76.22,
+                "decode_ms": 0.0,
+                "commit_ms": 0.0,
+                "total_ms": 90.35
+              },
+              "post_hoc_state": {
+                "ready": true,
+                "done": false,
+                "early_clicks": 0,
+                "clicks": []
+              }
+            },
+            {
+              "step": 4,
+              "decision": "Click",
+              "resolved_target": "绿色 Continue 按钮",
+              "pred_px": [
+                478,
+                219
+              ],
+              "pred_norm1000": [
+                498,
+                406
+              ],
+              "probs": {
+                "Click": 0.994,
+                "Wait": 0.001,
+                "Done": 0.006
+              },
+              "telemetry": {
+                "frame_idx": 4,
+                "seq_len": 1311,
+                "pos_cursor": 387,
+                "visual_tokens": 252,
+                "pixel_budget": 262144,
+                "vis_cos_sim": 0.75068,
+                "vis_max_patch_l2": 13.3824,
+                "hidden_l2_norm": 158.921,
+                "hidden_cos_prev": 0.70032,
+                "hidden_cos_first": 0.62369,
+                "deltanet_state_norm": 8.483,
+                "deltanet_mem_mb": 49.5,
+                "full_attn_kv_mb": 40.969,
+                "top_action": "Click",
+                "top_action_prob": 0.9936,
+                "top2_margin": 0.9879,
+                "action_entropy_norm": 0.0158,
+                "wait_prob": 0.0006,
+                "wait_margin": -7.3892,
+                "coord_entropy_x": 0.2778,
+                "coord_entropy_y": 0.3969,
+                "coord_min_prob": 0.1455,
+                "early_exit_silent": false,
+                "triggered_inspect": false,
+                "inspect_reason": "",
+                "vit_ms": 14.32,
+                "prefill_ms": 76.15,
+                "decode_ms": 622.0,
+                "commit_ms": 0.0,
+                "total_ms": 712.47
+              },
+              "post_hoc_state": {
+                "ready": true,
+                "done": true,
+                "early_clicks": 0,
+                "clicks": [
+                  [
+                    478,
+                    219
+                  ]
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
