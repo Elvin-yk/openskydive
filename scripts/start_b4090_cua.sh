@@ -44,11 +44,10 @@ for i in $(seq 1 20); do
   sleep 0.5
 done
 
-echo "[b4090-cua] Starting OpenSkydive Linux Browser CUA console on 0.0.0.0:${UI_PORT} (browser=${START_URL})"
-OPENSKYDIVE_NO_BROWSER=1 PYTHONPATH=. "${PY}" -m openskydive serve \
+echo "[b4090-cua] Starting OpenSkydive Unified Voice+Pixel Linux Browser CUA console on 0.0.0.0:${UI_PORT} (browser=${START_URL})"
+OPENSKYDIVE_NO_BROWSER=1 OPENSKYDIVE_BROWSER_OPEN_NAV=1 PYTHONPATH=. "${PY}" -m openskydive serve \
   --browser "${START_URL}" \
   --viewport 1280x800 \
-  --vision-only \
   --realtime \
   --gateway-url "http://127.0.0.1:${BRIDGE_PORT}" \
   --host 0.0.0.0 \

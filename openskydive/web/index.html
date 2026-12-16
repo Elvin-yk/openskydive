@@ -62,7 +62,11 @@
         <div id="voice-interim" class="voice-interim hidden"></div>
         <div class="composer-actions">
           <span class="hint" id="composer-hint">Enter to run · Shift+Enter newline</span>
-          <button id="run-btn" class="btn primary">Run <span class="arrow">▸</span></button>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="audio-file-input" type="file" accept="audio/*" style="display:none" />
+            <button id="audio-file-btn" class="btn ghost small" title="Stream a .wav/.m4a/.mp3 audio file in real-time 32ms chunks via SenseVoice">Audio ▸</button>
+            <button id="run-btn" class="btn primary">Run <span class="arrow">▸</span></button>
+          </div>
         </div>
       </section>
 

@@ -36,7 +36,7 @@ const state = {
   usage: { input_tokens: 0, output_tokens: 0, budget_tokens: 0 },
   usageTotal: { input_tokens: 0, output_tokens: 0 },
   narrationSeq: 0,
-  voice: { listening: false, recognition: null, streaming: null, interim: "", final: "" },
+  voice: { listening: false, recognition: null, streaming: null, asrWs: null, lastBargeinAt: 0, interim: "", final: "" },
   settingsOpen: false,
   lastEsc: 0,
   quickTasks: [],
@@ -897,7 +897,161 @@ function renderMemories() {
   }));
 }
 
-// ─────────────────────────────────────────────────────── Voice input
+// ─────────────────────────────────────────────────────── Voice input (Native /ws/audio SenseVoice + Barge-In)
+const BARGEIN_KEYWORDS = ["不对", "哦不对", "停", "停下", "停止", "别动", "等等", "等一下", "取消", "算了", "stop", "cancel", "abort"];
+
+function isPureBargeIn(text) {
+  const cleaned = String(text || "").trim().replace(/[，,。.！!？?、~…\s]+/g, "").toLowerCase();
+  if (!cleaned || cleaned.length > 8) return false;
+  return BARGEIN_KEYWORDS.some((kw) => cleaned.includes(kw));
+}
+
+function resampleTo16kPCM16(float32, srcRate) {
+  const dstRate = 16000;
+  let samples = float32;
+  if (srcRate && srcRate !== dstRate && float32.length > 1) {
+    const ratio = srcRate / dstRate;
+    const dstLen = Math.max(1, Math.round(float32.length / ratio));
+    const resampled = new Float32Array(dstLen);
+    for (let i = 0; i < dstLen; i++) {
+      const idx = i * ratio;
+      const i0 = Math.floor(idx);
+      const i1 = Math.min(float32.length - 1, i0 + 1);
+      const frac = idx - i0;
+      resampled[i] = float32[i0] * (1 - frac) + float32[i1] * frac;
+    }
+    samples = resampled;
+  }
+  const out = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+function handleAsrEvent(ev) {
+  if (!ev || !ev.type) return;
+  if (ev.type === "ready") {
+    $("voice-interim").textContent = "🎙 Streaming ASR connected (" + (ev.backend || "SenseVoice") + ")";
+    $("voice-interim").classList.remove("hidden");
+    return;
+  }
+  if (ev.type === "partial" && ev.text) {
+    const text = String(ev.text).trim();
+    if (!text) return;
+    $("voice-interim").textContent = "🎙 " + text;
+    $("voice-interim").classList.remove("hidden");
+    if (state.status.active && isPureBargeIn(text)) {
+      const now = Date.now();
+      if (now - state.voice.lastBargeinAt > 700) {
+        state.voice.lastBargeinAt = now;
+        stopTask("voice_bargein");
+        toast("⚡ 语音打断: " + text, "warn");
+      }
+    }
+    return;
+  }
+  if (ev.type === "final" && ev.text) {
+    const text = String(ev.text).trim();
+    $("voice-interim").classList.add("hidden");
+    $("voice-interim").textContent = "";
+    if (!text) return;
+    if (isPureBargeIn(text)) {
+      const now = Date.now();
+      if (state.status.active && now - state.voice.lastBargeinAt > 700) {
+        state.voice.lastBargeinAt = now;
+        stopTask("voice_bargein");
+        toast("⚡ 语音打断: " + text, "warn");
+      }
+      return;
+    }
+    if (!state.status.active) {
+      $("task-input").value = text;
+      submitTask(text);
+    } else {
+      send({ type: "message", text });
+      toast("🎙 语音指令: " + text, "ok");
+    }
+  }
+}
+
+function openGatewayAsrWs(onFallback) {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/audio`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    try { ws.send(JSON.stringify({ type: "mode", active: !!state.status.active })); } catch { /* ignore */ }
+  };
+  ws.onmessage = (e) => {
+    try {
+      const ev = JSON.parse(e.data);
+      if (ev.type === "unavailable") {
+        try { ws.close(); } catch { /* ignore */ }
+        if (onFallback) onFallback(ev.reason || ev.error || "unavailable");
+        return;
+      }
+      handleAsrEvent(ev);
+    } catch { /* ignore */ }
+  };
+  ws.onerror = () => {
+    if (onFallback) onFallback("ws_error");
+  };
+  return ws;
+}
+
+async function streamAudioFile(file) {
+  if (!file) return;
+  if (!window.AudioContext && !window.webkitAudioContext) {
+    return toast("Web Audio API unavailable in this browser.", "warn");
+  }
+  toast("🎙 正在实时推流音频: " + file.name, "ok");
+  $("voice-interim").textContent = "🎙 Decoding & streaming " + file.name + "…";
+  $("voice-interim").classList.remove("hidden");
+  let ctx = null;
+  let ws = null;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    ctx = new AudioCtx();
+    const buf = await file.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(buf);
+    const mono = new Float32Array(decoded.length);
+    for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+      const data = decoded.getChannelData(ch);
+      for (let i = 0; i < decoded.length; i++) mono[i] += data[i] / decoded.numberOfChannels;
+    }
+    const pcm16 = resampleTo16kPCM16(mono, decoded.sampleRate);
+    ws = openGatewayAsrWs(() => toast("Gateway streaming ASR unavailable.", "warn"));
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("ASR WS open timeout")), 6000);
+      ws.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
+      ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("ASR WS error")); }, { once: true });
+    });
+    const chunkSamples = 512; // 32ms @ 16 kHz
+    for (let off = 0; off < pcm16.length; off += chunkSamples) {
+      if (ws.readyState !== WebSocket.OPEN) break;
+      const slice = pcm16.subarray(off, Math.min(pcm16.length, off + chunkSamples));
+      ws.send(slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength));
+      await new Promise((r) => setTimeout(r, 32));
+    }
+    // Trailing silence + flush so final utterance commits cleanly
+    const silence = new Int16Array(chunkSamples);
+    for (let k = 0; k < 20; k++) {
+      if (ws.readyState !== WebSocket.OPEN) break;
+      ws.send(silence.buffer);
+      await new Promise((r) => setTimeout(r, 32));
+    }
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "flush" }));
+    await new Promise((r) => setTimeout(r, 600));
+  } catch (err) {
+    toast("Audio stream failed: " + (err?.message || err), "warn");
+  } finally {
+    $("voice-interim").classList.add("hidden");
+    if (ws) { try { ws.close(); } catch { /* ignore */ } }
+    if (ctx) { try { ctx.close(); } catch { /* ignore */ } }
+  }
+}
+
 async function toggleVoice() {
   if (state.voice.listening) stopVoice();
   else await startVoice();
@@ -913,82 +1067,76 @@ async function startVoice() {
   $("task-mic").classList.add("listening");
   $("voice-toggle-btn").classList.add("listening");
   send({ type: "voice_state", state: "listening" });
-  // 1) Raw PCM16 mic stream (16 kHz mono) for realtime omni models / future ASR.
-  try {
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioContext) {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-      if (!state.voice.listening) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      const ctx = new AudioContext({ sampleRate: 16000 });
-      const src = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
-      const silent = ctx.createGain();
-      silent.gain.value = 0;
-      processor.onaudioprocess = (e) => {
-        if (!state.voice.listening || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-        const input = e.inputBuffer.getChannelData(0);
-        const out = new Int16Array(input.length);
-        for (let i = 0; i < input.length; i++) {
-          const s = Math.max(-1, Math.min(1, input[i]));
-          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        }
-        try { state.ws.send(out.buffer); } catch { /* ignore */ }
-      };
-      src.connect(processor);
-      processor.connect(silent);
-      silent.connect(ctx.destination);
-      state.voice.streaming = { ctx, stream, src, processor };
+
+  let fallbackStarted = false;
+  const startBrowserFallback = () => {
+    if (fallbackStarted || !state.voice.listening) return;
+    fallbackStarted = true;
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      toast("Gateway ASR unavailable & browser SpeechRecognition unsupported.", "warn");
+      return;
     }
-  } catch (err) {
-    console.warn("mic stream unavailable", err);
-  }
-  // 2) Browser speech recognition for command transcripts (Chrome/Edge).
-  if (!state.voice.listening) return;
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SR) {
     const rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = (state.settings && state.settings.voice_lang) || navigator.language || "en-US";
+    rec.lang = (state.settings && state.settings.voice_lang) || navigator.language || "zh-CN";
     rec.onresult = (ev) => {
-      if (state.settings?.provider === "codex") return;
       let interim = "", final = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const r = ev.results[i];
         if (r.isFinal) final += r[0].transcript;
         else interim += r[0].transcript;
       }
-      if (interim) { $("voice-interim").textContent = interim; $("voice-interim").classList.remove("hidden"); }
-      if (final.trim()) {
-        $("voice-interim").classList.add("hidden");
-        const text = final.trim();
-        $("voice-interim").textContent = "";
-        if (!state.status.active) {
-          $("task-input").value = text;
-          submitTask(text);
-        } else {
-          send({ type: "message", text });
-          toast("Voice guidance sent", "ok");
-        }
-      }
+      if (interim) handleAsrEvent({ type: "partial", text: interim });
+      if (final.trim()) handleAsrEvent({ type: "final", text: final.trim() });
     };
-    rec.onerror = (ev) => {
-      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
-        toast("Microphone blocked by the browser — allow mic access or keep typing.", "warn");
-        stopVoice();
-      }
-    };
-    rec.onend = () => {
-      if (state.voice.listening) {
-        try { rec.start(); } catch { /* ignore */ }
-      }
-    };
+    rec.onend = () => { if (state.voice.listening) { try { rec.start(); } catch { /* ignore */ } } };
     state.voice.recognition = rec;
     try { rec.start(); } catch { /* ignore */ }
-  } else {
-    toast("Speech recognition isn't available in this browser — mic streaming is on, type your command.", "warn");
+  };
+
+  // 1) Open native gateway /ws/audio (SenseVoice-Small int8 + Silero VAD on node-02)
+  state.voice.asrWs = openGatewayAsrWs(startBrowserFallback);
+
+  // 2) Capture raw microphone PCM16 16 kHz mono and stream directly to /ws/audio
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast("浏览器在非 HTTPS 远程 IP 下会禁用麦克风；请用 ssh -L 8790:127.0.0.1:8790 打开 localhost，或点右侧 Audio ▸ 实时推流音频文件。", "warn");
+      stopVoice();
+      return;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    if (!state.voice.listening) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioCtx({ sampleRate: 16000 });
+    const src = ctx.createMediaStreamSource(stream);
+    const processor = ctx.createScriptProcessor(1024, 1, 1);
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
+    processor.onaudioprocess = (e) => {
+      if (!state.voice.listening) return;
+      const input = e.inputBuffer.getChannelData(0);
+      const pcm16 = resampleTo16kPCM16(input, ctx.sampleRate);
+      const asrWs = state.voice.asrWs;
+      if (asrWs && asrWs.readyState === WebSocket.OPEN) {
+        try { asrWs.send(pcm16.buffer); } catch { /* ignore */ }
+      }
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        try { state.ws.send(pcm16.buffer); } catch { /* ignore */ }
+      }
+    };
+    src.connect(processor);
+    processor.connect(silent);
+    silent.connect(ctx.destination);
+    state.voice.streaming = { ctx, stream, src, processor };
+  } catch (err) {
+    console.warn("mic stream unavailable", err);
+    toast("无法访问麦克风 (" + (err?.name || "error") + ") — 可点击右侧 Audio ▸ 推流音频文件。", "warn");
+    stopVoice();
   }
 }
 
@@ -999,6 +1147,14 @@ function stopVoice() {
   $("voice-toggle-btn").classList.remove("listening");
   $("voice-interim").classList.add("hidden");
   $("voice-interim").textContent = "";
+  const asrWs = state.voice.asrWs;
+  state.voice.asrWs = null;
+  if (asrWs) {
+    try {
+      if (asrWs.readyState === WebSocket.OPEN) asrWs.send(JSON.stringify({ type: "flush" }));
+      asrWs.close();
+    } catch { /* ignore */ }
+  }
   const rec = state.voice.recognition;
   state.voice.recognition = null;
   if (rec) { try { rec.onend = null; rec.stop(); } catch { /* ignore */ } }
@@ -1181,6 +1337,16 @@ function bindEvents() {
   $("task-mic").addEventListener("click", toggleVoice);
   $("voice-toggle-btn").addEventListener("click", toggleVoice);
   $("stop-listening-btn").addEventListener("click", stopVoice);
+  const audioBtn = $("audio-file-btn");
+  const audioInput = $("audio-file-input");
+  if (audioBtn && audioInput) {
+    audioBtn.addEventListener("click", () => audioInput.click());
+    audioInput.addEventListener("change", () => {
+      const file = audioInput.files && audioInput.files[0];
+      audioInput.value = "";
+      if (file) streamAudioFile(file);
+    });
+  }
 
   $("guide-send").addEventListener("click", () => sendGuidance($("guide-input").value));
   $("guide-input").addEventListener("keydown", (e) => {

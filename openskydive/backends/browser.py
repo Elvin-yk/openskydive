@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import io
+import os
 import shutil
 import sys
 import time
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from .base import ActionResult, Runtime
 from ..actions import Action
@@ -110,19 +111,50 @@ class LatestFrame:
         return self.current
 
 
+def _render_browser_status_jpeg(title: str, subtitle: str, size: tuple[int, int]) -> bytes:
+    """Render a clean status frame when 0 tabs are open or the browser is closed (open-nav mode)."""
+    img = Image.new("RGB", size, (15, 23, 42))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([0, 0, size[0], 44], fill=(30, 41, 59))
+    draw.text((20, 14), title, fill=(248, 250, 252))
+    draw.text((20, 82), subtitle, fill=(148, 163, 184))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=88)
+    return buf.getvalue()
+
+
 class BrowserRuntime(Runtime):
-    """A temporary page, confined to the explicitly selected web origin."""
+    """A temporary page, confined to the explicitly selected web origin by default.
+
+    When ``open_navigation=True`` (or ``OPENSKYDIVE_BROWSER_OPEN_NAV=1``), also supports
+    multi-tab open-domain HTTP(S) navigation, mid-flight cancellation on voice barge-in,
+    and full browser lifecycle actions (``open_app`` browser/url, ``ctrl+shift+w``, ``alt+f4``)
+    while remaining strictly pixel-only (zero DOM/a11y passed to the planner).
+    """
 
     mode = "browser"
 
-    def __init__(self, url: str, size: tuple[int, int] = (1280, 800)) -> None:
+    def __init__(
+        self,
+        url: str,
+        size: tuple[int, int] = (1280, 800),
+        *,
+        open_navigation: bool | None = None,
+    ) -> None:
         self._origin = origin(url)
         self._url = url
         self._size = viewport(f"{size[0]}x{size[1]}")
+        if open_navigation is None:
+            open_navigation = os.environ.get("OPENSKYDIVE_BROWSER_OPEN_NAV", "").strip().lower() in {
+                "1", "true", "yes", "on",
+            }
+        self._open_navigation = bool(open_navigation)
         self.frames = LatestFrame()
         self._driver: Any = None
         self._browser: Any = None
+        self._context: Any = None
         self._page: Any = None
+        self._pages: list[Any] = []
         self._session: Any = None
         self._acks: set[asyncio.Task] = set()
         self._snapshot_lock = asyncio.Lock()
@@ -131,10 +163,25 @@ class BrowserRuntime(Runtime):
         self.browser_name = ""
         self.last_feedback_ms: float | None = None
         self._departed = False
+        self._browser_open = False
+        self._nav_task: asyncio.Task | None = None
+        self._pending_nav_page: Any = None
+        self._pending_nav_url: str = ""
+        self.visited_urls: list[str] = []
+        self.aborted_urls: list[str] = []
 
     @property
     def size(self) -> tuple[int, int]:
         return self._size
+
+    @property
+    def is_browser_open(self) -> bool:
+        return self._browser is not None and self._browser_open
+
+    @property
+    def tab_count(self) -> int:
+        self._pages = [p for p in self._pages if not p.is_closed()]
+        return len(self._pages)
 
     async def start(self) -> BrowserRuntime:
         if self._page is not None or self._departed:
@@ -151,7 +198,10 @@ class BrowserRuntime(Runtime):
             await self.aclose()
             raise
 
-    async def _open(self) -> None:
+    async def _launch_browser_process(self) -> None:
+        if self._browser is not None:
+            self._browser_open = True
+            return
         names = ("msedge", "chrome") if sys.platform == "win32" else ("chrome", "msedge")
         options = [dict(channel=name) for name in names]
         if sys.platform.startswith("linux"):
@@ -171,19 +221,51 @@ class BrowserRuntime(Runtime):
         if self._browser is None:
             raise RuntimeError("Cannot launch a sandboxed Edge, Chrome or Chromium browser")
         w, h = self.size
-        self._page = page = await self._browser.new_page(
-            viewport={"width": w, "height": h}, color_scheme="light", device_scale_factor=1,
-            accept_downloads=False,
-        )
-        page.on("framenavigated", self._navigation)
-        page.on("popup", self._dismiss_popup)
-        await page.goto(self._url, wait_until="domcontentloaded", timeout=45000)
-        self._check()
+        if self._open_navigation:
+            self._context = await self._browser.new_context(
+                viewport={"width": w, "height": h},
+                color_scheme="light",
+                device_scale_factor=1,
+                accept_downloads=False,
+                locale="zh-CN",
+                user_agent=(
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+            )
+        self._browser_open = True
+
+    async def _attach_screencast(self, page: Any) -> None:
+        if self._session is not None:
+            with contextlib.suppress(Exception):
+                await self._session.send("Page.stopScreencast")
+            self._session = None
+        self._page = page
+        if page is None or page.is_closed():
+            return
+        w, h = self.size
         self._session = await page.context.new_cdp_session(page)
         self._session.on("Page.screencastFrame", self._frame)
         await self._session.send("Page.startScreencast", {
             "format": "jpeg", "quality": 90, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1,
         })
+
+    async def _open(self) -> None:
+        await self._launch_browser_process()
+        w, h = self.size
+        if self._open_navigation and self._context is not None:
+            page = await self._context.new_page()
+        else:
+            page = await self._browser.new_page(
+                viewport={"width": w, "height": h}, color_scheme="light", device_scale_factor=1,
+                accept_downloads=False,
+            )
+        self._pages = [page]
+        page.on("framenavigated", self._navigation)
+        page.on("popup", self._dismiss_popup)
+        await page.goto(self._url, wait_until="domcontentloaded", timeout=45000)
+        self._check()
+        await self._attach_screencast(page)
         await self.capture()
         # Give the first paint a chance to replace the blank loading frame.
         with contextlib.suppress(asyncio.TimeoutError):
@@ -194,6 +276,8 @@ class BrowserRuntime(Runtime):
             await popup.close()
 
     def _navigation(self, frame: Any) -> None:
+        if self._open_navigation:
+            return
         if frame == self._page.main_frame and frame.url != "about:blank":
             try:
                 if origin(frame.url) == self._origin:
@@ -203,6 +287,8 @@ class BrowserRuntime(Runtime):
             self._departed = True
 
     def _check(self) -> None:
+        if self._open_navigation:
+            return
         if self._page is None or self._page.is_closed():
             raise RuntimeError("The isolated browser is closed")
         if self._departed or origin(self._page.url) != self._origin:
@@ -227,6 +313,21 @@ class BrowserRuntime(Runtime):
             self._check()
             if self.frames.current and self.frames.count > after:
                 return self.frames.current
+            if self._open_navigation and (not self.is_browser_open or self._page is None or self._page.is_closed()):
+                if not self.is_browser_open:
+                    data = _render_browser_status_jpeg(
+                        "Linux Desktop (Browser Closed)",
+                        "Google Chrome is closed. Say '打开浏览器' or a website name to launch.",
+                        self.size,
+                    )
+                else:
+                    data = _render_browser_status_jpeg(
+                        f"Google Chrome ({self.tab_count} Tabs Open)",
+                        "All browser tabs are closed. Say a website name to open a new tab.",
+                        self.size,
+                    )
+                self.stills += 1
+                return self.frames.put(data, "status")
             data = await self._page.screenshot(type="jpeg", quality=90, timeout=5000)
             self._check()
             self.stills += 1
@@ -249,10 +350,16 @@ class BrowserRuntime(Runtime):
 
     def metadata(self) -> dict:
         frame = self.frames.current
+        active_url = ""
+        if self._page is not None and not self._page.is_closed():
+            with contextlib.suppress(Exception):
+                active_url = self._page.url
         return {
             "mode": self.mode, "browser": self.browser_name, "frame_seq": self.frames.count,
             "stream_frames": self.stream_frames, "snapshots": self.stills,
             "frame_source": frame.source if frame else "", "feedback_ms": self.last_feedback_ms,
+            "open_navigation": self._open_navigation, "browser_open": self.is_browser_open,
+            "tabs": self.tab_count, "url": active_url,
         }
 
     def _point(self, x: int | None, y: int | None) -> tuple[int, int]:
@@ -260,12 +367,166 @@ class BrowserRuntime(Runtime):
             raise ValueError("Point outside browser viewport")
         return x, y
 
+    async def cancel_inflight_navigation(self) -> str:
+        """Immediately abort any in-flight page load upon voice barge-in."""
+        task = self._nav_task
+        url = self._pending_nav_url
+        page = self._pending_nav_page
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+            if url:
+                self.aborted_urls.append(url)
+            if page is not None and not page.is_closed() and self.tab_count > 1:
+                with contextlib.suppress(Exception):
+                    await page.close()
+                self._pages = [p for p in self._pages if not p.is_closed()]
+                if self._pages:
+                    await self._attach_screencast(self._pages[-1])
+            self._nav_task = None
+            self._pending_nav_page = None
+            self._pending_nav_url = ""
+            return f"aborted_inflight_nav:{url}"
+        return "no_active_nav"
+
+    async def _exec_open_browser(self) -> str:
+        await self._launch_browser_process()
+        if self.tab_count == 0 and self._context is not None:
+            page = await self._context.new_page()
+            page.on("popup", self._dismiss_popup)
+            self._pages.append(page)
+            await self._attach_screencast(page)
+            self.frames.put(
+                _render_browser_status_jpeg("Google Chrome (New Tab)", "Ready for URL or page task.", self.size),
+                "status",
+            )
+            return "Opened Chrome (1 blank tab)"
+        return f"Chrome already open ({self.tab_count} tabs)"
+
+    async def _exec_open_url(self, raw_url: str) -> str:
+        url = raw_url.strip()
+        if url and not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        origin(url)  # validates safe http(s) scheme without credentials
+        await self._launch_browser_process()
+        self._pages = [p for p in self._pages if not p.is_closed()]
+        reused = False
+        if self._pages and self._pages[-1].url in ("about:blank", "chrome://newtab/", ""):
+            page = self._pages[-1]
+            reused = True
+        else:
+            page = await self._context.new_page()
+            page.on("popup", self._dismiss_popup)
+            self._pages.append(page)
+        self._pending_nav_page = page
+        self._pending_nav_url = url
+
+        async def _do_goto() -> None:
+            await page.goto(url, wait_until="domcontentloaded", timeout=18000)
+
+        self._nav_task = asyncio.create_task(_do_goto())
+        try:
+            await self._nav_task
+        except asyncio.CancelledError:
+            self.aborted_urls.append(url)
+            if not page.is_closed() and len(self._pages) > 1:
+                with contextlib.suppress(Exception):
+                    await page.close()
+                self._pages = [p for p in self._pages if not p.is_closed()]
+            return f"Cancelled navigation to {url}"
+        finally:
+            self._nav_task = None
+            self._pending_nav_page = None
+            self._pending_nav_url = ""
+
+        final_url = page.url
+        self.visited_urls.append(final_url)
+        await self._attach_screencast(page)
+        await self._refresh(self.frames.count)
+        return f"{'Reused tab' if reused else 'Opened tab'} -> {final_url} (tabs={self.tab_count})"
+
+    async def _exec_close_all_tabs(self) -> str:
+        await self.cancel_inflight_navigation()
+        if not self.is_browser_open:
+            return "Browser already closed (0 tabs)"
+        n = self.tab_count
+        if self._session is not None:
+            with contextlib.suppress(Exception):
+                await self._session.send("Page.stopScreencast")
+            self._session = None
+        for p in list(self._pages):
+            if not p.is_closed():
+                with contextlib.suppress(Exception):
+                    await p.close()
+        self._pages.clear()
+        self._page = None
+        self.frames.put(
+            _render_browser_status_jpeg("Google Chrome (0 Tabs Open)", "All browser tabs are closed.", self.size),
+            "status",
+        )
+        return f"Closed all {n} tabs (remaining=0)"
+
+    async def _exec_close_browser(self) -> str:
+        await self.cancel_inflight_navigation()
+        if not self.is_browser_open:
+            return "Browser already closed"
+        if self._session is not None:
+            with contextlib.suppress(Exception):
+                await self._session.send("Page.stopScreencast")
+            self._session = None
+        self._pages.clear()
+        self._page = None
+        if self._context is not None:
+            with contextlib.suppress(Exception):
+                await self._context.close()
+            self._context = None
+        if self._browser is not None:
+            with contextlib.suppress(Exception):
+                await self._browser.close()
+            self._browser = None
+        self._browser_open = False
+        self.frames.put(
+            _render_browser_status_jpeg(
+                "Linux Desktop (Browser Closed)",
+                "Google Chrome is closed. Say '打开浏览器' or a website name to relaunch.",
+                self.size,
+            ),
+            "status",
+        )
+        return "Closed Google Chrome cleanly"
+
     async def execute(self, action: Action, *, cursor_speed: int = 0, annotate_ttl_ms: int = 4000) -> ActionResult:
         self._check()
-        page = self._page
         t = action.type
         started = time.perf_counter()
         try:
+            # Open-navigation lifecycle commands (opt-in only; strict mode keeps single-origin confinement)
+            if self._open_navigation:
+                if t == "open_app":
+                    target = (action.text or "").strip()
+                    if target.lower().startswith("url:"):
+                        msg = await self._exec_open_url(target[4:])
+                    elif target.lower().startswith(("http://", "https://")):
+                        msg = await self._exec_open_url(target)
+                    else:
+                        msg = await self._exec_open_browser()
+                    self.last_feedback_ms = round((time.perf_counter() - started) * 1000, 2)
+                    return ActionResult(True, msg)
+                if t == "key":
+                    norm_keys = (action.keys or "").strip().lower().replace(" ", "")
+                    if norm_keys in {"ctrl+shift+w", "control+shift+w"}:
+                        msg = await self._exec_close_all_tabs()
+                        self.last_feedback_ms = round((time.perf_counter() - started) * 1000, 2)
+                        return ActionResult(True, msg)
+                    if norm_keys in {"alt+f4", "cmd+q", "super+q"}:
+                        msg = await self._exec_close_browser()
+                        self.last_feedback_ms = round((time.perf_counter() - started) * 1000, 2)
+                        return ActionResult(True, msg)
+                if not self.is_browser_open or self._page is None or self._page.is_closed():
+                    return ActionResult(False, "No open browser tab for in-page input. Open a browser or URL first.")
+
+            page = self._page
             if t == "key":
                 await page.keyboard.press(browser_key(action.keys or ""))
             elif t == "type":
@@ -307,16 +568,24 @@ class BrowserRuntime(Runtime):
         return ActionResult(True, f"Sent {t} to the page. Observed frame {frame.seq}.")
 
     async def aclose(self) -> None:
+        await self.cancel_inflight_navigation()
         if self._session is not None:
             with contextlib.suppress(Exception):
                 await self._session.send("Page.stopScreencast")
             self._session = None
         if self._acks:
             await asyncio.gather(*tuple(self._acks), return_exceptions=True)
+        self._pages.clear()
+        self._page = None
+        if self._context is not None:
+            with contextlib.suppress(Exception):
+                await self._context.close()
+            self._context = None
         if self._browser is not None:
             with contextlib.suppress(Exception):
                 await self._browser.close()
             self._browser = None
+        self._browser_open = False
         if self._driver is not None:
             with contextlib.suppress(Exception):
                 await self._driver.stop()

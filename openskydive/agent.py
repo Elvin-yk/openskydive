@@ -415,6 +415,11 @@ class AgentEngine:
         self.stop_reason = reason
         self._cancel.set()
         self._interrupt_turn()
+        if hasattr(self.runtime, "cancel_inflight_navigation"):
+            try:
+                await self.runtime.cancel_inflight_navigation()
+            except Exception:  # noqa: BLE001
+                pass
         await self._stop_gateway_turn()
         await self._emit("stop_requested", {"reason": reason})
         assert self._runner is not None
@@ -457,6 +462,16 @@ class AgentEngine:
                 await self._emit("user_message", {"text": text, "source": "text", "confirm": "deny"})
                 return self.resolve_confirmation(False)
         # Invalidate the old plan before yielding to any event listener.
+        if hasattr(self.runtime, "cancel_inflight_navigation"):
+            try:
+                nav_detail = await self.runtime.cancel_inflight_navigation()
+                if isinstance(nav_detail, str) and nav_detail.startswith("aborted_inflight_nav:"):
+                    self.session.corrections.append(
+                        f"[BARGE-IN CANCELLED: user interrupted ('{text}'); {nav_detail}. "
+                        "That navigation was aborted and is NOT open.]"
+                    )
+            except Exception:  # noqa: BLE001
+                pass
         self.session.corrections.append(text)
         self._interrupt_turn()
         await self._emit("user_message", {"text": text, "source": "text"})

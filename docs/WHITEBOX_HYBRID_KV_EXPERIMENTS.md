@@ -134,7 +134,28 @@ Live real-time 32 ms PCM16 streaming over `/gateway/v1/audio/stream` + live 1280
 ```bash
 cd ~/mysky/openskydive-whitebox
 source scripts/whitebox_env.sh
-CUDA_VISIBLE_DEVICES=0 OPENSKYDIVE_STT_LANGUAGE=zh python -m openskydive gateway \
+CUDA_VISIBLE_DEVICES=0 OPENSKYDIVE_STT_LANGUAGE=zh OPENSKYDIVE_STT_ACTIVE_SILENCE_MS=480 \
+  python -m openskydive gateway \
   --provider qwen-hybrid --model /data/models/Qwen3.5-4B \
   --stt-backend sensevoice --host 127.0.0.1 --port 8780 --preload
 ```
+
+---
+
+## 6. Stage 7: Unified Scheme A Live Deployment (`boden-4090-single:8790` ↔ `node-02:8780`)
+
+Closes the remaining architectural gaps cleanly with **0 MiB GPU usage on `boden-4090-single`** and strict isolation from port `8765`, `MySky-r1lite`, and `DISPLAY=:1`:
+
+1. **Unified Action Space in One Live HybridCache (`openskydive/gateway/qwen_hybrid_adapter.py`)**: Merged browser lifecycle (`OPEN_BROWSER`, `OPEN_URL <url>`, `CLOSE_TABS`, `CLOSE_BROWSER`), pure-pixel grounding (`CLICK <target>` with automatic `262K -> 1M px` dynamic inspect, `TYPE`, `SCROLL`, `KEY`, `<SILENT>/WAIT`, `DONE`), and full-duplex barge-in cache sync into one single `_step_unified_sync` session.
+2. **Multi-Tab Open-Navigation `BrowserRuntime` (`openskydive/backends/browser.py`)**: Opt-in `OPENSKYDIVE_BROWSER_OPEN_NAV=1` supports open-domain HTTP(S) multi-tab navigation, mid-flight navigation cancellation on barge-in (`cancel_inflight_navigation()`), and clean browser open/close status frames while keeping strict default confinement (`tests/test_browser_runtime.py`: `13/13 passed`).
+3. **Native `/ws/audio` Live SenseVoice Console (`openskydive/web/app.js`, `index.html`)**: Wired the Web Console microphone directly to `/ws/audio` (`node-02` `SenseVoice(zh, active_silence_ms=480) + Silero VAD` with 16 kHz resampling & instant Chinese barge-in) plus an `Audio ▸` live 32ms file-streaming button that works even over plain HTTP LAN/Tailscale IPs.
+4. **Live End-to-End Verification (`experiments/whitebox/bench_stage7_unified_scheme_a.py`)**:
+   - **Single-Session Cross-Mode E2E (`F1`–`F8`, constant `DeltaNet=49.5 MB` $O(1)$)**:
+     - `F1–F3`: Pure-pixel clicks on `two_step_modal` (`CLICK 'Open Settings'` → `CLICK 'Confirm Save'` → `DONE` in `137 ms`; verified green `SETTINGS SAVED` on screen).
+     - `F4–F8` (same live HybridCache via `/ws/audio` voice streaming): opened `https://www.bilibili.com/` (Tab 2) → in-page `SCROLL DOWN` → opened `https://www.xiaohongshu.com` (Tab 3) → `CLOSE_TABS` (closed all 3 tabs) → `CLOSE_BROWSER` (cleanly closed Chrome).
+   - **Stage 6 v3 Targeted Re-Test (`active_silence_ms=480`, 3 repeats each)**:
+     - `S1_canonical_bargein_1.0x`: **`3/3 (100%)`** (`bilibili.com` aborted mid-flight every trial)
+     - `S4_slow_tempo_double_site_multitab_0.85x`: **`3/3 (100%)`** (`xiaohongshu.com/explore` aborted mid-flight every trial + dual-site multi-tab)
+     - `S6_edge_closed_recovery_1.15x`: **`3/3 (100%)`** (fixed from `1/3` -> **`3/3`**, bringing all 6 scenarios `S1`–`S6` to **`100%`**!)
+
+![Stage 7 Live Scheme A Web Console & Unified HybridCache Proof](../experiments/whitebox/results/fig5_scheme_a_unified_live.png)
