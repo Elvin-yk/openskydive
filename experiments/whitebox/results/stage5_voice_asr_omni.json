@@ -1,0 +1,2865 @@
+{
+  "stage": "stage5_voice_asr_hybridkv_vs_omni",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "asr_benchmarks": {
+    "sensevoice": {
+      "backend": "sensevoice",
+      "backend_name": "sherpa-onnx:sensevoice-small-int8+silero-vad(cpu)",
+      "scenarios": [
+        {
+          "scenario_id": "S1_canonical_bargein_1.0x",
+          "tempo": "1.00x",
+          "expected_utterances": 6,
+          "detected_finals": 7,
+          "detected_partials": 26,
+          "rtf": 0.1534,
+          "p95_chunk_cpu_ms": 42.0,
+          "bargein_post_speech_ms": [
+            799.0
+          ],
+          "finals": [
+            {
+              "t_s": 1.6,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 5.344,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 6.464,
+              "text": "哔哩哔哩。"
+            },
+            {
+              "t_s": 8.32,
+              "text": "哦，不对。"
+            },
+            {
+              "t_s": 13.824,
+              "text": "vivo浏览器打开小红书。"
+            },
+            {
+              "t_s": 17.408,
+              "text": "关闭我说的t。"
+            },
+            {
+              "t_s": 20.096,
+              "text": "关闭浏览器。"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.704,
+              "text": "打开浏览。"
+            },
+            {
+              "t_s": 0.928,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 3.552,
+              "text": "给我用了。"
+            },
+            {
+              "t_s": 3.776,
+              "text": "给我用浏览。"
+            },
+            {
+              "t_s": 4.0,
+              "text": "给我用浏览器。"
+            },
+            {
+              "t_s": 4.224,
+              "text": "给我用浏览器打。"
+            },
+            {
+              "t_s": 4.448,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 6.016,
+              "text": "哔哩哔哩。"
+            },
+            {
+              "t_s": 7.648,
+              "text": "，不对。"
+            },
+            {
+              "t_s": 7.872,
+              "text": "哦，不对。"
+            },
+            {
+              "t_s": 11.584,
+              "text": "给我溜来。"
+            },
+            {
+              "t_s": 11.808,
+              "text": "给我浏览。"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S2_fast_tempo_rapid_bargein_1.3x",
+          "tempo": "1.30x",
+          "expected_utterances": 5,
+          "detected_finals": 6,
+          "detected_partials": 13,
+          "rtf": 0.1492,
+          "p95_chunk_cpu_ms": 42.16,
+          "bargein_post_speech_ms": [
+            683.0
+          ],
+          "finals": [
+            {
+              "t_s": 1.6,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 4.288,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 5.184,
+              "text": "ルベル。"
+            },
+            {
+              "t_s": 6.624,
+              "text": "哦，不对。"
+            },
+            {
+              "t_s": 11.168,
+              "text": "vi我浏浏览器打开小红书。"
+            },
+            {
+              "t_s": 13.76,
+              "text": "关闭浏览器。"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.704,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 2.944,
+              "text": "给我用浏览。"
+            },
+            {
+              "t_s": 3.168,
+              "text": "给我用浏览器。"
+            },
+            {
+              "t_s": 3.392,
+              "text": "给我用浏览器打。"
+            },
+            {
+              "t_s": 3.616,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 4.96,
+              "text": "ベルベル。"
+            },
+            {
+              "t_s": 5.184,
+              "text": "ベルベる。"
+            },
+            {
+              "t_s": 6.176,
+              "text": "哦，不对。"
+            },
+            {
+              "t_s": 9.376,
+              "text": "给我就来。"
+            },
+            {
+              "t_s": 9.6,
+              "text": "vi我浏览器。"
+            },
+            {
+              "t_s": 10.048,
+              "text": "vi我浏浏览器打开。"
+            },
+            {
+              "t_s": 10.496,
+              "text": "vi我浏浏览器打开小红书。"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S3_single_breath_self_correction",
+          "tempo": "1.00x (spliced)",
+          "expected_utterances": 4,
+          "detected_finals": 5,
+          "detected_partials": 29,
+          "rtf": 0.218,
+          "p95_chunk_cpu_ms": 56.73,
+          "bargein_post_speech_ms": [],
+          "finals": [
+            {
+              "t_s": 1.6,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 5.088,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 9.088,
+              "text": "哔哩哔哩哦不对，vi我浏浏览器打开小红书。"
+            },
+            {
+              "t_s": 11.936,
+              "text": "关闭我说有的tap。"
+            },
+            {
+              "t_s": 14.528,
+              "text": "关闭浏览器。"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.704,
+              "text": "打开浏览。"
+            },
+            {
+              "t_s": 0.928,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 3.296,
+              "text": "给我用了。"
+            },
+            {
+              "t_s": 3.52,
+              "text": "给我用浏览。"
+            },
+            {
+              "t_s": 3.744,
+              "text": "给我用浏览器。"
+            },
+            {
+              "t_s": 3.968,
+              "text": "给我用浏览器打。"
+            },
+            {
+              "t_s": 4.192,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 5.728,
+              "text": "哔リ哔哩。"
+            },
+            {
+              "t_s": 5.952,
+              "text": "哔哩哔哩。"
+            },
+            {
+              "t_s": 6.176,
+              "text": "哔哩哔哩哦，不对。"
+            },
+            {
+              "t_s": 6.4,
+              "text": "哔哩哔哩哦不对。"
+            },
+            {
+              "t_s": 6.624,
+              "text": "哔哩哔哩哦，不对，66了。"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S4_slow_tempo_double_site_multitab_0.85x",
+          "tempo": "0.85x",
+          "expected_utterances": 7,
+          "detected_finals": 8,
+          "detected_partials": 38,
+          "rtf": 0.1695,
+          "p95_chunk_cpu_ms": 47.09,
+          "bargein_post_speech_ms": [
+            695.0
+          ],
+          "finals": [
+            {
+              "t_s": 1.824,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 6.432,
+              "text": "vi我浏览器打开小红书。"
+            },
+            {
+              "t_s": 8.64,
+              "text": "哦，不对。"
+            },
+            {
+              "t_s": 14.56,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 16.064,
+              "text": "哔哩哔哩。"
+            },
+            {
+              "t_s": 20.736,
+              "text": "vivo浏览器打开小红书。"
+            },
+            {
+              "t_s": 24.576,
+              "text": "关闭我所有的t。"
+            },
+            {
+              "t_s": 27.232,
+              "text": "关闭浏览器。"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.704,
+              "text": "打开浏览。"
+            },
+            {
+              "t_s": 0.928,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 3.744,
+              "text": "屌我条女。"
+            },
+            {
+              "t_s": 3.968,
+              "text": "给我就 land。"
+            },
+            {
+              "t_s": 4.192,
+              "text": "给我浏览。"
+            },
+            {
+              "t_s": 4.416,
+              "text": "给我浏览器。"
+            },
+            {
+              "t_s": 4.64,
+              "text": "给我浏览器打。"
+            },
+            {
+              "t_s": 4.864,
+              "text": "vi我浏览器打开。"
+            },
+            {
+              "t_s": 5.312,
+              "text": "vi我浏览器打开小。"
+            },
+            {
+              "t_s": 5.536,
+              "text": "给我浏览器打开小红。"
+            },
+            {
+              "t_s": 5.76,
+              "text": "给我浏览器打开小红书。"
+            },
+            {
+              "t_s": 5.984,
+              "text": "vi我浏览器打开小红书。"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S5_extreme_1.4x_double_bargein",
+          "tempo": "1.40x",
+          "expected_utterances": 7,
+          "detected_finals": 7,
+          "detected_partials": 22,
+          "rtf": 0.1251,
+          "p95_chunk_cpu_ms": 34.97,
+          "bargein_post_speech_ms": [
+            926.0,
+            758.0
+          ],
+          "finals": [
+            {
+              "t_s": 1.376,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 4.224,
+              "text": "给我用浏览器打开哔哩。"
+            },
+            {
+              "t_s": 6.4,
+              "text": "哦，不对。"
+            },
+            {
+              "t_s": 10.56,
+              "text": "Q果浏览器打开小红书。"
+            },
+            {
+              "t_s": 12.384,
+              "text": "哦，不对。"
+            },
+            {
+              "t_s": 16.256,
+              "text": "给我用浏览器打开哔哩哔。"
+            },
+            {
+              "t_s": 19.52,
+              "text": "关闭浏览器。"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.704,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 2.88,
+              "text": "给我用浏览。"
+            },
+            {
+              "t_s": 3.104,
+              "text": "给我用浏览器。"
+            },
+            {
+              "t_s": 3.328,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 6.176,
+              "text": "哦，不对。"
+            },
+            {
+              "t_s": 6.4,
+              "text": "哦不对。"
+            },
+            {
+              "t_s": 8.992,
+              "text": "给我浏览器。"
+            },
+            {
+              "t_s": 9.216,
+              "text": "Q我浏览器。"
+            },
+            {
+              "t_s": 9.44,
+              "text": "Q我浏览器打开。"
+            },
+            {
+              "t_s": 9.664,
+              "text": "Q我浏览器打开一下。"
+            },
+            {
+              "t_s": 9.888,
+              "text": "Q果浏览器打开。"
+            },
+            {
+              "t_s": 10.112,
+              "text": "Q我浏览器打开小红书。"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S6_edge_closed_recovery_1.15x",
+          "tempo": "1.15x",
+          "expected_utterances": 7,
+          "detected_finals": 8,
+          "detected_partials": 29,
+          "rtf": 0.1557,
+          "p95_chunk_cpu_ms": 42.17,
+          "bargein_post_speech_ms": [],
+          "finals": [
+            {
+              "t_s": 1.376,
+              "text": "关闭浏览器。"
+            },
+            {
+              "t_s": 3.936,
+              "text": "关闭我说的tap。"
+            },
+            {
+              "t_s": 6.272,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 9.536,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 10.624,
+              "text": "ぐるブル。"
+            },
+            {
+              "t_s": 13.568,
+              "text": "关闭我说的t。"
+            },
+            {
+              "t_s": 17.12,
+              "text": "vi果浏浏览器打开小红书。"
+            },
+            {
+              "t_s": 20.128,
+              "text": "关闭浏览器。"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.704,
+              "text": "关闭浏览器。"
+            },
+            {
+              "t_s": 2.816,
+              "text": "刚被我说。"
+            },
+            {
+              "t_s": 3.04,
+              "text": "比我说的太。"
+            },
+            {
+              "t_s": 3.264,
+              "text": "关闭我说的type。"
+            },
+            {
+              "t_s": 3.488,
+              "text": "关闭我说有的tap。"
+            },
+            {
+              "t_s": 3.712,
+              "text": "关闭我说的tap。"
+            },
+            {
+              "t_s": 5.376,
+              "text": "打开浏览器。"
+            },
+            {
+              "t_s": 7.968,
+              "text": "给我用量。"
+            },
+            {
+              "t_s": 8.192,
+              "text": "给我用浏览器。"
+            },
+            {
+              "t_s": 8.416,
+              "text": "给我用浏览器打。"
+            },
+            {
+              "t_s": 8.64,
+              "text": "给我用浏览器打开。"
+            },
+            {
+              "t_s": 10.176,
+              "text": "ブるブル。"
+            }
+          ]
+        }
+      ]
+    },
+    "paraformer": {
+      "backend": "paraformer",
+      "backend_name": "sherpa-onnx:streaming-paraformer-zh-en+silero-vad(cpu/int8)",
+      "scenarios": [
+        {
+          "scenario_id": "S1_canonical_bargein_1.0x",
+          "tempo": "1.00x",
+          "expected_utterances": 6,
+          "detected_finals": 11,
+          "detected_partials": 16,
+          "rtf": 0.0402,
+          "p95_chunk_cpu_ms": 0.35,
+          "bargein_post_speech_ms": [],
+          "finals": [
+            {
+              "t_s": 1.248,
+              "text": "打开浏览器"
+            },
+            {
+              "t_s": 3.616,
+              "text": "给我用"
+            },
+            {
+              "t_s": 4.416,
+              "text": "用浏览器开"
+            },
+            {
+              "t_s": 5.888,
+              "text": "哔哩哩"
+            },
+            {
+              "t_s": 7.904,
+              "text": "哔对不"
+            },
+            {
+              "t_s": 11.648,
+              "text": "给我六"
+            },
+            {
+              "t_s": 12.448,
+              "text": "垃启打"
+            },
+            {
+              "t_s": 13.248,
+              "text": "打开小红"
+            },
+            {
+              "t_s": 16.448,
+              "text": "我逼我说"
+            },
+            {
+              "t_s": 17.248,
+              "text": "太 pe 了"
+            },
+            {
+              "t_s": 19.328,
+              "text": "关闭浏"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.64,
+              "text": "打开"
+            },
+            {
+              "t_s": 1.248,
+              "text": "打开浏览器"
+            },
+            {
+              "t_s": 3.616,
+              "text": "给我用"
+            },
+            {
+              "t_s": 3.904,
+              "text": "用浏"
+            },
+            {
+              "t_s": 4.416,
+              "text": "用浏览器开"
+            },
+            {
+              "t_s": 5.888,
+              "text": "哔哩哩"
+            },
+            {
+              "t_s": 7.456,
+              "text": "哔"
+            },
+            {
+              "t_s": 7.904,
+              "text": "哔对不"
+            },
+            {
+              "t_s": 11.648,
+              "text": "给我六"
+            },
+            {
+              "t_s": 12.448,
+              "text": "垃启打"
+            },
+            {
+              "t_s": 12.8,
+              "text": "打"
+            },
+            {
+              "t_s": 13.248,
+              "text": "打开小红"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S2_fast_tempo_rapid_bargein_1.3x",
+          "tempo": "1.30x",
+          "expected_utterances": 5,
+          "detected_finals": 9,
+          "detected_partials": 13,
+          "rtf": 0.0432,
+          "p95_chunk_cpu_ms": 0.38,
+          "bargein_post_speech_ms": [
+            747.0
+          ],
+          "finals": [
+            {
+              "t_s": 1.248,
+              "text": "打开浏览器"
+            },
+            {
+              "t_s": 3.008,
+              "text": "给我用浏"
+            },
+            {
+              "t_s": 3.808,
+              "text": "用览开打"
+            },
+            {
+              "t_s": 4.864,
+              "text": "哔哩哔"
+            },
+            {
+              "t_s": 6.24,
+              "text": "哦不对"
+            },
+            {
+              "t_s": 9.44,
+              "text": "结果就"
+            },
+            {
+              "t_s": 10.272,
+              "text": "对打开开"
+            },
+            {
+              "t_s": 11.072,
+              "text": "小话"
+            },
+            {
+              "t_s": 13.152,
+              "text": "关闭浏览"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.64,
+              "text": "打开浏"
+            },
+            {
+              "t_s": 1.248,
+              "text": "打开浏览器"
+            },
+            {
+              "t_s": 3.008,
+              "text": "给我用浏"
+            },
+            {
+              "t_s": 3.232,
+              "text": "用"
+            },
+            {
+              "t_s": 3.808,
+              "text": "用览开打"
+            },
+            {
+              "t_s": 4.864,
+              "text": "哔哩哔"
+            },
+            {
+              "t_s": 6.24,
+              "text": "哦不对"
+            },
+            {
+              "t_s": 9.44,
+              "text": "结果就"
+            },
+            {
+              "t_s": 9.824,
+              "text": "对"
+            },
+            {
+              "t_s": 10.272,
+              "text": "对打开开"
+            },
+            {
+              "t_s": 10.56,
+              "text": "小"
+            },
+            {
+              "t_s": 11.072,
+              "text": "小话"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S3_single_breath_self_correction",
+          "tempo": "1.00x (spliced)",
+          "expected_utterances": 4,
+          "detected_finals": 12,
+          "detected_partials": 19,
+          "rtf": 0.0583,
+          "p95_chunk_cpu_ms": 25.21,
+          "bargein_post_speech_ms": [],
+          "finals": [
+            {
+              "t_s": 1.248,
+              "text": "打开浏览器"
+            },
+            {
+              "t_s": 3.36,
+              "text": "给我用"
+            },
+            {
+              "t_s": 4.16,
+              "text": "用浏览器开"
+            },
+            {
+              "t_s": 5.6,
+              "text": "打哔哔哩"
+            },
+            {
+              "t_s": 6.4,
+              "text": "哔不对我"
+            },
+            {
+              "t_s": 7.2,
+              "text": "对万六浏览"
+            },
+            {
+              "t_s": 8.0,
+              "text": "打开"
+            },
+            {
+              "t_s": 8.8,
+              "text": "像红书"
+            },
+            {
+              "t_s": 10.976,
+              "text": "关逼我"
+            },
+            {
+              "t_s": 11.776,
+              "text": "太 pe 了"
+            },
+            {
+              "t_s": 13.696,
+              "text": "关闭浏"
+            },
+            {
+              "t_s": 14.816,
+              "text": "浏览"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.64,
+              "text": "打开"
+            },
+            {
+              "t_s": 1.248,
+              "text": "打开浏览器"
+            },
+            {
+              "t_s": 3.36,
+              "text": "给我用"
+            },
+            {
+              "t_s": 3.648,
+              "text": "用浏"
+            },
+            {
+              "t_s": 4.16,
+              "text": "用浏览器开"
+            },
+            {
+              "t_s": 4.544,
+              "text": "打"
+            },
+            {
+              "t_s": 5.6,
+              "text": "打哔哔哩"
+            },
+            {
+              "t_s": 5.92,
+              "text": "哔"
+            },
+            {
+              "t_s": 6.4,
+              "text": "哔不对我"
+            },
+            {
+              "t_s": 6.688,
+              "text": "对万"
+            },
+            {
+              "t_s": 7.2,
+              "text": "对万六浏览"
+            },
+            {
+              "t_s": 8.0,
+              "text": "打开"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S4_slow_tempo_double_site_multitab_0.85x",
+          "tempo": "0.85x",
+          "expected_utterances": 7,
+          "detected_finals": 15,
+          "detected_partials": 21,
+          "rtf": 0.0425,
+          "p95_chunk_cpu_ms": 0.34,
+          "bargein_post_speech_ms": [
+            759.0
+          ],
+          "finals": [
+            {
+              "t_s": 1.248,
+              "text": "打开浏览"
+            },
+            {
+              "t_s": 3.968,
+              "text": "给我就"
+            },
+            {
+              "t_s": 4.768,
+              "text": "其打"
+            },
+            {
+              "t_s": 5.568,
+              "text": "哎小红"
+            },
+            {
+              "t_s": 8.032,
+              "text": "我不对不"
+            },
+            {
+              "t_s": 12.832,
+              "text": "因我用浏"
+            },
+            {
+              "t_s": 13.632,
+              "text": "浏览器开"
+            },
+            {
+              "t_s": 15.456,
+              "text": "哔哩哔哩"
+            },
+            {
+              "t_s": 18.112,
+              "text": "给我就"
+            },
+            {
+              "t_s": 18.912,
+              "text": "and 气打"
+            },
+            {
+              "t_s": 19.712,
+              "text": "看看"
+            },
+            {
+              "t_s": 20.512,
+              "text": "红叔"
+            },
+            {
+              "t_s": 23.296,
+              "text": "关闭我"
+            },
+            {
+              "t_s": 24.16,
+              "text": "说 the tape"
+            },
+            {
+              "t_s": 26.56,
+              "text": "关闭浏览"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.64,
+              "text": "打开"
+            },
+            {
+              "t_s": 1.248,
+              "text": "打开浏览"
+            },
+            {
+              "t_s": 3.968,
+              "text": "给我就"
+            },
+            {
+              "t_s": 4.768,
+              "text": "其打"
+            },
+            {
+              "t_s": 5.568,
+              "text": "哎小红"
+            },
+            {
+              "t_s": 7.584,
+              "text": "我"
+            },
+            {
+              "t_s": 8.032,
+              "text": "我不对不"
+            },
+            {
+              "t_s": 12.384,
+              "text": "因"
+            },
+            {
+              "t_s": 12.832,
+              "text": "因我用浏"
+            },
+            {
+              "t_s": 13.088,
+              "text": "浏"
+            },
+            {
+              "t_s": 13.632,
+              "text": "浏览器开"
+            },
+            {
+              "t_s": 15.456,
+              "text": "哔哩哔哩"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S5_extreme_1.4x_double_bargein",
+          "tempo": "1.40x",
+          "expected_utterances": 7,
+          "detected_finals": 13,
+          "detected_partials": 18,
+          "rtf": 0.0486,
+          "p95_chunk_cpu_ms": 0.4,
+          "bargein_post_speech_ms": [
+            766.0
+          ],
+          "finals": [
+            {
+              "t_s": 1.248,
+              "text": "打开浏览"
+            },
+            {
+              "t_s": 2.944,
+              "text": "给我用浏"
+            },
+            {
+              "t_s": 3.744,
+              "text": "用览览打开"
+            },
+            {
+              "t_s": 4.64,
+              "text": "哔哩哔"
+            },
+            {
+              "t_s": 6.016,
+              "text": "啊不对"
+            },
+            {
+              "t_s": 9.056,
+              "text": "给我浏"
+            },
+            {
+              "t_s": 9.856,
+              "text": "打打开看一"
+            },
+            {
+              "t_s": 10.656,
+              "text": "看书"
+            },
+            {
+              "t_s": 12.0,
+              "text": "啊不"
+            },
+            {
+              "t_s": 14.976,
+              "text": "给我用浏"
+            },
+            {
+              "t_s": 15.776,
+              "text": "用浏览打开"
+            },
+            {
+              "t_s": 16.672,
+              "text": "哔哩哔"
+            },
+            {
+              "t_s": 18.976,
+              "text": "关闭浏览器"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.64,
+              "text": "打开浏"
+            },
+            {
+              "t_s": 1.248,
+              "text": "打开浏览"
+            },
+            {
+              "t_s": 2.944,
+              "text": "给我用浏"
+            },
+            {
+              "t_s": 3.264,
+              "text": "用览"
+            },
+            {
+              "t_s": 3.744,
+              "text": "用览览打开"
+            },
+            {
+              "t_s": 4.64,
+              "text": "哔哩哔"
+            },
+            {
+              "t_s": 6.016,
+              "text": "啊不对"
+            },
+            {
+              "t_s": 9.056,
+              "text": "给我浏"
+            },
+            {
+              "t_s": 9.376,
+              "text": "打"
+            },
+            {
+              "t_s": 9.856,
+              "text": "打打开看一"
+            },
+            {
+              "t_s": 10.08,
+              "text": "看"
+            },
+            {
+              "t_s": 10.656,
+              "text": "看书"
+            }
+          ]
+        },
+        {
+          "scenario_id": "S6_edge_closed_recovery_1.15x",
+          "tempo": "1.15x",
+          "expected_utterances": 7,
+          "detected_finals": 13,
+          "detected_partials": 18,
+          "rtf": 0.0489,
+          "p95_chunk_cpu_ms": 0.44,
+          "bargein_post_speech_ms": [],
+          "finals": [
+            {
+              "t_s": 1.248,
+              "text": "关闭浏览器"
+            },
+            {
+              "t_s": 2.88,
+              "text": "刚比我"
+            },
+            {
+              "t_s": 3.68,
+              "text": "太 b b"
+            },
+            {
+              "t_s": 5.44,
+              "text": "打开浏"
+            },
+            {
+              "t_s": 6.592,
+              "text": "对"
+            },
+            {
+              "t_s": 8.288,
+              "text": "给我用浏览"
+            },
+            {
+              "t_s": 9.184,
+              "text": "打开开"
+            },
+            {
+              "t_s": 10.112,
+              "text": "哔哩哔"
+            },
+            {
+              "t_s": 12.64,
+              "text": "他比我说"
+            },
+            {
+              "t_s": 15.168,
+              "text": "time 果就就就"
+            },
+            {
+              "t_s": 15.968,
+              "text": "器打开"
+            },
+            {
+              "t_s": 16.768,
+              "text": "掌握出"
+            },
+            {
+              "t_s": 19.52,
+              "text": "关闭浏览"
+            }
+          ],
+          "sample_partials": [
+            {
+              "t_s": 0.64,
+              "text": "关闭"
+            },
+            {
+              "t_s": 1.248,
+              "text": "关闭浏览器"
+            },
+            {
+              "t_s": 2.88,
+              "text": "刚比我"
+            },
+            {
+              "t_s": 3.168,
+              "text": "太"
+            },
+            {
+              "t_s": 3.68,
+              "text": "太 b b"
+            },
+            {
+              "t_s": 5.44,
+              "text": "打开浏"
+            },
+            {
+              "t_s": 5.76,
+              "text": "对"
+            },
+            {
+              "t_s": 7.68,
+              "text": "给"
+            },
+            {
+              "t_s": 8.288,
+              "text": "给我用浏览"
+            },
+            {
+              "t_s": 8.736,
+              "text": "打"
+            },
+            {
+              "t_s": 9.184,
+              "text": "打开开"
+            },
+            {
+              "t_s": 10.112,
+              "text": "哔哩哔"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "hybrid_kv_policy_eval": {
+    "sensevoice": {
+      "asr_backend": "sensevoice",
+      "overall_step_acc": 0.5,
+      "exact_scenarios": 1,
+      "total_scenarios": 6,
+      "scenarios": [
+        {
+          "scenario_id": "S1_canonical_bargein_1.0x",
+          "tempo": "1.00x",
+          "gt_intents": [
+            "open_browser",
+            "open_bilibili",
+            "barge_in",
+            "open_xhs",
+            "close_all_tabs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "barge_in",
+            "open_bilibili",
+            "barge_in",
+            "open_xhs",
+            "close_all_tabs",
+            "close_browser"
+          ],
+          "step_acc": "1/6",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 205.72,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览器。",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 434.24,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.75,
+              "seq_len": 472
+            },
+            {
+              "asr_text": "给我用浏览器打开。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 132.36,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.25,
+              "seq_len": 744
+            },
+            {
+              "asr_text": "哔哩哔哩。",
+              "model_cmd": "OPEN_URL https://www.bilibili.com",
+              "intent": "open_bilibili",
+              "total_ms": 447.22,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.594,
+              "seq_len": 1011
+            },
+            {
+              "asr_text": "哦，不对。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.83,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 40.5,
+              "seq_len": 1296
+            },
+            {
+              "asr_text": "vivo浏览器打开小红书。",
+              "model_cmd": "OPEN_URL https://www.xiaohongshu.com",
+              "intent": "open_xhs",
+              "total_ms": 561.53,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.969,
+              "seq_len": 1567
+            },
+            {
+              "asr_text": "关闭我说的t。",
+              "model_cmd": "CLOSE_TABS",
+              "intent": "close_all_tabs",
+              "total_ms": 205.72,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 58.094,
+              "seq_len": 1859
+            },
+            {
+              "asr_text": "关闭浏览器。",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 166.93,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 66.594,
+              "seq_len": 2131
+            }
+          ]
+        },
+        {
+          "scenario_id": "S2_fast_tempo_rapid_bargein_1.3x",
+          "tempo": "1.30x",
+          "gt_intents": [
+            "open_browser",
+            "open_bilibili",
+            "barge_in",
+            "open_xhs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "open_xhs",
+            "close_browser"
+          ],
+          "step_acc": "2/5",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 146.88,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览器。",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 167.62,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.75,
+              "seq_len": 472
+            },
+            {
+              "asr_text": "给我用浏览器打开。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.63,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.25,
+              "seq_len": 744
+            },
+            {
+              "asr_text": "ルベル。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.9,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.625,
+              "seq_len": 1012
+            },
+            {
+              "asr_text": "哦，不对。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.55,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 40.031,
+              "seq_len": 1281
+            },
+            {
+              "asr_text": "vi我浏浏览器打开小红书。",
+              "model_cmd": "OPEN_URL <https://www.xiaohongshu.com>",
+              "intent": "open_xhs",
+              "total_ms": 643.26,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.531,
+              "seq_len": 1553
+            },
+            {
+              "asr_text": "关闭浏览器。",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 166.87,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 57.688,
+              "seq_len": 1846
+            }
+          ]
+        },
+        {
+          "scenario_id": "S3_single_breath_self_correction",
+          "tempo": "1.00x (spliced)",
+          "gt_intents": [
+            "open_browser",
+            "open_xhs",
+            "close_all_tabs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "barge_in",
+            "open_xhs",
+            "close_all_tabs",
+            "close_browser"
+          ],
+          "step_acc": "1/4",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 169.93,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览器。",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 167.09,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.75,
+              "seq_len": 472
+            },
+            {
+              "asr_text": "给我用浏览器打开。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 129.0,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.25,
+              "seq_len": 744
+            },
+            {
+              "asr_text": "哔哩哔哩哦不对，vi我浏浏览器打开小红书。",
+              "model_cmd": "OPEN_URL <https://www.xiaohongshu.com>",
+              "intent": "open_xhs",
+              "total_ms": 657.36,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.875,
+              "seq_len": 1020
+            },
+            {
+              "asr_text": "关闭我说有的tap。",
+              "model_cmd": "CLOSE_TABS",
+              "intent": "close_all_tabs",
+              "total_ms": 209.16,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 41.094,
+              "seq_len": 1315
+            },
+            {
+              "asr_text": "关闭浏览器。",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 169.93,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 49.594,
+              "seq_len": 1587
+            }
+          ]
+        },
+        {
+          "scenario_id": "S4_slow_tempo_double_site_multitab_0.85x",
+          "tempo": "0.85x",
+          "gt_intents": [
+            "open_browser",
+            "open_xhs",
+            "barge_in",
+            "open_bilibili",
+            "open_xhs",
+            "close_all_tabs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "open_xhs",
+            "barge_in",
+            "done",
+            "open_bilibili",
+            "close_all_tabs",
+            "done",
+            "close_browser"
+          ],
+          "step_acc": "4/7",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 167.25,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览器。",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 167.4,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.75,
+              "seq_len": 472
+            },
+            {
+              "asr_text": "vi我浏览器打开小红书。",
+              "model_cmd": "OPEN_URL <https://www.xiaohongshu.com>",
+              "intent": "open_xhs",
+              "total_ms": 641.1,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.281,
+              "seq_len": 745
+            },
+            {
+              "asr_text": "哦，不对。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.72,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 32.469,
+              "seq_len": 1039
+            },
+            {
+              "asr_text": "给我用浏览器打开。",
+              "model_cmd": "DONE",
+              "intent": "done",
+              "total_ms": 126.75,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 40.906,
+              "seq_len": 1309
+            },
+            {
+              "asr_text": "哔哩哔哩。",
+              "model_cmd": "OPEN_URL <https://www.bilibili.com>",
+              "intent": "open_bilibili",
+              "total_ms": 520.51,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 49.25,
+              "seq_len": 1576
+            },
+            {
+              "asr_text": "vivo浏览器打开小红书。",
+              "model_cmd": "CLOSE_TABS",
+              "intent": "close_all_tabs",
+              "total_ms": 206.13,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 58.312,
+              "seq_len": 1866
+            },
+            {
+              "asr_text": "关闭我所有的t。",
+              "model_cmd": "DONE",
+              "intent": "done",
+              "total_ms": 127.16,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 66.875,
+              "seq_len": 2140
+            },
+            {
+              "asr_text": "关闭浏览器。",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 167.09,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 75.25,
+              "seq_len": 2408
+            }
+          ]
+        },
+        {
+          "scenario_id": "S5_extreme_1.4x_double_bargein",
+          "tempo": "1.40x",
+          "gt_intents": [
+            "open_browser",
+            "open_bilibili",
+            "barge_in",
+            "open_xhs",
+            "barge_in",
+            "open_bilibili",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "open_bilibili",
+            "barge_in",
+            "open_xhs",
+            "barge_in",
+            "open_bilibili",
+            "close_browser"
+          ],
+          "step_acc": "7/7",
+          "exact_sequence_match": true,
+          "p50_policy_ms": 168.09,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览器。",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 167.86,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.75,
+              "seq_len": 472
+            },
+            {
+              "asr_text": "给我用浏览器打开哔哩。",
+              "model_cmd": "OPEN_URL https://www.bilibili.com",
+              "intent": "open_bilibili",
+              "total_ms": 445.15,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.281,
+              "seq_len": 745
+            },
+            {
+              "asr_text": "哦，不对。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.21,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 32.188,
+              "seq_len": 1030
+            },
+            {
+              "asr_text": "Q果浏览器打开小红书。",
+              "model_cmd": "OPEN_URL https://www.xiaohongshu.com",
+              "intent": "open_xhs",
+              "total_ms": 566.99,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 40.656,
+              "seq_len": 1301
+            },
+            {
+              "asr_text": "哦，不对。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.02,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 49.75,
+              "seq_len": 1592
+            },
+            {
+              "asr_text": "给我用浏览器打开哔哩哔。",
+              "model_cmd": "OPEN_URL https://www.bilibili.com",
+              "intent": "open_bilibili",
+              "total_ms": 444.61,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 58.25,
+              "seq_len": 1864
+            },
+            {
+              "asr_text": "关闭浏览器。",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 168.09,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 67.125,
+              "seq_len": 2148
+            }
+          ]
+        },
+        {
+          "scenario_id": "S6_edge_closed_recovery_1.15x",
+          "tempo": "1.15x",
+          "gt_intents": [
+            "close_browser",
+            "close_all_tabs",
+            "open_browser",
+            "open_bilibili",
+            "close_all_tabs",
+            "open_xhs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "close_browser",
+            "close_all_tabs",
+            "open_browser",
+            "barge_in",
+            "barge_in",
+            "close_all_tabs",
+            "open_xhs",
+            "close_browser"
+          ],
+          "step_acc": "3/7",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 167.56,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "关闭浏览器。",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 166.86,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.75,
+              "seq_len": 472
+            },
+            {
+              "asr_text": "关闭我说的tap。",
+              "model_cmd": "CLOSE_TABS",
+              "intent": "close_all_tabs",
+              "total_ms": 204.98,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.25,
+              "seq_len": 744
+            },
+            {
+              "asr_text": "打开浏览器。",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 166.47,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.75,
+              "seq_len": 1016
+            },
+            {
+              "asr_text": "给我用浏览器打开。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.43,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 40.25,
+              "seq_len": 1288
+            },
+            {
+              "asr_text": "ぐるブル。",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.34,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.625,
+              "seq_len": 1556
+            },
+            {
+              "asr_text": "关闭我说的t。",
+              "model_cmd": "CLOSE_TABS",
+              "intent": "close_all_tabs",
+              "total_ms": 206.53,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 57.062,
+              "seq_len": 1826
+            },
+            {
+              "asr_text": "vi果浏浏览器打开小红书。",
+              "model_cmd": "OPEN_URL <https://www.xiaohongshu.com>",
+              "intent": "open_xhs",
+              "total_ms": 642.71,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 65.688,
+              "seq_len": 2102
+            },
+            {
+              "asr_text": "关闭浏览器。",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 168.27,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 74.844,
+              "seq_len": 2395
+            }
+          ]
+        }
+      ]
+    },
+    "paraformer": {
+      "asr_backend": "paraformer",
+      "overall_step_acc": 0.3056,
+      "exact_scenarios": 0,
+      "total_scenarios": 6,
+      "scenarios": [
+        {
+          "scenario_id": "S1_canonical_bargein_1.0x",
+          "tempo": "1.00x",
+          "gt_intents": [
+            "open_browser",
+            "open_bilibili",
+            "barge_in",
+            "open_xhs",
+            "close_all_tabs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "barge_in",
+            "barge_in",
+            "open_bilibili",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "open_xhs",
+            "barge_in",
+            "barge_in",
+            "close_all_tabs"
+          ],
+          "step_acc": "2/6",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 129.09,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览器",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 226.51,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.719,
+              "seq_len": 471
+            },
+            {
+              "asr_text": "给我用",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.65,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.125,
+              "seq_len": 740
+            },
+            {
+              "asr_text": "用浏览器开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.1,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.5,
+              "seq_len": 1008
+            },
+            {
+              "asr_text": "哔哩哩",
+              "model_cmd": "OPEN_URL https://www.bilibili.com",
+              "intent": "open_bilibili",
+              "total_ms": 457.45,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 39.844,
+              "seq_len": 1275
+            },
+            {
+              "asr_text": "哔对不",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 129.09,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.719,
+              "seq_len": 1559
+            },
+            {
+              "asr_text": "给我六",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.99,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 57.062,
+              "seq_len": 1826
+            },
+            {
+              "asr_text": "垃启打",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 128.8,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 65.438,
+              "seq_len": 2094
+            },
+            {
+              "asr_text": "打开小红",
+              "model_cmd": "OPEN_URL https://www.xiaohongshu.com",
+              "intent": "open_xhs",
+              "total_ms": 568.01,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 73.781,
+              "seq_len": 2361
+            },
+            {
+              "asr_text": "我逼我说",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 128.9,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 82.844,
+              "seq_len": 2651
+            },
+            {
+              "asr_text": "太 pe 了",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 129.13,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 91.281,
+              "seq_len": 2921
+            },
+            {
+              "asr_text": "关闭浏",
+              "model_cmd": "CLOSE_TABS",
+              "intent": "close_all_tabs",
+              "total_ms": 208.75,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 99.656,
+              "seq_len": 3189
+            }
+          ]
+        },
+        {
+          "scenario_id": "S2_fast_tempo_rapid_bargein_1.3x",
+          "tempo": "1.30x",
+          "gt_intents": [
+            "open_browser",
+            "open_bilibili",
+            "barge_in",
+            "open_xhs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "close_browser"
+          ],
+          "step_acc": "2/5",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 128.4,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览器",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 168.93,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.719,
+              "seq_len": 471
+            },
+            {
+              "asr_text": "给我用浏",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 128.4,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.156,
+              "seq_len": 741
+            },
+            {
+              "asr_text": "用览开打",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 128.16,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.562,
+              "seq_len": 1010
+            },
+            {
+              "asr_text": "哔哩哔",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 128.46,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 39.906,
+              "seq_len": 1277
+            },
+            {
+              "asr_text": "哦不对",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.89,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.25,
+              "seq_len": 1544
+            },
+            {
+              "asr_text": "结果就",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 129.76,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 56.594,
+              "seq_len": 1811
+            },
+            {
+              "asr_text": "对打开开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.9,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 64.969,
+              "seq_len": 2079
+            },
+            {
+              "asr_text": "小话",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.42,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 73.312,
+              "seq_len": 2346
+            },
+            {
+              "asr_text": "关闭浏览",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 167.02,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 81.656,
+              "seq_len": 2613
+            }
+          ]
+        },
+        {
+          "scenario_id": "S3_single_breath_self_correction",
+          "tempo": "1.00x (spliced)",
+          "gt_intents": [
+            "open_browser",
+            "open_xhs",
+            "close_all_tabs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "barge_in",
+            "barge_in",
+            "open_bilibili",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "open_xhs",
+            "close_all_tabs",
+            "barge_in",
+            "close_browser",
+            "done"
+          ],
+          "step_acc": "1/4",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 127.52,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览器",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 166.26,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.719,
+              "seq_len": 471
+            },
+            {
+              "asr_text": "给我用",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.38,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.125,
+              "seq_len": 740
+            },
+            {
+              "asr_text": "用浏览器开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.08,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.5,
+              "seq_len": 1008
+            },
+            {
+              "asr_text": "打哔哔哩",
+              "model_cmd": "OPEN_URL https://www.bilibili.com",
+              "intent": "open_bilibili",
+              "total_ms": 442.45,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 39.875,
+              "seq_len": 1276
+            },
+            {
+              "asr_text": "哔不对我",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.23,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.75,
+              "seq_len": 1560
+            },
+            {
+              "asr_text": "对万六浏览",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.44,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 57.156,
+              "seq_len": 1829
+            },
+            {
+              "asr_text": "打开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.35,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 65.469,
+              "seq_len": 2095
+            },
+            {
+              "asr_text": "像红书",
+              "model_cmd": "OPEN_URL https://www.xiaohongshu.com",
+              "intent": "open_xhs",
+              "total_ms": 563.18,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 73.844,
+              "seq_len": 2363
+            },
+            {
+              "asr_text": "关逼我",
+              "model_cmd": "CLOSE_TABS",
+              "intent": "close_all_tabs",
+              "total_ms": 206.88,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 82.906,
+              "seq_len": 2653
+            },
+            {
+              "asr_text": "太 pe 了",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.21,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 91.469,
+              "seq_len": 2927
+            },
+            {
+              "asr_text": "关闭浏",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 167.13,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 99.844,
+              "seq_len": 3195
+            },
+            {
+              "asr_text": "浏览",
+              "model_cmd": "DONE",
+              "intent": "done",
+              "total_ms": 127.83,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 108.25,
+              "seq_len": 3464
+            }
+          ]
+        },
+        {
+          "scenario_id": "S4_slow_tempo_double_site_multitab_0.85x",
+          "tempo": "0.85x",
+          "gt_intents": [
+            "open_browser",
+            "open_xhs",
+            "barge_in",
+            "open_bilibili",
+            "open_xhs",
+            "close_all_tabs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "close_all_tabs",
+            "barge_in",
+            "close_browser"
+          ],
+          "step_acc": "2/7",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 126.36,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 167.28,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.719,
+              "seq_len": 471
+            },
+            {
+              "asr_text": "给我就",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.41,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.125,
+              "seq_len": 740
+            },
+            {
+              "asr_text": "其打",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 128.77,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.469,
+              "seq_len": 1007
+            },
+            {
+              "asr_text": "哎小红",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.42,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 39.812,
+              "seq_len": 1274
+            },
+            {
+              "asr_text": "我不对不",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.36,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.188,
+              "seq_len": 1542
+            },
+            {
+              "asr_text": "因我用浏",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 125.96,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 56.562,
+              "seq_len": 1810
+            },
+            {
+              "asr_text": "浏览器开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 125.82,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 64.906,
+              "seq_len": 2077
+            },
+            {
+              "asr_text": "哔哩哔哩",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 125.8,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 73.219,
+              "seq_len": 2343
+            },
+            {
+              "asr_text": "给我就",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.04,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 81.562,
+              "seq_len": 2610
+            },
+            {
+              "asr_text": "and 气打",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 125.62,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 90.0,
+              "seq_len": 2880
+            },
+            {
+              "asr_text": "看看",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.07,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 98.344,
+              "seq_len": 3147
+            },
+            {
+              "asr_text": "红叔",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.23,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 106.719,
+              "seq_len": 3415
+            },
+            {
+              "asr_text": "关闭我",
+              "model_cmd": "CLOSE_TABS",
+              "intent": "close_all_tabs",
+              "total_ms": 205.8,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 115.094,
+              "seq_len": 3683
+            },
+            {
+              "asr_text": "说 the tape",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.66,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 123.625,
+              "seq_len": 3956
+            },
+            {
+              "asr_text": "关闭浏览",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 167.14,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 132.0,
+              "seq_len": 4224
+            }
+          ]
+        },
+        {
+          "scenario_id": "S5_extreme_1.4x_double_bargein",
+          "tempo": "1.40x",
+          "gt_intents": [
+            "open_browser",
+            "open_bilibili",
+            "barge_in",
+            "open_xhs",
+            "barge_in",
+            "open_bilibili",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "open_browser",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "close_browser"
+          ],
+          "step_acc": "3/7",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 127.24,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "打开浏览",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 166.91,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.719,
+              "seq_len": 471
+            },
+            {
+              "asr_text": "给我用浏",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 128.5,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.156,
+              "seq_len": 741
+            },
+            {
+              "asr_text": "用览览打开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.66,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.562,
+              "seq_len": 1010
+            },
+            {
+              "asr_text": "哔哩哔",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.24,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 39.906,
+              "seq_len": 1277
+            },
+            {
+              "asr_text": "啊不对",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.39,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.25,
+              "seq_len": 1544
+            },
+            {
+              "asr_text": "给我浏",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 129.01,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 56.594,
+              "seq_len": 1811
+            },
+            {
+              "asr_text": "打打开看一",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.48,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 65.0,
+              "seq_len": 2080
+            },
+            {
+              "asr_text": "看书",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.58,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 73.312,
+              "seq_len": 2346
+            },
+            {
+              "asr_text": "啊不",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.34,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 81.656,
+              "seq_len": 2613
+            },
+            {
+              "asr_text": "给我用浏",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.35,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 90.062,
+              "seq_len": 2882
+            },
+            {
+              "asr_text": "用浏览打开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.53,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 98.469,
+              "seq_len": 3151
+            },
+            {
+              "asr_text": "哔哩哔",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.28,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 106.844,
+              "seq_len": 3419
+            },
+            {
+              "asr_text": "关闭浏览器",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 166.19,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 115.219,
+              "seq_len": 3687
+            }
+          ]
+        },
+        {
+          "scenario_id": "S6_edge_closed_recovery_1.15x",
+          "tempo": "1.15x",
+          "gt_intents": [
+            "close_browser",
+            "close_all_tabs",
+            "open_browser",
+            "open_bilibili",
+            "close_all_tabs",
+            "open_xhs",
+            "close_browser"
+          ],
+          "pred_intents": [
+            "close_browser",
+            "barge_in",
+            "barge_in",
+            "open_browser",
+            "done",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "barge_in",
+            "close_browser"
+          ],
+          "step_acc": "1/7",
+          "exact_sequence_match": false,
+          "p50_policy_ms": 127.62,
+          "deltanet_mem_mb": 49.5,
+          "turns": [
+            {
+              "asr_text": "关闭浏览器",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 166.53,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 14.719,
+              "seq_len": 471
+            },
+            {
+              "asr_text": "刚比我",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 131.9,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 23.125,
+              "seq_len": 740
+            },
+            {
+              "asr_text": "太 b b",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 128.06,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 31.5,
+              "seq_len": 1008
+            },
+            {
+              "asr_text": "打开浏",
+              "model_cmd": "OPEN_BROWSER",
+              "intent": "open_browser",
+              "total_ms": 166.55,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 39.844,
+              "seq_len": 1275
+            },
+            {
+              "asr_text": "对",
+              "model_cmd": "DONE",
+              "intent": "done",
+              "total_ms": 126.72,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 48.219,
+              "seq_len": 1543
+            },
+            {
+              "asr_text": "给我用浏览",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.45,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 56.594,
+              "seq_len": 1811
+            },
+            {
+              "asr_text": "打开开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.62,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 64.938,
+              "seq_len": 2078
+            },
+            {
+              "asr_text": "哔哩哔",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.76,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 73.281,
+              "seq_len": 2345
+            },
+            {
+              "asr_text": "他比我说",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.36,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 81.656,
+              "seq_len": 2613
+            },
+            {
+              "asr_text": "time 果就就就",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 126.43,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 90.156,
+              "seq_len": 2885
+            },
+            {
+              "asr_text": "器打开",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.74,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 98.531,
+              "seq_len": 3153
+            },
+            {
+              "asr_text": "掌握出",
+              "model_cmd": "WAIT",
+              "intent": "barge_in",
+              "total_ms": 127.58,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 106.906,
+              "seq_len": 3421
+            },
+            {
+              "asr_text": "关闭浏览",
+              "model_cmd": "CLOSE_BROWSER",
+              "intent": "close_browser",
+              "total_ms": 167.25,
+              "deltanet_mem_mb": 49.5,
+              "full_attn_kv_mb": 115.281,
+              "seq_len": 3689
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "qwen_omni_native_audio": {
+    "model": "/data/models/Qwen2.5-Omni-3B",
+    "correct": 20,
+    "total": 25,
+    "accuracy": 0.8,
+    "p50_latency_ms": 505.77,
+    "records": [
+      {
+        "item": "open_browser@0.85x",
+        "tempo": "0.85x",
+        "gt_intent": "open_browser",
+        "pred_intent": "open_xhs",
+        "raw_out": "OPEN_URL https://www.xiaohongshu.com",
+        "correct": false,
+        "latency_ms": 537.39
+      },
+      {
+        "item": "open_bilibili@0.85x",
+        "tempo": "0.85x",
+        "gt_intent": "open_bilibili",
+        "pred_intent": "open_bilibili",
+        "raw_out": "OPEN_URL https://www.bilibili.com",
+        "correct": true,
+        "latency_ms": 507.2
+      },
+      {
+        "item": "oh_no@0.85x",
+        "tempo": "0.85x",
+        "gt_intent": "barge_in",
+        "pred_intent": "close_browser",
+        "raw_out": "CLOSE_BROWSER",
+        "correct": false,
+        "latency_ms": 504.56
+      },
+      {
+        "item": "open_xhs@0.85x",
+        "tempo": "0.85x",
+        "gt_intent": "open_xhs",
+        "pred_intent": "open_xhs",
+        "raw_out": "OPEN_URL https://www.xiaohongshu.com",
+        "correct": true,
+        "latency_ms": 504.23
+      },
+      {
+        "item": "close_all_tabs@0.85x",
+        "tempo": "0.85x",
+        "gt_intent": "close_all_tabs",
+        "pred_intent": "close_all_tabs",
+        "raw_out": "CLOSE_TABS",
+        "correct": true,
+        "latency_ms": 505.71
+      },
+      {
+        "item": "close_browser@0.85x",
+        "tempo": "0.85x",
+        "gt_intent": "close_browser",
+        "pred_intent": "close_browser",
+        "raw_out": "CLOSE_BROWSER",
+        "correct": true,
+        "latency_ms": 503.95
+      },
+      {
+        "item": "open_browser@1.00x",
+        "tempo": "1.00x",
+        "gt_intent": "open_browser",
+        "pred_intent": "open_browser",
+        "raw_out": "OPEN_BROWSER",
+        "correct": true,
+        "latency_ms": 504.66
+      },
+      {
+        "item": "open_bilibili@1.00x",
+        "tempo": "1.00x",
+        "gt_intent": "open_bilibili",
+        "pred_intent": "open_bilibili",
+        "raw_out": "OPEN_URL https://www.bilibili.com",
+        "correct": true,
+        "latency_ms": 505.77
+      },
+      {
+        "item": "oh_no@1.00x",
+        "tempo": "1.00x",
+        "gt_intent": "barge_in",
+        "pred_intent": "close_browser",
+        "raw_out": "CLOSE_BROWSER",
+        "correct": false,
+        "latency_ms": 505.28
+      },
+      {
+        "item": "open_xhs@1.00x",
+        "tempo": "1.00x",
+        "gt_intent": "open_xhs",
+        "pred_intent": "open_xhs",
+        "raw_out": "OPEN_URL https://www.xiaohongshu.com",
+        "correct": true,
+        "latency_ms": 506.53
+      },
+      {
+        "item": "close_all_tabs@1.00x",
+        "tempo": "1.00x",
+        "gt_intent": "close_all_tabs",
+        "pred_intent": "close_all_tabs",
+        "raw_out": "CLOSE_TABS",
+        "correct": true,
+        "latency_ms": 501.6
+      },
+      {
+        "item": "close_browser@1.00x",
+        "tempo": "1.00x",
+        "gt_intent": "close_browser",
+        "pred_intent": "close_browser",
+        "raw_out": "CLOSE_BROWSER",
+        "correct": true,
+        "latency_ms": 504.1
+      },
+      {
+        "item": "open_browser@1.30x",
+        "tempo": "1.30x",
+        "gt_intent": "open_browser",
+        "pred_intent": "open_browser",
+        "raw_out": "OPEN_BROWSER",
+        "correct": true,
+        "latency_ms": 502.84
+      },
+      {
+        "item": "open_bilibili@1.30x",
+        "tempo": "1.30x",
+        "gt_intent": "open_bilibili",
+        "pred_intent": "open_bilibili",
+        "raw_out": "OPEN_URL https://www.bilibili.com",
+        "correct": true,
+        "latency_ms": 506.29
+      },
+      {
+        "item": "oh_no@1.30x",
+        "tempo": "1.30x",
+        "gt_intent": "barge_in",
+        "pred_intent": "close_browser",
+        "raw_out": "CLOSE_BROWSER",
+        "correct": false,
+        "latency_ms": 506.71
+      },
+      {
+        "item": "open_xhs@1.30x",
+        "tempo": "1.30x",
+        "gt_intent": "open_xhs",
+        "pred_intent": "open_xhs",
+        "raw_out": "OPEN_URL https://www.xiaohongshu.com",
+        "correct": true,
+        "latency_ms": 506.92
+      },
+      {
+        "item": "close_all_tabs@1.30x",
+        "tempo": "1.30x",
+        "gt_intent": "close_all_tabs",
+        "pred_intent": "close_all_tabs",
+        "raw_out": "CLOSE_TABS",
+        "correct": true,
+        "latency_ms": 507.53
+      },
+      {
+        "item": "close_browser@1.30x",
+        "tempo": "1.30x",
+        "gt_intent": "close_browser",
+        "pred_intent": "close_browser",
+        "raw_out": "CLOSE_BROWSER",
+        "correct": true,
+        "latency_ms": 507.28
+      },
+      {
+        "item": "open_browser@1.40x",
+        "tempo": "1.40x",
+        "gt_intent": "open_browser",
+        "pred_intent": "open_browser",
+        "raw_out": "OPEN_BROWSER",
+        "correct": true,
+        "latency_ms": 505.77
+      },
+      {
+        "item": "open_bilibili@1.40x",
+        "tempo": "1.40x",
+        "gt_intent": "open_bilibili",
+        "pred_intent": "open_bilibili",
+        "raw_out": "OPEN_URL https://www.bilibili.com",
+        "correct": true,
+        "latency_ms": 505.39
+      },
+      {
+        "item": "oh_no@1.40x",
+        "tempo": "1.40x",
+        "gt_intent": "barge_in",
+        "pred_intent": "close_browser",
+        "raw_out": "CLOSE_BROWSER",
+        "correct": false,
+        "latency_ms": 505.85
+      },
+      {
+        "item": "open_xhs@1.40x",
+        "tempo": "1.40x",
+        "gt_intent": "open_xhs",
+        "pred_intent": "open_xhs",
+        "raw_out": "OPEN_URL https://www.xiaohongshu.com",
+        "correct": true,
+        "latency_ms": 505.68
+      },
+      {
+        "item": "close_all_tabs@1.40x",
+        "tempo": "1.40x",
+        "gt_intent": "close_all_tabs",
+        "pred_intent": "close_all_tabs",
+        "raw_out": "CLOSE_TABS",
+        "correct": true,
+        "latency_ms": 506.25
+      },
+      {
+        "item": "close_browser@1.40x",
+        "tempo": "1.40x",
+        "gt_intent": "close_browser",
+        "pred_intent": "close_browser",
+        "raw_out": "CLOSE_BROWSER",
+        "correct": true,
+        "latency_ms": 508.12
+      },
+      {
+        "item": "compound_bilibili_ohno_xhs@1.00x",
+        "tempo": "1.00x (spliced)",
+        "gt_intent": "open_xhs",
+        "pred_intent": "open_xhs",
+        "raw_out": "OPEN_URL https://www.xiaohongshu.com",
+        "correct": true,
+        "latency_ms": 511.94
+      }
+    ]
+  }
+}

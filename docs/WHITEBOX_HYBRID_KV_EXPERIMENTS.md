@@ -100,3 +100,41 @@ cd ~/mysky/openskydive-whitebox
 · [HybridKV F3 | seq=1057 tok | DeltaNet=49.5MB FullKV=33.0MB | ViT_cos=0.63043 | inspect=False |   92ms] Done (p=1.00)
 ✓ [3] done — Task complete.
 ```
+
+---
+
+## 5. Stage 5 & Stage 6: Full-Duplex Voice + Real Multi-Tab Linux Chrome 150 CUA
+
+Built on 6 real human `.m4a` voice recordings (`打开浏览器`, `给我用浏览器打开哔哩哔哩`, `哦不对`, `给我浏览器打开小红书`, `关闭我所有的 tab`, `关闭浏览器`), processed via `experiments/whitebox/voice_audio_studio.py` (`-50 dB` silence trim preserving trailing syllables, 5 tempos `0.85x / 1.00x / 1.15x / 1.30x / 1.40x`, zero-pause single-breath compound splice `5.79 s`, and 6 multi-turn 16 kHz PCM16 scenarios `S1`–`S6`).
+
+### Stage 5 (`node-02`): Native Streaming ASR vs End-to-End Audio Tower (`Qwen2.5-Omni-3B`)
+| Pipeline | Barge-In (`哦不对`) Recall | Segmentation Fidelity | Normal Cmd Acc | Zero-Pause Self-Correction (`S3`) | Compute / Latency | Honest Limitation |
+|---|---:|---:|---:|---:|---|---|
+| **`openskydive` SenseVoice-Small int8 + Silero VAD + `Qwen3.5-4B` HybridKV** | **5/5 (100%)** (`683–926 ms` from onset / `~130–170 ms` post-syllable) | **87%** (`5–8` finals vs `4–7` expected) | **86%** (offline `lang=auto`) | **PASS (100%, zero Bilibili leak)** | CPU `RTF 0.13–0.22` (`0 MiB` VRAM) + GPU `147–206 ms` (`DeltaNet=49.5 MB` $O(1)$) | Under `lang=auto`, sped-up `1.15x–1.3x` isolated `哔哩哔哩` drifts to Japanese katakana (`ルベル`/`ぐるブル`) |
+| `openskydive` Streaming Paraformer ZH-EN + Silero VAD + `Qwen3.5-4B` HybridKV | 3/5 (60%) | 50% (over-splits into `9–15` fragments) | 30.6% | FAIL (leaked `open_bilibili`) | CPU `RTF 0.04–0.06` (`0 MiB` VRAM) | Aggressive VAD endpointing fragments natural Chinese pauses |
+| `Qwen2.5-Omni-3B` Native Audio Tower (Zero ASR, Offline) | **0/4 (0%)** (mapped all `哦不对` -> `CLOSE_BROWSER`) | N/A (offline clip-level) | **19/20 (95%)** across `0.85x–1.40x` | **PASS (100%, `OPEN_URL xiaohongshu`)** | GPU `505.8 ms` p50/clip | Cannot stream 32 ms frames for mid-utterance barge-in; misses isolated `哦不对` |
+
+### Stage 6 (`boden-4090-single` Real Chrome 150 ↔ `node-02:8780` GPU 0): 6 Scenarios × 3 Live Repeats = 18 Trials
+Live real-time 32 ms PCM16 streaming over `/gateway/v1/audio/stream` + live 1280×800 Chrome 150 screenshots over `/gateway/v1/ws` (zero hardcoded site regexes, zero DOM/oracle).
+
+| Scenario (Tempo & Test Focus) | v1 Baseline (`lang=auto`, no cancel sync) | **v2 Fixed (`lang=zh` + HybridKV cancel sync)** | v2 Step E2E p50 | v2 Barge-In Abort Latency | Notes |
+|---|---:|---:|---:|---:|---|
+| `S1` Canonical barge-in (`1.00x`) | 3/3 (100%) | **3/3 (100%)** | 569.6 ms | **29.0 ms** | Aborted `bilibili.com` mid-flight → loaded Xiaohongshu → closed tabs & Chrome |
+| `S2` Fast rapid barge-in (`1.30x`) | 3/3 (100%) | **3/3 (100%)** | 637.2 ms | **14.9 ms** | `lang=zh` eliminated Japanese `ルベル` drift & caught mid-flight Bilibili abort |
+| `S3` Zero-pause single-breath self-correction (`1.00x` spliced) | 3/3 (100%) | **3/3 (100%)** | 384.9 ms | N/A | Ignored retracted Bilibili completely (`0` leak) → directly opened Xiaohongshu |
+| `S4` Slow reverse barge-in + dual-site multi-tab (`0.85x`) | **0/3 (0%)** | **3/3 (100%)** | 854.4 ms | **53.1 ms** | Post-inference barge-in sync into HybridCache fixed stale-commit `DONE` bug; opened Bilibili + Xiaohongshu (2 tabs) → closed all 2 tabs & Chrome |
+| `S5` Extreme double barge-in (`1.40x`) | 3/3 (100%) | **3/3 (100%)** | 1119.3 ms | **44.4 ms** | Aborted BOTH `bilibili.com` and `xiaohongshu.com/explore` back-to-back at `1.4x` speed |
+| `S6` Edge closed-state guard + recovery (`1.15x`) | 2/3 (66.7%) | **1/3 (33.3%)** | 406.7 ms | N/A | Zero Japanese drift (`ぐるブル` gone); remaining 2 misses caused by 330 ms VAD splitting the 400 ms mid-sentence pause in the raw clip, leaving 3-syllable `哔哔哩` |
+| **Overall (18 Live Chrome Trials)** | **14/18 (77.8%)** | **16/18 (88.9%)** | **~662 ms** | **14.9–53.1 ms** | **15/15 (100%) across `S1`–`S5` (all barge-in, splice, and multi-tab flows)** |
+
+![Stage 5 & Stage 6 Full-Duplex Voice Benchmark](../experiments/whitebox/results/fig3_voice_fullduplex_bench.png)
+![Stage 6 Real Google Chrome 150 Visual Proof](../experiments/whitebox/results/fig4_live_chrome_voice_strip.png)
+
+### Starting the Live Voice-Enabled White-Box Gateway (`node-02:8780`)
+```bash
+cd ~/mysky/openskydive-whitebox
+source scripts/whitebox_env.sh
+CUDA_VISIBLE_DEVICES=0 OPENSKYDIVE_STT_LANGUAGE=zh python -m openskydive gateway \
+  --provider qwen-hybrid --model /data/models/Qwen3.5-4B \
+  --stt-backend sensevoice --host 127.0.0.1 --port 8780 --preload
+```

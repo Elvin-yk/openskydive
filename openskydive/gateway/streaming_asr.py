@@ -295,7 +295,8 @@ class SenseVoiceVadSession:
     _SEMANTIC_TERMINAL_RE = re.compile(r"[。！？!?]\s*$")
     _STOP_WORDS = {
         "停", "停下", "停止", "别动", "停下吧", "停止吧",
-        "stop", "cancel", "abort", "halt", "freeze",
+        "不对", "哦不对", "不是", "等等", "等一下", "算了", "取消",
+        "stop", "cancel", "abort", "halt", "freeze", "wait",
     }
 
     def __init__(
@@ -310,10 +311,12 @@ class SenseVoiceVadSession:
         partial_interval_ms: int = 220,
         min_partial_speech_ms: int = 300,
         semantic_endpoint: bool = True,
+        clock: Any = None,
     ) -> None:
         _require_numpy()
         self._recognizer = recognizer
         self._vad = vad
+        self._clock = clock if callable(clock) else time.monotonic
         self._lock = threading.Lock()
         self._vad_buf = np.empty(0, dtype=np.float32)
         self._pre_roll_frames = max(1, int(round((pre_roll_ms / 1000.0) * SAMPLE_RATE / VAD_WINDOW_SAMPLES)))
@@ -417,7 +420,7 @@ class SenseVoiceVadSession:
 
     def _feed_samples_locked(self, samples: np.ndarray) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
-        now = time.monotonic()
+        now = float(self._clock())
         self._vad_buf = np.concatenate((self._vad_buf, samples)) if self._vad_buf.size else samples
 
         while self._vad_buf.size >= VAD_WINDOW_SAMPLES:
@@ -513,12 +516,15 @@ class SenseVoiceVadASR:
         self.active_silence_ms = _env_int("OPENSKYDIVE_STT_ACTIVE_SILENCE_MS", int(active_silence_ms))
         self.partial_interval_ms = _env_int("OPENSKYDIVE_STT_PARTIAL_INTERVAL_MS", int(partial_interval_ms))
         self.semantic_endpoint = (os.environ.get("OPENSKYDIVE_STT_SEMANTIC_ENDPOINT", "1").strip().lower() not in {"0", "false", "no", "off"})
+        self.language = (os.environ.get("OPENSKYDIVE_STT_LANGUAGE") or "auto").strip() or "auto"
         self._lock = threading.Lock()
         self._recognizer: Any = None
         self._vad_path: Path | None = None
 
     @property
     def backend_name(self) -> str:
+        if self.language and self.language != "auto":
+            return f"sherpa-onnx:sensevoice-small-int8+silero-vad(cpu,lang={self.language})"
         return "sherpa-onnx:sensevoice-small-int8+silero-vad(cpu)"
 
     def preload(self) -> bool:
@@ -535,14 +541,14 @@ class SenseVoiceVadASR:
 
             t0 = time.monotonic()
             model_path, tokens_path, vad_path = ensure_sensevoice_models(self.models_dir)
-            logger.info("Loading sherpa-onnx SenseVoice-Small (%s) on CPU...", model_path.name)
+            logger.info("Loading sherpa-onnx SenseVoice-Small (%s, lang=%s) on CPU...", model_path.name, self.language)
             self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=str(model_path),
                 tokens=str(tokens_path),
                 num_threads=self.num_threads,
                 sample_rate=SAMPLE_RATE,
                 use_itn=True,
-                language="auto",
+                language=self.language,
                 provider="cpu",
             )
             self._vad_path = vad_path
@@ -600,7 +606,7 @@ class SenseVoiceVadASR:
                 "status": 200,
                 "latency_ms": ms,
                 "text": text,
-                "language": "auto",
+                "language": self.language,
                 "backend": self.backend_name,
             }
         except Exception as exc:  # noqa: BLE001
@@ -626,10 +632,12 @@ class StreamingASRSession:
         *,
         pre_roll_ms: int = 320,
         trailing_silence_ms: int = 450,
+        clock: Any = None,
     ) -> None:
         _require_numpy()
         self._recognizer = recognizer
         self._vad = vad
+        self._clock = clock if callable(clock) else time.monotonic
         self._stream = recognizer.create_stream()
         self._lock = threading.Lock()
 
@@ -697,7 +705,7 @@ class StreamingASRSession:
 
     def _feed_samples_locked(self, samples: np.ndarray) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
-        now = time.monotonic()
+        now = float(self._clock())
 
         if self._vad is None:
             # Pure recognizer endpointing without Silero VAD.

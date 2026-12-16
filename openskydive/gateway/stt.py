@@ -95,6 +95,8 @@ class GatewaySTT:
         if self.mode == "remote":
             return f"remote:{self.model_name}"
         if self.mode == "sensevoice":
+            if self._sensevoice_engine is not None:
+                return self._sensevoice_engine.backend_name
             return "sherpa-onnx:sensevoice-small-int8+silero-vad(cpu)"
         if self.mode == "paraformer":
             return "sherpa-onnx:streaming-paraformer-zh-en+silero-vad(cpu/int8)"
