@@ -663,8 +663,11 @@ function updateConnection() {
   if (turn && audio.selectedOptions[0]?.disabled) audio.value = "off";
   const whisper = turn && audio.value === "whisper";
   const transcriber = whisper || (turn && audio.value === "shared");
+  const uia = !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
+    && (route === "direct" || route === "gateway") && !$("set-vision-only").checked
+    && $("set-anchor").checked && $("set-policy").value !== "guide";
   const visible = { gateway, direct: !gateway, model, openai, turn, legacy: route === "legacy",
-    whisper, transcriber, asr: transcriber || (turn && audio.value === "gateway") };
+    uia, whisper, transcriber, asr: transcriber || (turn && audio.value === "gateway") };
   for (const el of document.querySelectorAll("[data-route]")) {
     el.classList.toggle("hidden", !visible[el.dataset.route]);
   }
@@ -786,6 +789,7 @@ function renderSettingsForm(fill = true) {
   $("set-local-fast").checked = s.local_fast_commands !== false;
   $("set-local-fast").disabled = $("set-vision-only").checked;
   $("set-anchor").checked = s.grounding_anchor !== false;
+  $("set-uia").checked = s.windows_uia_actions === true;
   $("set-anchor").disabled = $("set-vision-only").checked;
   $("set-temporal").checked = s.temporal_context === true;
 
@@ -875,6 +879,9 @@ async function saveSettings() {
     stream_actions: $("set-stream-actions").checked,
     temporal_context: route === "legacy" ? $("set-temporal").checked : route === "native",
   };
+  if (state.settings.windows_uia) {
+    patch.windows_uia_actions = !$("set-uia").closest("label").classList.contains("hidden") && $("set-uia").checked;
+  }
   if (!patch.vision_only) {
     patch.local_fast_commands = $("set-local-fast").checked;
     patch.grounding_anchor = $("set-anchor").checked;
@@ -905,7 +912,7 @@ async function saveSettings() {
     if (["openai", "deepseek"].includes(patch.provider)) {
       const output = $("set-output").value;
       patch.openai_tool_calling = output === "tools";
-      patch.openai_json_format = output === "norm1000" ? "norm1000" : "pixel";
+      patch.openai_json_format = output === "tools" ? "pixel" : output;
     }
     patch.model = $("set-model").value.trim();
     patch.base_url = $("set-base-url").value.trim();
@@ -1287,7 +1294,10 @@ function bindEvents() {
   $("set-vision-only").addEventListener("change", () => {
     $("set-local-fast").disabled = $("set-vision-only").checked;
     $("set-anchor").disabled = $("set-vision-only").checked;
+    updateConnection();
   });
+  $("set-anchor").addEventListener("change", updateConnection);
+  $("set-policy").addEventListener("change", updateConnection);
   $("set-connection").addEventListener("change", () => {
     $("set-gateway-token").value = "";
     $("clear-gateway-token").checked = false;

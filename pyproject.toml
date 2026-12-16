@@ -31,6 +31,7 @@ dependencies = [
   "aiohttp>=3.9",
   "Pillow>=10.1",
   "mss>=9.0",
+  "comtypes>=1.4.8,<2; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

@@ -250,6 +250,22 @@ def test_drag_releases_button_on_mid_drag_mouse_takeover(monkeypatch):
     assert flags == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
 
 
+@pytest.mark.parametrize("guard_ok", [True, False])
+def test_target_change_or_clipped_cursor_cancels_before_button_down(monkeypatch, guard_ok):
+    calls = capture_inputs(monkeypatch)
+    fake = FakeUser32()
+    monkeypatch.setattr(real, "_user32", fake)
+    rt = make_runtime()
+    rt._cursor_pos_win = lambda: (900, 500)
+    rt.physical_mouse_seq = lambda: 0
+    result = rt._execute_windows(Action(type="click", x=120, y=240), speed=0,
+                                 takeover_guard=True, target_guard=lambda: guard_ok)
+    assert not result.ok and result.cancelled
+    assert ("did not reach" if guard_ok else "target changed") in result.detail
+    assert fake.cursor_calls == [(120, 240), (900, 500)]
+    assert not calls
+
+
 def test_instant_click_teleports_and_restores_cursor(monkeypatch):
     monkeypatch.setattr(real, "time", FakeTime())
     calls = capture_inputs(monkeypatch)

@@ -21,6 +21,7 @@ from ..config import Settings
 from ..protocol import UNSUPPORTED_CAPABILITY, ProtocolError, now_ms
 from ..providers.base import PlanContext
 from ..routing import ConnectionPlan
+from ..ui_elements import ControlSnapshot, WindowId
 from .gateway_client import GatewayClient
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,8 @@ class Turn:
     obs_seq: int = 0
     turn_id: str = ""
     sent_input: bool = False
+    window_id: WindowId | None = None
+    controls: ControlSnapshot | None = None
 
     def same_pointer_target(self, action: Action, current: Image.Image) -> bool:
         """Conservative local check after human approval, including both drag endpoints.

@@ -200,7 +200,7 @@ class Settings:
     focus_guard: bool = True  # block typing/keys into OpenSkydive's own console window
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
-    openai_json_format: str = "pixel"  # when tools are off: pixel or norm1000 with JSON Schema
+    openai_json_format: str = "pixel"  # pixel, normalized (0..1000 JSON), or norm1000 (0..999 schema)
     voice_lang: str = ""
     voice_input: str = "auto"  # A input selection. B always uses the explicit native gateway.
     stt_base_url: str = ""  # optional dedicated OpenAI-compatible STT endpoint (empty = reuse LLM base_url)
@@ -237,6 +237,7 @@ class Settings:
     local_fast_commands: bool = True  # L0 zero-screenshot deterministic bypass (still safety-checked)
     local_macros: bool = False  # opt-in L0 compound real-desktop macros (open app + type text)
     grounding_anchor: bool = True  # local exact-label anchor calibration (annotate + opt-in click)
+    windows_uia_actions: bool = False  # opt-in native activation for a verified A click
     grounder_base_url: str = ""  # optional high-res visual grounder endpoint (e.g. Ollama qwen3-vl)
     grounder_model: str = ""  # e.g. qwen3-vl:2b-instruct
     grounder_api_key: str = ""
@@ -305,6 +306,7 @@ class Settings:
         self.local_fast_commands = _safe_bool(self.local_fast_commands)
         self.local_macros = _safe_bool(self.local_macros)
         self.grounding_anchor = _safe_bool(self.grounding_anchor)
+        self.windows_uia_actions = self.windows_uia_actions is True
         self.grounder_zoom_crop = _safe_bool(self.grounder_zoom_crop)
         self.grounder_offload_embeddings = _safe_bool(self.grounder_offload_embeddings)
         self.grounder_prefill_graph = _safe_bool(self.grounder_prefill_graph)
@@ -431,6 +433,8 @@ class Settings:
         for key, value in patch.items():
             if key not in allowed or value is None:
                 continue
+            if key == "windows_uia_actions":
+                value = value is True
             current = getattr(self, key)
             if isinstance(current, bool):
                 if isinstance(value, str):

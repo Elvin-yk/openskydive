@@ -413,6 +413,14 @@ export class DaemonClient {
       return;
     }
 
+    if (etype === "grounding" && data.source === "windows_uia") {
+      this.handlers.onTimeline({
+        id: `uia-${now}`, kind: "message", ts: now,
+        text: `Windows 控件定位 · ${data.role}  (${data.original}) → (${data.refined})`,
+      });
+      return;
+    }
+
     if (etype === "thought") {
       this.handlers.onTimeline({
         id: `t-${now}-${Math.random()}`,

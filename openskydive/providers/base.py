@@ -75,6 +75,9 @@ class PlanContext:
     # Normalized outputs must be converted to the frame the consumer parses.
     # Standalone provider clients historically requested native desktop pixels.
     action_frame_size: tuple[int, int] | None = None
+    # Adapter result for this request only. Leave the input frame immutable.
+    response_frame_size: tuple[int, int] | None = None
+    coordinate_source: str = ""
 
     @property
     def vision_only(self) -> bool:
@@ -112,7 +115,7 @@ When the next two actions are deterministic you may instead emit a batched actio
 {"thought": "<short private reasoning>", "message": "", "actions": [{...}, {...}]}"""
 _ACTIONS = """\
 Action objects (screen pixel coordinates, origin top-left):
-- {"type":"click","x":int,"y":int,"label":"<what you are clicking>"}  (optional "mouse_button":"right", "click_count":2)
+- {"type":"click","x":int,"y":int,"label":"<exact visible name>"}
 - {"type":"double_click","x":int,"y":int,"label":"..."}
 - {"type":"right_click","x":int,"y":int,"label":"..."}
 - {"type":"move","x":int,"y":int}
@@ -128,7 +131,8 @@ Action objects (screen pixel coordinates, origin top-left):
 Rules:
 """
 _SAFETY_INSTRUCTIONS = """\
-- Always pass a descriptive "label" on clicks/drags so the safety layer knows what is being activated.
+- Copy the exact visible target name into "label" on clicks and drags. Use the target's center.
+- For a single target, annotate its center with a circle, x, y and the exact visible name in "text". Omit to_x and to_y.
 - Prefer keyboard shortcuts when they are reliable; verify the effect from the next screenshot.
 - A safety layer reviews sensitive actions (send, delete, pay, system changes). If the user denies an action, do not repeat it; ask or stop.
 - Use "ask" only when you cannot proceed without the user; use "done" as soon as the task is complete.
@@ -181,7 +185,8 @@ def model_frame_size_for_context(ctx: PlanContext) -> tuple[int, int]:
     return model_screen_size(ctx.screen_size)
 
 
-def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bool = False) -> str:
+def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bool = False,
+                        normalized: bool = False) -> str:
     w, h = model_frame_size_for_context(ctx)
     if compact or training:
         if compact:
@@ -202,8 +207,12 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
         return "\n".join(parts)
     target = {"virtual": "virtual desktop", "browser": "isolated page"}.get(ctx.mode, "real desktop")
     schema = VISION_SCHEMA_DOC if ctx.vision_only else ACTION_SCHEMA_DOC
-    if ctx.action_frame_size and not ctx.vision_only:
+    if (ctx.action_frame_size or normalized) and not ctx.vision_only:
         schema = _ONE_ACTION + "\n" + _ACTIONS + _SAFETY_INSTRUCTIONS
+    if normalized:
+        schema = schema.replace("screen pixel coordinates, origin top-left",
+                                "normalized integer x, y, to_x, to_y in [0, 1000] on each axis, "
+                                "(0,0) top left, (500,500) center, (1000,1000) bottom right")
     parts = [
         "You are OpenSkydive, a real-time computer-use agent controlling a desktop.",
         f"Target desktop: {target}, resolution {w}x{h}. "
@@ -227,12 +236,24 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
     return "\n".join(parts)
 
 
+def history_feedback(item: dict[str, Any], *, normalized: bool) -> tuple[str, str]:
+    """Keep native pointer coordinates out of normalized model turns."""
+    action = item.get("action") or {}
+    kind = action.get("type", "?")
+    detail = item.get("detail", "")
+    if normalized and kind in {"click", "double_click", "right_click", "move", "drag"}:
+        label = action.get("label") or ""
+        return f"{kind} {label}".strip(), "" if item.get("ok") else detail
+    return item.get("describe", kind), detail
+
+
 def build_history_text(
     ctx: PlanContext,
     *,
     compact: bool = False,
     training: bool = False,
     compact_thought: bool = False,
+    normalized: bool = False,
 ) -> str:
     if compact or training:
         # Match training/omni_common.user_text(): task, screen size,
@@ -289,10 +310,9 @@ def build_history_text(
             if item.get("kind") == "denied":
                 lines.append(f"#{step} [safety] {item.get('detail', 'action denied')}")
                 continue
-            lines.append(
-                f"#{step} {item.get('action', {}).get('type', '?')}: {item.get('describe', '')} -> "
-                f"{'ok' if item.get('ok') else 'FAILED'}: {item.get('detail', '')}"
-            )
+            description, detail = history_feedback(item, normalized=normalized)
+            lines.append(f"#{step} {item.get('action', {}).get('type', '?')}: {description} -> "
+                         f"{'ok' if item.get('ok') else 'FAILED'}: {detail}")
         lines.append("")
     if ctx.corrections:
         lines.append("User guidance for this task (oldest first, latest takes priority):")

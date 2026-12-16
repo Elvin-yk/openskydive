@@ -115,6 +115,11 @@ def test_settings_persistence_isolation_and_api_key_mask(monkeypatch, tmp_path):
             assert data["has_api_key"] is True
             assert settings.api_key == "secret-key"
 
+            bad = await client.put("/api/settings", json={"windows_uia_actions": ["false"]})
+            assert bad.status == 400 and not settings.windows_uia_actions
+            saved = await client.put("/api/settings", json={"openai_json_format": "normalized"})
+            assert (await saved.json())["openai_json_format"] == "normalized"
+
             r = await client.put("/api/settings", json={"clear_api_key": "false"})
             data = await r.json()
             assert data["has_api_key"] is True

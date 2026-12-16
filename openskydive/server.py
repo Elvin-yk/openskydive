@@ -348,6 +348,9 @@ def create_app(
 
     def public_settings() -> dict[str, Any]:
         data = settings.public_dict(gateway_mode=engine.using_gateway)
+        controls = getattr(runtime, "controls", None)
+        if controls is not None:
+            data["windows_uia"] = {"status": controls.status, "count": controls.count}
         if not engine.using_gateway:
             data["provider_defaults"] = choices
         data["gateway_monitor_origin"] = _gateway_monitor_origin()
@@ -415,6 +418,8 @@ def create_app(
             return web.json_response({"error": "Settings changed. Reopen settings before saving."}, status=409)
         if "provider" in patch and str(patch["provider"]) not in choices:
             return web.json_response({"error": "Choose a supported direct provider or use a gateway."}, status=400)
+        if "windows_uia_actions" in patch and not isinstance(patch["windows_uia_actions"], bool):
+            return web.json_response({"error": "Windows control activation requires a boolean."}, status=400)
         for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
             secret = patch.get(key)
             if not isinstance(secret, str) or not secret.strip() or set(secret.strip()) <= {"*", "•"}:
@@ -424,8 +429,8 @@ def create_app(
         candidate = replace(settings)
         try:
             candidate.update(patch)
-            if candidate.openai_json_format not in {"pixel", "norm1000"}:
-                raise ValueError("Choose pixel JSON or norm1000 JSON Schema.")
+            if candidate.openai_json_format not in {"pixel", "norm1000", "normalized"}:
+                raise ValueError("Choose pixel JSON, normalized JSON or norm1000 JSON Schema.")
             if "voice_input" in patch and candidate.voice_input not in VOICE_INPUTS:
                 raise ValueError("Unknown voice input.")
             plan = resolve_connection(candidate)

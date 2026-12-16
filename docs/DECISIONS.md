@@ -121,6 +121,21 @@ The initial design used revision `b19c86d` as its reference. Consult the [route 
 - **Scope.** Close capture on stop and discard queued recordings, unbound PCM, and late transcripts even without an active task. Notify all interfaces through voice state independently of settings revisions. Require explicit microphone reactivation. Normal microphone closure can still submit the last utterance. Independent Whisper uses its own credentials. Explicit sharing reuses the vision key. Preserve legacy same-address compatibility.
 - **Trade-offs and rollback.** Reopening the microphone adds a manual step. Uploaded bytes and dispatched inputs cannot be recalled. Older clients cannot guarantee that local queues are cleared. Disable speech and use keyboard input before downgrading. Test delayed transcripts, interrupted uploads, stopping from another interface, microphone reopening, and independent credentials.
 
+## D017 — 2026-12-16 — Make the coordinate contract explicit on every direct turn
+
+**Accepted.** A 4K desktop can produce a resized JPEG. A normalized tool response was rounded through the smaller image. JSON returned as tool message content could instead be interpreted as pixels. Those mistakes have different magnitudes. An action receipt alone cannot identify what the model meant.
+
+- Keep pixel JSON, tools, and the existing 0–999 JSON Schema option. Add an explicit JSON object option for endpoints supporting [JSON output](https://api-docs.deepseek.com/guides/json_mode/) without JSON Schema. This option and tool calls use inclusive 0–1000 model coordinates. Convert them directly to the consumer's pixel frame. Never guess units from magnitudes. Reject malformed normalized positions. Keep actions.v2 unchanged.
+- Disable thinking for tools and normalized JSON objects on the official DeepSeek Flash endpoint. This avoids storing or reconstructing private reasoning to satisfy its [tool history contract](https://api-docs.deepseek.com/guides/thinking_mode/). Other providers retain their request settings. Check raw JSON, tool arguments, retries, exact edges, and non-square frames. Existing configuration remains readable. Select pixel JSON before reverting to older clients.
+
+## D018 — 2026-12-16 — Bind Windows control assistance to one foreground observation
+
+**Accepted.** The optional Windows reader was missing in the tested environment. It cached results by time across foreground changes, could walk the desktop root, and could not verify a target before dispatch. A title alone cannot distinguish two windows with identical text.
+
+- Use Windows UI Automation through a Windows-only dependency. Limit reads to the observed foreground window in assisted mode. Keep the tree, runtime IDs and pattern handles local. Use visible, enabled controls with an unambiguous label, verify identity and bounds again before acting, and stop on conflicting evidence. A partial or unavailable tree cannot authorize native operations. Keep the existing safety review, confirmation, cancellation, and takeover guards.
+- Control-assisted pointing and native activation have different effects. Existing assisted configurations keep pointer dispatch. A separate, default-off option allows a verified single left click to use a matching Invoke, Toggle, or SelectionItem pattern. Never repeat an uncertain native call with a mouse click. Read back supported state and report uncertainty separately from task completion. Guide, read-only requests and vision-only mode cannot use native activation.
+- The Windows capture and execution target remains the physical primary monitor. Never treat a secondary display as the primary. Refresh dimensions after display changes. Test DPI, duplicate labels, changed targets, missing providers, and cancellation. For rollback disable native activation first, then switch off control assistance. Existing clients can continue to use the same action protocol.
+
 ## Decision template
 
 ```text

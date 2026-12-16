@@ -9,8 +9,10 @@ import { ApiFields, Destinations, GatewayFields, Toggle, VoiceFields, type Edito
 const DEFAULT_HTTP = "http://127.0.0.1:9998";
 const routes = ["step", "auto", "realtime", "local-realtime", "low-latency", "balanced", "high-accuracy"];
 
-function ExecutionFields({ draft: d, update }: Editor) {
+function ExecutionFields({ saved, draft: d, update }: Editor) {
   const turnBased = architectureFor(d.profile) === "A";
+  const uia = saved.windows_uia;
+  const assisted = !d.visionOnly && d.anchor && (d.profile === null || d.profile === "step");
   return (
     <section>
       <h3>观察与执行</h3>
@@ -25,6 +27,15 @@ function ExecutionFields({ draft: d, update }: Editor) {
       </label>
       <Toggle label="纯视觉，只使用屏幕画面" checked={d.visionOnly} change={visionOnly => update({ visionOnly })} />
       <Toggle label="控件标签辅助定位" checked={d.anchor} disabled={d.visionOnly} change={anchor => update({ anchor })} />
+      {uia && assisted && <>
+        <p>{uia.status === "unavailable" ? "Windows UI Automation 不可用，请在客户端 Python 环境安装 comtypes 并重启。" :
+          uia.status === "idle" ? "Windows UI Automation 将在下一轮读取前台窗口。控件树留在本机。" :
+          `Windows UI Automation · 上次读取 ${uia.count} 个控件（${uia.status}）`}</p>
+        <Toggle label="允许通过 Windows 控件执行已核验的单击" checked={d.nativeControls && d.policy !== "guide"}
+          disabled={d.policy === "guide" || uia.status === "unavailable"}
+          change={nativeControls => update({ nativeControls })} />
+        <p>支持按钮、复选框和可选项。关闭时仍会校准鼠标位置。原生操作结果不确定时停止。</p>
+      </>}
       <Toggle label={turnBased ? "L0 本地快捷指令" : "L0 本地快捷指令 · 仅键盘"}
         checked={d.localFast} disabled={d.visionOnly} change={localFast => update({ localFast })} />
       <p>{d.visionOnly ? "纯视觉已停用控件辅助和本地快捷指令。" :

@@ -45,6 +45,7 @@ class TwoTierSafety:
         screen_size: tuple[int, int] | None = None,
         recent_history: list[dict[str, Any]] | None = None,
         active_window: str | None = None,
+        local_point: bool = False,
     ) -> tuple[Verdict, list[dict[str, Any]]]:
         started = time.perf_counter()
         tier1 = self.policy.assess(action, point_context=point_context, screen_size=screen_size, active_window=active_window)
@@ -70,7 +71,7 @@ class TwoTierSafety:
                     self._review(
                         action,
                         task=task,
-                        point_context=None if self.policy.vision_only else point_context,
+                        point_context=None if self.policy.vision_only or local_point else point_context,
                         recent_history=recent_history or [],
                         active_window=None if self.policy.vision_only else active_window,
                     ),

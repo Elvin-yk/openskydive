@@ -1,0 +1,238 @@
+"""Windows UI Automation operations confined to a single background COM apartment."""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import importlib.util
+import queue
+import threading
+import time
+from typing import Any, Callable
+
+from ..ui_elements import Control, ControlSnapshot, WindowId
+from .base import ActionResult
+
+
+# Deliberately omit document content, static text, values, and custom containers.
+_ROLES = ("Button", "CheckBox", "ComboBox", "Edit", "Hyperlink", "ListItem",
+          "MenuItem", "RadioButton", "TabItem", "TreeItem", "DataItem", "SplitButton")
+_PATTERNS = {"Button": "Invoke", "CheckBox": "Toggle", "ListItem": "SelectionItem",
+             "RadioButton": "SelectionItem", "TabItem": "SelectionItem"}
+_LIMIT = 256
+
+
+class _Client:
+    """Only the worker owns UIA interfaces. Never return a COM proxy to asyncio."""
+
+    def __init__(self) -> None:
+        from comtypes.client import CreateObject, GetModule
+
+        u = self.u = GetModule("UIAutomationCore.dll")
+        api = self.api = CreateObject(u.CUIAutomation8, interface=u.IUIAutomation2)
+        api.ConnectionTimeout = 400
+        api.TransactionTimeout = 400
+        self.roles = {getattr(u, f"UIA_{role}ControlTypeId"): role for role in _ROLES}
+        condition = None
+        for code in self.roles:
+            role = api.CreatePropertyCondition(u.UIA_ControlTypePropertyId, code)
+            condition = role if condition is None else api.CreateOrCondition(condition, role)
+        for prop in (u.UIA_IsOffscreenPropertyId, u.UIA_IsPasswordPropertyId):
+            condition = api.CreateAndCondition(condition, api.CreatePropertyCondition(prop, False))
+        self.condition = condition
+        self.cache = api.CreateCacheRequest()
+        for prop in ("RuntimeId", "Name", "ControlType", "BoundingRectangle", "IsEnabled",
+                     "IsOffscreen", "IsPassword", "IsInvokePatternAvailable",
+                     "IsTogglePatternAvailable", "IsSelectionItemPatternAvailable",
+                     "ToggleToggleState", "SelectionItemIsSelected"):
+            self.cache.AddProperty(getattr(u, f"UIA_{prop}PropertyId"))
+
+    def item(self, node: Any, size: tuple[int, int]) -> Control | None:
+        role = self.roles.get(node.CachedControlType)
+        if not role or node.CachedIsOffscreen or node.CachedIsPassword:
+            return None
+        rect = node.CachedBoundingRectangle
+        box = rect.left, rect.top, rect.right, rect.bottom
+        if not (0 <= box[0] < box[2] <= size[0] and 0 <= box[1] < box[3] <= size[1]):
+            return None
+        name = " ".join((node.CachedName or "").split())
+        if not name or len(name) > 120:
+            return None
+        rid = tuple(node.GetCachedPropertyValue(self.u.UIA_RuntimeIdPropertyId) or ())
+        if not rid:
+            return None
+        pattern = _PATTERNS.get(role, "")
+        if pattern and not node.GetCachedPropertyValue(getattr(self.u, f"UIA_Is{pattern}PatternAvailablePropertyId")):
+            pattern = ""
+        state = None
+        if pattern == "Toggle":
+            state = int(node.GetCachedPropertyValue(self.u.UIA_ToggleToggleStatePropertyId))
+        elif pattern == "SelectionItem":
+            state = int(node.GetCachedPropertyValue(self.u.UIA_SelectionItemIsSelectedPropertyId))
+        return Control(rid, role, name, box, bool(node.CachedIsEnabled), pattern, state)
+
+    def read(self, window: WindowId, size: tuple[int, int]) -> ControlSnapshot:
+        root = self.api.ElementFromHandle(window[0])
+        if not root or root.CurrentProcessId != window[1]:
+            return ControlSnapshot(window, size, status="changed")
+        nodes = root.FindAllBuildCache(self.u.TreeScope_Descendants, self.condition, self.cache)
+        count = nodes.Length
+        items = []
+        truncated = count > _LIMIT
+        for i in range(min(count, _LIMIT)):
+            try:
+                item = self.item(nodes.GetElement(i), size)
+            except (OSError, ValueError, TypeError):
+                truncated = True
+                continue
+            if item:
+                items.append(item)
+        return ControlSnapshot(window, size, tuple(items), "partial" if truncated else "ready" if items else "empty")
+
+    def resolve(self, target: Control, size: tuple[int, int]) -> Any:
+        hit = self.api.ElementFromPointBuildCache(self.u.tagPOINT(*target.center), self.cache)
+        for _ in range(4):
+            if not hit:
+                break
+            if self.item(hit, size) == target:
+                return hit
+            # Never look through an unrelated actionable child or password field.
+            if hit.CachedControlType in self.roles or hit.CachedIsPassword:
+                break
+            hit = self.api.ControlViewWalker.GetParentElementBuildCache(hit, self.cache)
+        return None
+
+    def activate(self, node: Any, target: Control, valid: Callable[[], bool]) -> ActionResult:
+        kind = target.pattern
+        pattern = node.GetCurrentPattern(getattr(self.u, f"UIA_{kind}PatternId"))
+        handle = pattern.QueryInterface(getattr(self.u, f"IUIAutomation{kind}Pattern"))
+        if not valid():
+            return ActionResult(False, "The target changed before activation.", cancelled=True)
+        # A timeout or a failed readback must never turn into a second input.
+        if kind == "Invoke":
+            handle.Invoke()
+            return ActionResult(True, "UIA Invoke dispatched. Effect unverified.")
+        if kind == "Toggle":
+            handle.Toggle()
+            if handle.CurrentToggleState != target.state:
+                return ActionResult(True, "UIA Toggle state changed.")
+        elif kind == "SelectionItem":
+            handle.Select()
+            if handle.CurrentIsSelected:
+                return ActionResult(True, "UIA SelectionItem selected.")
+        return ActionResult(False, "UIA effect uncertain. Verify the control before retrying.", cancelled=True)
+
+
+class WindowsControls:
+    """Limit outstanding calls to one. Timeouts invalidate work before dispatch."""
+
+    def __init__(self, foreground: Callable[[], WindowId], top_window: Callable[[int, int], int]) -> None:
+        self.foreground = foreground
+        self.top_window = top_window
+        self.status = "idle" if importlib.util.find_spec("comtypes") else "unavailable"
+        self.count = 0
+        self._jobs: queue.Queue = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._busy = threading.Lock()
+        self._closed = threading.Event()
+
+    def _work(self, com: Any) -> None:
+        com.CoInitializeEx(com.COINIT_MULTITHREADED)
+        client = None
+        try:
+            while (job := self._jobs.get()) is not None:
+                func, future, valid = job
+                result = None
+                try:
+                    if client is None:
+                        client = _Client()
+                    if valid():
+                        result = func(client, valid)
+                except Exception:
+                    # Avoid retaining native objects, window text or COM error payloads.
+                    result = None
+                finally:
+                    # Allow the next read as soon as the waiting coroutine resumes.
+                    self._busy.release()
+                try:
+                    future.set_result(result)
+                except concurrent.futures.InvalidStateError:
+                    pass  # The caller timed out or was cancelled.
+                finally:
+                    # Drop the previous window and action while the worker is idle.
+                    del job, func, future, valid, result
+        finally:
+            client = None
+            com.CoUninitialize()
+
+    async def _call(self, func: Callable, timeout: float) -> Any:
+        if self._closed.is_set() or not self._busy.acquire(blocking=False):
+            return None
+        if self._thread is None:
+            try:
+                # First import initializes the importing thread. Initialize the
+                # dedicated worker separately as a multi-threaded apartment.
+                import comtypes
+                self._thread = threading.Thread(target=self._work, args=(comtypes,), daemon=True, name="WindowsUIA")
+                self._thread.start()
+            except (ImportError, OSError):
+                self.status = "unavailable"
+                self._busy.release()
+                return None
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        deadline = time.monotonic() + timeout
+        valid = lambda: not (self._closed.is_set() or future.cancelled()) and time.monotonic() < deadline
+        self._jobs.put((func, future, valid))
+        try:
+            return await asyncio.wait_for(asyncio.wrap_future(future), timeout)
+        except asyncio.TimeoutError:
+            self.status = "timeout"
+            return None
+        finally:
+            future.cancel()
+
+    async def observe(self, window: WindowId, size: tuple[int, int]) -> ControlSnapshot:
+        def read(client, valid):
+            if window != self.foreground():
+                return ControlSnapshot(window, size, status="changed")
+            snapshot = client.read(window, size)
+            return snapshot if window == self.foreground() else ControlSnapshot(window, size, status="changed")
+
+        self.count = 0
+        if not all(window):
+            self.status = "no_window"
+        elif self.status != "unavailable":
+            self.status = "error"
+            snapshot = await self._call(read, 0.75)
+            if snapshot:
+                self.count = len(snapshot.items)
+                self.status = snapshot.status
+                return snapshot
+        return ControlSnapshot(window, size, status=self.status)
+
+    def current(self, snapshot: ControlSnapshot, target: Control) -> bool:
+        return self.foreground() == snapshot.window and self.top_window(*target.center) == snapshot.window[0]
+
+    async def verify(self, snapshot: ControlSnapshot, target: Control) -> bool:
+        def check(client, valid):
+            return (self.current(snapshot, target) and bool(client.resolve(target, snapshot.size))
+                    and valid() and self.current(snapshot, target))
+        return bool(await self._call(check, 0.5))
+
+    async def activate(self, snapshot: ControlSnapshot, target: Control, allowed: Callable[[], bool]) -> ActionResult:
+        def send(client, valid):
+            def permitted():
+                return valid() and allowed() and self.current(snapshot, target)
+            if (snapshot.status != "ready" or target not in snapshot.items or not target.enabled
+                    or not target.pattern or not permitted()):
+                return None
+            node = client.resolve(target, snapshot.size)
+            return client.activate(node, target, permitted) if node else None
+
+        return await self._call(send, 1.0) or ActionResult(
+            False, "UIA target unavailable or activation uncertain. No retry.", cancelled=True,
+        )
+
+    def close(self) -> None:
+        self._closed.set()
+        self._jobs.put(None)

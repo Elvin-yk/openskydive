@@ -19,6 +19,7 @@ from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gat
 from openskydive.gateway.stt import GatewaySTT
 from openskydive.providers.base import Provider
 from openskydive.store import Store
+from openskydive.ui_elements import Control, ControlSnapshot
 
 
 class Script(Provider):
@@ -57,6 +58,112 @@ async def desktop(transport, provider, **settings):
             await engine.close()
             store.close()
             rt.close()
+
+
+def assisted(engine, runtime, *, native=False):
+    engine.settings.grounding_anchor = True
+    engine.settings.windows_uia_actions = native
+    runtime.mode = "real"
+    runtime.metadata = lambda: {"mode": "real", "active_window": "Fixture"}
+    controls = runtime.controls = Mock()
+    controls.foreground.return_value = (123, 12)
+    item = Control((123, 45), "Button", "Notes", (80, 90, 152, 124), True, "Invoke")
+    controls.observe = AsyncMock(return_value=ControlSnapshot((123, 12), runtime.size, (item,)))
+    controls.verify = AsyncMock(return_value=True)
+    controls.current.return_value = True
+    controls.activate = AsyncMock(return_value=ActionResult(True, "UIA Invoke dispatched. Effect unverified."))
+    return controls
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("native", [True, False])
+def test_windows_anchor_is_local_and_dispatches_once(transport, native):
+    async def scenario():
+        plan = Script([CLICK], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt, native=native)
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), 5)
+            assert result["status"] == "done"
+            assert all("ui_elements" not in c.metadata for c in plan.requests)
+            controls.verify.assert_awaited_once()
+            if native:
+                controls.activate.assert_awaited_once()
+                rt.execute.assert_not_awaited()
+            else:
+                controls.activate.assert_not_awaited()
+                rt.execute.assert_awaited_once()
+            for event in result["events"]:
+                if event["type"] in {"safety", "action"} and event["data"]["step"] == 1:
+                    action = event["data"]["action"]
+                    assert (action["x"], action["y"]) == (116, 107)
+            assert any(e["type"] == "grounding" and e["data"]["source"] == "windows_uia" for e in result["events"])
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_windows_rechecks_control_after_pointer_motion(transport):
+    async def scenario():
+        plan = Script([CLICK], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.verify.side_effect = [True, False]
+
+            async def moved(action, *, target_guard, **kwargs):
+                assert not await asyncio.to_thread(target_guard)
+                return ActionResult(False, "Control replaced.", cancelled=True)
+
+            rt.execute.side_effect = moved
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), 5)
+            assert result["status"] == "stopped"
+            assert controls.verify.await_count == 2 and len(plan.requests) == 1
+            controls.activate.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["vision", "changed", "window", "unknown", "denied", "guide", "ambiguous", "moved"])
+def test_windows_control_authorization_and_revalidation(transport, case):
+    async def scenario():
+        plan = Script([CLICK], [DONE])
+        policy = {"denied": "strict", "moved": "strict", "guide": "guide"}.get(case, "balanced")
+        async with desktop(transport, plan, vision_only=case == "vision", policy=policy) as (engine, rt):
+            controls = assisted(engine, rt, native=True)
+            rt.describe_point = Mock(side_effect=AssertionError("Unexpected tree read"))
+            if case == "changed":
+                controls.verify.return_value = False
+            if case == "window":
+                controls.foreground.side_effect = [(123, 12), (123, 12), (124, 12)]
+            if case == "unknown":
+                controls.activate.return_value = ActionResult(False, "Effect uncertain.", cancelled=True)
+            if case == "ambiguous":
+                snapshot = controls.observe.return_value
+                controls.observe.return_value = ControlSnapshot(snapshot.window, snapshot.size, snapshot.items * 2)
+            if case in {"denied", "moved"}:
+                async def answer(event):
+                    if event["type"] == "confirm_request":
+                        controls.verify.assert_not_awaited()
+                        controls.verify.return_value = False
+                        engine.resolve_confirmation(case == "moved", event["data"]["request_id"])
+                engine.broadcaster = answer
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), 5)
+            rt.describe_point.assert_not_called()
+            if case == "moved":
+                controls.verify.assert_awaited_once()
+            if case == "unknown":
+                controls.activate.assert_awaited_once()
+                assert len(plan.requests) == 1
+            else:
+                controls.activate.assert_not_awaited()
+            if case == "vision":
+                controls.observe.assert_not_awaited()
+                rt.execute.assert_awaited_once()
+            elif case == "guide":
+                assert [call.args[0].type for call in rt.execute.await_args_list] == ["annotate"]
+            else:
+                rt.execute.assert_not_awaited()
+                if case != "denied":
+                    assert result["status"] == "error"
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])

@@ -60,10 +60,10 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 | Provider | Role | Implementation and boundaries |
 | --- | --- | --- |
 | `sglang` | Baseline | [Vision adapter](../openskydive/gateway/sglang_realtime.py) with Qwen3-VL-4B. Start with step requests using images and text. Compare continuous frame delivery, JSON, and UI-TARS separately. |
-| `openai` | Compatible | The [HTTP adapter](../openskydive/providers/openai_compat.py) supports images and text, SSE, tools, pixel JSON, and an explicit normalized JSON Schema. Text-only endpoints are candidates for future text planning. A model list cannot establish vision support. |
+| `openai` | Compatible | The [HTTP adapter](../openskydive/providers/openai_compat.py) supports images and text, SSE, tools, pixel JSON, normalized JSON objects, and normalized JSON Schema. Text-only endpoints are candidates for future text planning. A model list cannot establish vision support. |
 | `anthropic` | Compatible | Keep the [Messages adapter](../openskydive/providers/anthropic.py) for vision planning. Register by capability and share the executor. |
 | `gemini` | Compatible | Keep the [vision adapter](../openskydive/providers/gemini.py). Gemini Live and OpenAI Realtime are separate native audio experiments. |
-| `deepseek` | Experimental | A's [direct Flash trial](../QUICKSTART.md#test-deepseek-flash-with-the-direct-api) uses the OpenAI-compatible adapter with screenshots and pixel JSON. Set `deepseek-flash` explicitly. The [legacy gateway adapter](../openskydive/gateway/deepseek_realtime.py) can retry as text after image rejection on legacy paths. Explicit step requests must report missing capabilities. Never locate targets or emit coordinates from text alone. |
+| `deepseek` | Experimental | A's [direct Flash trial](../QUICKSTART.md#test-deepseek-flash-with-the-direct-api) uses the OpenAI-compatible adapter with screenshots and normalized JSON objects. Set `deepseek-flash` explicitly. The [legacy gateway adapter](../openskydive/gateway/deepseek_realtime.py) can retry as text after image rejection on legacy paths. Explicit step requests must report missing capabilities. Never locate targets or emit coordinates from text alone. |
 | `local-omni` | Experimental | [Local Transformers](../openskydive/gateway/local_omni.py) supports research on Omni quantization, audio, and KV state. Keep earlier models reproducible without expanding legacy product paths. |
 | `qwen-stream` | Experimental | [Local PyTorch vision streaming](QWEN_STREAM.md) uses constrained actions, visual pre-encoding, freshness checks, and CUDA Graphs. Reuse frame guards first. Test long tasks and memory usage before integration. |
 | `mock` | Test | The [scripted planner](../openskydive/providers/mock.py) tests the virtual desktop and protocol. Never use it as a silent fallback after model failure. |
@@ -105,7 +105,14 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 
 ## Formats, controls, and migration
 
-Direct OpenAI-compatible tools use model coordinates from 0 to 1000. Plain JSON uses pixels of the image the model saw. The normalized JSON Schema option uses 0–999, requires schema support, and accepts one complete action per response. Invalid output stops the turn. The adapter converts all three to screen coordinates once. The compatible tool mode can try plain JSON on the same endpoint if tools are unavailable.
+| Direct OpenAI-compatible output | Model coordinates | Response contract |
+| --- | --- | --- |
+| Tool calling | Integers 0–1000 | Tool arguments and JSON content returned under the tool prompt share one coordinate system. If the service rejects tools, a new pixel JSON request can be sent to the same endpoint. |
+| `openai_json_format=normalized` | Integers 0–1000 | One complete action in a JSON object. Requires `json_object` support. |
+| `openai_json_format=norm1000` | Integers 0–999 | One complete action validated against the selected JSON Schema. Requires `json_schema` support. |
+| `openai_json_format=pixel` | Pixels of the supplied image | Existing pixel JSON clients keep their original units. |
+
+Tool calling takes precedence over the JSON format setting. Use the declared units for every response. The adapter maps normalized endpoints directly to the requested screen size. The step gateway also encodes the result for the wire.
 
 A step gateway can use Compact, JSON, or another existing model adapter. Compact is a model-side action language. The prompt, decoder constraints, and parser must agree. Test a base model before deciding whether fine-tuning is necessary. The gateway and client exchange `actions.v2`. No output format grants permission to change the execution policy.
 
@@ -113,6 +120,7 @@ A step gateway can use Compact, JSON, or another existing model adapter. Compact
 | --- | --- | --- |
 | Compact, JSON, UI-TARS, tool calls | Model codecs at the gateway | Equivalent intent must yield the same canonical action, types, bounds, termination, and errors. |
 | `vision_only`, `local_fast_commands`, `local_macros`, `grounding_anchor` | Observation permissions and task control | Vision-only mode excludes hidden state and shortcuts. Assist only authorized applications and preserve action checks. |
+| `windows_uia_actions` | [Windows control assistance](../QUICKSTART.md#windows-control-assistance) | Off by default. A verified single left click on a matching foreground control may use a native pattern after policy checks. Requires A, control assistance, and input permission. |
 | `grounder_base_url`, Holo, separate grounding heads | [Grounding interface](../openskydive/grounding.py) and optional refinement | Reuse the primary service first. Document the memory cost, privacy implications, and gains of a separate backbone. |
 | `provider`, `gateway_url`, `gateway_profile`, `l2_*`, `OPENSKYDIVE_*` | Connection and server engine configuration | Read legacy values, show the resolved route, and migrate explicitly. Flag conflicts and keep keys bound to their endpoints. |
 | `policy`, monitor, takeover, `record_trajectory` | Client execution and audit | External inference cannot change these controls. Recording requires separate authorization. Preserve stricter settings during migration. |

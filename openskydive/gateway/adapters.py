@@ -216,8 +216,6 @@ class _StepAdapterSession(AdapterSession):
         parse_errors: list[str] = []
 
         model_w, model_h = model_screen_size(screen_img.size)
-        parse_w = None if self._model_coord_space == COORDINATE_SPACE else model_w
-        parse_h = None if self._model_coord_space == COORDINATE_SPACE else model_h
 
         def emit_from_objects(objects: list[str]) -> list[AdapterEvent]:
             nonlocal action_count, finish_reason, terminated
@@ -226,7 +224,9 @@ class _StepAdapterSession(AdapterSession):
                 if terminated:
                     break
                 try:
-                    plans = parse_plans(obj_text, parse_w, parse_h)
+                    dimensions = ctx.response_frame_size or (model_w, model_h)
+                    bounds = (None, None) if self._model_coord_space == COORDINATE_SPACE else dimensions
+                    plans = parse_plans(obj_text, *bounds)
                 except ActionError as exc:
                     parse_errors.append(str(exc))
                     continue
@@ -234,7 +234,7 @@ class _StepAdapterSession(AdapterSession):
                     if terminated:
                         break
                     try:
-                        norm_action = self._normalize_parsed_action(plan.action, model_w, model_h)
+                        norm_action = self._normalize_parsed_action(plan.action, *dimensions)
                     except ProtocolError as exc:
                         parse_errors.append(str(exc))
                         continue

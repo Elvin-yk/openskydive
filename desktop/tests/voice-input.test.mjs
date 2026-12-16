@@ -10,6 +10,21 @@ import { DaemonClient } from "../src/shared/client.ts";
 
 const gateway = { gateway_profile: "realtime", gateway_url: "http://localhost:9000" };
 
+test("Windows native clicks require an assisted A draft and an explicit opt-in", () => {
+  const initial = { ...saved, windows_uia: { status: "idle", count: 0 } };
+  const draft = { ...connectionDraft(initial), visionOnly: false, anchor: true, output: "normalized" };
+  assert.equal(settingsPatch(draft, initial).windows_uia_actions, false);
+  const enabled = { ...draft, nativeControls: true };
+  const patch = settingsPatch(enabled, initial);
+  assert.equal(patch.windows_uia_actions, true);
+  assert.equal(patch.openai_tool_calling, false);
+  assert.equal(connectionDraft({ ...initial, ...patch }).output, "normalized");
+  for (const edits of [{ visionOnly: true }, { anchor: false }, { policy: "guide" }, { profile: "native-realtime" }]) {
+    assert.equal(settingsPatch({ ...enabled, ...edits }, initial).windows_uia_actions, false);
+  }
+  assert.ok(!("windows_uia_actions" in settingsPatch(enabled, saved)));
+});
+
 test("unverified results remain explicit in HUD and narration", () => {
   const timeline = [], speech = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {

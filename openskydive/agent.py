@@ -47,6 +47,7 @@ from .routing import resolve_connection
 from .safety import GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict
 from .store import Store
 from .streaming import ScreenDiffDetector
+from .ui_elements import TargetConflict
 
 logger = logging.getLogger("openskydive.agent")
 
@@ -570,10 +571,12 @@ class AgentEngine:
         meta.setdefault("mode", self.runtime.mode)
         if "targets" in meta:
             meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
-        if not self.settings.grounding_anchor:
+        # Windows observations stay on the client, including for gateway turns.
+        local_controls = getattr(self.runtime, "controls", None) is not None
+        if not self.settings.grounding_anchor or local_controls:
             for name in ("elements", "ui_elements", "controls"):
                 meta.pop(name, None)
-        if not initial and self.runtime.mode == "real" and self.settings.grounding_anchor:
+        if not initial and self.runtime.mode == "real" and self.settings.grounding_anchor and not local_controls:
             try:
                 elements = self.runtime.ui_elements()
             except Exception:  # optional accessibility adapter
@@ -908,11 +911,20 @@ class AgentEngine:
         revision = session.revision
         size = self.runtime.size
         window = self._safe_foreground_window_title() if self.runtime.mode == "real" else ""
+        controls = getattr(self.runtime, "controls", None)
+        window_id = controls.foreground() if controls else None
+        if controls:
+            # A settle frame predates the window identity checked above.
+            self._pending_frame = None
         if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         start = time.perf_counter()
         frame = await self._capture_observation()
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
+        snapshot = None
+        if (controls and self.settings.grounding_anchor and not self.settings.vision_only
+                and (self._gateway_turns is None or self._gateway_turns.mode == "step")):
+            snapshot = await controls.observe(window_id, size)
         meta = self._planner_metadata()
         if self._provider is not None and not self.settings.vision_only and callable(self.stream_provider):
             try:
@@ -935,10 +947,17 @@ class AgentEngine:
             action_speed=self._speed_name(),
             prev_screen=self._prev_frame if self.settings.temporal_context else None,
         )
-        return Turn(ctx, revision, capture_ms, window)
+        return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot)
 
     async def _run_turn(self, session: SessionInfo, turn: Turn, link: GatewayTurns | None) -> str:
         ctx = turn.context
+        if turn.window_id is not None and (
+            not all(turn.window_id) or turn.window_id != self.runtime.controls.foreground()
+            or ctx.screen_size != self.runtime.size
+            or ctx.screen.size != ctx.screen_size or (turn.controls and turn.controls.status == "changed")
+        ):
+            await self._emit("reobserve", {"reason": "display_or_foreground_changed"})
+            return "stale_observation"
         self._prev_frame = self._pre_action_frame = ctx.screen
         self._prev_frame_rel = self._last_frame_rel
         jpeg = None
@@ -964,6 +983,8 @@ class AgentEngine:
             "mode": self.runtime.mode,
             "realtime": bool(link and link.mode == "realtime"),
             "active_app": ctx.metadata.get("active_window") or ctx.metadata.get("active_app"),
+            "controls": turn.controls.status if turn.controls else "off",
+            "control_count": len(turn.controls.items) if turn.controls else 0,
         })
         if link is None:
             return await self._direct_turn(session, ctx)
@@ -1487,7 +1508,8 @@ class AgentEngine:
 
     def _parse_objects(self, obj_text: str, ctx: PlanContext, errors: list[str] | None = None) -> list[ParsedPlan]:
         try:
-            model_size = ctx.action_frame_size or model_screen_size(getattr(ctx.screen, "size", ctx.screen_size))
+            model_size = (ctx.response_frame_size or ctx.action_frame_size
+                          or model_screen_size(getattr(ctx.screen, "size", ctx.screen_size)))
             native_size = (int(ctx.screen_size[0]), int(ctx.screen_size[1]))
             plans = parse_plans(obj_text, *model_size)
             if model_size != native_size:
@@ -1721,6 +1743,25 @@ class AgentEngine:
         if self._interrupted(session):
             return "replan"
 
+        turn = self._turn
+        snapshot = turn.controls if turn else None
+        controls = getattr(self.runtime, "controls", None)
+        target = None
+        if snapshot is not None:
+            original = action
+            try:
+                action, target = snapshot.bind(action)
+            except TargetConflict as exc:
+                return await refuse("control_conflict", str(exc))
+            if target is not None:
+                canonical_action = action_pixel_to_norm1000(action, *snapshot.size)
+                await self._emit("grounding", {
+                    "step": step_no, "source": "windows_uia", "role": target.role,
+                    "original": [original.x, original.y], "refined": [action.x, action.y],
+                })
+                if self._interrupted(session):
+                    return "replan"
+
         if self._blocked_repeat_after_unchanged(session, action):
             detail = "Blocked repeated identical action: the previous action left the screen unchanged (loop guard)."
             session.history.append(
@@ -1837,9 +1878,9 @@ class AgentEngine:
 
         # ---- Precision grounding refinement (anchor + optional zoom grounder)
         grounder = self._get_grounder()
-        if grounder.anchor_enabled or grounder.has_visual_grounder:
+        if target is None and ((grounder.anchor_enabled and not controls) or grounder.has_visual_grounder):
             try:
-                rt_meta = None if self.settings.vision_only else self.runtime.metadata()
+                rt_meta = None if self.settings.vision_only or controls else self.runtime.metadata()
             except Exception:  # noqa: BLE001
                 rt_meta = None
             if isinstance(rt_meta, dict) and grounder.anchor_enabled:
@@ -1876,7 +1917,11 @@ class AgentEngine:
 
         # ---- Safety review ------------------------------------------------
         point_ctx = None
-        if action.x is not None and action.y is not None:
+        if snapshot is not None and action.x is not None and action.y is not None:
+            hit = target or snapshot.at(action.x, action.y)
+            if hit:
+                point_ctx = f"{hit.name} ({hit.role})"
+        elif not controls and action.x is not None and action.y is not None:
             try:
                 point_ctx = self.runtime.describe_point(action.x, action.y)
             except Exception:  # noqa: BLE001
@@ -1898,6 +1943,7 @@ class AgentEngine:
             screen_size=self.runtime.size,
             recent_history=self._planner_history(session.history[-6:]),
             active_window=active_window,
+            local_point=snapshot is not None,
         )
         safety_summary = {
             "decision": verdict.decision,
@@ -1996,7 +2042,6 @@ class AgentEngine:
 
         # Recheck the pixels only after a human approval delay and before
         # drawing the preview. The extra capture never goes to a model.
-        turn = self._turn
         target_changed = False
         if (turn is not None and self.runtime.mode == "real" and verdict.decision == "confirm"
                 and action.type in {"click", "double_click", "right_click", "drag"}):
@@ -2007,6 +2052,15 @@ class AgentEngine:
             if self._interrupted(session):
                 return "replan"
 
+        if target is not None and not target_changed:
+            target_changed = not await controls.verify(snapshot, target)
+            if self._interrupted(session):
+                return "replan"
+        if turn and turn.window_id is not None and (action.type in GUIDE_BLOCKED_INPUTS or action.type == "annotate"):
+            target_changed |= (turn.window_id != controls.foreground() or turn.context.screen_size != self.runtime.size)
+            if target_changed:
+                return await refuse("control_changed", "Window, display or control changed. Check the target and retry.")
+
         # ---- Auto-derived overlay -----------------------------------------
         if not target_changed:
             await self._emit_auto_overlay(step_no, action, canonical_action)
@@ -2016,6 +2070,8 @@ class AgentEngine:
             if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
             if (target_changed or turn.context.screen_size != self.runtime.size
+                    or (turn.window_id is not None and turn.window_id != controls.foreground())
+                    or (target is not None and not controls.current(snapshot, target))
                     or (turn.window and turn.window != self._safe_foreground_window_title())):
                 await self._emit("reobserve", {"reason": "target_changed", "obs_seq": turn.obs_seq})
                 await self._report_gateway_result(
@@ -2067,6 +2123,9 @@ class AgentEngine:
                         break
 
         # ---- Execute ------------------------------------------------------
+        native = (target is not None and target.pattern and action.type == "click"
+                  and self.settings.windows_uia_actions and not self.settings.vision_only
+                  and self.settings.policy != "guide" and not session.scope.read_only)
         started = time.perf_counter()
         if focus_blocked_detail is not None:
             result = ActionResult(ok=False, detail=focus_blocked_detail)
@@ -2084,7 +2143,37 @@ class AgentEngine:
                     and self.runtime.mode == "real"
                     and bool(getattr(self.runtime, "supports_takeover_abort", False))
                 )
-                if use_takeover_abort:
+                if native:
+                    def allowed() -> bool:
+                        return (self._turn is turn and not self._interrupted(session)
+                                and self.runtime.size == snapshot.size
+                                and (not self.settings.takeover_guard
+                                     or self._detect_mouse_takeover(self._cursor_baseline) is None))
+                    result = await controls.activate(snapshot, target, allowed)
+                elif controls and turn and action.type in {"click", "double_click", "right_click"}:
+                    loop = asyncio.get_running_loop()
+
+                    def still_valid() -> bool:
+                        # Executed on the pointer thread after movement. Hovering
+                        # can replace the control without changing the window.
+                        if target is not None:
+                            check = asyncio.run_coroutine_threadsafe(controls.verify(snapshot, target), loop)
+                            try:
+                                if not check.result(timeout=0.65):
+                                    return False
+                            except Exception:
+                                check.cancel()
+                                return False
+                        return (self._turn is turn and not self._interrupted(session)
+                                and self.runtime.size == turn.context.screen_size
+                                and controls.foreground() == turn.window_id
+                                and (target is None or controls.current(snapshot, target)))
+
+                    result = await self.runtime.execute(
+                        action, cursor_speed=self.settings.cursor_speed, annotate_ttl_ms=self.settings.annotate_ttl_ms,
+                        takeover_guard=use_takeover_abort, target_guard=still_valid,
+                    )
+                elif use_takeover_abort:
                     result = await self.runtime.execute(
                         action,
                         cursor_speed=self.settings.cursor_speed,
@@ -2098,7 +2187,8 @@ class AgentEngine:
                         annotate_ttl_ms=self.settings.annotate_ttl_ms,
                     )
             except Exception as exc:  # noqa: BLE001
-                result = ActionResult(False, f"{type(exc).__name__}: {exc}")
+                result = ActionResult(False, "UIA effect uncertain. No retry.", cancelled=True) if native else (
+                    ActionResult(False, f"{type(exc).__name__}: {exc}"))
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         is_mouse_takeover = bool(result.cancelled and "takeover" in (result.detail or "").lower())
         if (
@@ -2146,6 +2236,8 @@ class AgentEngine:
                 "ok": result.ok,
                 "detail": result.detail,
                 "latency_ms": latency_ms,
+                "coordinates": ctx.coordinate_source if ctx else ("gateway_0_999" if gateway_action_id else "local"),
+                "uia_pattern": target.pattern if native else None,
                 "thought": plan.thought,
                 "message": plan.message,
             },
@@ -2156,6 +2248,9 @@ class AgentEngine:
             annotation["ttl_ms"] = ttl
             annotation["norm"] = {k: canonical_action[k] for k in ("x", "y", "to_x", "to_y") if k in canonical_action}
             await self._emit("annotation", {"step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0})
+        if native and not result.ok:
+            await self._emit("error", {"code": "native_input_uncertain", "message": result.detail})
+            return "error"
         if is_mouse_takeover:
             return "takeover"
 

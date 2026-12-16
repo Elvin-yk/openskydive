@@ -1,94 +1,91 @@
-"""Optional accessibility-tree helpers for real-desktop grounding and safety.
-
-Windows UIA exposes control names and screen rectangles for native apps and
-Chromium/Edge. ``uiautomation`` is an optional tiny dependency: when it is not
-installed (or extraction fails), every function fails open with an empty list so
-the rest of the agent behaves exactly as before.
-"""
+"""Window-scoped controls. Runtime IDs are local to a single observation."""
 
 from __future__ import annotations
 
-import time
+import re
+import unicodedata
+from dataclasses import dataclass, replace
 from typing import Any
 
+from .actions import Action
 
-def _box_from_rect(rect: Any) -> list[int] | None:
-    try:
-        left = int(getattr(rect, "left", getattr(rect, "Left", 0)))
-        top = int(getattr(rect, "top", getattr(rect, "Top", 0)))
-        right = int(getattr(rect, "right", getattr(rect, "Right", 0)))
-        bottom = int(getattr(rect, "bottom", getattr(rect, "Bottom", 0)))
-    except Exception:  # noqa: BLE001
-        return None
-    if right <= left or bottom <= top:
-        return None
-    return [left, top, right, bottom]
+WindowId = tuple[int, int]  # HWND and process ID
+Box = tuple[int, int, int, int]
 
 
-def extract_uia_elements(
-    *,
-    max_elements: int = 80,
-    max_depth: int = 6,
-    timeout_s: float = 0.6,
-) -> list[dict[str, Any]]:
-    """Best-effort walk of the focused window's UIA tree.
+@dataclass(frozen=True)
+class Control:
+    runtime_id: tuple[int, ...]
+    role: str
+    name: str
+    box: Box
+    enabled: bool
+    pattern: str = ""
+    state: int | None = None
 
-    Returns label/box/control_type dicts consumable by ``GroundingRefiner`` and
-    ``describe_point``. Never raises and never blocks longer than ~timeout_s for
-    a single control attribute read.
-    """
-    try:
-        import uiautomation as auto  # type: ignore
-    except Exception:  # noqa: BLE001
-        return []
+    @property
+    def center(self) -> tuple[int, int]:
+        l, t, r, b = self.box
+        return (l + r) // 2, (t + b) // 2
 
-    started = time.monotonic()
-    out: list[dict[str, Any]] = []
-    try:
-        root = None
-        for getter in ("GetForegroundControl", "GetRootControl"):
-            fn = getattr(auto, getter, None)
-            if callable(fn):
-                try:
-                    root = fn()
-                except Exception:  # noqa: BLE001
-                    root = None
-                if root is not None:
-                    break
-        if root is None:
-            return []
-        stack: list[tuple[Any, int]] = [(root, 0)]
-        seen = 0
-        while stack and len(out) < max_elements and seen < 400:
-            if time.monotonic() - started > timeout_s:
-                break
-            control, depth = stack.pop()
-            seen += 1
-            try:
-                name = str(getattr(control, "Name", "") or "").strip()
-                ctype = str(
-                    getattr(control, "ControlTypeName", "")
-                    or getattr(control, "LocalizedControlType", "")
-                    or ""
-                ).strip()
-                box = _box_from_rect(getattr(control, "BoundingRectangle", None))
-            except Exception:  # noqa: BLE001
-                name, ctype, box = "", "", None
-            if name and box is not None and len(name) <= 120:
-                item: dict[str, Any] = {"label": name, "box": box}
-                if ctype:
-                    item["control_type"] = ctype
-                out.append(item)
-            if depth < max_depth:
-                try:
-                    children = control.GetChildren()
-                except Exception:  # noqa: BLE001
-                    children = []
-                for child in reversed(list(children or [])):
-                    stack.append((child, depth + 1))
-    except Exception:  # noqa: BLE001
-        return out
-    return out
+    def contains(self, x: int, y: int) -> bool:
+        l, t, r, b = self.box
+        return l <= x < r and t <= y < b
+
+
+class TargetConflict(ValueError):
+    """A control contradicts the proposed target. Never try a blind click."""
+
+
+def _name(text: str) -> str:
+    # Retain punctuation in file names, menu entries, and operators.
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+@dataclass(frozen=True)
+class ControlSnapshot:
+    window: WindowId
+    size: tuple[int, int]
+    items: tuple[Control, ...] = ()
+    status: str = "ready"
+
+    def at(self, x: int, y: int) -> Control | None:
+        return min(
+            (c for c in self.items if c.contains(x, y)),
+            key=lambda c: (c.box[2] - c.box[0]) * (c.box[3] - c.box[1]),
+            default=None,
+        )
+
+    def bind(self, action: Action) -> tuple[Action, Control | None]:
+        """Only exact, unambiguous name matches can redirect an input."""
+        if action.x is None or action.y is None or action.type not in {
+            "click", "right_click", "double_click", "annotate",
+        }:
+            return action, None
+        if action.type == "annotate" and (action.shape not in {"circle", "text"} or action.to_x is not None):
+            return action, None
+        label = _name(action.label or action.text or "")
+        matches = [c for c in self.items if label and _name(c.name) == label]
+        if not matches and label:
+            # Accommodate common model-added role suffixes without fuzzy substring matches.
+            short = re.sub(r"(?: (?:button|tab|link|checkbox|menu item)|按钮|选项卡|复选框)$", "", label).strip()
+            matches = [c for c in self.items if short and _name(c.name) == short]
+        if len(matches) > 1:
+            raise TargetConflict("Multiple controls have that name. Specify the intended target.")
+        hit = self.at(action.x, action.y)
+        if not matches or self.status != "ready":
+            if hit and not hit.enabled and action.type != "annotate":
+                raise TargetConflict("The control at the proposed point is disabled.")
+            return action, None
+        target = matches[0]
+        if not target.enabled and action.type != "annotate":
+            raise TargetConflict("The requested control is disabled.")
+        x, y = target.center
+        if action.type != "annotate" and not target.contains(action.x, action.y):
+            # Bound corrections in screen-relative units, including high-DPI screens.
+            if abs(action.x - x) > self.size[0] * .10 or abs(action.y - y) > self.size[1] * .10:
+                raise TargetConflict("The proposed point is too far from the named control.")
+        return replace(action, x=x, y=y), target
 
 
 def describe_point_from_elements(
@@ -108,7 +105,7 @@ def describe_point_from_elements(
             x1, y1, x2, y2 = (int(v) for v in box)
         except (TypeError, ValueError):
             continue
-        if not (x1 <= x <= x2 and y1 <= y <= y2):
+        if not (x1 <= x < x2 and y1 <= y < y2):
             continue
         label = str(item.get("label") or item.get("name") or item.get("text") or "").strip()
         if not label:

@@ -219,7 +219,8 @@
           <label class="field" data-route="openai">
             <span>Action output</span>
             <select id="set-output">
-              <option value="tools">Prefer tools, allow JSON</option>
+              <option value="tools">Prefer tools · normalized 0–1000</option>
+              <option value="normalized">JSON object · normalized 0–1000</option>
               <option value="pixel">JSON · screenshot pixels</option>
               <option value="norm1000">JSON Schema · normalized 0–999</option>
             </select>
@@ -349,6 +350,7 @@
             <label class="toggle"><input id="set-vision-only" type="checkbox"><span>Vision only · use pixels without app launchers, shortcuts or control labels</span></label>
             <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 local commands for text and final transcripts</span></label>
             <label class="toggle"><input id="set-anchor" type="checkbox"><span>Use available control labels to refine targets</span></label>
+            <label class="toggle" data-route="uia"><input id="set-uia" type="checkbox"><span>Allow verified Windows controls to handle single clicks</span></label>
             <label class="toggle" data-route="legacy"><input id="set-temporal" type="checkbox"><span>Stream frames during actions with a realtime gateway</span></label>
           </div>
         </div>

@@ -100,11 +100,13 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
           {["openai", "deepseek"].includes(d.provider) && <label className="field">
             动作输出
             <select value={d.output} onChange={e => update({ output: e.target.value })}>
-              <option value="tools">优先工具调用，兼容 JSON</option>
+              <option value="tools">优先工具调用 · 归一化 0–1000</option>
+              <option value="normalized">JSON · 归一化 0–1000</option>
               <option value="pixel">JSON · 截图像素</option>
               <option value="norm1000">JSON Schema · 归一化 0–999</option>
             </select>
             {d.output === "norm1000" && <small>每轮一个动作。服务需支持 JSON Schema，失败时停止。</small>}
+            {d.output === "normalized" && <small>每轮一个动作。需要支持 JSON Object 的视觉模型，可用于 DeepSeek Flash。</small>}
           </label>}
           {saved.l2_base_url && <label className="field">
             已有分层配置

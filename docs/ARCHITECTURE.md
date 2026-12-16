@@ -137,11 +137,15 @@ A native fast model may produce an `IntentCandidate` such as “mark the file on
 | Gateway action | `norm1000` accepts integers 0–999. Convert a model endpoint of 1000 to 999. Reject 1000 on the wire. |
 | Device | The client maps pixels with `round(n × (extent − 1) / 999)`. The platform handles scaling, monitor origins, and physical coordinates. Observe again when a transform expires. |
 
-**Planned accessibility interface.** In assisted mode, read temporary IDs, roles, redacted names, bounds, availability, and supported operations for visible controls in authorized windows. Try a unique match in the current window, then visual grounding or a detailed regional check. Ask if duplicate labels remain ambiguous. Resolve the window and control again before invoking a native Invoke, Select, or Toggle operation. If a call times out with unknown effect, verify before attempting a coordinate click. Vision-only mode skips native targeting and operations.
+The [direct adapter](../openskydive/providers/openai_compat.py) distinguishes image pixels, inclusive 0–1000 for tools and normalized JSON objects, and 0–999 for normalized JSON Schema. For an inclusive model coordinate `n`, the pixel is `round(n × (extent − 1) / 1000)`. The response carries its pixel frame separately from the resized input image. See the [format contracts](ROUTES.md#formats-controls-and-migration).
+
+**Windows control assistance in A.** Direct and step turns can attach a local [control snapshot](../openskydive/ui_elements.py) to one observation. The [UI Automation worker](../openskydive/backends/windows_uia.py) reads the foreground window identified by handle and process ID. It keeps up to 256 candidate controls with temporary IDs, names, roles, bounds, availability and supported state. It excludes password fields, offscreen elements and rectangles outside the physical primary monitor. The tree and handles stay off the wire. Vision-only mode skips the reader.
+
+A unique matching label can center a click or a point annotation. Duplicate labels, disabled input targets and large click corrections stop the turn. Partial reads cannot redirect input. The client checks the control under the center again after policy review and confirmation. Pointer dispatch remains the default. The opt-in native path supports Invoke, Toggle and SelectionItem for eligible single clicks. Toggle and selection check state after dispatch. Invoke only acknowledges dispatch. An uncertain outcome stops the task without a second click.
 
 | Platform | Available | Gaps and failure handling |
 | --- | --- | --- |
-| Windows | Win32 input, optional UIA reads and grounding, physical mouse takeover | Refresh cached control identity, add native selection and readback, and verify multi-monitor DPI. Report missing dependencies. |
+| Windows | Primary-monitor capture, Win32 input, foreground UIA matching and recheck, opt-in native activation, physical mouse takeover | Validate mixed-DPI setups, additional displays, elevated windows and real application behavior. |
 | macOS | Capture and external input tools | Verify AX permission, controls, state, focus, and takeover. Provide guidance when permission is missing. |
 | Linux | X11 tool path and some capture tools | Test X11 and Wayland independently. Handle AT-SPI, portal permissions, and session revocation separately. Capture permission does not grant input permission. |
 

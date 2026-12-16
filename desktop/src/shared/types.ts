@@ -112,6 +112,8 @@ export interface ClientSettings {
   monitor?: "auto" | "off";
   gateway_monitor_origin?: string;
   grounding_anchor?: boolean;
+  windows_uia?: { status: string; count: number };
+  windows_uia_actions?: boolean;
   max_steps?: number;
   provider: string;
   model: string;
@@ -120,7 +122,7 @@ export interface ClientSettings {
   effective_base_url: string;
   has_api_key: boolean;
   openai_tool_calling?: boolean;
-  openai_json_format?: "pixel" | "norm1000";
+  openai_json_format?: "pixel" | "normalized" | "norm1000";
   focus_guard?: boolean;
   focus_guard_windows?: string;
   voice_lang?: string;

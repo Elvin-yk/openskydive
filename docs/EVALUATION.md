@@ -42,6 +42,12 @@ One client ran both paths sequentially against a 1280×800 virtual desktop in vi
 
 **UI regressions.** The built settings page was checked for switching, saving, and reloading in 900×820 and 540×500 windows. HUD checks used headless Chromium, a virtual desktop daemon, synthetic Web Audio signals, simulated Electron events, and a transcription substitute. Closing the microphone manually populated the input. Emergency stop discarded a late transcript and a queued second utterance. Reopening worked. HTTP stop and switching to keyboard-only input released audio tracks. This test excludes system hotkeys, real devices, ASR accuracy, and real desktop focus.
 
+## Windows control check
+
+Run `python -m benchmarks.windows_uia_smoke` with the client environment on an interactive Windows desktop. The [fixture](../benchmarks/windows_uia_smoke.py) creates a temporary Win32 window without taking focus. It pins the reader to its own process and window. It compares UI Automation control centers with Win32 physical rectangles, checks disabled state and password exclusion, changes its own checkbox, rejects the stale snapshot and verifies the new one. It does not capture the screen or inject keyboard or pointer input.
+
+Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests/test_snapshot_turns.py tests/test_real_runtime.py` for the offline cases. These include synthetic 4K images, direct and step transports, ambiguous names, policy review, stale targets and uncertain dispatch. Native pattern calls use test doubles. These checks do not measure model accuracy, mixed-DPI behavior or success in an external application. For authorized real trials, record the output mode, display size and scale, control status, original and refined points, and the independently observed result.
+
 ## Earlier records and controls
 
 The [CLI smoke run](../benchmarks/2026-12-16-virtual-cli.json) used runtime revision `b19c86d` to run `Open Notes` once with a real 4B model. It retains the command, negotiation, actions, receipts, and token counts with session IDs removed. Only the virtual application receipt is available. Exclude this run from E2 success rates because it lacks an independent state assertion.

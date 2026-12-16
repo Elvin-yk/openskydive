@@ -28,18 +28,20 @@ For a local model, skip to [step 1](#1-start-the-vision-model). For [DeepSeek Fl
 ```powershell
 $env:OPENSKYDIVE_HOME = Join-Path $env:TEMP ("openskydive-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $env:OPENSKYDIVE_HOME -ErrorAction Stop | Out-Null
-'{"voice_input":"off","tier_mode":"L3","openai_tool_calling":false,"openai_json_format":"pixel"}' | Set-Content -Encoding ascii -LiteralPath "$env:OPENSKYDIVE_HOME\config.json"
+'{"voice_input":"off","tier_mode":"L3","openai_tool_calling":false,"openai_json_format":"normalized"}' | Set-Content -Encoding ascii -LiteralPath "$env:OPENSKYDIVE_HOME\config.json"
 if (-not $env:DEEPSEEK_API_KEY) {
     $env:DEEPSEEK_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'DeepSeek API key' -AsSecureString)).Password
 }
 python -m openskydive run "Open Notes" --virtual --vision-only --provider deepseek --model deepseek-flash --base-url https://api.deepseek.com/chat/completions --api-key-env DEEPSEEK_API_KEY --max-steps 6 --json
 ```
 
-The temporary configuration selects keyboard input, only the specified vision API, and plain JSON with pixel coordinates. DeepSeek's [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/) requires reasoning history for multi-turn tool calls. The current direct adapter omits that history. Use pixel JSON for this trial. The CLI's `--json` flag controls the printed report.
+The temporary configuration selects keyboard input, the specified vision API, and [JSON object output](https://api-docs.deepseek.com/guides/json_mode/). OpenSkydive asks for one action with integer coordinates from 0 to 1000 on each axis. The client maps these to the screen, including both edges. This option does not require JSON Schema. The CLI's `--json` flag controls the printed report.
+
+Tool calling also uses 0–1000. For these two modes the adapter disables [thinking](https://api-docs.deepseek.com/guides/thinking_mode/) on the official `api.deepseek.com` endpoint with `deepseek-flash`. This lets the client send tool results without storing reasoning history.
 
 Check the first `state` event for `runtime=virtual`, `gateway_mode=false`, and `model=deepseek-flash`. The compatible adapter reports `provider=openai`. Look for a successful click with `detail="Opened Notes."` followed by completion. A `done` message alone cannot verify the result. Close the test shell to stop using the temporary settings. The local session database remains under the temporary `OPENSKYDIVE_HOME`.
 
-To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, pixel JSON, and keyboard-only input. Save and check the target before submitting the task in the HUD.
+To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, normalized JSON (0–1000), and keyboard-only input. Save and check the target before submitting the task in the HUD.
 
 ## 1. Start the vision model
 
@@ -122,5 +124,20 @@ Closing the microphone normally attempts to submit the last utterance. To discar
 ## 5. Validate real input separately
 
 Fully quit any existing client from the system tray. `npm --prefix desktop run start:vision` uses the real screen. Verify the connection, select Guide, and close sensitive windows before submitting a task. Vision-only mode controls available information. Guide controls permitted actions. You can use both. Press `Ctrl/Cmd + Shift + X` to stop. See the [desktop guide](desktop/README.md) for other modes and screen-sharing risks.
+
+### Windows control assistance
+
+1. Use a new terminal with the client Python environment active. Install the Windows dependencies with `python -m pip install -e ".[dev]"` if needed. Fully quit the tray client, then run the following from the repository root.
+
+   ```powershell
+   $env:OPENSKYDIVE_PYTHON = (Get-Command python).Source
+   npm --prefix desktop start
+   ```
+
+2. Select **A → Direct API** or **A → Step gateway**. For DeepSeek Flash use the direct settings above. Choose **Guide**, turn off **Vision only**, enable control label assistance, and turn off L0 for a model trial. Save. The `start:vision` launcher forces vision-only mode.
+3. Place a non-sensitive test window on the primary monitor. The configured service receives real screenshots and may receive the active window title. The Windows control tree stays local. Ask for a marker on one visible, uniquely named button. Check the HUD for a Windows UI Automation match and compare the marker with the button. Reopen settings to inspect the last read status and count.
+4. Use a disposable target for input tests. Choose **Strict** and leave native activation off to test pointer accuracy. The separate Windows activation option allows a verified single click to use a supported control operation. An uncertain result stops the task. Check the actual application before retrying.
+
+An empty or partial tree cannot establish a unique match. Custom-drawn controls may expose no usable label. The planner can still propose screen coordinates. Stay in Guide when the marker is wrong. See [Windows validation](docs/EVALUATION.md#windows-control-check) for a local test without a model.
 
 [Home](README.md) · [Routes and legacy settings](docs/ROUTES.md) · [Evaluation](docs/EVALUATION.md)

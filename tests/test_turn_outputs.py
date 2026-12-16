@@ -33,7 +33,7 @@ class ScaledRuntime(VirtualRuntime):
 
 
 @pytest.mark.parametrize("gateway", [False, True])
-@pytest.mark.parametrize("format", ["pixel", "norm1000", "tools"])
+@pytest.mark.parametrize("format", ["pixel", "norm1000", "tools", "normalized", "tool_content"])
 def test_scaled_observation_converts_a_model_point_once(gateway, format):
     async def scenario():
         calls = []
@@ -58,7 +58,8 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format):
             settings = Settings(
                 provider="openai", base_url=str(http.make_url("/v1")), model="synthetic", api_key="local",
                 monitor="off", vision_only=True, gateway_profile="step", step_delay_ms=0,
-                openai_tool_calling=format == "tools", openai_json_format="norm1000" if format == "norm1000" else "pixel",
+                openai_tool_calling=format in {"tools", "tool_content"},
+                openai_json_format=format if format in {"norm1000", "normalized"} else "pixel",
             )
             registry = AdapterRegistry()
             registry.register(StepProviderAdapter(
@@ -80,8 +81,15 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format):
                     action = runtime.execute.await_args.args[0]
                     assert abs(action.x - 1920) <= 5 and abs(action.y - 1080) <= 5
                     assert len(calls) == 2
-                    assert ("tools" in calls[0]) == (format == "tools")
-                    assert ("response_format" in calls[0]) == (format == "norm1000")
+                    assert ("tools" in calls[0]) == (format in {"tools", "tool_content"})
+                    assert ("response_format" in calls[0]) == (format in {"norm1000", "normalized"})
+                    if format == "normalized":
+                        assert calls[0]["response_format"] == {"type": "json_object"}
+                        assert "[0, 1000]" in calls[0]["messages"][0]["content"]
+                        assert "screen pixel coordinates" not in calls[0]["messages"][0]["content"]
+                    if format == "tool_content":
+                        assert any(msg["role"] == "assistant" and "Center" in msg["content"]
+                                   for msg in calls[1]["messages"])
                     if format == "norm1000":
                         assert calls[0]["response_format"]["type"] == "json_schema"
                         assert "open_app" not in json.dumps(calls[0]["response_format"])
@@ -91,6 +99,44 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format):
                     store.close()
 
     asyncio.run(scenario())
+
+
+def test_inclusive_coordinates_are_mapped_to_native_edges_without_intermediate_rounding():
+    from openskydive.providers.openai_compat import _decode_inclusive
+
+    ctx = PlanContext("Drag", 1, Image.new("RGB", (1280, 720)), (3840, 2160), action_frame_size=(1280, 720))
+    proposal = {"type": "drag", "x": 0, "y": 1000, "to_x": 1000, "to_y": 239}
+    result = _decode_inclusive(json.dumps({"action": proposal}), ctx)
+    assert json.loads(result)["action"] == {"type": "drag", "x": 0, "y": 2159, "to_x": 3839, "to_y": 516}
+    assert ctx.response_frame_size == (3840, 2160)
+    for wrong in (-1, 1001, 0.2, "500", True):
+        with pytest.raises(ProviderError):
+            _decode_inclusive(json.dumps({"action": {**proposal, "x": wrong}}), ctx)
+    for other in (result + result, '{"actions":[]}', '{"action":{"type":"drag","end_x":25}}',
+                  '{"action":{"type":"click","x":2,"y":3,"mouse_button":"right"}}'):
+        with pytest.raises(ProviderError):
+            _decode_inclusive(other, ctx)
+
+
+def test_normalized_history_does_not_mix_native_and_model_coordinates():
+    ctx = PlanContext("Choose", 2, Image.new("RGB", (1280, 720)), (3840, 2160), history=[{
+        "action": {"type": "click", "label": "Center", "x": 1920, "y": 1080},
+        "describe": "click (1920, 1080) — Center", "detail": "click at (1920, 1080).", "ok": True,
+    }])
+    client = OpenAICompatProvider(model="fake", base_url="http://localhost/v1", json_format="normalized")
+    history = client._payload(ctx)["messages"][-1]["content"][0]["text"]
+    assert "Center" in history and "1920" not in history and "1080" not in history
+
+
+def test_thinking_flag_is_specific_to_official_flash_actions():
+    ctx = PlanContext("Locate", 1, Image.new("RGB", (80, 50)), (80, 50))
+    for host, model, expected in [
+        ("api.deepseek.com", "deepseek-flash", {"type": "disabled"}),
+        ("api.deepseek.com", "another", None),
+        ("api.deepseek.com.example.org", "deepseek-flash", None),
+    ]:
+        client = OpenAICompatProvider(model=model, base_url=f"https://{host}/v1", json_format="normalized")
+        assert client._tool_payload([]).get("thinking") == client._payload(ctx).get("thinking") == expected
 
 
 @pytest.mark.parametrize("bad", [

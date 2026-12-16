@@ -105,6 +105,7 @@ export function connectionDraft(s: ClientSettings) {
     tts: !!s.voice_tts,
     visionOnly: !!s.vision_only,
     anchor: s.grounding_anchor !== false,
+    nativeControls: s.windows_uia_actions === true,
     localFast: s.local_fast_commands !== false,
     stream: s.stream_actions !== false,
     maxSteps: String(s.max_steps || 40),
@@ -160,6 +161,10 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
     vision_only: d.visionOnly,
   };
   if (useGateway && gw.token.trim()) patch.gateway_token = gw.token.trim();
+  if (saved.windows_uia) {
+    patch.windows_uia_actions = !d.visionOnly && d.anchor && d.nativeControls && d.policy !== "guide"
+      && (d.profile === null || d.profile === "step") && saved.windows_uia.status !== "unavailable";
+  }
   // Both drivers share the desktop execution policy. L0 needs text, which
   // still includes keyboard instructions when using the native gateway.
   if (!d.visionOnly) {
@@ -183,7 +188,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
       if (d.apiKey.trim()) patch.api_key = d.apiKey.trim();
       if (["openai", "deepseek"].includes(d.provider)) {
         patch.openai_tool_calling = d.output === "tools";
-        patch.openai_json_format = d.output === "norm1000" ? "norm1000" : "pixel";
+        patch.openai_json_format = d.output === "tools" ? "pixel" : d.output;
       }
     }
   }

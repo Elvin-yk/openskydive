@@ -295,6 +295,10 @@ class _MouseTakeoverError(RuntimeError):
     """Raised when the physical user moves or presses the mouse during injection."""
 
 
+class _TargetChangedError(RuntimeError):
+    """The foreground window or the control under the pointer changed."""
+
+
 class _PhysicalMouseHook:
     """Low-level Windows mouse hook distinguishing hardware input from LLMHF_INJECTED."""
 
@@ -408,6 +412,9 @@ class RealRuntime(Runtime):
         self._dxcam: Any = None
         self._dxcam_failed = False
         self._dxcam_lock = threading.Lock()
+        if IS_WIN:
+            from .windows_uia import WindowsControls
+            self.controls = WindowsControls(self._foreground_identity, self._top_window)
 
     # ------------------------------------------------------------------ basics
     def _detect_size(self) -> tuple[int, int]:
@@ -435,6 +442,8 @@ class RealRuntime(Runtime):
 
     @property
     def size(self) -> tuple[int, int]:
+        if IS_WIN:
+            self._size = self._detect_size()
         return self._size
 
     # ----------------------------------------------------------------- capture
@@ -487,8 +496,13 @@ class RealRuntime(Runtime):
                 return None
 
     def _capture_windows(self) -> Image.Image:
-        img = self._capture_windows_dxgi()
-        if img is not None:
+        # The Win32 input origin and the overlay are bound to the primary
+        # monitor. DXGI output zero and the first enumerated MSS display can
+        # both be secondary monitors, including ones at negative origins.
+        size = self.size if hasattr(self, "_size") else None
+        multiple = IS_WIN and _user32.GetSystemMetrics(80) > 1  # SM_CMONITORS
+        img = None if multiple else self._capture_windows_dxgi()
+        if img is not None and img.size == size:
             return img
         try:
             import mss  # type: ignore
@@ -497,7 +511,8 @@ class RealRuntime(Runtime):
             if mss_obj is None:
                 mss_obj = mss.mss()
                 self._thread_local.mss = mss_obj
-            mon = mss_obj.monitors[1] if len(mss_obj.monitors) > 1 else mss_obj.monitors[0]
+            mon = ({"left": 0, "top": 0, "width": size[0], "height": size[1]}
+                   if size else mss_obj.monitors[0])
             shot = mss_obj.grab(mon)
             # Let Pillow unpack BGRX directly from the buffer without a 33 MB bytes() copy.
             bgra = getattr(shot, "bgra", None)
@@ -578,6 +593,7 @@ class RealRuntime(Runtime):
         cursor_speed: int = 1800,
         annotate_ttl_ms: int = 4000,
         takeover_guard: bool = False,
+        target_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         return await asyncio.to_thread(
             self._execute_sync,
@@ -585,6 +601,7 @@ class RealRuntime(Runtime):
             cursor_speed,
             annotate_ttl_ms,
             takeover_guard,
+            target_guard,
         )
 
     def _execute_sync(
@@ -593,6 +610,7 @@ class RealRuntime(Runtime):
         cursor_speed: int,
         annotate_ttl_ms: int,
         takeover_guard: bool = False,
+        target_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         t = action.type
         if t == "annotate":
@@ -605,7 +623,7 @@ class RealRuntime(Runtime):
         if t == "wait":
             return ActionResult(True, "Waited.")
         if IS_WIN:
-            return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard)
+            return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard, target_guard=target_guard)
         if IS_MAC:
             return self._execute_mac(action, cursor_speed)
         return self._execute_linux(action, cursor_speed)
@@ -867,6 +885,7 @@ class RealRuntime(Runtime):
         *,
         takeover_guard: bool = False,
         restore_cursor: bool = False,
+        target_guard: Callable[[], bool] | None = None,
     ) -> None:
         saved_pos = self._cursor_pos_win() if restore_cursor else None
         start_seq = self.physical_mouse_seq() if (takeover_guard or restore_cursor) else 0
@@ -890,6 +909,13 @@ class RealRuntime(Runtime):
                 hud_bypass = None
         try:
             for _ in range(max(1, count)):
+                if target_guard is not None:
+                    if not target_guard():
+                        raise _TargetChangedError("The target changed during pointer movement.")
+                    if takeover_guard:
+                        self._check_cursor_takeover_win(None, start_phys_seq=start_seq)
+                    if self._cursor_pos_win() != (x, y):
+                        raise _TargetChangedError("The pointer did not reach the verified target.")
                 _send_inputs([_mouse_input(down)])
                 try:
                     time.sleep(0.015)
@@ -1213,6 +1239,7 @@ class RealRuntime(Runtime):
         speed: int,
         *,
         takeover_guard: bool = False,
+        target_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         t = action.type
         try:
@@ -1234,6 +1261,7 @@ class RealRuntime(Runtime):
                     speed,
                     takeover_guard=takeover_guard,
                     restore_cursor=restore,
+                    target_guard=target_guard,
                 )
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
@@ -1293,7 +1321,7 @@ class RealRuntime(Runtime):
             if t == "key":
                 self._press_chord_win(action.keys or "")
                 return ActionResult(True, f"Pressed {action.keys}.")
-        except _MouseTakeoverError as exc:
+        except (_MouseTakeoverError, _TargetChangedError) as exc:
             return ActionResult(False, str(exc), cancelled=True)
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
@@ -1510,40 +1538,19 @@ class RealRuntime(Runtime):
                 pass
         return info
 
-    def ui_elements(self) -> list[dict[str, Any]]:
-        """Cached UIAutomation elements of the foreground window (best-effort).
+    @staticmethod
+    def _foreground_identity() -> tuple[int, int]:
+        hwnd = _user32.GetForegroundWindow()
+        pid = wintypes.DWORD()
+        if hwnd:
+            _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(hwnd or 0), int(pid.value)
 
-        Extraction runs at most ~1.5 times/second and fails open to [] when the
-        optional ``uiautomation`` package is unavailable.
-        """
-        if not IS_WIN:
-            return []
-        now = time.monotonic()
-        cached = getattr(self, "_uia_elements", None)
-        cached_at = float(getattr(self, "_uia_elements_at", 0.0) or 0.0)
-        if isinstance(cached, list) and (now - cached_at) < 0.75:
-            return cached
-        try:
-            from ..ui_elements import extract_uia_elements
+    @staticmethod
+    def _top_window(x: int, y: int) -> int:
+        hwnd = _user32.WindowFromPoint(wintypes.POINT(x, y))
+        return int((_user32.GetAncestor(hwnd, GA_ROOT) or hwnd) if hwnd else 0)
 
-            elements = extract_uia_elements()
-        except Exception:  # noqa: BLE001
-            elements = []
-        self._uia_elements = elements
-        self._uia_elements_at = now
-        return elements
-
-    def describe_point(self, x: int, y: int) -> str | None:
-        if not IS_WIN:
-            return None
-        try:
-            from ..ui_elements import describe_point_from_elements
-
-            return describe_point_from_elements(self.ui_elements(), x, y)
-        except Exception:  # noqa: BLE001
-            return None
-
-    # ------------------------------------------------- global double-Esc stop
     def start_esc_watcher(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Call *callback* (from a watcher thread) when Esc is pressed twice within 1s."""
         if not IS_WIN:
@@ -1580,6 +1587,8 @@ class RealRuntime(Runtime):
         return stopper
 
     def close(self) -> None:
+        if getattr(self, "controls", None) is not None:
+            self.controls.close()
         if self._esc_stop is not None:
             self._esc_stop.set()
         hook = getattr(self, "_mouse_hook", None)
