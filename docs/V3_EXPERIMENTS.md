@@ -411,6 +411,6 @@ lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路
   - **live 延迟 avg 421.2ms / p50 407.1ms / p95 422.1ms**，峰值显存 10.16GB——仍在 500ms 预算内，但比 262K v5（237ms avg / 246ms p95）慢约 1.8×；
   - 与 cached 特征评测（51/120 bbox）的 2 题差异来自 head 在 CPU/GPU float32 下的数值/argmax 边界差异。
 - 归档产物：
-  - 新最佳 head：[training/results/v3_grounding_head_v5_524_scale.pt](training/results/v3_grounding_head_v5_524_scale.pt)，结果 `v3_grounding_head_v5_524_results.json` / `_live.json`；
+  - 新最佳 head：[training/results/v3_grounding_head_v5_524_scale.pt](training/results/v3_grounding_head_v5_524_scale.pt)，结果 `v3_grounding_head_v5_524_results.json` / `_live.json`；已上传 Hugging Face：[`rui232/openskydive-grounding-head-v5-524k`](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k)（checkpoint + `grounding_head.py` + config + results + 模型卡，Qwen Research License 非商用）；
   - 262K 扩容对照结果 `v3_grounding_head_scaled_v4_results.json`、`v3_grounding_head_scaled_v5_results.json`、`v3_grounding_head_scaled_v2_results.json`。
 - 当前最佳 524K head 已把 bbox 从 31.7% 提升到 42.5%，中位中心误差降至 51.6px，但 center≤24px 仅 34.2%，距离生产可用仍需继续改进 **选格**（冻结 3B 末层特征的 query/cell 匹配率仍只有 ~54% oracle）：下一步方向为 multi-layer / vision-encoder 特征、两阶段 crop-zoom 复核、以及 GUI 专项 backbone。
