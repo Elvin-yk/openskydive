@@ -251,6 +251,10 @@ async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool, 
             e["frame_seq"] for ms, e in media if ms < end and e["stage"] in {"prefill", "vision"}
             and e.get("frame_seq") and not e.get("failed")
         }),
+        "reduced_frames_before_endpoint": len({
+            e["frame_seq"] for ms, e in media if ms < end and e.get("reduced") and e.get("frame_seq")
+        }),
+        "bound_images": bound.get("images"), "bound_tokens": bound.get("tokens"),
         "bound_samples": bound.get("samples"), "prefix_reused": bound.get("reused"),
         "bound_encoder_tokens_reused": bound.get("encoder_tokens_reused", 0),
         "bound_decoder_tokens_reused": bound.get("decoder_tokens_reused", 0),

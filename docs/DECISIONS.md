@@ -304,6 +304,13 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Under the existing wide decoder opt-in with prefix KV, group windows of equal length into separate batch entries. Keep original rotary positions, projections and output ordering. Never mix attention across windows. Do not touch global attention layers or patch a process-wide class. Compare against the installed layer on each new layout. Disable the optimization if the check fails. Keep unknown layouts on their existing implementation.
 - Index buffers increase transient memory and the first image incurs a comparison. Evaluate moving and static requests at both resolutions with the same model, pixels and speech. Reject drift in the pinned result. Disable the wide path and restart to roll back. There is no setting migration or change to the transmitted image or action semantics.
 
+## D042 — 2026-12-17 — Schedule lower-resolution speculative updates during rapid changes
+
+**Local wide prefix experiment.** With a 1080p input changing four times per second, a full image and speech prefill can be obsolete by the time it finishes. The first 3.53-second native replay with this budget completed only one speech prefix before the endpoint. Reducing the entire image budget would lose detail when deciding where to point.
+
+- Keep the first frame, stable images and every observation bound to an action at the configured resolution. When consecutive changes are less than 700 ms apart, allow the wide prefix worker at a 1080p budget to prepare small copies for background inference. Limit those copies to a 640-pixel long edge. Apply the same rule to an optional reference frame. Tag reduced work in progress events. The transport, original ring and pinned observation stay intact.
+- Use the digest of the actual processed bytes. Never reuse a thumbnail's visual or language prefix as a different full image. Audio features remain independently reusable. This trades extra encoding work and occasional cold prefill after motion stops for more frequent speech processing. Compare static and moving replays with the same final pixels and require identical pinned outputs. Disable the wide path or lower the gateway budget to opt out. Do not deploy a result that compromises target checks.
+
 ## Decision template
 
 ```text

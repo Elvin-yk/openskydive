@@ -93,6 +93,8 @@ Only a continuous loopback client talking to a policy with a 1920 × 1080 or lar
 
 On the wide CUDA prefix path the [local vision worker](../openskydive/gateway/omni_vision.py) can batch equal-length attention windows after applying rotary positions. Each window occupies its own batch entry. Indexing restores the original token order. The worker checks the first local layer against ordinary SDPA whenever the layout changes and disables the optimization on a mismatch. Global attention and unsupported model layouts keep the installed implementation.
 
+With the wide prefix path and a 1080p budget, two changes less than 700 ms apart activate motion previews. For the next 700 ms the background worker can process a JPEG copy with a 640-pixel long edge. Its digest is computed **after** resizing. The first image, stable frames and the observation pinned for a decision retain the configured detail. The worker reports reduced processing separately. It can share verified speech features across different images. It must never reuse a different image's language prefix, even if both came from the same frame sequence.
+
 ### What the model consumes
 
 | Engine | Before the instruction ends | During a request |

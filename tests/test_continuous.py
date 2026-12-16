@@ -398,6 +398,54 @@ def test_high_resolution_stream_requires_loopback_and_a_matching_budget(url, adv
     assert LocalOmniAdapter().capabilities().max_frame_width == 1280
 
 
+def test_moving_previews_are_isolated_from_pinned_pixels_and_settle_on_full_resolution(monkeypatch):
+    from openskydive.gateway import omni_live
+
+    def sample(seq, color):
+        buf = io.BytesIO()
+        Image.new("RGB", (1920, 1080), color).save(buf, format="JPEG")
+        return SimpleNamespace(data=buf.getvalue(), frame_seq=seq, width=1920, height=1080,
+                               screen_width=1920, screen_height=1080)
+
+    async def run():
+        clock = [1.0]
+        monkeypatch.setattr(omni_live, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
+        probe = ProbeRuntime()
+        probe.wide_decoder, probe.image_max_pixels = True, 2359296
+        media = ContinuousInput(True, AsyncMock(), temporal=True)
+        live = omni_live.LiveOmniInput(media, probe, None)
+        first, moved = sample(1, "red"), sample(2, "blue")
+        try:
+            live.offer(first)
+            live._prepare()
+            assert probe.frames[-1][0] == first.data
+            media.previous = first
+            media.pcm.extend(b"\x01\x02" * 8000)
+            clock[0] += 0.25
+            live.offer(moved)
+            live._prepare()
+            preview = live._prefix[1]
+            for jpeg in (preview.cache[0], preview.cache[2]):
+                with Image.open(io.BytesIO(jpeg)) as image:
+                    assert image.size == (640, 360)
+            pinned = live.bind(moved.data, bytes(media.pcm), first.data)
+            assert pinned is not preview and pinned.visual is not preview.visual
+            assert pinned.cache == (moved.data, bytes(media.pcm), first.data)
+            assert live.bind(moved.data, bytes(media.pcm), first.data) is pinned
+            clock[0] += 1
+            live.offer(moved)
+            live._prepare()
+            assert live._prefix[1] is pinned
+            live.clear_goal()
+            live.offer(first)
+            live._prepare()
+            assert probe.frames[-1][0] == first.data
+        finally:
+            await live.close()
+
+    asyncio.run(run())
+
+
 def test_short_decode_prefetches_new_pixels_without_replacing_requested_observation(monkeypatch):
     from openskydive.gateway import omni_live
 

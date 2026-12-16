@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import logging
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any
+
+from PIL import Image
 
 from ..protocol import AUDIO_SAMPLE_RATE, FramePacket
 from .continuous import ContinuousInput
@@ -44,10 +47,18 @@ class _Batch:
     pcm: bytes
     utterance: int
     generation: int
+    reduced: bool
 
-    @property
-    def key(self) -> _MediaKey:
-        return _key(self.frame.data, self.pcm, self.previous)
+
+def _preview(jpeg: bytes) -> bytes:
+    """Reduce only speculative work. The frame ring retains the original bytes."""
+    with Image.open(io.BytesIO(jpeg)) as image:
+        if max(image.size) <= 640:
+            return jpeg
+        image.thumbnail((640, 640), Image.Resampling.BILINEAR)
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="JPEG", quality=80)
+        return buffer.getvalue()
 
 
 def _key(jpeg: bytes, pcm: bytes, previous: bytes) -> _MediaKey:
@@ -83,6 +94,10 @@ class LiveOmniInput:
         self._turn: str | None = None
         self._pending: _Batch | None = None
         self._latest: FramePacket | None = None
+        self._adaptive = (getattr(runtime, "wide_decoder", False) and runtime.kv_mode == "prefix"
+                          and runtime.image_max_pixels >= 1920 * 1080)
+        self._last_change: float | None = None
+        self._rapid_until = 0.0
         self._last_samples = 0
         self._prefix: tuple[_MediaKey, MediaPrefix] | None = None
         self._last_update = 0.0
@@ -93,7 +108,12 @@ class LiveOmniInput:
     def offer(self, frame: FramePacket | None = None) -> None:
         if self._closed or self._failed:
             return
+        now = time.perf_counter()
         if frame is not None:
+            if self._adaptive and (self._latest is None or frame.data != self._latest.data):
+                if self._last_change is not None and now - self._last_change < 0.7:
+                    self._rapid_until = now + 0.7
+                self._last_change = now
             self._latest = frame
         if self._latest is None:
             return
@@ -105,8 +125,9 @@ class LiveOmniInput:
         self._last_samples = samples
         pcm = bytes(self.media.pcm[:samples * 2])
         reference = self.media.reference(self._latest)
+        reduced = now < self._rapid_until and max(self._latest.width, self._latest.height) > 640
         item = _Batch(self._latest, reference.data if reference else b"", pcm,
-                      self.media.utterance if samples else 0, self._generation)
+                      self.media.utterance if samples else 0, self._generation, reduced)
         with self._lock:
             if self._pending:
                 self._coalesced += 1
@@ -179,22 +200,26 @@ class LiveOmniInput:
             current = self._prefix
         if batch is None or self._closed or self._failed or batch.generation != self._generation:
             return
-        key = batch.key
+        jpeg = _preview(batch.frame.data) if batch.reduced else batch.frame.data
+        previous = _preview(batch.previous) if batch.reduced and batch.previous else batch.previous
+        # A later full-resolution bind must never see a preview as an exact hit.
+        key = _key(jpeg, batch.pcm, previous)
         if current and key == current[0]:
             return
         if during_decode:
             self._first_refresh = False
         started = time.perf_counter()
-        if during_decode and self.runtime.prefetch_vision(self.state, batch.frame.data):
+        if during_decode and self.runtime.prefetch_vision(self.state, jpeg):
             self._last_update = time.perf_counter()
             self._notify(batch.generation, {
                 "stage": "vision", "frame_seq": batch.frame.frame_seq, "samples": 0,
+                "reduced": batch.reduced,
                 "coalesced": self._coalesced, "elapsed_ms": round(1000 * (self._last_update - started), 1),
             })
             return
         visual, speech = _reuse(current, key)
         result = self.runtime.prefill_media(
-            self.state, batch.frame.data, batch.pcm, batch.previous, visual=visual, speech=speech,
+            self.state, jpeg, batch.pcm, previous, visual=visual, speech=speech,
             prior=current[1] if current else None,
         )
         self._last_update = time.perf_counter()
@@ -204,6 +229,7 @@ class LiveOmniInput:
             self._prefix = key, result
         self._notify(batch.generation, {
             "stage": "prefill", "frame_seq": batch.frame.frame_seq, "visual_reused": visual is not None,
+            "reduced": batch.reduced,
             "speech_reused": speech is not None,
             "encoder_tokens_reused": result.encoder_tokens_reused,
             "decoder_tokens_reused": result.decoder_tokens_reused,
@@ -257,6 +283,8 @@ class LiveOmniInput:
             self._turn = None
             self._pending = None
             self._prefix = None
+            self._last_change = None
+            self._rapid_until = 0.0
             self._last_samples = 0
 
     async def close(self) -> None:
