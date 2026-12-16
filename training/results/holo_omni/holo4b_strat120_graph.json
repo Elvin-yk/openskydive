@@ -1,0 +1,3151 @@
+{
+  "records": 120,
+  "images": 24,
+  "prefill_graph_records": 0,
+  "decoder_counts": {
+    "graph": 120
+  },
+  "valid_points": 120,
+  "strict_bbox_hit": 88,
+  "strict_bbox_hit_rate": 0.7333333333333333,
+  "bbox_margin_px": 4,
+  "bbox_hit": 93,
+  "budget_ms": 500.0,
+  "strict_within_budget": 0,
+  "strict_within_budget_rate": 0.0,
+  "cold_ms": 16146.581800014246,
+  "p50_ms": 774.6213500213344,
+  "p95_ms": 852.5254999985918,
+  "samples": [
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e1",
+      "image": "images/7af86b0ce15d2be9.jpg",
+      "target": "the button labeled \"minimize\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        675
+      ],
+      "box_px": [
+        1162,
+        5,
+        1182,
+        15
+      ],
+      "pred_point_px": [
+        1166,
+        8
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 746.9705999828875,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e2",
+      "image": "images/7af86b0ce15d2be9.jpg",
+      "target": "the button labeled \"delete\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        675
+      ],
+      "box_px": [
+        203,
+        44,
+        242,
+        84
+      ],
+      "pred_point_px": [
+        217,
+        68
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 742.1687999740243,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e3",
+      "image": "images/7af86b0ce15d2be9.jpg",
+      "target": "the information display labeled \"folders\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        675
+      ],
+      "box_px": [
+        571,
+        115,
+        619,
+        132
+      ],
+      "pred_point_px": [
+        588,
+        122
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 732.7009000000544,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e4",
+      "image": "images/7af86b0ce15d2be9.jpg",
+      "target": "the others labeled \"cursor\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        675
+      ],
+      "box_px": [
+        50,
+        164,
+        67,
+        179
+      ],
+      "pred_point_px": [
+        145,
+        357
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 736.6821999894455,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e5",
+      "image": "images/7af86b0ce15d2be9.jpg",
+      "target": "the information display labeled \"261 459\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        675
+      ],
+      "box_px": [
+        299,
+        653,
+        349,
+        674
+      ],
+      "pred_point_px": [
+        317,
+        662
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 761.5134999505244,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e6",
+      "image": "images/7af86b0ce15d2be9.jpg",
+      "target": "the information display labeled \"comment\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        675
+      ],
+      "box_px": [
+        435,
+        117,
+        494,
+        132
+      ],
+      "pred_point_px": [
+        463,
+        121
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 735.30539998319,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e7",
+      "image": "images/7af86b0ce15d2be9.jpg",
+      "target": "the menu labeled \"edit\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        675
+      ],
+      "box_px": [
+        32,
+        23,
+        61,
+        40
+      ],
+      "pred_point_px": [
+        43,
+        29
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 712.0588999823667,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e8",
+      "image": "images/7af86b0ce15d2be9.jpg",
+      "target": "the others labeled \"4 459\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        675
+      ],
+      "box_px": [
+        207,
+        191,
+        244,
+        204
+      ],
+      "pred_point_px": [
+        221,
+        218
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 757.839200028684,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_7-Zip_05fc17e86cf53fe0-e1",
+      "image": "images/7a348cf4f431aed2.jpg",
+      "target": "the navigation labeled \"Documents\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        71,
+        89,
+        139,
+        134
+      ],
+      "pred_point_px": [
+        97,
+        108
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 757.9549999791197,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_7-Zip_05fc17e86cf53fe0-e2",
+      "image": "images/7a348cf4f431aed2.jpg",
+      "target": "the navigation labeled \"View\"",
+      "platform": "7-Zip",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        63,
+        45,
+        97,
+        61
+      ],
+      "pred_point_px": [
+        76,
+        52
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 754.1106000426225,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e1",
+      "image": "images/9f7440f536978be4.jpg",
+      "target": "the button labeled \"debugger\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        73,
+        52,
+        100,
+        78
+      ],
+      "pred_point_px": [
+        85,
+        64
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 825.6151999812573,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e2",
+      "image": "images/9f7440f536978be4.jpg",
+      "target": "the others labeled \"charge\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        953,
+        0,
+        980,
+        22
+      ],
+      "pred_point_px": [
+        967,
+        9
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 849.6710999752395,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e3",
+      "image": "images/9f7440f536978be4.jpg",
+      "target": "the navigation labeled \"file tab\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        43,
+        87,
+        113,
+        107
+      ],
+      "pred_point_px": [
+        55,
+        90
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 830.239100032486,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e4",
+      "image": "images/9f7440f536978be4.jpg",
+      "target": "the button labeled \"file setting\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        1214,
+        83,
+        1279,
+        103
+      ],
+      "pred_point_px": [
+        14,
+        14
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 821.7259999946691,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e5",
+      "image": "images/9f7440f536978be4.jpg",
+      "target": "the menu labeled \"main setting\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        11,
+        0,
+        33,
+        21
+      ],
+      "pred_point_px": [
+        17,
+        756
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 825.0315999612212,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e6",
+      "image": "images/9f7440f536978be4.jpg",
+      "target": "the information display labeled \"file information\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        972,
+        782,
+        1249,
+        799
+      ],
+      "pred_point_px": [
+        1088,
+        790
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 847.6800000062212,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e7",
+      "image": "images/9f7440f536978be4.jpg",
+      "target": "the input elements labeled \"code\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        70,
+        113,
+        484,
+        286
+      ],
+      "pred_point_px": [
+        128,
+        233
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 850.1443000277504,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e8",
+      "image": "images/9f7440f536978be4.jpg",
+      "target": "the sidebar labeled \"library manager\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        1,
+        181,
+        36,
+        214
+      ],
+      "pred_point_px": [
+        17,
+        194
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 822.4832999985665,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Arduino_IDE_107bbd3e4c449911-e1",
+      "image": "images/f3697c0ceb7ab42a.jpg",
+      "target": "the navigation labeled \"file information\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        891,
+        784,
+        1214,
+        799
+      ],
+      "pred_point_px": [
+        925,
+        788
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 847.3156000254676,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Arduino_IDE_107bbd3e4c449911-e2",
+      "image": "images/f3697c0ceb7ab42a.jpg",
+      "target": "the others labeled \"verify\"",
+      "platform": "Arduino IDE",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        800
+      ],
+      "box_px": [
+        4,
+        2,
+        35,
+        32
+      ],
+      "pred_point_px": [
+        14,
+        14
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 830.9865000192076,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e1",
+      "image": "images/a3e1d51b43294397.jpg",
+      "target": "the navigation labeled \"Scrollbar\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        809
+      ],
+      "box_px": [
+        1264,
+        51,
+        1279,
+        781
+      ],
+      "pred_point_px": [
+        2,
+        381
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 804.5352000044659,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e2",
+      "image": "images/a3e1d51b43294397.jpg",
+      "target": "the information display labeled \"5.5. Mi\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        809
+      ],
+      "box_px": [
+        247,
+        103,
+        307,
+        123
+      ],
+      "pred_point_px": [
+        272,
+        108
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 852.4546000408009,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e3",
+      "image": "images/a3e1d51b43294397.jpg",
+      "target": "the input elements labeled \"free-h\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        809
+      ],
+      "box_px": [
+        287,
+        39,
+        359,
+        59
+      ],
+      "pred_point_px": [
+        311,
+        55
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 852.3901000153273,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e4",
+      "image": "images/a3e1d51b43294397.jpg",
+      "target": "the information display labeled \"shared\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        809
+      ],
+      "box_px": [
+        460,
+        64,
+        526,
+        81
+      ],
+      "pred_point_px": [
+        490,
+        69
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 862.2939999913797,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e5",
+      "image": "images/a3e1d51b43294397.jpg",
+      "target": "the button labeled \"search\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        809
+      ],
+      "box_px": [
+        1095,
+        5,
+        1126,
+        32
+      ],
+      "pred_point_px": [
+        1104,
+        16
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 850.9716000407934,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e6",
+      "image": "images/a3e1d51b43294397.jpg",
+      "target": "the information display labeled \"153 Mi\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        809
+      ],
+      "box_px": [
+        467,
+        84,
+        534,
+        103
+      ],
+      "pred_point_px": [
+        494,
+        88
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 854.8512000124902,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e7",
+      "image": "images/a3e1d51b43294397.jpg",
+      "target": "the button labeled \"minimize\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        809
+      ],
+      "box_px": [
+        1177,
+        5,
+        1206,
+        30
+      ],
+      "pred_point_px": [
+        1187,
+        16
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 850.8848999626935,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e8",
+      "image": "images/a3e1d51b43294397.jpg",
+      "target": "the information display labeled \"1.9Gi\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        809
+      ],
+      "box_px": [
+        139,
+        83,
+        196,
+        102
+      ],
+      "pred_point_px": [
+        157,
+        88
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 854.2315000086091,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Bash_0c257302360ea656-e1",
+      "image": "images/d90da4856819ed7c.jpg",
+      "target": "the input elements labeled \"user@workstation-priyankaj-m4tvmpl6: ~$\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        544
+      ],
+      "box_px": [
+        1,
+        42,
+        309,
+        61
+      ],
+      "pred_point_px": [
+        627,
+        21
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 651.0552000254393,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Bash_0c257302360ea656-e2",
+      "image": "images/d90da4856819ed7c.jpg",
+      "target": "the input elements labeled \"-rw-rw-r-- 1 priya user 144 Dec 30 03:54 file1.txt\"",
+      "platform": "Bash",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        544
+      ],
+      "box_px": [
+        4,
+        62,
+        409,
+        76
+      ],
+      "pred_point_px": [
+        179,
+        66
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 650.3289999673143,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e1",
+      "image": "images/71453713a50de98f.jpg",
+      "target": "the input elements labeled \"3D cube\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        436,
+        339,
+        615,
+        474
+      ],
+      "pred_point_px": [
+        524,
+        406
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 849.3279999820516,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e2",
+      "image": "images/71453713a50de98f.jpg",
+      "target": "the input elements labeled \"play back controls\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        484,
+        759,
+        593,
+        777
+      ],
+      "pred_point_px": [
+        528,
+        765
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 856.7678999970667,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e3",
+      "image": "images/71453713a50de98f.jpg",
+      "target": "the navigation labeled \"search\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        1139,
+        56,
+        1243,
+        77
+      ],
+      "pred_point_px": [
+        1164,
+        91
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 843.1770000024699,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e4",
+      "image": "images/71453713a50de98f.jpg",
+      "target": "the menu labeled \"modelling\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        273,
+        32,
+        324,
+        57
+      ],
+      "pred_point_px": [
+        294,
+        43
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 848.8090000464581,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e5",
+      "image": "images/71453713a50de98f.jpg",
+      "target": "the input elements labeled \"playback\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        39,
+        757,
+        99,
+        776
+      ],
+      "pred_point_px": [
+        56,
+        765
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 822.7131000021473,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e6",
+      "image": "images/71453713a50de98f.jpg",
+      "target": "the input elements labeled \"marker\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        191,
+        757,
+        241,
+        774
+      ],
+      "pred_point_px": [
+        207,
+        767
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 845.6930999527685,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e7",
+      "image": "images/71453713a50de98f.jpg",
+      "target": "the input elements labeled \"Window\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        129,
+        33,
+        174,
+        53
+      ],
+      "pred_point_px": [
+        143,
+        42
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 847.7490000077523,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e8",
+      "image": "images/71453713a50de98f.jpg",
+      "target": "the sidebar labeled \"editor type\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        1067,
+        84,
+        1100,
+        105
+      ],
+      "pred_point_px": [
+        1072,
+        91
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 850.9911999572068,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_00a559f936c0f2c5-e1",
+      "image": "images/ad5c5465dc3ef50a.jpg",
+      "target": "the button labeled \"properties\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1254,
+        159,
+        1279,
+        183
+      ],
+      "pred_point_px": [
+        1267,
+        168
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 776.6318999929354,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Blender_00a559f936c0f2c5-e2",
+      "image": "images/ad5c5465dc3ef50a.jpg",
+      "target": "the button labeled \"capture\"",
+      "platform": "Blender",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1253,
+        117,
+        1279,
+        128
+      ],
+      "pred_point_px": [
+        1263,
+        228
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 772.314700006973,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e1",
+      "image": "images/569b1b527793d8ed.jpg",
+      "target": "the button labeled \"close\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        1243,
+        8,
+        1272,
+        29
+      ],
+      "pred_point_px": [
+        1256,
+        17
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 734.1848000069149,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e2",
+      "image": "images/569b1b527793d8ed.jpg",
+      "target": "the menu labeled \"google apps\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        1234,
+        99,
+        1264,
+        124
+      ],
+      "pred_point_px": [
+        1245,
+        109
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 738.3143000188284,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e3",
+      "image": "images/569b1b527793d8ed.jpg",
+      "target": "the button labeled \"maximize\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        1203,
+        10,
+        1229,
+        27
+      ],
+      "pred_point_px": [
+        1213,
+        17
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 734.8963000113145,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e4",
+      "image": "images/569b1b527793d8ed.jpg",
+      "target": "the button labeled \"add new tab\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        264,
+        7,
+        286,
+        29
+      ],
+      "pred_point_px": [
+        268,
+        18
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 736.9231999618933,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e5",
+      "image": "images/569b1b527793d8ed.jpg",
+      "target": "the navigation labeled \"go forward\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        40,
+        46,
+        69,
+        73
+      ],
+      "pred_point_px": [
+        51,
+        58
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 711.0096999676898,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e6",
+      "image": "images/569b1b527793d8ed.jpg",
+      "target": "the visual elements labeled \"google logo\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        470,
+        178,
+        794,
+        300
+      ],
+      "pred_point_px": [
+        614,
+        236
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 737.9363999934867,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e7",
+      "image": "images/569b1b527793d8ed.jpg",
+      "target": "the menu labeled \"customize and control chromium\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        1248,
+        48,
+        1269,
+        71
+      ],
+      "pred_point_px": [
+        1256,
+        108
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 734.2623000149615,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e8",
+      "image": "images/569b1b527793d8ed.jpg",
+      "target": "the button labeled \"minimize\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        1162,
+        9,
+        1190,
+        26
+      ],
+      "pred_point_px": [
+        1168,
+        17
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 731.2479999964125,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Chromium_07920e3c6a644eb9-e1",
+      "image": "images/793c6114bfd00f09.jpg",
+      "target": "the others labeled \"cursor\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        688
+      ],
+      "box_px": [
+        421,
+        213,
+        448,
+        238
+      ],
+      "pred_point_px": [
+        433,
+        222
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 773.3896999852732,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Chromium_07920e3c6a644eb9-e2",
+      "image": "images/793c6114bfd00f09.jpg",
+      "target": "\"back\"",
+      "platform": "Chromium",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        688
+      ],
+      "box_px": [
+        4,
+        35,
+        25,
+        50
+      ],
+      "pred_point_px": [
+        12,
+        41
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 754.3618999770842,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e1",
+      "image": "images/40fca2cbe8edcd42.jpg",
+      "target": "the others labeled \"0..100\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        199,
+        43,
+        241,
+        61
+      ],
+      "pred_point_px": [
+        215,
+        50
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 773.5676000011154,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e2",
+      "image": "images/40fca2cbe8edcd42.jpg",
+      "target": "the button labeled \"configure this pane\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1251,
+        50,
+        1277,
+        66
+      ],
+      "pred_point_px": [
+        1258,
+        57
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 775.0304999644868,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e3",
+      "image": "images/40fca2cbe8edcd42.jpg",
+      "target": "the visual elements labeled \"layer visibility\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1088,
+        437,
+        1114,
+        458
+      ],
+      "pred_point_px": [
+        1095,
+        470
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 775.3605000325479,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e4",
+      "image": "images/40fca2cbe8edcd42.jpg",
+      "target": "the information display labeled \"hardness 050\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1090,
+        92,
+        1279,
+        105
+      ],
+      "pred_point_px": [
+        1152,
+        94
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 774.383999989368,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e5",
+      "image": "images/40fca2cbe8edcd42.jpg",
+      "target": "the input elements labeled \"brushes\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1088,
+        106,
+        1253,
+        281
+      ],
+      "pred_point_px": [
+        1127,
+        355
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 776.8246000050567,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e6",
+      "image": "images/40fca2cbe8edcd42.jpg",
+      "target": "the others labeled \"color\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        228,
+        247,
+        401,
+        284
+      ],
+      "pred_point_px": [
+        176,
+        150
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 774.5283000404015,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e7",
+      "image": "images/40fca2cbe8edcd42.jpg",
+      "target": "the button labeled \"configure this pane\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1253,
+        348,
+        1275,
+        365
+      ],
+      "pred_point_px": [
+        1258,
+        57
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 791.1523000220768,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e8",
+      "image": "images/40fca2cbe8edcd42.jpg",
+      "target": "the visual elements labeled \"link\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1117,
+        437,
+        1144,
+        457
+      ],
+      "pred_point_px": [
+        1126,
+        443
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 772.8421000065282,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_GIMP_0367c93327e186a2-e1",
+      "image": "images/300fba36e02724cd.jpg",
+      "target": "the visual elements labeled \"layer 2\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1138,
+        485,
+        1276,
+        514
+      ],
+      "pred_point_px": [
+        261,
+        64
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 772.0763999968767,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_GIMP_0367c93327e186a2-e2",
+      "image": "images/300fba36e02724cd.jpg",
+      "target": "the information display labeled \"tool toggle (shift)\"",
+      "platform": "GIMP",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        0,
+        248,
+        114,
+        264
+      ],
+      "pred_point_px": [
+        12,
+        268
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 751.2123999767937,
+      "strict_bbox_hit": false,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e1",
+      "image": "images/818f6b496d2b28f4.jpg",
+      "target": "the others labeled \"scroll up\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        779
+      ],
+      "box_px": [
+        1264,
+        59,
+        1279,
+        80
+      ],
+      "pred_point_px": [
+        1271,
+        63
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 809.7037000115961,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e2",
+      "image": "images/818f6b496d2b28f4.jpg",
+      "target": "the others labeled \"scroll down\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        779
+      ],
+      "box_px": [
+        1264,
+        753,
+        1279,
+        765
+      ],
+      "pred_point_px": [
+        1269,
+        766
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 809.680100006517,
+      "strict_bbox_hit": false,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e3",
+      "image": "images/818f6b496d2b28f4.jpg",
+      "target": "the others labeled \"scroll right\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        779
+      ],
+      "box_px": [
+        1249,
+        768,
+        1265,
+        778
+      ],
+      "pred_point_px": [
+        1269,
+        766
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 808.4854999906383,
+      "strict_bbox_hit": false,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e4",
+      "image": "images/818f6b496d2b28f4.jpg",
+      "target": "\"Save\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        779
+      ],
+      "box_px": [
+        65,
+        5,
+        92,
+        28
+      ],
+      "pred_point_px": [
+        71,
+        15
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 782.7226999797858,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e5",
+      "image": "images/818f6b496d2b28f4.jpg",
+      "target": "\"Magnetic curve selection took\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        779
+      ],
+      "box_px": [
+        46,
+        261,
+        70,
+        280
+      ],
+      "pred_point_px": [
+        61,
+        244
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 782.073299982585,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e6",
+      "image": "images/818f6b496d2b28f4.jpg",
+      "target": "\"Edit shapes tool\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        779
+      ],
+      "box_px": [
+        50,
+        50,
+        66,
+        71
+      ],
+      "pred_point_px": [
+        12,
+        218
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 784.9052000092342,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e7",
+      "image": "images/818f6b496d2b28f4.jpg",
+      "target": "\"Wrap around mode\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        779
+      ],
+      "box_px": [
+        1023,
+        6,
+        1050,
+        29
+      ],
+      "pred_point_px": [
+        234,
+        12
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 811.7139999521896,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e8",
+      "image": "images/818f6b496d2b28f4.jpg",
+      "target": "\"Calligraphy\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        779
+      ],
+      "box_px": [
+        74,
+        49,
+        91,
+        66
+      ],
+      "pred_point_px": [
+        34,
+        164
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 784.8255999851972,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Krita_04a342c1ea2d9b95-e1",
+      "image": "images/5bd87c5417306156.jpg",
+      "target": "the others labeled \"refresh\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        683
+      ],
+      "box_px": [
+        1101,
+        201,
+        1117,
+        211
+      ],
+      "pred_point_px": [
+        426,
+        45
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 734.9975000252016,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Krita_04a342c1ea2d9b95-e2",
+      "image": "images/5bd87c5417306156.jpg",
+      "target": "the others labeled \"scroll right\"",
+      "platform": "Krita",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        683
+      ],
+      "box_px": [
+        48,
+        645,
+        64,
+        657
+      ],
+      "pred_point_px": [
+        1082,
+        650
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 733.7051999638788,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e1",
+      "image": "images/1fbe52fc99ed3d5d.jpg",
+      "target": "the others labeled \"hidebar\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        1272,
+        330,
+        1278,
+        401
+      ],
+      "pred_point_px": [
+        1269,
+        364
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 736.1327999969944,
+      "strict_bbox_hit": false,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e2",
+      "image": "images/1fbe52fc99ed3d5d.jpg",
+      "target": "the others labeled \"cursor\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        186,
+        372,
+        245,
+        399
+      ],
+      "pred_point_px": [
+        212,
+        383
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 735.7591000036336,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e3",
+      "image": "images/1fbe52fc99ed3d5d.jpg",
+      "target": "\"redo\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        429,
+        48,
+        469,
+        74
+      ],
+      "pred_point_px": [
+        439,
+        59
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 731.945299950894,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e4",
+      "image": "images/1fbe52fc99ed3d5d.jpg",
+      "target": "\"styles\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        200,
+        25,
+        235,
+        41
+      ],
+      "pred_point_px": [
+        215,
+        29
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 733.3090999745764,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e5",
+      "image": "images/1fbe52fc99ed3d5d.jpg",
+      "target": "\"standard selection\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        842,
+        656,
+        890,
+        676
+      ],
+      "pred_point_px": [
+        861,
+        665
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 736.6236000088975,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e6",
+      "image": "images/1fbe52fc99ed3d5d.jpg",
+      "target": "\"table\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        245,
+        24,
+        278,
+        41
+      ],
+      "pred_point_px": [
+        588,
+        58
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 736.2979999743402,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e7",
+      "image": "images/1fbe52fc99ed3d5d.jpg",
+      "target": "\"export as pdf\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        138,
+        47,
+        166,
+        74
+      ],
+      "pred_point_px": [
+        148,
+        58
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 734.225400025025,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e8",
+      "image": "images/1fbe52fc99ed3d5d.jpg",
+      "target": "\"water mark\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        677
+      ],
+      "box_px": [
+        502,
+        223,
+        590,
+        237
+      ],
+      "pred_point_px": [
+        524,
+        228
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 731.8795999744907,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_00c4bac63f95985c-e1",
+      "image": "images/ac3fb35a14bb96c7.jpg",
+      "target": "the button labeled \"Insert Comment\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        700
+      ],
+      "box_px": [
+        707,
+        19,
+        732,
+        45
+      ],
+      "pred_point_px": [
+        716,
+        28
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 772.0619000028819,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_00c4bac63f95985c-e2",
+      "image": "images/ac3fb35a14bb96c7.jpg",
+      "target": "the navigation labeled \"Zoom slider\"",
+      "platform": "LibreOffice Writer",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        700
+      ],
+      "box_px": [
+        1166,
+        686,
+        1221,
+        699
+      ],
+      "pred_point_px": [
+        1195,
+        690
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 776.5650999499485,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e1",
+      "image": "images/9d0158bf1cd033cc.jpg",
+      "target": "the button labeled \"close\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        812
+      ],
+      "box_px": [
+        1251,
+        0,
+        1276,
+        32
+      ],
+      "pred_point_px": [
+        1262,
+        14
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 853.8358000223525,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e2",
+      "image": "images/9d0158bf1cd033cc.jpg",
+      "target": "the sidebar labeled \"file system\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        812
+      ],
+      "box_px": [
+        22,
+        297,
+        139,
+        316
+      ],
+      "pred_point_px": [
+        76,
+        303
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 825.6077000405639,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e3",
+      "image": "images/9d0158bf1cd033cc.jpg",
+      "target": "the menu labeled \"Book marks\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        812
+      ],
+      "box_px": [
+        155,
+        31,
+        233,
+        55
+      ],
+      "pred_point_px": [
+        186,
+        41
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 852.5254999985918,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e4",
+      "image": "images/9d0158bf1cd033cc.jpg",
+      "target": "the information display labeled \"Documents\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        812
+      ],
+      "box_px": [
+        580,
+        3,
+        707,
+        29
+      ],
+      "pred_point_px": [
+        629,
+        14
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 851.2022999930196,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e5",
+      "image": "images/9d0158bf1cd033cc.jpg",
+      "target": "the sidebar labeled \"network\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        812
+      ],
+      "box_px": [
+        22,
+        384,
+        132,
+        407
+      ],
+      "pred_point_px": [
+        56,
+        388
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 830.5352000170387,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e6",
+      "image": "images/9d0158bf1cd033cc.jpg",
+      "target": "the button labeled \"search\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        812
+      ],
+      "box_px": [
+        1140,
+        59,
+        1171,
+        90
+      ],
+      "pred_point_px": [
+        1153,
+        73
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 851.3995000394061,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e7",
+      "image": "images/9d0158bf1cd033cc.jpg",
+      "target": "the sidebar labeled \"devices\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        812
+      ],
+      "box_px": [
+        4,
+        339,
+        94,
+        358
+      ],
+      "pred_point_px": [
+        64,
+        346
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 831.1564999748953,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e8",
+      "image": "images/9d0158bf1cd033cc.jpg",
+      "target": "the menu labeled \"Documents\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        812
+      ],
+      "box_px": [
+        230,
+        57,
+        335,
+        90
+      ],
+      "pred_point_px": [
+        279,
+        73
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 854.2021000175737,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_27f5ab881c5714e0-e1",
+      "image": "images/81f5ba8ca2528beb.jpg",
+      "target": "the menu labeled \"help\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        540
+      ],
+      "box_px": [
+        241,
+        31,
+        280,
+        50
+      ],
+      "pred_point_px": [
+        259,
+        39
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 648.6470000236295,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Nemo_27f5ab881c5714e0-e2",
+      "image": "images/81f5ba8ca2528beb.jpg",
+      "target": "the navigation labeled \"videos\"",
+      "platform": "Nemo",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        540
+      ],
+      "box_px": [
+        1,
+        222,
+        152,
+        241
+      ],
+      "pred_point_px": [
+        62,
+        232
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 629.7803999623284,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e1",
+      "image": "images/ce3f9a6cf795b1b6.jpg",
+      "target": "the others labeled \"You can add notes for yourself in this chat. If your account has any linke\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        518,
+        229,
+        890,
+        248
+      ],
+      "pred_point_px": [
+        720,
+        238
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 783.749700000044,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e2",
+      "image": "images/ce3f9a6cf795b1b6.jpg",
+      "target": "the others labeled \"Mute always\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        893,
+        229,
+        978,
+        250
+      ],
+      "pred_point_px": [
+        929,
+        237
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 774.7144000022672,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e3",
+      "image": "images/ce3f9a6cf795b1b6.jpg",
+      "target": "the others labeled \"Pin message\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1108,
+        426,
+        1188,
+        446
+      ],
+      "pred_point_px": [
+        1168,
+        433
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 773.6829000059515,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e4",
+      "image": "images/ce3f9a6cf795b1b6.jpg",
+      "target": "the others labeled \"3:33pm\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1189,
+        430,
+        1233,
+        446
+      ],
+      "pred_point_px": [
+        1207,
+        434
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 774.4210000382736,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e5",
+      "image": "images/ce3f9a6cf795b1b6.jpg",
+      "target": "the others labeled \"Sticker message\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        132,
+        158,
+        254,
+        175
+      ],
+      "pred_point_px": [
+        189,
+        165
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 785.5514000402763,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e6",
+      "image": "images/ce3f9a6cf795b1b6.jpg",
+      "target": "the others labeled \"seen\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1233,
+        425,
+        1253,
+        445
+      ],
+      "pred_point_px": [
+        304,
+        165
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 778.9749999647029,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e7",
+      "image": "images/ce3f9a6cf795b1b6.jpg",
+      "target": "the others labeled \"sticker\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1092,
+        471,
+        1249,
+        622
+      ],
+      "pred_point_px": [
+        1254,
+        677
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 777.0571999717504,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e8",
+      "image": "images/ce3f9a6cf795b1b6.jpg",
+      "target": "the others labeled \"icon\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        83,
+        141,
+        126,
+        188
+      ],
+      "pred_point_px": [
+        1241,
+        679
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 775.51249996759,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_Signal_03ec019499ebc520-e1",
+      "image": "images/00d392378bf2c2e3.jpg",
+      "target": "the others labeled \"close\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        688
+      ],
+      "box_px": [
+        1253,
+        1,
+        1274,
+        10
+      ],
+      "pred_point_px": [
+        1262,
+        6
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 781.7600999842398,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_Signal_03ec019499ebc520-e2",
+      "image": "images/00d392378bf2c2e3.jpg",
+      "target": "the others labeled \"more\"",
+      "platform": "Signal",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        688
+      ],
+      "box_px": [
+        231,
+        39,
+        252,
+        56
+      ],
+      "pred_point_px": [
+        240,
+        46
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 774.2036999552511,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e1",
+      "image": "images/437378c267f511d8.jpg",
+      "target": "the menu labeled \"timeline\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        687
+      ],
+      "box_px": [
+        33,
+        93,
+        127,
+        104
+      ],
+      "pred_point_px": [
+        64,
+        98
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 712.5643999897875,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e2",
+      "image": "images/437378c267f511d8.jpg",
+      "target": "the sidebar labeled \"run and debug\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        687
+      ],
+      "box_px": [
+        4,
+        125,
+        26,
+        147
+      ],
+      "pred_point_px": [
+        12,
+        133
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 710.9307000064291,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e3",
+      "image": "images/437378c267f511d8.jpg",
+      "target": "the menu labeled \"selection\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        687
+      ],
+      "box_px": [
+        74,
+        5,
+        116,
+        17
+      ],
+      "pred_point_px": [
+        90,
+        9
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 717.9277000250295,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e4",
+      "image": "images/437378c267f511d8.jpg",
+      "target": "the navigation labeled \"cursor\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        687
+      ],
+      "box_px": [
+        399,
+        144,
+        449,
+        163
+      ],
+      "pred_point_px": [
+        419,
+        151
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 733.699299977161,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e5",
+      "image": "images/437378c267f511d8.jpg",
+      "target": "the sidebar labeled \"testing\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        687
+      ],
+      "box_px": [
+        4,
+        189,
+        27,
+        212
+      ],
+      "pred_point_px": [
+        12,
+        201
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 711.6665999637917,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e6",
+      "image": "images/437378c267f511d8.jpg",
+      "target": "the sidebar labeled \"extensions\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        687
+      ],
+      "box_px": [
+        7,
+        156,
+        31,
+        179
+      ],
+      "pred_point_px": [
+        12,
+        659
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 712.2786999680102,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e7",
+      "image": "images/437378c267f511d8.jpg",
+      "target": "the information display labeled \"explorer\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        687
+      ],
+      "box_px": [
+        40,
+        29,
+        95,
+        42
+      ],
+      "pred_point_px": [
+        53,
+        33
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 711.8861000053585,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e8",
+      "image": "images/437378c267f511d8.jpg",
+      "target": "the sidebar labeled \"remote window\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        687
+      ],
+      "box_px": [
+        0,
+        672,
+        24,
+        686
+      ],
+      "pred_point_px": [
+        12,
+        676
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 709.6359999850392,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e693fcc92c3c9ce-e1",
+      "image": "images/59d39fa30870c55d.jpg",
+      "target": "the navigation labeled \"Cursor\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        93,
+        12,
+        125,
+        38
+      ],
+      "pred_point_px": [
+        103,
+        14
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 822.7022000355646,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_VSCode_0e693fcc92c3c9ce-e2",
+      "image": "images/59d39fa30870c55d.jpg",
+      "target": "the others labeled \"extensions\"",
+      "platform": "VSCode",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        832
+      ],
+      "box_px": [
+        3,
+        237,
+        39,
+        273
+      ],
+      "pred_point_px": [
+        17,
+        790
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 821.189200039953,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e1",
+      "image": "images/e8e9b60c8353cf5a.jpg",
+      "target": "the navigation labeled \"Cursor\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        563,
+        389,
+        595,
+        413
+      ],
+      "pred_point_px": [
+        579,
+        393
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 774.3859999463893,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e2",
+      "image": "images/e8e9b60c8353cf5a.jpg",
+      "target": "the menu labeled \"view\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        11,
+        38,
+        50,
+        63
+      ],
+      "pred_point_px": [
+        102,
+        15
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 750.6103999912739,
+      "strict_bbox_hit": false,
+      "bbox_hit": false
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e3",
+      "image": "images/e8e9b60c8353cf5a.jpg",
+      "target": "the button labeled \"increase opacity\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1251,
+        355,
+        1267,
+        365
+      ],
+      "pred_point_px": [
+        1258,
+        362
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 773.6658000503667,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e4",
+      "image": "images/e8e9b60c8353cf5a.jpg",
+      "target": "the button labeled \"triangle\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        48,
+        181,
+        80,
+        212
+      ],
+      "pred_point_px": [
+        61,
+        194
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 757.6068000053056,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e5",
+      "image": "images/e8e9b60c8353cf5a.jpg",
+      "target": "the button labeled \"right align\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        544,
+        314,
+        680,
+        332
+      ],
+      "pred_point_px": [
+        605,
+        317
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 781.6063999780454,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e6",
+      "image": "images/e8e9b60c8353cf5a.jpg",
+      "target": "the sidebar labeled \"arrows\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        0,
+        535,
+        118,
+        557
+      ],
+      "pred_point_px": [
+        12,
+        541
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 749.3887000018731,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e7",
+      "image": "images/e8e9b60c8353cf5a.jpg",
+      "target": "the sidebar labeled \"advanced\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        0,
+        462,
+        120,
+        488
+      ],
+      "pred_point_px": [
+        12,
+        473
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 752.2827999782749,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e8",
+      "image": "images/e8e9b60c8353cf5a.jpg",
+      "target": "the button labeled \"blue\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1162,
+        118,
+        1200,
+        142
+      ],
+      "pred_point_px": [
+        1177,
+        129
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 776.7496000160463,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_draw.io_012231834f8f0e4f-e1",
+      "image": "images/be503bc2f1ae1866.jpg",
+      "target": "the information display labeled \"spacing\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1127,
+        379,
+        1169,
+        394
+      ],
+      "pred_point_px": [
+        1146,
+        384
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 773.6869999789633,
+      "strict_bbox_hit": true,
+      "bbox_hit": true
+    },
+    {
+      "id": "groundcua_draw.io_012231834f8f0e4f-e2",
+      "image": "images/be503bc2f1ae1866.jpg",
+      "target": "the navigation labeled \"scroll bar\"",
+      "platform": "draw.io",
+      "element_type": null,
+      "screen_size": [
+        1280,
+        720
+      ],
+      "box_px": [
+        1270,
+        205,
+        1279,
+        395
+      ],
+      "pred_point_px": [
+        1269,
+        288
+      ],
+      "prefill_graph": false,
+      "decoder": "graph",
+      "latency_ms": 775.4011999932118,
+      "strict_bbox_hit": false,
+      "bbox_hit": true
+    }
+  ],
+  "model": "Holo-3.1-4B",
+  "eval_sha256": "e6f07059d866606266b7d73509b1fb3c1d282c8b33f5b90e4430aa116a965058",
+  "graph_requested": true,
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "prefill_graph_requested": false,
+  "offload_embeddings_requested": false,
+  "embeddings_offloaded": false,
+  "peak_allocated_mib": 9311.96,
+  "torch_version": "2.11.0+cu128",
+  "transformers_version": "5.27.1"
+}

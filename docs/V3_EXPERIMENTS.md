@@ -485,3 +485,54 @@ lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路
 相对旧 v5：bbox **+20 题 / +16.7pp（1.53×）**，center≤24 **+12 题 / +10.0pp**，median error **−57%**，相对生成式最佳约 **7.25× bbox**。验证集（1,380 条）上最终 ensemble bbox **714/1380 (51.7%)**、center 568/1380 (41.2%)、strict 573/1380 (41.5%)、median 32.7px，相比最佳单 head val bbox +5.3pp / center +2.6pp / strict +3.5pp，确认提升不是只在 120 题测试集上偶然发生。
 
 局限与下一步：严格 bbox 38.3% / center 41.7% 距离生产可用仍有差距；多层特征缓存 70GB、训练与推理成本高；最优集成组合的选择仍有 120 题小测试集波动风险；下一步应继续做 vision encoder 原始 patch / 更高分辨率、两阶段 crop-zoom 复核、端到端 LoRA 微调 backbone，以及将 ensemble 接入真实 agent 点击执行与 L2 安全层回归。
+
+
+## 13. Holo-3.1 系列与 Omni 音频定位原型（2026-12-16）
+
+### 13.1 Holo-3.1 零样本 GUI 定位（strat120）
+
+在 87-platform GroundCUA 放大数据上继续以 24 张未见截图 / 120 条指令的 strat120 作为主评测，输入 1,048,576 px（1M）；Holo-3.1-0.8B/4B 使用 `openskydive.holo_grounding.HoloLocator` 图解码路径，Holo-3.1-9B 本地用 bitsandbytes NF4 4-bit（vision tower 与 lm_head 保持 bf16）评测：
+
+| 模型 / 设置 | bbox±4 | strict bbox | center≤24px | median center err | p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Holo-3.1-0.8B, 1M, graph | 76/120 (63.3%) | 73/120 (60.8%) | 67/120 (55.8%) | 14.3 px | 270 / 305 ms |
+| Holo-3.1-4B, 1M, graph | **93/120 (77.5%)** | 88/120 (73.3%) | **87/120 (72.5%)** | 8.4 px | 775 / 853 ms |
+| Holo-3.1-9B, 1M, 4-bit NF4 | 91/120 (75.8%) | **89/120 (74.2%)** | 84/120 (70.0%) | **7.65 px** | 1674 / 1818 ms |
+
+说明：9B 峰值显存 9.05 GB（4-bit），本地 RTX 5060 Ti 16 GB 可跑；Colab L4/A100 多次分配均返回 HTTP 503，未拿到 24/40 GB 卡做 bf16 评测。4B 与 9B 4-bit 在 bbox 上同档（4B 略高），9B 4-bit 的 strict/median 误差更好，但速度约为 4B 的 2.2×；4B 仍是当前精度/延迟折中最优的 Holo 文本定位器。之前 0.8B/4B 的 raw_click prompt 变体只带来 ±1–2 题波动，未超过默认 JSON schema prompt。
+
+### 13.2 音频→定位流水线（Whisper-small ASR + Holo）
+
+合成 690 条 train / 120 条 test Windows SAPI TTS 指令（87 platforms，train 按平台 1 图；test 对应 strat120）。Whisper-small frozen ASR 转写清洗（去 Click 前缀/句号/标点并小写以对齐）后送入 Holo 文本定位：
+
+| 流水线 | bbox±4 | strict | center≤24 | median err | ASR p50 | Holo p50 | total p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Whisper-small + Holo-0.8B graph | 74/120 (61.7%) | 72/120 (60.0%) | 66/120 (55.0%) | 15.6 px | 74.6 ms | 270.3 ms | 366.7 / 432.2 ms |
+| Whisper-small + Holo-4B graph | **85/120 (70.8%)** | **84/120 (70.0%)** | **80/120 (66.7%)** | 9.49 px | 139.8 ms* | 1283 ms* | 1448.8 / 1711.8 ms* |
+
+\* 4B 流水线延迟测量时后台同时在做特征缓存编码（显存/GPU 竞争），按独立组件 p50 估计（4B graph 775 ms + ASR 75 ms）约 850 ms；准确率评测在相同 120 条音频上。ASR 转写与原始 TTS 文本 exact match 为 0（引号/大小写/数字空格差异），但语义定位损失有限（0.8B 文本 bbox 76 → 音频 bbox 74）。**Holo-4B 音频流水线 bbox 70.8% 是当前可用的语音输入强基线。**
+
+### 13.3 原生 Omni 音频适配器实验
+
+目标：把 Holo 转成语音输入原生模型（Whisper 冻结，音频特征投影到 Holo 语言嵌入空间，训练 projector ± language LoRA）。代码与结果已归档：
+
+- `training/holo_omni_common.py`：`AudioProjector`（LayerNorm→Linear→GELU→Dropout→Linear）、Whisper encoder frame / decoder hidden 特征提取、转写清洗、KV-cache 序列化工具。
+- `training/train_holo_omni_audio.py`：target-slot 布局训练器（音频嵌入替换 `Your target is:` 后的目标文本槽位；图像+模板前缀 KV cache 每组复用，仅后缀过语言模型；支持 projector init / K-token resample / language LoRA）。
+- `training/pretrain_holo_audio_projector.py`：音频特征→Qwen 文本 token embedding 的回归预训练（MSE+cos，K=8 线性重采样）。
+- `training/eval_holo_omni_audio.py`、`training/eval_holo_soft_target_slot.py`、`training/eval_holo_omni_pipeline.py`：评测脚本。
+
+关键迭代与结果（strat120）：
+
+| 原型 | 设置 | bbox | strict | center | median err | 备注 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| encoder frame 投影 + LoRA, image-first 音频前缀 | 690 条, 1 epoch | 5/120 (4.2%) | 5/120 | 5/120 | 523 px | loss 0.846 未学会坐标；0.58s/sample |
+| target-slot + decoder hidden + LoRA | 690 条, 1 epoch, oracle 转写 | 8/120 (6.7%) | 8/120 | 8/120 | 362 px | 少步数仍欠拟合 |
+| projector 回归预训练（encoder frames, 全量 13.6k, cos 0.839） | 0.8B 零样本, oracle 转写 | 30/120 (25.0%) | 30/120 | 29/120 | 204 px | 帧→文本 embedding 对齐不足 |
+| projector 回归预训练（decoder hidden, 690, cos 0.862） | 0.8B 零样本, oracle 转写 | 26/120 (21.7%) | 25/120 | 25/120 | 237 px | 数据量不足 |
+| **projector 回归预训练（decoder hidden, 全量 13.6k, cos 0.912）** | **0.8B 零样本, oracle 转写** | **58/120 (48.3%)** | **55/120 (45.8%)** | **54/120 (45.0%)** | 56.0 px | 显著优于从零训练；p50 641ms |
+| 软文本 embedding target-slot 上限（0.8B, K=8） | oracle 文本 | 67/120 (55.8%) | 65/120 (54.2%) | 62/120 (51.7%) | 21.5 px | 8-token 重采样本身相对原生文本 prompt 76 bbox 损失 ~7.5pp |
+| 软文本 embedding target-slot 上限（4B, K=8） | oracle 文本 | 87/120 (72.5%) | 85/120 (70.8%) | 80/120 (66.7%) | 8.02 px | 4B 上限接近 4B 文本 93 bbox |
+| **projector 回归 + 统一去标点转写（4B, cos 0.899）** | **4B 真实 ASR 端到端** | **61/120 (50.8%)** | **60/120 (50.0%)** | **60/120 (50.0%)** | 32.0 px | audio 93.9ms / prefill 489ms / decode 576ms, p50 1202ms |
+| **projector 回归 + 统一去标点转写（9B 4-bit, cos 0.896）** | **9B 4-bit 真实 ASR 端到端** | **56/120 (46.7%)** | **55/120 (45.8%)** | **56/120 (46.7%)** | 29.4 px | audio 92.2ms / prefill 798ms / decode 682ms, p50 1621ms |
+
+调试发现：TTS 训练转写带有引号（`the button labeled "minimize"`），而 Whisper ASR 输出不带引号/标点（`the button labeled minimize`），导致 decoder hidden 分布偏移，4B 音频零样本曾从 oracle 13/20 跌到 ASR 2/20。将训练/推理转写统一为去标点小写并重建全量 decoder hidden 缓存后，4B 真实 ASR 端到端恢复到 61/120（50.8% bbox），9B 4-bit 为 56/120（46.7% bbox）；说明 target-slot 软目标 + projector 回归路线可行，但仍明显低于 ASR+Holo-4B 70.8% bbox 与 4B 软文本上限 72.5%。瓶颈是 K=8 重采样信息损失、projector 回归误差和缺少联合 LoRA 适配；9B 4-bit 结果还受 4bit 量化影响。当前可用方案：语音 → Whisper ASR → Holo-4B graph（70.8% bbox，约 850ms 组件估算/已测 1.45s 竞争环境）；最高精度文本定位：Holo-4B graph（77.5% bbox）。
