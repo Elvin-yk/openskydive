@@ -1,0 +1,3143 @@
+{
+  "head": "training/results/v3_grounding_head_v5_524_scale.pt,training/results/v3_grounding_head_v5_524_mid_scale.pt,training/results/v3_grounding_head_v2_524_concat_scale.pt,training/results/v3_grounding_head_v5_524_concat_scale.pt",
+  "model": "training/cache/Qwen2.5-Omni-3B",
+  "image_max_pixels": 524288,
+  "records": 120,
+  "bbox_hit": 58,
+  "strict_bbox_hit": 46,
+  "strict_bbox_hit_rate": 0.3833,
+  "bbox_hit_rate": 0.4833,
+  "bbox_margin_px": 4.0,
+  "center_hit": 50,
+  "center_hit_rate": 0.4167,
+  "center_tolerance_px": 24.0,
+  "mean_center_err_px": 146.31,
+  "median_center_err_px": 29.58,
+  "avg_latency_ms": 424.8,
+  "p50_latency_ms": 414.7,
+  "p95_latency_ms": 435.8,
+  "max_vram_gb": 10.29,
+  "samples": [
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e1",
+      "platform": "7-Zip",
+      "instruction": "Click the button labeled \"minimize\".",
+      "box_px": [
+        1162,
+        5,
+        1182,
+        15
+      ],
+      "screen_size": [
+        1280,
+        675
+      ],
+      "point_norm": [
+        0.925952,
+        0.01541
+      ],
+      "pred_point_px": 1185.22,
+      "pred_point_py": 10.4,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 13.22,
+      "latency_ms": 1059.2
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e2",
+      "platform": "7-Zip",
+      "instruction": "Click the button labeled \"delete\".",
+      "box_px": [
+        203,
+        44,
+        242,
+        84
+      ],
+      "screen_size": [
+        1280,
+        675
+      ],
+      "point_norm": [
+        0.158176,
+        0.082066
+      ],
+      "pred_point_px": 202.47,
+      "pred_point_py": 55.39,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 21.8,
+      "latency_ms": 418.3
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e3",
+      "platform": "7-Zip",
+      "instruction": "Click the information display labeled \"folders\".",
+      "box_px": [
+        571,
+        115,
+        619,
+        132
+      ],
+      "screen_size": [
+        1280,
+        675
+      ],
+      "point_norm": [
+        0.446118,
+        0.19264
+      ],
+      "pred_point_px": 571.03,
+      "pred_point_py": 130.03,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 24.84,
+      "latency_ms": 412.5
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e4",
+      "platform": "7-Zip",
+      "instruction": "Click the others labeled \"cursor\".",
+      "box_px": [
+        50,
+        164,
+        67,
+        179
+      ],
+      "screen_size": [
+        1280,
+        675
+      ],
+      "point_norm": [
+        0.119751,
+        0.540643
+      ],
+      "pred_point_px": 153.28,
+      "pred_point_py": 364.93,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 215.41,
+      "latency_ms": 418.0
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e5",
+      "platform": "7-Zip",
+      "instruction": "Click the information display labeled \"261 459\".",
+      "box_px": [
+        299,
+        653,
+        349,
+        674
+      ],
+      "screen_size": [
+        1280,
+        675
+      ],
+      "point_norm": [
+        0.159469,
+        0.246271
+      ],
+      "pred_point_px": 204.12,
+      "pred_point_py": 166.23,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 511.51,
+      "latency_ms": 429.8
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e6",
+      "platform": "7-Zip",
+      "instruction": "Click the information display labeled \"comment\".",
+      "box_px": [
+        435,
+        117,
+        494,
+        132
+      ],
+      "screen_size": [
+        1280,
+        675
+      ],
+      "point_norm": [
+        0.358314,
+        0.193778
+      ],
+      "pred_point_px": 458.64,
+      "pred_point_py": 130.8,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 8.6,
+      "latency_ms": 404.9
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e7",
+      "platform": "7-Zip",
+      "instruction": "Click the menu labeled \"edit\".",
+      "box_px": [
+        32,
+        23,
+        61,
+        40
+      ],
+      "screen_size": [
+        1280,
+        675
+      ],
+      "point_norm": [
+        0.042084,
+        0.046151
+      ],
+      "pred_point_px": 53.87,
+      "pred_point_py": 31.15,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 7.38,
+      "latency_ms": 408.9
+    },
+    {
+      "id": "groundcua_7-Zip_001f0079a489909e-e8",
+      "platform": "7-Zip",
+      "instruction": "Click the others labeled \"4 459\".",
+      "box_px": [
+        207,
+        191,
+        244,
+        204
+      ],
+      "screen_size": [
+        1280,
+        675
+      ],
+      "point_norm": [
+        0.159046,
+        0.252986
+      ],
+      "pred_point_px": 203.58,
+      "pred_point_py": 170.77,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 34.57,
+      "latency_ms": 407.4
+    },
+    {
+      "id": "groundcua_7-Zip_05fc17e86cf53fe0-e1",
+      "platform": "7-Zip",
+      "instruction": "Click the navigation labeled \"Documents\".",
+      "box_px": [
+        71,
+        89,
+        139,
+        134
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.072066,
+        0.185765
+      ],
+      "pred_point_px": 92.24,
+      "pred_point_py": 133.75,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 25.65,
+      "latency_ms": 564.6
+    },
+    {
+      "id": "groundcua_7-Zip_05fc17e86cf53fe0-e2",
+      "platform": "7-Zip",
+      "instruction": "Click the navigation labeled \"View\".",
+      "box_px": [
+        63,
+        45,
+        97,
+        61
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.072954,
+        0.07681
+      ],
+      "pred_point_px": 93.38,
+      "pred_point_py": 55.3,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 13.58,
+      "latency_ms": 421.6
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e1",
+      "platform": "Arduino IDE",
+      "instruction": "Click the button labeled \"debugger\".",
+      "box_px": [
+        73,
+        52,
+        100,
+        78
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.705727,
+        0.014702
+      ],
+      "pred_point_px": 903.33,
+      "pred_point_py": 11.76,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 818.56,
+      "latency_ms": 571.9
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e2",
+      "platform": "Arduino IDE",
+      "instruction": "Click the others labeled \"charge\".",
+      "box_px": [
+        953,
+        0,
+        980,
+        22
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.984851,
+        0.084205
+      ],
+      "pred_point_px": 1260.61,
+      "pred_point_py": 67.36,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 299.46,
+      "latency_ms": 456.0
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e3",
+      "platform": "Arduino IDE",
+      "instruction": "Click the navigation labeled \"file tab\".",
+      "box_px": [
+        43,
+        87,
+        113,
+        107
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.108665,
+        0.019806
+      ],
+      "pred_point_px": 139.09,
+      "pred_point_py": 15.84,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 101.58,
+      "latency_ms": 411.2
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e4",
+      "platform": "Arduino IDE",
+      "instruction": "Click the button labeled \"file setting\".",
+      "box_px": [
+        1214,
+        83,
+        1279,
+        103
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.983898,
+        0.115695
+      ],
+      "pred_point_px": 1259.39,
+      "pred_point_py": 92.56,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 12.9,
+      "latency_ms": 415.0
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e5",
+      "platform": "Arduino IDE",
+      "instruction": "Click the menu labeled \"main setting\".",
+      "box_px": [
+        11,
+        0,
+        33,
+        21
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.01823,
+        0.024965
+      ],
+      "pred_point_px": 23.33,
+      "pred_point_py": 19.97,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 9.57,
+      "latency_ms": 408.9
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e6",
+      "platform": "Arduino IDE",
+      "instruction": "Click the information display labeled \"file information\".",
+      "box_px": [
+        972,
+        782,
+        1249,
+        799
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.921796,
+        0.985927
+      ],
+      "pred_point_px": 1179.9,
+      "pred_point_py": 788.74,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 69.42,
+      "latency_ms": 414.9
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e7",
+      "platform": "Arduino IDE",
+      "instruction": "Click the input elements labeled \"code\".",
+      "box_px": [
+        70,
+        113,
+        484,
+        286
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.169878,
+        0.328525
+      ],
+      "pred_point_px": 217.44,
+      "pred_point_py": 262.82,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 86.93,
+      "latency_ms": 431.7
+    },
+    {
+      "id": "groundcua_Arduino_IDE_061da08a7f2a6b5a-e8",
+      "platform": "Arduino IDE",
+      "instruction": "Click the sidebar labeled \"library manager\".",
+      "box_px": [
+        1,
+        181,
+        36,
+        214
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.016002,
+        0.318385
+      ],
+      "pred_point_px": 20.48,
+      "pred_point_py": 254.71,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 57.24,
+      "latency_ms": 414.8
+    },
+    {
+      "id": "groundcua_Arduino_IDE_107bbd3e4c449911-e1",
+      "platform": "Arduino IDE",
+      "instruction": "Click the navigation labeled \"file information\".",
+      "box_px": [
+        891,
+        784,
+        1214,
+        799
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.736237,
+        0.982437
+      ],
+      "pred_point_px": 942.38,
+      "pred_point_py": 785.95,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 110.26,
+      "latency_ms": 408.6
+    },
+    {
+      "id": "groundcua_Arduino_IDE_107bbd3e4c449911-e2",
+      "platform": "Arduino IDE",
+      "instruction": "Click the others labeled \"verify\".",
+      "box_px": [
+        4,
+        2,
+        35,
+        32
+      ],
+      "screen_size": [
+        1280,
+        800
+      ],
+      "point_norm": [
+        0.016507,
+        0.02332
+      ],
+      "pred_point_px": 21.13,
+      "pred_point_py": 18.66,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 2.32,
+      "latency_ms": 409.5
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e1",
+      "platform": "Bash",
+      "instruction": "Click the navigation labeled \"Scrollbar\".",
+      "box_px": [
+        1264,
+        51,
+        1279,
+        781
+      ],
+      "screen_size": [
+        1280,
+        809
+      ],
+      "point_norm": [
+        0.98872,
+        0.527785
+      ],
+      "pred_point_px": 1265.56,
+      "pred_point_py": 426.98,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 12.48,
+      "latency_ms": 410.6
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e2",
+      "platform": "Bash",
+      "instruction": "Click the information display labeled \"5.5. Mi\".",
+      "box_px": [
+        247,
+        103,
+        307,
+        123
+      ],
+      "screen_size": [
+        1280,
+        809
+      ],
+      "point_norm": [
+        0.390344,
+        0.122791
+      ],
+      "pred_point_px": 499.64,
+      "pred_point_py": 99.34,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 223.06,
+      "latency_ms": 409.8
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e3",
+      "platform": "Bash",
+      "instruction": "Click the input elements labeled \"free-h\".",
+      "box_px": [
+        287,
+        39,
+        359,
+        59
+      ],
+      "screen_size": [
+        1280,
+        809
+      ],
+      "point_norm": [
+        0.235749,
+        0.066704
+      ],
+      "pred_point_px": 301.76,
+      "pred_point_py": 53.96,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 21.81,
+      "latency_ms": 415.4
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e4",
+      "platform": "Bash",
+      "instruction": "Click the information display labeled \"shared\".",
+      "box_px": [
+        460,
+        64,
+        526,
+        81
+      ],
+      "screen_size": [
+        1280,
+        809
+      ],
+      "point_norm": [
+        0.390282,
+        0.120191
+      ],
+      "pred_point_px": 499.56,
+      "pred_point_py": 97.23,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 25.59,
+      "latency_ms": 422.0
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e5",
+      "platform": "Bash",
+      "instruction": "Click the button labeled \"search\".",
+      "box_px": [
+        1095,
+        5,
+        1126,
+        32
+      ],
+      "screen_size": [
+        1280,
+        809
+      ],
+      "point_norm": [
+        0.866551,
+        0.022253
+      ],
+      "pred_point_px": 1109.19,
+      "pred_point_py": 18.0,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 1.41,
+      "latency_ms": 411.3
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e6",
+      "platform": "Bash",
+      "instruction": "Click the information display labeled \"153 Mi\".",
+      "box_px": [
+        467,
+        84,
+        534,
+        103
+      ],
+      "screen_size": [
+        1280,
+        809
+      ],
+      "point_norm": [
+        0.390608,
+        0.12229
+      ],
+      "pred_point_px": 499.98,
+      "pred_point_py": 98.93,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 5.46,
+      "latency_ms": 415.1
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e7",
+      "platform": "Bash",
+      "instruction": "Click the button labeled \"minimize\".",
+      "box_px": [
+        1177,
+        5,
+        1206,
+        30
+      ],
+      "screen_size": [
+        1280,
+        809
+      ],
+      "point_norm": [
+        0.92382,
+        0.018394
+      ],
+      "pred_point_px": 1182.49,
+      "pred_point_py": 14.88,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 9.38,
+      "latency_ms": 416.2
+    },
+    {
+      "id": "groundcua_Bash_0467319dff2eec36-e8",
+      "platform": "Bash",
+      "instruction": "Click the information display labeled \"1.9Gi\".",
+      "box_px": [
+        139,
+        83,
+        196,
+        102
+      ],
+      "screen_size": [
+        1280,
+        809
+      ],
+      "point_norm": [
+        0.295807,
+        0.12591
+      ],
+      "pred_point_px": 378.63,
+      "pred_point_py": 101.86,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 211.34,
+      "latency_ms": 412.3
+    },
+    {
+      "id": "groundcua_Bash_0c257302360ea656-e1",
+      "platform": "Bash",
+      "instruction": "Click the input elements labeled \"user@workstation-priyankaj-m4tvmpl6: ~$\".",
+      "box_px": [
+        1,
+        42,
+        309,
+        61
+      ],
+      "screen_size": [
+        1280,
+        544
+      ],
+      "point_norm": [
+        0.218275,
+        0.09158
+      ],
+      "pred_point_px": 279.39,
+      "pred_point_py": 49.82,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 124.4,
+      "latency_ms": 522.2
+    },
+    {
+      "id": "groundcua_Bash_0c257302360ea656-e2",
+      "platform": "Bash",
+      "instruction": "Click the input elements labeled \"-rw-rw-r-- 1 priya user 144 Dec 30 03:54 file1.txt\".",
+      "box_px": [
+        4,
+        62,
+        409,
+        76
+      ],
+      "screen_size": [
+        1280,
+        544
+      ],
+      "point_norm": [
+        0.244963,
+        0.14654
+      ],
+      "pred_point_px": 313.55,
+      "pred_point_py": 79.72,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 107.59,
+      "latency_ms": 411.3
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e1",
+      "platform": "Blender",
+      "instruction": "Click the input elements labeled \"3D cube\".",
+      "box_px": [
+        436,
+        339,
+        615,
+        474
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.361145,
+        0.075877
+      ],
+      "pred_point_px": 462.27,
+      "pred_point_py": 63.13,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 349.14,
+      "latency_ms": 419.7
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e2",
+      "platform": "Blender",
+      "instruction": "Click the input elements labeled \"play back controls\".",
+      "box_px": [
+        484,
+        759,
+        593,
+        777
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.421958,
+        0.928564
+      ],
+      "pred_point_px": 540.11,
+      "pred_point_py": 772.57,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 4.84,
+      "latency_ms": 419.0
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e3",
+      "platform": "Blender",
+      "instruction": "Click the navigation labeled \"search\".",
+      "box_px": [
+        1139,
+        56,
+        1243,
+        77
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.921148,
+        0.111996
+      ],
+      "pred_point_px": 1179.07,
+      "pred_point_py": 93.18,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 29.23,
+      "latency_ms": 410.5
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e4",
+      "platform": "Blender",
+      "instruction": "Click the menu labeled \"modelling\".",
+      "box_px": [
+        273,
+        32,
+        324,
+        57
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.232656,
+        0.077516
+      ],
+      "pred_point_px": 297.8,
+      "pred_point_py": 64.49,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 20.01,
+      "latency_ms": 416.9
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e5",
+      "platform": "Blender",
+      "instruction": "Click the input elements labeled \"playback\".",
+      "box_px": [
+        39,
+        757,
+        99,
+        776
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.047809,
+        0.926861
+      ],
+      "pred_point_px": 61.2,
+      "pred_point_py": 771.15,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 9.08,
+      "latency_ms": 409.2
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e6",
+      "platform": "Blender",
+      "instruction": "Click the input elements labeled \"marker\".",
+      "box_px": [
+        191,
+        757,
+        241,
+        774
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.172098,
+        0.982254
+      ],
+      "pred_point_px": 220.29,
+      "pred_point_py": 817.24,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 51.91,
+      "latency_ms": 406.5
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e7",
+      "platform": "Blender",
+      "instruction": "Click the input elements labeled \"Window\".",
+      "box_px": [
+        129,
+        33,
+        174,
+        53
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.20328,
+        0.074216
+      ],
+      "pred_point_px": 260.2,
+      "pred_point_py": 61.75,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 110.3,
+      "latency_ms": 408.9
+    },
+    {
+      "id": "groundcua_Blender_004a500e7faac935-e8",
+      "platform": "Blender",
+      "instruction": "Click the sidebar labeled \"editor type\".",
+      "box_px": [
+        1067,
+        84,
+        1100,
+        105
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.984428,
+        0.128213
+      ],
+      "pred_point_px": 1260.07,
+      "pred_point_py": 106.67,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 176.99,
+      "latency_ms": 416.2
+    },
+    {
+      "id": "groundcua_Blender_00a559f936c0f2c5-e1",
+      "platform": "Blender",
+      "instruction": "Click the button labeled \"properties\".",
+      "box_px": [
+        1254,
+        159,
+        1279,
+        183
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.985141,
+        0.236993
+      ],
+      "pred_point_px": 1260.98,
+      "pred_point_py": 170.63,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 5.53,
+      "latency_ms": 425.8
+    },
+    {
+      "id": "groundcua_Blender_00a559f936c0f2c5-e2",
+      "platform": "Blender",
+      "instruction": "Click the button labeled \"capture\".",
+      "box_px": [
+        1253,
+        117,
+        1279,
+        128
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.98727,
+        0.029082
+      ],
+      "pred_point_px": 1263.71,
+      "pred_point_py": 20.94,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 101.59,
+      "latency_ms": 411.9
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e1",
+      "platform": "Chromium",
+      "instruction": "Click the button labeled \"close\".",
+      "box_px": [
+        1243,
+        8,
+        1272,
+        29
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.982849,
+        0.024717
+      ],
+      "pred_point_px": 1258.05,
+      "pred_point_py": 16.73,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 1.85,
+      "latency_ms": 403.4
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e2",
+      "platform": "Chromium",
+      "instruction": "Click the menu labeled \"google apps\".",
+      "box_px": [
+        1234,
+        99,
+        1264,
+        124
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.984974,
+        0.14464
+      ],
+      "pred_point_px": 1260.77,
+      "pred_point_py": 97.92,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 17.97,
+      "latency_ms": 404.7
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e3",
+      "platform": "Chromium",
+      "instruction": "Click the button labeled \"maximize\".",
+      "box_px": [
+        1203,
+        10,
+        1229,
+        27
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.953308,
+        0.023273
+      ],
+      "pred_point_px": 1220.23,
+      "pred_point_py": 15.76,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 5.05,
+      "latency_ms": 402.2
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e4",
+      "platform": "Chromium",
+      "instruction": "Click the button labeled \"add new tab\".",
+      "box_px": [
+        264,
+        7,
+        286,
+        29
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.211779,
+        0.031334
+      ],
+      "pred_point_px": 271.08,
+      "pred_point_py": 21.21,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 5.07,
+      "latency_ms": 403.0
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e5",
+      "platform": "Chromium",
+      "instruction": "Click the navigation labeled \"go forward\".",
+      "box_px": [
+        40,
+        46,
+        69,
+        73
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.043682,
+        0.080124
+      ],
+      "pred_point_px": 55.91,
+      "pred_point_py": 54.24,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 5.44,
+      "latency_ms": 416.0
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e6",
+      "platform": "Chromium",
+      "instruction": "Click the visual elements labeled \"google logo\".",
+      "box_px": [
+        470,
+        178,
+        794,
+        300
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.499671,
+        0.360796
+      ],
+      "pred_point_px": 639.58,
+      "pred_point_py": 244.26,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 9.22,
+      "latency_ms": 419.7
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e7",
+      "platform": "Chromium",
+      "instruction": "Click the menu labeled \"customize and control chromium\".",
+      "box_px": [
+        1248,
+        48,
+        1269,
+        71
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.98406,
+        0.966723
+      ],
+      "pred_point_px": 1259.6,
+      "pred_point_py": 654.47,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 594.97,
+      "latency_ms": 412.6
+    },
+    {
+      "id": "groundcua_Chromium_003d7925bcdf9d53-e8",
+      "platform": "Chromium",
+      "instruction": "Click the button labeled \"minimize\".",
+      "box_px": [
+        1162,
+        9,
+        1190,
+        26
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.926358,
+        0.0229
+      ],
+      "pred_point_px": 1185.74,
+      "pred_point_py": 15.5,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 9.94,
+      "latency_ms": 409.6
+    },
+    {
+      "id": "groundcua_Chromium_07920e3c6a644eb9-e1",
+      "platform": "Chromium",
+      "instruction": "Click the others labeled \"cursor\".",
+      "box_px": [
+        421,
+        213,
+        448,
+        238
+      ],
+      "screen_size": [
+        1280,
+        688
+      ],
+      "point_norm": [
+        0.336686,
+        0.320785
+      ],
+      "pred_point_px": 430.96,
+      "pred_point_py": 220.7,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 5.97,
+      "latency_ms": 405.8
+    },
+    {
+      "id": "groundcua_Chromium_07920e3c6a644eb9-e2",
+      "platform": "Chromium",
+      "instruction": "Click \"back\".",
+      "box_px": [
+        4,
+        35,
+        25,
+        50
+      ],
+      "screen_size": [
+        1280,
+        688
+      ],
+      "point_norm": [
+        0.015683,
+        0.072365
+      ],
+      "pred_point_px": 20.07,
+      "pred_point_py": 49.79,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 9.17,
+      "latency_ms": 410.5
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e1",
+      "platform": "GIMP",
+      "instruction": "Click the others labeled \"0..100\".",
+      "box_px": [
+        199,
+        43,
+        241,
+        61
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.278969,
+        0.127593
+      ],
+      "pred_point_px": 357.08,
+      "pred_point_py": 91.87,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 142.76,
+      "latency_ms": 423.8
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e2",
+      "platform": "GIMP",
+      "instruction": "Click the button labeled \"configure this pane\".",
+      "box_px": [
+        1251,
+        50,
+        1277,
+        66
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.135371,
+        0.385188
+      ],
+      "pred_point_px": 173.28,
+      "pred_point_py": 277.34,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 1112.56,
+      "latency_ms": 420.6
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e3",
+      "platform": "GIMP",
+      "instruction": "Click the visual elements labeled \"layer visibility\".",
+      "box_px": [
+        1088,
+        437,
+        1114,
+        458
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.841587,
+        0.611578
+      ],
+      "pred_point_px": 1077.23,
+      "pred_point_py": 440.34,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 24.82,
+      "latency_ms": 411.6
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e4",
+      "platform": "GIMP",
+      "instruction": "Click the information display labeled \"hardness 050\".",
+      "box_px": [
+        1090,
+        92,
+        1279,
+        105
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.924462,
+        0.129078
+      ],
+      "pred_point_px": 1183.31,
+      "pred_point_py": 92.94,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 5.69,
+      "latency_ms": 416.7
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e5",
+      "platform": "GIMP",
+      "instruction": "Click the input elements labeled \"brushes\".",
+      "box_px": [
+        1088,
+        106,
+        1253,
+        281
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.249818,
+        0.252088
+      ],
+      "pred_point_px": 319.77,
+      "pred_point_py": 181.5,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 850.82,
+      "latency_ms": 418.6
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e6",
+      "platform": "GIMP",
+      "instruction": "Click the others labeled \"color\".",
+      "box_px": [
+        228,
+        247,
+        401,
+        284
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.13166,
+        0.136845
+      ],
+      "pred_point_px": 168.52,
+      "pred_point_py": 98.53,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 221.78,
+      "latency_ms": 420.3
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e7",
+      "platform": "GIMP",
+      "instruction": "Click the button labeled \"configure this pane\".",
+      "box_px": [
+        1253,
+        348,
+        1275,
+        365
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.135371,
+        0.385188
+      ],
+      "pred_point_px": 173.28,
+      "pred_point_py": 277.34,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 1093.59,
+      "latency_ms": 416.0
+    },
+    {
+      "id": "groundcua_GIMP_032654a3dab06b88-e8",
+      "platform": "GIMP",
+      "instruction": "Click the visual elements labeled \"link\".",
+      "box_px": [
+        1117,
+        437,
+        1144,
+        457
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.869332,
+        0.649538
+      ],
+      "pred_point_px": 1112.74,
+      "pred_point_py": 467.67,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 27.25,
+      "latency_ms": 414.6
+    },
+    {
+      "id": "groundcua_GIMP_0367c93327e186a2-e1",
+      "platform": "GIMP",
+      "instruction": "Click the visual elements labeled \"layer 2\".",
+      "box_px": [
+        1138,
+        485,
+        1276,
+        514
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.868169,
+        0.609905
+      ],
+      "pred_point_px": 1111.26,
+      "pred_point_py": 439.13,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 113.19,
+      "latency_ms": 429.2
+    },
+    {
+      "id": "groundcua_GIMP_0367c93327e186a2-e2",
+      "platform": "GIMP",
+      "instruction": "Click the information display labeled \"tool toggle (shift)\".",
+      "box_px": [
+        0,
+        248,
+        114,
+        264
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.04389,
+        0.393537
+      ],
+      "pred_point_px": 56.18,
+      "pred_point_py": 283.35,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 27.36,
+      "latency_ms": 416.3
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e1",
+      "platform": "Krita",
+      "instruction": "Click the others labeled \"scroll up\".",
+      "box_px": [
+        1264,
+        59,
+        1279,
+        80
+      ],
+      "screen_size": [
+        1280,
+        779
+      ],
+      "point_norm": [
+        0.987181,
+        0.071001
+      ],
+      "pred_point_px": 1263.59,
+      "pred_point_py": 55.31,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 16.25,
+      "latency_ms": 561.5
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e2",
+      "platform": "Krita",
+      "instruction": "Click the others labeled \"scroll down\".",
+      "box_px": [
+        1264,
+        753,
+        1279,
+        765
+      ],
+      "screen_size": [
+        1280,
+        779
+      ],
+      "point_norm": [
+        0.99235,
+        0.672626
+      ],
+      "pred_point_px": 1270.21,
+      "pred_point_py": 523.98,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 235.03,
+      "latency_ms": 421.5
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e3",
+      "platform": "Krita",
+      "instruction": "Click the others labeled \"scroll right\".",
+      "box_px": [
+        1249,
+        768,
+        1265,
+        778
+      ],
+      "screen_size": [
+        1280,
+        779
+      ],
+      "point_norm": [
+        0.992093,
+        0.672515
+      ],
+      "pred_point_px": 1269.88,
+      "pred_point_py": 523.89,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 249.44,
+      "latency_ms": 425.4
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e4",
+      "platform": "Krita",
+      "instruction": "Click \"Save\".",
+      "box_px": [
+        65,
+        5,
+        92,
+        28
+      ],
+      "screen_size": [
+        1280,
+        779
+      ],
+      "point_norm": [
+        0.136784,
+        0.029802
+      ],
+      "pred_point_px": 175.08,
+      "pred_point_py": 23.22,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 96.82,
+      "latency_ms": 422.1
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e5",
+      "platform": "Krita",
+      "instruction": "Click \"Magnetic curve selection took\".",
+      "box_px": [
+        46,
+        261,
+        70,
+        280
+      ],
+      "screen_size": [
+        1280,
+        779
+      ],
+      "point_norm": [
+        0.038975,
+        0.279208
+      ],
+      "pred_point_px": 49.89,
+      "pred_point_py": 217.5,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 53.61,
+      "latency_ms": 421.1
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e6",
+      "platform": "Krita",
+      "instruction": "Click \"Edit shapes tool\".",
+      "box_px": [
+        50,
+        50,
+        66,
+        71
+      ],
+      "screen_size": [
+        1280,
+        779
+      ],
+      "point_norm": [
+        0.041697,
+        0.079944
+      ],
+      "pred_point_px": 53.37,
+      "pred_point_py": 62.28,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 4.96,
+      "latency_ms": 423.6
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e7",
+      "platform": "Krita",
+      "instruction": "Click \"Wrap around mode\".",
+      "box_px": [
+        1023,
+        6,
+        1050,
+        29
+      ],
+      "screen_size": [
+        1280,
+        779
+      ],
+      "point_norm": [
+        0.102998,
+        0.06361
+      ],
+      "pred_point_px": 131.84,
+      "pred_point_py": 49.55,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 905.23,
+      "latency_ms": 417.2
+    },
+    {
+      "id": "groundcua_Krita_04447ea55cc7afab-e8",
+      "platform": "Krita",
+      "instruction": "Click \"Calligraphy\".",
+      "box_px": [
+        74,
+        49,
+        91,
+        66
+      ],
+      "screen_size": [
+        1280,
+        779
+      ],
+      "point_norm": [
+        0.017899,
+        0.121906
+      ],
+      "pred_point_px": 22.91,
+      "pred_point_py": 94.97,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 70.39,
+      "latency_ms": 435.8
+    },
+    {
+      "id": "groundcua_Krita_04a342c1ea2d9b95-e1",
+      "platform": "Krita",
+      "instruction": "Click the others labeled \"refresh\".",
+      "box_px": [
+        1101,
+        201,
+        1117,
+        211
+      ],
+      "screen_size": [
+        1280,
+        683
+      ],
+      "point_norm": [
+        0.871949,
+        0.304068
+      ],
+      "pred_point_px": 1116.1,
+      "pred_point_py": 207.68,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 7.29,
+      "latency_ms": 405.3
+    },
+    {
+      "id": "groundcua_Krita_04a342c1ea2d9b95-e2",
+      "platform": "Krita",
+      "instruction": "Click the others labeled \"scroll right\".",
+      "box_px": [
+        48,
+        645,
+        64,
+        657
+      ],
+      "screen_size": [
+        1280,
+        683
+      ],
+      "point_norm": [
+        0.874116,
+        0.599342
+      ],
+      "pred_point_px": 1118.87,
+      "pred_point_py": 409.35,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 1089.99,
+      "latency_ms": 408.2
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e1",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click the others labeled \"hidebar\".",
+      "box_px": [
+        1272,
+        330,
+        1278,
+        401
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.993573,
+        0.53135
+      ],
+      "pred_point_px": 1271.77,
+      "pred_point_py": 359.72,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 6.62,
+      "latency_ms": 412.6
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e2",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click the others labeled \"cursor\".",
+      "box_px": [
+        186,
+        372,
+        245,
+        399
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.164589,
+        0.568887
+      ],
+      "pred_point_px": 210.67,
+      "pred_point_py": 385.14,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 4.84,
+      "latency_ms": 406.7
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e3",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click \"redo\".",
+      "box_px": [
+        429,
+        48,
+        469,
+        74
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.21493,
+        0.077273
+      ],
+      "pred_point_px": 275.11,
+      "pred_point_py": 52.31,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 174.11,
+      "latency_ms": 411.6
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e4",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click \"styles\".",
+      "box_px": [
+        200,
+        25,
+        235,
+        41
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.270951,
+        0.040927
+      ],
+      "pred_point_px": 346.82,
+      "pred_point_py": 27.71,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 129.43,
+      "latency_ms": 410.6
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e5",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click \"standard selection\".",
+      "box_px": [
+        842,
+        656,
+        890,
+        676
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.414947,
+        0.080199
+      ],
+      "pred_point_px": 531.13,
+      "pred_point_py": 54.29,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 697.37,
+      "latency_ms": 411.1
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e6",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click \"table\".",
+      "box_px": [
+        245,
+        24,
+        278,
+        41
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.215982,
+        0.041771
+      ],
+      "pred_point_px": 276.46,
+      "pred_point_py": 28.28,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 15.54,
+      "latency_ms": 404.5
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e7",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click \"export as pdf\".",
+      "box_px": [
+        138,
+        47,
+        166,
+        74
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.157027,
+        0.082172
+      ],
+      "pred_point_px": 201.0,
+      "pred_point_py": 55.63,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 49.24,
+      "latency_ms": 408.5
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_000455fd1b32e0e7-e8",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click \"water mark\".",
+      "box_px": [
+        502,
+        223,
+        590,
+        237
+      ],
+      "screen_size": [
+        1280,
+        677
+      ],
+      "point_norm": [
+        0.4146,
+        0.084272
+      ],
+      "pred_point_px": 530.69,
+      "pred_point_py": 57.05,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 173.62,
+      "latency_ms": 415.7
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_00c4bac63f95985c-e1",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click the button labeled \"Insert Comment\".",
+      "box_px": [
+        707,
+        19,
+        732,
+        45
+      ],
+      "screen_size": [
+        1280,
+        700
+      ],
+      "point_norm": [
+        0.544158,
+        0.038303
+      ],
+      "pred_point_px": 696.52,
+      "pred_point_py": 26.81,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 23.56,
+      "latency_ms": 415.4
+    },
+    {
+      "id": "groundcua_LibreOffice_Writer_00c4bac63f95985c-e2",
+      "platform": "LibreOffice Writer",
+      "instruction": "Click the navigation labeled \"Zoom slider\".",
+      "box_px": [
+        1166,
+        686,
+        1221,
+        699
+      ],
+      "screen_size": [
+        1280,
+        700
+      ],
+      "point_norm": [
+        0.985282,
+        0.976398
+      ],
+      "pred_point_px": 1261.16,
+      "pred_point_py": 683.48,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 68.26,
+      "latency_ms": 417.3
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e1",
+      "platform": "Nemo",
+      "instruction": "Click the button labeled \"close\".",
+      "box_px": [
+        1251,
+        0,
+        1276,
+        32
+      ],
+      "screen_size": [
+        1280,
+        812
+      ],
+      "point_norm": [
+        0.984745,
+        0.016953
+      ],
+      "pred_point_px": 1260.47,
+      "pred_point_py": 13.77,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 3.76,
+      "latency_ms": 410.6
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e2",
+      "platform": "Nemo",
+      "instruction": "Click the sidebar labeled \"file system\".",
+      "box_px": [
+        22,
+        297,
+        139,
+        316
+      ],
+      "screen_size": [
+        1280,
+        812
+      ],
+      "point_norm": [
+        0.016813,
+        0.229437
+      ],
+      "pred_point_px": 21.52,
+      "pred_point_py": 186.3,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 133.89,
+      "latency_ms": 404.9
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e3",
+      "platform": "Nemo",
+      "instruction": "Click the menu labeled \"Book marks\".",
+      "box_px": [
+        155,
+        31,
+        233,
+        55
+      ],
+      "screen_size": [
+        1280,
+        812
+      ],
+      "point_norm": [
+        0.171755,
+        0.028406
+      ],
+      "pred_point_px": 219.85,
+      "pred_point_py": 23.07,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 32.64,
+      "latency_ms": 417.4
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e4",
+      "platform": "Nemo",
+      "instruction": "Click the information display labeled \"Documents\".",
+      "box_px": [
+        580,
+        3,
+        707,
+        29
+      ],
+      "screen_size": [
+        1280,
+        812
+      ],
+      "point_norm": [
+        0.516455,
+        0.022633
+      ],
+      "pred_point_px": 661.06,
+      "pred_point_py": 18.38,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 17.72,
+      "latency_ms": 405.6
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e5",
+      "platform": "Nemo",
+      "instruction": "Click the sidebar labeled \"network\".",
+      "box_px": [
+        22,
+        384,
+        132,
+        407
+      ],
+      "screen_size": [
+        1280,
+        812
+      ],
+      "point_norm": [
+        0.075444,
+        0.472592
+      ],
+      "pred_point_px": 96.57,
+      "pred_point_py": 383.74,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 22.83,
+      "latency_ms": 409.0
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e6",
+      "platform": "Nemo",
+      "instruction": "Click the button labeled \"search\".",
+      "box_px": [
+        1140,
+        59,
+        1171,
+        90
+      ],
+      "screen_size": [
+        1280,
+        812
+      ],
+      "point_norm": [
+        0.921192,
+        0.079818
+      ],
+      "pred_point_px": 1179.13,
+      "pred_point_py": 64.81,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 25.53,
+      "latency_ms": 410.1
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e7",
+      "platform": "Nemo",
+      "instruction": "Click the sidebar labeled \"devices\".",
+      "box_px": [
+        4,
+        339,
+        94,
+        358
+      ],
+      "screen_size": [
+        1280,
+        812
+      ],
+      "point_norm": [
+        0.075215,
+        0.426852
+      ],
+      "pred_point_px": 96.28,
+      "pred_point_py": 346.6,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 47.31,
+      "latency_ms": 411.1
+    },
+    {
+      "id": "groundcua_Nemo_137f2119fce8e0c1-e8",
+      "platform": "Nemo",
+      "instruction": "Click the menu labeled \"Documents\".",
+      "box_px": [
+        230,
+        57,
+        335,
+        90
+      ],
+      "screen_size": [
+        1280,
+        812
+      ],
+      "point_norm": [
+        0.076028,
+        0.12222
+      ],
+      "pred_point_px": 97.32,
+      "pred_point_py": 99.24,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 186.97,
+      "latency_ms": 408.8
+    },
+    {
+      "id": "groundcua_Nemo_27f5ab881c5714e0-e1",
+      "platform": "Nemo",
+      "instruction": "Click the menu labeled \"help\".",
+      "box_px": [
+        241,
+        31,
+        280,
+        50
+      ],
+      "screen_size": [
+        1280,
+        540
+      ],
+      "point_norm": [
+        0.192794,
+        0.073757
+      ],
+      "pred_point_px": 246.78,
+      "pred_point_py": 39.83,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 13.74,
+      "latency_ms": 402.6
+    },
+    {
+      "id": "groundcua_Nemo_27f5ab881c5714e0-e2",
+      "platform": "Nemo",
+      "instruction": "Click the navigation labeled \"videos\".",
+      "box_px": [
+        1,
+        222,
+        152,
+        241
+      ],
+      "screen_size": [
+        1280,
+        540
+      ],
+      "point_norm": [
+        0.038798,
+        0.404175
+      ],
+      "pred_point_px": 49.66,
+      "pred_point_py": 218.25,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 29.93,
+      "latency_ms": 402.1
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e1",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"You can add notes for yourself in this chat. If your account has any linke\".",
+      "box_px": [
+        518,
+        229,
+        890,
+        248
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.428467,
+        0.33913
+      ],
+      "pred_point_px": 548.44,
+      "pred_point_py": 244.17,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 155.67,
+      "latency_ms": 420.2
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e2",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"Mute always\".",
+      "box_px": [
+        893,
+        229,
+        978,
+        250
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.895841,
+        0.287949
+      ],
+      "pred_point_px": 1146.68,
+      "pred_point_py": 207.32,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 213.61,
+      "latency_ms": 417.2
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e3",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"Pin message\".",
+      "box_px": [
+        1108,
+        426,
+        1188,
+        446
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.869706,
+        0.600193
+      ],
+      "pred_point_px": 1113.22,
+      "pred_point_py": 432.14,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 34.99,
+      "latency_ms": 424.0
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e4",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"3:33pm\".",
+      "box_px": [
+        1189,
+        430,
+        1233,
+        446
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.926581,
+        0.600756
+      ],
+      "pred_point_px": 1186.02,
+      "pred_point_py": 432.54,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 25.57,
+      "latency_ms": 431.1
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e5",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"Sticker message\".",
+      "box_px": [
+        132,
+        158,
+        254,
+        175
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.129569,
+        0.233085
+      ],
+      "pred_point_px": 165.85,
+      "pred_point_py": 167.82,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 27.18,
+      "latency_ms": 414.6
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e6",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"seen\".",
+      "box_px": [
+        1233,
+        425,
+        1253,
+        445
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.985064,
+        0.556036
+      ],
+      "pred_point_px": 1260.88,
+      "pred_point_py": 400.35,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 39.0,
+      "latency_ms": 414.7
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e7",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"sticker\".",
+      "box_px": [
+        1092,
+        471,
+        1249,
+        622
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.10322,
+        0.241438
+      ],
+      "pred_point_px": 132.12,
+      "pred_point_py": 173.84,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 1103.23,
+      "latency_ms": 419.9
+    },
+    {
+      "id": "groundcua_Signal_020a2a199314689c-e8",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"icon\".",
+      "box_px": [
+        83,
+        141,
+        126,
+        188
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.016007,
+        0.019081
+      ],
+      "pred_point_px": 20.49,
+      "pred_point_py": 13.74,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 172.59,
+      "latency_ms": 424.9
+    },
+    {
+      "id": "groundcua_Signal_03ec019499ebc520-e1",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"close\".",
+      "box_px": [
+        1253,
+        1,
+        1274,
+        10
+      ],
+      "screen_size": [
+        1280,
+        688
+      ],
+      "point_norm": [
+        0.985426,
+        0.01564
+      ],
+      "pred_point_px": 1261.35,
+      "pred_point_py": 10.76,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 5.68,
+      "latency_ms": 403.9
+    },
+    {
+      "id": "groundcua_Signal_03ec019499ebc520-e2",
+      "platform": "Signal",
+      "instruction": "Click the others labeled \"more\".",
+      "box_px": [
+        231,
+        39,
+        252,
+        56
+      ],
+      "screen_size": [
+        1280,
+        688
+      ],
+      "point_norm": [
+        0.184962,
+        0.089015
+      ],
+      "pred_point_px": 236.75,
+      "pred_point_py": 61.24,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 14.54,
+      "latency_ms": 414.4
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e1",
+      "platform": "VSCode",
+      "instruction": "Click the menu labeled \"timeline\".",
+      "box_px": [
+        33,
+        93,
+        127,
+        104
+      ],
+      "screen_size": [
+        1280,
+        687
+      ],
+      "point_norm": [
+        0.017627,
+        0.142905
+      ],
+      "pred_point_px": 22.56,
+      "pred_point_py": 98.18,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 57.44,
+      "latency_ms": 407.1
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e2",
+      "platform": "VSCode",
+      "instruction": "Click the sidebar labeled \"run and debug\".",
+      "box_px": [
+        4,
+        125,
+        26,
+        147
+      ],
+      "screen_size": [
+        1280,
+        687
+      ],
+      "point_norm": [
+        0.15669,
+        0.033925
+      ],
+      "pred_point_px": 200.56,
+      "pred_point_py": 23.31,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 217.1,
+      "latency_ms": 406.4
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e3",
+      "platform": "VSCode",
+      "instruction": "Click the menu labeled \"selection\".",
+      "box_px": [
+        74,
+        5,
+        116,
+        17
+      ],
+      "screen_size": [
+        1280,
+        687
+      ],
+      "point_norm": [
+        0.07116,
+        0.037369
+      ],
+      "pred_point_px": 91.08,
+      "pred_point_py": 25.67,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 15.19,
+      "latency_ms": 402.0
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e4",
+      "platform": "VSCode",
+      "instruction": "Click the navigation labeled \"cursor\".",
+      "box_px": [
+        399,
+        144,
+        449,
+        163
+      ],
+      "screen_size": [
+        1280,
+        687
+      ],
+      "point_norm": [
+        0.327647,
+        0.231166
+      ],
+      "pred_point_px": 419.39,
+      "pred_point_py": 158.81,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 7.03,
+      "latency_ms": 406.3
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e5",
+      "platform": "VSCode",
+      "instruction": "Click the sidebar labeled \"testing\".",
+      "box_px": [
+        4,
+        189,
+        27,
+        212
+      ],
+      "screen_size": [
+        1280,
+        687
+      ],
+      "point_norm": [
+        0.016079,
+        0.976491
+      ],
+      "pred_point_px": 20.58,
+      "pred_point_py": 670.85,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 470.38,
+      "latency_ms": 408.5
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e6",
+      "platform": "VSCode",
+      "instruction": "Click the sidebar labeled \"extensions\".",
+      "box_px": [
+        7,
+        156,
+        31,
+        179
+      ],
+      "screen_size": [
+        1280,
+        687
+      ],
+      "point_norm": [
+        0.015246,
+        0.924138
+      ],
+      "pred_point_px": 19.51,
+      "pred_point_py": 634.88,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 467.38,
+      "latency_ms": 409.8
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e7",
+      "platform": "VSCode",
+      "instruction": "Click the information display labeled \"explorer\".",
+      "box_px": [
+        40,
+        29,
+        95,
+        42
+      ],
+      "screen_size": [
+        1280,
+        687
+      ],
+      "point_norm": [
+        0.04199,
+        0.07854
+      ],
+      "pred_point_px": 53.75,
+      "pred_point_py": 53.96,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 23.02,
+      "latency_ms": 405.8
+    },
+    {
+      "id": "groundcua_VSCode_0e090241ffcbd814-e8",
+      "platform": "VSCode",
+      "instruction": "Click the sidebar labeled \"remote window\".",
+      "box_px": [
+        0,
+        672,
+        24,
+        686
+      ],
+      "screen_size": [
+        1280,
+        687
+      ],
+      "point_norm": [
+        0.015417,
+        0.97565
+      ],
+      "pred_point_px": 19.73,
+      "pred_point_py": 670.27,
+      "bbox_hit": true,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 11.66,
+      "latency_ms": 422.3
+    },
+    {
+      "id": "groundcua_VSCode_0e693fcc92c3c9ce-e1",
+      "platform": "VSCode",
+      "instruction": "Click the navigation labeled \"Cursor\".",
+      "box_px": [
+        93,
+        12,
+        125,
+        38
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.079484,
+        0.024098
+      ],
+      "pred_point_px": 101.74,
+      "pred_point_py": 20.05,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 8.79,
+      "latency_ms": 413.0
+    },
+    {
+      "id": "groundcua_VSCode_0e693fcc92c3c9ce-e2",
+      "platform": "VSCode",
+      "instruction": "Click the others labeled \"extensions\".",
+      "box_px": [
+        3,
+        237,
+        39,
+        273
+      ],
+      "screen_size": [
+        1280,
+        832
+      ],
+      "point_norm": [
+        0.017048,
+        0.278901
+      ],
+      "pred_point_px": 21.82,
+      "pred_point_py": 232.05,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": true,
+      "center_err_px": 22.97,
+      "latency_ms": 410.4
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e1",
+      "platform": "draw.io",
+      "instruction": "Click the navigation labeled \"Cursor\".",
+      "box_px": [
+        563,
+        389,
+        595,
+        413
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.452314,
+        0.543046
+      ],
+      "pred_point_px": 578.96,
+      "pred_point_py": 390.99,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 10.01,
+      "latency_ms": 420.5
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e2",
+      "platform": "draw.io",
+      "instruction": "Click the menu labeled \"view\".",
+      "box_px": [
+        11,
+        38,
+        50,
+        63
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.074411,
+        0.026134
+      ],
+      "pred_point_px": 95.25,
+      "pred_point_py": 18.82,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 72.08,
+      "latency_ms": 420.4
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e3",
+      "platform": "draw.io",
+      "instruction": "Click the button labeled \"increase opacity\".",
+      "box_px": [
+        1251,
+        355,
+        1267,
+        365
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.95784,
+        0.50569
+      ],
+      "pred_point_px": 1226.04,
+      "pred_point_py": 364.1,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 33.22,
+      "latency_ms": 425.8
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e4",
+      "platform": "draw.io",
+      "instruction": "Click the button labeled \"triangle\".",
+      "box_px": [
+        48,
+        181,
+        80,
+        212
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.043318,
+        0.2892
+      ],
+      "pred_point_px": 55.45,
+      "pred_point_py": 208.22,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 14.51,
+      "latency_ms": 423.4
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e5",
+      "platform": "draw.io",
+      "instruction": "Click the button labeled \"right align\".",
+      "box_px": [
+        544,
+        314,
+        680,
+        332
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.429223,
+        0.448796
+      ],
+      "pred_point_px": 549.41,
+      "pred_point_py": 323.13,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": false,
+      "center_err_px": 62.59,
+      "latency_ms": 426.0
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e6",
+      "platform": "draw.io",
+      "instruction": "Click the sidebar labeled \"arrows\".",
+      "box_px": [
+        0,
+        535,
+        118,
+        557
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.043453,
+        0.763616
+      ],
+      "pred_point_px": 55.62,
+      "pred_point_py": 549.8,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 5.09,
+      "latency_ms": 417.8
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e7",
+      "platform": "draw.io",
+      "instruction": "Click the sidebar labeled \"advanced\".",
+      "box_px": [
+        0,
+        462,
+        120,
+        488
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.071779,
+        0.710269
+      ],
+      "pred_point_px": 91.88,
+      "pred_point_py": 511.39,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 48.38,
+      "latency_ms": 414.0
+    },
+    {
+      "id": "groundcua_draw.io_0001f206c7d54268-e8",
+      "platform": "draw.io",
+      "instruction": "Click the button labeled \"blue\".",
+      "box_px": [
+        1162,
+        118,
+        1200,
+        142
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.015597,
+        0.236823
+      ],
+      "pred_point_px": 19.96,
+      "pred_point_py": 170.51,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 1161.74,
+      "latency_ms": 414.4
+    },
+    {
+      "id": "groundcua_draw.io_012231834f8f0e4f-e1",
+      "platform": "draw.io",
+      "instruction": "Click the information display labeled \"spacing\".",
+      "box_px": [
+        1127,
+        379,
+        1169,
+        394
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.896356,
+        0.546737
+      ],
+      "pred_point_px": 1147.34,
+      "pred_point_py": 393.65,
+      "bbox_hit": true,
+      "strict_bbox_hit": true,
+      "center_hit": true,
+      "center_err_px": 7.18,
+      "latency_ms": 417.4
+    },
+    {
+      "id": "groundcua_draw.io_012231834f8f0e4f-e2",
+      "platform": "draw.io",
+      "instruction": "Click the navigation labeled \"scroll bar\".",
+      "box_px": [
+        1270,
+        205,
+        1279,
+        395
+      ],
+      "screen_size": [
+        1280,
+        720
+      ],
+      "point_norm": [
+        0.990226,
+        0.601111
+      ],
+      "pred_point_px": 1267.49,
+      "pred_point_py": 432.8,
+      "bbox_hit": false,
+      "strict_bbox_hit": false,
+      "center_hit": false,
+      "center_err_px": 132.98,
+      "latency_ms": 423.0
+    }
+  ],
+  "timestamp": 1797390102.5965385
+}

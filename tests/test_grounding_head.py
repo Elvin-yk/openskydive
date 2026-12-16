@@ -422,3 +422,84 @@ def test_v5_token_cell_matching_with_masked_text():
     assert all(par.grad is not None and torch.isfinite(par.grad).all() for par in head.parameters() if par.requires_grad)
     logits2, _ = head(q, p, (4, 6), text=text, text_mask=None)
     assert torch.isfinite(logits2).all()
+
+def test_multilayer_patch_features_and_head_widths():
+    torch = pytest.importorskip("torch")
+    import grounding_head as gh
+    from types import SimpleNamespace
+
+    ids = torch.tensor([[1, 9, 9, 9, 9, 3, 4]])
+    h0 = torch.zeros(1, ids.numel(), 4)
+    h1 = torch.ones(1, ids.numel(), 4)
+
+    class FakeModel:
+        def __call__(self, **kwargs):
+            return SimpleNamespace(hidden_states=(h0, h1))
+
+    enc = {"input_ids": ids, "image_grid_thw": torch.tensor([[1, 4, 4]]),
+           "pixel_values": torch.zeros(1, 4, 4)}
+    q, patches, shape, text = gh.extract_prompt_features(
+        FakeModel(), enc, image_id=9, merge_size=2, patch_layers=[0, -1]
+    )
+    assert shape == (2, 2) and q.shape == (1, 4) and text.shape == (1, 2, 4)
+    assert patches.shape == (1, 4, 8)
+    assert patches[0, :, :4].eq(0).all() and patches[0, :, 4:].eq(1).all()
+
+    head = gh.make_head("v2", 4, latent=4, heads=2, patch_hidden_size=8)
+    logits, offsets = head(torch.zeros(2, 4), torch.zeros(2, 4, 8), (2, 2))
+    assert logits.shape == (2, 4) and offsets.shape == (2, 4, 2)
+    with pytest.raises(ValueError, match="shape"):
+        head(torch.zeros(2, 4), torch.zeros(2, 4, 8), None)
+
+    import train_grounding_head as train
+
+    features = [{
+        "query": torch.zeros(4),
+        "patches": torch.cat([torch.zeros(4, 4), torch.ones(4, 4)], dim=-1),
+        "patch_layers": [-1, -13],
+        "shape": [2, 2], "box": [.1, .1, .2, .2], "box_px": [1, 1, 2, 2],
+        "screen_size": [10, 10], "id": "x", "image": "x.jpg",
+    }, {
+        "query": torch.zeros(4),
+        "patches": torch.cat([torch.zeros(4, 4), torch.ones(4, 4)], dim=-1),
+        "patch_layers": [-1, -13],
+        "shape": [2, 2], "box": [.1, .1, .2, .2], "box_px": [1, 1, 2, 2],
+        "screen_size": [10, 10], "id": "y", "image": "y.jpg",
+    }]
+    both, layers_both = train._apply_patch_selection(features, [-1, -13])
+    assert layers_both == [-1, -13] and both[0]["patches"].size(-1) == 8
+    selected, layers = train._apply_patch_selection(features, [-13])
+    assert layers == [-13] and selected[0]["patches"].size(-1) == 4
+    assert selected[0]["patches"].eq(1).all()
+
+def test_grounding_head_ensemble_matches_probability_weighted_heads():
+    torch = pytest.importorskip("torch")
+    import grounding_head as gh
+
+    torch.manual_seed(0)
+    h1 = gh.make_head("v2", 8, latent=4, heads=2)
+    h2 = gh.make_head("v2", 8, latent=4, heads=2)
+    for p in list(h1.parameters()) + list(h2.parameters()):
+        p.data.normal_(0, 0.1)
+    ens = gh.GroundingHeadEnsemble([(h1, [-1]), (h2, [-13])], [-1, -13], 8)
+    ens.eval()
+    q = torch.randn(2, 8)
+    p1 = torch.randn(2, 24, 8)
+    p2 = torch.randn(2, 24, 8)
+    patches = torch.cat([p1, p2], dim=-1)
+    with torch.no_grad():
+        logits, offsets = ens(q, patches, (4, 6))
+        l1, o1 = h1(q, p1, (4, 6))
+        l2, o2 = h2(q, p2, (4, 6))
+        pr1, pr2 = torch.softmax(l1, -1), torch.softmax(l2, -1)
+        want_p = 0.5 * (pr1 + pr2)
+        want_o = (pr1.unsqueeze(-1) * o1 + pr2.unsqueeze(-1) * o2) / (pr1 + pr2).clamp_min(1e-9).unsqueeze(-1)
+        torch.testing.assert_close(logits.exp(), want_p, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(offsets, want_o, atol=1e-5, rtol=1e-5)
+        # concat layers belong to one head
+    h3 = gh.make_head("v2", 8, latent=4, heads=2, patch_hidden_size=16)
+    ens2 = gh.GroundingHeadEnsemble([(h3, [-1, -13])], [-1, -13], 8)
+    out = ens2(q, patches, (4, 6))
+    assert out[0].shape == (2, 24) and out[1].shape == (2, 24, 2)
+    with pytest.raises(ValueError, match="patch width"):
+        ens(q, p1, (4, 6))

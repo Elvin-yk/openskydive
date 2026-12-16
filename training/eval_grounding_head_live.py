@@ -26,7 +26,14 @@ from openskydive.omni_images import configure_image_pixels, omni_image_token_id 
 
 try:
     import torch
-    from grounding_head import decode, extract_prompt_features, make_head, point_hit, prepare_grounding_backbone
+    from grounding_head import (
+        build_ensemble_from_checkpoints,
+        decode,
+        extract_prompt_features,
+        make_head,
+        point_hit,
+        prepare_grounding_backbone,
+    )
     from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
 except Exception as _exc:  # noqa: BLE001
     torch = None  # type: ignore[assignment]
@@ -44,7 +51,7 @@ def pct(vals: list[float], p: float) -> float:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--head", required=True, help="Checkpoint saved by train_grounding_head.py")
+    parser.add_argument("--head", required=True, help="Checkpoint path or comma-separated checkpoints for ensemble")
     parser.add_argument("--data", required=True)
     parser.add_argument("--eval-file", required=True)
     parser.add_argument("--model", default="", help="Override backbone model from checkpoint")
@@ -66,16 +73,26 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--out must differ from the checkpoint and input file")
     if not records:
         parser.error("no evaluation records")
-    ckpt = torch.load(args.head, map_location="cpu", weights_only=True)
-    model_path = args.model or ckpt.get("model", "training/cache/Qwen2.5-Omni-3B")
-    max_pixels = args.image_max_pixels or int(ckpt.get("image_max_pixels", 262144))
+    head_paths = [part.strip() for part in str(args.head).split(",") if part.strip()]
+    if not head_paths:
+        parser.error("--head cannot be empty")
+    ckpts = [torch.load(path, map_location="cpu", weights_only=True) for path in head_paths]
+    first_ckpt = ckpts[0]
+    model_path = args.model or first_ckpt.get("model", "training/cache/Qwen2.5-Omni-3B")
+    max_pixels = args.image_max_pixels or int(first_ckpt.get("image_max_pixels", 262144))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    head = make_head(
-        str(ckpt.get("arch", "v1")), int(ckpt["hidden_size"]), latent=int(ckpt.get("latent", 128)),
-        heads=int(ckpt.get("heads", 4)), dropout=float(ckpt.get("dropout", 0.0)),
-    ).to(device)
-    head.load_state_dict(ckpt["state_dict"])
-    head.eval()
+    if len(ckpts) == 1:
+        head = make_head(
+            str(first_ckpt.get("arch", "v1")), int(first_ckpt["hidden_size"]),
+            latent=int(first_ckpt.get("latent", 128)), heads=int(first_ckpt.get("heads", 4)),
+            dropout=float(first_ckpt.get("dropout", 0.0)),
+            patch_hidden_size=first_ckpt.get("patch_hidden_size"),
+        ).to(device)
+        head.load_state_dict(first_ckpt["state_dict"])
+        head.eval()
+        patch_layers = first_ckpt.get("patch_layers")
+    else:
+        head, patch_layers, _ = build_ensemble_from_checkpoints(ckpts, device=device)
     processor = Qwen2_5OmniProcessor.from_pretrained(model_path)
     configure_image_pixels(processor, int(max_pixels))
     thinker = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
@@ -100,9 +117,12 @@ def main(argv: list[str] | None = None) -> int:
                 enc[k] = v.to(torch.bfloat16)
         with torch.inference_mode():
             query, patches, shape, text = extract_prompt_features(
-                model, enc, image_id=image_id, merge_size=merge_size
+                model, enc, image_id=image_id, merge_size=merge_size,
+                patch_layers=patch_layers,
             )
-            head_kwargs = {"text": text.to(torch.float32)} if hasattr(head, "text_mix") else {}
+            head_kwargs = {"text": text.to(torch.float32)} if (
+                hasattr(head, "text_mix") or hasattr(head, "head_layers")
+            ) else {}
             logits, offsets = head(query.to(torch.float32), patches.to(torch.float32), shape, **head_kwargs)
             # Complete GPU work before stopping the timer. A click needs CPU coordinates.
             point = decode(logits, offsets, shape)[0].cpu()

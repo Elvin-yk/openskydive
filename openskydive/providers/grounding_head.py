@@ -45,6 +45,7 @@ class GroundingHeadProvider(Provider):
         self._device: Any = None
         self._merge_size: int = 2
         self._image_id: int = 151655
+        self._patch_layers: list[int] | None = None
 
     def _load(self) -> None:
         if self._loaded:
@@ -58,16 +59,21 @@ class GroundingHeadProvider(Provider):
                 f"grounding-head provider requires torch/transformers: {exc}",
                 hint="Run inside the training environment or install torch + transformers + peft.",
             ) from exc
-        head_path = Path(self.head_path)
-        if not head_path.exists():
-            raise ProviderError(f"grounding head checkpoint not found: {head_path}")
-        ckpt = torch.load(head_path, map_location="cpu", weights_only=True)
+        head_paths = [Path(part.strip()) for part in str(self.head_path).split(",") if part.strip()]
+        if not head_paths:
+            raise ProviderError("grounding head checkpoint path is empty")
+        for head_path in head_paths:
+            if not head_path.exists():
+                raise ProviderError(f"grounding head checkpoint not found: {head_path}")
+        ckpts = [torch.load(path, map_location="cpu", weights_only=True) for path in head_paths]
+        ckpt = ckpts[0]
         self._torch = torch
         self._device = torch.device(self.device_name if torch.cuda.is_available() else "cpu")
+        max_pixels = int(self.image_max_pixels if self.image_max_pixels is not None
+                         else ckpt.get("image_max_pixels", 262144))
+        self.image_max_pixels = max_pixels
         self._processor = Qwen2_5OmniProcessor.from_pretrained(self.model_path)
-        if self.image_max_pixels is None:
-            self.image_max_pixels = int(ckpt.get("image_max_pixels", 262144))
-        configure_image_pixels(self._processor, self.image_max_pixels)
+        configure_image_pixels(self._processor, max_pixels)
         thinker = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
             self.model_path,
             torch_dtype=torch.bfloat16,
@@ -77,15 +83,21 @@ class GroundingHeadProvider(Provider):
         # locate() always builds a text and screenshot prompt.
         self._model = prepare_grounding_backbone(thinker, include_audio=False).to(self._device)
         del thinker
-        self._head = make_head(
-            str(ckpt.get("arch", "v1")),
-            int(ckpt["hidden_size"]),
-            latent=int(ckpt.get("latent", 128)),
-            heads=int(ckpt.get("heads", 4)),
-            dropout=float(ckpt.get("dropout", 0.0)),
-        ).to(self._device)
-        self._head.load_state_dict(ckpt["state_dict"])
-        self._head.eval()
+        if len(ckpts) == 1:
+            self._head = make_head(
+                str(ckpt.get("arch", "v1")),
+                int(ckpt["hidden_size"]),
+                latent=int(ckpt.get("latent", 128)),
+                heads=int(ckpt.get("heads", 4)),
+                dropout=float(ckpt.get("dropout", 0.0)),
+                patch_hidden_size=ckpt.get("patch_hidden_size"),
+            ).to(self._device)
+            self._head.load_state_dict(ckpt["state_dict"])
+            self._head.eval()
+            self._patch_layers = ckpt.get("patch_layers")
+        else:
+            from ..grounding_head import build_ensemble_from_checkpoints
+            self._head, self._patch_layers, _ = build_ensemble_from_checkpoints(ckpts, device=self._device)
         self._merge_size = int(self._model.config.vision_config.spatial_merge_size)
         self._image_id = omni_image_token_id(self._processor, self._model.config)
         self._loaded = True
@@ -119,9 +131,12 @@ class GroundingHeadProvider(Provider):
                 enc[k] = v.to(torch.bfloat16)
         with torch.inference_mode():
             query, patches, shape, text = extract_prompt_features(
-                self._model, enc, image_id=self._image_id, merge_size=self._merge_size
+                self._model, enc, image_id=self._image_id, merge_size=self._merge_size,
+                patch_layers=getattr(self, "_patch_layers", None),
             )
-            head_kwargs = {"text": text.to(torch.float32)} if hasattr(self._head, "text_mix") else {}
+            head_kwargs = {"text": text.to(torch.float32)} if (
+                hasattr(self._head, "text_mix") or hasattr(self._head, "head_layers")
+            ) else {}
             logits, offsets = self._head(query.to(torch.float32), patches.to(torch.float32), shape, **head_kwargs)
             point = decode(logits, offsets, shape)[0]
         tokens = int(enc["input_ids"].size(1))

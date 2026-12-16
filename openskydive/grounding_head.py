@@ -106,10 +106,16 @@ def prepare_grounding_backbone(thinker: Any, *, include_audio: bool = True) -> A
     return core.eval()
 
 
-def _prompt_forward(base: Any, **kwargs: Any) -> tuple[Any, torch.Tensor]:
+def _prompt_forward(base: Any, *, return_hidden_states: bool = False, **kwargs: Any) -> tuple[Any, torch.Tensor]:
     direct = isinstance(getattr(base, "lm_head", None), nn.Identity)
-    out = base(**kwargs, return_dict=True, output_hidden_states=not direct)
-    return out, out.logits if direct else out.hidden_states[-1]
+    want_hidden = bool(return_hidden_states or not direct)
+    out = base(**kwargs, return_dict=True, output_hidden_states=want_hidden)
+    hidden_states = getattr(out, "hidden_states", None)
+    if hidden_states:
+        hidden = hidden_states[-1]
+    else:
+        hidden = out.logits
+    return out, hidden
 
 
 def extract_prompt_features(
@@ -122,14 +128,22 @@ def extract_prompt_features(
     use_prefix_cache: bool = True,
     image_key: str | None = None,
     prefix_state: dict[str, Any] | None = None,
+    patch_layers: list[int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, tuple[int, int], torch.Tensor]:
     """Extract the query, current-frame patches, grid shape and instruction tokens.
 
     Only split the prompt when a caller supplies a reusable state and frame
     identity. The key must identify the processed image. Check the actual
     prefix tokens too, since the same frame can have a different system prompt.
+
+    ``patch_layers`` selects which hidden-state layers to concatenate into the
+    visual patch features (e.g. ``[-1, -13]`` for last + 2/3-depth features).
+    The default is the last layer only, preserving existing checkpoints.
     """
     base = _vision_core(thinker)
+    layers = [int(v) for v in patch_layers] if patch_layers else [-1]
+    if not layers:
+        raise ValueError("patch_layers must not be empty")
     ids = enc["input_ids"]
     grid = enc.get("image_grid_thw")
     mask = enc.get("attention_mask")
@@ -138,9 +152,41 @@ def extract_prompt_features(
     if grid is None or enc.get("pixel_values") is None:
         raise ValueError("grounding features require a screenshot and its grid")
 
+    def _select_patches(hidden_states: Any, hidden: torch.Tensor, indexes: torch.Tensor,
+                        rows: int, cols: int) -> torch.Tensor | None:
+        if layers == [-1]:
+            return hidden.index_select(1, indexes[-rows * cols:])
+        if hidden_states is None:
+            return None
+        parts = []
+        for layer in layers:
+            try:
+                layer_hidden = hidden_states[layer]
+            except (IndexError, TypeError):
+                return None
+            parts.append(layer_hidden.index_select(1, indexes[-rows * cols:]))
+        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
+
     def full():
-        _, hidden = _prompt_forward(base, **enc, use_cache=False)
+        out, hidden = _prompt_forward(
+            base, return_hidden_states=(layers != [-1]), **enc, use_cache=False
+        )
         query, patches, shape = current_frame(hidden, ids, grid, image_id, merge_size)
+        if layers != [-1]:
+            hidden_states = getattr(out, "hidden_states", None)
+            if hidden_states is None:
+                raise ValueError("backbone did not return hidden states for multilayer patches")
+            parts = []
+            for layer in layers:
+                try:
+                    layer_hidden = hidden_states[layer]
+                except (IndexError, TypeError) as exc:
+                    raise ValueError(f"hidden layer {layer} out of range") from exc
+                _, layer_patches, layer_shape = current_frame(layer_hidden, ids, grid, image_id, merge_size)
+                if layer_shape != shape:
+                    raise ValueError("patch layers returned different grid shapes")
+                parts.append(layer_patches)
+            patches = parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
         text = post_image_tokens(hidden, ids, image_id, max_tokens=int(text_max_tokens))
         return query, patches, shape, text
 
@@ -156,8 +202,9 @@ def extract_prompt_features(
     if frames != 1 or min(height, width) <= 0 or height % merge_size or width % merge_size:
         return full()
     shape = height // merge_size, width // merge_size
+    rows, cols = shape
     indexes = torch.where(ids[0] == image_id)[0]
-    if indexes.numel() != shape[0] * shape[1]:
+    if indexes.numel() != rows * cols:
         raise ValueError("image placeholder count disagrees with processor grid")
     prefix_len = int(indexes[-1]) + 1
     if prefix_len >= ids.size(1):
@@ -166,14 +213,14 @@ def extract_prompt_features(
     mask = torch.ones_like(ids) if mask is None else mask
     positions, _ = base.get_rope_index(ids, grid, None, mask, False, None, None)
     prefix_ids = ids[:, :prefix_len]
-    key = (id(base), str(image_key), shape, ids.device)
+    key = (id(base), str(image_key), shape, ids.device, tuple(layers))
     entry = prefix_state.get("entry")
     if entry is None or entry.get("key") != key or not torch.equal(entry["ids"], prefix_ids):
         prefix_state.clear()
         prefix, hidden = _prompt_forward(
-            base, input_ids=prefix_ids, attention_mask=mask[:, :prefix_len],
-            position_ids=positions[:, :, :prefix_len], pixel_values=enc["pixel_values"],
-            image_grid_thw=grid, use_cache=True,
+            base, return_hidden_states=(layers != [-1]), input_ids=prefix_ids,
+            attention_mask=mask[:, :prefix_len], position_ids=positions[:, :, :prefix_len],
+            pixel_values=enc["pixel_values"], image_grid_thw=grid, use_cache=True,
         )
         # Both cache APIs occur within Transformers 5.x. Follow the actual
         # return field so the older decoder never silently drops the prefix.
@@ -181,8 +228,11 @@ def extract_prompt_features(
         cache = getattr(prefix, arg, None)
         if cache is None:
             return full()
+        patches = _select_patches(getattr(prefix, "hidden_states", None), hidden, indexes, rows, cols)
+        if patches is None:
+            return full()
         entry = {
-            "key": key, "ids": prefix_ids.clone(), "patches": hidden.index_select(1, indexes),
+            "key": key, "ids": prefix_ids.clone(), "patches": patches,
             "cache": cache, "arg": arg,
         }
         prefix_state["entry"] = entry
@@ -197,7 +247,6 @@ def extract_prompt_features(
     )
     text = hidden[:, -int(text_max_tokens):] if text_max_tokens else hidden
     return hidden[:, -1], entry["patches"], shape, text
-
 
 def cells(rows: int, cols: int, device: torch.device) -> torch.Tensor:
     y, x = torch.meshgrid(
@@ -231,15 +280,17 @@ def box_targets(boxes: torch.Tensor, shape: tuple[int, int]) -> tuple[torch.Tens
 class GroundingHead(nn.Module):
     """Query/key region classifier with per-cell continuous intra-cell offset."""
 
-    def __init__(self, hidden_size: int, latent: int = 128, dropout: float = 0.0):
+    def __init__(self, hidden_size: int, latent: int = 128, dropout: float = 0.0,
+                 patch_hidden_size: int | None = None):
         super().__init__()
+        patch_dim = int(patch_hidden_size or hidden_size)
         self.query = nn.Sequential(
             nn.LayerNorm(hidden_size),
             nn.Linear(hidden_size, latent, bias=False),
         )
         self.key = nn.Sequential(
-            nn.LayerNorm(hidden_size),
-            nn.Linear(hidden_size, latent, bias=False),
+            nn.LayerNorm(patch_dim),
+            nn.Linear(patch_dim, latent, bias=False),
         )
         self.local = nn.Sequential(
             nn.Linear(2 * latent, latent),
@@ -280,17 +331,19 @@ class GroundingHeadV2(nn.Module):
     key, query, and cell position.
     """
 
-    def __init__(self, hidden_size: int, latent: int = 128, heads: int = 4, dropout: float = 0.0):
+    def __init__(self, hidden_size: int, latent: int = 128, heads: int = 4, dropout: float = 0.0,
+                 patch_hidden_size: int | None = None):
         super().__init__()
         self.heads = max(1, int(heads))
         self.latent = int(latent)
+        patch_dim = int(patch_hidden_size or hidden_size)
         self.query = nn.Sequential(
             nn.LayerNorm(hidden_size),
             nn.Linear(hidden_size, self.heads * self.latent, bias=False),
         )
         self.key = nn.Sequential(
-            nn.LayerNorm(hidden_size),
-            nn.Linear(hidden_size, self.heads * self.latent, bias=False),
+            nn.LayerNorm(patch_dim),
+            nn.Linear(patch_dim, self.heads * self.latent, bias=False),
         )
         self.pos = nn.Sequential(
             nn.Linear(2, self.latent),
@@ -341,11 +394,13 @@ class GroundingHeadV3(nn.Module):
     groupings) instead of scoring each merged patch independently.
     """
 
-    def __init__(self, hidden_size: int, latent: int = 128, heads: int = 8, dropout: float = 0.0):
+    def __init__(self, hidden_size: int, latent: int = 128, heads: int = 8, dropout: float = 0.0,
+                 patch_hidden_size: int | None = None):
         super().__init__()
         self.heads = max(1, int(heads))
         self.latent = int(latent)
         width = self.heads * self.latent
+        patch_dim = int(patch_hidden_size or hidden_size)
         self.query = nn.Sequential(
             nn.LayerNorm(hidden_size),
             nn.Linear(hidden_size, width),
@@ -354,8 +409,8 @@ class GroundingHeadV3(nn.Module):
             nn.Linear(width, width, bias=False),
         )
         self.key = nn.Sequential(
-            nn.LayerNorm(hidden_size),
-            nn.Linear(hidden_size, width),
+            nn.LayerNorm(patch_dim),
+            nn.Linear(patch_dim, width),
             nn.GELU(),
             nn.Dropout(dropout),
             nn.Linear(width, width, bias=False),
@@ -418,11 +473,13 @@ class GroundingHeadV4(nn.Module):
     tokens are provided it falls back to V3 behaviour.
     """
 
-    def __init__(self, hidden_size: int, latent: int = 128, heads: int = 8, dropout: float = 0.0):
+    def __init__(self, hidden_size: int, latent: int = 128, heads: int = 8, dropout: float = 0.0,
+                 patch_hidden_size: int | None = None):
         super().__init__()
         self.heads = max(1, int(heads))
         self.latent = int(latent)
         width = self.heads * self.latent
+        patch_dim = int(patch_hidden_size or hidden_size)
         self.query = nn.Sequential(
             nn.LayerNorm(hidden_size),
             nn.Linear(hidden_size, width),
@@ -444,8 +501,8 @@ class GroundingHeadV4(nn.Module):
             nn.Linear(width, width, bias=False),
         )
         self.key = nn.Sequential(
-            nn.LayerNorm(hidden_size),
-            nn.Linear(hidden_size, width),
+            nn.LayerNorm(patch_dim),
+            nn.Linear(patch_dim, width),
             nn.GELU(),
             nn.Dropout(dropout),
             nn.Linear(width, width, bias=False),
@@ -578,18 +635,131 @@ class GroundingHeadV5(GroundingHeadV4):
         return logits, offsets
 
 
-def make_head(arch: str, hidden_size: int, latent: int = 128, heads: int = 4, dropout: float = 0.0) -> nn.Module:
+class GroundingHeadEnsemble(nn.Module):
+    """Equal-weight probability ensemble over heads sharing one backbone forward.
+
+    Args:
+        heads_with_layers: list of ``(head, patch_layers)`` where each head's
+            input patches are the concatenation of the hidden layers named in
+            its layer list (in that order).
+        union_layers: ordered list of hidden layers provided in the incoming
+            concatenated patch tensor (one ``hidden_size`` block per layer).
+        hidden_size: query / text hidden size (also each layer block width).
+    """
+
+    def __init__(self, heads_with_layers: list[tuple[nn.Module, list[int]]],
+                 union_layers: list[int], hidden_size: int):
+        super().__init__()
+        if not heads_with_layers:
+            raise ValueError("ensemble requires at least one head")
+        self.heads = nn.ModuleList([head for head, _ in heads_with_layers])
+        self.head_layers = [[int(v) for v in layers] for _, layers in heads_with_layers]
+        self.union_layers = [int(v) for v in union_layers]
+        if len(set(self.union_layers)) != len(self.union_layers):
+            raise ValueError("union_layers contains duplicates")
+        for layers in self.head_layers:
+            if not layers or any(layer not in self.union_layers for layer in layers):
+                raise ValueError(f"head layers {layers} are not a subset of union layers {self.union_layers}")
+        self.block = int(hidden_size)
+
+    def forward(
+        self,
+        query: torch.Tensor,
+        patches: torch.Tensor,
+        shape: tuple[int, int] | None = None,
+        *,
+        text: torch.Tensor | None = None,
+        text_mask: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if shape is None:
+            raise ValueError("GroundingHeadEnsemble requires the visual grid shape")
+        expected = self.block * len(self.union_layers)
+        if patches.size(-1) != expected:
+            raise ValueError(f"expected concatenated patch width {expected}, got {patches.size(-1)}")
+        blocks = {
+            layer: patches[..., idx * self.block:(idx + 1) * self.block]
+            for idx, layer in enumerate(self.union_layers)
+        }
+        total_probs = None
+        weighted_offsets = None
+        for head, layers in zip(self.heads, self.head_layers):
+            parts = [blocks[layer] for layer in layers]
+            head_patches = parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
+            logits, offsets = head(query, head_patches, shape, text=text, text_mask=text_mask)
+            probs = logits.float().softmax(-1)
+            term = probs.unsqueeze(-1) * offsets.float()
+            total_probs = probs if total_probs is None else total_probs + probs
+            weighted_offsets = term if weighted_offsets is None else weighted_offsets + term
+        count = max(1, len(self.heads))
+        mean_probs = total_probs / count
+        offsets = weighted_offsets / total_probs.clamp_min(1e-9).unsqueeze(-1)
+        return mean_probs.clamp_min(1e-9).log(), offsets
+
+
+def build_ensemble_from_checkpoints(checkpoints: list[dict[str, Any]], device: Any = None):
+    """Construct ``GroundingHeadEnsemble`` from loaded checkpoint dictionaries.
+
+    Returns ``(ensemble, union_layers, first_checkpoint)``.  All checkpoints
+    must share the same hidden size and image pixel budget.
+    """
+    if not checkpoints:
+        raise ValueError("no checkpoints")
+    heads_with_layers = []
+    union_layers: list[int] = []
+    hidden_size = None
+    max_pixels = None
+    for ckpt in checkpoints:
+        hidden = int(ckpt["hidden_size"])
+        if hidden_size is None:
+            hidden_size = hidden
+        elif hidden != hidden_size:
+            raise ValueError("ensemble checkpoints must share hidden_size")
+        layers = [int(v) for v in (ckpt.get("patch_layers") or [-1])]
+        patch_dim = int(ckpt.get("patch_hidden_size") or hidden * len(layers))
+        if patch_dim != hidden * len(layers):
+            raise ValueError("checkpoint patch_hidden_size does not match patch_layers")
+        pixels = int(ckpt.get("image_max_pixels", 262144))
+        if max_pixels is None:
+            max_pixels = pixels
+        elif pixels != max_pixels:
+            raise ValueError("ensemble checkpoints must share image_max_pixels")
+        head = make_head(
+            str(ckpt.get("arch", "v1")), hidden, latent=int(ckpt.get("latent", 128)),
+            heads=int(ckpt.get("heads", 4)), dropout=float(ckpt.get("dropout", 0.0)),
+            patch_hidden_size=patch_dim,
+        )
+        head.load_state_dict(ckpt["state_dict"])
+        head.eval()
+        if device is not None:
+            head.to(device)
+        for layer in layers:
+            if layer not in union_layers:
+                union_layers.append(layer)
+        heads_with_layers.append((head, layers))
+    ensemble = GroundingHeadEnsemble(heads_with_layers, union_layers, int(hidden_size or 0))
+    if device is not None:
+        ensemble.to(device)
+    ensemble.eval()
+    return ensemble, union_layers, checkpoints[0]
+
+
+def make_head(arch: str, hidden_size: int, latent: int = 128, heads: int = 4, dropout: float = 0.0,
+              patch_hidden_size: int | None = None) -> nn.Module:
     if arch == "v5":
-        return GroundingHeadV5(hidden_size, latent=latent, heads=heads, dropout=dropout)
+        return GroundingHeadV5(hidden_size, latent=latent, heads=heads, dropout=dropout,
+                               patch_hidden_size=patch_hidden_size)
     if arch == "v4":
-        return GroundingHeadV4(hidden_size, latent=latent, heads=heads, dropout=dropout)
+        return GroundingHeadV4(hidden_size, latent=latent, heads=heads, dropout=dropout,
+                               patch_hidden_size=patch_hidden_size)
     if arch == "v3":
-        return GroundingHeadV3(hidden_size, latent=latent, heads=heads, dropout=dropout)
+        return GroundingHeadV3(hidden_size, latent=latent, heads=heads, dropout=dropout,
+                               patch_hidden_size=patch_hidden_size)
     if arch == "v2":
-        return GroundingHeadV2(hidden_size, latent=latent, heads=heads, dropout=dropout)
+        return GroundingHeadV2(hidden_size, latent=latent, heads=heads, dropout=dropout,
+                               patch_hidden_size=patch_hidden_size)
     if arch != "v1":
         raise ValueError(f"unsupported grounding head architecture: {arch!r}")
-    return GroundingHead(hidden_size, latent=latent, dropout=dropout)
+    return GroundingHead(hidden_size, latent=latent, dropout=dropout, patch_hidden_size=patch_hidden_size)
 
 
 def spatial_loss(

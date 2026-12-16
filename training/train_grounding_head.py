@@ -171,17 +171,32 @@ def _prepare_records(records: list[dict[str, Any]], split: str) -> list[dict[str
     return valid
 
 
+def _parse_layers(value: str | list[int] | None) -> list[int]:
+    if isinstance(value, (list, tuple)):
+        layers = [int(v) for v in value]
+    else:
+        text = str(value or "").replace(" ", "")
+        layers = [int(part) for part in text.split(",") if part]
+    if not layers:
+        raise ValueError("patch layer list must not be empty")
+    if len(set(layers)) != len(layers):
+        raise ValueError("patch layer list contains duplicates")
+    return layers
+
+
 def _cache_key(records: list[dict[str, Any]], data_dir: Path, model: str, max_pixels: int,
                media: dict[Path, str], *, text_max_tokens: int = 96,
-               use_prefix_cache: bool = True) -> str:
+               use_prefix_cache: bool = True, patch_layers: list[int] | None = None) -> str:
     """Key each split by actual ordered inputs, prompt, labels and extractor settings."""
     digest = hashlib.sha256()
+    layers = _parse_layers(patch_layers if patch_layers is not None else [-1])
 
     def add(value: Any) -> None:
         digest.update(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8") + b"\n")
 
     model_dir = Path(model)
-    add(["omni-last-v2-visual-prefix", SHARD_SIZE, max_pixels, str(model), int(text_max_tokens), bool(use_prefix_cache)])
+    add(["omni-last-v2-visual-prefix", SHARD_SIZE, max_pixels, str(model), int(text_max_tokens),
+         bool(use_prefix_cache), layers])
     if model_dir.is_dir():
         add(str(model_dir.resolve()))
         for path in sorted(model_dir.iterdir()):
@@ -230,6 +245,30 @@ def _read_features(folder: Path, records: list[dict[str, Any]]) -> list[dict[str
     return features
 
 
+def _apply_patch_selection(features: list[dict[str, Any]], select_layers: list[int] | None = None):
+    """Slice concatenated cached multi-layer patches to the requested layer subset."""
+    if not features:
+        return features, _parse_layers(select_layers if select_layers is not None else [-1])
+    hidden_size = int(features[0]["query"].numel()) if torch is not None else 0
+    first_stored = _parse_layers(features[0].get("patch_layers") or [-1])
+    selected = _parse_layers(select_layers) if select_layers else list(first_stored)
+    for row in features:
+        stored = _parse_layers(row.get("patch_layers") or [-1])
+        if any(layer not in stored for layer in selected):
+            raise ValueError(f"requested patch layers {selected} not present in cached layers {stored}")
+        expected_dim = hidden_size * len(stored)
+        if row["patches"].size(-1) != expected_dim:
+            raise ValueError(f"cached patches width {row['patches'].size(-1)} != {expected_dim}")
+        if selected == stored:
+            row["patch_layers"] = stored
+            continue
+        indices = [stored.index(layer) for layer in selected]
+        parts = [row["patches"][:, idx * hidden_size:(idx + 1) * hidden_size] for idx in indices]
+        row["patches"] = parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
+        row["patch_layers"] = list(selected)
+    return features, selected
+
+
 def _feature_dirs(args: argparse.Namespace, splits: dict[str, list[dict[str, Any]]],
                   data_dir: Path, cache_dir: Path) -> dict[str, Path]:
     media: dict[Path, str] = {}
@@ -239,6 +278,7 @@ def _feature_dirs(args: argparse.Namespace, splits: dict[str, list[dict[str, Any
             records, data_dir, args.model, args.image_max_pixels, media,
             text_max_tokens=int(getattr(args, "text_max_tokens", 96)),
             use_prefix_cache=not bool(getattr(args, "no_prefix_cache", False)),
+            patch_layers=_parse_layers(getattr(args, "extract_patch_layers", "-1")),
         )
         for row in records:
             row["_screen_hash"] = media[(data_dir / row["image"]).resolve()]
@@ -255,13 +295,15 @@ def _feature_dirs(args: argparse.Namespace, splits: dict[str, list[dict[str, Any
 
 def _split_features(valid: list[dict[str, Any]], data_dir: Path, features_dir: Path, *, model: Any,
                     processor: Any, device: Any, monitor: ProgressMonitor, split_name: str,
-                    text_max_tokens: int = 96, use_prefix_cache: bool = True) -> None:
+                    text_max_tokens: int = 96, use_prefix_cache: bool = True,
+                    patch_layers: list[int] | None = None) -> None:
     """Extract features for one split into resumable shards."""
     features_dir.mkdir(parents=True, exist_ok=True)
     shard_size = SHARD_SIZE
     total = len(valid)
     merge_size = int(model.config.vision_config.spatial_merge_size)
     image_id = omni_image_token_id(processor, model.config)
+    layers = _parse_layers(patch_layers if patch_layers is not None else [-1])
     prefix_state: dict[str, Any] = {}
     t0 = time.time()
     monitor.update(stage=f"extract:{split_name}", split=split_name, done=0, total=total,
@@ -294,6 +336,7 @@ def _split_features(valid: list[dict[str, Any]], data_dir: Path, features_dir: P
                     use_prefix_cache=bool(use_prefix_cache),
                     image_key=str(data_dir_path / str(rec.get("prev_image") or "")) + "|" + str(rec["image"]),
                     prefix_state=prefix_state,
+                    patch_layers=layers,
                 )
             shard.append(
                 {
@@ -301,6 +344,7 @@ def _split_features(valid: list[dict[str, Any]], data_dir: Path, features_dir: P
                     "query": query[0].detach().to("cpu", dtype=torch.float16),
                     "patches": patches[0].detach().to("cpu", dtype=torch.float16),
                     "text": text_tokens[0].detach().to("cpu", dtype=torch.float16),
+                    "patch_layers": list(layers),
                     "shape": list(shape),
                     "box": rec["_box_norm"],
                     "box_px": rec.get("bbox"),
@@ -466,6 +510,7 @@ def _evaluate_checkpoint(ckpt: dict[str, Any], features: list[dict[str, Any]], d
     head = make_head(
         ckpt.get("arch", "v1"), int(ckpt["hidden_size"]), latent=int(ckpt.get("latent", 128)),
         heads=int(ckpt.get("heads", 4)), dropout=float(ckpt.get("dropout", 0.0)),
+        patch_hidden_size=ckpt.get("patch_hidden_size"),
     ).to(device)
     head.load_state_dict(ckpt["state_dict"])
     return _head_metrics(head, features, device)
@@ -528,6 +573,7 @@ def train_head(args: argparse.Namespace) -> int:
                     device=device, monitor=monitor, split_name=name,
                     text_max_tokens=int(args.text_max_tokens),
                     use_prefix_cache=not args.no_prefix_cache,
+                    patch_layers=_parse_layers(args.extract_patch_layers),
                 )
             del model
             if torch.cuda.is_available():
@@ -539,6 +585,10 @@ def train_head(args: argparse.Namespace) -> int:
         if args.eval_only:
             # No training records, optimizer, checkpoint save, or architecture CLI defaults.
             test_features = _read_features(folders["test"], splits["test"])
+            select = ckpt.get("patch_layers") or (
+                _parse_layers(args.select_patch_layers) if args.select_patch_layers else None
+            )
+            test_features, _ = _apply_patch_selection(test_features, select)
             assert ckpt is not None
             metrics = _evaluate_checkpoint(ckpt, test_features, device)
             report = {
@@ -551,18 +601,24 @@ def train_head(args: argparse.Namespace) -> int:
             log(f"TEST bbox_hit={metrics['bbox_hit']}/{metrics['records']}")
             return 0
         train_features = _read_features(folders["train"], splits["train"])
+        select_layers = _parse_layers(args.select_patch_layers) if args.select_patch_layers else None
+        train_features, selected_layers = _apply_patch_selection(train_features, select_layers)
         train_features, val_features = _val_test_split(train_features, args.val_fraction, args.seed)
         extra_features = []
         if "extra" in splits:
             held_out = {r["_screen_hash"] for r in val_features}
             extra_features = [r for r in _read_features(folders["extra"], splits["extra"])
                               if r["_screen_hash"] not in held_out]
+            extra_features, _ = _apply_patch_selection(extra_features, selected_layers)
             train_features.extend(extra_features)
         hidden_size = int(train_features[0]["query"].numel())
+        patch_hidden_size = hidden_size * len(selected_layers)
         head = make_head(
-            str(args.arch), hidden_size, latent=int(args.latent), heads=int(args.heads), dropout=float(args.dropout)
+            str(args.arch), hidden_size, latent=int(args.latent), heads=int(args.heads), dropout=float(args.dropout),
+            patch_hidden_size=patch_hidden_size,
         ).to(device)
-        log(f"train features={len(train_features)} val={len(val_features)} hidden={hidden_size} latent={args.latent} device={device}")
+        log(f"train features={len(train_features)} val={len(val_features)} hidden={hidden_size} "
+            f"patch_hidden={patch_hidden_size} patch_layers={selected_layers} latent={args.latent} device={device}")
         optimizer = torch.optim.AdamW(head.parameters(), lr=float(args.lr), weight_decay=float(args.weight_decay))
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, int(args.epochs)))
         best_state = None
@@ -634,6 +690,8 @@ def train_head(args: argparse.Namespace) -> int:
                         {
                             "state_dict": best_state,
                             "hidden_size": hidden_size,
+                            "patch_hidden_size": int(patch_hidden_size),
+                            "patch_layers": list(selected_layers),
                             "arch": str(args.arch),
                             "heads": int(args.heads),
                             "latent": int(args.latent),
@@ -651,6 +709,8 @@ def train_head(args: argparse.Namespace) -> int:
                     {
                         "state_dict": best_state,
                         "hidden_size": hidden_size,
+                        "patch_hidden_size": int(patch_hidden_size),
+                        "patch_layers": list(selected_layers),
                         "arch": str(args.arch),
                         "heads": int(args.heads),
                         "latent": int(args.latent),
@@ -678,6 +738,8 @@ def train_head(args: argparse.Namespace) -> int:
             "feature_keys": {name: path.name for name, path in folders.items()},
             "val_records": len(val_features),
             "hidden_size": hidden_size,
+            "patch_hidden_size": int(patch_hidden_size),
+            "patch_layers": list(selected_layers),
             "arch": str(args.arch),
             "heads": int(args.heads),
             "latent": int(args.latent),
@@ -688,6 +750,7 @@ def train_head(args: argparse.Namespace) -> int:
         }
         if "test" in splits:
             test_features = _read_features(folders["test"], splits["test"])
+            test_features, _ = _apply_patch_selection(test_features, selected_layers)
             monitor.update(stage="eval:test", done_flag=False, heartbeat_at=time.time())
             test_metrics = _head_metrics(head, test_features, device)
             results["test"] = test_metrics
@@ -720,6 +783,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image-max-pixels", type=int, help="Pixel budget (default: checkpoint value or 262144)")
     parser.add_argument("--arch", choices=["v1", "v2", "v3", "v4", "v5"], default="v1")
     parser.add_argument("--text-max-tokens", type=int, default=96, help="Post-image prompt token states stored per sample")
+    parser.add_argument("--extract-patch-layers", default="-1", help="Comma-separated hidden-state indices to cache/concatenate")
+    parser.add_argument("--select-patch-layers", default="", help="Comma-separated subset of cached layers for training")
     parser.add_argument("--no-prefix-cache", action="store_true", help="Disable visual prefix KV extraction optimization")
     parser.add_argument("--latent", type=int, default=128)
     parser.add_argument("--heads", type=int, default=4)

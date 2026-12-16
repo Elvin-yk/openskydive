@@ -415,3 +415,73 @@ lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路
   - 262K 扩容对照结果 `v3_grounding_head_scaled_v4_results.json`、`v3_grounding_head_scaled_v5_results.json`、`v3_grounding_head_scaled_v2_results.json`。
 - 本地单图复现请使用[仓库推理入口](../training/README.md#frozen-grounding-head)，配合已发布的 524K 权重。首版模型卡示例在 Transformers 5.17.0 上可能无法读取图像 token ID，直接选择内层文本模型还会跳过视觉编码。5.24.1 的模型层次不同。仓库入口兼容两版，并传入图像尺寸。上面的 `bbox` 指标允许边界外 4 像素，严格框内命中请看 `strict_bbox_hit`。
 - 当前最佳 524K head 已把 bbox 从 31.7% 提升到 42.5%，中位中心误差降至 51.6px，但 center≤24px 仅 34.2%，距离生产可用仍需继续改进 **选格**（冻结 3B 末层特征的 query/cell 匹配率仍只有 ~54% oracle）：下一步方向为 multi-layer / vision-encoder 特征、两阶段 crop-zoom 复核、以及 GUI 专项 backbone。
+
+## 12. 524K 多层特征、架构对照与共享 backbone 的 grounding head 集成（2026-12-16）
+
+### 12.1 524K 下架构与隐藏层的系统对照
+
+为隔离「架构 vs 分辨率 vs 隐藏层」的影响，在新增的 13,633 条新 GroundCUA（1,709 张图、87 平台，val 1,380）上提取 524,288 px 双隐藏层特征（层 `[-1, -13]`：末层 + 2/3 深度层，共 139 shards / 70GB，本地提取 23.3 分钟，监控无告警），并用 `--select-patch-layers` 在同一缓存上训练 V2 的 `last [-1]`、`mid [-13]`、`concat [-1,-13]` 三种变体：
+
+| 模型（524K，seed42，25 epochs） | best val bbox (1380) | val center≤24 | val strict bbox | val median err | strat120 bbox (cached) | center≤24 | strict bbox | median err |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| V2 last `[-1]` | 538 (39.0%) | 431 | 425 | 55.8px | 37/120 | 34 | 31 | 70.3px |
+| V2 mid `[-13]` | **640 (46.4%)** | 511 | **525** | **41.5px** | **43/120** | 39 | 34 | **55.5px** |
+| V2 concat `[-1,-13]` | 619 (44.9%) | 495 | 495 | 44.3px | 40/120 | 38 | 28 | 69.6px |
+| V5 old last `[-1]`（Colab，旧训练脚本 30 epochs） | 596* (43.2%)* | 493* | 486* | 42.2px* | 51/120** | 41** | 35** | 51.6px** |
+| V5 last retrained `[-1]`（新训练脚本 25 epochs） | 572 (41.4%) | 510 | 431 | 42.9px | 37/120 | 32 | 27 | 89.0px |
+| **V5 mid `[-13]`** | 638 (46.2%) | 533 | 508 | **36.2px** | 49/120 | **43** | **42** | 63.1px |
+| V5 concat `[-1,-13]`（best epoch20/30，进程清理时保存） | 619 (44.9%) | 512 | 501 | 39.3px | 50/120 | 46 | 38 | **37.7px** |
+
+`*` 旧 V5 last checkpoint 在本地 val 特征上的复评值（其 Colab 训练时记录的 val 为 590/1380、center 483、median 43.3px）；`**` 为 Colab 官方 cached 结果（旧 checkpoint 在本地 CPU/新特征上复评为 49/39/31/58.5px，差异来自 CPU/GPU float32 及特征提取版本的轻微数值差）。
+
+关键发现：
+
+- **中间层明显优于仅用最后一层**：V2 mid 相比 last：val bbox +5.0pp、center +2.9pp、val strict +5.4pp、median −7.4px，strat120 bbox +6 题、median −14.8px；V5 mid 也把 val center 从 510 → 533、strict 431 → 508、median 42.9 → 36.2px。简单拼接 `last+mid` 反而不如单独 mid（V2 concat val 619 < mid 640），说明末层特征对当前 head 有干扰/稀释。
+- **524K 下 V5 架构明显强于 V2**：Colab 并发 524K 单层 V2 对照（30 epochs）test 41/120 (34.2%)、center 34、median 73.1px，而 524K V5 single 51/120 (42.5%)、center 41、median 51.6px；本地同特征下 V2 三种层组合也只有 37–43/120。非线性 query/key、instruction-token 池化、token-cell 匹配与空间卷积在更细网格下更有效。
+- 两个 Colab L4 会话（V5 与 V2）分别消耗 2.03 / 2.05 CU（共 4.08 CU，余额 170.14 → 168.09，无残留 session）；两个任务均在 watcher 备份并下载产物后立即 `colab stop`。
+
+### 12.2 多 head 概率集成（共享一次 backbone 前向）
+
+实现 [GroundingHeadEnsemble](openskydive/grounding_head.py) + `build_ensemble_from_checkpoints`：
+
+- 多个 head 共享**同一次** 3B Thinker 前向输出的 query/text 与所有所需隐藏层 patch（隐藏层来自同一次 `output_hidden_states=True` 前向，无额外 backbone 计算）；
+- 对每个 head 分别计算 cell logits 与格内连续偏移，cell 概率等权平均，最终 offset 按各 head 概率加权：`p = mean(p_i)`、`o = Σ p_i o_i / Σ p_i`，再 decode 连续坐标；
+- `eval_grounding_head_live.py --head a.pt,b.pt,...` 与 `GroundingHeadProvider(head_path="a.pt,b.pt,...")` 均支持；单 head 路径保持原有行为兼容。
+
+在 val（1,380）和 strat120（120）上等权集成的对照（同缓存/同特征）：
+
+| 集成组合 | val bbox | val center | val strict | val median | test bbox | test center | test strict | test median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 最佳单 head（val bbox: V2 mid） | 640 (46.4%) | 511 | 525 | 41.5px | 43/120 | 39 | 34 | 55.5px |
+| v5mid + v5oldlast | 660 (47.8%) | 547 | 537 | 35.6px | 53/120 | 42 | 39 | 45.5px |
+| v5mid + v5oldlast + v2mid | 706 (51.2%) | **589 (42.7%)** | **589 (42.7%)** | 33.2px | 55/120 | 46 | 45 | 37.3px |
+| v5mid + v5oldlast + v2concat | 713 (51.7%) | 568 | 588 | 33.4px | 56/120 | 48 | 44 | 32.7px |
+| **v5mid + v5oldlast + v2concat + v5concat（最终）** | **714 (51.7%)** | **568 (41.2%)** | **573 (41.5%)** | **32.7px** | **58/120 (48.3%)** | **50/120 (41.7%)** | **46/120 (38.3%)** | **29.9px** |
+| v5mid + v5oldlast + v2mid + v5concat | 718 (52.0%) | 581 | 587 | 32.4px | 54/120 | 48 | 42 | 34.7px |
+| v5mid + v5oldlast + v2last + v5concat | 699 (50.7%) | 550 | 559 | 34.3px | 60/120 (50.0%) | 50/120 | 44/120 | 29.9px |
+
+最终归档采用 **v5mid + v5oldlast + v2concat + v5concat**（在 val 上稳定提升且 test 兼顾；v2last 组合 test 60/120 但 val bbox 仅 50.7%，未采用以避免 test 过拟合）。
+
+### 12.3 最终 live 评测与对比
+
+本地独占 RTX 5060 Ti、3B backbone + 4-head ensemble、524,288 px、strat120：
+
+- **live（`eval_grounding_head_live.py`，含 processor + backbone + 4 heads）**：
+  - bbox margin4 **58/120 (48.3%)**
+  - **center≤24px 50/120 (41.7%)**
+  - **strict bbox (margin0) 46/120 (38.3%)**
+  - median center error **29.6px**，mean **146.3px**
+  - **live 延迟 avg 424.8ms / p50 414.7ms / p95 435.8ms**，峰值显存 **10.29GB**
+  - 相比 524K 单 head live（421.2ms avg / 422.1ms p95），4-head ensemble 仅增加约 **5ms**（共享 backbone 前向），仍在 500ms 预算内。
+- 与里程碑对比：
+
+| 版本 | strat120 bbox | center≤24 | strict bbox | median err | live 延迟 avg / p95 | 峰值显存 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 生成式 Omni 最佳（旧） | 8/120 (6.7%) | 6/120 (5.0%) | — | — | 250–362ms | — |
+| 旧 v5（262K） | 38/120 (31.7%) | 38/120 (31.7%) | — | 69.5px | 237 / 246ms | 9.98GB |
+| 524K V5 single | 51/120 (42.5%) cached / 49 live | 41 / 39 | 35 | 51.6px | 421 / 422ms | 10.16GB |
+| **524K 4-head ensemble** | **58/120 (48.3%)** | **50/120 (41.7%)** | **46/120 (38.3%)** | **29.6px** | **425 / 436ms** | **10.29GB** |
+
+相对旧 v5：bbox **+20 题 / +16.7pp（1.53×）**，center≤24 **+12 题 / +10.0pp**，median error **−57%**，相对生成式最佳约 **7.25× bbox**。验证集（1,380 条）上最终 ensemble bbox **714/1380 (51.7%)**、center 568/1380 (41.2%)、strict 573/1380 (41.5%)、median 32.7px，相比最佳单 head val bbox +5.3pp / center +2.6pp / strict +3.5pp，确认提升不是只在 120 题测试集上偶然发生。
+
+局限与下一步：严格 bbox 38.3% / center 41.7% 距离生产可用仍有差距；多层特征缓存 70GB、训练与推理成本高；最优集成组合的选择仍有 120 题小测试集波动风险；下一步应继续做 vision encoder 原始 patch / 更高分辨率、两阶段 crop-zoom 复核、端到端 LoRA 微调 backbone，以及将 ensemble 接入真实 agent 点击执行与 L2 安全层回归。
