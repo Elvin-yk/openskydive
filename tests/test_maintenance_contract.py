@@ -145,3 +145,77 @@ def test_route_guide_and_structured_evidence_are_consistent():
                 assert not trial["passed"] or (
                     not trial["error_codes"] and not trial["human_requests"] and trial["status"] == "done"
                 )
+
+
+def test_continuous_media_evidence_distinguishes_packet_delivery_from_model_work():
+    from statistics import median
+
+    from benchmarks.continuous_smoke import valid
+
+    name = "benchmarks/2026-12-17-continuous.json"
+    evaluation = read("docs/EVALUATION.md")
+    assert name in evaluation and name in read("docs/README.md")
+    report = json.loads(read(name))
+    policy = report["v4"]
+    for run in (policy["e1"], policy["full_hd"], report["v2"]["omni_e1"], report["holo4"]["e1"]):
+        assert run["pcm_sha256"] == policy["e1"]["pcm_sha256"]
+        assert len(run["trials"]) == 6 * len(run["summary"])
+        for lane, both in run["summary"].items():
+            for moving, label in enumerate(("static", "changing")):
+                group = [r for r in run["trials"] if r["lane"] == lane and r["moving"] == bool(moving)]
+                stats = both[label]
+                assert len(group) == stats["count"] == stats["valid"] == 3
+                assert sum(t["hit"] for t in group) == stats["hits"]
+                assert median(t["proposal_after_endpoint_ms"] for t in group) == stats["median_ms"]
+                for trial in group:
+                    assert trial["valid"] and valid(trial, run["audio_samples"])
+                    x, y = trial["point"]
+                    x1, y1, x2, y2 = trial.get("target_xyxy", [650, 245, 880, 355])
+                    assert trial["hit"] == (trial["action"] == "click" and x1 <= x <= x2 and y1 <= y <= y2)
+    for key in ("e1", "full_hd"):
+        run = policy[key]
+        assert run["script_sha256"] == policy["source_sha256_lf"]["benchmarks/continuous_smoke.py"]
+        for trial in run["trials"]:
+            assert trial["screen_size"] == trial["wire_size"]
+            if trial["lane"] == "native":
+                prefixes = trial["prefilled_sample_counts_before_endpoint"]
+                assert len(prefixes) >= 2 and prefixes == sorted(set(prefixes))
+                assert all(t["point"] == trial["point"] for t in run["trials"]
+                           if t["lane"] == "deferred" and t["moving"] == trial["moving"])
+            if trial["moving"] and trial["lane"] != "clip":
+                assert trial["new_frames_processed_during_request"] >= 1
+
+
+def test_continuous_tasks_use_matched_fixtures_and_count_failed_completions():
+    from statistics import median
+
+    report = json.loads(read("benchmarks/2026-12-17-continuous.json"))
+    runs = report["v4"]["e2"]
+    keyboard, native, stream = (runs[name]["trials"] for name in ("keyboard", "native", "stream"))
+    for key, raw, recognized in zip(keyboard, native, stream, strict=True):
+        assert key["task"] == raw["task"] == recognized["task"]
+        assert raw["pcm_sha256"] == recognized["pcm_sha256"]
+        assert raw["voice"] == "native" and recognized["voice"] == "stream"
+        assert "recognition_ms" not in raw and recognized["recognition_ms"] >= 0
+    for run in (*runs.values(), report["v2"]["omni_e2"], report["holo4"]["keyboard"]):
+        trials = run["trials"]
+        assert len(trials) == 10 and run["level"] == "E2"
+        for name, group in (("base", trials[:6]), ("variants", trials[6:]), ("all", trials)):
+            assert run[name] == {
+                "count": len(group), "passes": sum(t["passed"] for t in group),
+                "median_first_action_ms": median(t["first_action_ms"] for t in group),
+            }
+        for trial in trials:
+            if trial["passed"]:
+                assert trial["status"] == "done" and not trial["error_codes"] and not trial["human_requests"]
+    assert any(not trial["passed"] and trial["status"] == "done" for trial in native)
+    paired = report["v4"]["observations"]["paired"]
+    for lane in ("native", "stream"):
+        cases = [r for r in paired["trials"] if r["lane"] == lane and r["request"] != "silence"]
+        assert len(cases) == 8
+        for case in cases:
+            assert case["hit"] == (case["side"] == case["expected"])
+    guard = paired["after_guard"]
+    assert {r["client_check"] for r in guard["silent"]} == {True, False}
+    assert all(r["end_rejected"] and r["goal_rejected"] and not r["bind_count"] for r in guard["silent"])
+    assert guard["reopened"]["hit"]

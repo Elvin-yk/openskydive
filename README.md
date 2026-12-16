@@ -17,6 +17,8 @@ Run commands from the repository root.
 
 The [4B model trials](benchmarks/2026-12-16-architecture-a.json) include independent checks of the open application, annotation location, selected file, and typed text. A synthetic speech test exposed a truncated English transcript and an extra click. The [evaluation report](docs/EVALUATION.md) includes the conditions and failures. Earlier demonstration footage lacks a verifiable model trace.
 
+On the same ten [virtual desktop tasks](docs/EVALUATION.md#local-trials-of-continuous-inference-b), the v4 Omni policy completed seven with keyboard input, five with external ASR and three with native speech. Start with Guide and review the transcript before sending. Real desktop reliability remains unverified.
+
 ## Configure a task
 
 Open desktop settings, choose an inference architecture, and configure its preset on the same page.
