@@ -275,6 +275,21 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - On the verified window path, use a consistent sequence of audio tower and language prefill calls, whether previous work is available or a request starts from scratch. Process each complete window separately and keep the end marker in the provisional tail. Require matching endpoint inputs to produce the same result regardless of the speculative schedule.
 - The cold path may take more time for long instructions. Check the real model with static and changing pixels and compare embeddings, KV and actions after skipping or retaining earlier work. Stateful mode remains the single-batch control. No user setting or wire change is required.
 
+## D038 — 2026-12-17 — Respect the checkpoint lineage and opt-in image budget
+
+**Local continuous evaluation only.** The new Omni v4 adapter targets a Thinker with Compact v2 already merged, uses Compact output and was trained at a 1080p-class pixel budget. The Holo 4B update targets a different visual model. A 1280-pixel transport cap lost detail regardless of the selected processor budget. The existing visual worker also ignored an explicitly supplied adapter.
+
+- Preserve existing defaults. For a local continuous session allow a maximum width of 1920 when the gateway operator selects at least 1920 × 1080 pixels. Keep the ordinary 1280 cap on remote connections and on the normal desktop Step path. Never enlarge the input. Respect any lower client or adapter cap. Continue to encode proposals in actions.v2 coordinates.
+- Export the intermediate Compact v2 Thinker once and select the Omni v4 adapter and Compact output explicitly. Use the existing adapter option on the visual worker for a local safetensors LoRA. Validate the complete weight set before applying it. Holo supplies localization and still requires a separate instruction source. No automatic provider selection or audio migration.
+- Higher resolutions cost memory, transfer time and decoder work. Compare real input dimensions, latency and verified hits. On memory pressure reduce the pixel budget and restart. To revert choose the original matching base, adapter and codec, or remove the visual adapter. Never substitute a different model on load failure.
+
+## D039 — 2026-12-17 — Separate continuous video from previous-frame context
+
+**New continuous connections only.** In a synthetic 1920 × 1080 relocation test, the v4 policy pointed at the earlier location when given both observations. On ten virtual tasks the same model completed six with history and seven with just the current image. This small comparison motivates a conservative starting point, without establishing a general accuracy advantage.
+
+- Always keep the independent frame pump for B continuous sessions. Start new connections with one current observation per proposal. Allow users to include the preceding accepted frame if the negotiated policy supports two. The model may then track change at the cost of extra latency, memory and ambiguity about the current target.
+- Reuse the saved temporal context field. Preserve existing continuous preferences on reload, keep the A and Realtime compatibility presets unchanged and never change voice routing or authorization. Re-enable the option to restore two-frame prompts. Check settings round trips, live frame delivery with history disabled, and shifted-target behavior with both settings.
+
 ## Decision template
 
 ```text

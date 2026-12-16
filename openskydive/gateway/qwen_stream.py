@@ -49,14 +49,15 @@ class QwenStreamAdapter(InferenceAdapter):
     priority = 10
 
     def __init__(
-        self, directory: str, *, pixels: int = 262144, allowed_actions: str = "",
+        self, directory: str, *, pixels: int = 262144, allowed_actions: str = "", adapter: str = "",
         kv_mode: str = "auto", model_factory: Callable[..., Any] = QwenStreamModel,
     ):
         if kv_mode not in {"auto", "stateless", "prefix", "stateful"}:
             raise ValueError("qwen-stream supports auto, stateless, prefix and stateful KV modes")
-        if not 65536 <= pixels <= 1048576:
-            raise ValueError("qwen-stream image budget must be 65536–1048576 pixels")
+        if not 65536 <= pixels <= 2097152:
+            raise ValueError("qwen-stream image budget must be 65536–2097152 pixels")
         self.directory = directory
+        self.adapter = adapter
         self.words = action_words(allowed_actions)
         self.pixels = pixels
         self.kv_mode = kv_mode
@@ -67,14 +68,18 @@ class QwenStreamAdapter(InferenceAdapter):
 
     def capabilities(self) -> AdapterCapabilities:
         return AdapterCapabilities(modes=("step", "realtime"), audio=False, live_vision=True,
-                                   temporal_frames=1, max_fps=30)
+                                   temporal_frames=1, max_fps=30,
+                                   max_frame_width=1920 if self.pixels >= 1920 * 1080 else 1280)
 
     def _call(self, fn: Callable, *args: Any) -> Any:
         # Cancelling an asyncio task cannot stop a running CUDA call. Keep this
         # lock until the worker actually returns, including after cancellation.
         with self._device:
             if self._model is None:
-                self._model = self.factory(self.directory, self.words, pixels=self.pixels, kv_mode=self.kv_mode)
+                options = {"adapter": self.adapter} if self.adapter else {}
+                self._model = self.factory(
+                    self.directory, self.words, pixels=self.pixels, kv_mode=self.kv_mode, **options,
+                )
             return fn(self._model, *args)
 
     def preload(self) -> None:

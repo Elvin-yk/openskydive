@@ -595,6 +595,7 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
 
         registry.register(QwenStreamAdapter(
             settings.effective_model,
+            adapter=os.environ.get("OPENSKYDIVE_QWEN_ADAPTER", ""),
             pixels=int(os.environ.get("OPENSKYDIVE_QWEN_PIXELS", "262144")),
             kv_mode=os.environ.get("OPENSKYDIVE_QWEN_KV_MODE", "auto"),
             allowed_actions=os.environ.get("OPENSKYDIVE_QWEN_ACTIONS", ""),

@@ -83,12 +83,16 @@ def test_quickstart_uses_the_real_parser_and_isolates_model_trials(capsys):
     assert help_exit.value.code == 0 and "--profile" in capsys.readouterr().out
     examples = [parser.parse_args(args) for args in commands if args != run_help]
     servers = [item for item in examples if item.command == "gateway"]
-    assert len(servers) == 3 and all(s.host == "127.0.0.1" for s in servers)
+    assert len(servers) == 4 and all(s.host == "127.0.0.1" for s in servers)
     gateway, = [s for s in servers if s.provider == "sglang"]
-    omni, = [s for s in servers if s.provider == "local-omni"]
+    omni, = [s for s in servers if s.provider == "local-omni" and not s.compact]
+    v4, = [s for s in servers if s.provider == "local-omni" and s.compact]
     speech, = [s for s in servers if s.stt_only]
     assert omni.no_stt and omni.preload and omni.adapter.endswith("lora-v2")
     assert omni.kv_mode == "prefix" and omni.image_max_pixels == 262144
+    assert v4.kv_mode == "prefix" and v4.image_max_pixels == 2359296
+    assert v4.model.endswith("compact-v2-thinker-fp16") and v4.adapter.endswith("v4-1080-lora")
+    assert v4.no_stt and v4.preload and v4.port == omni.port
     assert speech.stt_backend == "sensevoice" and speech.preload
     assert (omni.port, speech.port) == (17880, 17881)
     assert gateway.host == "127.0.0.1"

@@ -128,7 +128,7 @@ test("recipes resolve to existing connection fields and round trip without a pre
     { gateway_url: "", gateway_profile: "auto", realtime: false, temporal_context: false },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "step", realtime: false, temporal_context: false },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "native-realtime", realtime: true, temporal_context: true },
-    { gateway_url: LOCAL_GATEWAY, gateway_profile: "continuous", realtime: true, temporal_context: true },
+    { gateway_url: LOCAL_GATEWAY, gateway_profile: "continuous", realtime: true, temporal_context: false },
   ]);
   for (const fields of modules) {
     assert.deepEqual(connectionFields(!!fields.gateway_url, fields.gateway_url, fields.gateway_profile, fields), fields);
@@ -136,6 +136,22 @@ test("recipes resolve to existing connection fields and round trip without a pre
   assert.deepEqual(modules.map(voiceInput), ["transcribe", "probe", "native", "off"]);
   assert.equal(voiceInput({ ...modules[2], stt_base_url: "http://localhost:8178" }), "native");
   assert.equal(voiceInput({ ...modules[1], stt_base_url: "http://localhost:8178" }), "transcribe");
+});
+
+test("continuous video stays on independently of the saved previous-frame option", () => {
+  const live = changeProfile(connectionDraft({ ...saved, temporal_context: true }), "continuous");
+  assert.equal(live.previousFrame, false);
+  for (const previousFrame of [true, false]) {
+    const patch = settingsPatch({ ...live, previousFrame, voice: "native" }, saved);
+    assert.equal(patch.temporal_context, previousFrame);
+    assert.equal(patch.realtime, true);
+    const reloaded = { ...saved, ...patch };
+    const draft = connectionDraft(reloaded);
+    assert.equal(draft.previousFrame, previousFrame);
+    assert.equal(settingsPatch(draft, reloaded).temporal_context, previousFrame);
+    assert.equal(settingsPatch(changeProfile(draft, "step"), reloaded).temporal_context, false);
+    assert.equal(voiceInput(reloaded), "native");
+  }
 });
 
 test("HTTP transcription and failed streaming probes never select raw PCM", () => {

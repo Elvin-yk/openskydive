@@ -551,7 +551,9 @@ class AgentEngine:
         return True
 
     def _new_live_client(self) -> GatewayClient:
-        return self._gateway_override or GatewayClient(self.settings.gateway_url, token=self.settings.gateway_token)
+        return self._gateway_override or GatewayClient.continuous(
+            self.settings.gateway_url, token=self.settings.gateway_token,
+        )
 
     def _suspend_capture(self) -> bool:
         if self.state in {"paused", "waiting_confirmation", "waiting_user"}:

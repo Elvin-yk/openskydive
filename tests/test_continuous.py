@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -370,6 +372,62 @@ async def receive_type(ws, kind):
     return await asyncio.wait_for(get(), 3)
 
 
+@pytest.mark.parametrize("url,advertised,expected", [
+    ("localhost:17880", 1920, 1920),
+    ("ws://[::1]:17880", 2560, 1920),
+    ("127.0.0.1:17880", 960, 960),
+    ("127.0.0.1:17880", None, 1280),
+    ("wss://localhost.example.org", 1920, 1280),
+])
+def test_high_resolution_stream_requires_loopback_and_a_matching_budget(url, advertised, expected):
+    async def run():
+        client = GatewayClient.continuous(url)
+        client._ws = SimpleNamespace(closed=False, send_str=AsyncMock())
+        client.session_id = "test"
+        if advertised is not None:
+            client.session_capabilities["max_frame_width"] = advertised
+        for source in (1920, 640):
+            img = Image.new("RGB", (source, source * 9 // 16))
+            _, _, jpeg = await client.send_frame(img, screen_size=img.size)
+            with Image.open(io.BytesIO(jpeg)) as wire:
+                assert wire.width == min(source, expected)
+        assert GatewayClient(url).max_width == 1280
+
+    asyncio.run(run())
+    assert LocalOmniAdapter(image_max_pixels=2359296).capabilities().max_frame_width == 1920
+    assert LocalOmniAdapter().capabilities().max_frame_width == 1280
+
+
+def test_short_decode_prefetches_new_pixels_without_replacing_requested_observation(monkeypatch):
+    from openskydive.gateway import omni_live
+
+    async def run():
+        clock = [3.0]
+        monkeypatch.setattr(omni_live, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
+        probe = ProbeRuntime()
+        live = omni_live.LiveOmniInput(ContinuousInput(False, AsyncMock()), probe, None)
+        try:
+            live.begin_turn("first", 1)
+            pinned = live.bind(b"requested", b"")
+            for seq, pixels in enumerate((b"requested", b"new", b"old", b"latest"), 2):
+                live.offer(SimpleNamespace(frame_seq=seq, data=pixels))
+                live.between_tokens()
+            assert probe.frames == [(b"requested", b""), (b"new", b"")]
+            clock[0] += 0.5
+            live.between_tokens()
+            assert probe.frames[-1] == (b"latest", b"") and len(probe.frames) == 3
+            assert live.bind(b"requested", b"") is pinned
+            live.end_turn("first")
+            live.begin_turn("second", 6)
+            live.offer(SimpleNamespace(frame_seq=7, data=b"next"))
+            live.between_tokens()
+            assert probe.frames[-1] == (b"next", b"")
+        finally:
+            await live.close()
+
+    asyncio.run(run())
+
+
 def test_daemon_native_audio_barge_in_and_disconnect():
     async def run():
         async with deployment() as (url, probe, gw), daemon(url) as (engine, ws, http):
@@ -377,6 +435,8 @@ def test_daemon_native_audio_barge_in_and_disconnect():
             await wait_until(lambda: probe.frames)
             assert not engine.active and not probe.goals
             link = engine._continuous
+            assert not engine.settings.temporal_context
+            assert link.client.session_capabilities["temporal_frames"] == 1
             sid = link.client.session_id
             async with http.ws_connect("/ws") as other:
                 await state(other, "listening")

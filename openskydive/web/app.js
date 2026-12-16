@@ -680,7 +680,7 @@ function updateConnection() {
   const uia = !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
     && (route === "direct" || route === "gateway") && !$("set-vision-only").checked
     && $("set-anchor").checked && $("set-policy").value !== "guide";
-  const visible = { gateway, direct: !gateway, model, openai, turn, legacy: route === "legacy",
+  const visible = { gateway, direct: !gateway, model, openai, turn, continuous, legacy: route === "legacy",
     uia, hdPoints: openai && $("set-output").value !== "pixel",
     whisper, transcriber, asr: transcriber || (turn && ["gateway", "stream"].includes(audio.value)) };
   for (const el of document.querySelectorAll("[data-route]")) {
@@ -812,6 +812,7 @@ function renderSettingsForm(fill = true) {
   $("set-uia").checked = s.windows_uia_actions === true;
   $("set-anchor").disabled = $("set-vision-only").checked;
   $("set-temporal").checked = s.temporal_context === true;
+  $("set-previous-frame").checked = route === "continuous" && s.temporal_context === true;
 
   renderMemories();
 }
@@ -901,7 +902,8 @@ async function saveSettings() {
     takeover_guard: $("set-takeover").checked,
     vision_only: $("set-vision-only").checked,
     stream_actions: $("set-stream-actions").checked,
-    temporal_context: route === "legacy" ? $("set-temporal").checked : ["native", "continuous"].includes(route),
+    temporal_context: route === "continuous" ? $("set-previous-frame").checked
+      : route === "legacy" ? $("set-temporal").checked : route === "native",
   };
   if (state.settings.windows_uia) {
     patch.windows_uia_actions = !$("set-uia").closest("label").classList.contains("hidden") && $("set-uia").checked;

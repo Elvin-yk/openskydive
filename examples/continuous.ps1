@@ -6,7 +6,9 @@ param(
     [ValidateSet("Both", "Omni", "Asr")][string]$Service = "Both",
     [string]$Python = ".openskydive\b-venv\Scripts\python.exe",
     [string]$Model = ".openskydive\models\Qwen2.5-Omni-3B",
-    [string]$Adapter = ".openskydive\models\openskydive-omni-3b-lora-v2"
+    [string]$Adapter = ".openskydive\models\openskydive-omni-3b-lora-v2",
+    [ValidateRange(65536, 2359296)][int]$ImageMaxPixels = 262144,
+    [switch]$Compact
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,7 +45,8 @@ function Start-LocalGateway([string]$Name, [int]$Port) {
         $base = (Resolve-Path -LiteralPath $Model).Path
         $lora = (Resolve-Path -LiteralPath $Adapter).Path
         $params += @("--provider", "local-omni", "--model", ('"{0}"' -f $base),
-            "--adapter", ('"{0}"' -f $lora), "--kv-mode", "prefix", "--image-max-pixels", 262144, "--no-stt")
+            "--adapter", ('"{0}"' -f $lora), "--kv-mode", "prefix", "--image-max-pixels", $ImageMaxPixels, "--no-stt")
+        if ($Compact) { $params += "--compact" }
     } else {
         $params += @("--stt-only", "--stt-backend", "sensevoice")
     }
@@ -79,7 +82,7 @@ $environment = @{
     PYTHONUTF8 = "1"
     OPENSKYDIVE_HOME = $state
     OPENSKYDIVE_OMNI_WIDE_DECODER = "1"
-    OPENSKYDIVE_OMNI_COMPACT = "0"
+    OPENSKYDIVE_OMNI_COMPACT = $(if ($Compact) { "1" } else { "0" })
     OPENSKYDIVE_OMNI_4BIT = "1"
     OPENSKYDIVE_GATEWAY_STT_URL = ""
 }

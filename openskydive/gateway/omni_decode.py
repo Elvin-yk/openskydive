@@ -10,9 +10,8 @@ from typing import Any
 
 
 class DecodeGraph:
-    capacity = 2048
-
-    def __init__(self, torch: Any, model: Any, cache: Any) -> None:
+    def __init__(self, torch: Any, model: Any, cache: Any, *, capacity: int = 2048) -> None:
+        self.capacity = capacity
         self.language = model.model
         self.head = model.lm_head
         cfg = self.language.config

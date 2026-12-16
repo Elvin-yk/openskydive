@@ -74,17 +74,22 @@ def _client_profile(args: argparse.Namespace, settings: Settings) -> None:
     if requested == "step" and getattr(args, "realtime", False):
         raise ValueError("--profile step and --realtime cannot be combined.")
     if requested:
+        previous = settings.gateway_profile
         settings.gateway_profile = requested
-        if requested in {"step", "native-realtime", "continuous"}:
+        if requested in {"step", "native-realtime"}:
             settings.realtime = settings.temporal_context = requested != "step"
         if requested == "continuous":
+            settings.realtime = True
+            settings.temporal_context = previous == "continuous" and settings.temporal_context
             route = resolve_connection(settings)
             if route.problem:
                 raise ValueError(f"{route.problem} Check the voice input in Settings.")
     if getattr(args, "realtime", False):
         if settings.gateway_profile == "step":
             settings.gateway_profile = "auto"
-        settings.realtime = settings.temporal_context = True
+        settings.realtime = True
+        if settings.gateway_profile != "continuous":
+            settings.temporal_context = True
 
 
 def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
@@ -416,7 +421,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         settings.l2_compact_thought = True
     settings.normalize()
     if getattr(args, "adapter", None) is not None:
-        os.environ["OPENSKYDIVE_OMNI_ADAPTER"] = args.adapter.strip()
+        family = "QWEN" if settings.provider == "qwen-stream" else "OMNI"
+        os.environ[f"OPENSKYDIVE_{family}_ADAPTER"] = args.adapter.strip()
     if getattr(args, "no_4bit", False):
         os.environ["OPENSKYDIVE_OMNI_4BIT"] = "0"
     if getattr(args, "compact", False):
@@ -664,7 +670,7 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--host", default="127.0.0.1")
     gw.add_argument("--port", type=int, default=8780)
     gw.add_argument("--token", default="", help="Optional Bearer token required by clients")
-    gw.add_argument("--adapter", default=None, help="HF repo or local path for LoRA adapter (used with --provider local-omni)")
+    gw.add_argument("--adapter", default=None, help="LoRA directory for qwen-stream, or local path / Hub ID for local-omni")
     gw.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization for --provider local-omni")
     gw.add_argument("--compact", action="store_true", help="Force compact DSL output mode for --provider local-omni")
     gw.add_argument("--allowed-actions", help="Limit qwen-stream commands, e.g. Left,Right,Up,Down,Tab,Enter")

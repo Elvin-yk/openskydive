@@ -119,3 +119,28 @@ def test_language_reuse_discards_provisional_tail_and_requires_same_visual_prefi
     moved = runtime.prefill_media(None, b"changed", bytes(352), visual=other, prior=first)
     assert moved.encoder_tokens_reused == 50 and moved.decoder_tokens_reused == 0
     assert calls == [(300, 51), (351, 13), (351, 39), (300, 51), (351, 39)]
+
+
+def test_prefix_skips_logits_only_after_all_media_features_are_embedded():
+    torch = pytest.importorskip("torch")
+    from openskydive.gateway.local_omni import _LocalOmniRuntime
+
+    runtime = _LocalOmniRuntime(model_id="unused", adapter_id=None)
+    runtime._torch, runtime._device = torch, "cpu"
+    calls = []
+
+    def forward(*, past_key_values, attention_mask, position_ids, **kwargs):
+        assert attention_mask.shape[1] == past_key_values.length + position_ids.shape[2]
+        calls.append("thinker" if "input_ids" in kwargs else "language")
+        past_key_values.length += position_ids.shape[2]
+
+    runtime._model = runtime._prefix_language = forward
+    cache = SimpleNamespace(length=5)
+    cache.get_seq_length = lambda: cache.length
+    base = MediaPrefix(cache, 4, 0)
+    inp = {"input_ids": torch.zeros(1, 3), "inputs_embeds": torch.zeros(1, 3, 12)}
+    for extra in ({}, {"input_features": torch.ones(1)}, {"pixel_values": torch.ones(1)}, {"inputs_embeds": None}):
+        pos = torch.arange(base.position, base.position + 3).expand(3, 1, 3)
+        base = runtime._forward_prefix({**inp, **extra}, pos, base, private=True)
+    assert calls == ["language", "thinker", "thinker", "thinker"]
+    assert cache.length == 17 and base.position == 16 and base.tokens == 12

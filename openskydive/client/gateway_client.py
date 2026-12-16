@@ -14,6 +14,7 @@ import logging
 import time
 import uuid
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
 
 import aiohttp
 from PIL import Image
@@ -61,6 +62,13 @@ class GatewayConnectionError(RuntimeError):
 
 class GatewayClient:
     """Async client for ``openskydive.gateway.v1``."""
+
+    @classmethod
+    def continuous(cls, gateway_url: str, *, token: str = "") -> GatewayClient:
+        """A high pixel budget may lift the transport cap only on loopback."""
+        host = urlsplit(normalize_gateway_url(gateway_url)).hostname
+        width = 1920 if host in {"localhost", "127.0.0.1", "::1"} else DEFAULT_MAX_WIDTH
+        return cls(gateway_url, token=token, max_width=width)
 
     def __init__(
         self,
@@ -389,7 +397,10 @@ class GatewayClient:
         if not self.session_id:
             raise GatewayConnectionError("No active gateway session")
         ts_ms = int(capture_ts_ms if capture_ts_ms is not None else now_ms())
-        max_w = int(self.session_capabilities.get("max_frame_width") or self.max_width)
+        advertised = int(self.session_capabilities.get("max_frame_width") or DEFAULT_MAX_WIDTH)
+        if advertised <= 0:
+            raise GatewayConnectionError("Invalid negotiated frame width")
+        max_w = min(self.max_width, advertised) if self.max_width > 0 else advertised
         # Encode off-loop first, then assign monotonic frame_seq and transmit atomically under _send_lock.
         msg, raw_jpeg = await asyncio.to_thread(
             encode_frame_message,

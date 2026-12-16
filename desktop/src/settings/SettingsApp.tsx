@@ -28,6 +28,10 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
         </select>
       </label>
       <Toggle label="纯视觉，只使用屏幕画面" checked={d.visionOnly} change={visionOnly => update({ visionOnly })} />
+      {d.profile === "continuous" && <>
+        <Toggle label="推理时附带上一步画面" checked={d.previousFrame} change={previousFrame => update({ previousFrame })} />
+        <p>关闭后仍持续推流，每次只用当前画面定位。附带上一步画面需要模型支持，可能增加延迟。</p>
+      </>}
       <Toggle label="控件标签辅助定位" checked={d.anchor} disabled={d.visionOnly} change={anchor => update({ anchor })} />
       {uia && assisted && <>
         <p>{uia.status === "unavailable" ? "Windows UI Automation 不可用，请在客户端 Python 环境安装 comtypes 并重启。" :

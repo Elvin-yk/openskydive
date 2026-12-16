@@ -86,6 +86,7 @@ class LiveOmniInput:
         self._last_samples = 0
         self._prefix: tuple[_MediaKey, MediaPrefix] | None = None
         self._last_update = 0.0
+        self._first_refresh = False
         self._coalesced = 0
         self._worker = asyncio.create_task(self._run(), name="omni-live-prefill")
 
@@ -116,6 +117,7 @@ class LiveOmniInput:
         """Reserve GPU scheduling for an observation the client actually requested."""
         with self._lock:
             self._turn = turn_id
+            self._first_refresh = True
             if self._pending and self._pending.frame.frame_seq <= frame_seq:
                 self._pending = None
 
@@ -180,6 +182,8 @@ class LiveOmniInput:
         key = batch.key
         if current and key == current[0]:
             return
+        if during_decode:
+            self._first_refresh = False
         started = time.perf_counter()
         if during_decode and self.runtime.prefetch_vision(self.state, batch.frame.data):
             self._last_update = time.perf_counter()
@@ -209,8 +213,9 @@ class LiveOmniInput:
         })
 
     def between_tokens(self) -> None:
-        # Keep the foreground decode responsive under a stream of changed frames.
-        if self._pending and time.perf_counter() - self._last_update >= 0.45:
+        # Compact commands can finish inside one refresh interval. Process the
+        # first changed frame immediately, then limit competition with decode.
+        if self._pending and (self._first_refresh or time.perf_counter() - self._last_update >= 0.45):
             try:
                 self._prepare(during_decode=True)
             except Exception as exc:

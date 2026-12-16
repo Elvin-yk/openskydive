@@ -37,7 +37,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "numpy>=1.23"]
 browser = ["playwright>=1.53,<2"]
-qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors"]
+qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors", "peft>=0.17"]
 asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
 omni = [
   "torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors",

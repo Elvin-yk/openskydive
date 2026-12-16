@@ -24,7 +24,9 @@ export function connectionFields(
     gateway_url: useGateway ? url.trim() : "",
     gateway_profile: selected,
     realtime,
-    temporal_context: useGateway && (keepAdvanced ? saved.temporal_context : realtime),
+    temporal_context: selected === "continuous"
+      ? saved?.gateway_profile === "continuous" && saved.temporal_context === true
+      : useGateway && (keepAdvanced ? saved.temporal_context : realtime),
   };
 }
 
@@ -111,6 +113,7 @@ export function connectionDraft(s: ClientSettings) {
     autoSend: s.voice_auto_send !== false,
     tts: !!s.voice_tts,
     visionOnly: !!s.vision_only,
+    previousFrame: profile === "continuous" && s.temporal_context === true,
     anchor: s.grounding_anchor !== false,
     nativeControls: s.windows_uia_actions === true,
     localFast: s.local_fast_commands !== false,
@@ -174,6 +177,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
     vision_only: d.visionOnly,
   };
   if (useGateway && gw.token.trim()) patch.gateway_token = gw.token.trim();
+  if (d.profile === "continuous") patch.temporal_context = d.previousFrame;
   if (saved.windows_uia) {
     patch.windows_uia_actions = !d.visionOnly && d.anchor && d.nativeControls && d.policy !== "guide"
       && (d.profile === null || d.profile === "step") && saved.windows_uia.status !== "unavailable";

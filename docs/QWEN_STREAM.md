@@ -44,6 +44,19 @@ worker on loopback behind a TLS reverse proxy with a WebSocket route, set
 Serialized inference is suitable for evaluation and small workloads. Benchmark
 queues and memory at your expected concurrency before sharing a single card.
 
+## Evaluate the Holo 4B adapter
+
+Use this optional worker as the only policy on port 17880. Stop the local Omni worker first. Leave the streaming recognizer running on 17881. The [Holo 4B adapter](https://huggingface.co/rui232/openskydive-holo-3.1-4b-lora-1080) was tuned for concise point localization. The worker still uses its own restricted action vocabulary and point decoder. Treat multi-step results as a test of that combination. Use Guide for preview and check the target yourself.
+
+```shell
+python -m pip install -e ".[qwen-stream]"
+hf download Hcompany/Holo-3.1-4B --revision 8c88265a5a159bfd1492db9243733dd2e6e04a6e --local-dir .openskydive/models/Holo-3.1-4B
+hf download rui232/openskydive-holo-3.1-4b-lora-1080 --revision 89150ddf49293226e744eec06d86a4cafef5dc4b --local-dir .openskydive/models/openskydive-holo-3.1-4b-lora-1080 --include "adapter*"
+python -m openskydive gateway --host 127.0.0.1 --port 17880 --provider qwen-stream --model .openskydive/models/Holo-3.1-4B --adapter .openskydive/models/openskydive-holo-3.1-4b-lora-1080 --kv-mode prefix --image-max-pixels 2097152 --preload --no-stt
+```
+
+The gateway checks the local LoRA tensor names and shapes and merges the adapter into the base model on the host before GPU placement. This requires additional RAM during startup. Check the exact revision of both weights. Matching shapes alone cannot establish which base was used for training. Omit the adapter and clear `OPENSKYDIVE_QWEN_ADAPTER` to test the base alone. A budget of at least 2073600 pixels allows up to 1920 pixels across on the continuous loopback client. A smaller budget reduces memory use. The maximum for this worker is 2097152 pixels.
+
 ## What runs each frame
 
 1. The client streams screenshots while the model or the executor is busy.

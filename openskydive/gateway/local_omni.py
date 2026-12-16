@@ -153,13 +153,7 @@ def _apply_hybrid_swa(config: Any, window: int, global_every: int = 6) -> dict[s
 
 def _load_peft_adapter(model: Any, adapter_id: str) -> Any:
     """Load a PEFT LoRA adapter with automatic Qwen2.5-Omni key-layout alignment."""
-    from peft import (
-        PeftConfig,
-        PeftModel,
-        get_peft_model,
-        get_peft_model_state_dict,
-        set_peft_model_state_dict,
-    )
+    from .lora import load_checked_lora
 
     adapter_dir = Path(adapter_id)
     weights_path: Path | None = None
@@ -183,42 +177,8 @@ def _load_peft_adapter(model: Any, adapter_id: str) -> Any:
             weights_path = None
 
     if weights_path is None:
-        return PeftModel.from_pretrained(model, adapter_id)
-
-    peft_config = PeftConfig.from_pretrained(adapter_id)
-    peft_model = get_peft_model(model, peft_config)
-    expected_keys = set(get_peft_model_state_dict(peft_model).keys())
-
-    if weights_path.suffix == ".safetensors":
-        from safetensors.torch import load_file
-
-        state_dict = load_file(str(weights_path))
-    else:
-        import torch
-
-        state_dict = torch.load(str(weights_path), map_location="cpu", weights_only=True)
-
-    remapped_sd, remapped_count = _remap_omni_lora_state_dict(state_dict, expected_keys)
-    res = set_peft_model_state_dict(peft_model, remapped_sd)
-    missing_lora = [k for k in getattr(res, "missing_keys", []) if "lora_" in k]
-    unexpected = list(getattr(res, "unexpected_keys", []))
-    matched = len(expected_keys) - len(missing_lora)
-    logger.info(
-        "Loaded LoRA adapter %s (%d/%d adapter tensors matched, remapped=%d, unexpected=%d)",
-        adapter_id,
-        matched,
-        len(expected_keys),
-        remapped_count,
-        len(unexpected),
-    )
-    if missing_lora:
-        logger.warning(
-            "LoRA adapter %s had %d missing keys (sample: %s)",
-            adapter_id,
-            len(missing_lora),
-            missing_lora[:3],
-        )
-    return peft_model
+        raise ValueError("Cannot load the requested Omni LoRA weights")
+    return load_checked_lora(model, adapter_id, weights_path, align=_remap_omni_lora_state_dict)
 
 
 def _merge_decoder(model: Any, torch: Any) -> None:
@@ -430,6 +390,7 @@ class _LocalOmniRuntime:
         self._processor: Any = None
         self._model: Any = None
         self._base_model: Any = None
+        self._prefix_language: Any = None
         self._torch: Any = None
         self._dtype: Any = None
         self._device: Any = None
@@ -542,6 +503,10 @@ class _LocalOmniRuntime:
             self._processor = processor
             self._model = model
             self._base_model = model if hasattr(model, "get_rope_index") else model.get_base_model()
+            thinker = model.get_base_model() if hasattr(model, "get_base_model") else model
+            language = getattr(thinker, "model", None)
+            if type(language).__name__ == "Qwen2_5OmniThinkerTextModel":
+                self._prefix_language = language
             self._dtype = dtype
             self._device = device
             if self.kv_mode == "prefix" and not self.swa_window:
@@ -579,7 +544,8 @@ class _LocalOmniRuntime:
         try:
             with torch.no_grad():
                 base = self._model.get_base_model() if hasattr(self._model, "get_base_model") else self._model
-                graph = DecodeGraph(torch, base, self._system_prefix_kv)
+                slots = 4096 if self.image_max_pixels >= 1920 * 1080 else 2048
+                graph = DecodeGraph(torch, base, self._system_prefix_kv, capacity=slots)
                 graph.verify(torch, self._model, _clone_dynamic_cache(self._system_prefix_kv),
                              self._close_turn_ids[:, :1])
                 self._decode_graph = graph
@@ -1078,8 +1044,16 @@ class _LocalOmniRuntime:
                 raise ValueError("Unexpected audio cache boundary")
         total = int(kv.get_seq_length()) + length
         attention = torch.ones((1, total), dtype=torch.long, device=self._device)
-        self._model(input_ids=ids, position_ids=pos, attention_mask=attention, past_key_values=kv,
-                    use_cache=True, **self._media_inputs(inp))
+        media = self._media_inputs(inp)
+        if (self._prefix_language is not None and "inputs_embeds" in media
+                and "pixel_values" not in media and "input_features" not in media):
+            # The towers already filled the placeholders. Only KV is consumed
+            # here, so avoid allocating a vocabulary tensor for every patch.
+            self._prefix_language(inputs_embeds=media["inputs_embeds"], position_ids=pos,
+                                  attention_mask=attention, past_key_values=kv, use_cache=True, return_dict=True)
+        else:
+            self._model(input_ids=ids, position_ids=pos, attention_mask=attention, past_key_values=kv,
+                        use_cache=True, **media)
         # .item() synchronizes the forward before reporting device progress.
         cursor = int(pos.max().item()) + 1
         if int(kv.get_seq_length()) != total:
@@ -1549,7 +1523,7 @@ class LocalOmniAdapter(InferenceAdapter):
             incremental_audio=self._runtime.kv_mode != "stateless",
             coordinate_space=COORDINATE_SPACE,
             max_fps=4,
-            max_frame_width=1280,
+            max_frame_width=1920 if image_max_pixels >= 1920 * 1080 else 1280,
             modes=("step", "realtime"),
         )
 

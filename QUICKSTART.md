@@ -183,9 +183,36 @@ python -m openskydive gateway --host 127.0.0.1 --port 17881 --stt-only --stt-bac
 python -m openskydive gateway --host 127.0.0.1 --port 17880 --provider local-omni --model .openskydive/models/Qwen2.5-Omni-3B --adapter .openskydive/models/openskydive-omni-3b-lora-v2 --kv-mode prefix --image-max-pixels 262144 --no-stt --preload
 ```
 
+### Try the 1080p Compact policy
+
+The [Omni v4 adapter](https://huggingface.co/rui232/openskydive-omni-3b-v4-1080-lora) uses a different base and command format from the JSON example. Review the model's research license before use. For this option fetch the same Qwen base and ASR assets above. Skip the JSON adapter. First merge [Compact v2](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora) into a new FP16 Thinker on the CPU. The export uses about 9.4 GB of additional disk space. Keep the original weights intact.
+
+```shell
+hf download rui232/openskydive-omni-3b-compact-v2-lora --revision 678f78b32bec31a137b7d94a1d60f062022e109a --local-dir .openskydive/models/openskydive-omni-3b-compact-v2-lora --include "adapter*"
+hf download rui232/openskydive-omni-3b-v4-1080-lora --revision 8856ee56ab3f64870beb45eb20217ce9250c029c --local-dir .openskydive/models/openskydive-omni-3b-v4-1080-lora --include "adapter*"
+python training/export_merged_l2.py --model .openskydive/models/Qwen2.5-Omni-3B --adapter .openskydive/models/openskydive-omni-3b-compact-v2-lora --output .openskydive/models/qwen25-omni-3b-compact-v2-thinker-fp16 --dtype fp16 --image-max-pixels 2359296
+```
+
+The gateway needs only the exported Thinker and the v4 adapter at runtime. Stop any previous policy first. Keep the same ASR service. On Windows use the following launcher arguments every time you start v4.
+
+```powershell
+.\examples\continuous.ps1 Stop -Service Omni
+.\examples\continuous.ps1 Start -Python (Get-Command python).Source -Model .openskydive/models/qwen25-omni-3b-compact-v2-thinker-fp16 -Adapter .openskydive/models/openskydive-omni-3b-v4-1080-lora -Compact -ImageMaxPixels 2359296
+```
+
+For foreground operation use this policy command with the same CUDA settings. Keep the recognizer in its own terminal.
+
+```shell
+python -m openskydive gateway --host 127.0.0.1 --port 17880 --provider local-omni --model .openskydive/models/qwen25-omni-3b-compact-v2-thinker-fp16 --adapter .openskydive/models/openskydive-omni-3b-v4-1080-lora --compact --kv-mode prefix --image-max-pixels 2359296 --no-stt --preload
+```
+
+A continuous loopback client can now transmit up to 1920 pixels across. Reduce the pixel budget to 1048576 and restart the policy if memory or latency is a problem. Switching to the [visual-only Holo worker](docs/QWEN_STREAM.md#evaluate-the-holo-4b-adapter) requires **Separate streaming ASR** or keyboard input.
+
 ### Connect the desktop
 
 Run `npm --prefix desktop run start:virtual`. In Settings select **B → Continuous stream** (`continuous`) and the local policy gateway `ws://127.0.0.1:17880/gateway/v1/ws`. Choose a single input on that page.
+
+Start with **Include the previous frame** off. Video continues while the model works. Each decision uses the current image, so a control that moved has only one location. Existing continuous connections keep their saved setting. To compare two-frame prompts, enable the option on a compatible policy or add `--previous-frame` to the virtual task benchmark below.
 
 | Input | Audio destination | What to check |
 | --- | --- | --- |

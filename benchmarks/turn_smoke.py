@@ -80,13 +80,15 @@ def verdict(desktop: VirtualDesktop, expected: str, goal: str, status: str, acti
     )
 
 
-async def run_case(gateway_url: str, task: str, expected: str, goal: str, *, profile: str = "step") -> dict:
+async def run_case(
+    gateway_url: str, task: str, expected: str, goal: str, *, profile: str = "step", previous_frame: bool = False,
+) -> dict:
     runtime, store = VirtualRuntime(), Store(":memory:")
     settings = Settings(
         provider="openai", base_url=BASE, model=MODEL, api_key="local", openai_tool_calling=False,
         openai_json_format="norm1000", gateway_url=gateway_url, gateway_profile=profile,
         vision_only=True, voice_input="off", local_fast_commands=False, monitor="off",
-        temporal_context=profile == "continuous",
+        temporal_context=profile == "continuous" and previous_frame,
         memory_enabled=False, max_steps=6, step_delay_ms=0, policy="balanced",
     )
     timings = []
@@ -130,12 +132,12 @@ async def run_case(gateway_url: str, task: str, expected: str, goal: str, *, pro
 
 
 async def main(cases: tuple[tuple[str, str, str], ...] = CASES, *,
-               continuous_gateway: str | None = None, out: Path | None = None) -> bool:
+               continuous_gateway: str | None = None, out: Path | None = None, previous_frame: bool = False) -> bool:
     if continuous_gateway is not None:
         from benchmarks.continuous_smoke import loopback
 
         url = loopback(continuous_gateway)
-        results = [await run_case(url, *case, profile="continuous") for case in cases]
+        results = [await run_case(url, *case, profile="continuous", previous_frame=previous_frame) for case in cases]
     else:
         results = await compare_step(cases)
     report = json.dumps(results, ensure_ascii=False, indent=2)
@@ -165,10 +167,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--continuous-gateway", help="Test a local continuous policy instead of the A comparison")
     parser.add_argument("--include-variants", action="store_true", help="Append the four alternate tasks")
+    parser.add_argument("--previous-frame", action="store_true", help="Request two observations on a continuous gateway")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.previous_frame and not args.continuous_gateway:
+        parser.error("--previous-frame requires --continuous-gateway")
     passed = asyncio.run(main(
         CASES + VARIANTS if args.include_variants else CASES, continuous_gateway=args.continuous_gateway,
-        out=args.out,
+        out=args.out, previous_frame=args.previous_frame,
     ))
     raise SystemExit(0 if passed else 1)
