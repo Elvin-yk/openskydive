@@ -133,13 +133,16 @@ def map_crop_norm1000_to_screen(
 def find_local_anchor(
     target_label: str,
     runtime_metadata: dict[str, Any] | None,
+    *,
+    allow_disabled: bool = False,
 ) -> tuple[int, int] | None:
     """Find a unique exact-label UI element center from runtime metadata.
 
     Accepts ``targets`` or ``elements`` lists where each entry provides a text
     label (``label`` / ``name`` / ``text``) and bounds (``rect`` / ``box`` as
     ``[x1, y1, x2, y2]`` or ``x, y, w, h``). Returns ``None`` when there are 0
-    or >1 matches.
+    or >1 matches. Explicitly hidden or offscreen elements cannot confirm a
+    point. A visible disabled control can still be annotated.
     """
     needle = normalize_target_name(target_label)
     if len(needle) < 2 or needle in _GENERIC_LABELS:
@@ -163,6 +166,10 @@ def find_local_anchor(
             continue
         # A second match is ambiguous even if its geometry is unusable.
         if center is not None:
+            return None
+        if item.get("hidden") is True or item.get("visible") is False or item.get("offscreen") is True:
+            return None
+        if not allow_disabled and (item.get("disabled") is True or item.get("enabled") is False):
             return None
         try:
             box = item.get("box") or item.get("rect") or item.get("bounds")
@@ -278,7 +285,7 @@ class GroundingRefiner:
         # Safe for annotate by default; for clicks only nudge if within a tight
         # neighborhood or when no coordinate was supplied.
         if self.anchor_enabled and not from_task:
-            anchor = find_local_anchor(target, runtime_metadata)
+            anchor = find_local_anchor(target, runtime_metadata, allow_disabled=action.type == "annotate")
             if anchor is not None and 0 <= anchor[0] < screen_size[0] and 0 <= anchor[1] < screen_size[1]:
                 if anchor == orig_xy:
                     # The local match already confirms this click. Do not let

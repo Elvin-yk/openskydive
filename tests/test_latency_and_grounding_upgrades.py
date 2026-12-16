@@ -201,6 +201,31 @@ def test_grounding_local_anchor_and_crop_math() -> None:
     assert parse_norm1000_point("[500, 500] or [600, 450]") is None
 
 
+def test_grounding_rejects_unavailable_click_anchors_but_can_highlight_disabled_controls() -> None:
+    valid = {"label": "Save", "rect": [40, 40, 60, 80], "enabled": True, "visible": True}
+    assert find_local_anchor("Save", {"elements": [valid]}) == (50, 60)
+    for flags in ({"hidden": True}, {"visible": False}, {"offscreen": True}, {"disabled": True}, {"enabled": False}):
+        item = {**valid, **flags}
+        assert find_local_anchor("Save", {"targets": [item]}) is None
+        for pair in ([valid, item], [item, valid]):
+            assert find_local_anchor("Save", {"ui_elements": pair}) is None
+        expected = (50, 60) if "enabled" in flags or "disabled" in flags else None
+        assert find_local_anchor("Save", {"elements": [item]}, allow_disabled=True) == expected
+
+    async def check():
+        refiner = GroundingRefiner()
+        meta = {"elements": [{**valid, "enabled": False}]}
+        for action_type in ("click", "double_click", "right_click", "annotate"):
+            action = Action(type=action_type, label="Save", x=5, y=10)
+            result = await refiner.refine(action, screen=None, screen_size=(100, 100), runtime_metadata=meta)
+            if action_type == "annotate":
+                assert result.refined_xy == (50, 60)
+            else:
+                assert not result.refined and result.action == action
+
+    asyncio.run(check())
+
+
 def test_grounding_rejects_bad_geometry_and_keeps_confirmed_click(monkeypatch) -> None:
     action = Action(type="click", x=50, y=60, label="Export")
     valid = {"name": "Export", "box": [40, 40, 60, 80]}
