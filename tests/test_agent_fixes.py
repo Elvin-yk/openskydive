@@ -332,6 +332,54 @@ def test_mouse_takeover_pauses_and_stop_cleans_up():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("move_after_approval", [False, True])
+def test_approval_click_is_not_takeover_but_subsequent_motion_is(move_after_approval):
+    class Keys(Provider):
+        async def stream_raw(self, ctx):
+            if not ctx.history:
+                yield '{"actions":[{"type":"key","keys":"down"},{"type":"key","keys":"left"}]}'
+            else:
+                yield '{"type":"done"}'
+
+    class Desktop(VirtualRuntime):
+        mode = "real"
+        sequence = 1
+
+        def cursor_pos(self):
+            return (100, 100)
+
+        def physical_mouse_seq(self):
+            return self.sequence
+
+    async def scenario():
+        settings = Settings(provider="mock", policy="strict", step_delay_ms=0, ui_settle=False)
+        engine, runtime, store, events, control = make_engine(
+            settings=settings, runtime=Desktop(), provider=Keys(),
+        )
+
+        async def on_event(event):
+            if event["type"] == "confirm_request":
+                runtime.sequence += 1  # physical click on the approval button
+                settings.update({"policy": "balanced"})
+            if event["type"] == "action" and event["data"]["step"] == 2 and move_after_approval:
+                runtime.sequence += 1
+            if event["type"] == "state" and event["data"]["state"] == "paused":
+                await engine.stop()
+
+        control["on_event"] = on_event
+        try:
+            result = await asyncio.wait_for(engine.run_task("Use the arrow keys"), 4)
+            assert [e["data"]["category"] for e in events if e["type"] == "confirm_request"] == ["strict"]
+            assert [e["data"]["action"]["keys"] for e in events
+                    if e["type"] == "action" and e["data"]["action"]["type"] == "key"] == ["down", "left"]
+            assert result["status"] == ("stopped" if move_after_approval else "done")
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("interrupt_at", ["safety", "confirm_result"])
 def test_stop_before_dispatch_prevents_input(streaming, interrupt_at):

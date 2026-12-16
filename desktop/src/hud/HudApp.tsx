@@ -704,6 +704,8 @@ export function HudApp() {
             setExpanded(true);
           } else if (item.kind === "done") {
             showBriefToast(item.text.slice(0, 64), 4200);
+          } else if (item.kind === "action" && item.ok === false) {
+            showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
             showBriefToast(`错误：${item.text.slice(0, 48)}`, 4500);
           }
@@ -1098,15 +1100,15 @@ export function HudApp() {
 
           {dispatchError && <div className="notice-line error" role="alert">{dispatchError}</div>}
           {!showHistory && latestNotice && !dispatchError && (
-            <div className={`notice-line ${latestNotice.kind}`}>
-              <span className="notice-text">{latestNotice.text}</span>
+            <div className={`notice-line ${latestNotice.ok === false ? "error" : latestNotice.kind}`}>
+              <span className="notice-text" title={latestNotice.detail}>{latestNotice.text}</span>
             </div>
           )}
 
           {showHistory && history.length > 0 && (
             <div className="mini-history">
               {history.slice(-8).map((item) => (
-                <div key={item.id} className={`hist-item ${item.kind}`}>
+                <div key={item.id} className={`hist-item ${item.ok === false ? "error" : item.kind}`} title={item.detail}>
                   <span className="hist-tag">{item.kind}</span>
                   <span className="hist-text">{item.text}</span>
                 </div>

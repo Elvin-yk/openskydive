@@ -484,6 +484,11 @@ class AgentEngine:
             return False
         if request_id and self._confirm_id and request_id != self._confirm_id:
             return False
+        if approved and self.settings.takeover_guard and self.runtime.mode == "real":
+            # Clicking Approve is part of the handoff. A physical event *after*
+            # this point must still pause the agent, including after a key press.
+            self._phys_mouse_seq = self._safe_physical_mouse_seq()
+            self._cursor_baseline = self._safe_cursor_pos()
         self._confirm_future.set_result(bool(approved))
         return True
 
@@ -1964,6 +1969,10 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 point_ctx = None
         assert self._safety is not None
+        # Use the latest saved policy for each new action. A pending prompt
+        # still requires an explicit answer, even when the setting changes.
+        if self._safety.policy.policy != self.settings.policy:
+            self._safety.policy = SafetyPolicy(self.settings.policy, vision_only=self.settings.vision_only)
         active_window = None
         try:
             active_window = self.runtime.metadata().get("active_window")
@@ -2202,6 +2211,7 @@ class AgentEngine:
                 "describe": action.describe(),
                 "ok": result.ok,
                 "detail": result.detail,
+                "focus_blocked": focus_blocked_detail is not None,
                 "latency_ms": latency_ms,
                 "thought": plan.thought,
                 "message": plan.message,

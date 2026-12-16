@@ -665,13 +665,13 @@ export function SettingsApp() {
                   <h2>安全与高级选项</h2>
 
                   <div className="st-field">
-                    <label>高危操作拦截策略</label>
+                    <label>操作确认策略</label>
                     <select
                       value={policy}
                       onChange={(e) => setPolicy(e.target.value as ClientSettings["policy"])}
                     >
-                      <option value="strict">strict — 严格确认敏感操作</option>
-                      <option value="balanced">balanced — 平衡模式（推荐）</option>
+                      <option value="strict">strict — 按键、输入和点击逐次确认</option>
+                      <option value="balanced">balanced — 普通操作自动执行，敏感操作需确认</option>
                       <option value="permissive">permissive — 宽松模式</option>
                       <option value="guide">guide — 只读指导模式（仅画标注不操控）</option>
                     </select>
