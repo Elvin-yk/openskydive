@@ -20,7 +20,7 @@ from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
 from openskydive.gateway.stt import GatewaySTT
 from openskydive.gateway.sglang_realtime import _ANNOTATION_REGEX
-from openskydive.providers.base import PlanContext, ProviderError
+from openskydive.providers.base import PlanContext, ProviderError, build_system_prompt
 from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_normalized, _desktop_tool, _normalized_schema
 from openskydive.store import Store
 
@@ -200,6 +200,18 @@ def test_structured_json_read_only_schema_and_edges():
     annotation = {"type": "annotate", "shape": "circle", "text": "edge", "x": 0, "y": 999}
     decoded = json.loads(_decode_normalized(json.dumps({"action": annotation}), ctx))
     assert decoded["action"]["x"] == 0 and decoded["action"]["y"] == 799
+
+
+def test_normalized_review_prompt_and_schema_exclude_more_input():
+    ctx = PlanContext("Check the result", 2, Image.new("RGB", (640, 480)), (640, 480),
+                      metadata={"read_only": True, "review_only": True, "text_submitted": True})
+    prompt = build_system_prompt(ctx, normalized=True)
+    assert '"type":"done"' in prompt and '"type":"ask"' in prompt and "ask for verification" in prompt
+    assert "click" not in prompt and "annotate" not in prompt
+    options = _normalized_schema(ctx)["properties"]["action"]["anyOf"]
+    assert {k for v in options for k in v["properties"]["type"]["enum"]} == {"ask", "done"}
+    ctx.metadata["text_submitted"] = False
+    assert "entered text" not in build_system_prompt(ctx, normalized=True)
 
 
 def test_single_location_output_constraints_require_a_marker_or_question():

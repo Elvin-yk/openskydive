@@ -140,6 +140,8 @@ Fully quit any existing client from the system tray. `npm --prefix desktop run s
 
 For a taskbar check, choose an app with a visible, unique button on the primary taskbar. Ask “Mark the Calculator icon” with your chosen app name. Expect one circle followed by completion or a clarification question. Check the HUD for a taskbar match and compare the final position against the actual icon. A delivered marker alone does not establish accuracy. Assist works with L0 off and native activation off.
 
+To test a Windows launch and a single write, use an isolated desktop with no valuable or restored documents. Choose **Strict**, leave L0 off and try `Open Notepad and type "sample"`. Check each proposal. Approve the final text only in an empty document with a visible caret. The [editor checks](docs/SAFETY.md#turn-based-task-safeguards) stop on an unexpected destination or timeout. Verify the document contains exactly one copy before starting another test.
+
 For a separate visual-only comparison, turn on **Vision only**. On a direct OpenAI-compatible connection with normalized output you can enable **HD single markers**. An explicit single-marker request can then send a current screenshot up to 1920 pixels wide. The larger image exposes more detail to the same service and may increase latency and input charges. It is off by default.
 
 An empty or partial tree cannot establish a unique match. Custom-drawn controls may expose no usable label. The planner can still propose screen coordinates. Stay in Guide when the marker is wrong. See [Windows validation](docs/EVALUATION.md#windows-control-check) for a local test without a model.

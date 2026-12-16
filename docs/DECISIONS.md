@@ -153,6 +153,18 @@ The initial design used revision `b19c86d` as its reference. Consult the [route 
 
 Compare first-marker hits, image bytes and time to first marker with the option off and on, using the same model, scale and task set in vision-only mode. Keep control-assisted results separate. Disable the option to roll back. Retire it if matched trials show no improvement, or if gains fail to justify the latency and cost. A larger image alone is no evidence of a more accurate model.
 
+## D022 — 2026-12-16 — Wait for an explicitly named editor before writing
+
+**Accepted.** A Windows launch trial reported stable pixels 120 ms after selecting a search result. A temporary foreground window then changed while the next proposal was being generated. The existing guard correctly rejected that proposal. Pixel stability alone does not establish the input destination.
+
+- For unambiguous single-entry requests naming a supported editor, wait for the expected foreground process and a stable window identity after a launch proposal. Bound the wait, invalidate stale frames and take a fresh observation. Never repeat the launch, reuse an old approval, or send the requested literal to a search box. Only a matching application name can be used for Windows search. A timeout or uncertain write stops the task.
+- Use the [Windows process image query](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew) for local safety checks. Keep executable paths, window handles and process IDs out of the planner and event log. An executable match cannot verify which document or field has focus. Keep review, takeover and confirmation checks. Do not claim verified text entry from a dispatch receipt.
+- This adds a bounded wait for cold launches and can reject inaccessible processes. Test delayed transitions, misleading titles, wrong destinations, interrupted typing and duplicate proposals. If the destination is inaccessible, open and focus the editor manually and review a fresh request. Roll back by reverting this guard together with its parsing changes.
+
+## D023 — 2026-12-16 — Distinguish a reply from a new mouse takeover
+
+**Accepted.** Two Guide replies immediately entered a user-owned pause because pointer movement during a question was compared with the earlier screenshot. Treat an explicit reply to a pending question as a new observation boundary. Sample pointer state at submission, discard the previous turn and retain the read-only scope. New movement, held buttons, pending approvals and already paused sessions retain their guards. A single location reply requests exactly one marker. Test both A transports and preserve multiple-target guidance. Revert the reply handling if a later physical input can be ignored.
+
 ## Decision template
 
 ```text

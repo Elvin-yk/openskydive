@@ -132,6 +132,46 @@ def test_type_win_unicode_bmp_and_surrogate_pairs(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("text,accepted", [("test", 0), ("test", 2), ("中😀", 1)])
+def test_typing_stops_on_a_stale_destination_even_for_short_text(monkeypatch, text, accepted):
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    checks = iter([True] * accepted + [False])
+    result = rt._execute_windows(Action(type="type", text=text), speed=0, target_guard=lambda: next(checks))
+    assert not result.ok and result.cancelled
+    assert len(calls) == accepted
+    assert not rt._execute_windows(Action(type="key", keys="enter"), speed=0, target_guard=lambda: False).ok
+    assert len(calls) == accepted
+
+
+def test_windows_editor_guard_uses_process_and_releases_query_handle(monkeypatch):
+    window = (50, 90)
+    closed = []
+    path = r"C:\Apps\Sublime_Text.exe"
+    rt = make_runtime()
+    monkeypatch.setattr(rt, "_foreground_identity", lambda: window)
+
+    def query(handle, flags, buffer, size):
+        if path is None:
+            return False
+        buffer.value = path
+        return True
+
+    kernel = SimpleNamespace(OpenProcess=lambda access, inherit, pid: 25 if pid == 90 else 0,
+                             QueryFullProcessImageNameW=query, CloseHandle=closed.append)
+    monkeypatch.setattr(real, "_kernel32", kernel)
+    assert rt.editor_window_role((50, 12), "sublime text") == "unknown"
+    assert rt.editor_window_role(window, "sublime text") == "editor"
+    path = r"C:\Apps\Other_Sublime_Text.exe"
+    assert rt.editor_window_role(window, "sublime text") == "other"
+    path = r"C:\Windows\SearchHost.exe"
+    assert rt.editor_window_role(window, "sublime text") == "search"
+    path = None
+    assert rt.editor_window_role(window, "sublime text") == "unknown"
+    assert closed == [25] * 4
+
+
 def test_windows_scroll_sign_and_zero_amount(monkeypatch):
     monkeypatch.setattr(real, "time", FakeTime())
     calls = capture_inputs(monkeypatch)

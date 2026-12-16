@@ -28,7 +28,7 @@ from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_p
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.scope import TaskScope
-from .client.turns import GatewayTurns, Turn
+from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .config import Settings
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
@@ -47,7 +47,7 @@ from .routing import resolve_connection
 from .safety import GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict
 from .store import Store
 from .streaming import ScreenDiffDetector
-from .ui_elements import TargetConflict
+from .ui_elements import TargetConflict, WindowId
 
 logger = logging.getLogger("openskydive.agent")
 
@@ -72,6 +72,7 @@ class SessionInfo:
     corrections: list[str] = field(default_factory=list)
     revision: int = 0
     scope: TaskScope = field(default_factory=TaskScope)
+    editor_window: WindowId | None = None
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -473,9 +474,19 @@ class AgentEngine:
             if cleaned_confirm in deny_set:
                 await self._emit("user_message", {"text": text, "source": "text", "confirm": "deny"})
                 return self.resolve_confirmation(False)
+        # The pointer used to submit an answer belongs to the question. Take
+        # this sample before waking the runner so later movement still pauses.
+        if (self.state == "waiting_user" and self._ownership == "agent"
+                and self.settings.takeover_guard and self.runtime.mode == "real"
+                and not self._safe_mouse_button_down()):
+            self._phys_mouse_seq = self._safe_physical_mouse_seq()
+            self._cursor_baseline = self._safe_cursor_pos() or self._cursor_baseline
         # Invalidate the old plan before yielding to any event listener.
         self.session.revision += 1
-        self.session.scope = self.session.scope.restrict(text)
+        scope = self.session.scope.restrict(text)
+        if scope.editor != self.session.scope.editor:
+            self.session.editor_window = None
+        self.session.scope = scope
         self.session.corrections.append(text)
         self._interrupt_turn()
         await self._emit("user_message", {"text": text, "source": "text"})
@@ -647,6 +658,8 @@ class AgentEngine:
         )
         if not plans:
             return None
+        if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
+            self._cursor_baseline = self._safe_cursor_pos()
         is_mid_session = override_text is not None
         tier_info = {
             "tier": "L0",
@@ -1013,11 +1026,7 @@ class AgentEngine:
         tier_info = None
         if policy is not None and hasattr(provider, "choose_tier"):
             try:
-                tier_info = policy.route(
-                    ctx,
-                    l2_available=bool(getattr(provider, "l2", None)),
-                    failures=int(getattr(provider, "failures", 0)),
-                )
+                tier_info = dict(provider.choose_tier(ctx))
                 self.last_tier = tier_info
                 await self._emit("tier", tier_info)
             except Exception:  # noqa: BLE001
@@ -1294,10 +1303,10 @@ class AgentEngine:
         if not self.settings.ui_settle or self.runtime.mode != "real":
             return
         history = getattr(session, "history", None) or []
-        if history:
-            last_action = history[-1].get("action")
-            if isinstance(last_action, dict) and last_action.get("type") in {"move", "annotate", "noop"}:
-                return
+        last_action = history[-1].get("action") if history else None
+        kind = last_action.get("type") if isinstance(last_action, dict) else None
+        if kind in {"move", "annotate", "noop"}:
+            return
         started = time.perf_counter()
         deadline = time.monotonic() + max(0.05, self.settings.ui_settle_timeout_ms / 1000.0)
         interval = max(0.005, self.settings.ui_settle_interval_ms / 1000.0)
@@ -1330,12 +1339,15 @@ class AgentEngine:
         self._pending_frame = last_frame
         self._last_settle_analysis = last_analysis
         changed: bool | None = None
+        tile_count = None
         if self._pre_action_frame is not None:
             try:
                 diff = ScreenDiffDetector(w, h)
                 diff.analyze(self._pre_action_frame)
                 changed_analysis = diff.analyze(last_frame)
                 changed = bool(changed_analysis.changed)
+                if kind == "type":
+                    tile_count = await asyncio.to_thread(changed_tiles, self._pre_action_frame, last_frame)
             except Exception:  # noqa: BLE001
                 changed = None
         self._last_screen_changed = changed
@@ -1349,6 +1361,7 @@ class AgentEngine:
                 "stable_frames": last_analysis.stable_frames if last_analysis is not None else 0,
                 "changed_fraction": round(last_analysis.changed_fraction, 5) if last_analysis is not None else 0.0,
                 "screen_changed": changed,
+                **({"changed_tiles": tile_count, "text_verification": "unknown"} if kind == "type" else {}),
             },
         )
 
@@ -1734,6 +1747,10 @@ class AgentEngine:
             # A delivered preview already terminates the turn. A bare 'done'
             # here necessarily means we never received the requested marker.
             return await refuse("missing_annotation", "The model finished without indicating the requested target.")
+        controls = getattr(self.runtime, "controls", None)
+        editor = session.scope.editor if controls and self.settings.policy != "guide" else ""
+        if editor and action.type == "done" and not session.scope.review_only:
+            return await refuse("entry_not_sent", "The requested text was never sent. Check the editor before retrying.")
 
         if emit_thought_message:
             if plan.thought:
@@ -1745,7 +1762,21 @@ class AgentEngine:
 
         turn = self._turn
         snapshot = turn.controls if turn else None
-        controls = getattr(self.runtime, "controls", None)
+        window = turn.window_id if turn else (controls.foreground() if controls else None)
+        if session.editor_window and window != session.editor_window and action.type in GUIDE_BLOCKED_INPUTS:
+            return await refuse("entry_target_mismatch", "The editor window changed. Check the destination.")
+        entering = action.type == "type"
+        launching = session.scope.expects_editor(action)
+        enter_key = action.type == "key" and (action.keys or "").lower() in {"enter", "return"}
+        wait_for_launch = False
+        if editor and (entering or launching or enter_key):
+            role = self.runtime.editor_window_role(window, editor)
+            if entering and not session.scope.matches_entry(
+                action.text or "", role, pinned=session.editor_window is not None,
+            ):
+                return await refuse("entry_target_mismatch", "Cannot verify the intended text destination. "
+                                    "Focus the requested editor and check the text before retrying.")
+            wait_for_launch = (launching and role != "editor") or (enter_key and role == "search")
         target = None
         if snapshot is not None:
             original = action
@@ -2152,8 +2183,9 @@ class AgentEngine:
             result = ActionResult(ok=not cancelled, detail="Waited." if not cancelled else "Interrupted while waiting.", cancelled=cancelled)
         else:
             try:
-                if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
-                    turn.sent_input = True
+                if action.type in GUIDE_BLOCKED_INPUTS:
+                    if turn is not None:
+                        turn.sent_input = True
                     session.scope = session.scope.after_dispatch(action)
                 use_takeover_abort = (
                     self.settings.takeover_guard
@@ -2167,6 +2199,17 @@ class AgentEngine:
                                 and (not self.settings.takeover_guard
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
                     result = await controls.activate(snapshot, target, allowed)
+                elif controls and window and action.type in {"type", "key"}:
+                    def keyboard_valid() -> bool:
+                        return (all(window) and self._turn is turn and not self._interrupted(session)
+                                and controls.foreground() == window
+                                and (not self.settings.takeover_guard
+                                     or self._detect_mouse_takeover(self._cursor_baseline) is None))
+
+                    result = await self.runtime.execute(
+                        action, cursor_speed=self.settings.cursor_speed, annotate_ttl_ms=self.settings.annotate_ttl_ms,
+                        takeover_guard=use_takeover_abort, target_guard=keyboard_valid,
+                    )
                 elif controls and turn and action.type in {"click", "double_click", "right_click"}:
                     loop = asyncio.get_running_loop()
 
@@ -2276,6 +2319,13 @@ class AgentEngine:
             return "stopped"
         if self._interrupted(session):
             return "replan"
+        if wait_for_launch and result.ok:
+            return await self._await_editor(session, editor, controls, turn)
+        if result.cancelled and action.type == "type":
+            await self._emit("error", {
+                "code": "input_uncertain", "message": "Typing was interrupted. Check the document before retrying.",
+            })
+            return "error"
         if result.cancelled:
             return "stopped"
         if not result.ok and session.scope.review_only:
@@ -2299,6 +2349,37 @@ class AgentEngine:
             if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session)):
                 return "replan"
         return "continue"
+
+    async def _await_editor(self, session: SessionInfo, editor: str, controls: Any, turn: Turn | None) -> str:
+        """A launch receipt does not establish that the editor is ready for input."""
+        started = time.monotonic()
+        takeover = False
+
+        def interrupted() -> bool:
+            nonlocal takeover
+            takeover = self.settings.takeover_guard and self._detect_mouse_takeover(self._cursor_baseline) is not None
+            return self._interrupted(session) or takeover
+
+        destination = await wait_for_editor(
+            controls.foreground, lambda w: self.runtime.editor_window_role(w, editor) == "editor", interrupted,
+        )
+        if self._interrupted(session):
+            return "stopped" if self._cancel.is_set() else "replan"
+        if takeover:
+            return "takeover"
+        self._prev_frame = self._pending_frame = None
+        session.editor_window = destination
+        await self._emit("editor_wait", {
+            "ready": bool(destination), "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
+        })
+        if destination is None:
+            await self._emit("error", {
+                "code": "editor_timeout",
+                "message": "The requested editor did not stay in front. Check the window before retrying.",
+            })
+            return "error"
+        # Snapshot turns must discard any remaining actions from the old frame.
+        return "replan" if turn else "continue"
 
     async def _ask_confirmation(
         self,

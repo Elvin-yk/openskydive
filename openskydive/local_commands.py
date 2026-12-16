@@ -81,6 +81,18 @@ _APP_ALIASES: dict[str, str] = {
     "画图": "paint",
 }
 
+
+def editor_name(label: str) -> str:
+    """Canonical editor labels for local input checks. Never dispatch a command here."""
+    name = " ".join(label.casefold().split())
+    if name in {"visual studio code", "vs code"}:
+        return "vscode"
+    if name == "microsoft word":
+        return "word"
+    app = _APP_ALIASES.get(name)
+    return app if app in {"sublime text", "notepad", "vscode", "word"} else ""
+
+
 _PRIMARY = "cmd" if sys.platform == "darwin" else "ctrl"
 
 # Direct deterministic key chords (normalized English / Chinese phrases).
@@ -210,6 +222,42 @@ _OPEN_AND_TYPE_EN_RE = re.compile(
 _OPEN_AND_TYPE_ZH_RE = re.compile(
     r"^(?:打开|启动|点开)\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40}?)\s*(?:[,，]\s*|\s*并\s*|\s*然后\s*)(?:输入|写下|键入)\s*(.{1,500})$"
 )
+_FOLLOW_UP = re.compile(
+    r"[,，;；\n]|然后|再|之后|接着|并|按下|回车|分别|多次|两次|每个|重复|"
+    r"\b(and|then|before|after|into|twice|times|repeat|each|every|press|click)\b", re.I,
+)
+_EDITOR_ENTRY = re.compile(
+    r"^(?:(?:请|帮我|麻烦)\s*)?(?:"
+    r"(?:(?:打开|启动|点开)\s*(\S.{0,59}?)\s*(?:[,，]\s*)?(?:(?:并且|并|然后|接着)\s*)?"
+    r"(?:在(?:里面|其中|里|此处)\s*)?|在\s*(\S.{0,59}?)\s*(?:(?:里面|中|里)\s*)?)"
+    r"(?:输入|键入|写下|写入)\s*(?:[:：]\s*)?"
+    r"|(?:please\s+)?(?:open|launch)\s+(?:the\s+|my\s+)?(.{1,60}?)\s+(?:and(?:\s+then)?|then)"
+    r"\s+(?:type|enter|write)(?:\s+exactly)?(?:\s*:\s*|\s+)"
+    r")(.+)$", re.I,
+)
+
+
+def single_argument(text: str) -> str:
+    """Keep a single quoted argument intact. Reject unquoted follow-up instructions."""
+    value = text.strip()
+    if "\n" in value:
+        return ""
+    if value.startswith(('"', "'", "“")):
+        close = "”" if value[0] == "“" else value[0]
+        return value[1:-1] if value.find(close, 1) == len(value) - 1 else ""
+    return "" if _FOLLOW_UP.search(value) else value
+
+
+def editor_entry(text: str) -> tuple[str, str]:
+    """Recognize a named destination without granting access or selecting L0."""
+    match = _EDITOR_ENTRY.fullmatch(text.strip())
+    if match:
+        editor = editor_name(match[1] or match[2] or match[3])
+        if editor:
+            literal = single_argument(match[4])
+            if literal:
+                return editor, literal
+    return "", ""
 
 
 def _normalize_phrase(raw: str) -> str:
@@ -267,6 +315,13 @@ class LocalCommandRouter:
                 text = (m_en.group(2) if m_en is not None else m_zh.group(2)).strip()  # type: ignore[union-attr]
                 app_key = _APP_ALIASES.get(raw_app.lower()) or _APP_ALIASES.get(raw_app)
                 if app_key and text:
+                    # Preserve quoted content, punctuation and spacing from the
+                    # original command, even when routing used a normalized phrase.
+                    if editor_name(app_key):
+                        editor, literal = editor_entry(stripped)
+                        if editor != app_key or not literal or len(literal) > 500:
+                            return None
+                        text = literal
                     return [
                         ParsedPlan(
                             thought=f"L0 local open+type macro: {raw_app}",

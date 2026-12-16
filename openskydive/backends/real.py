@@ -33,6 +33,14 @@ from .overlay import ScreenOverlay
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 
+_EDITOR_IMAGES = {
+    "notepad": ("notepad.exe",),
+    "sublime text": ("sublime_text.exe", "subl.exe"),
+    "vscode": ("code.exe",),
+    "word": ("winword.exe",),
+}
+_SEARCH_IMAGES = {"searchhost.exe", "searchapp.exe", "searchui.exe", "startmenuexperiencehost.exe"}
+
 if IS_WIN:
     from ctypes import wintypes
 
@@ -155,6 +163,14 @@ if IS_WIN:
     _kernel32 = ctypes.windll.kernel32
     _kernel32.GetCurrentThreadId.argtypes = []
     _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    ]
+    _kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
 
     MOUSEEVENTF_LEFTDOWN = 0x0002
     MOUSEEVENTF_LEFTUP = 0x0004
@@ -994,7 +1010,7 @@ class RealRuntime(Runtime):
             if release_error is not None and sys.exc_info()[0] is None:
                 raise release_error
 
-    def _type_win(self, text: str) -> None:
+    def _type_win(self, text: str, target_guard: Callable[[], bool] | None = None) -> None:
         get_fg = getattr(_user32, "GetForegroundWindow", None)
         start_hwnd = 0
         if callable(get_fg):
@@ -1003,13 +1019,10 @@ class RealRuntime(Runtime):
             except Exception:  # noqa: BLE001
                 start_hwnd = 0
         for idx, ch in enumerate(text):
-            if start_hwnd and idx > 0 and idx % 8 == 0 and callable(get_fg):
-                try:
-                    cur_hwnd = int(get_fg() or 0)
-                except Exception:  # noqa: BLE001
-                    cur_hwnd = start_hwnd
-                if cur_hwnd and cur_hwnd != start_hwnd:
-                    raise RuntimeError("Foreground window changed while typing; aborted to prevent stray input.")
+            if (target_guard is not None and not target_guard()) or (
+                start_hwnd and idx > 0 and int(get_fg() or 0) != start_hwnd
+            ):
+                raise _TargetChangedError("Input interrupted. Check the destination before retrying.")
             if ch == "\n":
                 self._press_vk_win(0x0D)
                 continue
@@ -1092,7 +1105,7 @@ class RealRuntime(Runtime):
 
         # 4. Built-in & popular Windows app aliases
         alias_map: dict[str, list[str]] = {
-            "notepad": ["notepad.exe"],
+            "notepad": list(_EDITOR_IMAGES["notepad"]),
             "notes": ["notepad.exe"],
             "记事本": ["notepad.exe"],
             "calculator": ["calc.exe"],
@@ -1116,9 +1129,9 @@ class RealRuntime(Runtime):
             "vscode": ["code.cmd", "code.exe", "code"],
             "vs code": ["code.cmd", "code.exe", "code"],
             "visual studio code": ["code.cmd", "code.exe", "code"],
-            "sublime": ["sublime_text.exe", "subl.exe"],
-            "sublime text": ["sublime_text.exe", "subl.exe"],
-            "word": ["winword.exe"],
+            "sublime": list(_EDITOR_IMAGES["sublime text"]),
+            "sublime text": list(_EDITOR_IMAGES["sublime text"]),
+            "word": list(_EDITOR_IMAGES["word"]),
             "excel": ["excel.exe"],
             "powerpoint": ["powerpnt.exe"],
             "wechat": ["WeChat.exe"],
@@ -1320,9 +1333,11 @@ class RealRuntime(Runtime):
                     time.sleep(0.012)
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
-                self._type_win(action.text or "")
+                self._type_win(action.text or "", target_guard=target_guard)
                 return ActionResult(True, f"Typed {len(action.text or '')} characters.")
             if t == "key":
+                if target_guard is not None and not target_guard():
+                    raise _TargetChangedError("The foreground changed before the key chord.")
                 self._press_chord_win(action.keys or "")
                 return ActionResult(True, f"Pressed {action.keys}.")
         except (_MouseTakeoverError, _TargetChangedError) as exc:
@@ -1552,6 +1567,27 @@ class RealRuntime(Runtime):
     @staticmethod
     def _foreground_identity() -> tuple[int, int]:
         return RealRuntime._window_identity(_user32.GetForegroundWindow())
+
+    def editor_window_role(self, window: tuple[int, int], editor: str) -> str:
+        """Classify only the observed foreground process. Keep its path local."""
+        if not IS_WIN or not all(window) or self._foreground_identity() != window:
+            return "unknown"
+        process = _kernel32.OpenProcess(0x1000, False, window[1])  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            return "unknown"
+        try:
+            path = ctypes.create_unicode_buffer(32768)
+            length = wintypes.DWORD(len(path))
+            if not _kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(length)):
+                return "unknown"
+            image = Path(path.value).name.casefold()
+        finally:
+            _kernel32.CloseHandle(process)
+        if self._foreground_identity() != window:
+            return "unknown"
+        if image in _EDITOR_IMAGES.get(editor, ()):
+            return "editor"
+        return "search" if image in _SEARCH_IMAGES else "other"
 
     @staticmethod
     def _taskbar_identity() -> tuple[int, int] | None:

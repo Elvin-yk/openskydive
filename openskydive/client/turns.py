@@ -27,6 +27,40 @@ from .gateway_client import GatewayClient
 logger = logging.getLogger(__name__)
 
 
+def changed_tiles(before: Image.Image, after: Image.Image) -> int | None:
+    """Count small high-contrast changes. This is not a text or task verifier."""
+    if before.size != after.size:
+        return None
+    # Average 2x2 pixels to suppress compression noise. Count 48px tiles with
+    # at least about 5% changed samples, without retaining content or locations.
+    delta = ImageChops.difference(before.convert("L").reduce(2), after.convert("L").reduce(2))
+    mask = delta.point([0] * 36 + [255] * 220)
+    return sum(mask.reduce(24).histogram()[13:])
+
+
+async def wait_for_editor(
+    foreground: Callable[[], WindowId], matches: Callable[[WindowId], bool],
+    interrupted: Callable[[], bool], *, timeout: float = 4.0, stable_for: float = 0.10,
+) -> WindowId | None:
+    """Wait for a stable, matching destination without capturing or generating input."""
+    deadline = time.monotonic() + timeout
+    candidate = None
+    since = 0.0
+    while not interrupted():
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        current = foreground()
+        if not all(current) or not matches(current):
+            candidate = None
+        elif current != candidate:
+            candidate, since = current, now
+        elif now - since >= stable_for:
+            return current
+        await asyncio.sleep(min(0.04, deadline - now))
+    return None
+
+
 @dataclass
 class Turn:
     """One observation shared by direct HTTP and gateway requests.

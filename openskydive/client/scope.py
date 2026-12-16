@@ -6,12 +6,15 @@ import re
 from dataclasses import dataclass, replace
 
 from ..actions import Action
+from ..local_commands import editor_entry, editor_name, single_argument
 from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for_guide
 
 
 # A conservative convenience for explicit location and no-control requests.
 # This does not replace the user's Guide policy or approval of sensitive input.
 _MARK = (
+    r"定位(?:一下)?(?:$|(?=[\s，。！？]|.+(?:图标|按钮|位置)))|"
+    r"\blocate\b|"
     r"标记(?![^。！？\n]{0,40}(?:为|成|已读|未读|星标|完成))|标一下|"
     r"\bmark\b(?![^\n]{0,60}\b(?:as|read|unread|complete|done|spam)\b)"
 )
@@ -37,20 +40,16 @@ _LOCATE = re.compile(
 )
 _MULTIPLE = re.compile(r"和|两个|多个|所有|各个|分别|然后|再|并且|都|、|\b(and|then|both|each|all|every|icons|buttons|items)\b", re.I)
 _CANCEL_MARK = re.compile(
-    r"(?:跳过|取消|不用|无需|别|不要|停止)(?:再)?(?:标记|标一下|标注|高亮|圈出|标出)"
+    r"(?:跳过|取消|不用|无需|别|不要|停止)(?:再)?(?:定位|标记|标一下|标注|高亮|圈出|标出)"
     r"|\b(?:skip|cancel|stop|no|don't|do not)\s+(?:(?:the|that|any)\s+)?"
     r"(?:annotations?|annotating|annotate|mark|marking|highlights?|highlighting)\b",
     re.I,
 )
 _LITERAL = re.compile(
-    r"(?:\btype(?:\s+exactly)?(?:\s*:\s*|\s+)|(?:输入|键入|写下|写入)\s*[:：]\s*)(.+)$",
+    r"(?:\btype(?:\s+exactly)?(?:\s*:\s*|\s+)|(?:输入|键入|写下|写入)(?:\s*[:：]\s*|\s+))(.+)$",
     re.I,
 )
 _SELECT = re.compile(r"(?:\bselect\s+|选中\s*)(.+)$", re.I)
-_FOLLOW_UP = re.compile(
-    r"[,，;；\n]|然后|再|之后|接着|并|按下|回车|分别|多次|两次|每个|重复|"
-    r"\b(and|then|before|after|into|twice|times|repeat|each|every|press|click)\b", re.I,
-)
 
 
 def _single_argument(pattern: re.Pattern[str], text: str) -> str:
@@ -58,14 +57,7 @@ def _single_argument(pattern: re.Pattern[str], text: str) -> str:
     if "\n" in text:
         return ""
     match = pattern.search(text.strip())
-    if not match:
-        return ""
-    argument = match[1].strip()
-    if _FOLLOW_UP.search(argument):
-        return ""
-    if len(argument) >= 2 and (argument[0], argument[-1]) in {('"', '"'), ("'", "'"), ("“", "”")}:
-        return argument[1:-1]
-    return argument
+    return single_argument(match[1]) if match else ""
 
 
 @dataclass(frozen=True)
@@ -75,6 +67,7 @@ class TaskScope:
     selection_only: bool = False
     literal: str = ""
     review_only: bool = False
+    editor: str = ""
 
     def restrict(self, user_text: str) -> TaskScope:
         if self.review_only:
@@ -88,9 +81,28 @@ class TaskScope:
             return TaskScope(read_only=True)
         if self.read_only:
             return self
-        literal = _single_argument(_LITERAL, user_text)
+        editor, literal = editor_entry(user_text)
+        if not literal:
+            literal = _single_argument(_LITERAL, user_text)
         select = not literal and bool(_single_argument(_SELECT, user_text))
-        return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal)
+        return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal,
+                       editor=editor or self.editor)
+
+    def expects_editor(self, action: Action) -> bool:
+        """An activation hint can delay observation. It never grants input permission."""
+        if not self.editor or self.read_only or self.review_only:
+            return False
+        if action.type == "open_app":
+            return editor_name(action.text or "") == self.editor
+        if action.type in {"click", "double_click"}:
+            return editor_name(action.label or "") == self.editor
+        return False
+
+    def matches_entry(self, text: str, role: str, *, pinned: bool) -> bool:
+        """Keep the requested literal out of search and search queries out of the document."""
+        if text == self.literal:
+            return role == "editor"
+        return not pinned and role == "search" and text.isprintable() and editor_name(text) == self.editor
 
     def after_dispatch(self, action: Action) -> TaskScope:
         # A matching input may already have taken effect even when the OS
@@ -128,6 +140,10 @@ class TaskScope:
         if self.selection_only:
             return (custom.rstrip() + "\nStop as soon as the requested item is selected or highlighted. "
                     "Selection is the only requested result. Do not open, delete, edit or share the selected item.").strip()
+        if self.editor and self.literal:
+            return (custom.rstrip() + "\nCheck that the requested editor and its editing area are visible before "
+                    "typing the requested text once. Searching for the app does not complete the task. "
+                    "After a launch, inspect the new screen before acting. Ask if the destination is unclear.").strip()
         if not self.read_only:
             return custom
         if self.single_location:

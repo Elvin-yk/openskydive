@@ -44,6 +44,10 @@ One client ran both paths sequentially against a 1280×800 virtual desktop in vi
 
 ## Windows control check
 
+Use a disposable editor and a known initial document for a launch-and-type trial. Compare a cold start with an already focused editor. Count launch attempts, search queries and document writes separately. Record `editor_wait.ready`, `elapsed_ms`, any `editor_timeout`, `entry_target_mismatch`, `entry_not_sent` or `input_uncertain` error, and the independently checked final text. A foreground process match cannot identify the focused field.
+
+When settling is enabled, a `type` action can produce `ui_settle.changed_tiles`. This counts 48-pixel tiles with a substantial local change between the pre-action and settled frames. A few characters on a large screen may change tiles while the coarse `screen_changed` flag stays false. Carets, overlays and unrelated animations can also affect this count. Missing evidence produces a null value. Keep `text_verification` at `unknown` and never use a change count to authorize a retry.
+
 For a single visible taskbar button, compare the first proposed point with the independently identified physical rectangle. Record the number of markers, questions, extra turns, match source and verified point. Repeat with a duplicate label, a changed foreground and an obscured button. A replay using historical proposals and the current shell verifies matching only. It cannot establish historical ground truth or end-to-end success.
 
 For the optional HD trial, disable control assistance and compare identical single-marker tasks at standard and HD settings. Use the same model and output mode. Log the actual input dimensions, encoded bytes, first-marker time, marker hits and total cost. Keep all raw screen data local unless explicitly authorized. See [D021](DECISIONS.md#d021--2026-12-16--test-higher-resolution-for-a-single-requested-marker).
