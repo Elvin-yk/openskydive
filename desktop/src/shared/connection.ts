@@ -92,6 +92,7 @@ export function connectionDraft(s: ClientSettings) {
     baseUrl: s.effective_base_url || s.base_url || "",
     apiKey: "",
     output: s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel",
+    hdPoints: s.openai_hd_points === true,
     tier: s.tier_mode || "auto",
     monitor: s.monitor !== "off",
     gateway: { url: !native && s.gateway_url ? s.gateway_url : LOCAL_GATEWAY, token: "" },
@@ -189,6 +190,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
       if (["openai", "deepseek"].includes(d.provider)) {
         patch.openai_tool_calling = d.output === "tools";
         patch.openai_json_format = d.output === "tools" ? "pixel" : d.output;
+        patch.openai_hd_points = d.output !== "pixel" && d.hdPoints;
       }
     }
   }

@@ -108,6 +108,10 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
             {d.output === "norm1000" && <small>每轮一个动作。服务需支持 JSON Schema，失败时停止。</small>}
             {d.output === "normalized" && <small>每轮一个动作。需要支持 JSON Object 的视觉模型，可用于 DeepSeek Flash。</small>}
           </label>}
+          {["openai", "deepseek"].includes(d.provider) && d.output !== "pixel" && <>
+            <Toggle label="高清单点标注" checked={d.hdPoints} change={hdPoints => update({ hdPoints })} />
+            <small>仅限真实桌面的单目标标注。向上方视觉 API 发送最高 1920 像素宽的当前截图，可能增加耗时和费用。</small>
+          </>}
           {saved.l2_base_url && <label className="field">
             已有分层配置
             <select value={d.tier} onChange={e => update({ tier: e.target.value })}>
@@ -115,7 +119,9 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
               <option value="L1">仅使用已配置的本地 L2 执行动作</option>
               {["auto", "L2"].map(id => <option key={id} value={id}>兼容 {id} · 允许回退到主视觉 API</option>)}
             </select>
-            <small>本地 L2 · {saved.l2_base_url}</small>
+            <small>L2 · {saved.l2_base_url}</small>
+            {saved.skip_duplicate_l2 && d.tier === "auto" &&
+              <small>已保存的 L2 与视觉 API 地址和模型相同，且没有独立密钥。自动模式跳过重复请求。</small>}
           </label>}
         </>}
     </>

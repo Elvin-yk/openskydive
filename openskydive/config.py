@@ -201,6 +201,7 @@ class Settings:
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
     openai_json_format: str = "pixel"  # pixel, normalized (0..1000 JSON), or norm1000 (0..999 schema)
+    openai_hd_points: bool = False  # larger current frame only for single-target, normalized markers
     voice_lang: str = ""
     voice_input: str = "auto"  # A input selection. B always uses the explicit native gateway.
     stt_base_url: str = ""  # optional dedicated OpenAI-compatible STT endpoint (empty = reuse LLM base_url)
@@ -269,6 +270,7 @@ class Settings:
         self.focus_guard_windows = str(self.focus_guard_windows or "").strip()
         self.openai_tool_calling = _safe_bool(self.openai_tool_calling)
         self.openai_json_format = str(self.openai_json_format or "").strip()
+        self.openai_hd_points = self.openai_hd_points is True
         self.voice_lang = str(self.voice_lang or "").strip()
         # Keep invalid saved values visible. Resolving them must fail closed.
         self.voice_input = str(self.voice_input or "").strip()
@@ -356,6 +358,16 @@ class Settings:
         return os.environ.get(env_name, "").strip() if env_name else ""
 
     @property
+    def skip_duplicate_l2(self) -> bool:
+        """Avoid retrying a keyless copy of the selected authenticated API."""
+        return bool(
+            self.tier_mode == "auto" and self.provider in {"openai", "deepseek"}
+            and self.l2_base_url and self.l2_base_url.rstrip("/") == self.effective_base_url
+            and self.l2_model == self.effective_model
+            and not self.effective_l2_api_key and self.effective_api_key
+        )
+
+    @property
     def effective_grounder_api_key(self) -> str:
         if self.grounder_api_key.strip():
             return self.grounder_api_key.strip()
@@ -391,6 +403,7 @@ class Settings:
         data["stt_api_key"] = ""
         data["has_gateway_token"] = bool(self.gateway_token.strip())
         data["has_l2_api_key"] = bool(self.effective_l2_api_key)
+        data["skip_duplicate_l2"] = self.skip_duplicate_l2
         data["has_grounder_api_key"] = bool(self.effective_grounder_api_key)
         data["has_stt_api_key"] = bool(self.stt_api_key.strip())
         data["effective_stt_base_url"] = self.effective_stt_base_url
@@ -433,7 +446,7 @@ class Settings:
         for key, value in patch.items():
             if key not in allowed or value is None:
                 continue
-            if key == "windows_uia_actions":
+            if key in {"windows_uia_actions", "openai_hd_points"}:
                 value = value is True
             current = getattr(self, key)
             if isinstance(current, bool):

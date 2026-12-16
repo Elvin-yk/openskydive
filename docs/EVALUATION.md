@@ -44,6 +44,10 @@ One client ran both paths sequentially against a 1280×800 virtual desktop in vi
 
 ## Windows control check
 
+For a single visible taskbar button, compare the first proposed point with the independently identified physical rectangle. Record the number of markers, questions, extra turns, match source and verified point. Repeat with a duplicate label, a changed foreground and an obscured button. A replay using historical proposals and the current shell verifies matching only. It cannot establish historical ground truth or end-to-end success.
+
+For the optional HD trial, disable control assistance and compare identical single-marker tasks at standard and HD settings. Use the same model and output mode. Log the actual input dimensions, encoded bytes, first-marker time, marker hits and total cost. Keep all raw screen data local unless explicitly authorized. See [D021](DECISIONS.md#d021--2026-12-16--test-higher-resolution-for-a-single-requested-marker).
+
 Run `python -m benchmarks.windows_uia_smoke` with the client environment on an interactive Windows desktop. The [fixture](../benchmarks/windows_uia_smoke.py) creates a temporary Win32 window without taking focus. It pins the reader to its own process and window. It compares UI Automation control centers with Win32 physical rectangles, checks disabled state and password exclusion, changes its own checkbox, rejects the stale snapshot and verifies the new one. It does not capture the screen or inject keyboard or pointer input.
 
 Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests/test_snapshot_turns.py tests/test_real_runtime.py` for the offline cases. These include synthetic 4K images, direct and step transports, ambiguous names, policy review, stale targets and uncertain dispatch. Native pattern calls use test doubles. These checks do not measure model accuracy, mixed-DPI behavior or success in an external application. For authorized real trials, record the output mode, display size and scale, control status, original and refined points, and the independently observed result.

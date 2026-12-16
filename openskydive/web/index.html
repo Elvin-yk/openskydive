@@ -225,6 +225,10 @@
               <option value="norm1000">JSON Schema · normalized 0–999</option>
             </select>
           </label>
+            <label class="toggle" data-route="hdPoints">
+              <input type="checkbox" id="set-hd-points">
+              <span>HD single markers on real desktops. Images up to 1920 pixels wide may cost more.</span>
+            </label>
           <label class="field" data-route="model">
             <span>Vision model ID</span>
             <input id="set-model" type="text" list="model-list" placeholder="provider default" autocomplete="off">
@@ -322,6 +326,7 @@
           </label>
           <label class="field" data-route="direct">
             <span>L2 base URL (local OpenAI-compatible)</span>
+            <small id="l2-duplicate" hidden>Auto skips the saved duplicate L2 endpoint and model without a separate key.</small>
             <input id="set-l2-url" type="text" placeholder="http://127.0.0.1:8000/v1">
           </label>
           <label class="field" data-route="direct">

@@ -10,6 +10,16 @@ import { DaemonClient } from "../src/shared/client.ts";
 
 const gateway = { gateway_profile: "realtime", gateway_url: "http://localhost:9000" };
 
+test("HD pointing is opt-in and follows the direct normalized output selection", () => {
+  const draft = { ...connectionDraft(saved), provider: "openai", profile: null, output: "normalized" };
+  assert.equal(draft.hdPoints, false);
+  const patch = settingsPatch({ ...draft, hdPoints: true }, saved);
+  assert.equal(patch.openai_hd_points, true);
+  assert.equal(connectionDraft({ ...saved, ...patch }).hdPoints, true);
+  assert.equal(settingsPatch({ ...draft, hdPoints: true, output: "pixel" }, saved).openai_hd_points, false);
+  assert.ok(!("openai_hd_points" in settingsPatch({ ...draft, hdPoints: true, profile: "step" }, saved)));
+});
+
 test("Windows native clicks require an assisted A draft and an explicit opt-in", () => {
   const initial = { ...saved, windows_uia: { status: "idle", count: 0 } };
   const draft = { ...connectionDraft(initial), visionOnly: false, anchor: true, output: "normalized" };

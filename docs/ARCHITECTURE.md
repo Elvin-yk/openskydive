@@ -143,6 +143,10 @@ The [direct adapter](../openskydive/providers/openai_compat.py) distinguishes im
 
 A unique matching label can center a click or a point annotation. Duplicate labels, disabled input targets and large click corrections stop the turn. Partial reads cannot redirect input. The client checks the control under the center again after policy review and confirmation. Pointer dispatch remains the default. The opt-in native path supports Invoke, Toggle and SelectionItem for eligible single clicks. Toggle and selection check state after dispatch. Invoke only acknowledges dispatch. An uncertain outcome stops the task without a second click.
 
+**Primary Windows taskbar.** A named point on the taskbar can use a second, local snapshot rooted at the visible taskbar owned by the shell process. An explicit single-location request may also search it when there is no foreground match. Compare whole application names after removing recognized window counts. Verify both the original foreground identity and the shell owner, then hit-test the button. Taskbar clicks stay on the pointer path. No desktop-root search, secondary taskbar or native taskbar activation is enabled.
+
+**Single markers.** The [task scope](../openskydive/client/scope.py) recognizes explicit single-target marking requests, including “标记 … 位置”. Both A transports stop after the first delivered marker. An explicit multi-target request retains multiple turns. In normalized JSON object mode the model receives a narrower prompt for one circle or a question. The client records the current model image dimensions when available. An optional higher-resolution frame changes image encoding only.
+
 | Platform | Available | Gaps and failure handling |
 | --- | --- | --- |
 | Windows | Primary-monitor capture, Win32 input, foreground UIA matching and recheck, opt-in native activation, physical mouse takeover | Validate mixed-DPI setups, additional displays, elevated windows and real application behavior. |

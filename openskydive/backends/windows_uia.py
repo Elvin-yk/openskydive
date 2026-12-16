@@ -8,9 +8,11 @@ import importlib.util
 import queue
 import threading
 import time
+from dataclasses import replace
 from typing import Any, Callable
 
-from ..ui_elements import Control, ControlSnapshot, WindowId
+from ..actions import Action
+from ..ui_elements import Control, ControlSnapshot, TargetConflict, WindowId
 from .base import ActionResult
 
 
@@ -126,9 +128,11 @@ class _Client:
 class WindowsControls:
     """Limit outstanding calls to one. Timeouts invalidate work before dispatch."""
 
-    def __init__(self, foreground: Callable[[], WindowId], top_window: Callable[[int, int], int]) -> None:
+    def __init__(self, foreground: Callable[[], WindowId], top_window: Callable[[int, int], int],
+                 taskbar: Callable[[], WindowId | None] | None = None) -> None:
         self.foreground = foreground
         self.top_window = top_window
+        self.taskbar = taskbar
         self.status = "idle" if importlib.util.find_spec("comtypes") else "unavailable"
         self.count = 0
         self._jobs: queue.Queue = queue.Queue()
@@ -210,8 +214,54 @@ class WindowsControls:
                 return snapshot
         return ControlSnapshot(window, size, status=self.status)
 
+    async def bind(self, snapshot: ControlSnapshot, action: Action, *,
+                   single_location: bool) -> tuple[ControlSnapshot, Action, Control | None]:
+        """Check the primary shell only for a named point, never as a desktop root."""
+        named_point = (
+            (action.label or action.text) and action.x is not None and action.y is not None
+            and (action.type == "click" or (action.type == "annotate" and action.shape in {"circle", "text"}
+                                            and action.to_x is None and action.to_y is None))
+        )
+        shell = self.taskbar() if self.taskbar and named_point else None
+        over_bar = bool(shell and self.top_window(action.x, action.y) == shell[0])
+        if not over_bar:
+            refined, target = snapshot.bind(action)
+            if target or not shell or not single_location or action.type != "annotate":
+                return snapshot, refined, target
+
+        # A single marker can be far from the icon. A click must already be
+        # over the taskbar and obey the usual distance and confirmation checks.
+        def unchanged():
+            return self.foreground() == snapshot.window and self.taskbar() == shell
+
+        def read(client, valid):
+            if not unchanged():
+                return None
+            result = client.read(shell, snapshot.size)
+            return result if valid() and unchanged() else None
+
+        bar = snapshot if shell == snapshot.window else await self._call(read, 0.5)
+        if not unchanged() or (bar and bar.status == "changed"):
+            raise TargetConflict("The foreground or taskbar changed during lookup.")
+        if bar is None or bar.status != "ready":
+            if over_bar and action.type == "click":
+                raise TargetConflict("Cannot verify the taskbar button. Check the target before retrying.")
+            return snapshot, action, None
+        bar = replace(bar, window=snapshot.window, taskbar=shell)
+        refined, target = bar.bind(action)
+        if target:
+            return bar, refined, target
+        if over_bar and action.type == "click" and bar.at(action.x, action.y):
+            raise TargetConflict("The named taskbar button does not match the proposed point.")
+        return snapshot, action, None
+
     def current(self, snapshot: ControlSnapshot, target: Control) -> bool:
-        return self.foreground() == snapshot.window and self.top_window(*target.center) == snapshot.window[0]
+        if self.foreground() != snapshot.window:
+            return False
+        if snapshot.taskbar and (not self.taskbar or self.taskbar() != snapshot.taskbar):
+            return False
+        owner = snapshot.taskbar or snapshot.window
+        return self.top_window(*target.center) == owner[0]
 
     async def verify(self, snapshot: ControlSnapshot, target: Control) -> bool:
         def check(client, valid):
@@ -223,7 +273,7 @@ class WindowsControls:
         def send(client, valid):
             def permitted():
                 return valid() and allowed() and self.current(snapshot, target)
-            if (snapshot.status != "ready" or target not in snapshot.items or not target.enabled
+            if (snapshot.taskbar or snapshot.status != "ready" or target not in snapshot.items or not target.enabled
                     or not target.pattern or not permitted()):
                 return None
             node = client.resolve(target, snapshot.size)

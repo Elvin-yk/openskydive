@@ -5,7 +5,7 @@ import sys
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -50,6 +50,74 @@ def test_reacquisition_requires_the_same_control_at_the_same_position():
         assert client.resolve(SAVE, SCREEN.size) is None
     client.item = Mock(return_value=SAVE)
     assert client.resolve(SAVE, SCREEN.size) is node
+
+
+@pytest.mark.parametrize("name,proposal", [
+    ("Google Chrome - 1 running window", "Chrome"),
+    ("Google Chrome - 2 running windows", "任务栏 Chrome 图标"),
+    ("Microsoft Edge - 2 个正在运行的窗口", "Edge"),
+    ("Editor - 3 open windows", "Editor icon"),
+])
+def test_taskbar_uses_whole_names_and_rechecks_the_shell_owner(name, proposal):
+    async def scenario():
+        shell = (210, 88)
+        item = replace(SAVE, name=name, box=(2150, 2080, 2234, 2158))
+        bar = ControlSnapshot(shell, SCREEN.size, (item,))
+        controls = windows_uia.WindowsControls(lambda: SCREEN.window, Mock(return_value=shell[0]), lambda: shell)
+        controls._call = AsyncMock(return_value=bar)
+        snap, action, target = await controls.bind(
+            SCREEN, Action("click", x=2125, y=2112, label=proposal), single_location=False)
+        assert target == item and (action.x, action.y) == item.center
+        assert snap.window == SCREEN.window and snap.taskbar == shell and controls.current(snap, item)
+        controls.top_window.return_value = 55
+        assert not controls.current(snap, item)
+        controls.top_window.return_value = shell[0]
+        controls.taskbar = lambda: (shell[0], shell[1] + 1)
+        assert not controls.current(snap, item)
+        controls.taskbar = lambda: shell
+        controls.foreground = lambda: (33, 20)
+        assert not controls.current(snap, item)
+    asyncio.run(scenario())
+
+
+def test_taskbar_does_not_authorize_ambiguous_distant_or_unrelated_clicks():
+    async def scenario():
+        shell = (240, 100)
+        item = replace(SAVE, name="Editor - 1 running window", box=(800, 2080, 884, 2158))
+        bar = ControlSnapshot(shell, SCREEN.size, (item,))
+        controls = windows_uia.WindowsControls(lambda: SCREEN.window, Mock(return_value=240), lambda: shell)
+        click = Action("click", x=810, y=2120, label="Editor")
+        for snapshot, proposal in (
+            (replace(bar, items=(item, replace(item, runtime_id=(1, 2)))), click),
+            (replace(bar, status="partial"), click),
+            (bar, replace(click, x=3200)),
+            (bar, replace(click, label="Edit")),
+            (replace(bar, items=(replace(item, name="Editor - Work"),)), click),
+        ):
+            controls._call = AsyncMock(return_value=snapshot)
+            with pytest.raises(TargetConflict):
+                await controls.bind(SCREEN, proposal, single_location=False)
+        controls.top_window.return_value = SCREEN.window[0]
+        controls._call = AsyncMock(side_effect=AssertionError("Unexpected taskbar access"))
+        assert (await controls.bind(SCREEN, click, single_location=False))[2] is None
+        assert (await controls.bind(SCREEN, CLICK, single_location=False))[2] == SAVE
+    asyncio.run(scenario())
+
+
+def test_taskbar_candidates_never_use_native_activation():
+    async def scenario():
+        shell = (210, 88)
+        controls = windows_uia.WindowsControls(lambda: SCREEN.window, lambda *_: shell[0], lambda: shell)
+        client = Mock()
+
+        async def dispatch(fn, timeout):
+            return fn(client, lambda: True)
+
+        controls._call = dispatch
+        result = await controls.activate(replace(SCREEN, taskbar=shell), SAVE, lambda: True)
+        assert result.cancelled and not result.ok
+        client.activate.assert_not_called()
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("pattern,method,readback", [

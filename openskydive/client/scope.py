@@ -11,13 +11,17 @@ from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for
 
 # A conservative convenience for explicit location and no-control requests.
 # This does not replace the user's Guide policy or approval of sensitive input.
+_MARK = (
+    r"标记(?![^。！？\n]{0,40}(?:为|成|已读|未读|星标|完成))|标一下|"
+    r"\bmark\b(?![^\n]{0,60}\b(?:as|read|unread|complete|done|spam)\b)"
+)
 _READ_ONLY = re.compile(
     r"^(?:(?:请|麻烦|帮我|只需|只要|只|你能|能不能|给我|在屏幕上)\s*)*"
-    r"(?:(?:把|将).{1,100}?)?(?:标注|标出|圈出|圈一下|指出|指给我看|指一下|告诉我.{0,100}在哪|高亮|只读)"
+    rf"(?:(?:把|将).{{1,100}}?)?(?:{_MARK}|标注|标出|圈出|圈一下|指出|指给我看|指一下|告诉我.{{0,100}}在哪|高亮|只读)"
     r"|(?:在哪里|在哪儿|在哪个位置|在什么位置)[？?。！!\s]*$"
     r"|(?:不要|不许|不必|别|禁止)(?:直接|实际|帮我)?(?:点击|点按|操作|动鼠标|输入|修改|执行)"
     r"|^(?:(?:please|just|only|can you|could you)\s+)*"
-    r"(?:annotate|highlight|point (?:out|to)|circle|show me where|where (?:is|are)|where's|read[ -]only)\b"
+    rf"(?:{_MARK}|annotate|highlight|point (?:out|to)|circle|show me where|where (?:is|are)|where's|read[ -]only)\b"
     r"|\b(?:do not|don't|never|without)\s+(?:actually\s+)?(?:click|type|move|interact|operate|edit)\w*\b",
     re.IGNORECASE,
 )
@@ -28,14 +32,14 @@ _GUIDE_INSTRUCTION = (
 )
 
 _LOCATE = re.compile(
-    r"指出|指给我看|指一下|圈出|圈一下|标出|标注|高亮|\b(point out|point to|annotate|highlight|circle|show me where)\b",
+    rf"{_MARK}|指出|指给我看|指一下|圈出|圈一下|标出|标注|高亮|\b(point out|point to|annotate|highlight|circle|show me where)\b",
     re.I,
 )
 _MULTIPLE = re.compile(r"和|两个|多个|所有|各个|分别|然后|再|并且|都|、|\b(and|then|both|each|all|every|icons|buttons|items)\b", re.I)
 _CANCEL_MARK = re.compile(
-    r"(?:跳过|取消|不用|无需|别|不要|停止)(?:再)?(?:标注|高亮|圈出|标出)"
+    r"(?:跳过|取消|不用|无需|别|不要|停止)(?:再)?(?:标记|标一下|标注|高亮|圈出|标出)"
     r"|\b(?:skip|cancel|stop|no|don't|do not)\s+(?:(?:the|that|any)\s+)?"
-    r"(?:annotations?|annotating|annotate|marking|highlights?|highlighting)\b",
+    r"(?:annotations?|annotating|annotate|mark|marking|highlights?|highlighting)\b",
     re.I,
 )
 _LITERAL = re.compile(

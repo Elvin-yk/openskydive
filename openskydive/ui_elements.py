@@ -42,12 +42,35 @@ def _name(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
+# Windows decorates task buttons with localized window counts. Do not strip
+# arbitrary suffixes such as profile names or titles of additional windows.
+_WINDOW_COUNT = re.compile(
+    r"\s*[-–—,]\s*(?:\d+\s+(?:running |open )?windows?|"
+    r"\d+\s*个(?:正在运行的|打开的|运行中的|已打开的)?窗口|pinned|已固定)$"
+)
+_PRODUCT_NAMES = {
+    "google chrome": "chrome", "谷歌浏览器": "chrome",
+    "microsoft edge": "edge", "mozilla firefox": "firefox",
+    "visual studio code": "vscode", "vs code": "vscode",
+}
+
+
+def _task_button_name(text: str, *, proposal: bool = False) -> str:
+    name = _name(text)
+    if proposal:
+        name = re.sub(r"^(?:the )?(?:taskbar |任务栏(?:上)?的?\s*)", "", name)
+        name = re.sub(r"(?: (?:taskbar )?(?:icon|button)|(?:的)?(?:图标|按钮|位置))$", "", name).strip()
+    name = _WINDOW_COUNT.sub("", name)
+    return _PRODUCT_NAMES.get(name, name)
+
+
 @dataclass(frozen=True)
 class ControlSnapshot:
     window: WindowId
     size: tuple[int, int]
     items: tuple[Control, ...] = ()
     status: str = "ready"
+    taskbar: WindowId | None = None
 
     def at(self, x: int, y: int) -> Control | None:
         return min(
@@ -65,8 +88,13 @@ class ControlSnapshot:
         if action.type == "annotate" and (action.shape not in {"circle", "text"} or action.to_x is not None):
             return action, None
         label = _name(action.label or action.text or "")
-        matches = [c for c in self.items if label and _name(c.name) == label]
-        if not matches and label:
+        if self.taskbar:
+            label = _task_button_name(label, proposal=True)
+            matches = [c for c in self.items if label and c.role in {"Button", "ListItem"}
+                       and _task_button_name(c.name) == label]
+        else:
+            matches = [c for c in self.items if label and _name(c.name) == label]
+        if not self.taskbar and not matches and label:
             # Accommodate common model-added role suffixes without fuzzy substring matches.
             short = re.sub(r"(?: (?:button|tab|link|checkbox|menu item)|按钮|选项卡|复选框)$", "", label).strip()
             matches = [c for c in self.items if short and _name(c.name) == short]

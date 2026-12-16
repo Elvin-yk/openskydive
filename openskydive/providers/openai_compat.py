@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
+from ..actions import MODEL_SCREEN_MAX_WIDTH, model_screen_size
 from ..protocol import ProtocolError, action_norm1000_to_pixel
 from .base import (
     VISION_RULE, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
@@ -424,7 +425,7 @@ class OpenAICompatProvider(Provider):
         timeout: float = 120.0, compact: bool = False, training_prompt: bool = False,
         compact_thought: bool = False, kv_mode: str = "single", max_prefix_turns: int = 8,
         reuse_connections: bool = False, temperature: float | None = None, max_tokens: int | None = None,
-        tool_calling: bool = False, json_format: str = "pixel",
+        tool_calling: bool = False, json_format: str = "pixel", hd_points: bool = False,
     ) -> None:
         super().__init__()
         self.model = model
@@ -438,6 +439,7 @@ class OpenAICompatProvider(Provider):
         self.max_prefix_turns = max(2, int(max_prefix_turns))
         self.tool_calling = bool(tool_calling) and not (self.compact or self.training_prompt)
         self._tools_supported = self.tool_calling
+        self.hd_points = hd_points
         if json_format not in {"pixel", "norm1000", "normalized"}:
             raise ProviderError("Unknown JSON coordinate format.")
         self._normalized_json = json_format == "norm1000" and not (self.tool_calling or self.compact or self.training_prompt)
@@ -481,6 +483,20 @@ class OpenAICompatProvider(Provider):
     def _use_stateful_apc(self) -> bool:
         return self.kv_mode == "stateful"
 
+    def _images(self, ctx: PlanContext, *, tools: bool = False) -> list[dict[str, Any]]:
+        width, quality = (1440, 82) if tools else (MODEL_SCREEN_MAX_WIDTH, 72)
+        blocks = []
+        if ctx.prev_screen is not None:
+            previous = image_data_url(ctx.prev_screen, max_width=width, quality=quality)
+            blocks.append({"type": "image_url", "image_url": {"url": previous, "detail": "high"}})
+        if (self.hd_points and ctx.mode == "real" and ctx.metadata.get("requires_annotation") is True
+                and (tools or self._normalized_json or self._inclusive_json)):
+            width, quality = 1920, 82
+        ctx.request_frame_size = model_screen_size(ctx.screen.size, max_width=width)
+        current = image_data_url(ctx.screen, max_width=width, quality=quality)
+        blocks.append({"type": "image_url", "image_url": {"url": current, "detail": "high"}})
+        return blocks
+
     def _payload(self, ctx: PlanContext, *, stream: bool = True, stream_options: bool = True) -> dict[str, Any]:
         aligned = self.compact or self.training_prompt
         text_item = {
@@ -493,10 +509,7 @@ class OpenAICompatProvider(Provider):
                 normalized=self._normalized_json or self._inclusive_json,
             ),
         }
-        images: list[dict[str, Any]] = []
-        if ctx.prev_screen is not None:
-            images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen), "detail": "high"}})
-        images.append({"type": "image_url", "image_url": {"url": image_data_url(ctx.screen), "detail": "high"}})
+        images = self._images(ctx)
         audio_b64 = ctx.metadata.get("audio_wav_b64") if isinstance(ctx.metadata, dict) else None
         audio_items: list[dict[str, Any]] = []
         if aligned and isinstance(audio_b64, str) and audio_b64:
@@ -610,14 +623,7 @@ class OpenAICompatProvider(Provider):
         if ctx.corrections:
             text_lines.append("New user instructions (highest priority):")
             text_lines.extend(f"- {c}" for c in ctx.corrections)
-        img_blocks: list[dict[str, Any]] = []
-        if ctx.prev_screen is not None:
-            img_blocks.append(
-                {"type": "image_url", "image_url": {"url": image_data_url(ctx.prev_screen, max_width=1440, quality=82), "detail": "high"}}
-            )
-        img_blocks.append(
-            {"type": "image_url", "image_url": {"url": image_data_url(ctx.screen, max_width=1440, quality=82), "detail": "high"}}
-        )
+        img_blocks = self._images(ctx, tools=True)
         user_msg = {
             "role": "user",
             "content": [{"type": "text", "text": "\n".join(text_lines)}, *img_blocks],

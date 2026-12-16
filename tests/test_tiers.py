@@ -248,6 +248,22 @@ def test_tier_settings_and_factory():
     assert status["L2"]["format"] == "compact"
 
 
+def test_auto_skips_an_uncredentialed_duplicate_without_sharing_keys():
+    base = dict(provider="openai", base_url="https://vision.example/v1", model="vision", api_key="test",
+                l2_model="vision", l2_base_url="https://vision.example/v1/", l2_api_key_env="")
+    s = Settings(**base)
+    provider = create_provider(s)
+    assert s.public_dict()["skip_duplicate_l2"] and not tier_status(s)["L2"]["available"]
+    assert provider.l2 is None and not s.effective_l2_api_key
+    decision = provider.choose_tier(ctx("Click OK"))
+    assert decision["tier"] == "L3" and "duplicate" in decision["reason"]
+    for patch in ({"tier_mode": "L1"}, {"tier_mode": "L2"}, {"l2_api_key": "separate"},
+                  {"l2_model": "other"}, {"l2_base_url": "http://localhost:9999/v1"}, {"api_key": ""}):
+        independent = Settings(**{**base, **patch})
+        assert not independent.skip_duplicate_l2
+        assert create_provider(independent).l2 is not None
+
+
 def test_tiers_module_imports_first_without_circular_import():
     import subprocess
     import sys

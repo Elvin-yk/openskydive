@@ -138,6 +138,10 @@ Fully quit any existing client from the system tray. `npm --prefix desktop run s
 3. Place a non-sensitive test window on the primary monitor. The configured service receives real screenshots and may receive the active window title. The Windows control tree stays local. Ask for a marker on one visible, uniquely named button. Check the HUD for a Windows UI Automation match and compare the marker with the button. Reopen settings to inspect the last read status and count.
 4. Use a disposable target for input tests. Choose **Strict** and leave native activation off to test pointer accuracy. The separate Windows activation option allows a verified single click to use a supported control operation. An uncertain result stops the task. Check the actual application before retrying.
 
+For a taskbar check, choose an app with a visible, unique button on the primary taskbar. Ask “Mark the Calculator icon” with your chosen app name. Expect one circle followed by completion or a clarification question. Check the HUD for a taskbar match and compare the final position against the actual icon. A delivered marker alone does not establish accuracy. Assist works with L0 off and native activation off.
+
+For a separate visual-only comparison, turn on **Vision only**. On a direct OpenAI-compatible connection with normalized output you can enable **HD single markers**. An explicit single-marker request can then send a current screenshot up to 1920 pixels wide. The larger image exposes more detail to the same service and may increase latency and input charges. It is off by default.
+
 An empty or partial tree cannot establish a unique match. Custom-drawn controls may expose no usable label. The planner can still propose screen coordinates. Stay in Guide when the marker is wrong. See [Windows validation](docs/EVALUATION.md#windows-control-check) for a local test without a model.
 
 [Home](README.md) · [Routes and legacy settings](docs/ROUTES.md) · [Evaluation](docs/EVALUATION.md)

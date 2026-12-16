@@ -13,6 +13,7 @@ from openskydive.actions import Action, ParsedPlan
 from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult
 from openskydive.backends.virtual import VirtualRuntime
+from openskydive.backends.windows_uia import WindowsControls
 from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
@@ -65,12 +66,10 @@ def assisted(engine, runtime, *, native=False):
     engine.settings.windows_uia_actions = native
     runtime.mode = "real"
     runtime.metadata = lambda: {"mode": "real", "active_window": "Fixture"}
-    controls = runtime.controls = Mock()
-    controls.foreground.return_value = (123, 12)
+    controls = runtime.controls = WindowsControls(Mock(return_value=(123, 12)), Mock(return_value=123))
     item = Control((123, 45), "Button", "Notes", (80, 90, 152, 124), True, "Invoke")
     controls.observe = AsyncMock(return_value=ControlSnapshot((123, 12), runtime.size, (item,)))
     controls.verify = AsyncMock(return_value=True)
-    controls.current.return_value = True
     controls.activate = AsyncMock(return_value=ActionResult(True, "UIA Invoke dispatched. Effect unverified."))
     return controls
 
@@ -149,6 +148,9 @@ def test_windows_control_authorization_and_revalidation(transport, case):
             rt.describe_point.assert_not_called()
             if case == "moved":
                 controls.verify.assert_awaited_once()
+            if case in {"changed", "moved", "window"}:
+                cause = "foreground_changed" if case == "window" else "control_mismatch"
+                assert any(e["type"] == "error" and e["data"].get("cause") == cause for e in result["events"])
             if case == "unknown":
                 controls.activate.assert_awaited_once()
                 assert len(plan.requests) == 1
@@ -314,6 +316,7 @@ def test_l0_partial_failure_never_replays_a_local_macro_through_the_model():
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("command", [
     "请帮我指出保存按钮在哪里", "Point out the Notes icon", "只标注，不要点击", "请把保存按钮圈出来",
+    "标记 chrome 位置", "请标一下任务栏上的图标", "Mark the Notes icon",
 ])
 def test_read_only_request_narrows_even_permissive_mode_before_planning(transport, command):
     async def scenario():
@@ -348,6 +351,38 @@ def test_single_mark_cannot_end_without_a_marker_but_questions_can_have_verbal_a
             assert result["status"] == "done" and result["verification"] == "unknown"
             rt.execute.assert_not_awaited()
 
+    asyncio.run(scenario())
+
+
+def test_marking_locations_preserves_multiple_targets_and_distinguishes_state_changes():
+    for text in ("标记这封邮件为已读", "Mark as read", "Mark the task as complete"):
+        assert not TaskScope().restrict(text).single_location
+    both = TaskScope().restrict("标记工具栏和菜单")
+    assert both.read_only and not both.single_location
+    assert TaskScope().restrict("标记 Notes 位置").restrict("取消标记").review_only
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_single_guide_marker_resolves_shell_button_without_more_model_turns(transport):
+    async def scenario():
+        point = {"type": "annotate", "shape": "circle", "text": "Editor", "x": 35, "y": 200}
+        plan = Script([point], [point], [DONE])
+        async with desktop(transport, plan, policy="guide") as (engine, rt):
+            controls = assisted(engine, rt)
+            bar = (456, 99)
+            item = Control((1, 2), "Button", "Editor - 2 running windows", (554, 742, 612, 796), True, "Invoke")
+            controls.taskbar = lambda: bar
+            controls.top_window = lambda x, y: bar[0] if y > 740 else 123
+            controls._call = AsyncMock(return_value=ControlSnapshot(bar, rt.size, (item,)))
+            result = await asyncio.wait_for(engine.run_task("标记 Editor 位置"), 5)
+            assert result["status"] == "done" and len(plan.requests) == 1
+            assert "running windows" not in json.dumps(plan.requests[0].metadata)
+            assert plan.requests[0].response_types == ("annotate", "ask")
+            rt.execute.assert_awaited_once()
+            marker = rt.execute.await_args.args[0]
+            assert marker.type == "annotate" and (marker.x, marker.y) == item.center
+            assert any(e["type"] == "grounding" and e["data"]["surface"] == "taskbar" for e in result["events"])
+            controls.activate.assert_not_awaited()
     asyncio.run(scenario())
 
 

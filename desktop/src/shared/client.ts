@@ -416,7 +416,7 @@ export class DaemonClient {
     if (etype === "grounding" && data.source === "windows_uia") {
       this.handlers.onTimeline({
         id: `uia-${now}`, kind: "message", ts: now,
-        text: `Windows 控件定位 · ${data.role}  (${data.original}) → (${data.refined})`,
+        text: `Windows ${data.surface === "taskbar" ? "任务栏" : "控件"}定位 · ${data.role}  (${data.original}) → (${data.refined})`,
       });
       return;
     }

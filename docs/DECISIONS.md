@@ -136,6 +136,23 @@ The initial design used revision `b19c86d` as its reference. Consult the [route 
 - Control-assisted pointing and native activation have different effects. Existing assisted configurations keep pointer dispatch. A separate, default-off option allows a verified single left click to use a matching Invoke, Toggle, or SelectionItem pattern. Never repeat an uncertain native call with a mouse click. Read back supported state and report uncertainty separately from task completion. Guide, read-only requests and vision-only mode cannot use native activation.
 - The Windows capture and execution target remains the physical primary monitor. Never treat a secondary display as the primary. Refresh dimensions after display changes. Test DPI, duplicate labels, changed targets, missing providers, and cancellation. For rollback disable native activation first, then switch off control assistance. Existing clients can continue to use the same action protocol.
 
+## D019 — 2026-12-16 — Resolve Windows taskbar targets independently of the foreground
+
+**Accepted.** This extends D018's foreground-only limit. In a real Guide trial a single request to mark a location produced twelve different circles. With assistance enabled, the foreground exposed dozens of controls but no taskbar match. The primary Windows taskbar has its own window. Treat explicit single-marker wording as read-only and finish after the first delivered marker.
+
+- On A, a named point proposal may use a targeted read of the visible primary shell taskbar when control assistance is enabled. Require the shell process, the same foreground, a unique matching application button and a fresh hit test. Never enumerate the desktop root. Keep names, window handles and control IDs local. Restrict taskbar correction to a point annotation or a nearby click. Taskbar controls never use native activation.
+- This adds a bounded local lookup. Blindly snapping to the nearest icon can select another application. Keep duplicate, obscured and stale matches from dispatching. Vision-only mode and disabling control assistance disable the extra read. Preserve explicit multi-target requests and the existing action protocol.
+
+## D020 — 2026-12-16 — Avoid duplicate unauthenticated model requests in auto mode
+
+**Accepted.** Direct trials had an L2 URL and model identical to the selected authenticated API. The uncredentialed duplicate timed out or returned HTTP 401 before the same frame was sent again. Auto mode skips this duplicate and reports the reason. Never copy a credential between tiers. Keep explicit tier choices and independent endpoints intact. Set an independent L2 credential, change the L2 endpoint, or select a tier explicitly to override this behavior. Test conflicting and distinct configurations without network access.
+
+## D021 — 2026-12-16 — Test higher resolution for a single requested marker
+
+**Experimental, off by default.** A 48-pixel icon on a 3840-wide display spans just 16 pixels in a 1280-wide JPEG. Test whether retaining 24 pixels improves first-marker accuracy. For an explicit single-location request on a real desktop, an opt-in direct OpenAI-compatible client can send a current frame up to 1920 pixels wide with normalized coordinates. Keep the original frame for pixel JSON, ordinary operations, and virtual trials. No additional API call or endpoint is needed. The larger image can expose more detail and increase input cost and latency.
+
+Compare first-marker hits, image bytes and time to first marker with the option off and on, using the same model, scale and task set in vision-only mode. Keep control-assisted results separate. Disable the option to roll back. Retire it if matched trials show no improvement, or if gains fail to justify the latency and cost. A larger image alone is no evidence of a more accurate model.
+
 ## Decision template
 
 ```text

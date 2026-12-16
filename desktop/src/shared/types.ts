@@ -107,6 +107,7 @@ export interface ClientSettings {
   persist_settings?: boolean;
   tier_mode?: string;
   l2_base_url?: string;
+  skip_duplicate_l2?: boolean;
   grounder_base_url?: string;
   grounder_model?: string;
   monitor?: "auto" | "off";
@@ -123,6 +124,7 @@ export interface ClientSettings {
   has_api_key: boolean;
   openai_tool_calling?: boolean;
   openai_json_format?: "pixel" | "normalized" | "norm1000";
+  openai_hd_points?: boolean;
   focus_guard?: boolean;
   focus_guard_windows?: string;
   voice_lang?: string;

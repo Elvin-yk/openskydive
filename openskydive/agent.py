@@ -1714,7 +1714,7 @@ class AgentEngine:
 
         session.step += 1
         step_no = session.step
-        async def refuse(code: str, detail: str) -> str:
+        async def refuse(code: str, detail: str, *, cause: str = "") -> str:
             await self._report_gateway_result(
                 gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
                 ok=False, blocked=True, denied=True, detail=detail,
@@ -1723,7 +1723,7 @@ class AgentEngine:
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "decision": "block", "category": "task_scope", "reason": detail,
             })
-            await self._emit("error", {"code": code, "message": detail})
+            await self._emit("error", {"code": code, "message": detail, **({"cause": cause} if cause else {})})
             return "error"
 
         if session.scope.review_only and action.type not in {"ask", "done"}:
@@ -1750,13 +1750,18 @@ class AgentEngine:
         if snapshot is not None:
             original = action
             try:
-                action, target = snapshot.bind(action)
+                snapshot, action, target = await controls.bind(
+                    snapshot, action, single_location=session.scope.single_location,
+                )
             except TargetConflict as exc:
                 return await refuse("control_conflict", str(exc))
+            if self._interrupted(session):
+                return "replan"
             if target is not None:
                 canonical_action = action_pixel_to_norm1000(action, *snapshot.size)
                 await self._emit("grounding", {
                     "step": step_no, "source": "windows_uia", "role": target.role,
+                    "surface": "taskbar" if snapshot.taskbar else "foreground",
                     "original": [original.x, original.y], "refined": [action.x, action.y],
                 })
                 if self._interrupted(session):
@@ -2042,34 +2047,46 @@ class AgentEngine:
 
         # Recheck the pixels only after a human approval delay and before
         # drawing the preview. The extra capture never goes to a model.
-        target_changed = False
+        change_reason = ""
         if (turn is not None and self.runtime.mode == "real" and verdict.decision == "confirm"
                 and action.type in {"click", "double_click", "right_click", "drag"}):
             try:
-                target_changed = not turn.same_pointer_target(action, await self.runtime.capture())
+                if not turn.same_pointer_target(action, await self.runtime.capture()):
+                    change_reason = "pixels_changed"
             except Exception:
-                target_changed = True
+                change_reason = "capture_failed"
             if self._interrupted(session):
                 return "replan"
 
-        if target is not None and not target_changed:
-            target_changed = not await controls.verify(snapshot, target)
+        if target is not None and not change_reason:
+            if not await controls.verify(snapshot, target):
+                change_reason = "control_mismatch"
             if self._interrupted(session):
                 return "replan"
         if turn and turn.window_id is not None and (action.type in GUIDE_BLOCKED_INPUTS or action.type == "annotate"):
-            target_changed |= (turn.window_id != controls.foreground() or turn.context.screen_size != self.runtime.size)
-            if target_changed:
-                return await refuse("control_changed", "Window, display or control changed. Check the target and retry.")
+            if turn.window_id != controls.foreground():
+                change_reason = "foreground_changed"
+            elif turn.context.screen_size != self.runtime.size:
+                change_reason = "display_changed"
+            if change_reason:
+                detail = {
+                    "pixels_changed": "The area under the pointer changed during confirmation.",
+                    "capture_failed": "The target could not be captured again after confirmation.",
+                    "control_mismatch": "Windows could not verify the same control at this point.",
+                    "foreground_changed": "The foreground window changed before dispatch.",
+                    "display_changed": "The display size changed before dispatch.",
+                }[change_reason]
+                return await refuse("control_changed", detail + " Check the target and retry.", cause=change_reason)
 
         # ---- Auto-derived overlay -----------------------------------------
-        if not target_changed:
+        if not change_reason:
             await self._emit_auto_overlay(step_no, action, canonical_action)
         if self._interrupted(session):
             return "replan"
         if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
             if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
-            if (target_changed or turn.context.screen_size != self.runtime.size
+            if (change_reason or turn.context.screen_size != self.runtime.size
                     or (turn.window_id is not None and turn.window_id != controls.foreground())
                     or (target is not None and not controls.current(snapshot, target))
                     or (turn.window and turn.window != self._safe_foreground_window_title())):
@@ -2123,7 +2140,7 @@ class AgentEngine:
                         break
 
         # ---- Execute ------------------------------------------------------
-        native = (target is not None and target.pattern and action.type == "click"
+        native = (target is not None and not snapshot.taskbar and target.pattern and action.type == "click"
                   and self.settings.windows_uia_actions and not self.settings.vision_only
                   and self.settings.policy != "guide" and not session.scope.read_only)
         started = time.perf_counter()
@@ -2237,6 +2254,7 @@ class AgentEngine:
                 "detail": result.detail,
                 "latency_ms": latency_ms,
                 "coordinates": ctx.coordinate_source if ctx else ("gateway_0_999" if gateway_action_id else "local"),
+                "model_frame": ctx.request_frame_size if ctx else None,
                 "uia_pattern": target.pattern if native else None,
                 "thought": plan.thought,
                 "message": plan.message,

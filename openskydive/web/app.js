@@ -667,7 +667,8 @@ function updateConnection() {
     && (route === "direct" || route === "gateway") && !$("set-vision-only").checked
     && $("set-anchor").checked && $("set-policy").value !== "guide";
   const visible = { gateway, direct: !gateway, model, openai, turn, legacy: route === "legacy",
-    uia, whisper, transcriber, asr: transcriber || (turn && audio.value === "gateway") };
+    uia, hdPoints: openai && $("set-output").value !== "pixel",
+    whisper, transcriber, asr: transcriber || (turn && audio.value === "gateway") };
   for (const el of document.querySelectorAll("[data-route]")) {
     el.classList.toggle("hidden", !visible[el.dataset.route]);
   }
@@ -768,6 +769,7 @@ function renderSettingsForm(fill = true) {
   $("clear-gateway-token").checked = false;
   $("set-provider").value = s.provider === "gateway" ? "" : s.provider;
   $("set-output").value = s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel";
+  $("set-hd-points").checked = s.openai_hd_points === true;
   selectProtocol();
   $("set-policy").value = s.policy || "balanced";
   $("set-monitor").value = s.monitor || "auto";
@@ -776,6 +778,7 @@ function renderSettingsForm(fill = true) {
   $("set-fps").value = s.fps ?? 4;
   $("set-max-steps").value = s.max_steps ?? 40;
   $("set-tier-mode").value = s.tier_mode || "auto";
+  $("l2-duplicate").hidden = !s.skip_duplicate_l2;
   $("set-tier-budget").value = s.tier_latency_budget_ms ?? 500;
   $("set-l2-url").value = s.l2_base_url || "";
   $("set-l2-model").value = s.l2_model || "";
@@ -913,6 +916,7 @@ async function saveSettings() {
       const output = $("set-output").value;
       patch.openai_tool_calling = output === "tools";
       patch.openai_json_format = output === "tools" ? "pixel" : output;
+      patch.openai_hd_points = output !== "pixel" && $("set-hd-points").checked;
     }
     patch.model = $("set-model").value.trim();
     patch.base_url = $("set-base-url").value.trim();
@@ -1297,6 +1301,7 @@ function bindEvents() {
     updateConnection();
   });
   $("set-anchor").addEventListener("change", updateConnection);
+  $("set-output").addEventListener("change", updateConnection);
   $("set-policy").addEventListener("change", updateConnection);
   $("set-connection").addEventListener("change", () => {
     $("set-gateway-token").value = "";

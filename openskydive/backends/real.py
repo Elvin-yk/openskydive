@@ -104,6 +104,10 @@ if IS_WIN:
     _user32.GetAsyncKeyState.restype = ctypes.c_short
     _user32.GetForegroundWindow.argtypes = []
     _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.GetShellWindow.argtypes = []
+    _user32.GetShellWindow.restype = wintypes.HWND
+    _user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    _user32.FindWindowW.restype = wintypes.HWND
     _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     _user32.GetWindowTextLengthW.restype = ctypes.c_int
     _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -414,7 +418,7 @@ class RealRuntime(Runtime):
         self._dxcam_lock = threading.Lock()
         if IS_WIN:
             from .windows_uia import WindowsControls
-            self.controls = WindowsControls(self._foreground_identity, self._top_window)
+            self.controls = WindowsControls(self._foreground_identity, self._top_window, self._taskbar_identity)
 
     # ------------------------------------------------------------------ basics
     def _detect_size(self) -> tuple[int, int]:
@@ -1539,12 +1543,24 @@ class RealRuntime(Runtime):
         return info
 
     @staticmethod
-    def _foreground_identity() -> tuple[int, int]:
-        hwnd = _user32.GetForegroundWindow()
+    def _window_identity(hwnd: int) -> tuple[int, int]:
         pid = wintypes.DWORD()
         if hwnd:
             _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return int(hwnd or 0), int(pid.value)
+
+    @staticmethod
+    def _foreground_identity() -> tuple[int, int]:
+        return RealRuntime._window_identity(_user32.GetForegroundWindow())
+
+    @staticmethod
+    def _taskbar_identity() -> tuple[int, int] | None:
+        hwnd = _user32.FindWindowW("Shell_TrayWnd", None)
+        if not hwnd or not _user32.IsWindowVisible(hwnd):
+            return None
+        window = RealRuntime._window_identity(hwnd)
+        shell = RealRuntime._window_identity(_user32.GetShellWindow())
+        return window if shell[1] and window[1] == shell[1] else None
 
     @staticmethod
     def _top_window(x: int, y: int) -> int:
