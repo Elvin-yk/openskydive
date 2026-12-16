@@ -551,6 +551,13 @@ class GatewayClient:
     async def _close_transport(self) -> None:
         self.connected = False
         self._audio_started = False
+        # Let aiohttp release its pending receive and exchange close frames.
+        # Cancelling receive first marks a healthy socket as an abnormal close.
+        if self._ws is not None and not self._ws.closed:
+            try:
+                await asyncio.wait_for(self._ws.close(), timeout=1)
+            except Exception:  # A dead peer must not hold media shutdown open.
+                pass
         if self._reader_task is not None and not self._reader_task.done():
             self._reader_task.cancel()
             try:
@@ -558,11 +565,6 @@ class GatewayClient:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
         self._reader_task = None
-        if self._ws is not None and not self._ws.closed:
-            try:
-                await self._ws.close()
-            except Exception:  # noqa: BLE001
-                pass
         self._ws = None
         if self._http is not None and not self._http.closed:
             try:

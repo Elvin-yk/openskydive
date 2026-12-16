@@ -146,6 +146,26 @@ async def drain(client, until="turn.completed"):
         assert e["type"] not in {"turn.failed", "error", "turn.cancelled"}, e
 
 
+@pytest.mark.parametrize("profile", ["step", "continuous"])
+def test_idle_session_closes_cleanly_without_cancelling_a_pending_receive(profile):
+    async def run():
+        async with deployment() as (url, _, gateway):
+            client = GatewayClient(url)
+            await client.connect()
+            await client.create_session(
+                task="Check connection" if profile == "step" else "", profile=profile,
+                mode="step" if profile == "step" else "realtime", audio=False,
+            )
+            socket = client._ws
+            await asyncio.wait_for(client.close(), 3)
+            assert socket.closed and socket.close_code == 1000
+            assert client._reader_task is None and not client.session_id
+            await wait_until(lambda: not gateway.sessions)
+            await client.close()
+
+    asyncio.run(run())
+
+
 def test_no_implicit_route_or_placeholder_task():
     async def run():
         async with deployment(native=False) as (url, probe, _):
