@@ -412,7 +412,7 @@ function renderStatus() {
   $("state-label").textContent = stateLabels[s] || s;
   const mode = state.runtime.mode || st.runtime || "virtual";
   const mb = $("mode-badge");
-  mb.textContent = mode === "virtual" ? "Virtual demo" : "Live desktop";
+  mb.textContent = mode === "virtual" ? "Virtual demo" : mode === "browser" ? "Isolated browser" : "Live desktop";
   mb.className = "badge" + (mode === "virtual" ? " sim" : "");
   const settings = state.settings;
   if (settings) {
@@ -497,6 +497,11 @@ function renderQuickTasks() {
         "Send a message: Launch checklist is ready",
         "Delete roadmap.md",
         "Annotate the photo",
+      ]
+    : state.runtime.mode === "browser" ? [
+        "Describe the visible page without clicking",
+        "Scroll down",
+        "Find and highlight the main heading",
       ]
     : [
         "Summarize what's on my screen",

@@ -39,6 +39,30 @@ the two-tier safety gate before the external Star click, and stars the repo
 
 ---
 
+## Run a model in an isolated browser
+
+From the repository root, install the optional browser driver and use your own
+model provider or team gateway. Edge, Chrome or Chromium must be available on
+the machine. For a managed Chromium install, run
+`python -m playwright install chromium`.
+
+```bash
+python -m pip install -e ".[browser]"
+python -m openskydive serve --browser https://example.org --viewport 1280x800
+```
+
+In the local console, configure a vision model in Settings. Try
+“Describe the visible page without clicking”. To use a configured team
+gateway, add `--gateway-url wss://your-host/gateway/v1/ws --realtime`.
+For a single task use `python -m openskydive run "Scroll down" --browser https://example.org`.
+
+The browser has its own temporary profile. OpenSkydive sends pixels to the
+configured provider and limits input to the original page origin. Redirects
+to a different origin require a new session. Popups and downloads are not
+part of this runtime. Existing approval checks apply. Actions on a website
+can still have real effects. The preview uses the latest video frame and
+requests a screenshot when the browser stops emitting frames.
+
 ## ⚡ 60-second demo — no API key, no permissions
 
 ```bash
@@ -48,7 +72,7 @@ python -m pip install -e .
 python -m openskydive demo
 ```
 
-Open **http://127.0.0.1:8765** in your browser.
+Open **http://127.0.0.1:9998** in your browser.
 
 That launches a zero-permission **1280×800 virtual desktop** with Notes, Files, Messages, Photos and a Browser. A scripted planner drives the real agent loop, so you can see every layer working:
 

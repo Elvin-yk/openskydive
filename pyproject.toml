@@ -35,6 +35,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "numpy>=1.23"]
+browser = ["playwright>=1.53,<2"]
 asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
 
 [project.urls]

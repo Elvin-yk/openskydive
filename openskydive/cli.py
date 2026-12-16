@@ -13,6 +13,7 @@ from typing import Any
 
 from . import __version__
 from .backends import create_runtime, runtime_capabilities
+from .backends.base import close_runtime
 from .config import Settings, db_path, load_settings, save_settings
 from .store import Store
 
@@ -32,6 +33,51 @@ def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
         if val is not None:
             setattr(settings, attr, val)
     settings.normalize()
+
+
+def _add_browser_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--browser", metavar="URL", help="Control an isolated browser page via screenshots and input")
+    p.add_argument("--viewport", default="1280x800", metavar="WIDTHxHEIGHT", help="Isolated browser size")
+
+
+async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
+    if getattr(args, "browser", None) is None:
+        return create_runtime(mode)
+    if args.demo or (settings.provider == "mock" and not settings.gateway_url):
+        raise ValueError("Choose a vision model or a gateway for --browser. The scripted demo is virtual only.")
+    from .backends.browser import BrowserRuntime, viewport
+
+    return await BrowserRuntime(args.browser, viewport(args.viewport)).start()
+
+
+def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
+    if args.demo:
+        settings.gateway_url = ""
+        settings.gateway_token = ""
+        settings.l2_base_url = ""
+        settings.grounder_base_url = ""
+        return
+    gateway = getattr(args, "gateway_url", None)
+    if gateway:
+        settings.gateway_url = gateway
+        settings.gateway_token = os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN", "")
+    if getattr(args, "realtime", False):
+        settings.realtime = True
+        settings.temporal_context = True
+    if getattr(args, "max_steps", None) is not None:
+        if not 1 <= args.max_steps <= 200:
+            raise ValueError("--max-steps must be between 1 and 200")
+        settings.max_steps = args.max_steps
+    settings.normalize()
+    if gateway and not settings.gateway_url:
+        raise ValueError("Invalid gateway URL")
+
+
+def _add_client_args(p: argparse.ArgumentParser) -> None:
+    _add_browser_args(p)
+    p.add_argument("--gateway-url", help="Inference gateway. Token via OPENSKYDIVE_GATEWAY_TOKEN")
+    p.add_argument("--realtime", action="store_true", help="Enable continuous observation with a realtime gateway")
+    p.add_argument("--max-steps", type=int, help="Task step budget (1–200)")
 
 
 async def _run_server(args: argparse.Namespace) -> int:
@@ -59,10 +105,12 @@ async def _run_server(args: argparse.Namespace) -> int:
         settings.provider = "mock"
     mode = "virtual" if (demo or settings.provider == "mock") else "real"
     try:
-        runtime = create_runtime(mode)
+        _client_overrides(args, settings)
+        runtime = await _runtime_for(args, settings, mode)
+        mode = runtime.mode
     except Exception as exc:  # noqa: BLE001
         print(f"error: could not initialize the {mode} desktop runtime: {exc}", file=sys.stderr)
-        if mode == "real":
+        if mode == "real" and not getattr(args, "browser", None):
             print("tip: run `openskydive demo` to try OpenSkydive on the virtual demo desktop.", file=sys.stderr)
         return 2
     store = Store(db_path())
@@ -86,7 +134,7 @@ async def _run_server(args: argparse.Namespace) -> int:
                 "",
                 f"  OpenSkydive {__version__}",
                 f"  console : {url}",
-                f"  desktop : {mode}" + (" (virtual demo desktop)" if mode == "virtual" else " (live screen)"),
+                f"  desktop : {mode}" + (" (virtual demo desktop)" if mode == "virtual" else " (isolated page)" if mode == "browser" else " (live screen)"),
                 f"  provider: {settings.provider} · {settings.effective_model}",
                 f"  safety  : {settings.policy} policy · monitor={settings.monitor}",
                 "",
@@ -96,11 +144,6 @@ async def _run_server(args: argparse.Namespace) -> int:
             ]
         )
     )
-    if not args.no_open and os.environ.get("OPENSKYDIVE_NO_BROWSER") != "1":
-        try:
-            webbrowser.open(url)
-        except Exception:  # noqa: BLE001
-            pass
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, host, port)
@@ -110,6 +153,11 @@ async def _run_server(args: argparse.Namespace) -> int:
         print(f"error: could not bind {host}:{port}: {exc}", file=sys.stderr)
         await runner.cleanup()
         return 2
+    if not args.no_open and os.environ.get("OPENSKYDIVE_NO_BROWSER") != "1":
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
     try:
         await asyncio.Event().wait()
     except (KeyboardInterrupt, asyncio.CancelledError):
@@ -141,7 +189,9 @@ async def _run_headless(args: argparse.Namespace) -> int:
         settings.cursor_speed = 0
     mode = "virtual" if (args.demo or settings.provider == "mock") else "real"
     try:
-        runtime = create_runtime(mode)
+        _client_overrides(args, settings)
+        runtime = await _runtime_for(args, settings, mode)
+        mode = runtime.mode
     except Exception as exc:  # noqa: BLE001
         print(f"error: could not initialize the {mode} desktop runtime: {exc}", file=sys.stderr)
         return 2
@@ -221,7 +271,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
         except Exception:  # noqa: BLE001
             pass
         try:
-            runtime.close()
+            await close_runtime(runtime)
         except Exception:  # noqa: BLE001
             pass
         store.close()
@@ -456,7 +506,12 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         settings.realtime = True
 
     mode = "virtual" if args.demo else "real"
-    runtime = create_runtime(mode)
+    try:
+        runtime = await _runtime_for(args, settings, mode)
+    except Exception as exc:
+        print(f"Cannot start runtime: {exc}", file=sys.stderr)
+        return 2
+    mode = runtime.mode
     store = Store(db_path())
     tokens = {settings.gateway_token} if embedded and settings.gateway_token else set()
     app = create_app(
@@ -499,6 +554,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=9998)
     serve.add_argument("--no-open", action="store_true", help="Do not open the browser")
     _add_common_provider_args(serve)
+    _add_client_args(serve)
 
     demo = sub.add_parser("demo", help="Run the virtual demo desktop (no screen permissions, no API key)")
     demo.add_argument("--host", default="127.0.0.1")
@@ -512,6 +568,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--yes", action="store_true", help="Auto-approve safety confirmations")
     run.add_argument("--json", action="store_true", help="Print the session result as JSON")
     _add_common_provider_args(run)
+    _add_client_args(run)
 
     doctor = sub.add_parser("doctor", help="Check platform capabilities, permissions and provider config")
     doctor.add_argument("--demo", action="store_true")
@@ -584,6 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
     daemon.add_argument("--realtime", action="store_true", help="Enable continuous background frame streaming + realtime audio/interruption mode")
     daemon.add_argument("--record", action="store_true", help="Enable opt-in norm1000 trajectory recording")
     _add_common_provider_args(daemon)
+    _add_browser_args(daemon)
 
     version = sub.add_parser("version", help="Print version")
     version.set_defaults(command="version")

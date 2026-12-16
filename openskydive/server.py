@@ -17,7 +17,7 @@ from . import __version__
 from .actions import Action, normalize_action
 from .agent import AgentEngine, BusyError
 from .backends import Runtime, create_runtime
-from .backends.base import encode_jpeg
+from .backends.base import close_runtime, encode_jpeg
 from .client import list_recordings
 from .config import Settings, db_path, gateway_stt_url, gateway_stt_ws_url, load_settings, save_settings
 from .gateway import GatewayServer, build_default_registry, mount_gateway
@@ -887,7 +887,7 @@ def create_app(
         except Exception:  # noqa: BLE001
             pass
         try:
-            runtime.close()
+            await close_runtime(runtime)
         except Exception:  # noqa: BLE001
             pass
         try:

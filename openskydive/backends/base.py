@@ -97,3 +97,12 @@ class Runtime(ABC):
             await asyncio.sleep(step)
             remaining -= step
         return is_cancelled()
+
+
+async def close_runtime(runtime: Runtime) -> None:
+    """Async runtimes must release their transport before the event loop exits."""
+    close = getattr(runtime, "aclose", None)
+    if close is None:
+        runtime.close()
+    else:
+        await close()
