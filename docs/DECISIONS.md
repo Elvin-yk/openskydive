@@ -268,6 +268,13 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - This may withhold input on ambiguous phrasing. Keep Guide and the user's approval boundary. Without an independent transcript, continue requiring confirmation for real native speech actions. Test both A routes and the continuous driver with a model that keeps proposing the withdrawn click.
 - No protocol, credential or configuration changes. If the correction parser needs to be disabled, keep affected requests read-only and ask for a standalone instruction. Do not restore the unsafe permission grant.
 
+## D037 — 2026-12-17 — Make audio calculation boundaries independent of scheduling
+
+**Refines D035.** On the RTX 4070 the mixed NF4 and BF16 model proposed different points for the same final moving frame and utterance when a speculative speech window was reused. A single full audio batch and a separate window calculation used different tensor sizes, with measurable rounding differences even for identical log-mel features. The resulting extra target hits cannot establish a quality improvement.
+
+- On the verified window path, use a consistent sequence of audio tower and language prefill calls, whether previous work is available or a request starts from scratch. Process each complete window separately and keep the end marker in the provisional tail. Require matching endpoint inputs to produce the same result regardless of the speculative schedule.
+- The cold path may take more time for long instructions. Check the real model with static and changing pixels and compare embeddings, KV and actions after skipping or retaining earlier work. Stateful mode remains the single-batch control. No user setting or wire change is required.
+
 ## Decision template
 
 ```text

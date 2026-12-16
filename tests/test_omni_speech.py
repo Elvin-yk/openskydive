@@ -48,17 +48,32 @@ def test_reuse_only_equal_closed_attention_windows():
     for changes, keep in (({}, 100), ({"change": 1}, 0), ({"change": 201}, 50),
                           ({"change": 430}, 100), ({"start": 8}, 0)):
         data = features(torch, 573, **changes)
+        tower.lengths.clear()
         result, count = encode_speech(tower, torch, data, 200, previous)
-        assert count == keep
-        assert tower.lengths[-1] == 573 - keep * 4
-        ref, reused = encode_speech(tower, torch, data, 0, previous)
-        assert not reused and tower.lengths[-1] == 573
+        assert count == keep and result.boundaries == (51, 101)
+        assert tower.lengths == [200] * (2 - keep // 50) + [173]
+        ref, reused = encode_speech(tower, torch, data, 200, None)
+        assert not reused and tower.lengths[-3:] == [200, 200, 173]
         assert torch.equal(result.inputs["inputs_embeds"], ref.inputs["inputs_embeds"])
     # No tail features to process at an exact boundary.
     calls = len(tower.lengths)
     exact, count = encode_speech(tower, torch, features(torch, 400), 200, previous)
     assert count == 100 and len(tower.lengths) == calls
     assert exact.inputs["input_ids"].shape[-1] == 102
+
+
+@pytest.mark.parametrize("n", [199, 200, 201, 202, 203, 399, 400, 401, 402, 403, 560])
+def test_cold_and_extended_speech_match_near_window_and_pooling_edges(n):
+    torch = pytest.importorskip("torch")
+    tower = Tower()
+    old, _ = encode_speech(tower, torch, features(torch, n - 1), 200, None)
+    extended, _ = encode_speech(tower, torch, features(torch, n), 200, old)
+    cold, _ = encode_speech(tower, torch, features(torch, n), 200, None)
+    assert cold.boundaries == extended.boundaries
+    assert torch.equal(cold.inputs["inputs_embeds"], extended.inputs["inputs_embeds"])
+    assert max(tower.lengths) <= 200
+    compatible, _ = encode_speech(tower, torch, features(torch, n), 0, old)
+    assert compatible.boundaries == () and tower.lengths[-1] == n
 
 
 def test_language_reuse_discards_provisional_tail_and_requires_same_visual_prefix(monkeypatch):
@@ -82,7 +97,7 @@ def test_language_reuse_discards_provisional_tail_and_requires_same_visual_prefi
         assert position_ids[0, 0, 0] == start - 30
         past_key_values.length += size
         assert attention_mask.shape[-1] == past_key_values.length
-        assert input_ids[0, -1] == 4
+        assert input_ids[0, -1] == (9 if start == 300 else 4)
         calls.append((start, size))
 
     monkeypatch.setattr(local_omni, "_clone_dynamic_cache", lambda cache: Cache(cache.length))
@@ -103,4 +118,4 @@ def test_language_reuse_discards_provisional_tail_and_requires_same_visual_prefi
     other = MediaPrefix(Cache(300), 270, 100)
     moved = runtime.prefill_media(None, b"changed", bytes(352), visual=other, prior=first)
     assert moved.encoder_tokens_reused == 50 and moved.decoder_tokens_reused == 0
-    assert calls == [(300, 64), (351, 39), (300, 90)]
+    assert calls == [(300, 51), (351, 13), (351, 39), (300, 51), (351, 39)]

@@ -10,6 +10,8 @@ from typing import Any
 class SpeechFeatures:
     inputs: dict[str, Any]
     mel: Any = None
+    # Exclusive token indices, including BOS. EOS belongs to the final tail.
+    boundaries: tuple[int, ...] = ()
 
 
 def window_frames(base: Any, torch: Any) -> int:
@@ -58,22 +60,32 @@ def encode_speech(base: Any, torch: Any, inp: dict[str, Any], window: int,
     _, _, mask = base.get_placeholder_mask(ids, inputs_embeds=embeds)
     count = int(mask.sum().item())
     mel = None
-    keep = 0
+    keep = skip = 0
+    frames = ()
     if (window and ids.shape == (1, count + 2) and valid.shape == (1, features.shape[-1])
             and bool(mask[:, 1:-1].all())):
         n = int(valid.sum().item())
         if n and count == (n + 1) // 4 and bool(valid[:, :n].all()):
             mel = features[..., :n].contiguous()
             skip = common_frames(mel, old.mel if old else None, window)
-            if skip and torch.equal(ids[:, :1 + skip // 4], old.inputs["input_ids"][:, :1 + skip // 4]):
-                keep = skip // 4
-                features, valid = features[..., skip:], valid[..., skip:]
+            frames = tuple(range(window, n + 1, window))
+            if not old or not torch.equal(ids[:, :1 + skip // 4], old.inputs["input_ids"][:, :1 + skip // 4]):
+                skip = 0
+            keep = skip // 4
 
     pieces = []
-    if keep:
+    if keep and old:
         pieces.append(old.inputs["inputs_embeds"][0, 1:1 + keep])
-    if keep < count:
-        output = base.get_audio_features(features, valid, return_dict=True)
+    # A single larger batch can change NF4/BF16 rounding. Use identical
+    # tensor shapes for each window, even on a completely cold request.
+    end = mel.shape[-1] if mel is not None else features.shape[-1]
+    for boundary in (*frames, end):
+        if boundary <= skip or (mel is not None and boundary - skip < 3):
+            continue
+        output = base.get_audio_features(
+            features[..., skip:boundary].contiguous(), valid[..., skip:boundary], return_dict=True,
+        )
+        skip = boundary
         encoded = getattr(output, "last_hidden_state", None)
         if encoded is None:
             return SpeechFeatures(inp), 0
@@ -82,4 +94,4 @@ def encode_speech(base: Any, torch: Any, inp: dict[str, Any], window: int,
         raise ValueError("Omni speech tokens and embeddings have different lengths")
     audio = pieces[0] if len(pieces) == 1 else torch.cat(pieces)
     inputs = {"input_ids": ids, "inputs_embeds": embeds.masked_scatter(mask, audio)}
-    return SpeechFeatures(inputs, mel), keep
+    return SpeechFeatures(inputs, mel, tuple(1 + i // 4 for i in frames)), keep

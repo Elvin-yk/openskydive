@@ -1062,12 +1062,12 @@ class _LocalOmniRuntime:
             return True
 
     def _forward_prefix(self, inp: dict[str, Any], pos: Any, base: MediaPrefix,
-                        *, crop: int | None = None) -> MediaPrefix:
+                        *, crop: int | None = None, private: bool = False) -> MediaPrefix:
         """Commit one complete media segment without mutating its reusable KV."""
         torch = self._torch
         ids = inp["input_ids"]
         length = ids.shape[1]
-        kv = _clone_dynamic_cache(base.cache)
+        kv = base.cache if private else _clone_dynamic_cache(base.cache)
         if crop is not None:
             remove = int(kv.get_seq_length()) - crop
             if remove <= 0:
@@ -1122,17 +1122,27 @@ class _LocalOmniRuntime:
             if speech is None:
                 speech, reused = self._prepare_speech(pcm, prior.speech if prior else None)
             inputs = speech.inputs
-            base, crop = visual, None
+            base, crop, keep = visual, None, 0
             if (reused and prior and prior.visual is visual and callable(getattr(prior.cache, "crop", None))):
                 # Keep BOS and the stable audio features. Discard the open
                 # window and old EOS in a private copy before appending.
                 keep = 1 + reused
                 crop = int(visual.cache.get_seq_length()) + keep
                 base = MediaPrefix(prior.cache, visual.position + keep, visual.tokens + keep)
-                inputs = {k: v[:, keep:] for k, v in inputs.items()}
-            length = inputs["input_ids"].shape[1]
-            pos = torch.arange(base.position, base.position + length, device=self._device)
-            full = self._forward_prefix(inputs, pos.view(1, 1, -1).expand(3, 1, -1), base, crop=crop)
+            # Keep language prefill shapes stable across packet schedules.
+            # After the first segment the working cache is already private.
+            full = base
+            start = keep
+            for end in (*speech.boundaries, inputs["input_ids"].shape[1]):
+                if end <= start:
+                    continue
+                part = {k: v[:, start:end] for k, v in inputs.items()} if speech.boundaries else inputs
+                pos = torch.arange(full.position, full.position + end - start, device=self._device)
+                full = self._forward_prefix(
+                    part, pos.view(1, 1, -1).expand(3, 1, -1), full,
+                    crop=crop if start == keep else None, private=start != keep,
+                )
+                start = end
             full.visual = visual
             full.encoder_tokens_reused = reused
             full.decoder_tokens_reused = reused if crop is not None else 0
