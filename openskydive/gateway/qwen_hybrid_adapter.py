@@ -51,11 +51,11 @@ _UNIFIED_SYSTEM_PROMPT = (
     "You are a full-duplex Linux browser & GUI control agent watching live screenshots.\n"
     "For each new screenshot and user instruction (typed or spoken), output EXACTLY ONE action line:\n"
     "- OPEN_BROWSER              (launch/open the browser when asked or when browser is closed)\n"
-    "- OPEN_URL <https://...>    (navigate to a website URL requested by the user)\n"
+    "- OPEN_URL <https://...>    (navigate directly to ANY website requested by the user; NEVER use TYPE or KEY to open a website)\n"
     "- CLOSE_TABS                (close all open browser tabs)\n"
     "- CLOSE_BROWSER             (close/quit the browser completely)\n"
     "- CLICK <short UI target>   (click a specific visible button, link, input box, or icon on the CURRENT screenshot)\n"
-    "- TYPE <text>               (type exact text into the currently focused input box)\n"
+    "- TYPE <text>               (ONLY when the user explicitly says '输入'/'type' to type literal text into a webpage input — NEVER for website names)\n"
     "- SCROLL UP                 (scroll the current page up)\n"
     "- SCROLL DOWN               (scroll the current page down)\n"
     "- KEY <Enter|Escape|Tab|Backspace|Up|Down|Left|Right|Space>\n"
@@ -64,10 +64,11 @@ _UNIFIED_SYSTEM_PROMPT = (
     "CRITICAL RULES:\n"
     "1. If a single utterance contains a self-correction (e.g. '打开A，哦不对，打开B'), "
     "IGNORE the retracted first part (A) and execute ONLY the corrected final intent (B).\n"
-    "2. Judge state ONLY from the CURRENT screenshot: NEVER output DONE if the requested website or UI step "
+    "2. If the user's utterance is an incomplete prefix with NO target website yet (e.g. '给我用浏览器打开'), output WAIT.\n"
+    "3. Judge state ONLY from the CURRENT screenshot: NEVER output DONE if the requested website or UI step "
     "is NOT visibly completed in the current screenshot (even if an earlier turn attempted it and was cancelled or closed).\n"
-    "3. For CLICK, name ONLY the clean visible UI target text/description (never coordinates).\n"
-    "4. Output ONLY the single action line with no extra commentary."
+    "4. For CLICK, name ONLY the clean visible UI target text/description (never coordinates).\n"
+    "5. Output ONLY the single action line with no extra commentary."
 )
 
 
@@ -182,11 +183,21 @@ class _QwenHybridSession(AdapterSession):
         barge_parts.extend(client_barge_notes)
         barge_note = (" " + " ".join(barge_parts)) if barge_parts else ""
 
+        if utt_msgs:
+            instr_line = (
+                f'NEW user command just spoken: "{active_goal}" — execute it NOW on the current screenshot '
+                "(only output DONE if this exact requested site/state is ALREADY visibly shown right now)."
+            )
+        else:
+            instr_line = (
+                f'Continuing goal: "{active_goal}" — inspect the current screenshot and output the next action (or DONE if completed).'
+            )
+
         step_prompt = (
             f"Frame {s.frame_count + 1}.{barge_note} "
             f"Last action: {s.last_action_str}. "
-            f"Current user instruction: \"{active_goal}\"\n"
-            "Inspect the current screenshot and output ONE action line."
+            f"{instr_line}\n"
+            "Output ONLY ONE action line."
         )
         last_hidden, _, tel, grid, vis_feat = engine.append_frame_step(
             s, img, step_prompt, pixel_budget=engine.cruise_pixels
@@ -284,7 +295,11 @@ class _QwenHybridSession(AdapterSession):
             out_tokens += 4
         elif upper.startswith("TYPE"):
             literal = _strip_matching_quotes(raw_cmd[len("TYPE") :].lstrip(": ").strip())
-            if literal:
+            if literal.lower().startswith(("http://", "https://")):
+                commit_ms = engine.queue_action_commit(s, "", last_action_label=f"OPEN_URL {literal}")
+                action = {"type": "open_app", "text": f"url:{literal}"}
+                detail_tag = f"OPEN_URL {literal}"
+            elif literal:
                 commit_ms = engine.queue_action_commit(s, "", last_action_label=f'TYPE "{literal}"')
                 action = {"type": "type", "text": literal}
                 detail_tag = f'TYPE "{literal}"'

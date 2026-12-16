@@ -1,0 +1,313 @@
+{
+  "final_mp4": "/home/boden/mysky/openskydive-whitebox/results/chrome_demo_video_v8/demo_chrome_realtime_voice_cua.mp4",
+  "size_bytes": 2972012,
+  "duration_s": 107.7,
+  "visited_urls": [
+    "https://www.xiaohongshu.com/login?redirectPath=http%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%3FexSource%3Dnull",
+    "https://www.bilibili.com/"
+  ],
+  "aborted_urls": [
+    "https://www.bilibili.com",
+    "https://www.bilibili.com"
+  ],
+  "timeline": [
+    {
+      "kind": "asr_partial",
+      "t_s": 3.425,
+      "text": "打开浏览器。"
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 4.238,
+      "text": "打开浏览器。"
+    },
+    {
+      "kind": "executed",
+      "t_s": 8.381,
+      "step": 1,
+      "utt": "打开浏览器。",
+      "action": {
+        "type": "open_app",
+        "text": "browser"
+      },
+      "short_action": "OPEN_BROWSER (Google Chrome 150)",
+      "short_meta": "HybridKV F1 | 752tok | DeltaNet 49.5MB O(1) · KV 23.5MB | GPU 452ms",
+      "thought": "[HybridKV-Unified F1 | seq=752 tok | DeltaNet=49.5MB FullKV=23.5MB | ViT_cos=None | inspect=False | 452ms] goal='打开浏览器。' -> OPEN_BROWSER",
+      "detail": "Launched visible Google Chrome 150 (1 tab)",
+      "e2e_ms": 4143.2
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 10.65,
+      "text": "给我用。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 11.61,
+      "text": "给我用浏览。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 11.61,
+      "text": "给我用浏览器。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 12.882,
+      "text": "给我用浏览器打。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 13.074,
+      "text": "给我用浏览器打开。"
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 21.388,
+      "text": "给我用浏览器打开。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 22.467,
+      "text": "哔哩哔哩。"
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 22.467,
+      "text": "哔哩哔哩。"
+    },
+    {
+      "kind": "executed",
+      "t_s": 24.706,
+      "step": 2,
+      "utt": "给我用浏览器打开。",
+      "action": {
+        "type": "wait",
+        "duration_ms": 200
+      },
+      "short_action": "WAIT",
+      "short_meta": "HybridKV F2 | 1066tok | DeltaNet 49.5MB O(1) · KV 33.3MB | GPU 149ms",
+      "thought": "[HybridKV-Unified F2 | seq=1066 tok | DeltaNet=49.5MB FullKV=33.3MB | ViT_cos=0.61512 | inspect=False | 149ms] goal='给我用浏览器打开。' -> WAIT/<SILENT> (WAIT)",
+      "detail": "wait",
+      "e2e_ms": 3318.2
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 30.529,
+      "text": "哦，不对。"
+    },
+    {
+      "kind": "executed",
+      "t_s": 30.529,
+      "step": 3,
+      "utt": "哔哩哔哩。",
+      "action": {
+        "type": "open_app",
+        "text": "url:https://www.bilibili.com"
+      },
+      "short_action": "ABORTED https://www.bilibili.com",
+      "short_meta": "HybridKV F3 | 1375tok | DeltaNet 49.5MB O(1) · KV 43.0MB | GPU 564ms",
+      "thought": "[HybridKV-Unified F3 | seq=1375 tok | DeltaNet=49.5MB FullKV=43.0MB | ViT_cos=1.0 | inspect=False | 564ms] goal='哔哩哔哩。' -> OPEN_URL https://www.bilibili.com",
+      "detail": "cancelled_by_bargein:https://www.bilibili.com",
+      "e2e_ms": 5822.7
+    },
+    {
+      "kind": "barge_in",
+      "t_s": 30.529,
+      "trigger": "partial",
+      "text": "哦，不对。",
+      "nav_detail": "aborted_inflight_nav:https://www.bilibili.com",
+      "drained_queue": 0,
+      "cancel_exec_ms": 14.42
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 32.502,
+      "text": "哦，不对。"
+    },
+    {
+      "kind": "barge_in",
+      "t_s": 32.503,
+      "trigger": "final",
+      "text": "哦，不对。",
+      "nav_detail": "no_active_nav",
+      "drained_queue": 0,
+      "cancel_exec_ms": 0.01
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 36.892,
+      "text": "给我浏览记。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 37.199,
+      "text": "vi我浏览器打开小。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 38.196,
+      "text": "vi我浏览器打开小红书。"
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 38.282,
+      "text": "vi我浏览器打开小红书。"
+    },
+    {
+      "kind": "executed",
+      "t_s": 43.272,
+      "step": 4,
+      "utt": "vi我浏览器打开小红书。",
+      "action": {
+        "type": "open_app",
+        "text": "url:https://www.xiaohongshu.com"
+      },
+      "short_action": "OPEN_URL https://www.xiaohongshu.com",
+      "short_meta": "HybridKV F4 | 1744tok | DeltaNet 49.5MB O(1) · KV 54.5MB | GPU 692ms",
+      "thought": "[HybridKV-Unified F4 | seq=1744 tok | DeltaNet=49.5MB FullKV=54.5MB | ViT_cos=0.99316 | inspect=False | 692ms] goal='vi我浏览器打开小红书。' -> OPEN_URL https://www.xiaohongshu.com",
+      "detail": "reused -> https://www.xiaohongshu.com/login?redirectPath=http%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%3FexSource%3Dnull (tabs=1)",
+      "e2e_ms": 4990.0
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 46.941,
+      "text": "给我用浏览器。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 47.147,
+      "text": "给我用浏览器打。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 47.696,
+      "text": "给我用浏览器打开。"
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 48.498,
+      "text": "给我用浏览器打开。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 50.73,
+      "text": "哔哩哔哩。"
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 51.525,
+      "text": "哔哩哔哩。"
+    },
+    {
+      "kind": "executed",
+      "t_s": 51.699,
+      "step": 5,
+      "utt": "给我用浏览器打开。",
+      "action": {
+        "type": "done"
+      },
+      "short_action": "DONE",
+      "short_meta": "HybridKV F5 | 2080tok | DeltaNet 49.5MB O(1) · KV 65.0MB | GPU 162ms",
+      "thought": "[HybridKV-Unified F5 | seq=2080 tok | DeltaNet=49.5MB FullKV=65.0MB | ViT_cos=0.45032 | inspect=False | 162ms] goal='给我用浏览器打开。' -> DONE",
+      "detail": "done",
+      "e2e_ms": 3201.1
+    },
+    {
+      "kind": "text_cmd",
+      "t_s": 53.1,
+      "text": "点击页面顶部的搜索框"
+    },
+    {
+      "kind": "executed",
+      "t_s": 66.479,
+      "step": 6,
+      "utt": "哔哩哔哩。",
+      "action": {
+        "type": "open_app",
+        "text": "url:https://www.bilibili.com"
+      },
+      "short_action": "OPEN_URL https://www.bilibili.com",
+      "short_meta": "HybridKV F6 | 2389tok | DeltaNet 49.5MB O(1) · KV 74.7MB | GPU 562ms",
+      "thought": "[HybridKV-Unified F6 | seq=2389 tok | DeltaNet=49.5MB FullKV=74.7MB | ViT_cos=0.99225 | inspect=False | 562ms] goal='哔哩哔哩。' -> OPEN_URL https://www.bilibili.com",
+      "detail": "new_tab -> https://www.bilibili.com/ (tabs=2)",
+      "e2e_ms": 14780.4
+    },
+    {
+      "kind": "text_cmd",
+      "t_s": 67.381,
+      "text": "向下滚动页面"
+    },
+    {
+      "kind": "executed",
+      "t_s": 87.532,
+      "step": 7,
+      "utt": "点击页面顶部的搜索框",
+      "action": {
+        "type": "click",
+        "x": 469,
+        "y": 156
+      },
+      "short_action": "PIXEL CLICK (600, 125)",
+      "short_meta": "HybridKV F7 | 2720tok | DeltaNet 49.5MB O(1) · KV 85.0MB · 1M-Inspect | GPU 1235ms",
+      "thought": "[HybridKV-Unified F7 | seq=2720 tok | DeltaNet=49.5MB FullKV=85.0MB | ViT_cos=0.4353 | inspect=True | 1235ms] goal='点击页面顶部的搜索框' -> CLICK '<搜索>' -> (469, 156)",
+      "detail": "Clicked X11 (600, 125)",
+      "e2e_ms": 21053.2
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 94.979,
+      "text": "关闭我。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 95.172,
+      "text": "关闭我说的。"
+    },
+    {
+      "kind": "asr_partial",
+      "t_s": 95.624,
+      "text": "关闭我所有的typeap。"
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 98.118,
+      "text": "关闭我所有的tap。"
+    },
+    {
+      "kind": "executed",
+      "t_s": 100.896,
+      "step": 8,
+      "utt": "向下滚动页面",
+      "action": {
+        "type": "scroll",
+        "amount": 4
+      },
+      "short_action": "SCROLL DOWN",
+      "short_meta": "HybridKV F8 | 3035tok | DeltaNet 49.5MB O(1) · KV 94.8MB | GPU 226ms",
+      "thought": "[HybridKV-Unified F8 | seq=3035 tok | DeltaNet=49.5MB FullKV=94.8MB | ViT_cos=0.61922 | inspect=False | 226ms] goal='向下滚动页面' -> SCROLL DOWN",
+      "detail": "Scrolled SCROLL DOWN",
+      "e2e_ms": 13363.9
+    },
+    {
+      "kind": "asr_final",
+      "t_s": 106.602,
+      "text": "关闭浏览器。"
+    },
+    {
+      "kind": "executed",
+      "t_s": 107.155,
+      "step": 9,
+      "utt": "关闭我所有的tap。",
+      "action": {
+        "type": "key",
+        "keys": "ctrl+shift+w"
+      },
+      "short_action": "CLOSE_TABS (Ctrl+Shift+W)",
+      "short_meta": "HybridKV F9 | 3351tok | DeltaNet 49.5MB O(1) · KV 104.7MB | GPU 227ms",
+      "thought": "[HybridKV-Unified F9 | seq=3351 tok | DeltaNet=49.5MB FullKV=104.7MB | ViT_cos=0.42631 | inspect=False | 227ms] goal='关闭我所有的tap。' -> CLOSE_TABS",
+      "detail": "Closed all 2 site tabs",
+      "e2e_ms": 6258.2
+    }
+  ]
+}
