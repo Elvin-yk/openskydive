@@ -10,6 +10,7 @@ from training import eval_holo
 
 class FakeLocator:
     last_decoder = "graph"
+    last_prefill_graph = True
 
     def __init__(self):
         self.targets = []
@@ -30,11 +31,12 @@ def sample(root: Path):
     }
 
 
-def test_embedding_offload_cannot_be_combined_with_generate(tmp_path):
+@pytest.mark.parametrize("option", ["--offload-embeddings", "--prefill-graph"])
+def test_graph_options_cannot_be_combined_with_generate(tmp_path, option):
     with pytest.raises(SystemExit) as exc:
         eval_holo.main([
             "--model", str(tmp_path), "--data", str(tmp_path), "--eval-file", "unused",
-            "--no-graph", "--offload-embeddings",
+            "--no-graph", option,
         ])
     assert exc.value.code == 2
 
@@ -51,6 +53,8 @@ def test_holo_eval_replays_the_prompt_without_labels_and_keeps_misses(tmp_path, 
     assert locator.targets == ["the minimize button"] * 2 + ["Click me.", "the minimize button"]
     assert result["records"] == 3 and result["images"] == 1
     assert result["decoder_counts"] == {"graph": 3}
+    assert result["prefill_graph_records"] == 3
+    assert result["samples"][0]["prefill_graph"]
     assert result["valid_points"] == 2
     assert result["samples"][0]["pred_point_px"] == (1171, 11)
     assert result["samples"][1]["box_px"] == [1174, 7, 1182, 17]

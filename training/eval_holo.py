@@ -76,6 +76,7 @@ def _sample(
         "id": rec["id"], "image": rec["image"], "target": target,
         "platform": rec.get("platform"), "element_type": rec.get("element_type"),
         "screen_size": [w, h], "box_px": box, "pred_point_px": point,
+        "prefill_graph": locator.last_prefill_graph,
         "decoder": locator.last_decoder or "none", "latency_ms": latency,
         "strict_bbox_hit": hit(0), "bbox_hit": hit(4),
     }, cold_ms
@@ -104,6 +105,7 @@ def evaluate(
     timely = sum(s["strict_bbox_hit"] and s["latency_ms"] <= budget_ms for s in samples)
     return {
         "records": n, "images": len({s["image"] for s in samples}),
+        "prefill_graph_records": sum(s["prefill_graph"] for s in samples),
         "decoder_counts": dict(Counter(s["decoder"] for s in samples)),
         "valid_points": sum(s["pred_point_px"] is not None for s in samples),
         "strict_bbox_hit": hits, "strict_bbox_hit_rate": hits / n,
@@ -124,9 +126,12 @@ def main(argv: list[str] | None = None) -> int:
     decoding = parser.add_mutually_exclusive_group()
     decoding.add_argument("--no-graph", action="store_true", help="Use Transformers generate")
     decoding.add_argument("--offload-embeddings", action="store_true", help="Keep the tied Holo vocabulary on CPU")
+    parser.add_argument("--prefill-graph", action="store_true", help="Capture language prefill for Holo 0.8B")
     parser.add_argument("--max-records", type=int, default=0, help="0 means all")
     parser.add_argument("--budget-ms", type=float, default=500)
     args = parser.parse_args(argv)
+    if args.no_graph and args.prefill_graph:
+        parser.error("--prefill-graph requires graph decoding")
     if args.max_records < 0:
         parser.error("--max-records must be non-negative")
     if args.out and args.out.exists():
@@ -134,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     payload = args.eval_file.read_bytes()
     records = [json.loads(line) for line in payload.splitlines() if line.strip()]
     locator = HoloLocator(
-        str(args.model), use_graph=not args.no_graph, offload_embeddings=args.offload_embeddings
+        str(args.model), use_graph=not args.no_graph, offload_embeddings=args.offload_embeddings,
+        prefill_graph=args.prefill_graph,
     )
     summary = evaluate(locator, args.data, records[:args.max_records or None], args.budget_ms)
     import torch
@@ -143,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     summary.update(
         model=args.model.name, eval_sha256=hashlib.sha256(payload).hexdigest(),
         graph_requested=not args.no_graph, gpu=torch.cuda.get_device_name(),
+        prefill_graph_requested=args.prefill_graph,
         offload_embeddings_requested=args.offload_embeddings,
         embeddings_offloaded=locator.embeddings_offloaded,
         peak_allocated_mib=round(torch.cuda.max_memory_allocated() / 2**20, 2),

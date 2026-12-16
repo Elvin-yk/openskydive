@@ -90,11 +90,14 @@ class _CoordinateTokens:
             raise ValueError("ambiguous coordinate tokens")
         self.index = {token: i for i, token in enumerate(self.vocab)}
 
-    def decode(self, step: Any) -> tuple[int, int] | None:
+    def decode(self, step: Any, *, after_prefix: Any = None) -> tuple[int, int] | None:
         coords = []
         for axis in range(2):
-            for token in self.parts[axis]:
-                scores = step(token)
+            if axis == 0 and after_prefix is not None:
+                scores = after_prefix
+            else:
+                for token in self.parts[axis]:
+                    scores = step(token)
             stop = self.parts[axis + 1][0]
             n = 0
             for i in range(4):
@@ -148,15 +151,19 @@ class _Graph:
         self.slots = torch.arange(limit, device="cuda")
         self.graph = None
 
-    def _restore(self, prefill: Any, length: int) -> None:
+    def _restore(self, prefill: Any, length: int, padded_delta: Any = None) -> None:
         layers = getattr(prefill, self.cache_arg).layers
         if length + 20 > self.limit or len(layers) != len(self.kinds) or len(layers) != len(self.cache.layers):
             raise ValueError("unexpected Qwen3.5 cache layout or input length")
         self.offset.fill_(length)
         # 5.24 stores the multimodal offset on the model.
         # Read it immediately after each prefill while holding the locator lock.
-        source = self.core if self.cache_arg == "cache" else prefill
-        self.delta.copy_(source.rope_deltas.reshape(-1))
+        if padded_delta is None:
+            source = self.core if self.cache_arg == "cache" else prefill
+            delta = source.rope_deltas
+        else:
+            delta = padded_delta
+        self.delta.copy_(delta.reshape(-1))
         for j, (kind, src, dst) in enumerate(zip(self.kinds, layers, self.cache.layers)):
             if kind == "linear_attention":
                 conv, recurrent = src.conv_states[0], src.recurrent_states[0]
@@ -166,12 +173,17 @@ class _Graph:
                 else:
                     dst.conv_states[0].copy_(conv)
                     dst.recurrent_states[0].copy_(recurrent)
-            elif kind == "full_attention" and src.keys.shape[-2] == length:
+            elif kind == "full_attention":
+                # Discard only the known left padding from the language prefill graph.
+                n = src.keys.shape[-2]
+                if n < length or (n != length and padded_delta is None) or src.values.shape[-2] != n:
+                    raise ValueError("unexpected Holo key/value length")
+                keys, values = src.keys[:, :, -length:, :], src.values[:, :, -length:, :]
                 if not dst.is_initialized:
-                    self.cache.update(src.keys, src.values, j)
+                    self.cache.update(keys, values, j)
                 else:
-                    dst.keys[:, :, :length, :].copy_(src.keys)
-                    dst.values[:, :, :length, :].copy_(src.values)
+                    dst.keys[:, :, :length, :].copy_(keys)
+                    dst.values[:, :, :length, :].copy_(values)
                     dst.cumulative_length.fill_(length)
             else:
                 raise ValueError(f"unexpected Qwen3.5 layer {kind!r}")
@@ -209,21 +221,31 @@ class _Graph:
         self.graph.replay()
         return self.output
 
-    def locate(self, prefill: Any, length: int) -> tuple[int, int] | None:
+    def locate(self, prefill: Any, length: int, padded_delta: Any = None) -> tuple[int, int] | None:
         if self.graph is None:
-            self._restore(prefill, length)
+            self._restore(prefill, length, padded_delta)
             self._capture()
-        self._restore(prefill, length)
-        return self.tokens.decode(self._step)
+        self._restore(prefill, length, padded_delta)
+        logits = None
+        if padded_delta is not None:
+            # The literal opening of the JSON object is already in this prefill.
+            logits = self.torch.nn.functional.linear(prefill.last_hidden_state[:, -1, :], self.weight)[0]
+        return self.tokens.decode(self._step, after_prefix=logits)
 
 
 class HoloLocator:
     """Load one local safetensors checkpoint on demand. Each request yields at most one point."""
 
-    def __init__(self, model_dir: str, *, use_graph: bool = True, offload_embeddings: bool = False) -> None:
+    def __init__(
+        self, model_dir: str, *, use_graph: bool = True, offload_embeddings: bool = False,
+        prefill_graph: bool = False,
+    ) -> None:
         self.path = Path(model_dir).expanduser()
         self.use_graph = use_graph
         self.offload_embeddings = offload_embeddings
+        self.prefill_graph = prefill_graph
+        self.last_prefill_graph = False
+        self._prompts: Any = None
         self._lock = Lock()
         self._model: Any = None
         self._processor: Any = None
@@ -293,6 +315,10 @@ class HoloLocator:
         else:
             # Leave the tied output head and original embedding on the CPU.
             model.model.to("cuda")
+        if graph is not None and self.prefill_graph and model.config.text_config.hidden_size == 1024:
+            from .holo_prefill import PromptGraphs
+
+            self._prompts = PromptGraphs(model, graph.tokens.parts[0])
         self._graph, self._host_embedding = graph, host_embedding
         self._model, self._processor = model, processor
 
@@ -315,6 +341,7 @@ class HoloLocator:
 
     def _predict(self, torch: Any, image: Image.Image, target: str) -> tuple[int, int] | None:
         self.last_decoder = None
+        self.last_prefill_graph = False
         messages = [{"role": "user", "content": [
             {"type": "image", "image": image.convert("RGB")},
             {"type": "text", "text": location_prompt(target)},
@@ -331,9 +358,22 @@ class HoloLocator:
             try:
                 if self._host_embedding is not None:
                     self._model.get_input_embeddings().prepare(inputs["input_ids"])
-                prefill = self._model.model(**enc, use_cache=True, return_dict=True)
+                padded = None
+                if self._prompts is not None:
+                    try:
+                        padded = self._prompts.prefill(inputs, enc)
+                    except (RuntimeError, AttributeError, TypeError, ValueError, IndexError) as exc:
+                        self._prompts = None
+                        logger.warning("Holo prefill graph failed (%s), using standard prefill", type(exc).__name__)
+                if padded is None:
+                    prefill = self._model.model(**enc, use_cache=True, return_dict=True)
+                    cache_length, delta = length, None
+                else:
+                    prefill, cache_length, delta = padded
+                    del padded
+                    self.last_prefill_graph = True
                 try:
-                    point = self._graph.locate(prefill, length)
+                    point = self._graph.locate(prefill, cache_length, delta)
                 finally:
                     del prefill
                 self.last_decoder = "graph"
@@ -341,12 +381,16 @@ class HoloLocator:
             except (RuntimeError, AttributeError, TypeError, ValueError) as exc:
                 self._graph = None
                 logger.warning("Holo graph failed (%s), using generate", type(exc).__name__)
+        if self._graph is None or self._host_embedding is not None:
+            self._prompts = None
+        self.last_prefill_graph = False
         self._restore_embeddings()
         tok = self._processor.tokenizer
         out = self._model.generate(
             **enc, max_new_tokens=24, do_sample=False, use_cache=True,
             eos_token_id=_generation_end_ids(self._model, tok), pad_token_id=tok.pad_token_id,
         )
+        # Even after a graph failure, generate starts from the original unprefixed input.
         raw = tok.decode(out[0, length:], skip_special_tokens=True)
         self.last_decoder = "generate"
         return parse_location(raw)

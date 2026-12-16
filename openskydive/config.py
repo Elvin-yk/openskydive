@@ -223,6 +223,7 @@ class Settings:
     grounder_api_key_env: str = "OPENSKYDIVE_GROUNDER_API_KEY"
     grounder_zoom_crop: bool = True  # crop around coarse L2 coordinates before calling grounder
     grounder_offload_embeddings: bool = False  # local Holo graph only
+    grounder_prefill_graph: bool = False  # optional Holo 0.8B language prefill
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -276,6 +277,7 @@ class Settings:
         self.grounding_anchor = _safe_bool(self.grounding_anchor)
         self.grounder_zoom_crop = _safe_bool(self.grounder_zoom_crop)
         self.grounder_offload_embeddings = _safe_bool(self.grounder_offload_embeddings)
+        self.grounder_prefill_graph = _safe_bool(self.grounder_prefill_graph)
         for attr in ("grounder_base_url", "grounder_model", "grounder_api_key", "grounder_api_key_env"):
             val = getattr(self, attr)
             setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))

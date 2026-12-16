@@ -37,6 +37,10 @@ def test_holo_constrained_digits_match_the_native_point_format():
 
             expected = (x, y) if max(x, y) < 1000 else None
             assert tokens.decode(step) == parse_location(raw) == expected
+            received.clear()
+            for token in tokens.parts[0]:
+                scores = step(token)
+            assert tokens.decode(step, after_prefix=scores) == expected
 
     def invalid(token):
         return SimpleNamespace(tolist=lambda: [float("nan")] * len(tokens.vocab))
@@ -150,6 +154,12 @@ def test_embedding_offload_is_opt_in_and_propagates_to_local_holo(monkeypatch):
     monkeypatch.setattr(HoloLocator, "locate", lambda self, image, target: (1, 2))
     assert asyncio.run(ref._query_grounder(Image.new("RGB", (128, 128)), "Save")) == (1, 2)
     assert ref._holo.offload_embeddings
+    assert not ref._holo.prefill_graph
+    settings.grounder_prefill_graph = True
+    updated = AgentEngine._get_grounder(engine)
+    assert updated is not ref and updated.prefill_graph
+    assert asyncio.run(updated._query_grounder(Image.new("RGB", (128, 128)), "Save")) == (1, 2)
+    assert updated._holo.prefill_graph and updated._holo.offload_embeddings
 
 
 def test_prompt_embeddings_refresh_in_place_without_stale_tokens():
@@ -244,3 +254,69 @@ def test_only_a_first_explicit_click_can_supply_the_missing_local_holo_label(mon
         assert queries[-1] == "Open"
 
     asyncio.run(run())
+
+
+def test_prefill_replaces_the_entire_left_padding_on_replay():
+    torch = pytest.importorskip("torch")
+    from openskydive.holo_prefill import _Window, window_for
+
+    assert [window_for(n) for n in (0, 1, 768, 769, 1024, 1025, 1280, 1281)] == [
+        None, 768, 768, 1024, 1024, 1280, 1280, None,
+    ]
+    window = object.__new__(_Window)
+    window.embeddings = torch.ones(1, 8, 2)
+    window.positions = torch.ones(3, 1, 8, dtype=torch.long)
+    window.valid = torch.ones(1, 8, dtype=torch.bool)
+    window.output = object()
+    window.graph = SimpleNamespace(replay=lambda: None)
+    for n in (7, 2, 8, 1):
+        values = torch.full((1, n, 2), 2.0)
+        positions = torch.full((3, 1, n), n)
+        assert window.run(values, positions) is window.output
+        assert window.valid[0].tolist() == [False] * (8 - n) + [True] * n
+        assert not window.embeddings[:, :-n].any() and not window.positions[:, :, :-n].any()
+        assert torch.equal(window.embeddings[:, -n:], values)
+        assert torch.equal(window.positions[:, :, -n:], positions)
+
+
+def test_failed_graph_after_prefill_generates_from_the_original_prompt():
+    locator = HoloLocator("mock", prefill_graph=True)
+
+    class FakeTensor:
+        shape = (1, 20)
+        dtype = None
+
+        def is_floating_point(self):
+            return False
+
+        def to(self, *args, **kwargs):
+            return self
+
+        def all(self):
+            return True
+
+    class Completion:
+        def __getitem__(self, key):
+            # A prefilled JSON prefix belongs to the failed graph, never to generate.
+            assert key == (0, slice(20, None))
+            return list(map(ord, '{"x":45,"y":67}'))
+
+    def unavailable(prefill, length, delta):
+        assert length == 25 and delta == 1
+        raise ValueError("forced failure")
+
+    inputs = {k: FakeTensor() for k in ("input_ids", "image_grid_thw", "attention_mask")}
+    locator._graph = SimpleNamespace(locate=unavailable)
+    locator._prompts = SimpleNamespace(prefill=lambda *args: (object(), 25, 1))
+    locator._processor = SimpleNamespace(
+        apply_chat_template=lambda *a, **kw: inputs,
+        tokenizer=SimpleNamespace(
+            pad_token_id=0, eos_token_id=1, decode=lambda ids, **kw: "".join(map(chr, ids)),
+        ),
+    )
+    locator._model = SimpleNamespace(
+        generation_config=SimpleNamespace(eos_token_id=1), generate=lambda **kw: Completion(),
+    )
+    assert locator._predict(None, Image.new("RGB", (10, 10)), "Save") == (45, 67)
+    assert not locator.last_prefill_graph and locator.last_decoder == "generate"
+    assert locator._graph is None and locator._prompts is None

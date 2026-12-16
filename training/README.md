@@ -334,6 +334,19 @@ An unsupported model, long prompt or graph failure can require the full
 vocabulary on the GPU for regular generation. After that fallback, reload
 the locator to use embedding offload again.
 
+For Holo-3.1-0.8B only, try `"grounder_prefill_graph": true` or
+`--prefill-graph` in the evaluation command below. This option includes
+the fixed opening of the coordinate JSON in the prompt. It reuses at most
+three CUDA Graphs for the language model, with left-padded lengths of
+768, 1024 and 1280 tokens. Vision features are recomputed for every frame.
+Longer prompts use standard prefill. The first call for each new length
+pays the capture cost and can raise peak memory. Check `prefill_graph_records`
+to see how often it ran. It can be combined with embedding offload.
+
+This option is off by default. Padding and the changed decoding order can
+shift coordinates. Compare strict hits, warm latency and incorrect clicks
+on your own screenshots before enabling it.
+
 Validate that the requested control is present and enabled before acting on
 a suggested point. The coordinate grammar has no way to express an absent
 target. A match against a trusted, current control list can help with this.
