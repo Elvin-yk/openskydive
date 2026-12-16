@@ -10,6 +10,37 @@ python -m openskydive run "Write a note: hello" --demo
 
 The last command should type `hello` once on the virtual desktop and finish. The `--demo` flag, `start:demo`, and default `bench` run **scripted tests**. They need no credentials or real applications.
 
+## Check which CLI is running
+
+In each client or gateway terminal, run these checks from the checkout containing this guide.
+
+```bash
+python -c "import sys, openskydive; print(sys.executable); print(openskydive.__file__)"
+python -m openskydive run --help
+```
+
+If you see `unrecognized arguments: --profile step`, check that the module path points inside this checkout and that **run** help lists `--profile`. A different worktree or an older `openskydive` executable on PATH can expose a different CLI. Change to this repository root and use the same environment's `python -m openskydive` in both terminals. The client selects `--profile step` after `run`, `serve`, or `daemon`. The `gateway` server has no such option.
+
+## Test DeepSeek Flash with the direct API
+
+For a local model, skip to [step 1](#1-start-the-vision-model). For [DeepSeek Flash vision](https://api-docs.deepseek.com/guides/vision/), skip the local model and gateway. This paid test sends the task and **virtual desktop screenshots** to DeepSeek. Keep `--virtual` to isolate the desktop and `--vision-only` to disable shortcuts. Use a fresh PowerShell terminal with your Python environment activated.
+
+```powershell
+$env:OPENSKYDIVE_HOME = Join-Path $env:TEMP ("openskydive-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $env:OPENSKYDIVE_HOME -ErrorAction Stop | Out-Null
+'{"voice_input":"off","tier_mode":"L3","openai_tool_calling":false,"openai_json_format":"pixel"}' | Set-Content -Encoding ascii -LiteralPath "$env:OPENSKYDIVE_HOME\config.json"
+if (-not $env:DEEPSEEK_API_KEY) {
+    $env:DEEPSEEK_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'DeepSeek API key' -AsSecureString)).Password
+}
+python -m openskydive run "Open Notes" --virtual --vision-only --provider deepseek --model deepseek-flash --base-url https://api.deepseek.com/chat/completions --api-key-env DEEPSEEK_API_KEY --max-steps 6 --json
+```
+
+The temporary configuration selects keyboard input, only the specified vision API, and plain JSON with pixel coordinates. DeepSeek's [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/) requires reasoning history for multi-turn tool calls. The current direct adapter omits that history. Use pixel JSON for this trial. The CLI's `--json` flag controls the printed report.
+
+Check the first `state` event for `runtime=virtual`, `gateway_mode=false`, and `model=deepseek-flash`. The compatible adapter reports `provider=openai`. Look for a successful click with `detail="Opened Notes."` followed by completion. A `done` message alone cannot verify the result. Close the test shell to stop using the temporary settings. The local session database remains under the temporary `OPENSKYDIVE_HOME`.
+
+To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, pixel JSON, and keyboard-only input. Save and check the target before submitting the task in the HUD.
+
 ## 1. Start the vision model
 
 The reference setup uses Linux or WSL2, a 12 GB NVIDIA GPU, an environment with SGLang installed, and a trusted local copy of Qwen3-VL-4B-Instruct-FP8. The Python project installation does not include model weights, CUDA, or SGLang. The [serving script](training/serve_l2_sglang.sh) enables `--trust-remote-code` and looks for `~/.venv-sglang/bin/python` first. Set `SGLANG_PYTHON` to select another interpreter.
@@ -52,14 +83,21 @@ In terminal C, try one task. **Keep `--virtual`** because omitting it changes th
 python -m openskydive run "Open Notes" --virtual --vision-only --gateway-url 127.0.0.1:18780 --profile step --max-steps 6 --json
 ```
 
-Check the `gateway_session` route, actions, and termination event. The route name `sglang-realtime` can appear even with continuous frame delivery disabled. Treat `done` as a model report. To watch the virtual desktop, launch the HUD in terminal C.
+Check the `gateway_session` route, actions, and termination event. The route name `sglang-realtime` can appear even with continuous frame delivery disabled. Treat `done` as a model report.
+
+### Launch the virtual HUD
+
+For a fresh install, run `npm --prefix desktop ci` once from the repository root. If the desktop dependencies are already installed, start the HUD directly.
 
 ```bash
-npm --prefix desktop ci
 npm --prefix desktop run start:virtual
 ```
 
-In desktop settings, select **A → Step gateway**. Enter `127.0.0.1:18780`, choose keyboard-only input, and save. Check that the status shows a virtual desktop in vision-only mode. Alternatively, set `OPENSKYDIVE_GATEWAY_URL` to the same address before launch and verify the preset. Open the screen preview and check each task separately.
+If startup reports `Electron failed to install correctly`, the npm package may be present without its executable. Check that `ELECTRON_SKIP_BINARY_DOWNLOAD` is unset and installation scripts are enabled. Run `npm --prefix desktop rebuild electron --foreground-scripts` to retry the Electron installer, then start the HUD again. If the download fails, check access to the release host or use your trusted Electron mirror. The installer looks up cached archives by download URL.
+
+For the local gateway, select **A → Step gateway** in desktop settings. Enter `127.0.0.1:18780`, choose keyboard-only input, and save. Alternatively, set `OPENSKYDIVE_GATEWAY_URL` to the same address before launch and verify the preset.
+
+For either connection, check that the status shows a virtual desktop in vision-only mode. Open the screen preview and check each task separately.
 
 | Task | Expected result | Count as a failure |
 | --- | --- | --- |

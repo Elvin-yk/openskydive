@@ -7,6 +7,8 @@ import re
 import shlex
 from pathlib import Path
 
+import pytest
+
 from openskydive.cli import build_parser
 from openskydive.config import PROVIDER_DEFAULTS
 from openskydive.protocol.actions_v2 import NORM_MAX, NORM_MIN
@@ -65,14 +67,21 @@ def test_registered_providers_have_one_declared_maintenance_role():
     assert dict(rows)["mock"] == "Test"
 
 
-def test_quickstart_uses_the_real_parser_and_isolates_model_trials():
+def test_quickstart_uses_the_real_parser_and_isolates_model_trials(capsys):
     # Parse the commands directly so changed flags cannot leave a stale onboarding path.
     parser = build_parser()
-    examples = [
-        parser.parse_args(shlex.split(line)[3:])
+    commands = [
+        shlex.split(line)[3:]
         for line in read("QUICKSTART.md").splitlines()
         if line.startswith("python -m openskydive ")
     ]
+    # argparse prints help and exits before returning a namespace.
+    run_help = ["run", "--help"]
+    assert run_help in commands
+    with pytest.raises(SystemExit) as help_exit:
+        parser.parse_args(run_help)
+    assert help_exit.value.code == 0 and "--profile" in capsys.readouterr().out
+    examples = [parser.parse_args(args) for args in commands if args != run_help]
     gateway, = [item for item in examples if item.command == "gateway"]
     assert gateway.host == "127.0.0.1"
     assert (gateway.provider, gateway.model) == ("sglang", "local-omni")
@@ -80,12 +89,15 @@ def test_quickstart_uses_the_real_parser_and_isolates_model_trials():
     assert gateway.sglang_coord_space == "norm1000" and (NORM_MIN, NORM_MAX) == (0, 999)
     assert gateway.kv_mode == "single" and gateway.stt_backend == "off"
     trials = [item for item in examples if item.command == "run" and not item.demo]
-    assert trials
     for trial in trials:
-        assert trial.virtual and trial.vision_only and not trial.yes
-        assert trial.profile == "step" and not trial.realtime
-        assert trial.gateway_url == f"{gateway.host}:{gateway.port}"
+        assert trial.virtual and trial.vision_only and trial.json and not trial.yes and not trial.realtime
         assert trial.max_steps and 0 < trial.max_steps <= 6
+    step, = [trial for trial in trials if trial.gateway_url]
+    assert step.profile == "step" and step.gateway_url == f"{gateway.host}:{gateway.port}"
+    direct, = [trial for trial in trials if not trial.gateway_url]
+    assert (direct.provider, direct.model) == ("deepseek", "deepseek-flash")
+    assert direct.base_url == "https://api.deepseek.com/chat/completions"
+    assert direct.api_key_env == "DEEPSEEK_API_KEY" and not direct.api_key and not direct.profile
     scripts = json.loads(read("desktop/package.json"))["scripts"]
     assert "OPENSKYDIVE_MODE=virtual" in scripts["start:virtual"]
     assert "OPENSKYDIVE_VISION_ONLY=1" in scripts["start:virtual"]
