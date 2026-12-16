@@ -1,5 +1,7 @@
 # OpenAI Skydive — capability teardown & architecture analysis
 
+> Historical research includes hypotheses. Use the [decision log](DECISIONS.md) and reproducible measurements to guide project decisions.
+
 > **How this document was produced.** This is a static, clean-room analysis of the
 > public Skydive product: official documentation, the GPT‑6.1 Terra system-card
 > appendix, and the publicly distributed ChatGPT macOS bundle that ships Skydive.

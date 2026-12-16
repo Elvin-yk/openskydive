@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from .routing import resolve_connection
+
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "openai": {
         "model": "gpt-4.1",
@@ -198,9 +200,11 @@ class Settings:
     focus_guard: bool = True  # block typing/keys into OpenSkydive's own console window
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
+    openai_json_format: str = "pixel"  # when tools are off: pixel or norm1000 with JSON Schema
     voice_lang: str = ""
+    voice_input: str = "auto"  # A input selection. B always uses the explicit native gateway.
     stt_base_url: str = ""  # optional dedicated OpenAI-compatible STT endpoint (empty = reuse LLM base_url)
-    stt_api_key: str = ""  # optional dedicated STT API key (empty = reuse LLM api_key)
+    stt_api_key: str = ""  # dedicated transcription key, separate from a shared API
     stt_model: str = "whisper-1"
     voice_auto_send: bool = True  # auto-submit transcribed voice command
     voice_tts: bool = False  # speak assistant replies aloud
@@ -263,7 +267,10 @@ class Settings:
         self.focus_guard = _safe_bool(self.focus_guard)
         self.focus_guard_windows = str(self.focus_guard_windows or "").strip()
         self.openai_tool_calling = _safe_bool(self.openai_tool_calling)
+        self.openai_json_format = str(self.openai_json_format or "").strip()
         self.voice_lang = str(self.voice_lang or "").strip()
+        # Keep invalid saved values visible. Resolving them must fail closed.
+        self.voice_input = str(self.voice_input or "").strip()
         self.stt_base_url = str(self.stt_base_url or "").strip()
         self.stt_api_key = str(self.stt_api_key or "").strip()
         self.stt_model = str(self.stt_model or "whisper-1").strip() or "whisper-1"
@@ -355,12 +362,17 @@ class Settings:
 
     @property
     def effective_stt_base_url(self) -> str:
-        return (self.stt_base_url or self.effective_base_url or "https://api.openai.com/v1").strip().rstrip("/")
+        if self.voice_input == "shared":
+            return self.effective_base_url
+        return (self.stt_base_url or self.effective_base_url).strip().rstrip("/")
 
     @property
     def effective_stt_api_key(self) -> str:
-        if self.stt_api_key.strip():
+        if self.voice_input == "shared":
+            return self.effective_api_key
+        if self.voice_input == "whisper" or self.stt_api_key.strip():
             return self.stt_api_key.strip()
+        # Only old auto configurations can implicitly reuse a same-address key.
         return self.effective_api_key if self.effective_stt_base_url == self.effective_base_url else ""
 
     @property
@@ -382,6 +394,7 @@ class Settings:
         data["effective_stt_base_url"] = self.effective_stt_base_url
         data["effective_stt_model"] = self.effective_stt_model
         use_gw = bool(self.gateway_url.strip()) if gateway_mode is None else bool(gateway_mode)
+        data["connection"] = resolve_connection(self, gateway=use_gw).public()
         if use_gw:
             # Protocol gateway.v1 §3.1: client UI never sees model provider details when using gateway.
             data["provider"] = "gateway"
@@ -410,7 +423,8 @@ class Settings:
 
     def update(self, patch: dict[str, Any]) -> None:
         old_provider, old_url = self.provider, self.effective_base_url
-        old_gateway, old_stt = self.gateway_url, self.effective_stt_base_url
+        # A dormant independent STT credential stays bound to its own URL.
+        old_gateway, old_stt = self.gateway_url, (self.stt_base_url or self.effective_base_url).rstrip("/")
         old_aux = {name: getattr(self, name + "_base_url") for name in ("l2", "grounder")}
         supplied: set[str] = set()
         allowed = {f.name for f in fields(self)}
@@ -450,7 +464,7 @@ class Settings:
             clear_unless_supplied("api_key", "api_key_env")
         if self.gateway_url != old_gateway:
             clear_unless_supplied("gateway_token")
-        if self.effective_stt_base_url != old_stt:
+        if (self.stt_base_url or self.effective_base_url).rstrip("/") != old_stt:
             clear_unless_supplied("stt_api_key")
         for name, old in old_aux.items():
             if old and old.rstrip("/") != getattr(self, name + "_base_url").rstrip("/"):

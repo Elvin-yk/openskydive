@@ -27,6 +27,8 @@ from typing import Any, Awaitable, Callable
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
+from .client.scope import TaskScope
+from .client.turns import GatewayTurns, Turn
 from .config import Settings
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
@@ -41,7 +43,8 @@ from .protocol import (
 )
 from .providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from .providers.factory import create_provider
-from .safety import SafetyPolicy, Verdict, downgrade_for_guide
+from .routing import resolve_connection
+from .safety import GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict
 from .store import Store
 from .streaming import ScreenDiffDetector
 
@@ -52,6 +55,8 @@ Broadcaster = Callable[[dict[str, Any]], Awaitable[None]]
 ACTION_SPEED_PRESETS = {"deliberate": 600, "balanced": 1800, "fast": 5000}
 
 _MEMORY_RE = re.compile(r"^(?:remember(?:\s+that)?|请?记住|记一下)\s*[:：,，]?\s*(.+)$", re.I)
+# Legacy HUD command for a clip already sent on the same connection.
+_LEGACY_AUDIO_TASK = "Listen to the spoken instruction in the audio clip and act on the screenshot."
 
 
 @dataclass
@@ -64,6 +69,8 @@ class SessionInfo:
     step: int = 0
     history: list[dict[str, Any]] = field(default_factory=list)
     corrections: list[str] = field(default_factory=list)
+    revision: int = 0
+    scope: TaskScope = field(default_factory=TaskScope)
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -116,6 +123,8 @@ class AgentEngine:
         self._stream_task: asyncio.Task | None = None
         self._provider: Provider | None = None
         self._gateway: GatewayClient | None = None
+        self._turn: Turn | None = None
+        self._gateway_turns: GatewayTurns | None = None
         self._active_turn_id: str | None = None
         self._recorder: TrajectoryRecorder | None = None
         self._last_frame_seq: int | None = None
@@ -142,6 +151,7 @@ class AgentEngine:
         # Pre-session PCM16 16kHz mono ring (max 6s, memory only) so users can speak
         # before a gateway session opens and have the full clip flushed to native-audio models.
         self._pending_audio = bytearray()
+        self._unexpected_pcm = False
         self._max_pending_audio_bytes = 16000 * 2 * 6
         # L1 post-action settle cache & loop-guard state (real desktop).
         self._pending_frame: Any = None
@@ -180,6 +190,9 @@ class AgentEngine:
             "provider": "gateway" if gateway_mode else (self._provider.name if self._provider else self.settings.provider),
             "model": (self._gateway.route if self._gateway else self.settings.gateway_profile) if gateway_mode else self.settings.effective_model,
             "gateway_mode": gateway_mode,
+            "connection": resolve_connection(self.settings, gateway=gateway_mode).public(),
+            "revision": s.revision if s else 0,
+            "read_only": (s.scope.read_only or s.scope.review_only) if s and self.active else self.settings.policy == "guide",
             "gateway_url": self.settings.gateway_url if gateway_mode else "",
             "route": self._gateway.route if self._gateway else None,
             "recording": bool(self.settings.record_trajectory),
@@ -204,6 +217,15 @@ class AgentEngine:
 
     async def _emit(self, type_: str, data: dict[str, Any]) -> dict[str, Any]:
         session = self.session
+        if session is not None and type_ in {"observation", "safety", "action", "confirm_request", "done"}:
+            turn = self._turn
+            data = {
+                **data,
+                "revision": turn.revision if turn else session.revision,
+                "obs_seq": turn.obs_seq if turn else None,
+            }
+            if type_ == "done":
+                data["verification"] = "unknown"
         sid = session.id if session else ""
         ts = time.time()
         event: dict[str, Any] = {"session_id": sid, "ts": ts, "type": type_, "data": data}
@@ -221,13 +243,30 @@ class AgentEngine:
         return event
 
     # ------------------------------------------------------------------ control
-    def start_task(self, task: str, *, source: str = "text") -> str:
+    def start_voice_clip(self, pcm: bytes) -> str:
+        """Start one A task with a complete recording, never a live stream."""
+        return self.start_task(_LEGACY_AUDIO_TASK, source="voice", clip=pcm)
+
+    def start_task(self, task: str, *, source: str = "text", clip: bytes | None = None) -> str:
         if self.active:
             raise BusyError("A task is already running. Send guidance or stop it first.")
         task = (task or "").strip()
         if not task:
             raise ValueError("Task text is empty.")
+        route = resolve_connection(self.settings, gateway=self.using_gateway)
+        if clip is not None:
+            if route.voice != "clip" or source != "voice":
+                raise ValueError("Recorded audio is not enabled for this connection.")
+            if not clip or len(clip) % 2 or len(clip) > self._max_pending_audio_bytes:
+                raise ValueError("Expected up to six seconds of PCM16 voice input.")
+            self._pending_audio[:] = clip
+        elif source != "voice":
+            # A keyboard task must never consume a clip from a previous recording.
+            self.discard_pending_audio()
+        if source == "voice" and task == _LEGACY_AUDIO_TASK and not self._pending_audio:
+            raise ValueError("No microphone audio received. Repeat the command or type it.")
         session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(), source=source)
+        session.scope = TaskScope(read_only=self.settings.policy == "guide").restrict(task)
         self.session = session
         self._current_source = source
         self.state = "running"
@@ -243,6 +282,8 @@ class AgentEngine:
         self._resume_event = asyncio.Event()
         self._ask_event = asyncio.Event()
         self._stream_task = None
+        self._turn = None
+        self._gateway_turns = None
         self._prev_frame = None
         self._active_turn_id = None
         self._last_frame_seq = None
@@ -281,27 +322,19 @@ class AgentEngine:
                     )
                     self._gateway_client_key = key
                 self._gateway = self._gateway_client
-            monitor = self._make_monitor_provider()
-            self._monitor_provider = monitor
-            self._safety = TwoTierSafety(
-                SafetyPolicy(self.settings.policy, vision_only=self.settings.vision_only),
-                monitor_provider=monitor,
-                mode=self.settings.monitor if monitor is not None else "off",
-            )
             store_provider = "gateway"
             store_model = self.settings.gateway_profile
         else:
             self._gateway = None
             self._provider = self._make_provider()
-            monitor = self._make_monitor_provider()
-            self._monitor_provider = monitor
-            self._safety = TwoTierSafety(
-                SafetyPolicy(self.settings.policy, vision_only=self.settings.vision_only),
-                monitor_provider=monitor,
-                mode=self.settings.monitor if self._provider.name != "mock" else "off",
-            )
             store_provider = self._provider.name
             store_model = self.settings.effective_model
+        self._monitor_provider = self._make_monitor_provider()
+        self._safety = TwoTierSafety(
+            SafetyPolicy(self.settings.policy, vision_only=self.settings.vision_only),
+            monitor_provider=self._monitor_provider,
+            mode=self.settings.monitor if self._monitor_provider is not None and store_provider != "mock" else "off",
+        )
         self.store.create_session(
             session.id,
             task,
@@ -322,6 +355,7 @@ class AgentEngine:
         return {
             "session_id": self.session.id,
             "status": self.session.status,
+            "verification": "unknown",
             "stop_reason": self.stop_reason,
             "steps": self.session.step,
             "input_tokens": self.session.input_tokens,
@@ -365,17 +399,20 @@ class AgentEngine:
 
     def _interrupt_turn(self) -> None:
         """Wake a blocked turn without cancelling an input already sent to the OS."""
+        self._pending_frame = self._prev_frame = None
+        if self._gateway_turns:
+            self._gateway_turns.stream_enabled.clear()
         if self._confirm_future is not None and not self._confirm_future.done():
             self._confirm_future.set_result(False)
         self._ask_event.set()
         if self._stream_task is not None and not self._stream_task.done():
             self._stream_task.cancel()
 
-    def _interrupted(self, session: SessionInfo, ctx: PlanContext | None) -> bool:
-        # Local turns snapshot the full history. Gateway turns drain pending
-        # messages at the start of each request, so any remaining ones are new.
-        seen = len(ctx.corrections) if ctx is not None else 0
-        return self._cancel.is_set() or len(session.corrections) != seen
+    def _interrupted(self, session: SessionInfo) -> bool:
+        if self._turn is not None:
+            return self._cancel.is_set() or self._turn.revision != session.revision
+        # L0 can be interrupted before there is a model observation.
+        return self._cancel.is_set() or bool(session.corrections)
 
     async def _stop_gateway_turn(self) -> None:
         # The stop callback and the event consumer can wake concurrently.
@@ -388,6 +425,7 @@ class AgentEngine:
                 pass
 
     async def stop(self, reason: str = "user") -> bool:
+        self.discard_pending_audio()
         if not self.active:
             return False
         self.stop_reason = reason
@@ -411,8 +449,8 @@ class AgentEngine:
         text = (text or "").strip()
         if not text or not self.active or self.session is None or self._cancel.is_set():
             return False
-        # When waiting for a safety confirmation, short spoken/typed approvals ("发送", "确认", "好的",
-        # "yes", "ok") should resolve the pending confirmation directly instead of cancelling & replanning.
+        # Short spoken or typed replies resolve the pending safety confirmation
+        # without canceling the current turn or requesting another plan.
         if (
             self.state == "waiting_confirmation"
             and self._confirm_future is not None
@@ -435,6 +473,8 @@ class AgentEngine:
                 await self._emit("user_message", {"text": text, "source": "text", "confirm": "deny"})
                 return self.resolve_confirmation(False)
         # Invalidate the old plan before yielding to any event listener.
+        self.session.revision += 1
+        self.session.scope = self.session.scope.restrict(text)
         self.session.corrections.append(text)
         self._interrupt_turn()
         await self._emit("user_message", {"text": text, "source": "text"})
@@ -447,9 +487,21 @@ class AgentEngine:
                     await self._emit("memory", {"text": content, "action": "added"})
         return True
 
+    def discard_pending_audio(self) -> None:
+        """Drop unbound microphone input on stop or a destination change."""
+        self._pending_audio.clear()
+        self._unexpected_pcm = False
+
     async def send_audio(self, pcm16: bytes) -> None:
         """Forward raw PCM16 16kHz mono microphone audio to gateway or realtime hook."""
         if not pcm16:
+            return
+        route = resolve_connection(self.settings, gateway=self.using_gateway)
+        if not route.accepts_live_pcm:
+            # Ignore stray microphone packets on A. The legacy auto client
+            # still needs an explicit rejection instead of a transcript retry.
+            if self.using_gateway and route.profile == "auto" and self.settings.voice_input == "auto" and not self.active:
+                self._unexpected_pcm = True
             return
         if self._gateway is not None and self._gateway.connected and self._gateway.session_id:
             try:
@@ -457,7 +509,7 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 logger.debug("gateway audio forwarding failed", exc_info=True)
             return
-        if self.using_gateway:
+        if self.using_gateway and route.accepts_live_pcm:
             self._pending_audio.extend(pcm16)
             if len(self._pending_audio) > self._max_pending_audio_bytes:
                 overflow = len(self._pending_audio) - self._max_pending_audio_bytes
@@ -486,6 +538,7 @@ class AgentEngine:
         return True
 
     async def close(self) -> None:
+        self._pending_audio.clear()
         if self.active:
             await self.stop("shutdown")
         if self._provider is not None:
@@ -509,13 +562,18 @@ class AgentEngine:
 
     def _planner_metadata(self, *, initial: bool = False) -> dict[str, Any]:
         """Use one observation boundary for both direct and gateway planners."""
+        restrictions = self.session.scope.metadata() if self.session else {}
         if self.settings.vision_only:
-            return {"mode": self.runtime.mode, "vision_only": True}
+            return {"mode": self.runtime.mode, "vision_only": True, **restrictions}
         meta = dict(self.runtime.metadata())
+        meta.update(restrictions)
         meta.setdefault("mode", self.runtime.mode)
         if "targets" in meta:
             meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
-        if not initial and self.runtime.mode == "real":
+        if not self.settings.grounding_anchor:
+            for name in ("elements", "ui_elements", "controls"):
+                meta.pop(name, None)
+        if not initial and self.runtime.mode == "real" and self.settings.grounding_anchor:
             try:
                 elements = self.runtime.ui_elements()
             except Exception:  # optional accessibility adapter
@@ -543,7 +601,9 @@ class AgentEngine:
 
     @property
     def _use_shortcuts(self) -> bool:
-        return self.settings.local_fast_commands and not self.settings.vision_only
+        scope = self.session.scope if self.session else TaskScope()
+        return (self.settings.local_fast_commands and not self.settings.vision_only
+                and not (scope.read_only or scope.review_only))
 
     def _get_grounder(self) -> GroundingRefiner:
         if (
@@ -599,17 +659,29 @@ class AgentEngine:
         }
         self.last_tier = tier_info
         await self._emit("tier", tier_info)
+        wrote_input = False
         for plan in plans:
             if self._cancel.is_set():
                 return "stopped"
             outcome = await self._handle_plan(session, None, plan)
             if outcome == "continue":
-                # If an L0 action failed (e.g., open_app couldn't find the shortcut),
-                # abort the remaining L0 batch (don't emit a bogus "done") and fall back to VLM.
                 if session.history and not session.history[-1].get("ok", True):
-                    return None
+                    if not wrote_input and plan.action.type == "open_app":
+                        return None  # No matching launcher. Try the selected visual path once.
+                    await self._emit("error", {
+                        "message": "Local command failed after possible input. Check the desktop before retrying.",
+                        "code": "local_command_incomplete",
+                    })
+                    return "error"
+                wrote_input |= plan.action.type in GUIDE_BLOCKED_INPUTS and self.settings.policy != "guide"
                 self._local_router.record_completed(plan.action)
                 continue
+            if outcome == "takeover":
+                await self._wait_for_mouse_idle(session, self._safe_cursor_pos() or (0, 0))
+                # The local batch may already have typed or clicked. Never replay it.
+                if not session.corrections:
+                    return "stopped"
+                return None
             if outcome == "safety_denied":
                 await self._emit("done", {"step": session.step, "session_id": session.id, "text": "Action was blocked or denied."})
                 return "done"
@@ -620,7 +692,7 @@ class AgentEngine:
         return "done"
 
     async def _try_l0_corrections(self, session: SessionInfo) -> str | None:
-        """Intercept mid-session deterministic user corrections (e.g. '上下上下', '左右左右') via L0."""
+        """Route deterministic mid-session corrections, such as repeated arrow key sequences, through L0."""
         if not session.corrections or not self._use_shortcuts:
             return None
         latest = session.corrections[-1]
@@ -656,15 +728,18 @@ class AgentEngine:
                     "recording": self._recorder is not None,
                 },
             )
-            await self._emit("task", {"text": session.task, "source": session.source})
-            l0_status = await self._try_l0_local_commands(session)
-            if l0_status is not None:
-                status = l0_status
-            elif self._gateway is not None:
-                status = await self._gateway_loop(session)
-            else:
-                status = await self._loop(session)
-            session.status = status
+            await self._emit("task", {
+                "text": session.task, "source": session.source, "read_only": session.scope.read_only,
+            })
+            if self._cancel.is_set():
+                session.status = "stopped"
+                return
+            if self._unexpected_pcm and session.source == "voice":
+                raise ProtocolError(UNSUPPORTED_CAPABILITY, "Choose an explicit audio input before sending PCM.")
+            l0_status = None
+            if not self._pending_audio and not session.revision:
+                l0_status = await self._try_l0_local_commands(session)
+            session.status = l0_status or await self._run_turns(session)
         except asyncio.CancelledError:
             session.status = "stopped"
             self.stop_reason = self.stop_reason or "cancelled"
@@ -677,6 +752,13 @@ class AgentEngine:
             logger.exception("agent session crashed")
             await self._emit("error", {"message": f"Internal error: {type(exc).__name__}: {exc}"})
         finally:
+            # Pre-session PCM belongs to this attempt, including rejected sessions
+            # and local commands that never entered the gateway loop.
+            self.discard_pending_audio()
+            self._turn = None
+            if self._gateway_turns is not None:
+                await self._gateway_turns.close()
+                self._gateway_turns = None
             ended = time.time()
             self.store.update_session(
                 session.id,
@@ -698,6 +780,7 @@ class AgentEngine:
                 {
                     "session_id": session.id,
                     "status": session.status,
+                    "verification": "unknown",
                     "stop_reason": self.stop_reason,
                     "steps": session.step,
                     "input_tokens": session.input_tokens,
@@ -738,269 +821,207 @@ class AgentEngine:
                     pass
                 self._gateway = None
 
-    async def _gateway_loop(self, session: SessionInfo) -> str:
-        """Decoupled client orchestration over openskydive.gateway.v1."""
+    async def _open_gateway(self, session: SessionInfo) -> GatewayTurns:
         assert self._gateway is not None
-        gateway = self._gateway
-        if not gateway.connected:
-            await gateway.connect()
-
-        meta = self._planner_metadata(initial=True)
-
-        profile = (self.settings.gateway_profile or "auto").strip()
-        has_pending_audio = bool(self._pending_audio)
-        want_realtime = bool(
-            self.settings.realtime
-            or profile in {"realtime", "local-realtime"}
-            or (session.source == "voice" and has_pending_audio)
+        link = GatewayTurns(self._gateway, self.settings, resolve_connection(self.settings, gateway=True))
+        self._gateway_turns = link
+        created = await link.open(
+            session.task,
+            instructions=session.scope.instructions(self.settings.custom_instructions),
+            transcript=session.source == "voice" and not self._pending_audio,
+            has_audio=bool(self._pending_audio),
+            metadata=self._planner_metadata(initial=True),
         )
-        want_audio = bool(want_realtime or session.source == "voice" or has_pending_audio)
-        session_options = dict(
-            task=session.task,
-            mode="realtime" if want_realtime else "step",
-            instructions=self.settings.custom_instructions,
-            profile=profile,
-            temporal_frames=2 if self.settings.temporal_context else 1,
-            streaming_actions=self.settings.stream_actions,
-            audio=want_audio,
-            metadata=meta,
-        )
-        try:
-            created = await gateway.create_session(**session_options)
-        except ProtocolError as exc:
-            # Text turns can use realtime screen streaming without a microphone.
-            # Keep explicit audio required and never downgrade a submitted turn.
-            if exc.code != UNSUPPORTED_CAPABILITY or not want_realtime or has_pending_audio or session.source == "voice":
-                raise
-            session_options["audio"] = False
-            created = await gateway.create_session(**session_options)
-        negotiated_mode = str(created.get("mode") or ("realtime" if want_realtime else "step"))
-        negotiated_caps = dict(created.get("capabilities") or {})
-        await self._emit(
-            "gateway_session",
-            {
-                "gateway_session_id": created.get("session_id"),
-                "mode": negotiated_mode,
-                "route": created.get("route"),
-                "capabilities": negotiated_caps,
-            },
-        )
-        # Flush any pre-session PCM16 recording captured while the user was speaking
-        # before starting the task (native-audio gateway mode, no external STT needed).
-        if self._pending_audio:
-            pending_bytes = bytes(self._pending_audio)
-            self._pending_audio.clear()
-            if negotiated_caps.get("audio"):
-                try:
-                    await gateway.send_audio(pending_bytes)
-                    await gateway.end_audio()
-                except Exception:  # noqa: BLE001
-                    logger.debug("failed to flush pending pre-session audio to gateway", exc_info=True)
+        await self._emit("gateway_session", created)
+        if self._pending_audio and not self._cancel.is_set():
+            if not created["capabilities"].get("audio"):
+                raise ProtocolError(UNSUPPORTED_CAPABILITY, "Gateway cannot accept the pending microphone audio.")
+            clip = bytes(self._pending_audio)
+            self.discard_pending_audio()
+            await link.client.send_audio(clip)
+            await link.client.end_audio()
+        link.start_pump(self.runtime, int(created["capabilities"].get("max_fps") or 4))
+        return link
 
-        executed_action_ids: set[str] = set()
-        last_action_done_ms = 0
-        frame_send_lock = asyncio.Lock()
-        pump_allowed = asyncio.Event()
-        pump_task: asyncio.Task | None = None
+    async def _run_turns(self, session: SessionInfo) -> str:
+        """Single A task loop, also used by the legacy request-based Realtime bridge."""
+        link = await self._open_gateway(session) if self._gateway is not None else None
+        seen_revision = -1
         stale_retries = 0
-
-        async def _realtime_frame_pump() -> None:
-            """Continuously stream screen frames while realtime mode is active and safe."""
-            max_fps = max(1, int(negotiated_caps.get("max_fps") or 4))
-            target_fps = max(1, min(max_fps, int(self.settings.fps or 2)))
-            interval = 1.0 / float(target_fps)
-            while not self._cancel.is_set():
-                await asyncio.sleep(interval)
-                if self._cancel.is_set() or not gateway.connected:
+        while not self._cancel.is_set():
+            if session.step >= self.settings.max_steps:
+                await self._emit("error", {
+                    "message": f"Reached the maximum of {self.settings.max_steps} steps.",
+                    "hint": "Raise 'Max steps' in Settings if this task legitimately needs more actions.",
+                })
+                return "error"
+            if session.step and self.settings.takeover_guard and self.runtime.mode == "real":
+                pos = self._detect_mouse_takeover(self._cursor_baseline)
+                if pos is not None:
+                    await self._wait_for_mouse_idle(session, pos)
                     continue
-                if not pump_allowed.is_set() or self.state in {"waiting_confirmation", "waiting_user"}:
+            if session.corrections and seen_revision != session.revision:
+                seen_revision = session.revision
+                status = await self._try_l0_corrections(session)
+                if status is not None:
+                    return status
+                if seen_revision != session.revision:
                     continue
-                if frame_send_lock.locked():
-                    continue
-                async with frame_send_lock:
-                    if not pump_allowed.is_set() or not gateway.connected:
-                        continue
-                    try:
-                        t0 = time.perf_counter()
-                        img = await self.runtime.capture()
-                        cap_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                        seq, _, _ = await gateway.send_frame(
-                            img,
-                            screen_size=self.runtime.size,
-                            capture_ts_ms=max(now_ms(), last_action_done_ms + 1),
-                            telemetry={"capture_ms": cap_ms, "stream": True},
-                        )
-                        self._last_frame_seq = seq
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:  # noqa: BLE001
-                        logger.debug("realtime background frame push skipped", exc_info=True)
 
-        if negotiated_mode == "realtime" and self.settings.temporal_context:
-            pump_task = asyncio.create_task(_realtime_frame_pump(), name=f"openskydive-rt-frames-{session.id}")
+            revision = session.revision
+            step_before = session.step
+            turn = await self._observe_turn(session)
+            if revision != session.revision or self._cancel.is_set():
+                # Never bind a correction to a frame captured before it arrived.
+                continue
+            self._turn = turn
+            try:
+                outcome = await self._run_turn(session, turn, link)
+            finally:
+                self._turn = None
+                if link is not None:
+                    link.stream_enabled.clear()
+                    link.last_action_ms = now_ms()
+                    self._active_turn_id = None
 
+            if outcome in {"done", "stopped", "error"}:
+                return outcome
+            if outcome == "stale_observation":
+                if link is not None:
+                    session.corrections[:0] = turn.context.corrections
+                stale_retries += 1
+                if stale_retries > 3:
+                    await self._emit("error", {"message": "Repeated stale observations.", "code": "stale_observation"})
+                    return "error"
+                continue
+            stale_retries = 0
+            if session.revision != revision:
+                self._pending_frame = None
+                continue
+            if session.step > step_before and (outcome == "continue" or turn.sent_input):
+                await self._settle_observation(session)
+                if session.revision != revision:
+                    self._pending_frame = None
+        return "stopped"
+
+    async def _observe_turn(self, session: SessionInfo) -> Turn:
+        revision = session.revision
+        size = self.runtime.size
+        window = self._safe_foreground_window_title() if self.runtime.mode == "real" else ""
+        if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
+            self._cursor_baseline = self._safe_cursor_pos()
+        start = time.perf_counter()
+        frame = await self._capture_observation()
+        capture_ms = round((time.perf_counter() - start) * 1000, 2)
+        meta = self._planner_metadata()
+        if self._provider is not None and not self.settings.vision_only and callable(self.stream_provider):
+            try:
+                analysis = self.stream_provider()
+                if analysis is not None:
+                    meta["stream"] = analysis.to_dict()
+            except Exception:
+                logger.debug("No frame analysis available", exc_info=True)
+        ctx = PlanContext(
+            task=session.task,
+            step=session.step + 1,
+            screen=frame,
+            screen_size=size,
+            action_frame_size=model_screen_size(frame.size),
+            history=self._planner_history(session.history),
+            corrections=list(session.corrections),
+            instructions=session.scope.instructions(self.settings.custom_instructions),
+            memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
+            metadata=meta,
+            action_speed=self._speed_name(),
+            prev_screen=self._prev_frame if self.settings.temporal_context else None,
+        )
+        return Turn(ctx, revision, capture_ms, window)
+
+    async def _run_turn(self, session: SessionInfo, turn: Turn, link: GatewayTurns | None) -> str:
+        ctx = turn.context
+        self._prev_frame = self._pre_action_frame = ctx.screen
+        self._prev_frame_rel = self._last_frame_rel
+        jpeg = None
+        if link is not None:
+            # Remove only the corrections actually sent. A new one can arrive
+            # while encoding a frame or awaiting the socket write.
+            jpeg = await link.request(turn, lambda: self._interrupted(session))
+            if jpeg is None:
+                return "replan"
+            del session.corrections[:len(ctx.corrections)]
+            self._active_turn_id = turn.turn_id
+        else:
+            turn.obs_seq = (self._last_frame_seq or 0) + 1
+        self._last_frame_seq = turn.obs_seq
+        if self._recorder is not None:
+            if jpeg is None:
+                jpeg = await asyncio.to_thread(encode_jpeg, ctx.screen, 72)
+            self._last_recorded_frame_seq = turn.obs_seq
+            self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, turn.obs_seq, jpeg)
+        await self._emit("observation", {
+            "step": ctx.step,
+            "screen": list(ctx.screen_size),
+            "mode": self.runtime.mode,
+            "realtime": bool(link and link.mode == "realtime"),
+            "active_app": ctx.metadata.get("active_window") or ctx.metadata.get("active_app"),
+        })
+        if link is None:
+            return await self._direct_turn(session, ctx)
+
+        outcome = await self._consume_gateway_turn(
+            session, link.client, turn.turn_id, link.executed, pump_allowed=link.stream_enabled,
+        )
+        link.stream_enabled.clear()
+        if outcome == "guidance":
+            # Local guidance must be matched before forwarding it to a model.
+            if session.corrections and self._use_shortcuts and self._local_router.match(
+                session.corrections[-1], screen_size=self.runtime.size, runtime_mode=self.runtime.mode,
+                allow_macros=self.settings.local_macros,
+            ):
+                await link.client.cancel_turn(turn.turn_id, reason="local_command")
+                await self._emit("interrupted", {"turn_id": turn.turn_id, "reason": "local_command"})
+            else:
+                await link.send_guidance(turn.turn_id, session.corrections, self._cancel)
+                await self._emit("interrupted", {"turn_id": turn.turn_id, "reason": "user_message"})
+        return outcome
+
+    async def _direct_turn(self, session: SessionInfo, ctx: PlanContext) -> str:
+        assert self._provider is not None
+        provider = self._provider
+        policy = getattr(provider, "policy", None)
+        tier_info = None
+        if policy is not None and hasattr(provider, "choose_tier"):
+            try:
+                tier_info = policy.route(
+                    ctx,
+                    l2_available=bool(getattr(provider, "l2", None)),
+                    failures=int(getattr(provider, "failures", 0)),
+                )
+                self.last_tier = tier_info
+                await self._emit("tier", tier_info)
+            except Exception:  # noqa: BLE001
+                tier_info = None
+        if self._interrupted(session):
+            return "replan"
         try:
-            while True:
-                if self._cancel.is_set():
-                    return "stopped"
-                if session.step >= self.settings.max_steps:
-                    await self._emit(
-                        "error",
-                        {
-                            "message": f"Reached the maximum of {self.settings.max_steps} steps.",
-                            "hint": "Raise 'Max steps' in Settings if this task legitimately needs more actions.",
-                        },
-                    )
-                    return "error"
-
-                # If the physical user grabbed the mouse between steps, yield before
-                # capturing or scheduling another turn.
-                if (
-                    session.step > 0
-                    and self.settings.takeover_guard
-                    and self.runtime.mode == "real"
-                    and self._cursor_baseline is not None
-                ):
-                    takeover_pos = self._detect_mouse_takeover(self._cursor_baseline)
-                    if takeover_pos is not None:
-                        pump_allowed.clear()
-                        await self._wait_for_mouse_idle(session, takeover_pos)
-                        if self._cancel.is_set():
-                            return "stopped"
-                        continue
-
-                # Fast-path deterministic mid-session user commands (e.g. arrow keys / shortcuts)
-                # directly through L0 before capturing another screenshot or calling the VLM.
-                if session.corrections:
-                    l0_mid = await self._try_l0_corrections(session)
-                    if l0_mid in {"done", "stopped", "error"}:
-                        return l0_mid
-
-                # Pause background pump across observation capture -> turn.request -> turn.started
-                # so the 2-frame gateway ring buffer never evicts obs_seq or prev_frame mid-handoff.
-                pump_allowed.clear()
-                step_before_turn = session.step
-                async with frame_send_lock:
-                    t_cap0 = time.perf_counter()
-                    frame = await self._capture_observation()
-                    # Keep the raw (native-resolution) observation so gateway-mode
-                    # grounding refinement can crop around the coarse click point.
-                    self._prev_frame = frame
-                    self._pre_action_frame = frame
-                    capture_ms = round((time.perf_counter() - t_cap0) * 1000.0, 2)
-                    cap_ts_ms = max(now_ms(), last_action_done_ms + 1)
-
-                    meta = self._planner_metadata()
-
-                    obs_seq, _, raw_jpeg = await gateway.send_frame(
-                        frame,
-                        screen_size=self.runtime.size,
-                        capture_ts_ms=cap_ts_ms,
-                        prev_frame_seq=self._last_frame_seq if self.settings.temporal_context else None,
-                        telemetry={"capture_ms": capture_ms},
-                    )
-                    self._prev_frame_rel = self._last_frame_rel
-                    self._last_frame_seq = obs_seq
-                    self._last_recorded_frame_seq = obs_seq
-                    rec_save_task = None
-                    if self._recorder is not None:
-                        rec_save_task = asyncio.create_task(
-                            asyncio.to_thread(self._recorder.save_frame, obs_seq, raw_jpeg)
-                        )
-
-                    if self._cancel.is_set():
-                        if rec_save_task is not None:
-                            rec_save_task.cancel()
-                        return "stopped"
-                    corrections = list(session.corrections)
-                    session.corrections.clear()
-                    turn_id = await gateway.request_turn(
-                        obs_seq=obs_seq,
-                        step=session.step + 1,
-                        include_prev=self.settings.temporal_context,
-                        history=self._planner_history(session.history[-18:]),
-                        user_messages=corrections,
-                        memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
-                        metadata=meta,
-                    )
-                    self._active_turn_id = turn_id
-                    if rec_save_task is not None:
-                        try:
-                            self._last_frame_rel = await rec_save_task
-                        except Exception:  # noqa: BLE001
-                            self._last_frame_rel = None
-
-                await self._emit(
-                    "observation",
-                    {
-                        "step": session.step + 1,
-                        "obs_seq": obs_seq,
-                        "screen": list(self.runtime.size),
-                        "mode": self.runtime.mode,
-                        "realtime": negotiated_mode == "realtime",
-                        "active_app": meta.get("active_window") or meta.get("active_app"),
-                    },
-                )
-
-                turn_outcome = await self._consume_gateway_turn(
-                    session,
-                    gateway,
-                    turn_id,
-                    executed_action_ids,
-                    pump_allowed=pump_allowed,
-                )
-                pump_allowed.clear()
-                last_action_done_ms = now_ms()
-                self._active_turn_id = None
-                if turn_outcome == "continue" and session.step > step_before_turn:
-                    await self._settle_observation(session)
-                if turn_outcome == "guidance":
-                    # Intercept deterministic mid-session guidance (e.g. "上下上下", "左右左右")
-                    # on L0 before forwarding it to the VLM gateway.
-                    if session.corrections and self._use_shortcuts and self._local_router.match(
-                        session.corrections[-1],
-                        screen_size=self.runtime.size,
-                        runtime_mode=self.runtime.mode,
-                    ):
-                        await gateway.cancel_turn(turn_id, reason="local_command")
-                        await self._emit("interrupted", {"turn_id": turn_id, "reason": "local_command"})
-                        l0_mid = await self._try_l0_corrections(session)
-                        if l0_mid in {"done", "stopped", "error"}:
-                            return l0_mid
-                    # Serialize guidance with turn.request. Keep unsent messages
-                    # for that request, never send successful ones a second time.
-                    while gateway.connected and session.corrections and not self._cancel.is_set():
-                        try:
-                            await gateway.send_user_message(session.corrections[0])
-                        except Exception:  # noqa: BLE001
-                            break
-                        session.corrections.pop(0)
-                    # The realtime gateway cancels on user.message. A step
-                    # gateway (or a failed send) needs an explicit cancellation.
-                    if negotiated_mode != "realtime" or session.corrections:
-                        await gateway.cancel_turn(turn_id, reason="user_message")
-                    await self._emit("interrupted", {"turn_id": turn_id, "reason": "user_message"})
-                if turn_outcome == "stale_observation":
-                    session.corrections[:0] = corrections
-                    stale_retries += 1
-                    if stale_retries <= 3:
-                        continue
-                    await self._emit(
-                        "error",
-                        {"message": "Repeated stale_observation from gateway.", "code": "stale_observation"},
-                    )
-                    return "error"
-                stale_retries = 0
-                if turn_outcome in {"done", "stopped", "error"}:
-                    return turn_outcome
-        finally:
-            pump_allowed.clear()
-            if pump_task is not None and not pump_task.done():
-                pump_task.cancel()
-                try:
-                    await pump_task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+            outcome = await self._consume_model_turn(session, ctx, provider)
+        except ActionError as exc:
+            # A single malformed object shouldn't kill the run if the stream is otherwise valid.
+            await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
+            return "error"
+        if outcome == "replan":
+            # Early exit can skip the stream's end marker. Account for any
+            # usage the provider already reported before starting a new turn.
+            await self._apply_usage(session, provider.last_usage)
+            provider.last_usage = Usage()
+            if await self._budget_reached(session):
+                return "stopped"
+        actual = getattr(provider, "last_decision", None)
+        if tier_info is not None and isinstance(actual, dict):
+            if actual.get("fallback") or actual.get("used_tier") != tier_info.get("tier"):
+                self.last_tier = actual
+                await self._emit("tier_result", actual)
+        return outcome
 
     async def _consume_gateway_turn(
         self,
@@ -1012,16 +1033,7 @@ class AgentEngine:
         pump_allowed: asyncio.Event | None = None,
         idle_timeout_s: float = 90.0,
     ) -> str:
-        baseline: tuple[int, int] | None = None
-        if self.settings.takeover_guard and self.runtime.mode == "real":
-            if session.step > 0 and self._cursor_baseline is not None:
-                baseline = self._cursor_baseline
-            else:
-                try:
-                    baseline = self.runtime.cursor_pos()
-                except Exception:  # noqa: BLE001
-                    baseline = None
-                self._phys_mouse_seq = self._safe_physical_mouse_seq()
+        baseline = self._cursor_baseline
         got_first_event = False
         outcome = "continue"
         first_step = session.step
@@ -1053,7 +1065,7 @@ class AgentEngine:
             try:
                 ev = await asyncio.wait_for(read, timeout=0.05 if watch_mouse else idle_timeout_s)
             except asyncio.CancelledError:
-                if self._interrupted(session, None):
+                if self._interrupted(session):
                     continue
                 raise
             except asyncio.TimeoutError:
@@ -1098,7 +1110,9 @@ class AgentEngine:
                 # trailing usage reaches us. Charge it only to its own session.
                 if etype != "usage" or ev.get("session_id") != gateway.session_id:
                     continue
-            if etype != "usage" and self._interrupted(session, None):
+            if ev.get("session_id") and ev["session_id"] != gateway.session_id:
+                continue
+            if etype != "usage" and self._interrupted(session):
                 continue
 
             if etype == "turn.started":
@@ -1173,6 +1187,10 @@ class AgentEngine:
                 if pending_stop_turn:
                     continue
                 action_id = str(ev.get("action_id") or "")
+                if not action_id or ev_turn != turn_id:
+                    await gateway.cancel_turn(turn_id, reason="invalid_action")
+                    await self._emit("error", {"message": "Gateway action has no matching turn or action ID."})
+                    return "error"
                 if action_id and action_id in executed_action_ids:
                     # Idempotency on reconnect/replay (openskydive.actions.v2 §2.3).
                     continue
@@ -1181,7 +1199,8 @@ class AgentEngine:
                     await gateway.cancel_turn(turn_id, reason="fresh_observation")
                     return "continue"
                 norm_action = ev.get("action")
-                pixel_action = action_norm1000_to_pixel(norm_action, *self.runtime.size)
+                assert self._turn is not None
+                pixel_action = action_norm1000_to_pixel(norm_action, *self._turn.context.screen_size)
                 if (
                     baseline is not None
                     and pixel_action.type in {"click", "double_click", "right_click", "move", "drag", "scroll"}
@@ -1218,8 +1237,11 @@ class AgentEngine:
                     return "replan"
                 if self._cursor_baseline is not None:
                     baseline = self._cursor_baseline
-                if self._interrupted(session, None):
+                if self._interrupted(session):
                     continue
+                if res_outcome == "error":
+                    await gateway.cancel_turn(turn_id, reason="client_error")
+                    return "error"
                 if res_outcome in {"done", "stopped"}:
                     outcome = res_outcome
                     pending_stop_turn = True
@@ -1232,111 +1254,6 @@ class AgentEngine:
                     cancel_reason = "safety_denied" if res_outcome == "safety_denied" else "ask_replan"
                     await gateway.cancel_turn(turn_id, reason=cancel_reason)
                     return "replan"
-
-    async def _loop(self, session: SessionInfo) -> str:
-        assert self._provider is not None
-        provider = self._provider
-        frame_seq_local = 0
-        seen_l0_corrections = 0
-        while True:
-            if self._cancel.is_set():
-                return "stopped"
-            if len(session.corrections) > seen_l0_corrections:
-                seen_l0_corrections = len(session.corrections)
-                l0_mid = await self._try_l0_corrections(session)
-                if l0_mid in {"done", "stopped", "error"}:
-                    return l0_mid
-                seen_l0_corrections = len(session.corrections)
-            if session.step >= self.settings.max_steps:
-                await self._emit(
-                    "error",
-                    {
-                        "message": f"Reached the maximum of {self.settings.max_steps} steps.",
-                        "hint": "Raise 'Max steps' in Settings if this task legitimately needs more actions.",
-                    },
-                )
-                return "error"
-            step_before_turn = session.step
-            frame = await self._capture_observation()
-            frame_seq_local += 1
-            self._prev_frame_rel = self._last_frame_rel
-            self._last_frame_seq = frame_seq_local
-            if self._recorder is not None:
-                jpeg = await asyncio.to_thread(encode_jpeg, frame, 72)
-                self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, frame_seq_local, jpeg)
-            prev_screen = self._prev_frame if self.settings.temporal_context else None
-            self._prev_frame = frame
-            self._pre_action_frame = frame
-            meta = self._planner_metadata()
-            # Attach the latest L1 streaming analysis (diff/keyframe/UI-ready + watcher decision).
-            if not self.settings.vision_only and callable(self.stream_provider):
-                try:
-                    analysis = self.stream_provider()
-                    if analysis is not None:
-                        meta["stream"] = analysis.to_dict()
-                except Exception:  # noqa: BLE001
-                    pass
-            speed_name = self._speed_name()
-            ctx = PlanContext(
-                task=session.task,
-                step=session.step + 1,
-                screen=frame,
-                screen_size=self.runtime.size,
-                history=self._planner_history(session.history),
-                corrections=list(session.corrections),
-                instructions=self.settings.custom_instructions,
-                memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
-                metadata=meta,
-                action_speed=speed_name,
-                prev_screen=prev_screen,
-            )
-            await self._emit(
-                "observation",
-                {
-                    "step": session.step + 1,
-                    "screen": list(self.runtime.size),
-                    "mode": self.runtime.mode,
-                    "active_app": meta.get("active_app"),
-                },
-            )
-            policy = getattr(provider, "policy", None)
-            tier_info = None
-            if policy is not None and hasattr(provider, "choose_tier"):
-                try:
-                    tier_info = policy.route(
-                        ctx,
-                        l2_available=bool(getattr(provider, "l2", None)),
-                        failures=int(getattr(provider, "failures", 0)),
-                    )
-                    self.last_tier = tier_info
-                    await self._emit("tier", tier_info)
-                except Exception:  # noqa: BLE001
-                    tier_info = None
-            if self._interrupted(session, ctx):
-                continue
-            try:
-                outcome = await self._consume_model_turn(session, ctx, provider)
-            except ActionError as exc:
-                # A single malformed object shouldn't kill the run if the stream is otherwise valid.
-                await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
-                return "error"
-            if outcome == "replan":
-                # Early exit can skip the stream's end marker. Account for any
-                # usage the provider already reported before starting a new turn.
-                await self._apply_usage(session, provider.last_usage)
-                provider.last_usage = Usage()
-                if await self._budget_reached(session):
-                    return "stopped"
-            actual = getattr(provider, "last_decision", None)
-            if tier_info is not None and isinstance(actual, dict):
-                if actual.get("fallback") or actual.get("used_tier") != tier_info.get("tier"):
-                    self.last_tier = actual
-                    await self._emit("tier_result", actual)
-            if (outcome == "continue" or (self.settings.vision_only and outcome == "replan")) and session.step > step_before_turn:
-                await self._settle_observation(session)
-            if outcome in {"done", "stopped", "error"}:
-                return outcome
-            # "continue"/"replan": run another model turn.
 
     async def _capture_observation(self) -> Any:
         """Use the stable frame captured after the previous action when available."""
@@ -1437,7 +1354,7 @@ class AgentEngine:
             try:
                 await collector
             except asyncio.CancelledError:
-                if self._interrupted(session, ctx):
+                if self._interrupted(session):
                     return "replan"
                 raise
             except ProviderError:
@@ -1447,7 +1364,7 @@ class AgentEngine:
             finally:
                 if self._stream_task is collector:
                     self._stream_task = None
-            if self._interrupted(session, ctx):
+            if self._interrupted(session):
                 return "replan"
             raw = "".join(chunks)
             objects, _ = scan_json_objects(raw, 0)
@@ -1463,7 +1380,10 @@ class AgentEngine:
             for obj_text in objects:
                 for p in self._parse_objects(obj_text, ctx):
                     outcome = await self._handle_plan(session, ctx, p)
-                    if outcome in {"done", "stopped", "replan", "safety_denied"}:
+                    if outcome == "takeover":
+                        await self._wait_for_mouse_idle(session, self._safe_cursor_pos() or (0, 0))
+                        return "replan"
+                    if outcome != "continue":
                         return "replan" if outcome == "safety_denied" else outcome
             return "continue"
 
@@ -1495,15 +1415,10 @@ class AgentEngine:
         parse_errors: list[str] = []
         got_any_chunk = False
         had_valid = False
-        baseline: tuple[int, int] | None = None
-        if self.settings.takeover_guard and self.runtime.mode == "real":
-            try:
-                baseline = self.runtime.cursor_pos()
-            except Exception:  # noqa: BLE001
-                baseline = None
+        baseline = self._cursor_baseline
         try:
             while True:
-                if self._interrupted(session, ctx):
+                if self._interrupted(session):
                     return "replan"
                 # Mouse-takeover pause while waiting for the first model tokens.
                 if not got_any_chunk and baseline is not None:
@@ -1520,7 +1435,7 @@ class AgentEngine:
                         continue
                 else:
                     kind, payload = await queue.get()
-                if self._interrupted(session, ctx):
+                if self._interrupted(session):
                     return "replan"
                 if kind == "cancelled":
                     return "stopped"
@@ -1558,7 +1473,7 @@ class AgentEngine:
                             pos_now = self._safe_cursor_pos() or baseline or (0, 0)
                             await self._wait_for_mouse_idle(session, pos_now)
                             return "replan"
-                        if outcome in {"done", "stopped", "replan", "safety_denied"}:
+                        if outcome != "continue":
                             return "replan" if outcome == "safety_denied" else outcome
         finally:
             if self._stream_task is producer:
@@ -1572,10 +1487,7 @@ class AgentEngine:
 
     def _parse_objects(self, obj_text: str, ctx: PlanContext, errors: list[str] | None = None) -> list[ParsedPlan]:
         try:
-            try:
-                model_size = model_screen_size(ctx.screen.size)
-            except Exception:  # noqa: BLE001
-                model_size = model_screen_size(ctx.screen_size)
+            model_size = ctx.action_frame_size or model_screen_size(getattr(ctx.screen, "size", ctx.screen_size))
             native_size = (int(ctx.screen_size[0]), int(ctx.screen_size[1]))
             plans = parse_plans(obj_text, *model_size)
             if model_size != native_size:
@@ -1750,11 +1662,27 @@ class AgentEngine:
         emit_thought_message: bool = True,
     ) -> str:
         # A single model response or gateway turn can contain multiple plans.
-        if self._interrupted(session, ctx) or session.step >= self.settings.max_steps:
+        if self._interrupted(session) or session.step >= self.settings.max_steps:
             return "replan"
         if self.settings.vision_only and ctx is not None and session.step >= ctx.step:
             return "replan"
-        action = plan.action
+        action = session.scope.propose(plan.action, self.runtime.size)
+        preview_only = action is not plan.action
+        if preview_only:
+            # A provider's original wire coordinates and action type no longer apply.
+            norm_action = None
+        # Only the pre-preset realtime protocols retain their documented batch
+        # contract. The two A presets and native B require re-observation.
+        legacy_batch = self._gateway_turns is not None and self._gateway_turns.plan.profile in {
+            "realtime", "local-realtime",
+        }
+        if (self._turn is not None and self._turn.sent_input and not legacy_batch
+                and (session.scope.review_only or action.type in GUIDE_BLOCKED_INPUTS)
+                and self.settings.policy != "guide"):
+            # A second real input based on the same frame may target the wrong
+            # app. Discard the rest of the batch and ask with fresh evidence.
+            await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
+            return "replan"
         canonical_action = norm_action
         if canonical_action is None:
             try:
@@ -1764,12 +1692,33 @@ class AgentEngine:
 
         session.step += 1
         step_no = session.step
+        async def refuse(code: str, detail: str) -> str:
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                ok=False, blocked=True, denied=True, detail=detail,
+            )
+            await self._emit("safety", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "decision": "block", "category": "task_scope", "reason": detail,
+            })
+            await self._emit("error", {"code": code, "message": detail})
+            return "error"
+
+        if session.scope.review_only and action.type not in {"ask", "done"}:
+            if not session.scope.literal:
+                return await refuse("annotation_cancelled", "The user withdrew the annotation request.")
+            return await refuse("input_already_sent", "The requested text was already sent. Check the result before retrying.")
+        if action.type == "done" and session.scope.single_location:
+            # A delivered preview already terminates the turn. A bare 'done'
+            # here necessarily means we never received the requested marker.
+            return await refuse("missing_annotation", "The model finished without indicating the requested target.")
+
         if emit_thought_message:
             if plan.thought:
                 await self._emit("thought", {"step": step_no, "text": plan.thought})
             if plan.message:
                 await self._emit("message", {"step": step_no, "text": plan.message})
-        if self._interrupted(session, ctx):
+        if self._interrupted(session):
             return "replan"
 
         if self._blocked_repeat_after_unchanged(session, action):
@@ -1816,14 +1765,14 @@ class AgentEngine:
             producer = self._stream_task
             if ctx is not None and producer is not None and not producer.done():
                 await asyncio.wait({producer}, timeout=USAGE_DRAIN_TIMEOUT_S)
-                if self._interrupted(session, ctx):
+                if self._interrupted(session):
                     return "replan"
             if self._provider is not None and self._provider.last_usage:
                 await self._apply_usage(session, self._provider.last_usage)
                 self._provider.last_usage = Usage()
             if await self._budget_reached(session):
                 return "stopped"
-            if self._interrupted(session, ctx):
+            if self._interrupted(session):
                 return "replan"
             session.history.append(
                 {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary}
@@ -1848,12 +1797,14 @@ class AgentEngine:
                     detail=summary,
                 )
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message})
-            if self._interrupted(session, ctx):
+            if self._interrupted(session):
                 return "replan"
             await self._emit("done", {"step": step_no, "session_id": session.id, "text": summary})
             return "done"
 
         if action.type == "ask":
+            if self._gateway_turns:
+                self._gateway_turns.stream_enabled.clear()
             question = action.text or "The agent needs more information to continue."
             session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": "Waiting for user reply."})
             await self._report_gateway_result(
@@ -1862,7 +1813,7 @@ class AgentEngine:
                 ok=True,
                 detail="Waiting for user reply.",
             )
-            if self._interrupted(session, ctx):
+            if self._interrupted(session):
                 return "replan"
             self.state = "waiting_user"
             self._ask_event.clear()
@@ -1883,16 +1834,6 @@ class AgentEngine:
             )
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message})
             return "continue"
-
-        # ---- Guide mode read-only code-level downgrade --------------------
-        if self.settings.policy == "guide":
-            downgraded = downgrade_for_guide(action, screen_size=self.runtime.size)
-            if downgraded is not action:
-                action = downgraded
-                try:
-                    canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
-                except Exception:  # noqa: BLE001
-                    canonical_action = action.to_dict()
 
         # ---- Precision grounding refinement (anchor + optional zoom grounder)
         grounder = self._get_grounder()
@@ -1940,6 +1881,10 @@ class AgentEngine:
                 point_ctx = self.runtime.describe_point(action.x, action.y)
             except Exception:  # noqa: BLE001
                 point_ctx = None
+        if self._interrupted(session):
+            return "replan"
+        if session.scope.conflicts_with_selection(action, point_ctx):
+            return await refuse("selection_scope", "This action exceeds a selection request. Check the current selection.")
         assert self._safety is not None
         active_window = None
         try:
@@ -1972,7 +1917,7 @@ class AgentEngine:
                 "tiers": trace,
             },
         )
-        if self._interrupted(session, ctx):
+        if self._interrupted(session):
             return "replan"
         if verdict.decision == "block":
             detail = f"Blocked by the safety layer: {verdict.reason}"
@@ -2003,6 +1948,8 @@ class AgentEngine:
             return "safety_denied"
 
         if verdict.decision == "confirm":
+            if self._gateway_turns:
+                self._gateway_turns.stream_enabled.clear()
             approved = await self._ask_confirmation(session, step_no, action, verdict, plan, trace)
             if approved is None:
                 await self._report_gateway_result(
@@ -2016,9 +1963,9 @@ class AgentEngine:
             await self._emit(
                 "confirm_result",
                 {"step": step_no, "request_id": self._last_confirm_id, "approved": approved,
-                 "superseded": self._interrupted(session, ctx), "action": action.to_dict(), "describe": action.describe()},
+                 "superseded": self._interrupted(session), "action": action.to_dict(), "describe": action.describe()},
             )
-            if self._interrupted(session, ctx):
+            if self._interrupted(session):
                 return "replan"
             if not approved:
                 detail = "User denied this action."
@@ -2047,10 +1994,35 @@ class AgentEngine:
                 await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
                 return "safety_denied"
 
+        # Recheck the pixels only after a human approval delay and before
+        # drawing the preview. The extra capture never goes to a model.
+        turn = self._turn
+        target_changed = False
+        if (turn is not None and self.runtime.mode == "real" and verdict.decision == "confirm"
+                and action.type in {"click", "double_click", "right_click", "drag"}):
+            try:
+                target_changed = not turn.same_pointer_target(action, await self.runtime.capture())
+            except Exception:
+                target_changed = True
+            if self._interrupted(session):
+                return "replan"
+
         # ---- Auto-derived overlay -----------------------------------------
-        await self._emit_auto_overlay(step_no, action, canonical_action)
-        if self._interrupted(session, ctx):
+        if not target_changed:
+            await self._emit_auto_overlay(step_no, action, canonical_action)
+        if self._interrupted(session):
             return "replan"
+        if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
+            if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
+                return "takeover"
+            if (target_changed or turn.context.screen_size != self.runtime.size
+                    or (turn.window and turn.window != self._safe_foreground_window_title())):
+                await self._emit("reobserve", {"reason": "target_changed", "obs_seq": turn.obs_seq})
+                await self._report_gateway_result(
+                    gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                    ok=False, denied=True, detail="Target changed before dispatch.",
+                )
+                return "replan"
 
         # ---- Foreground Focus Guard (Route A) -----------------------------
         # Block stray typing/editing keys into OpenSkydive's own console window (plus
@@ -2100,10 +2072,13 @@ class AgentEngine:
             result = ActionResult(ok=False, detail=focus_blocked_detail)
         elif action.type == "wait":
             wait_ms = action.duration_ms if action.duration_ms is not None else 500
-            cancelled = await self.runtime.sleep_interruptible(wait_ms, lambda: self._interrupted(session, ctx))
+            cancelled = await self.runtime.sleep_interruptible(wait_ms, lambda: self._interrupted(session))
             result = ActionResult(ok=not cancelled, detail="Waited." if not cancelled else "Interrupted while waiting.", cancelled=cancelled)
         else:
             try:
+                if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
+                    turn.sent_input = True
+                    session.scope = session.scope.after_dispatch(action)
                 use_takeover_abort = (
                     self.settings.takeover_guard
                     and self.runtime.mode == "real"
@@ -2140,8 +2115,9 @@ class AgentEngine:
         await self._report_gateway_result(
             gateway_turn_id=gateway_turn_id,
             gateway_action_id=gateway_action_id,
-            ok=result.ok,
-            detail=result.detail,
+            ok=result.ok and not preview_only,
+            denied=preview_only,
+            detail="Only a preview was displayed. No input sent." if preview_only else result.detail,
             latency_ms=latency_ms,
         )
         if self._recorder is not None:
@@ -2185,12 +2161,29 @@ class AgentEngine:
 
         if self._cancel.is_set():
             return "stopped"
-        if self._interrupted(session, ctx):
+        if self._interrupted(session):
             return "replan"
         if result.cancelled:
             return "stopped"
+        if not result.ok and session.scope.review_only:
+            await self._emit("error", {
+                "code": "input_uncertain", "message": "Input may be incomplete. Check the result before retrying.",
+            })
+            return "error"
+        if ((preview_only and self.settings.policy != "guide")
+                or (session.scope.single_location and action.type == "annotate")):
+            # A requested single preview is a deliverable. Its accuracy has
+            # not been verified. Do not let the model redraw it indefinitely.
+            if not result.ok:
+                await self._emit("error", {"code": "preview_failed", "message": "Could not display the preview."})
+                return "error"
+            await self._emit("done", {
+                "step": step_no, "session_id": session.id, "reason": "preview_only",
+                "text": "仅显示模型建议的标注，未操作桌面。请核对位置。",
+            })
+            return "done"
         if self.settings.step_delay_ms > 0 and not (self.settings.ui_settle and self.runtime.mode == "real"):
-            if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session, ctx)):
+            if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session)):
                 return "replan"
         return "continue"
 
@@ -2289,6 +2282,10 @@ class AgentEngine:
         Resumes only when the user explicitly clicks Resume (``engine.resume()``)
         or submits new guidance (``session.corrections``), or stops on cancel.
         """
+        self._pending_frame = self._prev_frame = None
+        if self._gateway_turns:
+            self._gateway_turns.stream_enabled.clear()
+        paused_revision = session.revision
         self._ownership = "user"
         self._resume_event.clear()
         self.state = "paused"
@@ -2338,7 +2335,8 @@ class AgentEngine:
 
             # When the user sends explicit new guidance while paused, wait briefly
             # for their hand to settle so we don't yank the mouse on Enter, then resume.
-            if session.corrections and time.monotonic() - settled_since >= 0.35 and not self._cancel.is_set():
+            if (session.revision > paused_revision and time.monotonic() - settled_since >= 0.35
+                    and not self._cancel.is_set()):
                 self._cursor_baseline = current or pos
                 self._phys_mouse_seq = self._safe_physical_mouse_seq()
                 self._ownership = "agent"

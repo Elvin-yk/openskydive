@@ -205,7 +205,7 @@ def test_gateway_mid_session_l0_guidance_bypasses_vlm():
             engine.broadcaster = correct
             result = await asyncio.wait_for(engine.run_task("页面是2048游戏，按照我的指挥按方向键。"), timeout=5)
             assert result["status"] == "done"
-            # Provider should only be called once (turn 1); the mid-session "上下上下。" must execute on L0.
+            # Only the first turn calls the provider. L0 handles the mid-session arrow sequence.
             assert len(provider.prompts) == 1
             client.send_user_message.assert_not_awaited()
             client.cancel_turn.assert_awaited()

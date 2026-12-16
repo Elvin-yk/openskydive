@@ -1,5 +1,7 @@
 # SGLang + Qwen3-VL + SenseVoice baseline optimizations
 
+> Historical measurements. The launch parameters here reproduce older experiments. See the [evaluation protocol](EVALUATION.md) for current settings.
+
 Target baseline: **SGLang + Qwen3-VL-4B-Instruct-FP8** with CPU
 **sherpa-onnx SenseVoice-Small int8 + Silero VAD** (`openskydive gateway
 --provider sglang ...`). No trained OpenSkydive adapter is required.
@@ -56,10 +58,10 @@ Target baseline: **SGLang + Qwen3-VL-4B-Instruct-FP8** with CPU
 - Loop guard: if the previous action left the screen unchanged, an identical
   repeated pointer/key/typing action is blocked (`loop_guard` event) and the
   model is asked to re-plan.
-- L0 deterministic macros extended: real-only “open <app> and type/write <text>”
-  / “打开<应用>然后输入<文本>” (opt-in via Settings `local_macros=true`), plus
-  window shortcuts (maximize/minimize/snap left/right/show desktop, EN+ZH)
-  execute without screenshot or VLM.
+- L0 supports the real-desktop macro `open <app> and type/write <text>` in
+  English and Chinese when `local_macros=true`. The macro and window shortcuts
+  (maximize, minimize, snap left or right, and show desktop) can run without
+  a screenshot or a VLM. See the [command patterns](../openskydive/local_commands.py).
 
 ### Voice path
 

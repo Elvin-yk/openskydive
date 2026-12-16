@@ -1,0 +1,132 @@
+# Architecture decision log
+
+The initial design used revision `b19c86d` as its reference. Consult the [route inventory](ROUTES.md) and tests for implemented capabilities. Keep decision IDs stable. Append new decisions and link each superseded decision to its replacement.
+
+## D001 — 2026-12-16 — Establish a visual execution baseline
+
+**Accepted.** Target a single user on a 12 GB GPU and small teams sharing a service. The reference path is client → gateway → SGLang with Qwen3-VL-4B-Instruct-FP8, constrained Compact output, normalized model coordinates, and `kv_mode=single`. Start with text and make local SenseVoice optional. Personal and team deployments share the task contract. This baseline defines a regression target without changing defaults in existing settings.
+
+- **Evidence.** The [4070 results](../training/results/sglang_qwen3vl_benchmark_summary.json) can be replayed. Lower resolution hurt accuracy. The 4B model's single-step latency makes it a useful starting point. Older 3B training runs do not establish performance in real software.
+- **Trade-offs.** The first reproducible setup requires NVIDIA hardware and Linux or WSL2. Evaluate vLLM, qwen-stream, Omni, and llama.cpp with the same model or an explicit control. macOS, Linux, and Windows clients can share a remote service.
+- **Migration and rollback.** Pin the [launch commands](../QUICKSTART.md) and preserve saved configurations. If a new preset misses acceptance criteria, restore the last validated parameters and adapter without changing the action protocol.
+
+## D002 — 2026-12-16 — One executor and two independently testable model roles
+
+**Design accepted, implementation pending.** The fast model proposes a step or requests handoff. An optional slower planner proposes subgoals under constraints. The planner can be disabled entirely. Return control to the user when permission, connectivity, or a timely response is unavailable. A language model can process authorized text summaries but cannot locate targets without evidence. Neither model controls the desktop directly.
+
+- **Evidence.** Observed failures include poor localization, incorrect action intent, repeated input, and actions beyond a completed goal. Replacing a model or adding retries alone cannot address all four.
+- **Trade-offs.** Handoff adds delay and data exposure. Start with local pauses and user clarification, then add asynchronous planning on demand. Defer concurrent model control and continuous video uploads.
+- **Migration and rollback.** Keep a single client dispatch path. Disabling planning cancels pending plans while retaining authorized local steps, manual takeover, and all input checks.
+
+## D003 — 2026-12-16 — Separate media, model, and action protocols
+
+**Accepted for incremental migration.** Retain WebSocket gateway.v1, vision.v1, and actions.v2. Keep Compact, JSON, and UI-TARS in adapters. Represent voice provenance separately from native audio requirements. Maintain a vision-only control group. Native controls require explicit permission.
+
+- **Evidence.** Transport, confirmation, and action conversion are already testable. Current costs include endpoint waits, incorrect actions, repeated vision computation, and tail latency. The evidence does not justify replacing the transport first.
+- **Trade-offs.** JPEG can strain remote bandwidth. Measure bandwidth, packet loss, frame age, and P95 before starting WebRTC work. Each engine determines its own sliding-window, visual pre-encoding, and prefix caching capabilities.
+- **Migration and rollback.** Introduce versioned task and handoff state internally first. Negotiate new wire fields. Pause if an older client cannot enforce safety semantics and retain a compatible rollback build.
+
+## D004 — 2026-12-16 — Review changes and distinguish evidence
+
+**Accepted for evidence reporting.** Label scripted tests, model runs on virtual desktops, real application trials, and performance estimates separately. Remove older demonstrations from product guides when they lack verifiable model traces. Preserve historical material and copyright information.
+
+**Historical context.** Early development isolated experimental changes and reviewed fixes individually to avoid coupling UI, engine, and product decisions. This required manual review. That initial workflow does not prescribe how contributors organize repositories, review pull requests, or publish changes.
+
+## D005 — 2026-12-16 — Investigate native audio streaming early
+
+**Experiment pending validation.** D006 supersedes the original requirement to deliver native streaming first for every fast model. This experiment extends D001 and D003 and retains the 4B baseline and D002's single executor. Start an audiovisual session when the user enables and authorizes input. Test whether the fast model can consume audio and frames incrementally and propose or withdraw candidates before speech ends. The client separately controls dispatch. Validate models and sample formats before scaling fine-tuning.
+
+- **Evidence.** The [public description of Skydive](https://openai.com/zh-Hans-CN/index/meet-skydive/) describes audio tokens entering the model directly and frames arriving during actions. Ordinary [HUD](../desktop/src/hud/HudApp.tsx) commands wait for final text. [Local vLLM](../openskydive/gateway/local_realtime.py) takes a WAV snapshot when a request starts. [Training samples](../training/omni_common.py) provide one complete target output. None demonstrates decisions during speech.
+- **Trade-offs.** Continuous encoding consumes memory and compute. Interruptions, corrections, and old responses can race. Compare full transcription, incremental ASR precomputation, and native incremental audio prefill on one GPU. Transcription can improve short commands without proving direct audio consumption. Omni weights, shorter silence thresholds, or streamed output alone cannot establish that capability.
+- **Migration and privacy.** Start with authorized playback at existing adapter boundaries. Keep the experiment off by default. Obtain separate permission for capture, transmission to a specified service, recording, and training. Negotiate new semantics. Legacy `audio` indicates only that audio is accepted. Preserve defaults, the training base, and `actions.v2`.
+- **Acceptance and rollback.** Follow the [evaluation protocol](EVALUATION.md) to demonstrate multiple model updates, correct proposals, and corrections before the utterance ends. Measure mistakes, memory, and latency. Retain experimental status while any item is unverified. On shutdown, invalidate proposals and clear session caches. Let users explicitly choose text or authorized transcription without redirecting audio.
+
+## D006 — 2026-12-16 — Deliver existing APIs and validate native streaming independently
+
+**Design accepted for phased implementation.** This supersedes D005's requirement for native incremental audio prefill before the first release. The client owns the session. Turn requests and persistent subscriptions share input revisions, candidates, cancellation, goals, actions, and verification. Keep D001's local vision baseline. Support existing APIs without changing the default provider or requiring training or a paid service.
+
+- **Evidence.** [OpenSky](https://github.com/saadkamal/opensky/blob/dd3f6e28a15141ea49fd544255ef09bbaa83e0ed/app/speech.js#L108-L126) can transcribe during pauses. [Freefall](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/README.md#live-mode-preview) describes continuous audiovisual input as a preview. OpenSkydive already supports file transcription, streaming recognition, vision HTTP, and realtime connections. Treating `source=voice` as a raw audio requirement previously blocked transcripts from using standard vision APIs.
+- **Trade-offs.** Start with final transcripts and on-demand screenshots. Next validate incremental transcript previews, direct Realtime proposals, and on-demand grounding. If the service hides internal progress, mark it unknown and measure observable outputs. Apply D005 to self-hosted streaming. Share one task loop without forcing persistent connections to return full text first.
+- **Migration and privacy.** Choose one recipient per utterance. During transcription the HUD must not also send PCM to a model. Legacy realtime settings enable native audio only when the gateway explicitly reports that transcription is off. D007 adds a separate native preset. Prompt for an explicit choice when automatic routing is ambiguous. Preserve the destination on failure, legacy turn messages, and `actions.v2`.
+- **Acceptance and rollback.** Cover recording → transcript → vision request, transcript → image-and-text realtime session, raw audio, and rejection. Switching backends must never duplicate an action. With realtime disabled, retain explicit text or authorized transcription, local stop, and upload restrictions.
+
+## D007 — 2026-12-16 — Compose presets from existing modules
+
+**Accepted.** Offer Direct API, Step gateway, and Realtime presets. Keep other combinations in advanced settings. Expand a preset into connection fields and recognize it on load from the effective values. Avoid a second, conflicting preset name. Keep keyboard input available. D006's baseline and experiments remain independent.
+
+- **Evidence and trade-offs.** Existing routes include `step` and `native-realtime`. The latter selects services that support the requested profile. Ordinary `realtime` can still select a turn-based model. Presets for every combination of model, format, and cache would duplicate configuration and tests.
+- **Migration and privacy.** Display the first recipient and media types before saving. Realtime sends microphone input only through the selected gateway's native channel and bypasses stored transcription services. The operator discloses downstream providers. Preserve safety, automatic approval, recording, and independent STT preferences. Never carry a key to a changed address. Keep the saved profile unless `--profile` is explicit.
+- **Acceptance and rollback.** Test switching, saving and reloading, single-recipient audio, missing capabilities, and legacy settings. Restore and save the previous configuration to roll back. Re-enter credentials when endpoints change. Assess initial native buffering and real-service support separately.
+
+## D008 — 2026-12-16 — Deliver A first and validate B separately
+
+**Accepted.** Refine D006 and D007 around a shared desktop controller. Both A paths share observations, budgets, corrections, L0, action review, and feedback. B selects the native realtime gateway. The compatibility implementation still starts per task. Test per-turn audio and incremental understanding independently. Retain D001's vision baseline.
+
+- **Evidence and trade-offs.** Separate loops for direct and gateway requests applied corrections and takeover in different orders. Replace them with one scheduler and two transport adapters. Retain streaming output and legacy interfaces. Continuous sessions require independent input and event lifecycles. Earlier packet delivery alone is insufficient.
+- **Configuration and privacy.** Choose A or B first. Configure the preset and available modules on one page. Derive architecture, preset, and effective audio path from active fields. A transcription URL alone cannot express disabled input, retained independent credentials while using gateway ASR, or whole-clip input. Add `voice_input` for A with `auto` for older settings. B shows that A's transcription path is bypassed. Switching drafts does not capture, test, or save. Isolate credentials by address. Stop on transcription or native audio rejection.
+- **Actions and evidence.** Require fresh observations in vision-only mode. Bind each turn proposal to the instruction revision and observation number. Stop, correction, and takeover invalidate proposals. Guide allows only an annotation for pointer movement. Record termination and verified success separately. Retain gateway.v1, vision.v1, and actions.v2.
+- **Migration and rollback.** Label legacy gateway profiles, preserve keyboard input, and check the first recipient and errors after reloading. Before downgrading, disable the microphone, restore compatible transcription settings, remove unused independent addresses and keys, and back up the local configuration privately. The step gateway supports a keyboard-only, vision-only Guide configuration.
+
+## D009 — 2026-12-16 — Route console and desktop audio consistently
+
+**Accepted.** Extends D008. The former console could start browser speech recognition and PCM uploads simultaneously. Saving the form could also reset native mode to auto. Both behaviors could change the approved destination.
+
+- Read the active driver and recipient from the daemon. A calls the shared transcription or clip endpoint only when the user submits a recording. Discard input on cancellation, disconnect, or a configuration change. B retains configuration and keyboard control in the console. Test native speech in the desktop HUD. Remove browser-vendor recognition and its interim captions.
+- Preserve legacy profiles. Choose the recipient explicitly for new settings, retain saved keys with their endpoints, and omit inactive fields. Test legacy reload, incorrect destinations, and mid-recording changes. If an endpoint is incompatible, close the microphone and type instead of redirecting the recording.
+
+## D010 — 2026-12-16 — Protect targets and takeover during turns
+
+**Accepted.** A compound local command may complete its first step before failing. Sending the complete command to a model could repeat the input. A button can also change within the same window while the user considers a confirmation.
+
+- A failed initial L0 application lookup can use the selected vision path. Stop after a write or uncertain effect. Observe again after an explicit correction. A correction sent before takeover cannot restore control.
+- Check instruction revision, screen size, available foreground window identity, and takeover state before dispatch. For pointer actions on a real desktop, recheck the target region locally after human approval. Discard the observation on material change. Keep this additional capture off the network and disk. Dynamic controls may cause false rejections. Return to read-only guidance on failure.
+- Use connection revisions to reject stale forms and unfinished transcriptions. Block session-level permission and inference changes during tasks. Keep emergency stop available. Test on virtual desktops with delayed responses, window changes, and corrections. Stop the task and restore Guide before rollback.
+
+## D011 — 2026-12-16 — Set read-only scope and model destinations before inference
+
+**Accepted.** A request to point out a location could still cause a click under Balanced. Legacy automatic L2 routing could retry a self-hosted request on another model. Disabling control assistance could leave labels attached to observations.
+
+- Restrict explicit requests for annotations, locations, or no action to read-only behavior. Corrections may tighten the active task. Inform the model before inference and downgrade unauthorized input to annotation at dispatch. Recognition covers explicit wording and may miss languages, paraphrases, or untranscribed speech. Choose Guide when read-only behavior is required. Withhold control lists when assistance is off. Vision-only mode restricts additional fields.
+- Pin the first compatible service for standard step requests. Keep explicitly selected legacy routing with visible trade-offs. Show existing L2, grounding, and review services for direct connections. Allow the specified primary vision API to run alone. Keep B independent.
+- Test read-only behavior, narrower corrections, disabled assistance, gateway rejection, and reload. End and restate a misclassified task. Restore legacy tiers explicitly through compatibility settings.
+
+## D012 — 2026-12-16 — Define coordinates and structured output for direct vision APIs
+
+**Accepted.** On a 1280×800 virtual desktop, Qwen3-VL-4B returned a point outside the Files icon in plain JSON. The next response failed to parse. The tool path could also scale already converted 4K coordinates a second time. One failure cannot identify a model's coordinate system.
+
+- Preserve existing tools and pixel JSON. Offer an explicit single-action JSON Schema with integer coordinates 0–999 on supported endpoints. Do not infer support from model or service names. Older configurations retain pixel JSON. Stop on rejected or invalid structured output without guessing another unit. Map normalized results to the parser's expected dimensions first.
+- Tool coordinates 0–1000 belong at the provider boundary. The gateway still accepts only 0–999 in actions.v2. Cover resized 4K images, bounds, invalid input and JSON, rejection, and real-model trials on a virtual desktop. Roll back to plain output or the step gateway.
+
+## D013 — 2026-12-16 — End after delivering one requested annotation
+
+**Accepted.** The local 4B model repeatedly drew the same marker until the virtual task exhausted its budget. For an explicit single-target request, end after displaying the first candidate and report that it was shown. Verify location independently. Preserve existing behavior for multiple targets, subsequent steps, and general Guide use. Users can repeat a missed location request. Keep read-only safeguards during rollback. Test marker counts, corrections, absence of input, and independent location checks.
+
+## D014 — 2026-12-16 — Require a marker for an explicit single-target annotation
+
+**Accepted.** Extends D013. The offline direct 4B model returned `done` without drawing the requested marker. Independent verification failed. Require one annotation or a question. If a compatible endpoint still reports empty completion, report the missing marker and stop. Narrow decoder choices on supporting endpoints. Exclude general location questions, multiple targets, and follow-up steps from the single-marker rule.
+
+- **Trade-offs and rollback.** Natural-language detection can miss or misclassify requests. Keep Guide and local read-only protection. Retry with an explicit question if necessary. Retain the missing-marker check even if model-side constraints are removed. Test empty completion, ordinary questions, one marker, multiple targets, and corrections on both A paths.
+
+## D015 — 2026-12-16 — Restrict one-time typing and selection-only requests
+
+**Accepted.** With the same six-step budget, both routes typed a Chinese phrase five times. The gateway model also proposed two high-risk clicks after selecting the requested file. The test harness rejected both. An image change alone cannot justify another write.
+
+- **Scope.** Extract termination conditions only from explicit single-entry commands. After dispatching matching text, permit only observation, termination, or clarification. Missing UI feedback does not authorize a repeat. Block recognized deletion, external sending, and other out-of-scope operations on selection-only tasks. Never request confirmation to expand that task. Coordinates, labels, and control information cannot independently establish success.
+- **Trade-offs and rollback.** Exclude multi-target, batch, and follow-up instructions from single-entry recognition. Language coverage is incomplete. Stop and start a separate task on misclassification. Reuse existing protocol metadata. Model-side constraints can be removed independently of client safeguards. Verify actual completion separately. Retain tests for multi-step failures, rejection, corrections, empty completion, and rollback.
+
+## D016 — 2026-12-16 — Cancel pending speech on stop
+
+**Accepted.** A second utterance can queue while the first is being transcribed. Ignoring the first result alone could allow the queued command to execute after an emergency stop. A separate clip upload could also finish after a stop.
+
+- **Scope.** Close capture on stop and discard queued recordings, unbound PCM, and late transcripts even without an active task. Notify all interfaces through voice state independently of settings revisions. Require explicit microphone reactivation. Normal microphone closure can still submit the last utterance. Independent Whisper uses its own credentials. Explicit sharing reuses the vision key. Preserve legacy same-address compatibility.
+- **Trade-offs and rollback.** Reopening the microphone adds a manual step. Uploaded bytes and dispatched inputs cannot be recalled. Older clients cannot guarantee that local queues are cleared. Disable speech and use keyboard input before downgrading. Test delayed transcripts, interrupted uploads, stopping from another interface, microphone reopening, and independent credentials.
+
+## Decision template
+
+```text
+ID, date, status, author, and superseded IDs
+Problem and reproducible evidence
+Decision, alternatives, and trade-offs
+Contract and privacy impact, migration, and disable mechanism
+Acceptance criteria and rollback point
+```

@@ -29,6 +29,7 @@ def _create_external(settings: Settings) -> Provider:
             api_key=api_key,
             reuse_connections=True,
             tool_calling=bool(getattr(settings, "openai_tool_calling", True)),
+            json_format=settings.openai_json_format,
         )
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url, api_key=api_key)

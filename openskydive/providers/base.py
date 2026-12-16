@@ -72,10 +72,24 @@ class PlanContext:
     metadata: dict[str, Any] = field(default_factory=dict)
     action_speed: str = "balanced"
     prev_screen: Image.Image | None = None
+    # Normalized outputs must be converted to the frame the consumer parses.
+    # Standalone provider clients historically requested native desktop pixels.
+    action_frame_size: tuple[int, int] | None = None
 
     @property
     def vision_only(self) -> bool:
         return self.metadata.get("vision_only") is True
+
+    @property
+    def response_types(self) -> tuple[str, ...] | None:
+        """Optional decoding restrictions. Authorization remains on the client."""
+        if self.metadata.get("review_only") is True:
+            return ("ask", "done")
+        if self.metadata.get("requires_annotation") is True:
+            return ("annotate", "ask")
+        if self.metadata.get("read_only") is True:
+            return ("annotate", "ask", "done")
+        return None
 
     @property
     def mode(self) -> str:
@@ -188,6 +202,8 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
         return "\n".join(parts)
     target = {"virtual": "virtual desktop", "browser": "isolated page"}.get(ctx.mode, "real desktop")
     schema = VISION_SCHEMA_DOC if ctx.vision_only else ACTION_SCHEMA_DOC
+    if ctx.action_frame_size and not ctx.vision_only:
+        schema = _ONE_ACTION + "\n" + _ACTIONS + _SAFETY_INSTRUCTIONS
     parts = [
         "You are OpenSkydive, a real-time computer-use agent controlling a desktop.",
         f"Target desktop: {target}, resolution {w}x{h}. "

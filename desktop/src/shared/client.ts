@@ -15,7 +15,7 @@ export interface StreamingAudioHandlers {
   onVad?: (speaking: boolean) => void;
   onPartial?: (text: string) => void;
   onFinal?: (text: string, latencyMs: number) => void;
-  onUnavailable?: (reason: string) => void;
+  onUnavailable?: (reason: string, backend?: string) => void;
   onClose?: () => void;
 }
 
@@ -38,6 +38,7 @@ export interface DaemonClientHandlers {
   onOverlay: (msg: OverlayEventMessage) => void;
   onFrame: (frame: FrameMessage) => void;
   onSpokenMessage?: (text: string) => void;
+  onVoiceStopped?: () => void;
 }
 
 export class DaemonClient {
@@ -47,6 +48,7 @@ export class DaemonClient {
   private handlers: DaemonClientHandlers;
   private reconnectTimer: number | null = null;
   private destroyed = false;
+  private revision?: number;
   private wantFrames = false;
 
   constructor(httpUrl: string, wsUrl: string, handlers: DaemonClientHandlers) {
@@ -78,11 +80,11 @@ export class DaemonClient {
   }
 
   startTask(text: string, source: "text" | "voice" = "text"): boolean {
-    return this.send({ type: "task", text, source });
+    return this.send({ type: "task", text, source, revision: this.revision });
   }
 
   sendGuidance(text: string): boolean {
-    return this.send({ type: "message", text });
+    return this.send({ type: "message", text, revision: this.revision });
   }
 
   stop(reason = "user"): void {
@@ -106,7 +108,7 @@ export class DaemonClient {
   }
 
   setVoiceState(state: "idle" | "listening" | "speaking"): void {
-    this.send({ type: "voice_state", state });
+    this.send({ type: "voice_state", state, revision: this.revision });
   }
 
   sendAudioChunk(pcm16: ArrayBuffer): void {
@@ -116,11 +118,12 @@ export class DaemonClient {
   }
 
   endAudio(): void {
-    this.send({ type: "audio_end" });
+    this.send({ type: "audio_end", revision: this.revision });
   }
 
-  openStreamingAudio(handlers: StreamingAudioHandlers): StreamingAudioHandle {
-    const audioWsUrl = this.wsUrl.replace(/\/ws(\?.*)?$/, "/ws/audio$1");
+  openStreamingAudio(handlers: StreamingAudioHandlers, revision?: number): StreamingAudioHandle {
+    const audioWsUrl = new URL(this.wsUrl.replace(/\/ws(\?.*)?$/, "/ws/audio$1"));
+    if (revision !== undefined) audioWsUrl.searchParams.set("revision", String(revision));
     const ws = new WebSocket(audioWsUrl);
     ws.binaryType = "arraybuffer";
     let settled = false;
@@ -148,6 +151,7 @@ export class DaemonClient {
       }
       const mtype = String(msg.type || "");
       if (mtype === "ready") {
+        if (settled) return;
         window.clearTimeout(failTimer);
         settled = true;
         ready = true;
@@ -156,8 +160,17 @@ export class DaemonClient {
         window.clearTimeout(failTimer);
         if (!settled) {
           settled = true;
-          handlers.onUnavailable?.(String(msg.error || msg.reason || "unavailable"));
+          handlers.onUnavailable?.(
+            String(msg.error || msg.reason || "unavailable"),
+            mtype === "unavailable" && typeof msg.backend === "string" ? msg.backend : undefined,
+          );
+        } else if (ready) {
+          ready = false;
+          ws.close();
+          handlers.onClose?.();
         }
+      } else if (!ready) {
+        return; // A failed probe must not deliver a second command via late ASR events.
       } else if (mtype === "vad") {
         handlers.onVad?.(Boolean(msg.speaking));
       } else if (mtype === "partial") {
@@ -181,6 +194,7 @@ export class DaemonClient {
         settled = true;
         handlers.onUnavailable?.("ws_closed");
       } else if (ready) {
+        ready = false;
         handlers.onClose?.();
       }
     };
@@ -245,16 +259,18 @@ export class DaemonClient {
 
   async transcribeAudio(
     wavBlob: Blob,
-    opts?: { language?: string; model?: string },
+    opts?: { language?: string; model?: string; revision?: number; signal?: AbortSignal },
   ): Promise<TranscribeResult> {
     const qs = new URLSearchParams();
     if (opts?.language) qs.set("language", opts.language);
     if (opts?.model) qs.set("model", opts.model);
+    if (opts?.revision !== undefined) qs.set("revision", String(opts.revision));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const res = await fetch(`${this.httpUrl}/api/audio/transcribe${suffix}`, {
       method: "POST",
       headers: { "Content-Type": wavBlob.type || "audio/wav" },
       body: wavBlob,
+      signal: opts?.signal,
     });
     const data = (await res.json().catch(() => ({
       ok: false,
@@ -264,6 +280,16 @@ export class DaemonClient {
       error: res.statusText || "Transcription failed",
     }))) as TranscribeResult;
     return data;
+  }
+
+  async startVoiceClip(wav: Blob, revision: number, signal?: AbortSignal): Promise<void> {
+    const res = await fetch(`${this.httpUrl}/api/session/start?revision=${revision}`, {
+      method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav, signal,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `无法提交语音（HTTP ${res.status}）`);
+    }
   }
 
   async fetchSettings(): Promise<ClientSettings> {
@@ -323,6 +349,7 @@ export class DaemonClient {
     if (mtype === "snapshot") {
       const data = msg.data as { status: DaemonStatus; settings: ClientSettings };
       if (data?.status && data?.settings) {
+        this.revision = data.settings.connection_revision;
         this.handlers.onSnapshot(data.status, data.settings);
         this.handlers.onConfirmRequest(data.status.confirmation || null);
         this.handlers.onOverlay({
@@ -334,7 +361,13 @@ export class DaemonClient {
       }
       return;
     }
+    if (mtype === "voice_state") {
+      const state = msg.data as { state?: string; client?: boolean };
+      if (state?.state === "stopped" && state.client === false) this.handlers.onVoiceStopped?.();
+      return;
+    }
     if (mtype === "settings") {
+      this.revision = (msg.data as ClientSettings).connection_revision;
       this.handlers.onSettings(msg.data as ClientSettings);
       return;
     }
@@ -462,7 +495,9 @@ export class DaemonClient {
     }
 
     if (etype === "done") {
-      const text = String(data.text || "Task complete.");
+      const result = String(data.text || "任务已结束。");
+      const text = data.verification === "unknown" && data.reason !== "preview_only"
+        ? "结果待核对 · " + result : result;
       this.handlers.onTimeline({
         id: `done-${now}-${Math.random()}`,
         kind: "done",

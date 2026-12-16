@@ -1,137 +1,49 @@
-# OpenSkydive safety model
+# Safety and data boundaries
 
-OpenSkydive runs a synchronous, two-tier safety layer in front of every action.
-The design is inspired by the two-tier probe → reasoning-monitor stack described
-in the public GPT‑6.1 Terra system card appendix for Skydive, adapted to be
-local, inspectable and open source.
+Use an isolated environment without sensitive data for real input tests. OpenSkydive is under development. Heuristics can misclassify actions, so keep a way to take control.
 
-## Guarantees and non-guarantees
+## Current behavior
 
-**What is enforced in code**
+For ordinary input proposals, [AgentEngine](../openskydive/agent.py) first applies Guide restrictions and available grounding corrections. It then checks the [local policy](../openskydive/safety.py) and [optional monitor](../openskydive/monitor.py), requesting confirmation when necessary. The rules consider action type, text, target description, model labels, and available window information. Incorrect labels and missing context can affect the decision.
 
-1. Every non-trivial action passes `SafetyPolicy.assess()` **before** it reaches
-   the input backend. There is no bypass path in the runtime.
-2. Catastrophic shell/disk commands are **blocked unconditionally** regardless
-   of policy preset.
-3. `confirm` verdicts pause the agent until a human approves or denies in the
-   console; denial is fed back to the model as an observation.
-4. If the tier-2 reasoning monitor fails or times out, the engine falls back to
-   the tier-1 verdict (fail-safe), never to "allow".
-5. A user can always stop a session (Stop button, `Esc` twice, API); stopping
-   cancels in-flight model streams and resolves pending confirmations as denied.
-6. Screen frames and microphone audio are never persisted to disk by the server;
-   the SQLite audit log contains structured events only.
+| Policy | Current behavior |
+| --- | --- |
+| `guide` | Convert pointer movement, clicks, drags, typing, key presses, scrolling, and application launches to guidance or reject them. Observation, questions, and annotations remain available. |
+| `strict` | Require confirmation for clicks, drags, typing, key presses, and launches. Movement and scrolling do not prompt for every action. |
+| `balanced` | Request confirmation based on risk rules. Ordinary inputs may execute immediately. |
+| `permissive` | Relax some checks on sending data and system operations. Some blocks and confirmations remain. Do not rely on this mode for unattended operation. |
 
-**What is not guaranteed**
+- `vision_only` limits planning inputs and disables local shortcuts and launchers. The client may still use local information for focus protection and risk checks. Select Guide separately if you need read-only behavior.
+- When enabled and available, the monitor reviews proposals flagged for confirmation or blocking. It can only tighten the local decision. A timeout preserves that decision. The monitor cannot verify completion or approve an action on the user's behalf.
+- While a confirmation is pending, some short spoken or typed replies count as approval. The CLI flag `--yes` automatically approves confirmations. Avoid it for real desktop tests. Use Reject or Stop to decline.
+- Press `Ctrl/Cmd + Shift + X` in the HUD, use Stop in the console, or call `POST /api/session/stop`. Global double Escape and physical takeover detection depend on Windows support. Stopping cannot undo input already sent to the operating system.
+- Emergency stop closes capture, drops queued recordings and unbound audio, and ignores late transcripts even when no task is active. Reopen the microphone to continue. Closing the microphone normally attempts to submit the last utterance. Audio already uploaded to a transcription service cannot be recalled.
+- The restricted browser uses a temporary profile and limits origins. Clicks and form submissions may still affect real services. Use the virtual desktop to test files, messages, and approvals without external side effects.
 
-- The tier-1 classifier is heuristic (regex + cursor-target context). It can
-  miss novel risky actions or over-confirm benign ones; tier 2 is optional and
-  model-dependent.
-- On the real desktop, "what is under the cursor" is only known from the
-  planner's own `label` and the active window title; there is no accessibility
-  tree or OCR ground truth yet.
-- Approval is a web-modal click — there is no biometric gate (Skydive uses
-  macOS `LAContext`/Touch ID) and no OS-level sandbox.
-- Only the catastrophic block list is absolute; everything else is policy- and
-  model-dependent. Run with `strict` policy or `openskydive demo` when trying
-  untrusted models.
+## Turn-based task safeguards
 
-## Tier 1 — deterministic classifier (`openskydive/safety.py`)
+- [Task scope](../openskydive/client/scope.py) narrows permissions for explicit annotations, location questions, and instructions that prohibit actions. An explicit request for one marker cannot be reported as delivered without that marker. Final transcripts can use these text rules. Raw audio without a transcript cannot. Choose Guide for read-only tasks.
+- The new presets dispatch at most one state-changing model input per frame. Corrections and takeover invalidate old proposals. Before real input, the client checks the current instruction, screen dimensions, and available foreground window information. After a user confirms, a significant change near the target invalidates the old frame. Dynamic content can cause false rejections. An unchanged image alone cannot establish safety.
+- For a recognized one-time instruction such as `Type "hello"`, once the matching content has been dispatched the client can only review a fresh observation, ask, or finish. Stop if the dispatch outcome is unknown. Do not rely on this protection for multiple targets or instructions containing further steps. For selection-only tasks, the client blocks recognized deletion shortcuts and high-risk buttons. Heuristics can miss synonyms, ambiguous targets, and unlabeled controls.
+- `verification=unknown` means the client has not independently confirmed the goal. Check the result. A screen change, successful dispatch, or model completion alone is insufficient.
 
-Category patterns (English + Chinese):
+## Data inventory
 
-| Category | Examples | Balanced | Strict | Permissive |
-| --- | --- | --- | --- | --- |
-| catastrophic | `rm -rf /`, `mkfs`, `diskpart`, `format C:`, fork bomb, `shutdown /s`, `DROP TABLE` | **block** | **block** | **block** |
-| destructive | delete/remove/erase/wipe/format/overwrite/uninstall/reset; 删除/清空/格式化 | confirm | confirm | confirm |
-| external | send/submit/post/publish/email/share/reply/comment/invite; "send a message"; 发送/提交/发布/回复/分享 | confirm | confirm | allow |
-| financial | pay/payment/purchase/buy/checkout/order/transfer/subscribe; 支付/购买/下单/转账 | confirm | confirm | confirm |
-| system | shutdown/restart/reboot/install/grant access/kill process; 关机/重启/安装/授权 | confirm | confirm | allow |
-| sensitive_app | active window matches password managers, terminals, system settings, registry, credential manager, keychain, `cmd.exe`/PowerShell/Windows Terminal | confirm | confirm | allow |
-| typed risky command | typing commands like `rm -rf`, `del /f`, `shutdown`, `git push --force`, `git reset --hard`, `chmod 777`, `curl | sh` | confirm | confirm | confirm |
-| strict mutating | any click/drag/type/key in strict mode | — | confirm | — |
-
-How the classifier sees context:
-
-- **Pointer actions** (`click`, `double_click`, `right_click`, `drag`): haystack
-  = planner-declared `label` + backend `describe_point(x, y)`. On the virtual
-  desktop `describe_point` knows the exact UI region: e.g. the Messages Send
-  button reports `"Messages: Send button (sends a message to Skydive Team)"`,
-  the Files Delete button reports `"Files: Delete button for roadmap.md
-  (permanently deletes the file)"`, the Photos Share button reports sharing.
-- **`type`**: only scanned for catastrophic/risky commands — ordinary text such
-  as "please send the report" is not treated as a send action.
-- **`key`**: system-level chords such as `alt+f4`, `ctrl+alt+delete`, `win+l`
-  need confirmation in balanced/strict.
-- **Never-ask actions**: `move`, `scroll`, `wait`, `annotate`, `done`, `ask`,
-  `noop`.
-
-Note: reading is allowed; only *sending*, *deleting*, *paying*, *system-changing*
-and *risky typed commands* are gated.
-
-## Tier 2 — reasoning monitor (`openskydive/monitor.py`)
-
-- Enabled with `settings.monitor == "auto"` (default) when the provider is not
-  the scripted demo planner.
-- Called **only** when tier 1 returns `confirm` or `block` — benign actions take
-  the fast path without a second model call.
-- Receives the user's task, the proposed action JSON, the UI element under the
-  cursor, the active window, and the last few steps, and must answer
-  `{"decision":"allow|confirm|block","category":"...","reason":"..."}`.
-- Decision combining: `block > confirm > allow`. Tier 2 can escalate but never
-  relax tier 1. Errors/timeouts (8 s default) keep the tier-1 verdict and are
-  recorded in the event trace.
-- Every safety event includes per-tier decision/category/reason/latency in the
-  session audit trail and in the console approval modal.
-
-## Human approval flow
-
-```
-engine action → tier1 allow ──────────────────────────────► execute
-              → tier1 block ──────────────────────────────► skipped (observation)
-              → tier1 confirm → [tier2 review] → confirm
-                    → confirm_request event + approval modal
-                    → approve: execute (confirm_result approved=true)
-                    → deny / Stop / Esc×2: skipped, fed back to model
-```
-
-Denied/blocked actions are appended to session history as `kind: "denied"` so
-the next model turn sees the refusal and must adapt (the demo planner explicitly
-stops instead of retrying).
-
-## Interruption and takeover controls
-
-| Mechanism | Scope | Behaviour |
+| Data | Possible destination | Precautions |
 | --- | --- | --- |
-| Stop button / `POST /api/session/stop` | console | cancels stream, resolves confirmations, emits `stopped` |
-| `Esc` twice within 1 s | browser | triggers stop (`reason: esc_twice`) |
-| Global `Esc` ×2 watcher | Windows real desktop | background thread polls `GetAsyncKeyState(VK_ESCAPE)`; same stop |
-| Mouse takeover | real desktop, while waiting for model tokens | >16 px cursor movement → `paused`; resumes after cursor idle ~0.7 s |
-| Mid-task guidance | console input / voice | injected as highest-priority user instruction on the next turn |
-| `ask` action | engine | waits for reply; Stop cancels |
-| Local token budget | engine | stops with `stop_reason: budget` and `usage_limit` event |
+| Screenshots, goals, history, corrections, and enabled memories | Configured inference service. A separate visual grounder may receive screenshots or crops. | Review each endpoint and close sensitive windows. Capture is not guaranteed to be limited to one app. |
+| Microphone audio | The [local daemon](../openskydive/server.py) proxies to gateway ASR, an independent STT service, or a native audio endpoint. | [Presets](ROUTES.md) show the first recipient. Enabling Realtime speech allows raw audio to reach the gateway and bypasses independent transcription. The model may run externally. A supports keyboard-only input, transcript review, or explicit whole-clip uploads. The console does not use browser speech recognition. |
+| Target context, actions, and partial history | Local risk checks and optional monitor provider | Vision-only mode does not block all outbound connections. |
+| Tasks, action contents, confirmations, events, and memories | Local SQLite database managed by [Store](../openskydive/store.py) | Treat text and logs as sensitive. Use an isolated test directory and redact before sharing. |
+| Explicitly enabled trajectories | The [recorder](../openskydive/client/recorder.py) writes JPEGs and action records. | Off by default. Uploads and training require separate authorization. |
+| Settings and manually entered credentials | [config.json](../openskydive/config.py) can contain plaintext keys. Masking affects only the UI. | Prefer environment variables. Separate client and server credentials and recheck keys after endpoint changes. Independent transcription uses its own key. Choose shared transcription to reuse the vision key at the same address. |
 
-## Privacy and retention
+Local data defaults to `~/.openskydive`. Override it with `OPENSKYDIVE_HOME`. Remote sharing modes can expose the HUD and approval prompts in captured frames. Window capture protection varies by operating system.
 
-- The server keeps in memory only the latest JPEG frame for the live stream; it
-  is not written to disk.
-- Microphone PCM is forwarded to the realtime hook (when present) and otherwise
-  discarded; the browser SpeechRecognition transcript is used only as command
-  text.
-- Persisted locally in `~/.openskydive/openskydive.db`: session metadata,
-  structured events (thoughts, action JSON, results, safety traces, user text),
-  memories, token counts. `~/.openskydive/config.json` stores settings and
-  optionally an API key (chmod 600, masked in API responses).
-- Nothing is sent anywhere except the model provider you configure. The virtual
-  demo planner sends nothing over the network.
+Keep the local console bound to loopback. Team deployments need a controlled network, encryption, authentication, session isolation, and revocation. A gateway token alone cannot isolate tenants. Avoid exposing a bare console or inference service directly to the public internet.
 
-## Sensitive-data handling checklist for operators
+## Remaining work
 
-- Prefer environment variables over storing API keys in `config.json`.
-- Use `policy: strict` for high-risk desktops or untrusted models.
-- Keep the console bound to `127.0.0.1` (default); if exposing it, put an
-  authenticating reverse proxy in front — there is no built-in auth.
-- Review `~/.openskydive/openskydive.db` retention; delete it to erase local
-  audit history.
-- The standalone `openskydive run` CLI auto-approves only with `--yes`; without
-  it, confirmations require a TTY prompt and otherwise are denied.
+1. Complete version checks for application identity, focus, coordinate transforms, and authorization scope. Show the exact target and effect for high-risk confirmation. Invalidate approvals on correction, focus change, or timeout. Remove generic short voice approvals for high-risk input.
+2. Verify model completion against a fresh observation. Pause and return control to the user for stale input or unknown effects. Validate per-application capture, minimal control reads, credential storage, and retention policies separately.
+3. Keep retries, transcription, planner handoff, and secondary grounding within the original data permissions. With cloud routes disabled, test local operation offline. See the [roadmap](ROADMAP.md).

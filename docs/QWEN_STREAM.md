@@ -1,5 +1,7 @@
 # Local visual action gateway
 
+> Experimental adapter. This page preserves standalone reproduction commands. The [architecture](ARCHITECTURE.md) defines the shared observation and scheduling contracts.
+
 `qwen-stream` is an experimental, screen-only adapter. It works with the
 same client, permission checks, takeover and interruption flow as other
 gateways. It receives rendered pixels, the user task, corrections and recent

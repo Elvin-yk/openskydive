@@ -1084,7 +1084,14 @@ class _LocalOmniSession(AdapterSession):
         audio_snapshot: bytes | None = None
         if self._audio_buf:
             audio_snapshot = bytes(self._audio_buf)
-            self._audio_buf.clear()
+            if not self.cfg.requires_clip:
+                self._audio_buf.clear()
+        if self.cfg.requires_clip and (not audio_snapshot or len(audio_snapshot) < 3200):
+            self._active_cancels.pop(req.turn_id, None)
+            yield AdapterEvent("error", {
+                "code": MODEL_UNAVAILABLE, "message": "Missing or truncated audio clip.", "retryable": False,
+            })
+            return
 
         frame_w, frame_h = int(req.frame.width), int(req.frame.height)
         loop = asyncio.get_running_loop()

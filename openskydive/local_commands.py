@@ -190,7 +190,7 @@ _PRESS_KEY_RE = re.compile(
 )
 _LITERAL_LABEL_RE = re.compile(r"^(?:label|标注)\s+(.{1,120})$", re.I)
 _LITERAL_TYPE_RE = re.compile(r"^type\s+(.{1,500})$", re.I)
-# Directional arrow key sequences for games / navigation ("上", "往左", "按方向键上下上下", "up down left right").
+# Match Chinese and English arrow key sequences for games and navigation.
 _ARROW_ZH_DIRECT_RE = re.compile(
     r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:键)?$"
 )
@@ -256,8 +256,8 @@ class LocalCommandRouter:
             return None
 
         low_full = stripped.lower()
-        # Real-desktop deterministic compound macro: "open <app> and type/write <text>"
-        # / "打开<应用>然后输入<文本>". Still goes through full safety/audit via engine.
+        # The optional "open <app> and type <text>" macro supports English and
+        # Chinese. The engine checks and audits each real desktop action.
         if runtime_mode == "real" and allow_macros:
             macro_text = _normalize_phrase(stripped)
             m_en = _OPEN_AND_TYPE_EN_RE.match(macro_text)
@@ -313,7 +313,7 @@ class LocalCommandRouter:
         if not low:
             return None
 
-        # 2) Short follow-up after a recent local scroll ("a little more" / "再多滚一点").
+        # 2) Short follow-up after a recent local scroll, such as "a little more".
         if (
             self._last_scroll_dir is not None
             and (float(self._clock()) - self._last_scroll_at) <= _FOLLOWUP_WINDOW_S
@@ -389,7 +389,7 @@ class LocalCommandRouter:
                 ParsedPlan(action=Action(type="done", text=f"Pressed {chord}.")),
             ]
 
-        # 4b) Directional arrow key sequences ("上", "往左", "按方向键上下上下", "up down left right").
+        # 4b) Directional arrow key sequences, such as "up down left right".
         arrow_keys: list[str] = []
         m_arr_zh = _ARROW_ZH_DIRECT_RE.match(phrase)
         if m_arr_zh:
@@ -399,7 +399,7 @@ class LocalCommandRouter:
             if m_arr_emb:
                 explicit_seq = m_arr_emb.group(1)
                 clause_seq = m_arr_emb.group(2)
-                # Avoid false-matching "左右" ("approximately") after plain punctuation/space.
+                # In Chinese, an unqualified left-right pair can also mean "approximately".
                 matched_seq = explicit_seq or (clause_seq if clause_seq and clause_seq != "左右" else "")
                 if matched_seq:
                     arrow_keys = [_ARROW_ZH_MAP[ch] for ch in matched_seq]

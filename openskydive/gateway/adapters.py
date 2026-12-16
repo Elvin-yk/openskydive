@@ -55,6 +55,12 @@ class SessionConfig:
     requirements: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def requires_clip(self) -> bool:
+        # In step mode an audio requirement is the user's recorded goal.
+        # Its absence can never be interpreted as permission to guess from pixels.
+        return self.mode == "step" and bool(self.requirements.get("audio"))
+
 
 @dataclass
 class TurnRequest:
@@ -141,6 +147,7 @@ class _StepAdapterSession(AdapterSession):
         self.provider = provider
         self._owns_provider = owns_provider
         self._model_coord_space = model_coord_space
+        self._corrections: deque[str] = deque(maxlen=6)
         self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._latest_frame: FramePacket | None = None
 
@@ -176,15 +183,25 @@ class _StepAdapterSession(AdapterSession):
         meta = dict(self.cfg.metadata)
         meta.update(req.metadata)
         meta.setdefault("mode", "real")
+        # The client sends each correction once. Stateless HTTP calls still
+        # need prior guidance on later observations in the same task.
+        self._corrections.extend(req.user_messages)
+        instructions = self.cfg.instructions
+        if req.metadata.get("text_submitted") is True:
+            instructions += ("\nThe requested text was sent once. Inspect the result. "
+                             "Reply done if visible, or ask if unsure. Do not input the text again.")
+        elif req.metadata.get("review_only") is True:
+            instructions = "The user withdrew the marker request. Reply without marking or operating the desktop."
 
         ctx = PlanContext(
             task=self.cfg.task,
             step=req.step,
             screen=screen_img,
             screen_size=(frame.screen_width, frame.screen_height),
+            action_frame_size=model_screen_size(screen_img.size),
             history=list(req.history[-18:]),
-            corrections=list(req.user_messages),
-            instructions=self.cfg.instructions,
+            corrections=list(self._corrections),
+            instructions=instructions,
             memories=list(req.memories[-20:]),
             metadata=meta,
             action_speed="balanced",
@@ -527,7 +544,10 @@ class AdapterRegistry:
         if norm_profile == "auto" or (norm_profile == "step" and mode == "step"):
             # Only adapters explicitly opting into "auto" may serve default routing;
             # demo/mock adapters must never silently catch real-desktop failures.
-            return [a for a in candidates if "auto" in a.profiles]
+            eligible = [a for a in candidates if "auto" in a.profiles]
+            # A/step pins the first compatible deployment for the task. The
+            # old auto profile retains explicitly configured failover.
+            return eligible[:1] if norm_profile == "step" else eligible
 
         return [a for a in candidates if norm_profile in a.profiles or a.route == norm_profile]
 
@@ -632,11 +652,7 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         # required in the client). When unset, behavior is unchanged.
         fb_base = (os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_BASE_URL") or "").strip()
         fb_model = (os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_MODEL") or "").strip()
-        fb_key = (
-            os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        ).strip()
+        fb_key = (os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_API_KEY") or "").strip()
         if fb_base and fb_model:
             from ..providers.openai_compat import OpenAICompatProvider
 

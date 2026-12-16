@@ -1,5 +1,7 @@
 # OpenSkydive v3 experiments (real data, grounding, GRPO)
 
+> Historical experiments. Report the base model and evaluation split. Prefer the strictly isolated clean v2 split described in the [evaluation protocol](EVALUATION.md).
+
 Date: 2026-12-15 (3B experiments + 8B QLoRA rounds). Hardware: **NVIDIA RTX 5060 Ti 16 GB**, Windows host + WSL2
 Debian; vLLM 0.35.0 serving merged fp16 Thinker checkpoints; training in
 `training/.venv-train` (torch 2.11.0+cu128, bf16, Qwen2.5-Omni-3B). Serving
@@ -147,341 +149,296 @@ also slower (p50 ~280–300 ms vs ~220 ms for 3B compact) and requires FP8 servi
 on 16 GB. Under the current 400–640 sample budget, model scale alone is not the
 lever; grounding objective/data/resolution need to be solved first.
 
-## 7. RL 修复：自适应采样、稠密阶段奖励、实时监控与迭代训练
+## 7. RL changes — adaptive sampling, dense stage rewards, live monitoring, and iterative training
 
-### 7.1 针对原 GRPO 失效模式的修复（优先方案 1 + 3）
+### 7.1 GRPO failure modes and fixes (options 1 and 3)
 
-原 24 轮 GRPO 的问题：固定随机采样导致全成功/全失败组产生零优势；多步任务
-（message/delete/star/annotate）几乎全失败，reward 差异仅来自 0.01 级 step cost，
-失败 rollout 间方差约 `0.01`，有效学习信号极弱。
+In the original 24-iteration GRPO run, fixed random sampling produced groups where every rollout succeeded or every rollout failed. Equal rewards gave zero advantage. Multi-step tasks (message, delete, star, annotate) almost always failed. Rewards differed mostly by step costs on the order of 0.01. Reward variation among failed rollouts was about `0.01`, leaving little learning signal.
 
-1. **自适应任务采样器（`training/grpo_sampler.py` + `train_grpo.py --sampler adaptive`）**
-   - 维护每个任务最近 8 个 rollout 的成功率、reward 均值/方差和最后采样轮次；
-   - 学习区评分：`1 + 4*min(1, reward_std/0.05) + 2*(1-|2*success_rate-1|)`，
-     并叠加类别平衡/陈旧度权重；全成功（mastered）降到 0.05，零方差全失败
-     （stuck）降到 0.18；未见任务 3.5，让高方差困难任务可优先于盲探索；
-   - 提供 `adaptive` / `round_robin` / `random`，每轮输出 `sampler_summary.json`。
+1. **Adaptive task sampling** (`training/grpo_sampler.py` and `train_grpo.py --sampler adaptive`)
+   - Track success rate, reward mean and variance over the last 8 rollouts for each task, and the iteration when it was last sampled.
+   - Score tasks in the learning range using `1 + 4*min(1, reward_std/0.05) + 2*(1-|2*success_rate-1|)`. Apply category balance and age weights. Reduce the weight of mastered tasks (all successes) to 0.05 and stuck tasks (all failures with zero variance) to 0.18. Give unseen tasks 3.5 so difficult tasks with high variance can take priority over blind exploration.
+   - Support `adaptive`, `round_robin`, and `random`. Write `sampler_summary.json` each iteration.
 
-2. **稠密阶段奖励（`training/rl_env.py`）**
-   - 多步任务按阶段给 progress：打开正确 app、聚焦消息输入框、草稿前缀匹配、
-     选中文件、圆形注释形状/距离；注释位置越接近太阳进度越高；
-   - 新增点击/注释空间接近度奖励 `0.12 * exp(-dist/220)`（以当前阶段语义目标计算），
-     使全失败 group 的不同 rollout 也有可区分的 reward 梯度；
-   - progress 增量权重 0.45；降低无效/重复动作惩罚噪声（invalid 0.05、repeated 0.01、
-     过早 done 0.02、step cost 0.005）；
-   - 新增 subtask verifier：`messages_compose`、`message_draft_exact`、`file_selected`；
-   - `rl_env.generate_curriculum_tasks()` 生成 40 个均衡 subtask+完整任务池，
-     `rl_env.py --export ... --curriculum` 导出；scripted oracle 验证 **40/40** 全可解。
+2. **Dense stage rewards** (`training/rl_env.py`)
+   - Award progress for opening the correct app, focusing the message field, matching a draft prefix, selecting a file, and matching the shape and position of a circular annotation. In the sun annotation task, progress increases as the marker approaches the sun.
+   - Reward clicks and annotations by proximity to the current stage's semantic target using `0.12 * exp(-dist/220)`. This distinguishes rollouts even when none succeeds.
+   - Weight progress increments by 0.45. Reduce penalty noise from invalid actions (0.05), repeated actions (0.01), premature completion (0.02), and step cost (0.005).
+   - Add subtask verifiers `messages_compose`, `message_draft_exact`, and `file_selected`.
+   - `rl_env.generate_curriculum_tasks()` builds a balanced pool of 40 subtasks and complete tasks. Export it with `rl_env.py --export ... --curriculum`. A scripted oracle solved **40/40**.
 
-3. **并发实时监测线程与自动控制（`training/train_monitor.py`）**
-   - `LiveTrainingMonitor` daemon thread 每 0.5-1s 评估最近训练窗口并写
-     `monitor_status.json` / `monitor_alerts.jsonl` / `monitor_control.json`；
-   - 检测：连续低 reward 方差、连续无 optimizer update、parse rate 下降、KL 过高、
-     非有限梯度/NaN、显存压力、课程饥饿（stuck 比例过高）、心跳停滞；
-   - 自动控制由训练循环在下一轮读取：低方差→探索温度 +25% 并切换
-     `sampler_focus=variance`；KL 高/parse 降→降低温度；数值不稳→建议 lr×0.5；
-   - 支持外部 CLI 并发监听 JSONL 日志（`train_monitor.py --watch ...`）。
+3. **Concurrent monitoring and automatic control** (`training/train_monitor.py`)
+   - The `LiveTrainingMonitor` daemon thread evaluates a recent training window every 0.5–1 s. It writes `monitor_status.json`, `monitor_alerts.jsonl`, and `monitor_control.json`.
+   - Detect sustained low reward variance, missing optimizer updates, falling parse rate, high KL, nonfinite gradients or NaNs, memory pressure, a high share of stuck tasks, and stalled heartbeats.
+   - The training loop reads control recommendations on the next iteration. Low variance raises exploration temperature by 25% and sets `sampler_focus=variance`. High KL or a falling parse rate lowers temperature. Numerical instability prompts a recommendation to multiply the learning rate by 0.5.
+   - An external CLI can watch the JSONL logs concurrently with `train_monitor.py --watch ...`.
 
-4. **rollout 加速**：rollout 阶段临时关闭 gradient checkpointing 以启用 KV cache；
-   每批只做一次 optimizer step，因此在 `grpo_update` 中直接用当前策略 log-prob
-   作为 on-policy 基线（`ratio=1.0`），移除 rollout 阶段的冗余前向。实测首轮迭代
-   从约 77s 降到约 64-69s（2 tasks × G=4）。
+4. **Faster rollouts.** Temporarily disable gradient checkpointing during rollouts to enable the KV cache. With one optimizer step per batch, `grpo_update` uses current policy log probabilities as the on-policy baseline (`ratio=1.0`). This removes a redundant forward pass. First-iteration time fell from about 77 s to 64–69 s for 2 tasks × G=4.
 
-### 7.2 Round 1（40-task curriculum, 16 iters, lr 2e-5）
+### 7.2 Round 1 (40-task curriculum, 16 iterations, lr 2e-5)
 
-配置：从 `compact-v2 thinker fp16` 出发，40 个 curriculum 任务，`tasks_per_iter=2`、
-`group_size=4`、`max_episode_steps=4`、`temperature=0.8`、`lr=2e-5`、`kl=0.04`、
-`image_max_pixels=65536`，save-every=8（iter_8 + final），实时监测线程开启。
+Starting from `compact-v2 thinker fp16`, the run used 40 curriculum tasks, `tasks_per_iter=2`, `group_size=4`, `max_episode_steps=4`, `temperature=0.8`, `lr=2e-5`, `kl=0.04`, and `image_max_pixels=65536`. Checkpoints were saved every 8 iterations (iter_8 and final). Live monitoring was enabled.
 
-训练统计：16/16 轮均有 optimizer update（vs 原长跑 21/24），128 rollouts，
-10 successes（7.8%），mean dense reward **0.210**，471 update turns，1082s，
-峰值显存 10.6GB；parse rate 100%，KL 最高 0.0073，监控全程 healthy、无告警；
-sampler 最终 24 learning / 13 unseen / 2 stuck / 1 mastered。
-失败 rollout 的 reward std 从原实验约 0.01 提升到 **0.03-0.15**，第 9 轮 open_app
-full task 4/4 全成功（单步点击正确图标）。
+The optimizer updated in 16/16 iterations, compared with 21/24 in the original long run. The 128 rollouts yielded 10 successes (7.8%), mean dense reward **0.210**, and 471 update turns in 1082 s. Peak VRAM was 10.6 GB, parse rate was 100%, and maximum KL was 0.0073. The monitor stayed healthy with no alerts. The final sampler distribution was 24 learning, 13 unseen, 2 stuck, and 1 mastered.
 
-评测（最终 adapter merge 为 `v3_grpo_curriculum_r1_merged`：
+The standard deviation of rewards for failed rollouts rose from about 0.01 to **0.03–0.15**. In iteration 9, all 4/4 rollouts for the complete open_app task clicked the correct icon in a single step.
 
-| 评测集 | 基线 compact-v2 | Round 1 final |
+The final adapter was merged as `v3_grpo_curriculum_r1_merged`.
+
+| Evaluation | Baseline compact-v2 | Round 1 final |
 | --- | ---: | ---: |
-| Held-out RL 24 任务成功率 | 5/24 (20.8%) | 5/24 (20.8%) |
-| Held-out RL 平均 dense reward | — (旧 shaping 0.046) | 0.4434（新 shaping） |
+| Held-out RL success on 24 tasks | 5/24 (20.8%) | 5/24 (20.8%) |
+| Held-out RL mean dense reward | — (old shaping 0.046) | 0.4434 (new shaping) |
 | GroundCUA strat120 bbox hit | 2/120 (1.7%) | 3/120 (2.5%) |
 | GroundCUA click ≤24px | 1/120 (0.8%) | 2/120 (1.7%) |
 | VideoCUA unseen exact | 2/32 (6.3%) | 1/32 (3.1%) |
 | virtual_v2 exact | 18/24 (75.0%) | 18/24 (75.0%) |
 | GroundCUA latency avg / p95 | 203 / 249 ms | 231 / 282 ms |
 
-结论：修复有效解决了“全失败零方差/无更新”问题（reward 方差、更新率、监控与
-稠密梯度均验证），但 16 轮仅 32 个任务组、覆盖 40 池导致每个困难任务基本只训练
-1 次，held-out 成功率尚未提升（仍只有 notes/open_app）。随后进行的 Round 2
-（聚焦 20 个完整任务、lr 5e-5/temp 0.9）在 16 轮内仍为 0 成功，且在审查中发现
-下述奖励漏洞、调度器零 LR 首步和越界坐标截断问题，于是在修复前中止，结果不作为
-最终模型依据。修复与复测见 §8。
+Reward variance, update frequency, monitor output, and dense reward gradients showed that failed groups could now produce useful updates. However, 16 iterations covered just 32 task groups from a pool of 40. Most hard tasks appeared only once. Held-out success stayed flat, with successes confined to notes and open_app.
 
+Round 2 focused on 20 complete tasks with lr 5e-5 and temperature 0.9. No task succeeded in 16 iterations. Review identified a reward exploit, a zero learning rate on the first scheduler step, and clamped out-of-range coordinates. The run was stopped pending fixes and excluded from final model selection. Section 8 covers the fixes and retests.
 
-## 8. 审查问题修复与复测（奖励漏洞 / 调度器 / 坐标标准）
+## 8. Review findings and retests
 
-审查发现并已修复三个会污染训练判断的问题：
+Three issues affected interpretation of the training results.
 
-1. **稠密奖励可被“拖步骤”刷分**：`move` 动作也被计入 closeness 奖励，且每次
-   move/click 都独立累加，导致同一任务“先 move 三次再点击成功”总分高于直接点击。
-   修复：
-   - closeness 只对 `click/double_click/right_click/annotate` 生效，`move` 不再得分；
-   - 每个任务阶段只记录 `_best_closeness`，奖励使用 `max(0, raw - best)` 的
-     望远镜式增量（目标阶段变化时重置）；重复接近/点击同一目标无法叠加；
-   - 同一组动作复测（open_app Notes，1280×800）：
-     - 直接点击成功：**1.565**
-     - 先 move 3 次再点击成功：`-0.005×3 + 1.565 =` **1.550**（低于直接点击）
-     - 连续 move 4 次：**-0.020**，progress=0，无正奖励。
-   - 回归测试：`test_reward_hack_fix_direct_click_beats_moves_and_moves_are_not_rewarded`。
+1. **Delaying completion could inflate dense reward.** Proximity rewards applied to `move` and accumulated independently on every move or click. Moving three times and then clicking could score higher than clicking immediately.
+   - Restrict proximity rewards to `click/double_click/right_click/annotate`. A `move` earns no proximity reward.
+   - Track `_best_closeness` per task stage. Award only `max(0, raw - best)` and reset the best value when the target stage changes. Repeated approaches or clicks at the same distance cannot accumulate reward.
+   - Retest the same actions on open_app Notes at 1280×800.
+     - Immediate successful click scored **1.565**.
+     - Three moves followed by a successful click scored `-0.005×3 + 1.565 =` **1.550**, below the direct click.
+     - Four consecutive moves scored **-0.020**, with progress=0 and no positive reward.
+   - The regression test is `test_reward_hack_fix_direct_click_beats_moves_and_moves_are_not_rewarded`.
 
-2. **单步训练实际 LR=0 / 日志记录下一步 LR**：
-   - 原因：`transformers.get_cosine_schedule_with_warmup(num_warmup_steps>=1)`
-     在第 0 步 LR 为 0；单步实验 optimizer 报告更新但参数不变；日志在
-     `scheduler.step()` 之后读 `get_last_lr()`，记录的是下一步 LR。
-   - 修复：`optimizer_step.build_cosine_scheduler()` 自定义余弦调度，第一步
-     保证非零 LR（warmup 从 `1/warmup_steps` 起；total_steps=1 时用满额 lr）；
-     `train_lora.py` / `train_grpo.py` 在 `apply_gradients` 前捕获实际
-     `used_lr` 并写入日志/结果（`train_lora` 的 JSONL `lr`；GRPO 的
-     `grpo.lr`、iteration row `lr` 与控制台日志）。
-   - 复测：单步 mock SFT 日志 `lr=0.0001`、参数由 0 更新为 `1e-4`（非零）；
-     GRPO 2-iter smoke 记录 `lr=5.00e-05`、第二步 `2.50e-05`，非下一步值。
-   - 回归测试：`tests/test_optimizer_step.py`、`test_train_grpo.py` 的 LR 断言。
+2. **The single training step used LR=0 and logs reported the next step's rate.**
+   - `transformers.get_cosine_schedule_with_warmup(num_warmup_steps>=1)` starts at zero on step 0. In a single-step run, the optimizer reported an update while parameters stayed unchanged. Reading `get_last_lr()` after `scheduler.step()` recorded the next step's rate.
+   - `optimizer_step.build_cosine_scheduler()` now starts warmup at `1/warmup_steps` and uses the full rate for total_steps=1. Both `train_lora.py` and `train_grpo.py` capture `used_lr` before `apply_gradients`. The actual value appears in the `train_lora` JSONL `lr` field and in GRPO's `grpo.lr`, iteration row `lr`, and console output.
+   - A single-step mock SFT run logged `lr=0.0001` and moved the parameter from 0 to `1e-4`. A 2-iteration GRPO smoke test logged `lr=5.00e-05` followed by `2.50e-05`.
+   - Regression coverage includes learning-rate assertions in `tests/test_optimizer_step.py` and `test_train_grpo.py`.
 
-3. **GRPO 越界坐标被截到屏幕边缘，而真实评测判无效**：
-   - 修复：`train_grpo.parse_model_action()` 先以 `(None, None)` 解析未截断坐标，
-     再用 `check_dataset.geometry_error()` 按 model frame 校验，越界直接返回
-     `None`（invalid action，不计入有效策略）；`rl_env.VerifiableDesktopEnv.step`
-     同样拒绝越界动作并给 invalid penalty，不再静默 clamp。
-   - 复测：`click 1280 799` / `click -1 100` / `move 5000 1` 均解析失败，
-     `click 1279 799` 正常；越界 env 动作返回 `coordinate_out_of_bounds`。
-   - 回归测试：`test_parse_model_action_compact_and_json`、
-     `test_env_rejects_out_of_bounds_actions_instead_of_clamping`。
+3. **GRPO clamped out-of-range coordinates to the screen edge while evaluation rejected them.**
+   - `train_grpo.parse_model_action()` first parses unclamped coordinates with `(None, None)`. It then calls `check_dataset.geometry_error()` against the model frame and returns `None` for an invalid action, excluding it from valid policy actions. `rl_env.VerifiableDesktopEnv.step` also rejects out-of-bounds actions and applies the invalid-action penalty.
+   - On retest, `click 1280 799`, `click -1 100`, and `move 5000 1` all failed to parse. `click 1279 799` passed. The environment returned `coordinate_out_of_bounds` for out-of-range actions.
+   - Regression tests include `test_parse_model_action_compact_and_json` and `test_env_rejects_out_of_bounds_actions_instead_of_clamping`.
 
-修复后用未污染基座重新跑了 2-iteration GRPO smoke：parse rate 100%、2/2 更新、
-lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路端到端可用。
+After these fixes, a 2-iteration GRPO smoke test from a clean base achieved a 100% parse rate, 2/2 updates, lr 5e-5 → 2.5e-5, and a healthy monitor with no alerts. This exercised the corrected training pipeline end to end.
 
-## 9. 数据量 / 训练步数 / RL 步数是否太小？
+## 9. Was the training budget sufficient?
 
-**是，目前规模明显偏小，离高质量模型所需的训练预算差距很大：**
+The pilot used a small fraction of the available data and proposed training budget.
 
-| 阶段 | 实际用量 | 典型可用规模 | 差距 |
+| Stage | Actual use | Available or proposed scale | Gap |
 | --- | ---: | ---: | --- |
-| 3B v3 SFT pilot | 800 条 / 100 steps；GroundCUA-focus 400–800 条 / 50–100 steps | 已导入 VideoCUA 11,994 train / GroundCUA 3,307 train；完整 `mixed_v3_full` 3,000 条 | 训练仅用可用真实数据的约 3–10%，步数仅 50–100 步（通常需 1–3 epochs / 数百到数千 steps） |
-| 3B mid-train | 未实际运行（recipe 50K 已备） | 50K grounding-heavy 混合 | 缺整整一个阶段 |
-| 8B QLoRA | R1 400 条/50 steps，R2 640 条/80 steps | 同样 12K+3.3K 真实数据，建议 1–2 epochs（≥1000 steps） | 数据 <5%，步数约 1/10–1/20 |
-| GRPO | pilot 4 iters / 32 rollouts；long 24 iters / 96 rollouts；curriculum R1 16 iters / 128 rollouts | 需数百—数千个任务组 × G=4–8，含重采样与成功轨迹 | RL 预算约少 1–2 个数量级 |
-| 教师蒸馏 | 16 + 164 条验证 | 可扩至千级 GroundCUA/VideoCUA + 多投票 | 样本量小 |
+| 3B v3 SFT pilot | 800 records / 100 steps. GroundCUA focus used 400–800 records / 50–100 steps. | Imported VideoCUA 11,994 train / GroundCUA 3,307 train. Full `mixed_v3_full` has 3,000 records. | About 3–10% of the available real data and 50–100 steps. The proposed range was 1–3 epochs or hundreds to thousands of steps. |
+| 3B mid-training | No run. A 50K recipe was prepared. | 50K grounding-heavy mix | Entire stage missing. |
+| 8B QLoRA | R1 400 records/50 steps, R2 640 records/80 steps | Same 12K+3.3K real data, proposed 1–2 epochs (≥1000 steps) | Under 5% of data and roughly 1/10–1/20 of the steps. |
+| GRPO | Pilot 4 iterations / 32 rollouts, long 24 iterations / 96 rollouts, curriculum R1 16 iterations / 128 rollouts | Hundreds to thousands of task groups × G=4–8, including resampling and successful trajectories | RL budget short by about 1–2 orders of magnitude. |
+| Teacher distillation | 16 + 164 validation records | Thousands of GroundCUA/VideoCUA examples with multiple votes | Small sample. |
 
-因此当前 5–6% grounding / 20.8% RL 成功率只能说明**小预算下的机制验证**，不能
-代表模型上限。建议在修复后的链路上按以下顺序扩大预算（16GB 本机可先做 3B，
-更大预算用 Colab/Kaggle A100/L4 或更长夜间队列）：
+The observed 5–6% grounding and 20.8% RL success rates describe a small-budget feasibility test. The model's performance ceiling remains unknown. The proposed sequence for scaling the corrected pipeline starts with 3B on a 16 GB local GPU. Larger runs could use Colab or Kaggle A100/L4 instances or longer overnight queues.
 
-1. 先跑完整 3B SFT：`mixed_v3_full`/12K VideoCUA + 3.3K GroundCUA + 10% virtual
-   replay，1–2 epochs、约 600–1500 optimizer steps（梯度累积按显存调），并用
-   held-out GroundCUA/VideoCUA/virtual 评测选 checkpoint；
-2. 用固定后的 adaptive sampler + 防刷分稠密奖励 + 监控线程跑 **≥100–300 个
-   RL 任务组**（或先 subtask/成功轨迹 SFT 预热，再 RL），每 8–16 轮保存并评测；
-3. 8B QLoRA 同样至少 1–2k steps，避免 FP8 服务时再对照 latency 门槛；
-4. 训练预算扩大前继续保留本轮的 reward-hack / 调度器 / 坐标一致性回归测试，
-   防止训练指标虚高。
+1. Run full 3B SFT with `mixed_v3_full`, 12K VideoCUA, 3.3K GroundCUA, and 10% virtual replay. Train for 1–2 epochs, around 600–1500 optimizer steps. Adjust gradient accumulation to memory and select checkpoints on held-out GroundCUA, VideoCUA, and virtual tasks.
+2. Run at least **100–300 RL task groups** with the corrected adaptive sampler, protected dense reward, and monitor. Optionally warm up with SFT on subtasks and successful trajectories. Save and evaluate every 8–16 iterations.
+3. Give 8B QLoRA at least 1–2k steps. Compare against the latency target again when serving without FP8.
+4. Retain regression coverage for reward exploitation, the scheduler, and coordinate consistency before scaling to avoid inflated metrics.
 
+## 10. Scaling review and continuous offsets within grounding cells (2026-12-16)
 
-## 10. Scaling 复评与架构改进：intra-cell continuous offset grounding head (2026-12-16)
+### 10.1 Audit and evaluation cleanup
 
-### 10.1 审计同步与评测清理
+- Integrated revision `2a12062`, which includes the audit fixes in `4ad0c49`. They address additional reward exploits, consistent action scoring, adapter export dependencies, holdout checks, nonfinite loss and RMS variance monitoring, and virtual `open_app` coordinates. The earlier nonzero initial learning rate, rejection of invalid coordinates, and protection against delaying completion were retained.
+- The old 24-task RL holdout overlapped the training pool and was retired. Its replacement, `rl_tasks_eval_clean_v2.jsonl`, contains 24 tasks across 6 categories with 4 tasks each. It has **24 unique fingerprints and zero overlap with the curriculum, seed7, or seed500 training sets**. All instructions use fresh wording and randomized initial apps. A scripted oracle solved **24/24**. The split passes `collect_rollouts --require-disjoint-from`.
+- All models were evaluated again on clean v2. The previous 5/24 score cannot serve as a strictly disjoint baseline.
 
-- 已 rebase/同步主线 `2a12062`（含 `4ad0c49` 审计修复：额外奖励漏洞、动作评分一致性、adapter 导出依赖、holdout 检查、监控非有限损失/RMS 方差、虚拟桌面 `open_app` 坐标等）；此前本地修复的非零首步学习率调度、越界坐标拒绝与防拖步骤奖励保留。
-- 旧 held-out RL 24 题经审计发现与训练池有重叠，已废弃。新建 `rl_tasks_eval_clean_v2.jsonl`：24 条（6 类各 4 条）、**24 个唯一指纹、与课程池/seed7/seed500 训练集零重叠、全部使用新指令措辞并带随机初始应用**；scripted oracle 验证 **24/24**，`collect_rollouts --require-disjoint-from` 可通过。
-- 所有模型均重新在 clean v2 上评测（旧 5/24 不可作为严格基线）。
+### 10.2 Scaling real data and RL on Colab L4 24 GB, local hardware, and Kaggle
 
-### 10.2 真实数据与 RL scaling（Colab L4 24GB + 本地 + Kaggle）
+- `mixed_v3_scale16k` contains **16,000 training and 2,723 evaluation records**. The training mix comprises 11,875 VideoCUA, 3,299 GroundCUA, 450 synthetic UI, 212 virtual_v2, and 164 Astra distillation records. It includes 5,222 chunks, 8,513 previous frames, and 8,951 images. It passed `build_mix.py` quality checks and was uploaded as the private Kaggle dataset `r0gerth4t/openskydive-v3-scale16k`. A Kaggle T4 probe verified 16 GB, networking, and mounts. Kaggle canceled the 7B QLoRA job before it produced results.
+- **Colab L4 24 GB, 16K SFT.** Starting from Qwen2.5-Omni-3B, `train_lora.py` reached step_300. The 300 optimizer steps × grad_accum16 covered 4,800 samples. Loss fell from 1.76 to about 1.08. Training stopped after saving step_300 to focus on architecture experiments, short of the planned 500 steps. Adapters were saved at step_100/200/300.
+- **Local GroundCUA click training.** Starting from the compact-v2 Thinker, `mixed_groundcua_focus_large` used 1,600 records and 200 steps at 262,144 px with lr 5e-5 and bf16. Peak VRAM was 12.9 GB and elapsed time was 2,113 s.
+  - GroundCUA strat120 reached **8/120 (6.7%)** bbox and **8/120 (6.7%)** clicks within 24 px. The previous best was 6/120. Increasing data and steps 4× yielded only a small bbox gain.
+  - virtual_v2 reached **20/24 (83.3%, previously 18/24)**. Unseen VideoCUA scored 1/32 exact and 0/27 clicks.
+  - GroundCUA latency averaged 269.9 ms with p95 362.6 ms. VideoCUA averaged 362.0 ms with p95 478.7 ms.
+- **Colab GRPO, 60 iterations.** Continuing from 16K SFT step_300, 60 iterations × 2 tasks × G=4 yielded **480 rollouts, 1,807 update turns, and 60 optimizer steps**. The monitor remained healthy with a 100% parse rate, KL 0.028, 10.56 GB peak VRAM, and 3,888 s elapsed. Training success was 13/480 (2.7%) and mean reward was 0.0711. After manual verification and artifact download, the session was stopped. The balance fell from 178.98 to 172.39 CU, about 6.59 CU consumed. No session remained active.
 
-- 构建 `mixed_v3_scale16k`：**16,000 train / 2,723 eval**（VideoCUA 11,875、GroundCUA 3,299、synthetic UI 450、virtual_v2 212、Astra 蒸馏 164；5,222 chunks、8,513 prev-frame、8,951 图像），通过 `build_mix.py` 质量检查；已上传私有 Kaggle dataset `r0gerth4t/openskydive-v3-scale16k`（Kaggle T4 探针验证 16GB/联网/挂载正常，7B QLoRA 作业因 Kaggle 侧取消未产出结果）。
-- **Colab L4 24GB 16K SFT**：`train_lora.py` 从 Qwen2.5-Omni-3B 训练到 step_300（300 optimizer steps × grad_accum16 = 4,800 samples，loss 1.76→约 1.08；之后为转向架构实验在 step_300 保存后停止，未跑满 500 steps）；产出 step_100/200/300 adapter。
-- **本地 GroundCUA 点击专项 scaling**：从 compact-v2 thinker 训练 `mixed_groundcua_focus_large` 1,600 条 / 200 steps @262,144 px（lr 5e-5，bf16，峰值 12.9GB，2,113s）；结果：
-  - GroundCUA strat120 bbox **8/120（6.7%）**、click≤24px **8/120（6.7%）**（此前最好 6/120；本次 4× 数据+步数未突破 bbox 平台）
-  - virtual_v2 **20/24（83.3%，此前 18/24）**；VideoCUA unseen exact 1/32、click 0/27
-  - GroundCUA avg 269.9ms / p95 362.6ms；Video avg 362.0ms / p95 478.7ms。
-- **Colab 60 轮 GRPO**：从 16K SFT step_300 继续，60 iterations × 2 tasks × G=4 = **480 rollouts / 1,807 update turns / 60 optimizer steps**，monitor 线程全程 healthy（parse 100%，KL 0.028，峰值显存 10.56GB，elapsed 3,888s）；训练成功 13/480（2.7%），mean reward 0.0711。会话结束后手动校验并下载 artifacts，余额 178.98→172.39 CU（本任务消耗约 6.59 CU），已 stop 释放，无残留 session。
-- **本地评测汇总**（clean RL v2 为严格不相交新评测）：
+The local evaluation below uses the strictly disjoint clean RL v2 split.
 
-| 模型 | clean RL v2 | virtual_v2 | GroundCUA strat120 bbox / click≤24 | VideoCUA unseen exact / click | 延迟 avg / p95 |
+| Model | clean RL v2 | virtual_v2 | GroundCUA strat120 bbox / click≤24 | VideoCUA unseen exact / click | Latency avg / p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | compact-v2 baseline | **1/24 (4.2%)** | 18/24 (75%) | 2/120 / 1/120 | 2/32 / 0/27 | 203 / 249 ms |
 | GroundCUA scale1600 @262K | — | 20/24 (83.3%) | **8/120 / 8/120** | 1/32 / 0/27 | 270 / 363 ms |
-| Scripted recovery SFT（480 tasks / 1,120 rec / 140 steps） | **14/24 (58.3%)** | **24/24 (100%)** | 2/120 / 0/120 | 2/32 / 0/27 | 256–282 / 308–374 ms |
+| Scripted recovery SFT (480 tasks / 1,120 records / 140 steps) | **14/24 (58.3%)** | **24/24 (100%)** | 2/120 / 0/120 | 2/32 / 0/27 | 256–282 / 308–374 ms |
 | 16K SFT step_300 | 1/24 (4.2%) | 12/24 (50%) | 6/120 / 7/120 | 2/32 / 0/27 | 250 / 314 ms |
 | 16K SFT step_300 + 60-iter GRPO | 0/24 (0%) | 6/24 (25%) | 6/120 / 6/120 | 0/32 / 0/27 | 251 / 306 ms |
 
-结论：compact-v2 baseline 在 clean v2 上仅 1/24（4.2%，只有 1 个 open_app）；scripted recovery 数据将其提升到 **14/24（58.3%）**、virtual 24/24，同时 GroundCUA/Video 未见应用下降（2/120、2/32），说明虚拟多步点击/选中可显著修复，但不能替代真实 grounding。真实数据 scaling 将 GroundCUA bbox 从 2→6/120、模型规模/数据/SFT/GRPO 放大仍未解决真实界面定位。**这两类实验共同指向定位头架构而非继续堆 Omni 文本坐标 SFT/GRPO**。
+The compact-v2 baseline solved only 1/24 clean v2 tasks (4.2%, one open_app). Scripted recovery data raised this to **14/24 (58.3%)** and virtual_v2 to 24/24. GroundCUA bbox and unseen VideoCUA exact scores stayed at 2/120 and 2/32. Recovery helped virtual multi-step clicks and selections, while grounding in real interfaces remained weak. Scaling real data improved GroundCUA bbox from 2 to 6/120 in the 16K run. Larger models, more data, SFT, and GRPO still left substantial localization errors. These results motivated a dedicated grounding head before further training on text coordinates.
 
-### 10.3 真实 3B backbone 的 grounding head（保留格内连续偏移）
+### 10.3 A grounding head on a 3B backbone with continuous offsets
 
-审计几何结论：120 题标注中心归一化 0–1000 再还原仍 **120/120 在框内**；而若只能选视觉网格中心，Omni 262K 的严格命中上限只有 **37/120**（审计定义；本实现目标格心诊断 bbox 50/120、中心 24px 76/120，连续格内偏移 oracle **120/120**），因此定位头必须保留格内连续偏移。
+All **120/120** annotated centers remained inside their boxes after normalization to 0–1000 and conversion back to pixels. The audit's strict upper bound for choosing only visual grid centers was **37/120** on Omni at 262K. Under the implementation's target-cell-center diagnostic, the corresponding bbox score was 50/120 and the 24 px center score was 76/120. An oracle with continuous offsets inside the correct cell reached **120/120**. This motivated retaining continuous offsets in the head.
 
-实现（仓库新增/扩展）：
+#### Implementation
 
-- [openskydive/grounding_head.py](openskydive/grounding_head.py)：`GroundingHead`（audit 原型）与 `GroundingHeadV2`（**多头 query/key、显式归一化格中心位置特征、位置条件化 offset MLP**）；`box_targets` 区域重叠质量 + `spatial_loss`（区域 CE + 面积加权 Smooth-L1 格内偏移）；`decode` 输出连续归一化点。
-- [training/train_grounding_head.py](training/train_grounding_head.py)：冻结 Qwen2.5-Omni-3B Thinker 前向只到 assistant prompt（无答案 token），提取最后一层 prompt query + 当前帧所有视觉 patch hidden，按 100 条 shard 缓存（3307 条 ~13min）；GroundCUA 3307 train 按**截图分组**切 90/10 验证，测试 strat120（与 train 图像 0 重叠，24 张未见截图）；支持额外训练 JSONL（VideoCUA/synthetic click 点转小框，1,481 条 / 42 平台）；内置 `ProgressMonitor` 守护线程写状态/告警；支持 checkpoint 保存与任意 head 架构。
-- [training/eval_grounding_head_live.py](training/eval_grounding_head_live.py)：processor + 3B backbone + head 的 live 端到端延迟/精度评测。
-- [openskydive/providers/grounding_head.py](openskydive/providers/grounding_head.py)：可选的单点击定位 Provider（保留系统安全层；只输出 click 建议），把 head 接入 OpenSkydive 推理接口。
-- [tests/test_grounding_head.py](tests/test_grounding_head.py)：格坐标顺序、box target 质量、decode、spatial loss 梯度、current_frame 多帧提取等测试。
+- [openskydive/grounding_head.py](../openskydive/grounding_head.py) includes the audit prototype `GroundingHead` and `GroundingHeadV2` with multi-head queries and keys, normalized cell-center features, and a position-conditioned offset MLP. `box_targets` computes region overlap mass. `spatial_loss` combines region cross-entropy with area-weighted Smooth-L1 for within-cell offsets. `decode` returns continuous normalized points.
+- [training/train_grounding_head.py](../training/train_grounding_head.py) runs the frozen Qwen2.5-Omni-3B Thinker through the assistant prompt without answer tokens. It extracts the last-layer prompt query and hidden states for all current-frame patches. Features are cached in shards of 100 records (about 13 minutes for 3,307 records). GroundCUA's 3,307 training examples use a 90/10 split **grouped by screenshot**. The strat120 test uses 24 unseen screenshots with zero image overlap with training. Additional JSONL data converts VideoCUA and synthetic clicks to small boxes (1,481 records, 42 platforms). A `ProgressMonitor` daemon writes status and alerts. The script supports checkpoints and configurable head architectures.
+- [training/eval_grounding_head_live.py](../training/eval_grounding_head_live.py) measures end-to-end latency and accuracy across the processor, 3B backbone, and head.
+- [openskydive/providers/grounding_head.py](../openskydive/providers/grounding_head.py) exposes the head as an optional single-click grounder. It proposes a click and retains the existing safety layer.
+- [tests/test_grounding_head.py](../tests/test_grounding_head.py) covers cell ordering, box target mass, decoding, spatial loss gradients, and extraction of `current_frame` from multiple frames.
 
-实验结果（GroundCUA 3,307 train / strat120，262,144 px，bf16 3B）：
+#### Results on GroundCUA (3,307 train / strat120, 262,144 px, bf16 3B)
 
-| Head 版本 | 配置 | val bbox (328) | strat120 bbox | strat120 中心≤24 | 中位中心误差 | live 延迟 avg / p95 |
+| Head version | Configuration | Val bbox (328) | strat120 bbox | strat120 center ≤24 | Median center error | Live latency avg / p95 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **v1** | audit 原型，12 epochs，3307 条 | 73 (22.3%) | **29/120 (24.2%)** | **31/120 (25.8%)** | 138.7 px | **295.2 / 327.8 ms** (VRAM 9.97GB) |
-| v2 | v1 架构，60 epochs best（epoch23，训练至30轮停止） | 96 (29.3%) | 33/120 (27.5%) | 32/120 (26.7%) | 122.8 px | — |
-| v3 | `GroundingHeadV2` 4 heads + pos，40 epochs | 96 (29.3%) | 28/120 (23.3%) | 30/120 (25.0%) | 102.5 px | — |
-| v4 | V2 4 heads + pos + 1,481 extra VideoCUA/synthetic，30 epochs | 91 (27.7%) | 31/120 (25.8%) | 39/120 (32.5%) | 72.9 px | — |
-| **v5** | **V2 8 heads + pos + extra，40 epochs** | **125 (38.1%)** | **38/120 (31.7%)** | **38/120 (31.7%)** | **69.5 px** | **237.1 / 246.4 ms** (VRAM 9.98GB) |
-| v6 | V2 16 heads + pos + extra，40 epochs（seed 44） | 88/328 (26.8%)* | 32/120 (26.7%) | 34/120 (28.3%) | 86.7 px | — |
+| **v1** | Audit prototype, 12 epochs, 3307 records | 73 (22.3%) | **29/120 (24.2%)** | **31/120 (25.8%)** | 138.7 px | **295.2 / 327.8 ms** (VRAM 9.97 GB) |
+| v2 | v1 architecture, 60 epochs planned, best at epoch 23, stopped at 30 | 96 (29.3%) | 33/120 (27.5%) | 32/120 (26.7%) | 122.8 px | — |
+| v3 | `GroundingHeadV2`, 4 heads + position, 40 epochs | 96 (29.3%) | 28/120 (23.3%) | 30/120 (25.0%) | 102.5 px | — |
+| v4 | V2, 4 heads + position + 1,481 extra VideoCUA/synthetic records, 30 epochs | 91 (27.7%) | 31/120 (25.8%) | 39/120 (32.5%) | 72.9 px | — |
+| **v5** | **V2, 8 heads + position + extra, 40 epochs** | **125 (38.1%)** | **38/120 (31.7%)** | **38/120 (31.7%)** | **69.5 px** | **237.1 / 246.4 ms** (VRAM 9.98 GB) |
+| v6 | V2, 16 heads + position + extra, 40 epochs (seed 44) | 88/328 (26.8%)* | 32/120 (26.7%) | 34/120 (28.3%) | 86.7 px | — |
 
-关键结果：
+#### Findings
 
-- **v1 已经显著超过生成式模型**：bbox 29/120（24.2%） vs 生成式最好 8/120（6.7%），中心≤24px 31/120（25.8%） vs 6/120（5.0%）；live 延迟 295ms/p95328ms、显存 9.97GB，仍在 500ms 预算内。
-- **容量与数据杠杆有效**：4→8 heads 将 val bbox 从 27.7% 推到 38.1%，extra VideoCUA/synthetic 数据将 center≤24 从 26.7% 推到 32.5%（v4）；v5 综合得到 strat120 bbox 38/120（31.7%），相对生成式最佳约 **4.75× bbox / 6.3× center**；live 延迟进一步降到 **237ms avg / 246ms p95**。
-- **格内偏移是关键**：所有版本完美 offset 同格命中 120/120；仅格心在测试诊断中显著低于 head 的连续坐标输出，验证了架构结论与审计的几何分析。
-- **16-head v6 没有超过 v5**：strat120 bbox 32/120（26.7%）、center 34/120（28.3%），说明当前瓶颈不只在 head head 数（且 v6 的 val split 因 seed 不同 grid-center oracle 也不同，标注 *）；v5（8 heads）仍是综合最佳。
-- **跨数据检查**：v5 head 在未见应用的 VideoCUA sample 27 条 click 记录上 center≤24px 命中 1/27（3.7%，生成式模型为 0/27），中位中心误差 114.8px，live 延迟 avg 389.4ms / p95 431.9ms（仍在 500ms 内）；说明 GroundCUA 训练能迁移到一部分未见 UI，但跨应用定位仍需更多真实多样数据/更强 backbone。
-- **距离真正可用仍有差距**：目前 strat120 bbox 31.7%（~38/120）仍不够高；下一步应继续做更好的 query（指令 token pooling / cross-attention）、524K 像素或两阶段 crop-zoom 复核、指令歧义过滤、以及 GUI 专项 backbone（Holo3.1-4B / Qwen3.5-4B）对比；当前 head 推理不包含真实桌面执行安全链路，接入时仍走原有 L2 安全与确认机制。
-- 产物：最佳 head checkpoint 归档于 [training/results/v3_grounding_head_v5_wide.pt](training/results/v3_grounding_head_v5_wide.pt)，结果见 `v3_grounding_head_v5_wide_results.json` / `_live.json`；v6 结果 `v3_grounding_head_v6_wide16_results.json`。
+- **v1 outperformed the generative comparison.** Bbox was 29/120 (24.2%) versus 8/120 (6.7%). The original comparison used 31/120 (25.8%) versus 6/120 (5.0%) for center error ≤24 px. Live latency was 295 ms on average and 328 ms at p95. VRAM was 9.97 GB. Latency stayed within the 500 ms budget.
+- **Capacity and data.** Moving from 4 to 8 heads raised validation bbox from 27.7% to 38.1%. Extra VideoCUA/synthetic data in v4 raised center ≤24 from 26.7% to 32.5%. The combined v5 result was 38/120 (31.7%) strat120 bbox. The original comparison reported roughly **4.75× bbox and 6.3× center** against its generative references. Live latency fell to **237 ms average and 246 ms p95**.
+- **Offsets.** With perfect within-cell offsets and the correct cell, all versions reached 120/120. Restricting points to grid centers limited attainable precision. The geometry audit supports continuous coordinates.
+- **v6 versus v5.** The 16-head v6 reached 32/120 bbox (26.7%) and 34/120 center (28.3%). A different seed changed its validation split and grid-center oracle, marked with an asterisk in the table. v5 with 8 heads remained the best overall.
+- **Transfer.** On 27 click records from unseen VideoCUA applications, v5 reached 1/27 (3.7%) within 24 px versus 0/27 for the generative model. Median error was 114.8 px. Live latency averaged 389.4 ms with p95 431.9 ms, within 500 ms. Transfer to unseen interfaces remained limited.
+- **Remaining work.** A strat120 bbox score of 31.7% (38/120) is insufficient for production. Candidates included instruction pooling or cross-attention, 524K pixels, two-stage crop and zoom, filtering ambiguous instructions, and GUI-specific backbones such as Holo3.1-4B and Qwen3.5-4B. Live head timing excludes real desktop safety checks. Integration must keep existing L2 safety and confirmation.
+- **Artifacts.** The best checkpoint is [training/results/v3_grounding_head_v5_wide.pt](../training/results/v3_grounding_head_v5_wide.pt). Results are in `v3_grounding_head_v5_wide_results.json` and `_live.json`. For v6 see `v3_grounding_head_v6_wide16_results.json`.
 
-## 11. 真实数据 4× scaling、prefix KV 加速与多 token 指令 grounding head（2026-12-16）
+## 11. Scaling real data 4×, reusing prefix KV, and grounding with instruction tokens (2026-12-16)
 
-### 11.1 数据 scaling：全 87 平台 GroundCUA
+### 11.1 GroundCUA data across all 87 platforms
 
-- 从 HF `ServiceNow/GroundCUA` 按 87 个平台各随机抽取 20 张截图（共 1,711 对 annotation/image，排除 strat120 测试图 hash），经 `import_groundcua.py --unique-instructions --max-elements-per-image 8` 导入：
-  - **13,633 条新 GroundCUA 训练记录 / 1,709 张截图 / 87 个平台**（unique instructions 过滤掉同图重复/歧义标签；`Code::Blocks` 通过安全目录名导入）；
-  - 平台覆盖从 12 → 87；新集合有 8,920 条不同 instruction，bbox 中位尺寸 43×21 px（中位面积 1,026 px²），与 strat120 的 38.5×20 px 分布一致；
-  - 与 strat120 在平台+hash 前缀、图像文件名两个层面均验证零重叠。
-- 合并旧 GroundCUA 训练集（去除与新增图像重复的 208 条）、旧 eval 中非测试图（320 条，已剔除 strat120 对应 24 张图）和 VideoCUA/synthetic 单点数据 1,481 条，额外训练集 4,916 条；最终 **18,549 条训练记录 / 3,611 张图像**（新 GroundCUA 13,633 + 额外 4,916），相对旧 head 训练集（4,460 条 / 414 张 GroundCUA 图）约 **4.2× 记录 / 8.7× 图像**。合并平台名称（含大小写变体）约 116。
-- 特征缓存：262,144 px，冻结 Qwen2.5-Omni-3B Thinker，缓存 query、当前帧视觉 patch hidden、以及截图后的 instruction/suffix token hidden（`text`），共 26GB（137 train shards / 2 test / 50 extra）。加载器按 (image, prev_image, shape) 共享同一截图的 patch tensor，将驻留内存从约 28GB 降至约 8–10GB；抽查 shards 无 NaN、字段完整、shape/box 一致。
+- The sampling target for Hugging Face `ServiceNow/GroundCUA` was 20 random screenshots from each of 87 platforms. After excluding strat120 test image hashes, there were 1,711 annotation/image pairs. Import used `import_groundcua.py --unique-instructions --max-elements-per-image 8`.
+  - The import yielded **13,633 new GroundCUA training records, 1,709 screenshots, and 87 platforms**. The unique-instruction filter removed duplicate or ambiguous labels within an image. `Code::Blocks` used a filesystem-safe directory name.
+  - Platform coverage grew from 12 to 87. The new set contained 8,920 distinct instructions. Median bounding box dimensions were 43×21 px and median area was 1,026 px², close to the strat120 dimensions of 38.5×20 px.
+  - Both platform plus hash-prefix checks and image filename checks found zero overlap with strat120.
+- The extra set combined the older GroundCUA training split (removing 208 records with images duplicated in the new set), 320 older evaluation records excluding the 24 strat120 screenshots, and 1,481 VideoCUA/synthetic point targets. These 4,916 extra records brought the total to **18,549 training records and 3,611 images** (13,633 new + 4,916 extra). Relative to the earlier head training set of 4,460 records and 414 GroundCUA images, the combined set had about **4.2× as many records and 8.7× as many images**. There were about 116 platform names including case variants.
+- A frozen Qwen2.5-Omni-3B Thinker at 262,144 px produced a 26 GB cache of queries, visual patch hidden states for the current frame, and post-image instruction and suffix token hidden states (`text`). This comprised 137 training shards, 2 test shards, and 50 extra shards. The loader shared the patch tensor by (image, prev_image, shape), reducing resident memory from about 28 GB to 8–10 GB. Sampled shards had complete fields, consistent shapes and boxes, and no NaNs.
 
-### 11.2 Prefix KV-cache 特征提取加速与数值一致性
+### 11.2 Prefix KV reuse for feature extraction and numerical checks
 
-利用 compact prompt 中视觉占位符都在 instruction 之前、同一截图多个指令共享同一视觉 prefix 的结构：
+The Compact prompt places all visual placeholders before the instruction. Multiple instructions on a screenshot therefore share the visual prefix.
 
-- `extract_prompt_features` 先对 system+image prefix 做一次 `use_cache=True` 前向，得到与完整前向逐位相同的 image patch hidden states；每个 instruction 仅用 suffix（`<|vision_eos|>Task: ...` 等 ~44–50 tokens）在 prefix KV cache 上增量前向，得到 query 与 token-level instruction hidden states。
-- 同一截图连续记录之间复用 prefix cache（MRU，一次保留一个截图），不同截图/多帧/音频自动回退完整前向；提供 `--no-prefix-cache` 回退开关；兼容 transformers 5.x `cache=` 与 4.x `past_key_values=` API。
-- 实测（本地 RTX 5060 Ti）：
-  - 120 条 strat120 测试特征提取：**10.8s**（0.09s/条）vs 旧完整前向约 0.32s/条，约 **3.5× 加速**；
-  - 全量 18,669 条提取：train **17.4min** + test **10.7s** + extra **10.6min**，合计约 **28.4min**；对比按旧 0.32s/条估计约 100min，约 **3.5×**；
-  - 与完整前向特征对比：patches 差异 0；query mean abs diff 0.0295，cosine mean 0.999938 / min 0.999845；**旧 v5 checkpoint 在 120 题上的 bbox 命中预测 120/120 完全一致（38/120）**。
-- Live eval/Provider 复用同一 `extract_prompt_features`，保证训练/推理特征路径一致。
+- `extract_prompt_features` runs the system and image prefix once with `use_cache=True`. Image patch hidden states were bitwise identical to those from a full pass. Each instruction then runs only its suffix (about 44–50 tokens, including `<|vision_eos|>Task: ...`) against cached prefix KV to extract the query and instruction token states.
+- Consecutive records for the same screenshot reuse a single most-recently-used prefix. Different screenshots, multi-frame inputs, and audio fall back to a full pass. Disable reuse with `--no-prefix-cache`. Both Transformers 5.x `cache=` and 4.x `past_key_values=` are supported.
+- Measurements on a local RTX 5060 Ti covered timing and numerical agreement.
+  - Extraction for 120 strat120 samples took **10.8 s** (0.09 s/record), compared with about 0.32 s/record for a full pass, roughly **3.5× faster**.
+  - All 18,669 records took **17.4 min** for training, **10.7 s** for test, and **10.6 min** for extra data, about **28.4 min** overall. At the earlier 0.32 s/record the estimate was 100 min, a ratio of about **3.5×**.
+  - Against full passes, patch difference was 0. Query mean absolute difference was 0.0295. Cosine similarity averaged 0.999938 with minimum 0.999845. **The old v5 checkpoint agreed on all 120/120 bbox hit decisions (38/120 hits)**.
+- Live evaluation and the provider both use `extract_prompt_features` to keep training and inference consistent.
 
-### 11.3 Head 架构迭代：空间卷积、instruction-token 池化与 token-cell 匹配
+### 11.3 Spatial convolution, instruction pooling, and token-to-cell matching
 
-- `GroundingHeadV3`：非线性 query/key 两层 MLP + 深度可分离 3×3 grid 卷积（空间上下文）+ 位置条件 offset；在旧缓存（262K，4,460 条）上 40 epochs：val 92/328（oracle 165/328），strat120 bbox **37/120 (30.8%)**、center 34/120，中位误差 65.6px；与旧 v5 38/120 持平/略低，说明仅加 head 容量/卷积不能解决数据瓶颈。
-- `GroundingHeadV4`：在 V3 基础上加入截图后 instruction token hidden states（每样本最多 96 tokens）作为 key/value，用 base query 做 masked attention pooling，并把 pooled instruction vector 残差注入 query 与 offset MLP。
-- `GroundingHeadV5`：在 V4 基础上增加 token-level query-cell 匹配：每个 instruction token 与所有 visual cell 计算相似度，取 max over tokens 后再与 pooled query logits 平均，保留具体 label 词的细粒度信息；无 text 时自动回退 V3 行为。
-- 所有版本均保留连续格内偏移；新缓存 262K 的 val grid-center oracle 为 699/1380 (50.65%)，完美同格偏移 oracle 1380/1380。
+- `GroundingHeadV3` uses nonlinear two-layer query/key MLPs, depthwise separable 3×3 grid convolution for spatial context, and a position-conditioned offset. After 40 epochs on the earlier 262K cache of 4,460 records, validation reached 92/328 (oracle 165/328). Strat120 bbox was **37/120 (30.8%)**, center hits were 34/120, and median error was 65.6 px. The earlier v5 had 38/120 bbox. Capacity and convolution alone did not improve the result.
+- `GroundingHeadV4` adds post-image instruction token states (up to 96 per sample) as keys and values. The base query performs masked attention pooling. The pooled instruction vector enters both the query and offset MLP through residual connections.
+- `GroundingHeadV5` adds token-to-cell matching to V4. It scores each instruction token against every visual cell, takes the maximum over tokens, and averages that score with pooled query logits to retain specific label information. With no text it falls back to V3 behavior.
+- All versions retain continuous offsets within cells. On the new 262K validation cache, the grid-center oracle reached 699/1380 (50.65%). Perfect within-cell offsets reached 1380/1380.
 
-### 11.4 扩容数据上的 262K 结果（30 epochs，seed42，lr 2e-3，batch32×grad_batches2）
+### 11.4 Expanded data at 262K (30 epochs, seed42, lr 2e-3, batch32 × grad_batches2)
 
-| 模型 | 训练集 | best val bbox (1380) | val oracle | strat120 bbox | strat120 中心≤24 | 中位中心误差 | 平均中心误差 |
+| Model | Training set | Best val bbox (1380) | Val oracle | strat120 bbox | strat120 center ≤24 | Median center error | Mean center error |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 旧 v5（V2 8h，旧 4,460 条） | 4,460 | — | — | 38/120 (31.7%) | 38/120 (31.7%) | 69.5 px | 245.3 px |
-| 扩容 V4（instruction 池化） | 17,169 | 383 (27.75%) | 699 (50.65%) | 36/120 (30.0%) | 35/120 (29.2%) | 67.9 px | 226.4 px |
-| 扩容 V5（token-cell 匹配） | 17,169 | 359 (26.0%, epoch13) | 699 (50.65%) | 32/120 (26.7%) | 34/120 (28.3%) | 58.3 px | 169.0 px |
-| 扩容 V2 对照（旧最佳架构） | 17,169 | 415 (30.1%, epoch20) | 699 (50.65%) | 34/120 (28.3%) | 35/120 (29.2%) | 55.1 px | 188.8 px |
+| Earlier v5 (V2 8h, original 4,460 records) | 4,460 | — | — | 38/120 (31.7%) | 38/120 (31.7%) | 69.5 px | 245.3 px |
+| Expanded V4 (instruction pooling) | 17,169 | 383 (27.75%) | 699 (50.65%) | 36/120 (30.0%) | 35/120 (29.2%) | 67.9 px | 226.4 px |
+| Expanded V5 (token-to-cell matching) | 17,169 | 359 (26.0%, epoch13) | 699 (50.65%) | 32/120 (26.7%) | 34/120 (28.3%) | 58.3 px | 169.0 px |
+| Expanded V2 control (earlier best architecture) | 17,169 | 415 (30.1%, epoch20) | 699 (50.65%) | 34/120 (28.3%) | 35/120 (29.2%) | 55.1 px | 188.8 px |
 
-结论：**262K 下单纯把平台数从 12 扩到 87、记录从 4,460 扩到 18,549 并不能提高 strat120 精度**；V4/V5 的额外指令 token 分支也没有超过 V2 基线（相对 oracle 选格率仅约 54–59%），说明瓶颈同时在视觉分辨率和冻结 backbone 特征，而不只是数据量或 head 容量。
+**At 262K, increasing coverage from 12 to 87 platforms and from 4,460 to 18,549 records did not improve strat120 accuracy.** The V4 and V5 instruction branches did not beat the earlier V2 baseline. Cell selection reached about 54–59% of the oracle. Both image resolution and frozen backbone features appeared to limit progress.
 
-### 11.5 并发 524K 分辨率实验（Colab L4）
+### 11.5 Parallel 524K resolution experiment on Colab L4
 
-在 Colab L4 24GB（实际 NVIDIA L4 23,034 MiB，transformers 5.24.1）上并发运行同一 13,633 条新 GroundCUA 的 **524,288 px** 特征提取 + V5 head 训练（未混入旧/VideoCUA extra；seed42，30 epochs）：
+A separate Colab L4 24 GB run (NVIDIA L4, 23,034 MiB, Transformers 5.24.1) extracted **524,288 px** features and trained V5 on the same 13,633 new GroundCUA records without older or extra VideoCUA data. It used seed42 and 30 epochs.
 
-- 524K 网格约 19×34 = **646 visual cells**（262K 为 13×25=325）；val oracle 升至 **1086/1380 (78.70%)**，test oracle 升至 **94/120 (78.33%)**（262K test oracle 50/120）。
-- 训练 30 epochs（extraction 27.5min + training 21.1min），best epoch23：val **590/1380 (42.75%)** bbox、483/1380 (35.0%) center，median 43.3px；monitor 无告警。
-- **strat120 test（cached 特征）**：
-  - **bbox hit 51/120 (42.5%)**，相对旧 v5 38/120（31.7%）提升 **+13 题 / +10.8 个百分点（1.34×）**，相对 262K 扩容 V4 36/120 提升 +15 题；
-  - **center≤24px 41/120 (34.2%)**（旧 v5 38/120），median center error **51.6 px**（旧 69.5 px），mean 166.4 px（旧 245.3 px）；
-  - 按平台：Chromium 7/10、Arduino IDE 6/10、Nemo 6/10、7-Zip 5/10、Bash 5/10、Signal 5/10、draw.io 5/10、VSCode 4/10、Blender 3/10、GIMP 2/10、LibreOffice Writer 2/10、Krita 1/10。
-  - 诊断：524K 预测点 top1 目标中心格命中仍只有 38/120，说明 bbox 提升很大一部分来自更细网格下偏移点能落入跨格目标框；严格 center 仍受选格瓶颈限制。
-- Colab 会话 `head524-1216-0155` 已校验 checkpoint（45MB，sha256 `6971e0ae...caaa`，45,594,623 bytes，11.6M 参数）与 results JSON 后下载到本地，并立即 `colab stop` 释放；余额 172.17 → 170.14 CU（本次消耗 **2.03 CU**），无残留 session。
+- The 524K grid had about 19×34 = **646 visual cells**, compared with 13×25 = 325 at 262K. The validation oracle reached **1086/1380 (78.70%)** and the test oracle reached **94/120 (78.33%)**, up from 50/120 at 262K.
+- The 30 epochs took 27.5 min of extraction and 21.1 min of training. The best checkpoint at epoch 23 had **590/1380 (42.75%)** validation bbox hits, 483/1380 (35.0%) center hits, and median error 43.3 px. There were no monitor alerts.
+- **Cached strat120 features**
+  - **51/120 bbox hits (42.5%)**, up from 38/120 (31.7%) for the earlier v5. The increase was **13 tasks or 10.8 percentage points (1.34×)** and 15 tasks over the expanded 262K V4 at 36/120.
+  - **41/120 center hits within 24 px (34.2%)**, previously 38/120. Median center error was **51.6 px** versus 69.5 px and mean error was 166.4 px versus 245.3 px.
+  - Platform results were Chromium 7/10, Arduino IDE 6/10, Nemo 6/10, 7-Zip 5/10, Bash 5/10, Signal 5/10, draw.io 5/10, VSCode 4/10, Blender 3/10, GIMP 2/10, LibreOffice Writer 2/10, and Krita 1/10.
+  - At 524K the top-1 cell matched the target center cell in only 38/120 cases. A finer grid lets offset points land inside boxes spanning several cells. Cell selection still limits strict center accuracy.
+- The checkpoint from Colab session `head524-1216-0155` (45 MB, SHA-256 prefix and suffix `6971e0ae...caaa`, 45,594,623 bytes, 11.6M parameters) and results JSON were verified and downloaded. The session was released with `colab stop`. The balance moved from 172.17 to 170.14 CU, consuming **2.03 CU**. No session remained active.
 
-### 11.6 Live 延迟与结论
+### 11.6 Live latency and interpretation
 
-- 用本地 `eval_grounding_head_live.py` 在 strat120 上端到端（processor + 3B backbone + head）评测 524K checkpoint（独占 RTX 5060 Ti）：
-  - **bbox 49/120 (40.8%)**，**center≤24px 39/120 (32.5%)**，mean center err 180.3px；
-  - **live 延迟 avg 421.2ms / p50 407.1ms / p95 422.1ms**，峰值显存 10.16GB——仍在 500ms 预算内，但比 262K v5（237ms avg / 246ms p95）慢约 1.8×；
-  - 与 cached 特征评测（51/120 bbox）的 2 题差异来自 head 在 CPU/GPU float32 下的数值/argmax 边界差异。
-- 归档产物：
-  - 新最佳 head：[training/results/v3_grounding_head_v5_524_scale.pt](training/results/v3_grounding_head_v5_524_scale.pt)，结果 `v3_grounding_head_v5_524_results.json` / `_live.json`；已上传 Hugging Face：[`rui232/openskydive-grounding-head-v5-524k`](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k)（checkpoint + `grounding_head.py` + config + results + 模型卡，Qwen Research License 非商用）；
-  - 262K 扩容对照结果 `v3_grounding_head_scaled_v4_results.json`、`v3_grounding_head_scaled_v5_results.json`、`v3_grounding_head_scaled_v2_results.json`。
-- 本地单图复现请使用[仓库推理入口](../training/README.md#frozen-grounding-head)，配合已发布的 524K 权重。首版模型卡示例在 Transformers 5.17.0 上可能无法读取图像 token ID，直接选择内层文本模型还会跳过视觉编码。5.24.1 的模型层次不同。仓库入口兼容两版，并传入图像尺寸。上面的 `bbox` 指标允许边界外 4 像素，严格框内命中请看 `strict_bbox_hit`。
-- 当前最佳 524K head 已把 bbox 从 31.7% 提升到 42.5%，中位中心误差降至 51.6px，但 center≤24px 仅 34.2%，距离生产可用仍需继续改进 **选格**（冻结 3B 末层特征的 query/cell 匹配率仍只有 ~54% oracle）：下一步方向为 multi-layer / vision-encoder 特征、两阶段 crop-zoom 复核、以及 GUI 专项 backbone。
+- Local `eval_grounding_head_live.py` evaluated the 524K checkpoint on strat120 using a dedicated RTX 5060 Ti. Timing included the processor, 3B backbone, and head.
+  - **49/120 bbox hits (40.8%)**, **39/120 center hits within 24 px (32.5%)**, and mean center error 180.3 px.
+  - **Live latency averaged 421.2 ms, with p50 407.1 ms and p95 422.1 ms**. Peak VRAM was 10.16 GB. This met the 500 ms budget but took about 1.8× as long as 262K v5 (237 ms average and 246 ms p95).
+  - The two-hit difference from the cached 51/120 bbox score was attributed to CPU/GPU float32 differences near argmax boundaries.
+- **Artifacts**
+  - The best head at this stage was [training/results/v3_grounding_head_v5_524_scale.pt](../training/results/v3_grounding_head_v5_524_scale.pt). Results are in `v3_grounding_head_v5_524_results.json` and `_live.json`. The [published model](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k) includes the checkpoint, `grounding_head.py`, configuration, results, and model card under the noncommercial Qwen Research License.
+  - The expanded 262K controls are in `v3_grounding_head_scaled_v4_results.json`, `v3_grounding_head_scaled_v5_results.json`, and `v3_grounding_head_scaled_v2_results.json`.
+- For local single-image reproduction, use the [repository inference entry point](../training/README.md#frozen-grounding-head) with the published 524K weights. The original model card example may fail to read image token IDs on Transformers 5.17.0. Calling the inner language model directly also bypasses vision encoding. Version 5.24.1 has a different model hierarchy. The repository path supports both versions and passes image sizes. The `bbox` metric above allows a 4 px margin. Use `strict_bbox_hit` for strict containment.
+- The best 524K head improved bbox from 31.7% to 42.5% and reduced median center error to 51.6 px. Center accuracy within 24 px remained at 34.2%. **Cell selection** still needed work. Query-to-cell matching on frozen 3B final-layer features reached about 54% of the oracle. Candidates for follow-up included multiple layers, vision encoder features, two-stage crop and zoom, and a GUI-specific backbone.
 
-## 12. 524K 多层特征、架构对照与共享 backbone 的 grounding head 集成（2026-12-16）
+## 12. Multilayer features at 524K and a grounding ensemble with a shared backbone (2026-12-16)
 
-### 12.1 524K 下架构与隐藏层的系统对照
+### 12.1 Architecture and hidden-layer comparisons at 524K
 
-为隔离「架构 vs 分辨率 vs 隐藏层」的影响，在新增的 13,633 条新 GroundCUA（1,709 张图、87 平台，val 1,380）上提取 524,288 px 双隐藏层特征（层 `[-1, -13]`：末层 + 2/3 深度层，共 139 shards / 70GB，本地提取 23.3 分钟，监控无告警），并用 `--select-patch-layers` 在同一缓存上训练 V2 的 `last [-1]`、`mid [-13]`、`concat [-1,-13]` 三种变体：
+To separate the effects of architecture, resolution, and hidden layer, the experiment extracted features at 524,288 px for the 13,633 new GroundCUA records (1,709 images, 87 platforms, 1,380 validation records). Layers `[-1, -13]` represent the last layer and a layer roughly two-thirds of the way through the backbone. The 139 shards occupied 70 GB. Local extraction took 23.3 minutes with no monitor alerts. Training used `--select-patch-layers` on the same cache to compare V2 with `last [-1]`, `mid [-13]`, and `concat [-1,-13]` features.
 
-| 模型（524K，seed42，25 epochs） | best val bbox (1380) | val center≤24 | val strict bbox | val median err | strat120 bbox (cached) | center≤24 | strict bbox | median err |
+| Model (524K, seed42, 25 epochs unless noted) | Best val bbox (1380) | Val center ≤24 | Val strict bbox | Val median error | strat120 bbox (cached) | Center ≤24 | Strict bbox | Median error |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| V2 last `[-1]` | 538 (39.0%) | 431 | 425 | 55.8px | 37/120 | 34 | 31 | 70.3px |
-| V2 mid `[-13]` | **640 (46.4%)** | 511 | **525** | **41.5px** | **43/120** | 39 | 34 | **55.5px** |
-| V2 concat `[-1,-13]` | 619 (44.9%) | 495 | 495 | 44.3px | 40/120 | 38 | 28 | 69.6px |
-| V5 old last `[-1]`（Colab，旧训练脚本 30 epochs） | 596* (43.2%)* | 493* | 486* | 42.2px* | 51/120** | 41** | 35** | 51.6px** |
-| V5 last retrained `[-1]`（新训练脚本 25 epochs） | 572 (41.4%) | 510 | 431 | 42.9px | 37/120 | 32 | 27 | 89.0px |
-| **V5 mid `[-13]`** | 638 (46.2%) | 533 | 508 | **36.2px** | 49/120 | **43** | **42** | 63.1px |
-| V5 concat `[-1,-13]`（best epoch20/30，进程清理时保存） | 619 (44.9%) | 512 | 501 | 39.3px | 50/120 | 46 | 38 | **37.7px** |
+| V2 last `[-1]` | 538 (39.0%) | 431 | 425 | 55.8 px | 37/120 | 34 | 31 | 70.3 px |
+| V2 mid `[-13]` | **640 (46.4%)** | 511 | **525** | **41.5 px** | **43/120** | 39 | 34 | **55.5 px** |
+| V2 concat `[-1,-13]` | 619 (44.9%) | 495 | 495 | 44.3 px | 40/120 | 38 | 28 | 69.6 px |
+| V5 old last `[-1]` (Colab, older script, 30 epochs) | 596 (43.2%) | 493 | 486 | 42.2 px | 51/120 | 41 | 35 | 51.6 px |
+| V5 last retrained `[-1]` (new script, 25 epochs) | 572 (41.4%) | 510 | 431 | 42.9 px | 37/120 | 32 | 27 | 89.0 px |
+| **V5 mid `[-13]`** | 638 (46.2%) | 533 | 508 | **36.2 px** | 49/120 | **43** | **42** | 63.1 px |
+| V5 concat `[-1,-13]` (best at epoch 20/30, saved during process cleanup) | 619 (44.9%) | 512 | 501 | 39.3 px | 50/120 | 46 | 38 | **37.7 px** |
 
-`*` 旧 V5 last checkpoint 在本地 val 特征上的复评值（其 Colab 训练时记录的 val 为 590/1380、center 483、median 43.3px）；`**` 为 Colab 官方 cached 结果（旧 checkpoint 在本地 CPU/新特征上复评为 49/39/31/58.5px，差异来自 CPU/GPU float32 及特征提取版本的轻微数值差）。
+The old V5 last row uses a local reevaluation of the checkpoint on validation features. Its original Colab validation run recorded 590/1380 bbox hits, 483 center hits, and median error 43.3 px. Its test columns use the original cached Colab results. A local CPU reevaluation on newer features produced 49/39/31/58.5 px. The experiment attributed the differences to small numerical changes between CPU and GPU float32 and between extraction versions.
 
-关键发现：
+#### Findings
 
-- **中间层明显优于仅用最后一层**：V2 mid 相比 last：val bbox +5.0pp、center +2.9pp、val strict +5.4pp、median −7.4px，strat120 bbox +6 题、median −14.8px；V5 mid 也把 val center 从 510 → 533、strict 431 → 508、median 42.9 → 36.2px。简单拼接 `last+mid` 反而不如单独 mid（V2 concat val 619 < mid 640），说明末层特征对当前 head 有干扰/稀释。
-- **524K 下 V5 架构明显强于 V2**：Colab 并发 524K 单层 V2 对照（30 epochs）test 41/120 (34.2%)、center 34、median 73.1px，而 524K V5 single 51/120 (42.5%)、center 41、median 51.6px；本地同特征下 V2 三种层组合也只有 37–43/120。非线性 query/key、instruction-token 池化、token-cell 匹配与空间卷积在更细网格下更有效。
-- 两个 Colab L4 会话（V5 与 V2）分别消耗 2.03 / 2.05 CU（共 4.08 CU，余额 170.14 → 168.09，无残留 session）；两个任务均在 watcher 备份并下载产物后立即 `colab stop`。
+- **Middle-layer features improved on the last layer.** The original notes report V2 validation changes of +5.0 percentage points for bbox, +2.9 for center, +5.4 for strict bbox, and −7.4 px for median error. Those deltas differ from the counts in the table above. On strat120 the notes report 6 more bbox hits and a 14.8 px reduction in median error. For V5, validation center hits rose from 510 to 533, strict hits from 431 to 508, and median error fell from 42.9 to 36.2 px. Simple `last+mid` concatenation scored below mid alone for V2 (619 versus 640 validation bbox hits). Last-layer features may dilute the useful signal for this head.
+- **V5 performed better than V2 at 524K in the parallel Colab comparison.** The single-layer V2 control trained for 30 epochs reached 41/120 bbox hits (34.2%), 34 center hits, and 73.1 px median error. Single-layer V5 reached 51/120 (42.5%), 41 center hits, and 51.6 px median error. Locally the three V2 layer combinations reached 37–43/120 with the same features. Nonlinear queries and keys, instruction pooling, token-to-cell matching, and spatial convolution appeared more useful on the finer grid.
+- The two Colab L4 sessions for V5 and V2 used 2.03 and 2.05 CU respectively (4.08 CU combined, with the second balance change from 170.14 to 168.09). Each session was released with `colab stop` immediately after the watcher backed up and downloaded artifacts. No sessions remained active.
 
-### 12.2 多 head 概率集成（共享一次 backbone 前向）
+### 12.2 Combining head probabilities in one backbone pass
 
-实现 [GroundingHeadEnsemble](openskydive/grounding_head.py) + `build_ensemble_from_checkpoints`：
+[GroundingHeadEnsemble](../openskydive/grounding_head.py) and `build_ensemble_from_checkpoints` implement a shared-backbone ensemble.
 
-- 多个 head 共享**同一次** 3B Thinker 前向输出的 query/text 与所有所需隐藏层 patch（隐藏层来自同一次 `output_hidden_states=True` 前向，无额外 backbone 计算）；
-- 对每个 head 分别计算 cell logits 与格内连续偏移，cell 概率等权平均，最终 offset 按各 head 概率加权：`p = mean(p_i)`、`o = Σ p_i o_i / Σ p_i`，再 decode 连续坐标；
-- `eval_grounding_head_live.py --head a.pt,b.pt,...` 与 `GroundingHeadProvider(head_path="a.pt,b.pt,...")` 均支持；单 head 路径保持原有行为兼容。
+- All heads reuse the query, text features, and required hidden-layer patches from **one** 3B Thinker forward pass with `output_hidden_states=True`. Additional heads require no extra backbone pass.
+- Each head predicts cell logits and continuous offsets within cells. Average cell probabilities with equal weights, then weight offsets by each head's probability. Compute `p = mean(p_i)` and `o = Σ p_i o_i / Σ p_i` before decoding continuous coordinates.
+- Both `eval_grounding_head_live.py --head a.pt,b.pt,...` and `GroundingHeadProvider(head_path="a.pt,b.pt,...")` accept multiple checkpoints. A single checkpoint retains its previous behavior.
 
-在 val（1,380）和 strat120（120）上等权集成的对照（同缓存/同特征）：
+The following equal-weight comparison uses the same cache and features for validation (1,380) and strat120 (120).
 
-| 集成组合 | val bbox | val center | val strict | val median | test bbox | test center | test strict | test median |
+| Ensemble | Val bbox | Val center | Val strict | Val median | Test bbox | Test center | Test strict | Test median |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 最佳单 head（val bbox: V2 mid） | 640 (46.4%) | 511 | 525 | 41.5px | 43/120 | 39 | 34 | 55.5px |
-| v5mid + v5oldlast | 660 (47.8%) | 547 | 537 | 35.6px | 53/120 | 42 | 39 | 45.5px |
-| v5mid + v5oldlast + v2mid | 706 (51.2%) | **589 (42.7%)** | **589 (42.7%)** | 33.2px | 55/120 | 46 | 45 | 37.3px |
-| v5mid + v5oldlast + v2concat | 713 (51.7%) | 568 | 588 | 33.4px | 56/120 | 48 | 44 | 32.7px |
-| **v5mid + v5oldlast + v2concat + v5concat（最终）** | **714 (51.7%)** | **568 (41.2%)** | **573 (41.5%)** | **32.7px** | **58/120 (48.3%)** | **50/120 (41.7%)** | **46/120 (38.3%)** | **29.9px** |
-| v5mid + v5oldlast + v2mid + v5concat | 718 (52.0%) | 581 | 587 | 32.4px | 54/120 | 48 | 42 | 34.7px |
-| v5mid + v5oldlast + v2last + v5concat | 699 (50.7%) | 550 | 559 | 34.3px | 60/120 (50.0%) | 50/120 | 44/120 | 29.9px |
+| Best single head by validation bbox (V2 mid) | 640 (46.4%) | 511 | 525 | 41.5 px | 43/120 | 39 | 34 | 55.5 px |
+| v5mid + v5oldlast | 660 (47.8%) | 547 | 537 | 35.6 px | 53/120 | 42 | 39 | 45.5 px |
+| v5mid + v5oldlast + v2mid | 706 (51.2%) | **589 (42.7%)** | **589 (42.7%)** | 33.2 px | 55/120 | 46 | 45 | 37.3 px |
+| v5mid + v5oldlast + v2concat | 713 (51.7%) | 568 | 588 | 33.4 px | 56/120 | 48 | 44 | 32.7 px |
+| **v5mid + v5oldlast + v2concat + v5concat (final)** | **714 (51.7%)** | **568 (41.2%)** | **573 (41.5%)** | **32.7 px** | **58/120 (48.3%)** | **50/120 (41.7%)** | **46/120 (38.3%)** | **29.9 px** |
+| v5mid + v5oldlast + v2mid + v5concat | 718 (52.0%) | 581 | 587 | 32.4 px | 54/120 | 48 | 42 | 34.7 px |
+| v5mid + v5oldlast + v2last + v5concat | 699 (50.7%) | 550 | 559 | 34.3 px | 60/120 (50.0%) | 50/120 | 44/120 | 29.9 px |
 
-最终归档采用 **v5mid + v5oldlast + v2concat + v5concat**（在 val 上稳定提升且 test 兼顾；v2last 组合 test 60/120 但 val bbox 仅 50.7%，未采用以避免 test 过拟合）。
+The archived ensemble used **v5mid + v5oldlast + v2concat + v5concat** for its consistent validation gains and test performance. The v2last combination reached 60/120 on the test set with only 50.7% validation bbox accuracy. The experiment rejected it to limit test-set overfitting.
 
-### 12.3 最终 live 评测与对比
+### 12.3 Final live evaluation and comparison
 
-本地独占 RTX 5060 Ti、3B backbone + 4-head ensemble、524,288 px、strat120：
+A dedicated local RTX 5060 Ti ran strat120 at 524,288 px with the 3B backbone and a four-head ensemble. Live timing from `eval_grounding_head_live.py` includes the processor, backbone, and all four heads.
 
-- **live（`eval_grounding_head_live.py`，含 processor + backbone + 4 heads）**：
-  - bbox margin4 **58/120 (48.3%)**
-  - **center≤24px 50/120 (41.7%)**
-  - **strict bbox (margin0) 46/120 (38.3%)**
-  - median center error **29.6px**，mean **146.3px**
-  - **live 延迟 avg 430.5ms / p50 417.2ms / p95 456.7ms**，峰值显存 **8.37GB**
-  - 相比 524K 单 head live（421.2ms avg / 422.1ms p95），4-head ensemble 平均延迟仅增加约 **9ms**（共享 backbone 前向），仍在 500ms 预算内；注意本机多次独立 live 复测受系统抖动影响曾出现 avg 463–547ms / p95 897–1071ms 的波动，稳定低延迟仍需静态 system-prompt KV cache 或更强的推理服务封装。
-- 与里程碑对比：
+- Bbox with a 4 px margin reached **58/120 (48.3%)**.
+- Center error ≤24 px reached **50/120 (41.7%)**.
+- Strict bbox with zero margin reached **46/120 (38.3%)**.
+- Median center error was **29.6 px** and mean error was **146.3 px**.
+- **Live latency averaged 430.5 ms, with p50 417.2 ms and p95 456.7 ms**. Peak VRAM was **8.37 GB**.
+- Compared with the single 524K head at 421.2 ms average and 422.1 ms p95, the shared four-head ensemble added about **9 ms** on average. This run met the 500 ms budget. Independent local repeats showed substantial variation, with averages of 463–547 ms and p95 of 897–1071 ms. Static system-prompt KV caching or a more stable inference service remained candidates for reducing jitter.
 
-| 版本 | strat120 bbox | center≤24 | strict bbox | median err | live 延迟 avg / p95 | 峰值显存 |
+| Version | strat120 bbox | Center ≤24 | Strict bbox | Median error | Live latency avg / p95 | Peak VRAM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 生成式 Omni 最佳（旧） | 8/120 (6.7%) | 6/120 (5.0%) | — | — | 250–362ms | — |
-| 旧 v5（262K） | 38/120 (31.7%) | 38/120 (31.7%) | — | 69.5px | 237 / 246ms | 9.98GB |
-| 524K V5 single | 51/120 (42.5%) cached / 49 live | 41 / 39 | 35 | 51.6px | 421 / 422ms | 10.16GB |
-| **524K 4-head ensemble** | **58/120 (48.3%)** | **50/120 (41.7%)** | **46/120 (38.3%)** | **29.6px** | **431 / 457ms** | **8.37GB** |
+| Historical generative Omni reference | 8/120 (6.7%) | 6/120 (5.0%) | — | — | 250–362 ms | — |
+| Earlier v5 (262K) | 38/120 (31.7%) | 38/120 (31.7%) | — | 69.5 px | 237 / 246 ms | 9.98 GB |
+| 524K V5 single | 51/120 (42.5%) cached / 49 live | 41 / 39 | 35 | 51.6 px | 421 / 422 ms | 10.16 GB |
+| **524K 4-head ensemble** | **58/120 (48.3%)** | **50/120 (41.7%)** | **46/120 (38.3%)** | **29.6 px** | **431 / 457 ms** | **8.37 GB** |
 
-相对旧 v5：bbox **+20 题 / +16.7pp（1.53×）**，center≤24 **+12 题 / +10.0pp**，median error **−57%**，相对生成式最佳约 **7.25× bbox**。验证集（1,380 条）上最终 ensemble bbox **714/1380 (51.7%)**、center 568/1380 (41.2%)、strict 573/1380 (41.5%)、median 32.7px，相比最佳单 head val bbox +5.3pp / center +2.6pp / strict +3.5pp，确认提升不是只在 120 题测试集上偶然发生。
+Relative to the earlier v5, the ensemble gained **20 bbox hits or 16.7 percentage points (1.53×)** and **12 center hits within 24 px or 10.0 percentage points**. Median error fell **57%**. Bbox hits reached approximately **7.25×** the generative reference.
 
-局限与下一步：严格 bbox 38.3% / center 41.7% 距离生产可用仍有差距；多层特征缓存 70GB、训练与推理成本高；最优集成组合的选择仍有 120 题小测试集波动风险；下一步应继续做 vision encoder 原始 patch / 更高分辨率、两阶段 crop-zoom 复核、端到端 LoRA 微调 backbone，以及将 ensemble 接入真实 agent 点击执行与 L2 安全层回归。
+On the 1,380 validation examples, the final ensemble scored **714/1380 (51.7%)** bbox, 568/1380 (41.2%) center, and 573/1380 (41.5%) strict. Median error was 32.7 px. The original report records gains of 5.3, 2.6, and 3.5 percentage points respectively against the best single-head values for each metric. Improvements were also visible outside the 120-task test set.
+
+**Limitations and next steps.** Strict bbox at 38.3% and center accuracy at 41.7% remain below production needs. The multilayer feature cache occupies 70 GB. Training and inference remain expensive. Selection among ensembles can be sensitive to the small 120-task test set. Future experiments include raw vision encoder patches, higher resolution, two-stage crop and zoom, end-to-end LoRA on the backbone, and integration with agent click execution and L2 safety regression tests.

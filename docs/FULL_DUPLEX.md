@@ -1,5 +1,7 @@
 # Full-duplex inference architecture
 
+> Historical implementation notes. Endpoint and cache capabilities vary by adapter. See the [route inventory](ROUTES.md) for current support.
+
 Short answer: **the client↔gateway transport is full-duplex WebSocket, but most
 model backends are still request/streaming-SSE per turn.** The codebase now
 supports three distinct levels:

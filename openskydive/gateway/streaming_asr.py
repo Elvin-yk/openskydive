@@ -204,7 +204,7 @@ _APP_PHONETIC_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bwe\s*chat\b", re.I), "WeChat"),
     (re.compile(r"\bvs\s*code\b", re.I), "VSCode"),
     (re.compile(r"\bsub\s*lime(?:\s*text)?\b", re.I), "Sublime Text"),
-    # Common SenseVoice Chinese homophone slips for "停下来" / "停下" (tíng -> tīng/qǐng).
+    # Correct common SenseVoice homophone errors in Mandarin stop commands.
     (re.compile(r"[听请]下来"), "停下来"),
     (re.compile(r"(?:(?<=^)|(?<=[，,、\s])|(?<=[先快就再]))听下(?=$|[，,。.！!？?吧呀啊])"), "停下"),
 )
@@ -217,8 +217,7 @@ def _clean_transcript(text: str) -> str:
     stripped_punc = cleaned.strip("，,。.！!？?、~… \t\n").lower()
     if not stripped_punc or stripped_punc in _FILLER_ONLY_SET:
         return ""
-    # Single-letter ASCII utterances ("H.", "A.", "S.") or repeated-char echo hallucinations
-    # ("你你你你你", "啊啊啊") are mic/breath artifacts, never valid desktop commands.
+    # Filter single ASCII letters and repeated-character echoes commonly caused by breath noise.
     if len(stripped_punc) == 1 and stripped_punc.isascii() and stripped_punc.isalpha():
         return ""
     if _REPEATED_CHAR_HALLUCINATION_RE.match(stripped_punc):
@@ -285,11 +284,9 @@ def ensure_sensevoice_models(base_dir: Path | None = None) -> tuple[Path, Path, 
 class SenseVoiceVadSession:
     """Per-WebSocket Silero VAD + SenseVoice-Small (int8) session.
 
-    Uses adaptive silence endpointing:
-    - Idle mode (``agent_active=False``): 650 ms trailing silence so complete multi-word
-      commands (e.g. "打开 2048 游戏") are never chopped into fragments.
-    - Active mode (``agent_active=True``): 380 ms trailing silence for fast voice barge-in
-      and emergency stop ("停" / "停止").
+    When idle, wait for 650 ms of trailing silence to avoid splitting multi-word
+    commands such as "open the 2048 game". During a task, use 380 ms so users
+    can interrupt the agent or issue an emergency stop quickly.
     """
 
     _SEMANTIC_TERMINAL_RE = re.compile(r"[。！？!?]\s*$")

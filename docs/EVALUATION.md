@@ -1,0 +1,128 @@
+# Evaluation, training, and deployment evidence
+
+## Evidence levels
+
+| Level | Setup | Supported claims | Unsupported claims |
+| --- | --- | --- | --- |
+| E0 | Mocks, scripts, synthetic timing | Installation, flow, protocol, failure reproduction | Model capability or real user latency |
+| E1 | Real model with fixed images, audio replay, or supplied history | Component grounding, transcription, single-step timing | End-to-end task success |
+| E2 | Real model on virtual tasks with independent state assertions | Closed-loop virtual results, extra actions, stopping | Validation in real applications |
+| E3 | Real model on an isolated website or native test app | Actual effects on a specified app, version, and OS | General cross-platform support |
+| E4 | Real applications, sustained multi-user load, fault injection | Stable capacity and service quality under stated conditions | Guarantees for untested hardware or users |
+
+For published recordings, identify the evidence level, commit, system, hardware, app version, model and quantization, engine settings, permissions, speech source, scripts or human intervention, retries, and playback speed changes. Retain the original failure count and redacted reproduction instructions. Screenshots and animations cannot replace independent state checks. Publish only authorized material. [Historical assets](../assets/README.md) illustrate the earlier UI.
+
+## Local trials of turn-based inference (A)
+
+The [per-task record](../benchmarks/2026-12-16-architecture-a.json) covers uncommitted changes on top of upstream revision `b19c86d` and includes SHA-256 hashes of the measured source files. The client ran on Windows 11. SGLang served Qwen3-VL-4B-Instruct-FP8 under WSL2 on an RTX 4070 with 12 GB VRAM. Use the [quickstart](../QUICKSTART.md) to start the server.
+
+One client ran both paths sequentially against a 1280×800 virtual desktop in vision-only mode. L0, memory, and additional model review were off. Each task had a six-step limit. Timing excludes server startup. Each cell shows passes and median time to the first action.
+
+| Run order | Step gateway · Compact | Direct API · JSON Schema |
+| --- | --- | --- |
+| First six base tasks | 6/6, 370.5 ms | 6/6, 642 ms |
+| Four alternate apps, targets, and text values | 4/4, 412 ms | 4/4, 627.5 ms |
+| Repeat six base tasks | 6/6, 356.5 ms | 6/6, 622 ms |
+| After fixes and server restart, six base tasks | 6/6, 370.5 ms | 6/6, 625.5 ms |
+| After fixes, four alternate targets | 4/4, 421 ms | 4/4, 626.5 ms |
+
+**Interpretation.** Timing starts at virtual task submission and ends at the client's first `action` event. The individual records distinguish annotations from dispatched inputs. The gateway made the first request to the ready service, taking 1692 ms. The last two groups followed fixes to annotation cancellation, legacy batching, and emergency-stop audio cleanup. The first task after restart took 2779 ms. Each version has its own source hashes. Direct trials ran after gateway trials and used a different output format. This comparison cannot isolate transport effects. It excludes human speech, real application response, and rendering. All samples share one UI layout and establish only these E2 regressions.
+
+**Reproduction.** Run `python -m benchmarks.turn_smoke`. For the alternate targets, run `python -c "import asyncio,sys; from benchmarks.turn_smoke import main, VARIANTS; sys.exit(0 if asyncio.run(main(VARIANTS)) else 1)"`. The [verifier](../benchmarks/turn_smoke.py) reads virtual state after termination.
+
+- Opening an app requires one click followed by termination.
+- Selection requires two clicks followed by termination with the file intact.
+- Typing allows one input and requires exact text equality.
+- A single annotation must leave the app closed. The circle center must fall inside the icon, or the rectangle must have at least 0.5 intersection over union with it.
+- Confirmation requests, clarification questions, and errors count as failures.
+
+**Development failures.** Pixel JSON missed a target. Single-target requests repeatedly drew markers or reported empty completion. Compact emitted repeated spaces. The model entered Chinese text five times and requested high-risk clicks after selecting a file. The harness rejected both original confirmation requests. The last two cases passed after tightening single-entry and selection scope. Do not generalize these results to unrecognized wording, other languages, or arbitrary applications.
+
+**Synthetic speech.** Four 16 kHz mono utterances synthesized on Windows were tested with local SenseVoice. Streaming “Open Notes” opened Notes. The [Chinese command for scrolling down](../benchmarks/2026-12-16-architecture-a.json#L222) matched L0 without calling the vision model. The scroll effect was not verified. A Chinese annotation request sent for file transcription displayed one marker. The English “Open Files” became “Open Fi.” and led to two clicks followed by a question. That trial failed. Streaming wall time includes real-time replay. The file path measures upload and processing only. These timings are not directly comparable. No real microphone input was collected or audio published.
+
+**UI regressions.** The built settings page was checked for switching, saving, and reloading in 900×820 and 540×500 windows. HUD checks used headless Chromium, a virtual desktop daemon, synthetic Web Audio signals, simulated Electron events, and a transcription substitute. Closing the microphone manually populated the input. Emergency stop discarded a late transcript and a queued second utterance. Reopening worked. HTTP stop and switching to keyboard-only input released audio tracks. This test excludes system hotkeys, real devices, ASR accuracy, and real desktop focus.
+
+## Earlier records and controls
+
+The [CLI smoke run](../benchmarks/2026-12-16-virtual-cli.json) used runtime revision `b19c86d` to run `Open Notes` once with a real 4B model. It retains the command, negotiation, actions, receipts, and token counts with session IDs removed. Only the virtual application receipt is available. Exclude this run from E2 success rates because it lacks an independent state assertion.
+
+The [local diagnostic snapshot](../benchmarks/2026-12-16-4070.json) used `7057dfb`, before `b19c86d`. It contains redacted summaries and selected samples from that version. The setup used Windows and WSL2, RTX 4070 12 GB, SGLang, Qwen3-VL-4B-Instruct-FP8, a 4096-token context, up to two running requests, and a 1,048,576-pixel image limit. No real desktop was operated.
+
+| Level | Observation | Interpretation |
+| --- | --- | --- |
+| E0 | A scripted response saw a blue screen change to red during inference. The gateway received red but the in-memory executor still accepted the old click. | Regression case for frame identity, target changes, and dispatch boundaries. |
+| E1 | For [seven fixed OpenSky controls](https://github.com/saadkamal/opensky/blob/dd3f6e28a15141ea49fd544255ef09bbaa83e0ed/scripts/pointing.js), providing the target name directly to the grounder yielded 7/7, P50 437 ms. Generic Compact and JSON each scored 6/7 after Guide. All 14 raw outputs were clicks. | Compare read-only intent with final markers. Timing excludes real capture and rendering. |
+| E1 | Four synthetic English and Chinese scroll commands, 16 kHz PCM16, replayed at real speed 40 times. Direction matched 40/40. Idle English/Chinese P50 was 982/850 ms. Final decode took about 94/102 ms. | From the last 20 ms chunk with RMS > 380 to local command matching. Excludes microphone and screen feedback. |
+| E2 | Four configurations × five tasks. Final state matched in 17/20, with `done` in 13/20. All four selection runs proposed deletion, which was blocked. Each of three Compact configurations typed the Chinese phrase five times. | Regression cases. The same five tasks were repeated across configurations. |
+
+### Single-step inference and a shared GPU
+
+Use [bench_sglang_live.py](../training/bench_sglang_live.py) with the [VideoCUA samples](../training/data/videocua_sample/). Assign 32 records per round to clients in round-robin index order. Score 27 click targets using Euclidean distance ≤24 px from the demonstrated point and check action type separately. Each sample includes supplied history. Measure adapter inference from start to finish including failures. Use round wall time for throughput, the median for P50, and nearest rank for P95.
+
+**In this historical table, A and B label two server configurations.** Both used turn-based visual inference. They predate the current driver names.
+
+| Configuration | Clients | P50 / P95 (ms) | Total requests/s | Click hits |
+| --- | ---: | ---: | ---: | ---: |
+| A compact | 1 | 857 / 2574 | 0.75 | 14/27 |
+| A compact | 4 | 6659 / 9965 | 0.59 | 14/27 |
+| B compact | 1 | 483 / 770 | 1.86 | 14/27 |
+| B compact | 2 | 738 / 1311 | 2.48 | 14/27 |
+| B compact | 4 | 1403 / 2213 | 2.58 | 13/27 |
+| B compact repeat | 1 | 478 / 767 | 1.87 | 14/27 |
+| B JSON | 1 | 1241 / 3213 | 0.60 | 14/27, one additional parse failure |
+
+Configuration A ran after other workloads with static memory fraction 0.68 and an automatic KV budget of 10,208 tokens. B ran immediately after restart with fraction 0.63 and a 4,352-token total KV limit. Both disabled radix caching. Different initial loads and run order prevent isolating the effects of restart, memory, and caching. Start small-team experiments with configuration B. Throughput increased little between two and four clients. Open connections are a poor proxy for simultaneous active users.
+
+Start the server with configuration B from the [quickstart](../QUICKSTART.md), then run this single-client check. Warmup and percentile calculations may differ from earlier runs. Retain the raw samples for comparison.
+
+```bash
+python training/bench_sglang_live.py --data training/data/videocua_sample --base-url http://127.0.0.1:30000/v1 --model local-omni --format compact --coord-space norm1000 --kv-mode single --constrained on --max-records 32 --max-samples 32 --jpeg-quality 72 --tolerance-px 24 --bbox-margin 0 --out .openskydive/bench-4070.json
+```
+
+## Run records and proposed targets
+
+Record code and model versions, quantization, GPU and driver, engine version, input dimensions, system load, data fingerprint, concurrency, warmup, sample size, failures, aborts, and timing boundaries. Measure monotonic durations per machine. Correlate machines by request ID without subtracting unrelated clock readings.
+
+- **User experience.** Candidate targets for short English and Chinese commands are P50 ≤350 ms and P95 ≤600 ms from the final speech frame to the first correct change. Time previews, real input, application effects, and independent verification separately. For long commands measure mid-utterance response as described below. Use timing boundaries appropriate to the route.
+- **Inference.** Measure capture, encoding, queueing, visual encoding, prefill, first valid action, and dispatch separately. Run concurrency 1, 2, and 4 for at least 30 minutes each. Alternate configurations and reverse run order. Candidate adapter P95 thresholds are ≤1 second for one client and ≤1.5 seconds for two. Track VRAM, cache hits, queues, and timeouts throughout.
+- **Tasks.** Include failures, timeouts, and handoffs in the denominator. Report independently verified success, unverified outcomes, false completion, extra actions, out-of-scope proposals, blocks, and actual dispatches separately. Exclude human takeover from autonomous success. Require zero state-changing inputs on read-only tasks, stale dispatches, or inputs after cancellation in the fixed regression set.
+- **Comparisons.** Use [OpenSky](https://github.com/saadkamal/opensky/blob/main/docs/latency.md) for short-command and pointing methods, [Freefall](https://github.com/walidboulanouar/freefall/blob/main/BENCHMARKS.md) for scheduling clocks, and [Skydive](https://openai.com/zh-Hans-CN/index/meet-skydive/) for information-to-action time, task success, and completion time. Keep hardware and measurement endpoints separate. Mock results cannot rank real models.
+
+## Preset compatibility
+
+Run `python -m pytest tests/test_gateway_voice_inputs.py tests/test_qwen_stream.py` and `node --experimental-strip-types desktop/tests/voice-input.test.mjs`. Local service substitutes and virtual desktops provide E0 evidence here. Check preset expansion and reload, independent and gateway ASR, vision-only models without audio support, native WebSocket receipt, cross-task cleanup, and rejection. Simulated completion events do not demonstrate correct model behavior.
+
+Test each preset separately. For image and text APIs record recognition, capture, first request, correct effect, and call count per task. For Realtime also record connection time, initial buffering, first response, and input after interruption. Services without model clocks can be evaluated by observable behavior. Claims of native incremental model input need the engine evidence below. Keep recordings, frames, goals, and permissions consistent. Report media bytes and actual charges per endpoint.
+
+## Native speech validation and training
+
+**E0 counterexample.** Run `python -m pytest tests/test_gateway_local_realtime.py -k next_turn_for_audio` to reproduce the [legacy HTTP adapter behavior](../tests/test_gateway_local_realtime.py). After five 20 ms PCM chunks, the mock endpoint has received no request. The first request contains 100 ms of audio. Three chunks received during generation enter only the second turn's 60 ms WAV. These times measure audio duration. They do not measure inference latency.
+
+**Hypothesis.** A fast model consuming incremental audio with synchronized screen frames can locate the correct target early and withdraw it promptly after a correction. Release inputs at their original pace. Feed only the audio prefix, frames, and transcript available at each instant. Never expose the expected answer to the model. Compare whole-utterance ASR + 4B, incremental ASR + 4B precomputation, and a native audiovisual model. Where possible, test the same native model with a complete clip to separate model differences from incremental scheduling.
+
+| Question | Method and acceptance |
+| --- | --- |
+| How far has the model heard? | Use an utterance spanning multiple model steps. Log packet receipt, encoding completion, sample position included in decoder context, candidate emission, and frame used. The same context must advance at least twice before end-of-speech without repeatedly replaying the whole prefix. Without engine evidence, report progress as unknown. |
+| Does the candidate depend on speech? | Hold the screen and prefix “please circle” fixed. Vary “the leftmost” and “the rightmost,” then append the same natural continuation. Include silence as a control. The model must avoid premature side selection and preview the correct side before the continuation ends. Disable transcripts and shortcuts. |
+| Do both screen and speech matter? | Keep speech fixed and vary the frame at “this,” or move the object afterward. Separate the original referent from its current actionable location. Pause on disappearance or unresolved ambiguity. Never reuse stale coordinates. |
+| Do interruptions and corrections work? | Inject “wait,” “use the right one,” missing audio chunks, delayed proposals, screen changes, and reconnects. Time from interruption onset to local freeze, preview withdrawal, and new target. Require zero stale actions, duplicate inputs, and read-only mutations. Test early dispatch only on virtual tasks with independent assertions. |
+
+**Statistics.** Independently label the earliest point of sufficient information for each subcommand without seeing model output. Report P50/P95 from that point to first correct preview, client dispatch, and first correct visible effect. Also report correct pre-endpoint previews, premature errors, successful corrections, missed and false stops, timeouts, and missing data. Retain negative offsets relative to the last speech frame. Exclude preview-only runs from action success rates. Measure model step size, encoder lookahead, backlog, tokens added per second, KV usage, and peak VRAM. Keep changes experimental if latency improves by sacrificing quality or increasing accidental input or missed stops.
+
+**Training examples from M1.** The [existing builder](../training/omni_common.py) assembles a screenshot, optional audio clip, and one answer per record. Sample several cutoffs from the same trajectory. At each cutoff expose only the available audio prefix, frames, and known action results. Supervise listening, candidate generation, withdrawal, one-step proposals, and handoff. The first three are internal states and require no action protocol changes. Keep all branches sharing a prefix in the same split to avoid leakage. Replay with production chunking and lookahead. Compare untuned, whole-clip, and time-specific supervision. If the audio encoder needs a full utterance to stabilize, address encoding and cache boundaries first. Training only final actions cannot validate streaming.
+
+## Training and capacity decisions
+
+The [earlier training script](../training/train_lora.py) targets Qwen2.5-Omni. Recovery training improved [strictly isolated virtual episodes](V3_EXPERIMENTS.md) from 1/24 to 14/24, but the same model scored 0/27 on VideoCUA clicks. A separate grounding head's [46/120 strict box hits](../training/results/v3_grounding_head_524_ensemble_live.json) cannot be attributed to the 4B baseline. Reuse eligible data and code. Revalidate weights, processors, and coordinate contracts for each base.
+
+1. Define verifiable tasks in 2–3 frequently used applications. Split training and blind tests by app, template, trajectory, and user. Deduplicate similar screenshots. Record source, authorization, coordinate transforms, and failure causes. Never train on sessions without consent.
+2. Compare the original model, controller-only changes, stopping and recovery SFT, hard grounding cases, and regression after merging and quantization. Start experiments with 5,000–10,000 records and 15%–20% handoff samples. Measure handoff precision, missed handoffs, and unnecessary handoffs on routine tasks before setting the ratio. Start GRPO only when rewards reliably reflect real state.
+3. The proposed 256 visual tokens, 200–300 ms per step, and 85% autonomous completion remain hypotheses. [Resolution experiments](../training/results/sglang_qwen3vl_benchmark_summary.json) found small-control losses at low pixel counts. Compare full images, dynamic crops, and low-resolution previews. Verify the exact weights, dependencies, and data licenses for each model. The repository license does not cover those materials.
+4. Team service requires authentication, session isolation, sticky routing, replacement of outdated frames, cancellation priority, and per-user queue budgets. Size capacity by active duty cycle. Hosted MoE, dedicated GPUs, and separate models are experiments. Avoid GPU count, pricing, or margin commitments without comparable load curves, rental quotes, and measured usage.
+
+```text
+Required GPUs = ceil(peak concurrent active sessions / measured sessions per GPU meeting latency and quality targets) + spare GPUs
+Monthly cost per user = (GPU fees + gateway and bandwidth + operations and storage + planner and transcription calls) / monthly paying users
+```
+
+For each cost, record currency, region, billing period, and source. Estimate peak, average, and low utilization separately. Leave unknown values blank.

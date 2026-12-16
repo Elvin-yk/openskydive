@@ -1,307 +1,168 @@
-# OpenSkydive architecture
+# Architecture v1 — one desktop controller, two inference drivers
 
-OpenSkydive is a single Python package that exposes an open-source, real-time
-computer-use agent through a local web console, REST/WebSocket API and CLI. It
-runs against a **real desktop** (Windows first-class; macOS/Linux best-effort)
-or a deterministic **virtual demo desktop** that requires no permissions and no
-API key.
+**A. Turn-based inference** is the current implementation. The direct API and step gateway share one task loop. **B. Continuous sessions** target native audiovisual streaming. The existing Realtime implementation still starts a session per task. Desktop settings let users choose a driver, preset, connection, and input on one page. See the [capability matrix](ROUTES.md) and [decisions D008–D016](DECISIONS.md).
 
-```
-┌──────────────────────────── Web console (web/index.html, app.js, styles.css) ───────────────────────────┐
-│  command box · mic / PCM16 stream · live screen (WS JPEG) · canvas annotations · approval modal ·       │
-│  activity timeline · settings / memory · sessions history · usage bar                                   │
-└───────────────▲───────────────────────────────────────────────────────────────┬─────────────────────────┘
-                │ WebSocket JSON (snapshot, frame, event, settings, memories)   │ WS JSON commands + binary PCM16
-                ▼                                                               ▼
-┌───────────────────────────────────────────── server.py (aiohttp) ───────────────────────────────────────┐
-│  REST /api/*  ·  WS /ws hub (per-client queues, frame loop @ fps)  ·  static web/  ·  Esc×2 watcher      │
-└───────────────────────────────────────────────┬─────────────────────────────────────────────────────────┘
-                                                │ engine events (wrapped {type:"event", event})
-                                                ▼
-┌───────────────────────────────────────────── agent.py (AgentEngine) ───────────────────────────────────┐
-│  session loop: capture frame → PlanContext → streaming provider → incremental JSON action parser →      │
-│  TwoTierSafety.assess() → confirm / execute / ask / done → events + SQLite audit log                    │
-│  stop (user / Esc×2 / budget) · pause on mouse takeover · mid-task guidance · memory capture            │
-└───────────────┬───────────────────────────────────────────┬──────────────────────────────────┬─────────┘
-                ▼                                           ▼                                  ▼
-┌──── providers/ ─────────────┐            ┌──── backends/ ─────────────┐            ┌──── store.py ──────┐
-│ OpenAI-compatible (SSE)     │            │ Runtime interface          │            │ SQLite (WAL-ish)   │
-│ Anthropic Messages (SSE)    │            │  VirtualRuntime ──► Virtual│            │ sessions, events,  │
-│ Google Gemini (SSE)         │            │   Desktop (Pillow 1280x800)│            │ memories, usage   │
-│ MockProvider (scripted)     │            │  RealRuntime (Win32, mss,  │            └────────────────────┘
-│ factory.py                  │            │   Tk overlay, esc watcher) │
-└─────────────────────────────┘            │  base.py (ActionResult)    │
-                                           └────────────────────────────┘
-```
+## 1. How the model consumes input
 
-## Components
-
-### Core state and configuration (`openskydive/config.py`, `store.py`)
-- `Settings` holds provider/model/base URL/API key (or env var), safety policy,
-  reasoning monitor mode, FPS, max steps, step delay, cursor speed, annotation
-  TTL, takeover guard, custom instructions, memory toggle, stream-actions toggle,
-  temporal-context toggle, local token budget. Stored in `~/.openskydive/config.json` (mode 0600); API
-  keys are never returned to the browser (`public_dict()` masks them).
-- `Store` persists sessions, structured events, memories and token usage in
-  `~/.openskydive/openskydive.db`. **No screen frames or audio are written to
-  disk** — only the JSON event audit trail is stored.
-
-### Actions (`openskydive/actions.py`)
-One JSON object per model turn:
-`{"thought": "...", "message": "...", "action": {...}}` with action types:
-
-| Type | Fields | Notes |
+| | A. Turn-based inference | B. Continuous sessions |
 | --- | --- | --- |
-| `click` / `double_click` / `right_click` | `x`, `y`, `label?` | coordinates in screen pixels, clamped to bounds |
-| `move` | `x`, `y` | cursor interpolation respects `cursor_speed` |
-| `drag` | `x`, `y`, `to_x`, `to_y` | |
-| `scroll` | `amount`, `x?`, `y?` | positive = down |
-| `type` | `text` | Unicode |
-| `key` | `keys` | `+`-separated chord, e.g. `ctrl+shift+s` |
-| `wait` | `duration_ms` | interruptible sleep |
-| `annotate` | `shape` (`circle\|arrow\|rect\|highlight\|text`), `x`, `y`, `to_x?`, `to_y?`, `text?`, `ttl_ms?` | overlay + console canvas |
-| `ask` | `text` | pauses until user replies |
-| `done` | `text?` | completes the session |
-| `noop` | `text?` | records an observation without an action |
+| Inference trigger | Once an instruction or clip is ready, the controller requests a turn for the current observation. | The target is to update one model session with audio and frames before the utterance ends. |
+| Speech | Final transcripts and keyboard input share a text path. A step gateway can also receive an explicitly selected whole clip. | The desktop sends raw audio to the native gateway and bypasses A's transcription endpoint. |
+| Shortcuts | L0 handles matching text. Other instructions go to the model. | Keyboard shortcuts remain available. L0 does not infer commands from raw PCM. |
+| Frames | Capture on demand and observe again after acting. Parse complete proposals as output arrives. | The design associates frames, audio, responses, and cancellation with capture time. |
+| Status | Direct and step paths support independent transcription. Step also covers gateway ASR and capability checks for recorded audio. | Experimental. Initial audio is buffered. Incremental understanding remains unverified. |
 
-The parser tolerates fenced JSON, prose around the object, stringified numbers,
-trailing commas and common aliases (`doubleclick`, `finish`, `press`, ...).
-It also accepts VLA-style **action chunks**
-`{"thought": "...", "message": "", "actions": [{...}, {...}]}`: `parse_plans()`
-expands them into sequential actions and the engine safety-checks/executes each
-one in order (a `done`/denial in the batch stops the remaining actions).
-
-### Streaming model loop (`agent.py`, `providers/`)
-- `Provider.stream_raw(ctx)` is an async generator of text chunks.
-- The engine runs the stream in a producer task and **incrementally scans for
-  complete top-level JSON objects**. Each parsed action is safety-checked and
-  executed while the model is still generating the rest of its output (when
-  `stream_actions` is enabled). Multiple JSON objects—or a single batched
-  `{"actions": [...]}` chunk—can be chained per model turn; a
-  `done`/denied/`ask` stops consuming the remaining stream.
-- `providers/realtime.py` provides experimental duplex sessions
-  (`GeminiLiveSession`, `OpenAIRealtimeSession`) that accept PCM16 audio and
-  JPEG screen frames and emit `text_delta` / `turn_complete` / `interrupted`
-  events. The web console already forwards raw microphone PCM16 frames over WS
-  to `engine.realtime.send_audio` when a session is attached.
-- Provider adapters:
-  - `OpenAICompatProvider` — `/chat/completions`, SSE, vision image data URLs,
-    automatic retry without `stream_options` for servers that reject it,
-    `complete_text()` for the safety monitor.
-  - `AnthropicProvider` — `/v1/messages`, SSE, image blocks.
-  - `GeminiProvider` — `streamGenerateContent?alt=sse`, inline image data.
-  - `MockProvider` — deterministic reactive planner for the virtual demo
-    desktop (no API key, no network).
-- Every model turn receives the current screen frame (plus the previous frame
-  as a second image when `temporal_context` is enabled), a compact history of
-  previous actions/results, user corrections, custom instructions and saved
-  memories. `PlanContext.prev_screen` carries the previous observation and all
-  three vision adapters attach it before the current frame.
-
-### Two-tier safety (`safety.py`, `monitor.py`)
-- **Tier 1** (`SafetyPolicy`): fast deterministic classification of every action
-  using the planner's `label`, the backend's description of what sits under the
-  cursor (`VirtualDesktop.describe_point`), the active window title (real
-  desktop sensitive-app detection) and typed-command patterns.
-- **Tier 2** (`TwoTierSafety`): when tier 1 flags `confirm`/`block` and a monitor
-  provider is configured (`monitor=auto`), a text-only reasoning model reviews
-  the action in task context. Tier 2 may **escalate** (allow→confirm, confirm→block)
-  but can never relax a tier-1 decision; failures fail safe to the tier-1 verdict.
-- Confirmation pauses the engine with a `confirm_request` event and an approval
-  modal in the console; denial becomes an observation for the next model turn.
-- See [SAFETY.md](SAFETY.md) for the full model.
-
-### Runtime backends (`backends/`)
-- `base.Runtime` interface: `size`, `capture()`, `execute(action)`,
-  `describe_point(x, y)`, `metadata()`, `clear_annotations()`, `close()`.
-- `VirtualRuntime` wraps `VirtualDesktop`: a 1280×800 Pillow-rendered desktop
-  with Notes, Files, Messages and Photos apps, desktop/taskbar icons, click
-  hit-testing, focus/selection/draft state, typed text, sensitive send/delete
-  targets, and TTL annotations. Used by the demo, tests, benchmark and dataset
-  generator; the omni evaluation script drives `VirtualDesktop` directly.
-- `RealRuntime`:
-  - **Windows**: per-monitor DPI awareness, `mss` capture (Pillow `ImageGrab`
-    fallback), `SendInput` mouse/keyboard (Unicode text, chords, wheel, drag),
-    cursor interpolation by `cursor_speed`, click-through Tk layered overlay,
-    global double-Esc watcher thread, active-window title in `metadata()`.
-  - **macOS**: `screencapture` + `cliclick` / `osascript` (Accessibility and
-    Screen Recording permissions required), Tk semi-transparent overlay.
-  - **Linux**: `grim`/`gnome-screenshot`/`scrot`/`import` + `xdotool`.
-  - `runtime_capabilities()` powers `openskydive doctor`.
-
-### Streaming Video-to-Action front-end (`streaming.py`)
-
-```
-Desktop Capture (1-30 fps in server.frame_loop)
-   -> ScreenDiffDetector: 64x40 grayscale signature, 16x10 tile diff,
-      connected local-change regions, keyframe policy (first / large / periodic),
-      UI state machine (initial -> changing -> settling -> ready)
-   -> FastUICheckHook slot (0.5-1B fast model: "is UI changed / button usable /
-      page ready?"); heuristic stays the always-on fallback, hook errors ignored
-   -> streaming vision-action policy (4-11B omni-VLA via providers/agent)
-   -> action validation & scheduling (TwoTierSafety + AgentEngine) -> Mouse/Keyboard
+```mermaid
+flowchart TB
+  UI["Desktop settings, HUD, web console or CLI"] --> Plan["Resolve connection and audio destination"]
+  Plan --> A["A. Turn-based inference"]
+  Plan -.-> B["B. Continuous sessions · experimental"]
+  A --> Text["Keyboard or final transcript"]
+  A --> Clip["Explicit whole clip"]
+  Text --> Command{"Allowed local command?"}
+  Command -->|Yes| Proposal["One proposal"]
+  Command -->|No| Frame["Observe and bind the instruction revision"]
+  Clip --> Frame
+  Frame -->|Direct text and image| HTTP["Vision API"]
+  Frame -->|Gateway| Step["Step gateway and model adapter"]
+  HTTP --> Proposal
+  Step --> Proposal
+  B -.-> Proposal
+  Proposal --> Gate["Check scope, permissions, confirmation, takeover and target"]
+  Gate -->|Read only| Preview["Annotate or answer"]
+  Gate -->|Allowed| Runtime["Dispatch once through the platform runtime"]
+  Gate -->|Rejected or interrupted| Stop["Stop, ask or observe again"]
+  Runtime -->|Next turn in A| Frame
+  UI -->|Correction or stop| Gate
 ```
 
-- `ScreenDiffDetector.analyze(image)` classifies each frame as `initial`,
-  `changing` (local regions or ≥6% pixels), `settling`, or `ready` (stable for
-  N frames) and marks keyframes cheaply without a model.
-- `StreamingVideoMonitor` keeps a bounded in-memory ring of the last 3 keyframes
-  (never written to disk) and exposes `snapshot()` / `recent_keyframe_images()`.
-- `watcher_decision(probs)` implements the NightWatch-style fast-watcher policy:
-  it maps question-bank probabilities (`settled`, `still_changing`, `loading`,
-  `dialog`, `error`, `unexpected`, `target_present`, `target_changed`, …) to
-  `wait` / `continue` / `cancel` with intervention `wait` / `wake` / `interrupt`
-  / `void`. `FastUICheckHook` may return `{"watcher": probs}` alongside
-  `ui_ready`; the derived decision is stored in `FrameAnalysis.decision` and
-  surfaced in `/api/status` and frame payloads. See
-  [DATASETS_AND_MODELS.md](DATASETS_AND_MODELS.md) for the dataset/model catalog.
-- Wired into `server.frame_loop`: every captured frame updates the monitor, an
-  optional `ctx.fast_ui_hook(prev_keyframe, image, analysis)` can refine the UI
-  verdict, and `streaming` metadata is included in both `/api/status` and every
-  WS `frame` payload (`seq`, `changed`, `keyframe`, `changed_fraction`,
-  `regions`, `mean_delta`, `stable_frames`, `ui_ready`, `ui_state`, `reason`).
-  Diffing takes ~1–3 ms/frame on a 1280×800 virtual frame (`perf.diff_ms`).
+Choose the model, engine, hosting location, speech recognizer, input protocol, action encoding, cache strategy, and observation permissions independently. The same Qwen-VL model can run directly or behind a gateway. vLLM, SGLang, Whisper, and tool calls all use the shared execution loop. The fast model proposes one step. An optional slower planner may decompose goals. For now, the controller returns ambiguous tasks to the user. Automated planning is part of [milestone M3](ROADMAP.md).
 
-### Three-tier routing and compact actions (`tiers.py`, `compact.py`)
+## 2. Turn-based implementation
 
+| Stage | Implementation | Responsibility |
+| --- | --- | --- |
+| 1. Configure | [Settings](../desktop/src/settings/SettingsApp.tsx), [connection form](../desktop/src/settings/ConnectionForm.tsx), [presets](../desktop/src/shared/connection.ts) | Switch drafts without connecting or saving. Submit only active modules and show the first recipient and optional review endpoint. |
+| 2. Resolve | [Settings model](../openskydive/config.py), [routing](../openskydive/routing.py), [daemon](../openskydive/server.py), [CLI](../openskydive/cli.py) | Derive `ConnectionPlan` from effective fields without storing driver or preset names. Reject route and permission changes during a task. Use `connection_revision` to reject stale forms and misdirected recordings. |
+| 3. Read input | [HUD](../desktop/src/hud/HudApp.tsx), [client](../desktop/src/shared/client.ts), [ASR](../openskydive/gateway/stt.py) | Choose one recipient per recording. Keep voice provenance separate from raw audio. Partial text cannot trigger ordinary actions. Never redirect failed input to another service. |
+| 4. Manage the task | [AgentEngine](../openskydive/agent.py), [task scope](../openskydive/client/scope.py), [local commands](../openskydive/local_commands.py) | Own revisions, budgets, cancellation, and a single action sequence. Check L0 actions centrally. Enforce read-only targeting and single-entry limits on the client. |
+| 5. Observe and request | [Turn and GatewayTurns](../openskydive/client/turns.py), [PlanContext](../openskydive/providers/base.py), [GatewayClient](../openskydive/client/gateway_client.py) | `_run_turns` controls capture, observation, and scheduling. Direct calls use a provider. Gateway calls send the selected frame and request. Window identity and dispatch flags stay on the client. |
+| 6. Decode | [Providers](../openskydive/providers/), [registry](../openskydive/gateway/adapters.py), [gateway](../openskydive/gateway/server.py) | Convert tools, JSON, and Compact to canonical proposals. The server selects a supported model and decoder. It cannot approve input. |
+| 7. Execute and report | [Grounding](../openskydive/grounding.py), [policy](../openskydive/safety.py), [review](../openskydive/monitor.py), [runtimes](../openskydive/backends/) | `_handle_plan` checks scope, risk, takeover, and target before executing, rejecting, or asking. `action.result` records dispatch. |
+| 8. Evaluate | [Store](../openskydive/store.py), [optional recorder](../openskydive/client/recorder.py), [virtual desktop verifier](../benchmarks/turn_smoke.py) | Separate receipts, termination, and verification. Hide expected answers and checks from the model. Runtime code has no training-directory dependency. |
+
+### A single turn
+
+1. Establish the task scope. Text may match L0. If a macro partially executes and fails, stop instead of repeating the sequence through a model. Send whole clips only to audio-capable step gateways. Without text the client cannot infer read-only intent from wording. Select Guide before speaking if you need annotations only.
+2. Bind the observation to the current `revision`, image, screen size, window, and history. In `vision_only` mode, disable L0, native launchers, and control assistance. Keep internal runtime state out of the decision path. Discard frames captured across a correction. Store the actual gateway frame sequence or direct local sequence in `obs_seq`.
+3. For the new presets, dispatch at most one state-changing model action per observation. Observe again before another input. Stop, corrections, and takeover invalidate old proposals and pending confirmations. On real desktops, recheck the window and size. After human approval, also check the pointer target region. These checks cannot detect every scene change.
+4. For an explicit single-target annotation, display one marker or ask for clarification. Empty completion is an error. Location questions can still receive text answers. For selection-only tasks, block recognized deletion and external-send risks. After dispatching a recognized single text entry, allow only review, clarification, or termination. See [safety limits](SAFETY.md).
+5. Normal termination still reports `verification=unknown`. The test process can check final state independently. General application verification, automatic handoff, and cross-platform control readback remain open.
+
+### Invalidation and identity
+
+- The daemon's `connection_revision` protects settings and audio destinations. A route change stops existing capture. Requests issued for an old endpoint cannot use a new one.
+- Emergency stop invalidates pending speech separately. The HUD cancels requests and clears its queue. The daemon uses an in-memory `voice_generation` to reject incomplete uploads and late transcripts. All connected interfaces receive the stop. Reopening the microphone does not replay old input.
+- Task `revision` invalidates responses after a correction. Observation `obs_seq` identifies the frame for a model request. Check these independently.
+- Gateway `turn_id` and `action_id` support cancellation and deduplication. They cannot establish whether an application changed.
+
+## 3. Continuous sessions — design and gaps
+
+This section describes **planned behavior**. Current Realtime adapters can exchange some media but still require a nonempty task and `turn.request`. File transcription, streaming ASR, and whole-clip Omni input in A work independently of these changes.
+
+The session owns continuous perception. The task defines permitted effects. Only authorized and supported media can reach a model. Turn-based backends can wait for a complete task before connecting. Native backends may process media earlier. No desktop operation is authorized before a goal exists.
+
+### From microphone activation to dispatch
+
+1. **Open a session.** Prewarming requires no capture. Once the user enables input and authorizes the endpoint and media, the client may open a session before a task exists. Track source (`keyboard` or `speech`) separately from payload (`text` or `pcm`). Upload only negotiated media. On close, permission revocation, or disconnect, stop sending and clear transient media and context. Reconnect with a new session.
+2. **Align audio and screen.** Timestamp capture with the client's monotonic clock. Append PCM by sample sequence, deduplicate chunks, and pause affected proposals on gaps. If recovery fails, ask the user to repeat. Sample frames on changes, voice activity, and heartbeats. Coalesce ordinary pending frames and retain a bounded history to resolve references such as “this.” If the corresponding frame is missing, ask before selecting a control that appeared later.
+3. **Schedule by capability.** File ASR sends one request at the end of speech. Streaming ASR may use a stable prefix for reversible targeting. Discard it if the final text, revision, or frame disagrees. Native services accept audio and return candidates through session events. None of these paths requires continuously posting the screen to an HTTP endpoint.
+4. **Preview before committing.** Continue listening when evidence is incomplete. Candidates may be updated or withdrawn. Limit them to precomputation and previews that leave application state unchanged. Initially, real input waits for a complete instruction. Before allowing mid-speech execution, verify in a virtual desktop that a subcommand is complete, explicitly authorized, and free of pending corrections. Only that step enters the shared checks. High-risk actions require separate approval. Model output, partial transcripts, and silence cannot grant it.
+5. **Prioritize interruptions.** If new speech begins with an action pending, freeze local dispatch immediately, without waiting for the network or transcript. Corrections, stop, and takeover invalidate the previous `revision`, confirmations, and queued actions. Cancel model requests and reject late results. Check the effect of any action already sent. Receiving another chunk of continuous speech alone does not change the instruction revision.
+
+For “the file on the left… actually the one on the right, circle it,” the first phrase permits locating candidates. It leaves the intended effect unresolved. The correction withdraws the left preview. “Circle it” allows an annotation only. The client can start locating targets before the utterance ends without clicking anything.
+
+### Gateway scheduling
+
+[AdapterSession](../openskydive/gateway/adapters.py) currently exposes events through `infer(TurnRequest)`. Keep this interface for turn-based APIs, cancel requests on the client, and discard late results. The following changes apply to persistent sessions.
+
+| Trigger | Planned response |
+| --- | --- |
+| Audio or frame arrives | `push_audio` and `push_frame` validate input and enqueue it with bounded capacity. Keep the WebSocket receiver independent of GPU work. Under load, coalesce ordinary frames first and report audio overflow as an explicit gap. |
+| Model is ready for another chunk | One scheduler per session updates model context in order and prioritizes cancellation. Report consumption progress, previews, and withdrawals even without a `TurnRequest`. Legacy turn adapters retain `infer`. |
+| Client establishes or revises a goal | Bind revision and scope. Reuse valid model state in the same session. Only a one-step proposal for the current goal can reach action checks. Avoid starting another inference request that consumes the same audio twice. |
+
+### Capability evidence
+
+The HUD uses `/ws` and `/ws/audio`. The daemon communicates with the gateway through [gateway.v1](../openskydive/protocol/gateway_v1.py) and [vision.v1](../openskydive/protocol/vision_v1.py). Test whole-clip input, incremental audio prefill, pre-endpoint candidate generation, and interruption cancellation separately inside the adapter. Legacy `audio=true`, `realtime`, or SSE output cannot prove those capabilities. Negotiate extensions or a new version before introducing new semantics across processes. Never invent a task to start capture on a legacy endpoint.
+
+Bind HTTP proposals to the image and text revision at request time. Correlate Realtime responses by response ID or tool-call ID. Cancel after interruptions, discard late events, and pause if attribution is unclear. If the service hides model consumption progress, report it as unknown and measure observable interaction only.
+
+For self-hosted experiments, log gateway receipt, audio encoding completion, and the last sample and frame the fast model actually consumed. Alternate incremental prefill with short decoding steps at the model's processing cadence. Never attribute new input to an older result. Isolate caches by tenant, session, model, and revision. Compare bounded context against recomputation under the [evaluation protocol](EVALUATION.md).
+
+Frame metadata retains device, window, layout, dimensions, viewport, coordinate transform, and focus. In `vision_only` mode, hidden state is available only to local permission checks. Withhold window titles, controls, simulator answers, and internal execution details from the model.
+
+## 4. Planning and handoff
+
+These are **proposed internal contracts**. Published v1/v2 messages remain unchanged. A `Goal` defines verifiable success and allowed actions. The client can build simple goals such as “Open Notes” locally and request decomposition for ambiguous or cross-application work. The coordinator owns control and allows at most one pending input.
+
+```text
+Goal       (revision, goal_id, task, allowed_actions, success_condition, step_budget)
+AudioChunk (session_id, first_sample, end_sample_exclusive, sample_rate, captured_at, pcm)
+Observation(session_id, frame_seq, captured_at, transform_id, frame)
+Evidence   (session_id, revision, observed_seq, request_id, audio_end_exclusive?, transcript_version?)
+IntentCandidate(evidence, requested_effect, target)
+Preview    (evidence, target)
+Proposal   (evidence, goal_id, action_id, action, expected_effect)
+Escalation (revision, goal_id, observed_seq, reason, redacted_evidence, remaining_budget)
+Plan       (revision, goal_id, based_on_seq, next_goal, expires_at)
+Verification = satisfied | progress | unchanged | contradicted | unknown
 ```
-L1  fast gate (always on):  tile diff + keyframes + UI-ready + watcher
-                            wait / continue / cancel (millisecond cost)
-L2  local light-thinking action policy (<=500 ms target):
-                            Qwen2.5-Omni LoRA compact-DSL output, served via
-                            local OpenAI-compatible endpoint
-L3  external large model:   OpenAI-compatible / Anthropic / Gemini provider,
-                            used on complexity, long horizon, failure, timeout
+
+A native fast model may produce an `IntentCandidate` such as “mark the file on the right” without a transcript. The client intersects that intent with the authorized scope and asks for clarification or confirmation when needed. Only the client can create a `Goal`. A `Preview` can precede the goal but cannot turn directly into an action.
+
+1. Bind each `Proposal` to its evidence. Self-hosted audio can include sample positions, hosted services have request IDs, and transcripts have versions. Check scope, pending speech, and the latest frame. “Point it out” permits only annotation, an answer, a question, or termination. “Select the file” ends with the file selected and excludes deletion.
+2. The fast model proposes one action or hands off. Stop the queue on ambiguous targets, unexpected dialogs, foreground changes, corrections, ineffective repeats, or exhausted budgets. If a fresh observation can resolve stale evidence, discard the proposal and limit local retries.
+3. Pause on uncertainty. If planning is authorized, send the planner only the goal, recent action results, and minimum necessary evidence. Default to redacted text. Images require separate authorization. The planner may return the next subgoal or a clarification. It cannot issue an executable coordinate sequence. Continue observing while waiting without writing.
+4. Recheck goal revision, observation conditions, permission, deadline, and remaining budget when a plan arrives. Discard stale plans. Return control to the user on missing authorization, timeout, network loss, exhausted handoffs, or invalid plans. Cancellation must stop pending work in both models.
+5. Use `ask` and a local pause for initial handoffs. Translate the training label `<ESCALATE>` to an internal event at the adapter. Do not send it as a new `actions.v2` action to legacy clients. New gateway semantics require capability negotiation and compatibility tests.
+
+## 5. Actions, controls, and execution
+
+[actions.v2](../openskydive/protocol/actions_v2.py) defines gateway actions. A model may emit a constrained Compact line such as `click 412 830 Save`. Direct providers parse JSON and tool calls at their boundary. The gateway sends canonical actions. The fast model need not generate a long explanation. An internal proposal records the frame actually used, even if a newer frame exists when the reply arrives.
+
+| Coordinate domain | Range and conversion |
+| --- | --- |
+| Model | Qwen3-VL conventionally uses integers 0–1000. Other models declare pixel or normalized coordinates. Undo ROI offsets, scaling, and padding first. |
+| Gateway action | `norm1000` accepts integers 0–999. Convert a model endpoint of 1000 to 999. Reject 1000 on the wire. |
+| Device | The client maps pixels with `round(n × (extent − 1) / 999)`. The platform handles scaling, monitor origins, and physical coordinates. Observe again when a transform expires. |
+
+**Planned accessibility interface.** In assisted mode, read temporary IDs, roles, redacted names, bounds, availability, and supported operations for visible controls in authorized windows. Try a unique match in the current window, then visual grounding or a detailed regional check. Ask if duplicate labels remain ambiguous. Resolve the window and control again before invoking a native Invoke, Select, or Toggle operation. If a call times out with unknown effect, verify before attempting a coordinate click. Vision-only mode skips native targeting and operations.
+
+| Platform | Available | Gaps and failure handling |
+| --- | --- | --- |
+| Windows | Win32 input, optional UIA reads and grounding, physical mouse takeover | Refresh cached control identity, add native selection and readback, and verify multi-monitor DPI. Report missing dependencies. |
+| macOS | Capture and external input tools | Verify AX permission, controls, state, focus, and takeover. Provide guidance when permission is missing. |
+| Linux | X11 tool path and some capture tools | Test X11 and Wayland independently. Handle AT-SPI, portal permissions, and session revocation separately. Capture permission does not grant input permission. |
+
+## 6. Target state machine and success criteria
+
+This is an M3 acceptance target. The current runtime has no general cross-application outcome verifier.
+
+```text
+Receive → Observe → Goal already satisfied? → Yes → Finish
+                       ↓ No
+             Locate or propose one step → Check permission → Confirm if needed
+                       ↓ Uncertain                            ↓
+                Pause and hand off                   Recheck target → Act once
+                       ↑                                             ↓
+             Missing or conflicting evidence ← Observe and verify → Continue on progress
+
+Stop or takeover in any nonterminal state → Invalidate unsent actions and cancel requests
 ```
 
-- `TierPolicy` scores task complexity (length, multi-step/tool keywords EN+ZH)
-  and routes `auto` steps to L2 when short/simple or L3 when complex, beyond
-  `l2_max_steps` (12), or after repeated L2 failures. Explicit modes: `L1`
-  (local L2 only, no escalation), `L2` (L2 with L3 failure fallback), `L3`
-  (external only).
-- `TieredProvider` wraps L2 + L3 behind the `Provider` interface: L2's first
-  token must arrive within `tier_latency_budget_ms` (default 500 ms); timeout,
-  empty stream or error before the first chunk falls back to L3; L2 streaming
-  then completes normally; `complete_text` (safety monitor) uses L3. Settings:
-  `tier_mode`, `tier_latency_budget_ms`, `l2_base_url`, `l2_model`, `l2_api_key`
-  (masked publicly), editable through Settings UI and `PUT /api/settings`.
-- The engine attaches the latest L1 `FrameAnalysis` to
-  `PlanContext.metadata["stream"]`, emits `tier` events with the planned route
-  and `tier_result` events when a fallback/actual tier differs; engine status
-  includes the last tier decision and `/api/status` exposes `tiers`.
-- `compact.py` defines the low-latency command DSL (`click X Y [label]`,
-  `type TEXT`, `key KEYS`, `done TEXT`, ... with optional `think:` line). It
-  encodes/parses every action type, supports chunks as multi-line commands, and
-  cuts target tokens ~3x vs verbose JSON on the virtual/VideoCUA eval sets.
-  `training/train_lora.py --compact` / `evaluate_omni.py --compact` train and
-  evaluate it; `--swa-window` / `--swa-global-every` configure hybrid
-  sliding-window attention layers on the thinker config.
-- Design details, 500 ms budget breakdown and MiMo/DeepSeek SWA/MLA/DSA/NSA
-  references: [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md).
+- Bind each action to `(session_id, revision, goal_id, observed_seq, action_id)`. After confirmation, recheck the active window, focus, target region, and permissions. A whole-screen hash is insufficient. Deduplicate processed action IDs. If the target already contains the requested text, do not repeat the write under another ID.
+- After dispatch, wait for another observation or a timeout and verify the expected effect. `action.result.ok` describes dispatch only. Treat model `done` as a request for verification. Report success only after verification. Mark unknown outcomes as unverified and avoid blind retries.
+- For “Select expenses.csv,” stop once the file is selected and discard cached actions. Record a deletion proposal as a scope violation. Asking for confirmation cannot expand the user's intent.
 
-### Full-duplex gateway (`gateway/`, `protocol/`, `client/`)
-
-- `protocol/gateway_v1.py` + `vision_v1.py` + `actions_v2.py` define
-  `openskydive.gateway.v1`: persistent WebSocket `/gateway/v1/ws` with `hello`/
-  `welcome`, `session.create` (`mode=step|realtime`), `frame` (JPEG/WebP PNG),
-  binary PCM16 `audio`, `user.message`, `turn.request`, `turn.cancel`,
-  `action.result`, and downlink `action` (norm1000), `thought`, `message`,
-  `interrupted`, `turn.completed`, `route.changed`, usage and resume replay.
-- `gateway/adapters.py` defines `InferenceAdapter`/`AdapterSession` and
-  registers: `StepProviderAdapter` (step mode, pixel providers), `RealtimeProviderAdapter`
-  (wraps native duplex `GeminiLiveSession` / `OpenAIRealtimeSession`),
-  `DeepSeekRealtimeSimAdapter` (continuous frames/audio telemetry + SSE
-  cancellation), and `LocalVllmRealtimeAdapter` (`gateway/local_realtime.py`) for
-  local vLLM compact L2: real PCM16→WAV `input_audio`, latest-frame ring,
-  early compact click streaming, pixel→norm1000 conversion and pre-emptive
-  abort/re-request on interruption.
-- Client daemon (`client/gateway_client.py`, `AgentEngine._gateway_loop`) runs a
-  background frame pump in `realtime` mode; frames and audio stream while model
-  turns generate, user guidance cancels the active turn and retires queued
-  actions. Details and the honest SSE boundary: [FULL_DUPLEX.md](FULL_DUPLEX.md).
-
-### Control plane
-- `start_task(task)` creates a session and runs the loop; `send_message(text)`
-  injects mid-task guidance (or answers `ask`); `resolve_confirmation(bool)`
-  resolves a pending approval; `stop(reason)` cancels model streams, resolves
-  pending confirmations/questions, and releases the session.
-- Stop sources: Stop button, Esc twice within 1s (browser + Windows global
-  watcher), local token budget, API `/api/session/stop`.
-- Mouse-takeover pause: in real mode, while waiting for the first model tokens,
-  a cursor position change >16 px pauses the session, emits `state: paused`,
-  and auto-resumes after the cursor is stable for ~0.7 s.
-- `send_message` also recognizes “Remember (that) …” / “记住…” and stores it in
-  memory when `memory_enabled`.
-
-### Server and wire protocol (`server.py`)
-- REST:
-  - `GET /api/health`, `GET /api/status`, `GET|PUT /api/settings`
-  - `POST /api/session/start` `{text}` → `{session_id}`
-  - `POST /api/session/message` `{text}`, `POST /api/session/stop`,
-    `POST /api/session/confirm` `{approved, request_id}`
-  - `POST /api/annotate`, `POST /api/annotations/clear`
-  - `GET /api/sessions`, `GET /api/sessions/{id}` (session + events)
-  - `GET|POST /api/memories`, `DELETE /api/memories/{id}`, `DELETE /api/memories`
-  - `GET /api/frame.jpg` (latest JPEG)
-- WebSocket `/ws`:
-  - server → client: `snapshot`, `frame` (base64 JPEG + capture/diff/encode
-    timing + seq + `streaming` analysis), `event` (wrapped engine event; engine
-    events include `tier` / `tier_result`), `settings`, `memories`, `error`,
-    `pong`
-  - client → server (JSON): `task`, `message`, `stop`, `confirm`,
-    `clear_annotations`, `frames`, `voice_state`, `ping`
-  - binary messages: raw mic PCM16 frames (16 kHz mono), forwarded to a realtime
-    voice session if one is connected (`engine.realtime.send_audio`).
-- A frame loop captures at `settings.fps` (1–30) only while clients are
-  subscribed, runs the streaming diff/keyframe/UI-ready monitor, encodes JPEG off
-  the event loop with `asyncio.to_thread`, and drops stale frames for slow
-  clients (per-client queues). `/api/status` exposes `streaming` (last analysis,
-  keyframes buffered, ring capacity), `perf.diff_ms`, and `tiers` (L1/L2/L3
-  availability and budgets).
-
-### Web console (`web/`)
-- Zero-build ES modules + CSS, no external network dependencies.
-- Live viewport image + `<canvas>` overlay: annotation shapes with enter/expire
-  animations and labels, click ripples, agent cursor ring, narration pill,
-  listening waveform pill.
-- Timeline renders thought / message / action cards (with step, detail, latency,
-  coordinates), safety blocks, approval requests, user messages, done/error/ask
-  states, annotations and memories.
-- Approval modal blocks on sensitive actions with action summary, reason and
-  tier trace; deny/close resolves the confirmation as denied.
-- Settings modal edits provider/model/base URL/API key, policy, monitor, action
-  speed, FPS, steps, budget, custom instructions, toggles, and memories.
-- Voice: Web Speech API transcripts (Chrome/Edge) as commands/guidance + raw
-  PCM16 microphone streaming over WebSocket for realtime/ASR pipelines.
-- Keyboard: `Esc Esc` stop, `Ctrl/⌘+D` voice toggle, `Ctrl/⌘+Space` focus input.
-
-### CLI (`cli.py`)
-`serve` (real desktop console), `demo` (virtual desktop + scripted planner),
-`run "task"` (headless, `--yes`, `--json`), `bench` (virtual suite + latencies),
-`doctor` (capability/permission/provider report), `version`.
-
-## Data flow for one task
-
-1. Browser sends `task` over WS (or REST/CLI).
-2. Engine emits `state: running`, `task`; opens a SQLite session.
-3. Each turn: runtime captures a frame → `PlanContext` → provider stream.
-4. As JSON actions become complete, each is checked by two-tier safety:
-   - allow → executed by runtime; `action` event with latency;
-   - confirm → `state: waiting_confirmation` + `confirm_request`; waits for UI;
-   - block → `safety`/`action` events; skipped and fed back as an observation.
-5. `annotate` actions emit `annotation` events with TTL consumed by the canvas
-   overlay (and the desktop overlay on real mode).
-6. `done` emits `done`, then `state: idle` and `session_end`; the console
-   refreshes session history and the SQLite audit log is complete.
-
-## Performance notes
-
-- Engine overhead per step in the virtual benchmark is well under 5 ms; the
-  reference suite completes 5/5 tasks at ~200 ms p50 end-to-end with zero step
-  delay (dominated by Pillow frame rendering inside each observation).
-- Real capture uses `mss` (~45 ms/frame at 1920×1080 on the test machine),
-  JPEG encoding runs off the event loop, and the stream FPS is configurable.
-- Known performance gaps vs. Skydive: WebSocket/JPEG + browser playback instead
-  of WebRTC/H.264/Opus; no server-side omni model streaming audio+video tokens
-  yet (see [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) §4 and
-  [OMNI_TRAINING.md](OMNI_TRAINING.md)).
+[Safety](SAFETY.md) · [Migration milestones](ROADMAP.md) · [Evaluation and deployment](EVALUATION.md)

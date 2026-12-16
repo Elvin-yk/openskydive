@@ -1,5 +1,7 @@
 # Omni / VLA-style model & data strategy
 
+> Historical Omni training notes. Use these weights and processors only with their matching base models. See [deployment routes](ROUTES.md) for current options.
+
 Skydive's speed and interruptibility come from a **real-time omni model** on the
 server side: a continuous screen-video stream + microphone/system-audio stream
 go in, and action commands stream back and are executed immediately. An

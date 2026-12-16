@@ -208,6 +208,46 @@ def test_local_realtime_sends_each_clip_once_and_reuses_the_session():
     asyncio.run(scenario())
 
 
+def test_local_vllm_http_uses_the_next_turn_for_audio_received_during_generation(monkeypatch):
+    """Negative control for native streaming. The legacy HTTP adapter snapshots a clip per request."""
+    async def scenario():
+        session = await LocalVllmRealtimeAdapter().open(
+            SessionConfig(session_id="s_clip", mode="realtime", task="notes")
+        )
+        msg, _ = encode_frame_message(
+            Image.new("RGB", (64, 48)), session_id="s_clip", frame_seq=1, screen_size=(64, 48)
+        )
+        frame = validate_frame_message(msg, expected_session_id="s_clip")
+        before, during = b"\x10\x00" * 320, b"\x20\x00" * 320  # 20 ms each at 16 kHz
+        clips = []
+
+        async def fake_stream(ctx):
+            payload = ctx.metadata["audio_wav_b64"]
+            with wave.open(io.BytesIO(base64.b64decode(payload)), "rb") as wav:
+                clips.append(wav.readframes(wav.getnframes()))
+            if len(clips) == 1:
+                # Deliver more PCM while the provider is handling the first request.
+                for _ in range(3):
+                    await session.push_audio(during)
+                assert ctx.metadata["audio_wav_b64"] == payload
+            yield "done OK\n"
+
+        monkeypatch.setattr(session._inner, "stream_raw", fake_stream)
+        try:
+            await session.push_frame(frame)
+            for _ in range(5):
+                await session.push_audio(before)
+            assert clips == []
+            for step, expected in enumerate(([before * 5], [before * 5, during * 3]), 1):
+                req = TurnRequest("s_clip", f"t_{step}", 1, step, frame)
+                assert [ev.kind async for ev in session.infer(req)] == ["action", "turn_completed"]
+                assert clips == expected
+        finally:
+            await session.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("terminal", ["done", "ask"])
 def test_realtime_terminal_drain_ignores_actions_and_closes_stalled_stream(terminal, monkeypatch):
     from openskydive.gateway import local_realtime

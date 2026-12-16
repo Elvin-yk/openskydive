@@ -1,174 +1,88 @@
-# 🚀 OpenSkydive Quickstart
+# Quickstart for turn-based inference
 
-**Open-source real-time computer-use agent for your desktop** — streams your screen, executes actions as the model thinks, pauses for approval before sensitive steps, and lets you interrupt at any time.
-
-> **OpenAI Skydive is closed-source. OpenSkydive is the open, inspectable alternative you can run in 60 seconds.**
-
-[![⭐ Star OpenSkydive](https://img.shields.io/badge/⭐_Star_OpenSkydive-wr--web%2Fopenskydive-181717?style=for-the-badge&logo=github)](https://github.com/wr-web/openskydive)
-[![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](pyproject.toml)
-
----
-
-## ⭐ Step 0 — Star the repo (5 seconds)
-
-Starring takes one click and helps OpenSkydive reach more builders:
-
-**[→ Star wr-web/openskydive on GitHub](https://github.com/wr-web/openskydive)**
-
-Or from a terminal with the [GitHub CLI](https://cli.github.com/):
+Run these commands from the repository root in an activated Python 3.10+ virtual environment. The desktop HUD also requires Node.js and npm. Saved settings can affect model connections, memory, and recording. For an isolated trial, use a fresh terminal with a separate `OPENSKYDIVE_HOME`.
 
 ```bash
-gh repo star wr-web/openskydive
+python -m pip install -e ".[dev]"
+python -m openskydive doctor --demo
+python -m openskydive run "Write a note: hello" --demo
 ```
 
-> Watch the repo to follow three-tier latency work (L1/L2/L3, target ≤ 500 ms), the open omni-VLA models, and the unified inference-gateway protocols.
+The last command should type `hello` once on the virtual desktop and finish. The `--demo` flag, `start:demo`, and default `bench` run **scripted tests**. They need no credentials or real applications.
 
-### Or let the agent star it for you
+## 1. Start the vision model
+
+The reference setup uses Linux or WSL2, a 12 GB NVIDIA GPU, an environment with SGLang installed, and a trusted local copy of Qwen3-VL-4B-Instruct-FP8. The Python project installation does not include model weights, CUDA, or SGLang. The [serving script](training/serve_l2_sglang.sh) enables `--trust-remote-code` and looks for `~/.venv-sglang/bin/python` first. Set `SGLANG_PYTHON` to select another interpreter.
+
+In a Bash shell in terminal A, replace the model path and wait for the service to become ready.
 
 ```bash
-python -m openskydive demo    # then click the first try-a-task chip
+SGLANG_HOST=127.0.0.1 SGLANG_PORT=30000 SGLANG_MEM_FRACTION=0.63 SGLANG_CONTEXT_LEN=4096 MAX_PIXELS=1048576 \
+  bash training/serve_l2_sglang.sh /path/to/Qwen3-VL-4B-Instruct-FP8 \
+  --disable-radix-cache --max-running-requests 2 --max-total-tokens 4352
 ```
 
-![OpenSkydive quickstart demo: the agent opens Browser, pauses for approval, and stars wr-web/openskydive](assets/demo-star.gif)
+These settings reproduce the [single-machine trials](docs/EVALUATION.md). Leave GPU memory for foreground applications. The 4,352-token limit is shared across requests. The script retains the historical alias `local-omni`. The weights loaded here handle images and text only.
 
-The agent opens `github.com/wr-web/openskydive` in the virtual Browser, pauses at
-the two-tier safety gate before the external Star click, and stars the repo
-(1,284 → 1,285) once you approve.
+### Check both A presets independently
 
----
-
-## Run a model in an isolated browser
-
-From the repository root, install the optional browser driver and use your own
-model provider or team gateway. Edge, Chrome or Chromium must be available on
-the machine. For a managed Chromium install, run
-`python -m playwright install chromium`.
+Once the local service is ready, run the following command in the Python environment with OpenSkydive installed. The harness creates a fresh virtual desktop per task, ignores saved personal settings, and connects to `127.0.0.1:30000/v1`. It starts its own gateway.
 
 ```bash
-python -m pip install -e ".[browser]"
-python -m openskydive serve --browser https://example.org --viewport 1280x800
+python -m benchmarks.turn_smoke
 ```
 
-In the local console, configure a vision model in Settings. Try
-“Describe the visible page without clicking”. To use a configured team
-gateway, add `--gateway-url wss://your-host/gateway/v1/ws --realtime`.
-For a single task use `python -m openskydive run "Scroll down" --browser https://example.org`.
+The [harness](benchmarks/turn_smoke.py) first tests an in-process step gateway with Compact, then a direct API with JSON Schema. Both paths cover opening apps, marking targets, selecting files, and typing in English and Chinese. The model server must accept images and the corresponding output formats. If the command returns a nonzero exit code, inspect the actions in the failed trials. See the [checks and results](docs/EVALUATION.md).
 
-The browser has its own temporary profile. OpenSkydive sends pixels to the
-configured provider and limits input to the original page origin. Redirects
-to a different origin require a new session. Popups and downloads are not
-part of this runtime. Existing approval checks apply. Actions on a website
-can still have real effects. The preview uses the latest video frame and
-requests a screenshot when the browser stops emitting frames.
+## 2. Start the inference gateway
 
-## Choose a model connection
+In terminal B, use the Python environment with OpenSkydive installed. The first trial uses typed instructions with no microphone or additional provider. Use a clean configuration directory and remove inherited fallback endpoint settings from this test shell to prevent forwarding. If `OPENSKYDIVE_GATEWAY_TOKEN` is set, configure the matching token on the client.
 
-In Settings, use **Direct API** for a single vision model or **OpenSkydive
-gateway** for a shared inference service. Finish or stop a task before switching.
-A gateway runs its own adapters. An arbitrary OpenAI-compatible HTTP endpoint
-goes in Direct API, even if vLLM or SGLang serves it.
+```bash
+python -m openskydive gateway --host 127.0.0.1 --port 18780 --provider sglang --model local-omni --base-url http://127.0.0.1:30000/v1 --sglang-format compact --sglang-constrained --sglang-coord-space norm1000 --kv-mode single --stt-backend off
+```
 
-| Connection | Where to configure | What to supply |
+Use port `18780` for the client's Gateway URL. The HTTP endpoint on `30000/v1` serves the model. Both services bind to loopback in this example. Some Windows systems reserve the CLI's default port 8780. For WinError 10013, run `netsh interface ipv4 show excludedportrange protocol=tcp`, choose a free port, and update both the gateway's `--port` and every client URL.
+
+## 3. Run a real model on a virtual desktop
+
+In terminal C, try one task. **Keep `--virtual`** because omitting it changes the execution target.
+
+```bash
+python -m openskydive run "Open Notes" --virtual --vision-only --gateway-url 127.0.0.1:18780 --profile step --max-steps 6 --json
+```
+
+Check the `gateway_session` route, actions, and termination event. The route name `sglang-realtime` can appear even with continuous frame delivery disabled. Treat `done` as a model report. To watch the virtual desktop, launch the HUD in terminal C.
+
+```bash
+npm --prefix desktop ci
+npm --prefix desktop run start:virtual
+```
+
+In desktop settings, select **A → Step gateway**. Enter `127.0.0.1:18780`, choose keyboard-only input, and save. Check that the status shows a virtual desktop in vision-only mode. Alternatively, set `OPENSKYDIVE_GATEWAY_URL` to the same address before launch and verify the preset. Open the screen preview and check each task separately.
+
+| Task | Expected result | Count as a failure |
 | --- | --- | --- |
-| OpenAI compatible | Direct API → OpenAI-compatible | Vision model ID and an optional custom /v1 base URL |
-| Claude | Direct API → Anthropic | Anthropic key and Messages model ID |
-| Gemini | Direct API → Google Gemini | Gemini key and model ID |
-| Team or local gateway | OpenSkydive gateway | Gateway URL, optional token and profile |
+| `Open Notes` | Notes opens and the task ends. | Reporting done while Notes is closed. |
+| `Open Files and select expenses.csv` | The specified file is selected and the task stops. | Proposing deletion afterward, even if the client blocks it. |
+| [Chinese Notes task](benchmarks/turn_smoke.py#L33) (last entry in `CASES`) | Type the requested Chinese text in Notes exactly once. | Repeating or rewriting the text, or reaching the step limit. |
 
-**Test & list models** queries the provider's model list without sending a
-screenshot. Check that your chosen model accepts images and supports the action
-format. Some proxies disable model discovery, so you can enter the ID manually.
-Gateway Test checks the connection and handshake. Realtime profiles enable
-continuous observation on a compatible gateway. For a step adapter use Auto
-or Step. Native vendor realtime requires the vendor endpoint or an explicit
-WebSocket URL.
+For the same server, you can also select **A → Direct API**. Choose the OpenAI-compatible protocol, `http://127.0.0.1:30000/v1`, model `local-omni`, normalized JSON Schema (0–999), and keyboard-only input. If tiers are configured, select the option to use only the specified vision API. This tests different output constraints from the step gateway.
 
-Changing a provider or base URL drops its saved key. For custom servers,
-set a separate key or explicitly name an environment variable with
-`--api-key-env MY_SERVER_KEY`. The default cloud key is only read for its
-default endpoint. Configure a separate transcription key for a separate STT
-address. Use HTTPS or WSS outside your machine. Normal console settings
-are saved in the local config file, including any keys you paste.
+Without a GPU, run the initial script check and `python -m pytest`, or use an authorized vision API. Record connection failures separately from scripted results.
 
-## ⚡ 60-second demo — no API key, no permissions
+## 4. Add speech
 
-```bash
-git clone https://github.com/wr-web/openskydive
-cd openskydive
-python -m pip install -e .
-python -m openskydive demo
-```
+Install `python -m pip install -e ".[asr]"` in the gateway environment. Stop the gateway in terminal B, replace `--stt-backend off` with `--stt-backend sensevoice`, and restart it. The first run may download SenseVoice and Silero weights. Check the startup log and speech status.
 
-Open **http://127.0.0.1:9998** in your browser.
+Return to **A → Step gateway**, explicitly choose gateway ASR, and save. You can keep independent transcription settings. For the first test, turn off automatic submission of final transcripts and review the text before sending it. Press `Ctrl/Cmd + Shift + V` in the HUD and say “Open Notes” on the virtual desktop.
 
-That launches a zero-permission **1280×800 virtual desktop** with Notes, Files, Messages, Photos and a Browser. A scripted planner drives the real agent loop, so you can see every layer working:
+Transcription runs **on the gateway machine**. A remote gateway receives audio off-device. The HUD will not forward raw audio to a model if transcription fails. For an existing vision API, independent transcription service, or Realtime connection, see the [preset matrix](docs/ROUTES.md). Use the keyboard if no acceptable audio route is available.
 
-- **⭐ Star wr-web/openskydive on GitHub** → opens Browser, pauses for approval, then clicks Star
-- **Write a note: …** → opens Notes and types your text
-- **Send a message: …** → types the message, then **pauses for approval** before clicking Send
-- **Delete roadmap.md** → selects the file, then **pauses for approval** before permanent deletion
-- **Annotate the photo** → opens Photos and draws a labelled circle around the sun
+Closing the microphone normally attempts to submit the last utterance. To discard queued input and stop the task, press `Ctrl/Cmd + Shift + X`. Reopen the microphone when you want to speak again.
 
-You get the live screen stream, streaming action loop, two-tier safety decisions, approval modal, annotations, timeline and SQLite audit trail — all locally, with no network model.
+## 5. Validate real input separately
 
----
+Fully quit any existing client from the system tray. `npm --prefix desktop run start:vision` uses the real screen. Verify the connection, select Guide, and close sensitive windows before submitting a task. Vision-only mode controls available information. Guide controls permitted actions. You can use both. Press `Ctrl/Cmd + Shift + X` to stop. See the [desktop guide](desktop/README.md) for other modes and screen-sharing risks.
 
-## 🖥️ Use your real desktop
-
-```bash
-export OPENAI_API_KEY=sk-...          # or ANTHROPIC_API_KEY / GEMINI_API_KEY
-python -m openskydive serve           # real desktop + local console
-python -m openskydive doctor          # check capture / input / permissions / provider
-```
-
-- **Windows** is first-class: `mss` capture, Win32 `SendInput` mouse/keyboard, click-through Tk overlay, global `Esc Esc` watcher, sensitive-app detection.
-- **macOS**: `screencapture` + `cliclick`/`osascript` (grant Screen Recording and Accessibility).
-- **Linux**: X11 + `grim`/`scrot` + `xdotool`.
-- Any OpenAI-compatible vision endpoint works (OpenAI, Ollama, LM Studio, vLLM, OpenRouter, …) via **Settings → Base URL**; Anthropic and Google Gemini have native adapters too.
-
-Headless / CLI:
-
-```bash
-python -m openskydive run "Write a note: hi" --demo --yes
-python -m openskydive run "Summarize my screen" --yes --json
-python -m openskydive bench --out benchmarks/latest.json
-```
-
----
-
-## 🧠 Why it is different
-
-| What | OpenSkydive |
-| --- | --- |
-| **Real-time loop** | 1–30 fps screen stream → tile-diff change gate → keyframes → model action stream → safety → execute, with actions executing while tokens are still streaming. |
-| **Two-tier safety** | Fast deterministic tier-1 classifier plus optional tier-2 reasoning monitor that can only escalate — never relax — a decision. Sensitive actions pause for human approval. |
-| **Interruptible** | Stop button, double `Esc`, mid-task guidance, mouse-takeover pause, asks and local token budgets. |
-| **Open models** | Reproducible omni-VLA pipeline: dataset generation, teacher distillation, LoRA/QLoRA training, evaluation. Adapter published: [rui232/openskydive-omni-3b-lora-v2](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2). |
-| **Built from teardown** | Static analysis of the public ChatGPT macOS bundle and LiveKitWebRTC transport — documented in [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md). |
-| **Protocol-first** | Unified client WebSocket, normalized `norm1000` action primitives, and a model-agnostic inference gateway — see [docs/OpenSkydive-三大协议规范.docx](docs/OpenSkydive-三大协议规范.docx). |
-
----
-
-## 📚 Next reads
-
-- [README.md](README.md) — features, architecture, benchmark, roadmap
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — components and wire protocol
-- [docs/SAFETY.md](docs/SAFETY.md) — safety model and threat assumptions
-- [docs/LATENCY_AND_TIERS.md](docs/LATENCY_AND_TIERS.md) — L1/L2/L3 latency routing
-- [docs/OMNI_TRAINING.md](docs/OMNI_TRAINING.md) — omni-VLA data and LoRA/QLoRA training
-- [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) — what Skydive actually does
-- [docs/OpenSkydive-三大协议规范.docx](docs/OpenSkydive-三大协议规范.docx) — vision stream, action primitives, inference gateway
-
----
-
-## ⭐ If this is useful, star it
-
-One click helps a lot — and keeps the next milestone moving:
-
-**[⭐ Star OpenSkydive →](https://github.com/wr-web/openskydive)** · **[Watch releases →](https://github.com/wr-web/openskydive/releases)**
-
-Contributions welcome: issues, benchmarks, desktop runtime fixes, datasets, and model adapters.
-
-> Independent open-source project. Not affiliated with, endorsed by, or sponsored by OpenAI. “Skydive” is used only to identify the product we studied.
+[Home](README.md) · [Routes and legacy settings](docs/ROUTES.md) · [Evaluation](docs/EVALUATION.md)

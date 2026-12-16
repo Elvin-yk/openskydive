@@ -744,6 +744,7 @@ class GatewayServer:
                     # Fallback boundary (§3.3): strictly before emitting ANY action and only on retryable errors.
                     if (
                         emitted_actions == 0
+                        and not sess.requirements.get("audio")
                         and bool(turn_error.get("retryable", False))
                         and sess.adapter_index + 1 < len(sess.candidates)
                     ):

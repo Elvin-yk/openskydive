@@ -1,0 +1,137 @@
+"""Client-owned restrictions. Only user input can narrow the current task."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+
+from ..actions import Action
+from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for_guide
+
+
+# A conservative convenience for explicit location and no-control requests.
+# This does not replace the user's Guide policy or approval of sensitive input.
+_READ_ONLY = re.compile(
+    r"^(?:(?:请|麻烦|帮我|只需|只要|只|你能|能不能|给我|在屏幕上)\s*)*"
+    r"(?:(?:把|将).{1,100}?)?(?:标注|标出|圈出|圈一下|指出|指给我看|指一下|告诉我.{0,100}在哪|高亮|只读)"
+    r"|(?:在哪里|在哪儿|在哪个位置|在什么位置)[？?。！!\s]*$"
+    r"|(?:不要|不许|不必|别|禁止)(?:直接|实际|帮我)?(?:点击|点按|操作|动鼠标|输入|修改|执行)"
+    r"|^(?:(?:please|just|only|can you|could you)\s+)*"
+    r"(?:annotate|highlight|point (?:out|to)|circle|show me where|where (?:is|are)|where's|read[ -]only)\b"
+    r"|\b(?:do not|don't|never|without)\s+(?:actually\s+)?(?:click|type|move|interact|operate|edit)\w*\b",
+    re.IGNORECASE,
+)
+
+_GUIDE_INSTRUCTION = (
+    "Read-only task. Locate the requested item using an annotation or answer the user. "
+    "Do not click, move the pointer, type, launch apps or change the desktop. Ask if unclear."
+)
+
+_LOCATE = re.compile(
+    r"指出|指给我看|指一下|圈出|圈一下|标出|标注|高亮|\b(point out|point to|annotate|highlight|circle|show me where)\b",
+    re.I,
+)
+_MULTIPLE = re.compile(r"和|两个|多个|所有|各个|分别|然后|再|并且|都|、|\b(and|then|both|each|all|every|icons|buttons|items)\b", re.I)
+_CANCEL_MARK = re.compile(
+    r"(?:跳过|取消|不用|无需|别|不要|停止)(?:再)?(?:标注|高亮|圈出|标出)"
+    r"|\b(?:skip|cancel|stop|no|don't|do not)\s+(?:(?:the|that|any)\s+)?"
+    r"(?:annotations?|annotating|annotate|marking|highlights?|highlighting)\b",
+    re.I,
+)
+_LITERAL = re.compile(
+    r"(?:\btype(?:\s+exactly)?(?:\s*:\s*|\s+)|(?:输入|键入|写下|写入)\s*[:：]\s*)(.+)$",
+    re.I,
+)
+_SELECT = re.compile(r"(?:\bselect\s+|选中\s*)(.+)$", re.I)
+_FOLLOW_UP = re.compile(
+    r"[,，;；\n]|然后|再|之后|接着|并|按下|回车|分别|多次|两次|每个|重复|"
+    r"\b(and|then|before|after|into|twice|times|repeat|each|every|press|click)\b", re.I,
+)
+
+
+def _single_argument(pattern: re.Pattern[str], text: str) -> str:
+    """Recognize only a final, unambiguous instruction. Do not infer an action."""
+    if "\n" in text:
+        return ""
+    match = pattern.search(text.strip())
+    if not match:
+        return ""
+    argument = match[1].strip()
+    if _FOLLOW_UP.search(argument):
+        return ""
+    if len(argument) >= 2 and (argument[0], argument[-1]) in {('"', '"'), ("'", "'"), ("“", "”")}:
+        return argument[1:-1]
+    return argument
+
+
+@dataclass(frozen=True)
+class TaskScope:
+    read_only: bool = False
+    single_location: bool = False
+    selection_only: bool = False
+    literal: str = ""
+    review_only: bool = False
+
+    def restrict(self, user_text: str) -> TaskScope:
+        if self.review_only:
+            return self
+        if self.read_only and _CANCEL_MARK.search(user_text):
+            # The user can withdraw a requested marker without granting control.
+            return TaskScope(read_only=True, review_only=True)
+        if _READ_ONLY.search(user_text.strip()):
+            return TaskScope(read_only=True, single_location=bool(_LOCATE.search(user_text) and not _MULTIPLE.search(user_text)))
+        if self.single_location and _MULTIPLE.search(user_text):
+            return TaskScope(read_only=True)
+        if self.read_only:
+            return self
+        literal = _single_argument(_LITERAL, user_text)
+        select = not literal and bool(_single_argument(_SELECT, user_text))
+        return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal)
+
+    def after_dispatch(self, action: Action) -> TaskScope:
+        # A matching input may already have taken effect even when the OS
+        # reports a timeout. Only a fresh task can authorize a second write.
+        if self.literal and action.type == "type" and action.text == self.literal:
+            return replace(self, review_only=True)
+        return self
+
+    def conflicts_with_selection(self, action: Action, point: str | None = None) -> bool:
+        if not self.selection_only:
+            return False
+        if action.type == "key":
+            keys = (action.keys or "").replace(" ", "").lower()
+            return bool(KEY_RISK.match(keys) or set(keys.split("+")) & {"backspace", "delete", "del"}
+                        or keys in {"ctrl+x", "cmd+x", "ctrl+v", "cmd+v"})
+        if action.type in POINTER_ACTIONS:
+            labels = f"{point or ''} {action.label or ''}"
+            return any(pattern.search(labels) for pattern in CATEGORY_PATTERNS.values())
+        return False
+
+    def metadata(self) -> dict[str, bool]:
+        if self.review_only:
+            return {"read_only": True, "review_only": True, "requires_annotation": False,
+                    "text_submitted": bool(self.literal)}
+        if self.read_only:
+            return {"read_only": True, "requires_annotation": self.single_location}
+        return {"selection_only": True} if self.selection_only else {}
+
+    def instructions(self, custom: str) -> str:
+        if self.review_only and not self.literal:
+            return (custom.rstrip() + "\nThe user withdrew the marker request. Reply without marking or operating the desktop.").strip()
+        if self.review_only:
+            return (custom.rstrip() + "\nThe requested text has already been sent once. Inspect the new screenshot. "
+                    "Return done if visible, or ask if uncertain. Do not send any more input.").strip()
+        if self.selection_only:
+            return (custom.rstrip() + "\nStop as soon as the requested item is selected or highlighted. "
+                    "Selection is the only requested result. Do not open, delete, edit or share the selected item.").strip()
+        if not self.read_only:
+            return custom
+        if self.single_location:
+            return (custom.rstrip() + "\nRead-only task. Annotate the single requested target on screen. "
+                    "If it is not identifiable, ask the user. Do not operate the desktop or report done.").strip()
+        return (custom.rstrip() + "\n" + _GUIDE_INSTRUCTION).strip()
+
+    def propose(self, action: Action, size: tuple[int, int]) -> Action:
+        if self.read_only:
+            return downgrade_for_guide(action, screen_size=size)
+        return action

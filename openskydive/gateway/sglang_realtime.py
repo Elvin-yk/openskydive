@@ -120,6 +120,22 @@ _CMD_PATTERN = (
     r"|noop(\s+[^\n]+)?)"
 )
 SGLANG_COMPACT_REGEX = rf"(think:\s+[^\n]+\n)?{_CMD_PATTERN}(\n{_CMD_PATTERN})?"
+# The compact parser requires a shape and four coordinates. A location
+# request cannot be fulfilled with a bare completion or a second command.
+# Literal single separators prevent whitespace loops under the short token budget.
+_ANNOTATION_REGEX = (
+    r"(annotate (circle|rect|highlight) \d{1,4} \d{1,4} \d{1,4} \d{1,4}( [^ \n;][^\n;]*)?"
+    r"|ask [^ \n;][^\n;]*)"
+)
+_REVIEW_REGEX = r"(done( [^ \n;][^\n;]*)?|ask [^ \n;][^\n;]*)"
+
+
+def _compact_constraint(metadata: dict[str, Any]) -> str:
+    if metadata.get("review_only") is True:
+        return _REVIEW_REGEX
+    if metadata.get("requires_annotation") is True:
+        return _ANNOTATION_REGEX
+    return SGLANG_COMPACT_REGEX
 
 SGLANG_JSON_NORM1000_SYSTEM_PROMPT = """You are OpenSkydive, a fast real-time desktop agent.
 Reply with ONE JSON object only:
@@ -516,6 +532,7 @@ class SGLangRealtimeSession(AdapterSession):
         self._audio_bytes = 0
         self._last_audio_rms = 0.0
         self._audio_pending = False
+        self._goal_clip: str | None = None
 
         self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._active_cancel_events: dict[str, asyncio.Event] = {}
@@ -575,6 +592,7 @@ class SGLangRealtimeSession(AdapterSession):
             ev.set()
         self._active_cancel_events.clear()
         self._audio_buf.clear()
+        self._goal_clip = None
         self._messages = [{"role": "system", "content": self._system_prompt}]
         self._text_turn_history.clear()
         self._session_user_messages.clear()
@@ -749,6 +767,7 @@ class SGLangRealtimeSession(AdapterSession):
         last_action_type: str = "",
         coord_space: str = "pixels",
         ui_elements: list[str] | None = None,
+        text_submitted: bool = False,
     ) -> dict[str, Any]:
         stop_condition = self._extract_stop_condition(self.cfg.task, user_messages)
         if self.fmt == "ui-tars":
@@ -882,6 +901,9 @@ class SGLangRealtimeSession(AdapterSession):
         if repeat_warning:
             lines.append(repeat_warning)
 
+        if text_submitted:
+            lines.append("The requested text has already been sent once. Inspect the result. "
+                         "Reply done if visible or ask if uncertain. Do not input the text again.")
         if self.fmt == "compact":
             lines.append("What is the next action? Reply with one compact command line only.")
         elif self.fmt == "ui-tars":
@@ -958,7 +980,9 @@ class SGLangRealtimeSession(AdapterSession):
             )
         return ""
 
-    def _build_payload(self, messages: list[dict[str, Any]], *, temperature: float = 0.0) -> dict[str, Any]:
+    def _build_payload(
+        self, messages: list[dict[str, Any]], *, temperature: float = 0.0, compact_regex: str = SGLANG_COMPACT_REGEX,
+    ) -> dict[str, Any]:
         is_compact = self.fmt == "compact"
         max_tok = self.compact_max_tokens if is_compact else (128 if self.fmt == "ui-tars" else self.json_max_tokens)
         payload: dict[str, Any] = {
@@ -974,7 +998,7 @@ class SGLangRealtimeSession(AdapterSession):
         if self._allow_constrained and self.fmt != "ui-tars":
             if is_compact:
                 # SGLang native XGrammar regex constraint.
-                payload["regex"] = SGLANG_COMPACT_REGEX
+                payload["regex"] = compact_regex
             else:
                 payload["response_format"] = {
                     "type": "json_schema",
@@ -998,6 +1022,7 @@ class SGLangRealtimeSession(AdapterSession):
         cancel_ev: asyncio.Event,
         *,
         temperature: float = 0.0,
+        compact_regex: str = SGLANG_COMPACT_REGEX,
     ) -> AsyncIterator[tuple[str, Any]]:
         """Stream token deltas and usage from SGLang with automatic 400/422 capability fallback."""
         http = self._ensure_http()
@@ -1007,7 +1032,7 @@ class SGLangRealtimeSession(AdapterSession):
         for _attempt in range(4):
             if cancel_ev.is_set():
                 raise asyncio.CancelledError()
-            payload = self._build_payload(cur_messages, temperature=temperature)
+            payload = self._build_payload(cur_messages, temperature=temperature, compact_regex=compact_regex)
             async with http.post(url, headers=self._headers(), json=payload) as resp:
                 if resp.status in (400, 422):
                     body = (await resp.text())[:600]
@@ -1021,6 +1046,8 @@ class SGLangRealtimeSession(AdapterSession):
                         self._allow_constrained = False
                         continue
                     if self._allow_audio and ("input_audio" in low or "audio" in low):
+                        if self.cfg.requirements.get("audio"):
+                            raise RuntimeError("The selected SGLang model rejected required audio.")
                         self._allow_audio = False
                         cur_messages = [*cur_messages[:-1], self._strip_audio_from_message(cur_messages[-1])]
                         continue
@@ -1112,6 +1139,17 @@ class SGLangRealtimeSession(AdapterSession):
             audio_wav_b64 = _pcm16_to_wav_b64(bytes(self._audio_buf))
             self._audio_buf.clear()
             self._audio_pending = False
+        if self.cfg.requires_clip:
+            self._goal_clip = audio_wav_b64 or self._goal_clip
+            audio_wav_b64 = self._goal_clip
+            if not self._allow_audio or not audio_wav_b64:
+                self._active_cancel_events.pop(req.turn_id, None)
+                yield AdapterEvent("error", {
+                    "code": MODEL_UNAVAILABLE,
+                    "message": "Recorded audio is missing, silent, or unsupported by the SGLang model.",
+                    "retryable": False,
+                })
+                return
 
         # Decide whether this turn appends onto the live RadixAttention prefix or starts fresh/rebases.
         use_stateful = self.kv_mode == "stateful"
@@ -1175,6 +1213,7 @@ class SGLangRealtimeSession(AdapterSession):
             last_action_type=last_action_type,
             coord_space=coord_space,
             ui_elements=ui_element_lines,
+            text_submitted=req.metadata.get("text_submitted") is True,
         )
 
         # Build candidate message list without mutating self._messages until turn succeeds
@@ -1202,7 +1241,10 @@ class SGLangRealtimeSession(AdapterSession):
         json_scanner = JsonObjectStream()
 
         turn_temp = 0.25 if repeat_warning else 0.0
-        stream = self._stream_sglang(req_messages, cancel_ev, temperature=turn_temp)
+        stream = self._stream_sglang(
+            req_messages, cancel_ev, temperature=turn_temp,
+            compact_regex=_compact_constraint(req.metadata),
+        )
         try:
             async for kind, payload in stream:
                 if req.turn_id in self._cancelled_turns or cancel_ev.is_set():

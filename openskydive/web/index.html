@@ -134,7 +134,8 @@
           <div id="listening-pill" class="listening-pill hidden">
             <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
             <span id="listening-text">Listening…</span>
-            <button id="stop-listening-btn" class="pill-stop">stop</button>
+            <button id="send-recording-btn" class="pill-stop">Send</button>
+            <button id="stop-listening-btn" class="pill-stop">Cancel</button>
           </div>
         </div>
       </div>
@@ -179,24 +180,25 @@
       <div class="settings-body">
         <div class="settings-grid">
           <label class="field span-2">
-            <span>Connection</span>
+            <span>Architecture and connection</span>
             <select id="set-connection">
-              <option value="direct">Direct API · cloud or local vision model</option>
-              <option value="gateway">OpenSkydive gateway · team or local inference</option>
+              <option value="direct">A · Direct vision API</option>
+              <option value="gateway">A · Step gateway</option>
+              <option value="native">B · Native Realtime gateway (experimental)</option>
+              <option value="legacy">A · Existing gateway profile (compatibility)</option>
             </select>
           </label>
           <label class="field span-2" data-route="gateway">
             <span>Gateway URL</span>
             <input id="set-gateway-url" type="text" placeholder="127.0.0.1:8780 or wss://team.example.com" autocomplete="off">
           </label>
-          <label class="field" data-route="gateway">
-            <span>Gateway profile</span>
+          <label class="field" data-route="legacy">
+            <span>Compatibility profile</span>
             <select id="set-gateway-profile">
               <option value="auto">Auto</option>
               <option value="realtime">Realtime</option>
               <option value="local-realtime">Local realtime</option>
               <option value="low-latency">Low latency</option>
-              <option value="step">Step</option>
             </select>
           </label>
           <label class="field" data-route="gateway">
@@ -213,6 +215,14 @@
           <label class="field" data-route="direct">
             <span>API protocol</span>
             <select id="set-provider"></select>
+          </label>
+          <label class="field" data-route="openai">
+            <span>Action output</span>
+            <select id="set-output">
+              <option value="tools">Prefer tools, allow JSON</option>
+              <option value="pixel">JSON · screenshot pixels</option>
+              <option value="norm1000">JSON Schema · normalized 0–999</option>
+            </select>
           </label>
           <label class="field" data-route="model">
             <span>Vision model ID</span>
@@ -238,6 +248,31 @@
             <input type="checkbox" id="clear-api-key"><span>Forget key on save</span>
           </label>
           <div class="field span-2" data-route="direct" id="api-key-status" role="status"></div>
+          <label class="field span-2" data-route="turn">
+            <span>Voice input · the browser submits one recording at a time</span>
+            <select id="set-voice-input">
+              <option value="off">Keyboard only</option>
+              <option value="shared">Transcription at the vision API</option>
+              <option value="whisper">Independent Whisper-compatible API</option>
+              <option value="gateway">Gateway ASR</option>
+              <option value="clip">Recorded audio to Omni · up to 6 seconds (experimental)</option>
+            </select>
+          </label>
+          <label class="field span-2" data-route="whisper">
+            <span>Transcription API base URL</span>
+            <input id="set-stt-url" type="text" placeholder="http://127.0.0.1:8178/v1" autocomplete="off">
+          </label>
+          <label class="field" data-route="whisper">
+            <span>Transcription API key</span>
+            <input id="set-stt-key" type="password" autocomplete="new-password">
+          </label>
+          <label class="field" data-route="transcriber">
+            <span>Transcription model</span>
+            <input id="set-stt-model" type="text" placeholder="whisper-1">
+          </label>
+          <label class="toggle" data-route="asr">
+            <input id="set-auto-send" type="checkbox"><span>Submit final transcript automatically</span>
+          </label>
           <label class="field">
             <span>Safety policy</span>
             <select id="set-policy">
@@ -308,12 +343,13 @@
             <textarea id="set-instructions" rows="2" placeholder="e.g. Use Mail for email. Always reply in Chinese."></textarea>
           </label>
           <div class="toggle-row span-2">
-            <label class="toggle"><input id="set-stream-actions" type="checkbox"><span>Execute actions while tokens stream</span></label>
+            <label class="toggle"><input id="set-stream-actions" type="checkbox"><span>Stream complete action proposals</span></label>
             <label class="toggle"><input id="set-memory" type="checkbox"><span>Remember user preferences ("Remember that…")</span></label>
             <label class="toggle"><input id="set-takeover" type="checkbox"><span>Mouse-takeover pause (real desktop)</span></label>
             <label class="toggle"><input id="set-vision-only" type="checkbox"><span>Vision only · use pixels without app launchers, shortcuts or control labels</span></label>
-            <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 zero-screenshot local fast commands</span></label>
-            <label class="toggle"><input id="set-temporal" type="checkbox"><span>Temporal context · stream during actions with a realtime gateway</span></label>
+            <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 local commands for text and final transcripts</span></label>
+            <label class="toggle"><input id="set-anchor" type="checkbox"><span>Use available control labels to refine targets</span></label>
+            <label class="toggle" data-route="legacy"><input id="set-temporal" type="checkbox"><span>Stream frames during actions with a realtime gateway</span></label>
           </div>
         </div>
 

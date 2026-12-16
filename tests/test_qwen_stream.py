@@ -206,7 +206,8 @@ def test_policy_obeys_user_literal_and_navigation_limits():
     assert decide("Wait", [{"action": {"type": "wait"}}] * 3)["type"] == "ask"
 
 
-def test_full_gateway_works_without_native_audio_or_a_model_download(tmp_path):
+@pytest.mark.parametrize("source", ["text", "voice"])
+def test_full_gateway_works_without_native_audio_or_a_model_download(tmp_path, source):
     async def scenario():
         model = FakeModel()
         model.intent = "Done"
@@ -219,7 +220,7 @@ def test_full_gateway_works_without_native_audio_or_a_model_download(tmp_path):
             store = Store(tmp_path / "session.db")
             engine = AgentEngine(settings, VirtualRuntime(), store)
             try:
-                result = await asyncio.wait_for(engine.run_task("Inspect the current screen"), 8)
+                result = await asyncio.wait_for(engine.run_task("Inspect the current screen", source=source), 8)
                 assert result["status"] == "done"
                 assert len(model.tokens) == 1 and "Inspect the current screen" in model.prompts[0]
                 session = next(e["data"] for e in result["events"] if e["type"] == "gateway_session")

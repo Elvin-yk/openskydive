@@ -686,7 +686,7 @@ def test_sglang_persistent_user_messages_and_json_retry():
             f1 = _make_frame("s_mem", 1)
             f2 = _make_frame("s_mem", 2)
 
-            # Turn 1 receives mid-task clarification "打开 Firefox"
+            # Turn 1 receives a Chinese clarification to open Firefox.
             evs1 = [
                 e
                 async for e in sess.infer(
@@ -695,7 +695,7 @@ def test_sglang_persistent_user_messages_and_json_retry():
             ]
             assert any(e.kind == "action" and e.data["action"]["type"] == "click" for e in evs1)
 
-            # Turn 2 has empty req.user_messages, yet MUST still retain "打开 Firefox" AND recover via auto-retry!
+            # Turn 2 has no new user messages. Keep the Firefox request across the automatic retry.
             evs2 = [
                 e
                 async for e in sess.infer(
@@ -761,7 +761,7 @@ def test_sglang_flushes_history_on_repeat_and_detects_unchanged_screen():
 
 
 def test_agent_voice_confirmation_approves_directly(tmp_path: Path):
-    """Spoken/typed short approval ('发送。') during waiting_confirmation resolves True without cancelling."""
+    """A short Chinese approval resolves the pending confirmation without cancellation."""
 
     async def scenario():
         runtime = VirtualRuntime()
@@ -898,7 +898,7 @@ def test_sglang_click_unchanged_never_nudges_reclick_and_retains_stop_condition(
 
 
 def test_agent_mid_session_guidance_routes_to_l0(tmp_path: Path):
-    """Mid-session arrow-key voice guidance ('啊，我指挥你玩吧，左右左右。') executes directly via L0."""
+    """L0 handles spoken mid-session guidance containing a sequence of arrow keys."""
     from openskydive.actions import Action
     from openskydive.backends.base import ActionResult, Runtime
     from openskydive.providers.base import PlanContext, Provider

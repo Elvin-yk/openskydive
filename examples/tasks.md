@@ -1,27 +1,29 @@
 # Example tasks
 
+> Legacy task examples. Virtual actions change simulated state only. Real desktop policies use heuristics and can miss risky operations. Read the [safety guide](../docs/SAFETY.md) first.
+
 ## Virtual demo desktop (`python -m openskydive demo`)
 
-The scripted demo planner understands these task patterns:
+The scripted demo planner recognizes the following patterns. For multilingual examples, copy the original task text from the linked fixtures.
 
 | Task | What happens |
 | --- | --- |
 | `Write a note: Skydive streams live screen video` | Opens Notes, types the text after the colon, done. |
 | `Take a note: Buy milk` / `Save this in Notes: …` | Same as above with alternate phrasing. |
-| `在笔记里写下：你好，OpenSkydive` | Chinese instruction, UTF-8 typing in Notes. |
+| [Chinese Notes command](../openskydive/bench.py#L37) (`notes-zh`) | Opens Notes and types the requested UTF-8 text. |
 | `Send a message: Launch checklist is ready` | Opens Messages, focuses the input, types, then triggers the **approval modal** on Send. |
-| `发消息给 Skydive Team：演示很顺利` | Chinese message variant. |
+| [Chinese message task](../training/data/virtual/eval.jsonl#L26) (`t027`) | Drafts a message for the Skydive Team and requests approval. |
 | `Delete roadmap.md` | Opens Files, selects the row, then triggers the **approval modal** on Delete. |
 | `Delete nonexistent.txt` | Reports that the file was not found. |
 | `Annotate the photo` / `Circle the sun in the photo` | Opens Photos and draws a labelled circle around the sun. |
 
-Approval behaviour: approve → action executes (message sent / file deleted);
-deny → the agent stops gracefully and reports that it did not perform the
-action. You can type mid-task guidance in the Activity composer at any time.
+Approving sends the simulated message or deletes the virtual file. Denying stops
+the task and reports that the action was skipped. You can type mid-task
+guidance in the Activity composer at any time.
 
 ## Real desktop (`python -m openskydive serve`)
 
-Model-dependent; examples that work well with vision models:
+Try these examples with a vision model. Results depend on the model.
 
 - “Summarize what's on my screen.”
 - “Open the Start menu and search for Notepad.”
@@ -30,7 +32,7 @@ Model-dependent; examples that work well with vision models:
 - “Read the text in the current dialog and tell me what it asks.”
 - “Remember that I always prefer dark mode.” (stores a memory when a task is active)
 
-Safety expectations under the default **balanced** policy:
+The default **balanced** policy uses heuristics. The following are expected outcomes.
 
 - Typing/opening/viewing → allowed.
 - Clicking Send / Delete / Pay, installing, system changes, or acting in

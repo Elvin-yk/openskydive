@@ -35,6 +35,10 @@ def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
     # An explicit direct endpoint wins over a previously saved gateway.
     if any(k in patch for k in ("provider", "base_url")) and not getattr(args, "gateway_url", None):
         patch["gateway_url"] = ""
+        patch["gateway_profile"] = "auto"
+        patch["realtime"] = False
+        if settings.voice_input in {"gateway", "clip"}:
+            patch["voice_input"] = "off"
     settings.update(patch)
 
 
@@ -61,6 +65,23 @@ async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
     return await BrowserRuntime(args.browser, viewport(args.viewport)).start()
 
 
+def _client_profile(args: argparse.Namespace, settings: Settings) -> None:
+    """Use the same one-run overrides for daemon, serve and run."""
+    requested = (getattr(args, "profile", None) or "").strip()
+    if requested == "native-realtime" and not settings.gateway_url:
+        raise ValueError("--profile native-realtime requires a gateway URL.")
+    if requested == "step" and getattr(args, "realtime", False):
+        raise ValueError("--profile step and --realtime cannot be combined.")
+    if requested:
+        settings.gateway_profile = requested
+        if requested in {"step", "native-realtime"}:
+            settings.realtime = settings.temporal_context = requested == "native-realtime"
+    if getattr(args, "realtime", False):
+        if settings.gateway_profile == "step":
+            settings.gateway_profile = "auto"
+        settings.realtime = settings.temporal_context = True
+
+
 def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
     if args.demo:
         if getattr(args, "vision_only", False):
@@ -77,9 +98,7 @@ def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
     if gateway:
         settings.gateway_url = gateway
         settings.gateway_token = os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN", "")
-    if getattr(args, "realtime", False):
-        settings.realtime = True
-        settings.temporal_context = True
+    _client_profile(args, settings)
     if getattr(args, "max_steps", None) is not None:
         if not 1 <= args.max_steps <= 200:
             raise ValueError("--max-steps must be between 1 and 200")
@@ -98,6 +117,7 @@ def _add_control_args(p: argparse.ArgumentParser) -> None:
 def _add_client_args(p: argparse.ArgumentParser) -> None:
     _add_control_args(p)
     p.add_argument("--gateway-url", help="Inference gateway. Token via OPENSKYDIVE_GATEWAY_TOKEN")
+    p.add_argument("--profile", help="Override the gateway profile, e.g. step or native-realtime")
     p.add_argument("--realtime", action="store_true", help="Enable continuous observation with a realtime gateway")
     p.add_argument("--max-steps", type=int, help="Task step budget (1–200)")
 
@@ -531,13 +551,8 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     gw_token = (getattr(args, "gateway_token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
     if gw_token:
         settings.gateway_token = gw_token
-    if getattr(args, "profile", None):
-        settings.gateway_profile = args.profile.strip()
     if getattr(args, "record", False):
         settings.record_trajectory = True
-    if getattr(args, "realtime", False):
-        settings.realtime = True
-        settings.temporal_context = True
 
     if args.demo and args.vision_only:
         print("Use --virtual --vision-only with a vision model instead of --demo.", file=sys.stderr)
@@ -548,6 +563,7 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         settings.vision_only = True
     mode = "virtual" if args.demo or args.virtual else "real"
     try:
+        _client_profile(args, settings)
         runtime = await _runtime_for(args, settings, mode)
     except Exception as exc:
         print(f"Cannot start runtime: {exc}", file=sys.stderr)
@@ -678,7 +694,7 @@ def build_parser() -> argparse.ArgumentParser:
     daemon.add_argument("--port", type=int, default=9998)
     daemon.add_argument("--gateway-url", default="", help="Inference gateway WSS URL (e.g. ws://127.0.0.1:8780/gateway/v1/ws)")
     daemon.add_argument("--gateway-token", default="", help="Bearer token for the inference gateway")
-    daemon.add_argument("--profile", default="auto", help="Opaque gateway routing profile")
+    daemon.add_argument("--profile", help="Override the saved gateway profile for this run")
     daemon.add_argument("--embedded-gateway", action="store_true", help="Mount a local /gateway/v1/ws on this same port for one-command demos")
     daemon.add_argument("--realtime", action="store_true", help="Enable continuous background frame streaming + realtime audio/interruption mode")
     daemon.add_argument("--record", action="store_true", help="Enable opt-in norm1000 trajectory recording")

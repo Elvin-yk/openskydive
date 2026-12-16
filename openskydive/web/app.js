@@ -36,7 +36,7 @@ const state = {
   usage: { input_tokens: 0, output_tokens: 0, budget_tokens: 0 },
   usageTotal: { input_tokens: 0, output_tokens: 0 },
   narrationSeq: 0,
-  voice: { listening: false, recognition: null, streaming: null, interim: "", final: "" },
+  voice: null,
   settingsOpen: false,
   lastEsc: 0,
   quickTasks: [],
@@ -68,10 +68,10 @@ function connect() {
   ws.onopen = () => {
     state.connected = true;
     state.reconnectDelay = 800;
-    if (state.voice.streaming) state.voice.streaming.resume();
   };
   ws.onclose = () => {
     state.connected = false;
+    stopVoice();
     setTimeout(connect, state.reconnectDelay);
     state.reconnectDelay = Math.min(8000, state.reconnectDelay * 1.6);
   };
@@ -97,7 +97,11 @@ function handleMessage(msg) {
     case "snapshot": return applySnapshot(msg.data);
     case "frame": return applyFrame(msg.data);
     case "event": return handleEngineEvent(msg.event);
+    case "voice_state":
+      if (msg.data?.state === "stopped" && msg.data.client === false) stopVoice();
+      return;
     case "settings":
+      if (state.settings?.connection_revision !== msg.data.connection_revision) stopVoice();
       state.settings = msg.data;
       renderStatus();
       renderSettingsForm(false);
@@ -251,8 +255,8 @@ function handleEngineEvent(ev) {
     hideConfirm();
   }
   if (ev.type === "done") {
-    setNarration(d.text || "Task complete.");
-    toast("Task complete", "ok");
+    setNarration(completionText(d));
+    toast(d.verification === "unknown" ? "Run ended · check the result" : "Run ended", "info");
   }
   if (ev.type === "error") {
     setNarration(d.message || "Error");
@@ -332,7 +336,7 @@ function eventHTML(ev) {
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon ${iconCls}">${esc(glyph)}</div></div><div class="ev-body"><div class="ev-card ${cls}" title="${esc(JSON.stringify(a))}"><div class="ev-head"><span class="ev-title">${esc(d.describe || a.type)}</span>${badge}</div>${d.detail ? `<div class="ev-detail">${esc(d.detail)}</div>` : ""}<div class="ev-meta">${esc(metaBits.join(" · "))}</div></div></div></div>`;
     }
     case "done":
-      return `<div class="ev"><div class="ev-rail"><div class="ev-icon ok">✓</div></div><div class="ev-body"><div class="ev-done">${esc(d.text || "Task complete.")}</div></div></div>`;
+      return `<div class="ev"><div class="ev-rail"><div class="ev-icon">■</div></div><div class="ev-body"><div class="ev-done">${esc(completionText(d))}</div></div></div>`;
     case "error":
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon fail">!</div></div><div class="ev-body"><div class="ev-error">${esc(d.message || "Error")}${d.hint ? `<span class="hint">${esc(d.hint)}</span>` : ""}</div></div></div>`;
     case "usage_limit":
@@ -417,6 +421,11 @@ function renderStatus() {
   mb.className = "badge" + (mode === "virtual" ? " sim" : "");
   const settings = state.settings;
   if (settings) {
+    for (const button of [$("task-mic"), $("voice-toggle-btn")]) {
+      button.disabled = !voiceAvailable() || (settings.connection.voice === "clip" && st.active);
+      button.title = button.disabled ? "Select an available A voice input. B audio requires the desktop client."
+        : "Record or send voice input (Ctrl/⌘+D)";
+    }
     const pd = (settings.provider_defaults || {})[settings.provider] || {};
     $("provider-label").textContent = pd.label || settings.provider;
     $("model-label").textContent = st.model || settings.effective_model || settings.model || "—";
@@ -531,10 +540,11 @@ function renderAll() {
 }
 
 // ─────────────────────────────────────────────────────── Task submission
-function submitTask(text) {
+function submitTask(text, source = "text") {
   text = (text || "").trim();
   if (!text) return;
   if (!state.connected) { toast("Not connected to the OpenSkydive server.", "err"); return; }
+  if (source === "text") stopVoice();
   if (state.status.active) {
     if (send({ type: "message", text })) {
       $("task-input").value = "";
@@ -542,7 +552,7 @@ function submitTask(text) {
     }
     return;
   }
-  if (send({ type: "task", text, source: "text" })) {
+  if (send({ type: "task", text, source, revision: state.settings?.connection_revision })) {
     $("task-input").value = "";
     setNarration("Starting task…");
   }
@@ -552,6 +562,7 @@ function sendGuidance(text) {
   text = (text || "").trim();
   if (!text) return false;
   if (!state.status.active) { toast("No active task. Start one first.", "warn"); return false; }
+  stopVoice();
   if (send({ type: "message", text })) { $("guide-input").value = ""; return true; }
   return false;
 }
@@ -620,6 +631,7 @@ function resolveConfirm(approved) {
 // ─────────────────────────────────────────────────────── Settings modal
 let directChoices = {};
 let probeEpoch = 0;
+let formRevision = 0;
 
 function buildProviderOptions() {
   const sel = $("set-provider");
@@ -630,13 +642,31 @@ function buildProviderOptions() {
   for (const [id, d] of Object.entries(directChoices)) sel.add(new Option(d.label || id, id));
 }
 
+function completionText(data) {
+  const message = data.text || "Run ended.";
+  return data.verification === "unknown" ? "Unverified · " + message : message;
+}
+
 function updateConnection() {
-  const gateway = $("set-connection").value === "gateway";
+  const route = $("set-connection").value;
+  const gateway = route !== "direct";
+  const turn = route !== "native";
   const provider = $("set-provider").value;
-  const api = !gateway && provider && provider !== "mock";
+  const model = !gateway && !!provider && provider !== "mock";
+  const openai = model && ["openai", "deepseek"].includes(provider);
+  const audio = $("set-voice-input");
+  for (const opt of audio.options) {
+    opt.hidden = opt.disabled = (opt.value === "shared" && !openai)
+      || (opt.value === "clip" && route !== "gateway")
+      || (opt.value === "gateway" && !gateway);
+  }
+  if (turn && audio.selectedOptions[0]?.disabled) audio.value = "off";
+  const whisper = turn && audio.value === "whisper";
+  const transcriber = whisper || (turn && audio.value === "shared");
+  const visible = { gateway, direct: !gateway, model, openai, turn, legacy: route === "legacy",
+    whisper, transcriber, asr: transcriber || (turn && audio.value === "gateway") };
   for (const el of document.querySelectorAll("[data-route]")) {
-    const visible = el.dataset.route === "model" ? api : (el.dataset.route === "gateway") === gateway;
-    el.classList.toggle("hidden", !visible);
+    el.classList.toggle("hidden", !visible[el.dataset.route]);
   }
   const d = directChoices[provider] || {};
   $("set-model").placeholder = d.model || "model ID";
@@ -661,7 +691,11 @@ function updateConnection() {
   }
   const keep = s.has_gateway_token && s.gateway_url === $("set-gateway-url").value.trim() && !$("clear-gateway-token").checked;
   $("set-gateway-token").placeholder = keep ? "leave blank to keep" : "optional";
-  $("gateway-status").textContent = "Run SGLang, vLLM or a local model behind an OpenSkydive gateway. Use wss:// for remote servers.";
+  $("set-stt-key").placeholder = s.has_stt_api_key && s.stt_base_url === $("set-stt-url").value.trim()
+    ? "leave blank to keep" : "optional";
+  $("gateway-status").textContent = turn
+    ? "The gateway selects its model and output format. Use wss:// for remote servers."
+    : "Experimental. Use the desktop client for native audio. The web console supports keyboard commands only in B.";
   $("model-list").replaceChildren();
   probeEpoch++;
 }
@@ -711,12 +745,26 @@ function renderSettingsForm(fill = true) {
   if (!fill) return;
   buildProviderOptions();
   const s = state.settings;
+  formRevision = s.connection_revision;
   $("set-gateway-url").value = s.gateway_url || "";
-  $("set-gateway-profile").value = s.realtime && s.gateway_profile === "auto" ? "realtime" : (s.gateway_profile || "auto");
+  const profile = s.gateway_profile || "auto";
+  const route = !s.gateway_url ? "direct" : s.connection.architecture === "B" ? "native"
+    : profile === "step" ? "gateway" : "legacy";
+  const profiles = $("set-gateway-profile");
+  if (route === "legacy" && ![...profiles.options].some(o => o.value === profile)) {
+    profiles.add(new Option(profile, profile));
+  }
+  profiles.value = route === "legacy" ? profile : "auto";
   $("set-gateway-token").value = "";
-  $("set-connection").value = s.gateway_url ? "gateway" : "direct";
+  $("set-connection").value = route;
+  $("set-voice-input").value = ["unavailable", "native"].includes(s.connection.voice) ? "off" : s.connection.voice;
+  $("set-stt-url").value = s.stt_base_url || "";
+  $("set-stt-key").value = "";
+  $("set-stt-model").value = s.stt_model || "whisper-1";
+  $("set-auto-send").checked = s.voice_auto_send !== false;
   $("clear-gateway-token").checked = false;
   $("set-provider").value = s.provider === "gateway" ? "" : s.provider;
+  $("set-output").value = s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel";
   selectProtocol();
   $("set-policy").value = s.policy || "balanced";
   $("set-monitor").value = s.monitor || "auto";
@@ -737,6 +785,8 @@ function renderSettingsForm(fill = true) {
   $("set-vision-only").checked = s.vision_only === true;
   $("set-local-fast").checked = s.local_fast_commands !== false;
   $("set-local-fast").disabled = $("set-vision-only").checked;
+  $("set-anchor").checked = s.grounding_anchor !== false;
+  $("set-anchor").disabled = $("set-vision-only").checked;
   $("set-temporal").checked = s.temporal_context === true;
 
   renderMemories();
@@ -758,7 +808,7 @@ async function openSettings() {
 function closeSettings() {
   state.settingsOpen = false;
   probeEpoch++;
-  $("set-api-key").value = $("set-gateway-token").value = "";
+  $("set-api-key").value = $("set-gateway-token").value = $("set-stt-key").value = "";
   $("settings-modal").classList.add("hidden");
 }
 
@@ -801,35 +851,62 @@ async function testGateway() {
 }
 
 async function saveSettings() {
-  const gateway = $("set-connection").value === "gateway";
+  const route = $("set-connection").value;
+  const gateway = route !== "direct";
+  const profile = { direct: "auto", gateway: "step", native: "native-realtime" }[route] || $("set-gateway-profile").value;
+  const sameLegacy = route === "legacy" && profile === state.settings.gateway_profile;
   const gwUrl = gateway ? $("set-gateway-url").value.trim() : "";
   if (gateway && !gwUrl) return toast("Enter a gateway URL", "err");
   const patch = {
+    connection_revision: formRevision,
     gateway_url: gwUrl,
-    gateway_profile: $("set-gateway-profile").value || "auto",
+    gateway_profile: profile,
     policy: $("set-policy").value,
     monitor: $("set-monitor").value,
     cursor_speed: Number($("set-speed").value),
     fps: Number($("set-fps").value),
     max_steps: Number($("set-max-steps").value),
-    tier_mode: $("set-tier-mode").value,
-    realtime: gateway && ["realtime", "local-realtime"].includes($("set-gateway-profile").value),
-    tier_latency_budget_ms: Number($("set-tier-budget").value),
-    l2_base_url: $("set-l2-url").value.trim(),
-    l2_model: $("set-l2-model").value.trim(),
-    l2_format: $("set-l2-format").value,
+    realtime: sameLegacy ? state.settings.realtime : ["realtime", "local-realtime", "native-realtime"].includes(profile),
     budget_tokens: Number($("set-budget").value),
     custom_instructions: $("set-instructions").value,
-    stream_actions: $("set-stream-actions").checked,
     memory_enabled: $("set-memory").checked,
     takeover_guard: $("set-takeover").checked,
     vision_only: $("set-vision-only").checked,
-    local_fast_commands: $("set-local-fast").checked,
-    temporal_context: $("set-temporal").checked,
+    stream_actions: $("set-stream-actions").checked,
+    temporal_context: route === "legacy" ? $("set-temporal").checked : route === "native",
   };
+  if (!patch.vision_only) {
+    patch.local_fast_commands = $("set-local-fast").checked;
+    patch.grounding_anchor = $("set-anchor").checked;
+  }
+  if (route !== "native") {
+    const voice = $("set-voice-input").value;
+    patch.voice_input = sameLegacy && voice === state.settings.connection.voice && state.settings.voice_input === "auto"
+      ? "auto" : voice;
+    if (voice === "whisper") {
+      patch.stt_base_url = $("set-stt-url").value.trim();
+      if (!patch.stt_base_url) return toast("Enter the independent transcription URL.", "err");
+      const key = $("set-stt-key").value.trim();
+      if (key) patch.stt_api_key = key;
+    }
+    if (["whisper", "shared"].includes(voice)) patch.stt_model = $("set-stt-model").value.trim();
+    if (["whisper", "shared", "gateway"].includes(voice)) patch.voice_auto_send = $("set-auto-send").checked;
+  }
+  if (!gateway) {
+    patch.tier_mode = $("set-tier-mode").value;
+    patch.tier_latency_budget_ms = Number($("set-tier-budget").value);
+    patch.l2_base_url = $("set-l2-url").value.trim();
+    patch.l2_model = $("set-l2-model").value.trim();
+    patch.l2_format = $("set-l2-format").value;
+  }
   if (!gwUrl && $("set-provider").value) {
     patch.clear_api_key = $("clear-api-key").checked;
     patch.provider = $("set-provider").value;
+    if (["openai", "deepseek"].includes(patch.provider)) {
+      const output = $("set-output").value;
+      patch.openai_tool_calling = output === "tools";
+      patch.openai_json_format = output === "norm1000" ? "norm1000" : "pixel";
+    }
     patch.model = $("set-model").value.trim();
     patch.base_url = $("set-base-url").value.trim();
     patch.api_key_env = $("set-api-key-env").value.trim();
@@ -841,6 +918,7 @@ async function saveSettings() {
     if (gwTok) patch.gateway_token = gwTok;
   }
   const btn = $("settings-save");
+  stopVoice();
   btn.disabled = true;
   try {
     const r = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
@@ -859,13 +937,13 @@ async function saveSettings() {
 
 async function savePolicy(policy) {
   if (!state.settings || state.settings.policy === policy) return;
-  state.settings.policy = policy;
-  renderStatus();
   try {
     const r = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ policy }) });
-    if (r.ok) state.settings = await r.json();
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "Could not update execution permissions");
+    state.settings = data;
     renderStatus();
-  } catch { /* ignore */ }
+  } catch (err) { toast(err.message, "err"); }
 }
 
 function renderMemories() {
@@ -884,110 +962,125 @@ function renderMemories() {
 }
 
 // ─────────────────────────────────────────────────────── Voice input
+// A recording has exactly one recipient, captured before asking for a device.
+// Never open an additional, browser-managed transcription service.
+function voiceAvailable() {
+  return ["shared", "whisper", "gateway", "clip"].includes(state.settings?.connection?.voice);
+}
+
+function wavBlob(chunks, bytes) {
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const label = (at, text) => new Uint8Array(header, at, text.length).set(enc.encode(text));
+  label(0, "RIFF");
+  view.setUint32(4, bytes + 36, true);
+  label(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true);
+  view.setUint32(28, 32000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  label(36, "data");
+  view.setUint32(40, bytes, true);
+  return new Blob([header, ...chunks], { type: "audio/wav" });
+}
+
 async function toggleVoice() {
-  if (state.voice.listening) stopVoice();
-  else await startVoice();
-}
-
-async function startVoice() {
-  if (state.voice.listening) return;
-  state.voice.listening = true;
-  state.voice.interim = "";
-  state.voice.final = "";
-  $("listening-pill").classList.remove("hidden");
-  $("task-mic").classList.add("listening");
-  $("voice-toggle-btn").classList.add("listening");
-  send({ type: "voice_state", state: "listening" });
-  // 1) Raw PCM16 mic stream (16 kHz mono) for realtime omni models / future ASR.
+  if (state.voice) return finishVoice();
+  if (!state.connected || !voiceAvailable()) return toast("Choose a supported A voice input in Settings.", "warn");
+  const clip = state.settings.connection.voice === "clip";
+  if (clip && state.status.active) return toast("Use the keyboard to guide a running audio task.", "warn");
+  const rec = state.voice = {
+    revision: state.settings.connection_revision, controller: new AbortController(),
+    target: state.status.active ? state.liveSessionId : null, clip, chunks: [], bytes: 0,
+  };
   try {
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioContext) {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-      const ctx = new AudioContext({ sampleRate: 16000 });
-      const src = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
-      const silent = ctx.createGain();
-      silent.gain.value = 0;
-      processor.onaudioprocess = (e) => {
-        if (!state.voice.listening || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-        const input = e.inputBuffer.getChannelData(0);
-        const out = new Int16Array(input.length);
-        for (let i = 0; i < input.length; i++) {
-          const s = Math.max(-1, Math.min(1, input[i]));
-          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        }
-        try { state.ws.send(out.buffer); } catch { /* ignore */ }
-      };
-      src.connect(processor);
-      processor.connect(silent);
-      silent.connect(ctx.destination);
-      state.voice.streaming = { ctx, stream, src, processor };
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } });
+    if (rec !== state.voice) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
     }
-  } catch (err) {
-    console.warn("mic stream unavailable", err);
-  }
-  // 2) Browser speech recognition for command transcripts (Chrome/Edge).
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SR) {
-    const rec = new SR();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = (state.settings && state.settings.voice_lang) || navigator.language || "en-US";
-    rec.onresult = (ev) => {
-      let interim = "", final = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const r = ev.results[i];
-        if (r.isFinal) final += r[0].transcript;
-        else interim += r[0].transcript;
-      }
-      if (interim) { $("voice-interim").textContent = interim; $("voice-interim").classList.remove("hidden"); }
-      if (final.trim()) {
-        $("voice-interim").classList.add("hidden");
-        const text = final.trim();
-        $("voice-interim").textContent = "";
-        if (!state.status.active) {
-          $("task-input").value = text;
-          submitTask(text);
-        } else {
-          send({ type: "message", text });
-          toast("Voice guidance sent", "ok");
-        }
-      }
-    };
-    rec.onerror = (ev) => {
-      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
-        toast("Microphone blocked by the browser — allow mic access or keep typing.", "warn");
+    rec.stream = stream;
+    const ctx = rec.ctx = new AudioContext({ sampleRate: 16000 });
+    if (ctx.sampleRate !== 16000) throw new Error("This browser cannot capture at 16 kHz.");
+    const processor = ctx.createScriptProcessor(1024, 1, 1);
+    const limit = rec.clip ? 6 : 60;
+    processor.onaudioprocess = e => {
+      if (rec !== state.voice || rec.sending) return;
+      const input = e.inputBuffer.getChannelData(0);
+      const pcm = Int16Array.from(input, s => Math.round(Math.max(-1, Math.min(1, s)) * 32767));
+      rec.bytes += pcm.byteLength;
+      if (rec.bytes > 32000 * limit) {
         stopVoice();
+        toast("Recording exceeded " + limit + " seconds. Nothing was sent.", "warn");
+        return;
       }
+      rec.chunks.push(pcm);
     };
-    rec.onend = () => {
-      if (state.voice.listening) {
-        try { rec.start(); } catch { /* ignore */ }
-      }
-    };
-    state.voice.recognition = rec;
-    try { rec.start(); } catch { /* ignore */ }
-  } else {
-    toast("Speech recognition isn't available in this browser — mic streaming is on, type your command.", "warn");
+    ctx.createMediaStreamSource(stream).connect(processor);
+    processor.connect(ctx.destination);
+    $("listening-text").textContent = "Recording · " + limit + "s max";
+    $("listening-pill").classList.remove("hidden");
+    $("task-mic").classList.add("listening");
+    $("voice-toggle-btn").classList.add("listening");
+    send({ type: "voice_state", state: "listening" });
+    await ctx.resume();
+  } catch (err) {
+    if (rec !== state.voice) return;
+    stopVoice();
+    toast(err.message || "Microphone unavailable.", "err");
   }
 }
 
-function stopVoice() {
-  state.voice.listening = false;
+function releaseMic(rec) {
+  rec.stream?.getTracks().forEach(t => t.stop());
+  if (rec.ctx && rec.ctx.state !== "closed") rec.ctx.close().catch(() => {});
+  rec.stream = rec.ctx = null;
   $("listening-pill").classList.add("hidden");
   $("task-mic").classList.remove("listening");
   $("voice-toggle-btn").classList.remove("listening");
-  $("voice-interim").classList.add("hidden");
-  $("voice-interim").textContent = "";
-  const rec = state.voice.recognition;
-  state.voice.recognition = null;
-  if (rec) { try { rec.onend = null; rec.stop(); } catch { /* ignore */ } }
-  const st = state.voice.streaming;
-  state.voice.streaming = null;
-  if (st) {
-    try { st.processor.disconnect(); st.src.disconnect(); st.ctx.close(); } catch { /* ignore */ }
-    try { st.stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+}
+
+function stopVoice() {
+  const rec = state.voice;
+  if (!rec) return;
+  state.voice = null;
+  rec.controller.abort();
+  releaseMic(rec);
+  if (state.connected) send({ type: "voice_state", state: "stopped" });
+}
+
+async function finishVoice() {
+  const rec = state.voice;
+  if (!rec || rec.sending) return;
+  if (!rec.stream || rec.bytes < 3200 || !rec.chunks.some(c => c.some(Boolean))) {
+    stopVoice();
+    return toast("No valid recording. Try again.", "warn");
   }
-  send({ type: "voice_state", state: "stopped" });
+  rec.sending = true;
+  releaseMic(rec);
+  const valid = () => rec === state.voice && rec.revision === state.settings?.connection_revision &&
+    rec.target === (state.status.active ? state.liveSessionId : null);
+  const path = rec.clip ? "/api/session/start" : "/api/audio/transcribe";
+  try {
+    if (!valid()) return;
+    const r = await fetch(path + "?revision=" + rec.revision, {
+      method: "POST", body: wavBlob(rec.chunks, rec.bytes), signal: rec.controller.signal,
+    });
+    const data = await r.json();
+    if (!r.ok || data.ok === false) throw new Error(data.error || "Voice request failed");
+    if (rec.clip || !valid()) return;
+    const text = (data.text || "").trim();
+    if (!text) throw new Error("No speech detected");
+    if (state.settings.voice_auto_send) submitTask(text, "voice");
+    else $("task-input").value = text;
+  } catch (err) {
+    if (rec === state.voice) toast(err.message, "err");
+  } finally {
+    if (rec === state.voice) stopVoice();
+  }
 }
 
 // ─────────────────────────────────────────────────────── Overlay canvas
@@ -1140,6 +1233,7 @@ function toast(msg, kind = "") {
 }
 
 function triggerStop(reason = "user") {
+  stopVoice();
   if (!state.status.active) { toast("No active task.", "warn"); return; }
   if (send({ type: "stop", reason })) {
     hideConfirm();
@@ -1159,7 +1253,9 @@ function bindEvents() {
   });
   $("task-mic").addEventListener("click", toggleVoice);
   $("voice-toggle-btn").addEventListener("click", toggleVoice);
+  $("send-recording-btn").addEventListener("click", finishVoice);
   $("stop-listening-btn").addEventListener("click", stopVoice);
+  window.addEventListener("pagehide", stopVoice);
 
   $("guide-send").addEventListener("click", () => sendGuidance($("guide-input").value));
   $("guide-input").addEventListener("keydown", (e) => {
@@ -1190,8 +1286,18 @@ function bindEvents() {
   if ($("gateway-test-btn")) $("gateway-test-btn").addEventListener("click", testGateway);
   $("set-vision-only").addEventListener("change", () => {
     $("set-local-fast").disabled = $("set-vision-only").checked;
+    $("set-anchor").disabled = $("set-vision-only").checked;
   });
-  $("set-connection").addEventListener("change", updateConnection);
+  $("set-connection").addEventListener("change", () => {
+    $("set-gateway-token").value = "";
+    $("clear-gateway-token").checked = false;
+    updateConnection();
+  });
+  $("set-voice-input").addEventListener("change", updateConnection);
+  $("set-stt-url").addEventListener("input", () => {
+    $("set-stt-key").value = "";
+    updateConnection();
+  });
   $("set-provider").addEventListener("change", selectProtocol);
   $("provider-test-btn").addEventListener("click", testProvider);
   $("set-base-url").addEventListener("input", () => {

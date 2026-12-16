@@ -1,5 +1,7 @@
 # OpenSkydive v3 staged training plan (high-accuracy + low-latency + generalization)
 
+> Historical training plan. See the [roadmap](ROADMAP.md) for the current order of work.
+
 This document is the end-to-end recipe for turning OpenSkydive from the small
 472-record PoC adapter into a general, accurate and fast omni-VLA model. The
 core diagnosis from earlier runs:

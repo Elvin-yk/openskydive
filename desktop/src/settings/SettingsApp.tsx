@@ -1,749 +1,278 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  activeGateway, architectureFor, changeProfile, CONNECTION_PRESETS, connectionDraft,
+  settingsPatch, type ConnectionDraft,
+} from "../shared/connection";
 import type { ClientSettings, GatewayTestResult, ProviderTestResult } from "../shared/types";
+import { ApiFields, Destinations, GatewayFields, Toggle, VoiceFields, type Editor, type Protocols } from "./ConnectionForm";
 
 const DEFAULT_HTTP = "http://127.0.0.1:9998";
+const routes = ["step", "auto", "realtime", "local-realtime", "low-latency", "balanced", "high-accuracy"];
 
-const LLM_PRESETS = [
-  { label: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4.1" },
-  { label: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4.1" },
-  { label: "阿里云百炼 (Qwen-VL)", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-vl-max" },
-  { label: "Gemini (OpenAI兼容)", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
-  { label: "Ollama 本地", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5vl:7b" },
-];
+function ExecutionFields({ draft: d, update }: Editor) {
+  const turnBased = architectureFor(d.profile) === "A";
+  return (
+    <section>
+      <h3>观察与执行</h3>
+      <label className="field">
+        执行策略
+        <select value={d.policy} onChange={e => update({ policy: e.target.value as ClientSettings["policy"] })}>
+          <option value="guide">只读指导 · 仅标注</option>
+          <option value="strict">严格 · 更多操作需确认</option>
+          <option value="balanced">平衡 · 敏感操作需确认</option>
+          <option value="permissive">宽松 · 保留必要检查</option>
+        </select>
+      </label>
+      <Toggle label="纯视觉，只使用屏幕画面" checked={d.visionOnly} change={visionOnly => update({ visionOnly })} />
+      <Toggle label="控件标签辅助定位" checked={d.anchor} disabled={d.visionOnly} change={anchor => update({ anchor })} />
+      <Toggle label={turnBased ? "L0 本地快捷指令" : "L0 本地快捷指令 · 仅键盘"}
+        checked={d.localFast} disabled={d.visionOnly} change={localFast => update({ localFast })} />
+      <p>{d.visionOnly ? "纯视觉已停用控件辅助和本地快捷指令。" :
+        "控件定位取决于平台和授权。快捷指令同样经过安全检查。"}</p>
+      <Toggle label="用户移动鼠标时暂停" checked={d.takeover} change={takeover => update({ takeover })} />
+      <Toggle label="自动标注动作位置" checked={d.overlay} change={overlay => update({ overlay })} />
+      <details>
+        <summary>高级设置</summary>
+        <div className="stack">
+          <label className="field">
+            任务最大步数
+            <input type="number" min="1" max="200" value={d.maxSteps} onChange={e => update({ maxSteps: e.target.value })} />
+          </label>
+          <Toggle label="流式解析完整动作" checked={d.stream} change={stream => update({ stream })} />
+          <Toggle label="允许额外的模型安全复核" checked={d.monitor} change={monitor => update({ monitor })} />
+          {d.monitor && <p>仅在配置了可用的复核模型时发送任务和动作摘要。本地规则始终生效。</p>}
+          <Toggle label="保护前台窗口焦点" checked={d.focus} change={focus => update({ focus })} />
+          {d.focus && <label className="field">
+            额外保护窗口关键词
+            <input value={d.protectedWindows} placeholder="用英文逗号分隔"
+              onChange={e => update({ protectedWindows: e.target.value })} />
+          </label>}
+          <Toggle label="在本机录制操作轨迹和截图" checked={d.record} change={record => update({ record })} />
+          {d.record && <p>录制可能包含敏感信息，请在任务结束后检查保存内容。</p>}
+        </div>
+      </details>
+    </section>
+  );
+}
 
-const STT_MODEL_PRESETS = [
-  { label: "OpenAI Whisper", model: "whisper-1" },
-  { label: "GPT-4o Mini Transcribe", model: "gpt-4o-mini-transcribe" },
-  { label: "Groq Whisper Turbo", model: "whisper-large-v3-turbo" },
-  { label: "SenseVoiceSmall", model: "FunAudioLLM/SenseVoiceSmall" },
-];
+type Notice = { ok: boolean; text: string };
 
-type Protocols = Record<string, { label: string; base_url: string; model: string }>;
-type TabKey = "llm" | "voice" | "safety";
+function SettingsEditor({ http, initial, protocols }: { http: string; initial: ClientSettings; protocols: Protocols }) {
+  const [saved, setSaved] = useState(initial);
+  const [draft, setDraft] = useState(() => connectionDraft(initial));
+  const previousA = useRef(draft.profile === "native-realtime" ? null : draft.profile);
+  const [busy, setBusy] = useState<"test" | "save" | null>(null);
+  const [test, setTest] = useState<Notice | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [models, setModels] = useState<string[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const live = architectureFor(draft.profile) === "B";
+  const direct = draft.profile === null;
+  const legacy = !live && !direct && draft.profile !== "step";
+
+  function clearTest() {
+    setModels([]);
+    setTest(null);
+  }
+
+  function update(fields: Partial<ConnectionDraft>) {
+    if ("provider" in fields || "baseUrl" in fields || "apiKey" in fields || "gateway" in fields || "live" in fields) {
+      clearTest();
+    }
+    setDirty(true);
+    setNotice(null);
+    setDraft(d => ({ ...d, ...fields }));
+  }
+
+  function choose(profile: string | null) {
+    if (draft.profile === profile) return;
+    if (!live) previousA.current = draft.profile;
+    update(changeProfile(draft, profile));
+  }
+
+  function reset(s: ClientSettings) {
+    setSaved(s);
+    const next = connectionDraft(s);
+    setDraft(next);
+    if (next.profile !== "native-realtime") previousA.current = next.profile;
+    setDirty(false);
+    setNotice(null);
+    clearTest();
+  }
+
+  const editor: Editor = { saved, draft, update };
+
+  async function probe() {
+    if (busy) return;
+    const gw = activeGateway(draft);
+    if (!(direct ? draft.baseUrl : gw.url).trim()) {
+      setTest({ ok: false, text: "请先填写服务地址。" });
+      return;
+    }
+    setBusy("test");
+    clearTest();
+    try {
+      const body = direct
+        ? { provider: draft.provider, base_url: draft.baseUrl.trim(), api_key: draft.apiKey.trim() || undefined }
+        : { gateway_url: gw.url.trim(), gateway_token: gw.token.trim() || undefined };
+      const res = await fetch(`${http}/api/${direct ? "provider" : "gateway"}/test`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      const result = await res.json() as ProviderTestResult | GatewayTestResult;
+      if (!res.ok || !result.ok) throw new Error(result.error || "服务不可用，请检查地址和密钥。");
+      if ("modes" in result) {
+        const required = live ? "realtime" : "step";
+        if (!legacy && result.modes?.length && !result.modes.includes(required)) {
+          throw new Error(`网关已连接，但未声明 ${required} 模式。`);
+        }
+        setTest({ ok: true, text: `握手成功 · ${result.latency_ms} ms。需另行验证模型能力。` });
+      } else {
+        setModels(result.models || []);
+        setTest({ ok: true, text: `连接成功 · ${result.latency_ms} ms · ${result.models?.length || 0} 个模型` });
+      }
+    } catch (err) {
+      setTest({ ok: false, text: err instanceof Error ? err.message : "连接失败。" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function save() {
+    if (busy) return;
+    setBusy("save");
+    setNotice(null);
+    try {
+      const patch = settingsPatch(draft, saved);
+      const res = await fetch(`${http}/api/settings`, {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "保存失败。");
+      reset(data);
+      setNotice({ ok: true, text: data.persist_settings === false ? "已应用，仅本次运行有效" : "设置已保存并生效" });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : "无法连接本地服务。" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <>
+      <main className="content">
+        <fieldset disabled={!!busy}>
+          <div className="row section-title"><h2>推理架构</h2><span>切换后保存生效</span></div>
+          <div className="architectures" role="group" aria-label="推理架构">
+            <button type="button" aria-pressed={!live} onClick={() => { if (live) choose(previousA.current); }}>
+              <span className="letter">A</span>
+              <span><strong>按轮推理</strong><small>文字或语音指令，按步看图</small></span>
+              <i />
+            </button>
+            <button type="button" aria-pressed={live} onClick={() => choose("native-realtime")}>
+              <span className="letter">B</span>
+              <span><strong>持续会话 <em>实验</em></strong><small>Realtime 原生语音与画面</small></span>
+              <i />
+            </button>
+          </div>
+
+          <div className="columns">
+            <div className="stack">
+              <section>
+                <div className="row"><h3>{live ? "Realtime 连接" : "连接预设"}</h3>
+                  {legacy && <span className="badge">兼容 · {draft.profile}</span>}
+                </div>
+                {!live && <div className="segments" role="group" aria-label="连接预设">
+                  {CONNECTION_PRESETS.filter(p => p.architecture === "A").map(p =>
+                    <button type="button" key={p.name} aria-pressed={p.profile === null ? direct : !direct}
+                      onClick={() => choose(p.profile)}>{p.name}</button>)}
+                </div>}
+                {direct ? <ApiFields {...editor} protocols={protocols} models={models} /> : <GatewayFields {...editor} />}
+                {!direct && !live && <details key={draft.profile} open={legacy}>
+                  <summary>网关路由 · {draft.profile}</summary>
+                  <label className="field">
+                    兼容已有部署
+                    <select value={draft.profile || "auto"} onChange={e => choose(e.target.value)}>
+                      {[...new Set([...routes, draft.profile || "auto"])].map(id =>
+                        <option key={id} value={id}>{id === "step" ? "step（按轮）" : id}</option>)}
+                    </select>
+                  </label>
+                  {legacy && <p>保留旧版传输行为。选择分步网关可切换到标准 A 路径。</p>}
+                </details>}
+                {(!direct || (draft.provider && draft.provider !== "mock")) && (
+                  <div className="test">
+                    <button type="button" className="btn" onClick={probe}>
+                      {busy === "test" ? "检测中…" : direct ? "测试连接并获取模型" : "测试网关连接"}
+                    </button>
+                    {test && <p role="status" className={test.ok ? "ok" : "error"}>{test.text}</p>}
+                  </div>
+                )}
+              </section>
+              <section>
+                <h3>{live ? "原生语音" : "输入与播报"}</h3>
+                <VoiceFields {...editor} />
+              </section>
+            </div>
+            <div className="stack">
+              <Destinations {...editor} />
+              <ExecutionFields {...editor} />
+              <div className="key-hint"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd> 紧急停止</div>
+            </div>
+          </div>
+        </fieldset>
+      </main>
+      <footer>
+        <span role="status" className={notice ? (notice.ok ? "ok" : "error") : ""}>
+          {notice?.text || (dirty ? "有未保存的更改" : saved.persist_settings === false ? "仅本次运行有效" : "密钥保存在本机配置中")}
+        </span>
+        {dirty && <button className="btn subtle" type="button" disabled={!!busy} onClick={() => reset(saved)}>撤销更改</button>}
+        <button className="btn primary" type="button" onClick={save} disabled={!!busy}>
+          {busy === "save" ? "保存中…" : "保存并生效"}
+        </button>
+      </footer>
+    </>
+  );
+}
 
 export function SettingsApp() {
-  const [daemonHttp, setDaemonHttp] = useState(DEFAULT_HTTP);
-  const [tab, setTab] = useState<TabKey>("llm");
-  const [loading, setLoading] = useState(true);
-  const [settings, setSettings] = useState<ClientSettings | null>(null);
-
-  // A gateway never supplies its private model or credentials to a client.
-  const [protocols, setProtocols] = useState<Protocols>({});
-  const [provider, setProvider] = useState("openai");
-  const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
-  const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("gpt-4.1");
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [testing, setTesting] = useState(false);
-  const [testMsg, setTestMsg] = useState("");
-  const [testOk, setTestOk] = useState<boolean | null>(null);
-
-  // Voice fields
-  const [sttBaseUrl, setSttBaseUrl] = useState("");
-  const [sttApiKey, setSttApiKey] = useState("");
-  const [sttModel, setSttModel] = useState("whisper-1");
-  const [voiceLang, setVoiceLang] = useState("");
-  const [voiceAutoSend, setVoiceAutoSend] = useState(true);
-  const [voiceTts, setVoiceTts] = useState(false);
-
-  // Safety & Advanced fields
-  const [policy, setPolicy] = useState<ClientSettings["policy"]>("balanced");
-  const [takeoverGuard, setTakeoverGuard] = useState(true);
-  const [focusGuard, setFocusGuard] = useState(true);
-  const [focusGuardWindows, setFocusGuardWindows] = useState("");
-  const [autoOverlay, setAutoOverlay] = useState(true);
-  const [recordTrajectory, setRecordTrajectory] = useState(false);
-  const [visionOnly, setVisionOnly] = useState(false);
-  const [localFastCommands, setLocalFastCommands] = useState(true);
-  const [useGateway, setUseGateway] = useState(false);
-  const [gatewayUrl, setGatewayUrl] = useState("");
-  const [gatewayToken, setGatewayToken] = useState("");
-  const [gatewayProfile, setGatewayProfile] = useState("auto");
-  const [gwTesting, setGwTesting] = useState(false);
-  const [gwTestMsg, setGwTestMsg] = useState("");
-  const [gwTestOk, setGwTestOk] = useState<boolean | null>(null);
-
-  const [saving, setSaving] = useState(false);
-  const [saveMsg, setSaveMsg] = useState("");
-  const [saveErr, setSaveErr] = useState(false);
-
-  const sameApi = provider === settings?.provider && baseUrl.trim().replace(/\/+$/, "") === settings.effective_base_url;
-  const savedApiKey = sameApi && settings?.has_api_key;
-  const savedToken = settings?.gateway_url === gatewayUrl.trim() && settings?.has_gateway_token;
-  const savedSttKey = settings?.stt_base_url === sttBaseUrl.trim() && settings?.has_stt_api_key;
-  const resetTest = () => {
-    setAvailableModels([]);
-    setApiKey("");
-    setTestMsg("");
-    setTestOk(null);
-  };
-  const chooseProvider = (id: string, preset?: { base_url: string; model: string }) => {
-    const prior = id === settings?.provider ? settings : undefined;
-    const spec = preset || protocols[id];
-    setProvider(id);
-    setBaseUrl((!preset && prior?.effective_base_url) || spec?.base_url || "");
-    setModel((!preset && prior?.effective_model) || spec?.model || "");
-    resetTest();
-    if (!sttBaseUrl.trim()) setSttApiKey("");
-  };
-  const changeGateway = (url: string) => {
-    setGatewayUrl(url);
-    setGatewayToken("");
-    setGwTestMsg("");
-    setGwTestOk(null);
-  };
-
-  const hydrate = (s: ClientSettings) => {
-    setSettings(s);
-    setProvider(s.gateway_url ? "" : s.provider);
-    setBaseUrl(s.base_url || s.effective_base_url || "");
-    setModel(s.model || s.effective_model || "");
-    setSttBaseUrl(s.stt_base_url || "");
-    setSttModel(s.stt_model || s.effective_stt_model || "whisper-1");
-    setVoiceLang(s.voice_lang || "");
-    setVoiceAutoSend(s.voice_auto_send !== false);
-    setVoiceTts(Boolean(s.voice_tts));
-    setPolicy(s.policy || "balanced");
-    setTakeoverGuard(s.takeover_guard !== false);
-    setFocusGuard(s.focus_guard !== false);
-    setFocusGuardWindows(s.focus_guard_windows || "");
-    setAutoOverlay(s.auto_overlay !== false);
-    setRecordTrajectory(Boolean(s.record_trajectory));
-    setVisionOnly(s.vision_only === true);
-    setLocalFastCommands(s.local_fast_commands !== false);
-    setUseGateway(Boolean(s.gateway_url));
-    setGatewayUrl(s.gateway_url || "");
-    setGatewayProfile(s.realtime && s.gateway_profile === "auto" ? "realtime" : s.gateway_profile || "auto");
-  };
-
+  const [initial, setInitial] = useState<{ http: string; settings: ClientSettings; protocols: Protocols } | null>(null);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let alive = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     async function load() {
       try {
-        const cfg = window.skydiveShell
-          ? await window.skydiveShell.getConfig()
-          : { daemonHttp: DEFAULT_HTTP };
-        const httpBase = (cfg.daemonHttp || DEFAULT_HTTP).replace(/\/$/, "");
-        if (!alive) return;
-        setDaemonHttp(httpBase);
-        const res = await fetch(`${httpBase}/api/settings`);
-        if (res.ok) {
-          const data = (await res.json()) as ClientSettings;
-          if (alive) hydrate(data);
-          const list = await fetch(`${httpBase}/api/providers`);
-          if (alive && list.ok) setProtocols(await list.json());
-        }
+        const cfg = await window.skydiveShell?.getConfig();
+        const http = (cfg?.daemonHttp || DEFAULT_HTTP).replace(/\/$/, "");
+        const [settings, protocols] = await Promise.all(["settings", "providers"].map(async resource => {
+          const res = await fetch(`${http}/api/${resource}`, { signal });
+          if (!res.ok) throw new Error(res.statusText);
+          return res.json();
+        }));
+        if (!signal.aborted) setInitial({ http, settings, protocols });
       } catch {
-        // ignore
-      } finally {
-        if (alive) setLoading(false);
+        if (!signal.aborted) setError(true);
       }
     }
-    load();
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const handleTest = async () => {
-    if (testing) return;
-    setTesting(true);
-    setTestOk(null);
-    setTestMsg("正在测试连接并拉取模型列表...");
-    try {
-      const res = await fetch(`${daemonHttp}/api/provider/test`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider,
-          base_url: baseUrl.trim(),
-          api_key: apiKey.trim() || undefined,
-        }),
-      });
-      const data = (await res.json()) as ProviderTestResult;
-      setTestOk(Boolean(data.ok));
-      if (data.ok) {
-        setAvailableModels(data.models || []);
-        setTestMsg(`连接成功 · ${data.latency_ms} ms · ${data.models.length} 个模型可用`);
-        if (!model.trim() && data.models.length > 0) {
-          setModel(data.models[0]);
-        }
-      } else {
-        setTestMsg(data.error || `连接失败 (HTTP ${data.status})`);
-      }
-    } catch (err) {
-      setTestOk(false);
-      setTestMsg(err instanceof Error ? err.message : "无法连接到本地服务");
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const handleTestGateway = async () => {
-    if (gwTesting) return;
-    const raw = gatewayUrl.trim();
-    if (!raw) {
-      setGwTestOk(false);
-      setGwTestMsg("请先输入网关地址（如 127.0.0.1:8780）");
-      return;
-    }
-    setGwTesting(true);
-    setGwTestOk(null);
-    setGwTestMsg("正在检测网关连通性与握手...");
-    try {
-      const res = await fetch(`${daemonHttp}/api/gateway/test`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          gateway_url: raw,
-          gateway_token: gatewayToken.trim() || undefined,
-        }),
-      });
-      const data = (await res.json()) as GatewayTestResult;
-      setGwTestOk(Boolean(data.ok));
-      if (data.gateway_url) {
-        setGatewayUrl(data.gateway_url);
-      }
-      if (data.ok) {
-        const modes = (data.modes || []).join(" / ") || "step";
-        setGwTestMsg(`网关连接成功 · ${data.latency_ms} ms · 模式: ${modes}`);
-      } else {
-        setGwTestMsg(data.error || "网关连接失败，请确认网关已启动");
-      }
-    } catch (err) {
-      setGwTestOk(false);
-      setGwTestMsg(err instanceof Error ? err.message : "无法连接到本地客户端服务");
-    } finally {
-      setGwTesting(false);
-    }
-  };
-
-  const handleSave = async () => {
-    if (saving) return;
-    if (useGateway && !gatewayUrl.trim()) {
-      setSaveErr(true);
-      setSaveMsg("请填写网关地址（例如 127.0.0.1:8780）");
-      return;
-    }
-    setSaving(true);
-    setSaveErr(false);
-    setSaveMsg("保存中...");
-    try {
-      const patch: Record<string, unknown> = {
-        stt_base_url: sttBaseUrl.trim(),
-        stt_model: sttModel.trim() || "whisper-1",
-        voice_lang: voiceLang.trim(),
-        voice_auto_send: voiceAutoSend,
-        voice_tts: voiceTts,
-        policy,
-        takeover_guard: takeoverGuard,
-        focus_guard: focusGuard,
-        focus_guard_windows: focusGuardWindows.trim(),
-        auto_overlay: autoOverlay,
-        record_trajectory: recordTrajectory,
-        vision_only: visionOnly,
-        local_fast_commands: localFastCommands,
-        gateway_url: useGateway ? gatewayUrl.trim() : "",
-        gateway_profile: gatewayProfile || "auto",
-      };
-      const realtime = useGateway && ["realtime", "local-realtime"].includes(gatewayProfile);
-      patch.realtime = realtime;
-      if (realtime || (useGateway && gatewayProfile === "step")) patch.temporal_context = realtime;
-      if (!useGateway && provider) {
-        patch.provider = provider;
-        patch.base_url = baseUrl.trim();
-        patch.model = model.trim();
-        if (apiKey.trim()) patch.api_key = apiKey.trim();
-      } else if (useGateway && gatewayToken.trim()) {
-        patch.gateway_token = gatewayToken.trim();
-      }
-      if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
-
-      const res = await fetch(`${daemonHttp}/api/settings`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: res.statusText }));
-        throw new Error(err.error || "保存失败");
-      }
-      const next = (await res.json()) as ClientSettings;
-      hydrate(next);
-      setApiKey("");
-      setSttApiKey("");
-      setGatewayToken("");
-      setSaveMsg(useGateway ? "网关配置已保存并立即生效" : "设置已保存并立即生效");
-      window.setTimeout(() => setSaveMsg(""), 2600);
-    } catch (err) {
-      setSaveErr(true);
-      setSaveMsg(err instanceof Error ? err.message : "保存失败");
-    } finally {
-      setSaving(false);
-    }
-  };
+    void load();
+    return () => controller.abort();
+  }, [attempt]);
 
   return (
     <div className="settings-shell">
-      {/* Custom draggable titlebar */}
-      <header className="st-titlebar">
-        <div className="st-brand">
-          <span className="st-orb-dot" />
-          <span>OpenSkydive 设置</span>
-        </div>
-        <div className="st-win-actions">
-          <button
-            type="button"
-            className="st-win-btn"
-            onClick={() => window.skydiveShell?.minimizeSettings()}
-            title="最小化"
-          >
-            —
-          </button>
-          <button
-            type="button"
-            className="st-win-btn close"
-            onClick={() => window.skydiveShell?.closeSettings()}
-            title="关闭设置窗口"
-          >
-            ✕
-          </button>
+      <header>
+        <span className="orb" /><strong>OpenSkydive</strong><span>设置</span>
+        {window.skydiveShell && <button type="button" className="link" onClick={() => window.skydiveShell?.openInspector()}>Web 调试台 ↗</button>}
+        <div className="window-controls">
+          <button type="button" title="最小化" onClick={() => window.skydiveShell?.minimizeSettings()}>—</button>
+          <button type="button" title="关闭设置窗口" onClick={() => window.skydiveShell?.closeSettings()}>✕</button>
         </div>
       </header>
-
-      <div className="st-layout">
-        <nav className="st-nav">
-          <button
-            type="button"
-            className={`st-nav-item ${tab === "llm" ? "active" : ""}`}
-            onClick={() => setTab("llm")}
-          >
-            网关与模型
-          </button>
-          <button
-            type="button"
-            className={`st-nav-item ${tab === "voice" ? "active" : ""}`}
-            onClick={() => setTab("voice")}
-          >
-            语音输入与播报
-          </button>
-          <button
-            type="button"
-            className={`st-nav-item ${tab === "safety" ? "active" : ""}`}
-            onClick={() => setTab("safety")}
-          >
-            安全与高级
-          </button>
-          <div className="st-nav-spacer" />
-          <button
-            type="button"
-            className="st-nav-link"
-            onClick={() => window.skydiveShell?.openInspector()}
-          >
-            Web 调试台 ↗
-          </button>
-        </nav>
-
-        <main className="st-content">
-          {loading ? (
-            <div className="st-loading">正在加载配置...</div>
-          ) : (
-            <>
-              {tab === "llm" && (
-                <section className="st-section">
-                  <h2>连接方式</h2>
-                  <div className="st-presets" style={{ marginBottom: 14 }}>
-                    <button
-                      type="button"
-                      className={`st-btn ${useGateway ? "primary" : "secondary"}`}
-                      onClick={() => {
-                        setUseGateway(true);
-                        if (!gatewayUrl.trim()) changeGateway("ws://127.0.0.1:8780/gateway/v1/ws");
-                      }}
-                    >
-                      推理网关（只需填地址）
-                    </button>
-                    <button
-                      type="button"
-                      className={`st-btn ${!useGateway ? "primary" : "secondary"}`}
-                      onClick={() => setUseGateway(false)}
-                    >
-                      直连大模型 API
-                    </button>
-                  </div>
-
-                  {useGateway ? (
-                    <>
-                      <p className="st-desc">
-                        启动好推理网关（如 SGLang / vLLM / 云端路由网关）后，<strong>只需填写网关地址并保存</strong>即可，客户端无需配置任何模型 API Key。支持简写如 <code>127.0.0.1:8780</code> 或 <code>http://127.0.0.1:8780</code>，会自动补全为 <code>/gateway/v1/ws</code>。
-                      </p>
-
-                      <div className="st-presets">
-                        <button
-                          type="button"
-                          className="st-chip"
-                          onClick={() => changeGateway("ws://127.0.0.1:8780/gateway/v1/ws")}
-                        >
-                          本机默认 (127.0.0.1:8780)
-                        </button>
-                      </div>
-
-                      <div className="st-field">
-                        <label>网关地址 (Gateway URL)</label>
-                        <input
-                          value={gatewayUrl}
-                          disabled={gwTesting}
-                          onChange={(e) => changeGateway(e.target.value)}
-                          placeholder="127.0.0.1:8780 或 ws://127.0.0.1:8780/gateway/v1/ws"
-                        />
-                      </div>
-
-                      <div className="st-grid-2">
-                        <div className="st-field">
-                          <label>
-                            Gateway Token（可选）{" "}
-                            {savedToken && <span className="st-badge">已保存</span>}
-                          </label>
-                          <input
-                            type="password"
-                            value={gatewayToken}
-                            onChange={(e) => setGatewayToken(e.target.value)}
-                            disabled={gwTesting}
-                            placeholder={savedToken ? "••••••••（留空保持不变）" : "网关未设鉴权可留空"}
-                          />
-                        </div>
-                        <div className="st-field">
-                          <label>路由模式 (Profile)</label>
-                          <select value={gatewayProfile} onChange={(e) => setGatewayProfile(e.target.value)}>
-                            <option value="auto">auto — 自动选择最优路由</option>
-                            <option value="realtime">realtime — 全双工实时优先</option>
-                            <option value="local-realtime">local-realtime — 本地低延迟优先</option>
-                            <option value="low-latency">low-latency — 极速优先</option>
-                            <option value="step">step — 常规分步模式</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="st-test-row">
-                        <button
-                          type="button"
-                          className="st-btn secondary"
-                          onClick={handleTestGateway}
-                          disabled={gwTesting}
-                        >
-                          {gwTesting ? "检测中..." : "测试网关连接"}
-                        </button>
-                        {gwTestMsg && (
-                          <span className={`st-hint ${gwTestOk === true ? "ok" : gwTestOk === false ? "err" : ""}`}>
-                            {gwTestMsg}
-                          </span>
-                        )}
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="st-field">
-                        <label>直连接口协议</label>
-                        <select value={provider} disabled={testing} onChange={(e) => chooseProvider(e.target.value)}>
-                          {settings?.gateway_url && <option value="">恢复上次直连配置</option>}
-                          {Object.entries(protocols).map(([key, p]) => (
-                            <option key={key} value={key}>{p.label}</option>
-                          ))}
-                        </select>
-                      </div>
-                      {provider === "" ? (
-                        <p className="st-desc">保存后恢复本机的直连配置，或选择接口协议重新配置。</p>
-                      ) : provider === "mock" ? (
-                        <p className="st-desc">仅供虚拟桌面演示，无需 API Key。</p>
-                      ) : (<>
-                      <p className="st-desc">
-                        请选支持截图输入的视觉模型。更换协议或接口地址会清除原密钥。下方预设均使用 OpenAI 兼容接口。
-                      </p>
-
-                      <div className="st-presets">
-                        {LLM_PRESETS.map((p) => (
-                          <button
-                            key={p.label}
-                            type="button"
-                            className="st-chip"
-                            disabled={testing}
-                            onClick={() => chooseProvider("openai", p)}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="st-field">
-                        <label>API Base URL</label>
-                        <input
-                          value={baseUrl}
-                          disabled={testing}
-                          onChange={(e) => {
-                            setBaseUrl(e.target.value);
-                            resetTest();
-                            if (!sttBaseUrl.trim()) setSttApiKey("");
-                          }}
-                          placeholder={protocols[provider]?.base_url}
-                        />
-                      </div>
-
-                      <div className="st-field">
-                        <label>
-                          API Key{" "}
-                          <span className="st-badge">
-                            {savedApiKey ? "已保存" : "未设置（本地模型可留空）"}
-                          </span>
-                        </label>
-                        <input
-                          type="password"
-                          value={apiKey}
-                          disabled={testing}
-                          onChange={(e) => { setApiKey(e.target.value); setTestMsg(""); }}
-                          placeholder={savedApiKey ? "••••••••（留空保持不变）" : "sk-..."}
-                        />
-                      </div>
-
-                      <div className="st-field">
-                        <label>视觉模型 Model ID</label>
-                        <input
-                          list="st-model-list"
-                          value={model}
-                          onChange={(e) => setModel(e.target.value)}
-                          placeholder={protocols[provider]?.model || "视觉模型 ID"}
-                        />
-                        <datalist id="st-model-list">
-                          {availableModels.map((m) => (
-                            <option key={m} value={m} />
-                          ))}
-                        </datalist>
-                      </div>
-
-                      <div className="st-test-row">
-                        <button
-                          type="button"
-                          className="st-btn secondary"
-                          onClick={handleTest}
-                          disabled={testing}
-                        >
-                          {testing ? "测试中..." : "测试连接并拉取模型"}
-                        </button>
-                        {testMsg && (
-                          <span className={`st-hint ${testOk === true ? "ok" : testOk === false ? "err" : ""}`}>
-                            {testMsg}
-                          </span>
-                        )}
-                      </div>
-                      </>)}
-                    </>
-                  )}
-                </section>
-              )}
-
-              {tab === "voice" && (
-                <section className="st-section">
-                  <h2>语音输入（OpenAI Whisper 兼容）</h2>
-                  <p className="st-desc">
-                    默认使用推理网关或同一 OpenAI 兼容接口调用 <code>/audio/transcriptions</code>。
-                    如果主模型不支持转写，请单独配置语音接口和密钥。
-                  </p>
-
-                  <div className="st-presets">
-                    {STT_MODEL_PRESETS.map((p) => (
-                      <button
-                        key={p.model}
-                        type="button"
-                        className="st-chip"
-                        onClick={() => setSttModel(p.model)}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="st-grid-2">
-                    <div className="st-field">
-                      <label>语音识别模型 (STT Model)</label>
-                      <input
-                        value={sttModel}
-                        onChange={(e) => setSttModel(e.target.value)}
-                        placeholder="whisper-1"
-                      />
-                    </div>
-                    <div className="st-field">
-                      <label>识别语言</label>
-                      <select value={voiceLang} onChange={(e) => setVoiceLang(e.target.value)}>
-                        <option value="">自动检测</option>
-                        <option value="zh">中文 (zh)</option>
-                        <option value="en">English (en)</option>
-                        <option value="ja">日本語 (ja)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="st-field">
-                    <label>独立 STT Base URL（可选，留空则复用大模型 API 地址）</label>
-                    <input
-                      value={sttBaseUrl}
-                      onChange={(e) => { setSttBaseUrl(e.target.value); setSttApiKey(""); }}
-                      placeholder={settings?.effective_base_url || "https://api.openai.com/v1"}
-                    />
-                  </div>
-
-                  <div className="st-field">
-                    <label>
-                      独立 STT API Key（可选）{" "}
-                      {savedSttKey && <span className="st-badge">已单独保存</span>}
-                    </label>
-                    <input
-                      type="password"
-                      value={sttApiKey}
-                      onChange={(e) => setSttApiKey(e.target.value)}
-                      placeholder={
-                        savedSttKey
-                          ? "••••••••（留空保持不变）"
-                          : "使用独立地址时，请单独配置密钥"
-                      }
-                    />
-                  </div>
-
-                  <div className="st-toggles">
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        checked={voiceAutoSend}
-                        onChange={(e) => setVoiceAutoSend(e.target.checked)}
-                      />
-                      <span>语音识别完成后自动发送执行（取消勾选则仅填入输入框）</span>
-                    </label>
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        checked={voiceTts}
-                        onChange={(e) => setVoiceTts(e.target.checked)}
-                      />
-                      <span>任务完成或提问时朗读回复（TTS）</span>
-                    </label>
-                  </div>
-
-                  <div className="st-shortcut-card">
-                    <div>
-                      <kbd>Ctrl+Shift+V</kbd> 开始 / 停止语音输入（说完停顿 1.5 秒自动转写）
-                    </div>
-                    <div>
-                      <kbd>Ctrl+Shift+Space</kbd> 展开 / 收起悬浮球文字输入框
-                    </div>
-                    <div>
-                      <kbd>Ctrl+Shift+X</kbd> 或双击 <kbd>Esc</kbd> 紧急停止任务
-                    </div>
-                  </div>
-                </section>
-              )}
-
-              {tab === "safety" && (
-                <section className="st-section">
-                  <h2>安全与高级选项</h2>
-
-                  <div className="st-field">
-                    <label>高危操作拦截策略</label>
-                    <select
-                      value={policy}
-                      onChange={(e) => setPolicy(e.target.value as ClientSettings["policy"])}
-                    >
-                      <option value="strict">strict — 严格确认敏感操作</option>
-                      <option value="balanced">balanced — 平衡模式（推荐）</option>
-                      <option value="permissive">permissive — 宽松模式</option>
-                      <option value="guide">guide — 只读指导模式（仅画标注不操控）</option>
-                    </select>
-                  </div>
-
-                  <div className="st-toggles">
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        checked={takeoverGuard}
-                        onChange={(e) => setTakeoverGuard(e.target.checked)}
-                      />
-                      <span>物理鼠标接管硬让权（你一碰鼠标立刻暂停，绝不自动抢回）</span>
-                    </label>
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        checked={focusGuard}
-                        onChange={(e) => setFocusGuard(e.target.checked)}
-                      />
-                      <span>前台焦点保护（阻止误将文字输入到 OpenSkydive 自身窗口）</span>
-                    </label>
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        checked={autoOverlay}
-                        onChange={(e) => setAutoOverlay(e.target.checked)}
-                      />
-                      <span>屏幕透明穿透高亮标注（自动标出点击与拖拽落点）</span>
-                    </label>
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        checked={visionOnly}
-                        onChange={(e) => setVisionOnly(e.target.checked)}
-                      />
-                      <span>纯视觉控制（只看画面，关闭系统启动、控件标签和本地快指令）</span>
-                    </label>
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        disabled={visionOnly}
-                        checked={localFastCommands}
-                        onChange={(e) => setLocalFastCommands(e.target.checked)}
-                      />
-                      <span>L0 零截图本地快指令（滚屏/快捷键/标注等高频指令毫秒级直出）</span>
-                    </label>
-                    <label className="st-toggle">
-                      <input
-                        type="checkbox"
-                        checked={recordTrajectory}
-                        onChange={(e) => setRecordTrajectory(e.target.checked)}
-                      />
-                      <span>本地录制 norm1000 轨迹数据（用于模型训练反哺）</span>
-                    </label>
-                  </div>
-
-                  <div className="st-field">
-                    <label>额外焦点保护窗口关键词（逗号分隔，可选）</label>
-                    <input
-                      value={focusGuardWindows}
-                      onChange={(e) => setFocusGuardWindows(e.target.value)}
-                      placeholder="例如：1Password, Keepass（留空仅保护 OpenSkydive）"
-                    />
-                  </div>
-                </section>
-              )}
-            </>
-          )}
-        </main>
-      </div>
-
-      <footer className="st-footer">
-        <span className={`st-save-msg ${saveErr ? "err" : ""}`}>{saveMsg}</span>
-        <div className="st-footer-btns">
-          <button
-            type="button"
-            className="st-btn ghost"
-            onClick={() => window.skydiveShell?.closeSettings()}
-          >
-            关闭
-          </button>
-          <button
-            type="button"
-            className="st-btn primary"
-            onClick={handleSave}
-            disabled={saving || loading}
-          >
-            {saving ? "保存中..." : "保存并生效"}
-          </button>
-        </div>
-      </footer>
+      {initial ? <SettingsEditor http={initial.http} initial={initial.settings} protocols={initial.protocols} /> :
+        <main className="loading">{error ? <>
+          <p>无法读取本机配置。请检查客户端服务。</p>
+          <button className="btn" type="button" onClick={() => { setError(false); setAttempt(n => n + 1); }}>重新加载</button>
+        </> : "正在读取设置…"}</main>}
     </div>
   );
 }

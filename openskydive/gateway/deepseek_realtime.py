@@ -483,6 +483,11 @@ class _DeepSeekRealtimeSession(AdapterSession):
             )
             return
 
+        if self.cfg.requires_clip:
+            yield AdapterEvent("error", {
+                "code": MODEL_UNAVAILABLE, "message": "This adapter cannot understand voice clips.", "retryable": False,
+            })
+            return
         system_prompt = DEEPSEEK_NORM1000_SYSTEM_PROMPT
         if self.cfg.instructions.strip():
             system_prompt += f"\n\nCustom instructions:\n{self.cfg.instructions.strip()}"
@@ -517,7 +522,9 @@ class _DeepSeekRealtimeSession(AdapterSession):
             (False, True, True),
             (False, False, False),
         ]
-        if self._cached_mode is not None:
+        if self.cfg.mode == "step" or self.cfg.requirements.get("vision"):
+            all_modes = [mode for mode in all_modes if mode[0]]
+        if self._cached_mode in all_modes:
             candidate_modes = [self._cached_mode] + [m for m in all_modes if m != self._cached_mode]
         else:
             candidate_modes = all_modes
