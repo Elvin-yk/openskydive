@@ -85,6 +85,9 @@ class ContinuousInput:
         if kind == "media.end":
             if offset != self.samples or offset < AUDIO_SAMPLE_RATE // 10:
                 raise ProtocolError(BAD_MESSAGE, "Missing or truncated speech. Repeat the instruction.")
+            # Raw API clients may never have performed voice activity detection.
+            if not any(self.pcm):
+                raise ProtocolError(BAD_MESSAGE, "Cannot use silent audio as a spoken instruction")
             self.recording, self.complete = False, True
             return True
         raw = data.get("pcm")

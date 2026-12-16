@@ -107,6 +107,7 @@ class GatewayClient:
         self._media_waiters: dict[str, asyncio.Future] = {}
         self._media_closed = asyncio.Event()
         self._utterance = self._samples = 0
+        self._has_signal = False
 
     async def connect(self, *, resume_session_id: str | None = None, last_event_seq: int = 0) -> dict[str, Any]:
         if not self.gateway_url:
@@ -382,6 +383,7 @@ class GatewayClient:
             raise GatewayConnectionError("Streaming PCM is disabled on this session")
         self._utterance += 1
         self._samples = 0
+        self._has_signal = False
         await self.media_control("media.begin", utterance=self._utterance, capture_ms=capture_ms)
         self._audio_started = True
 
@@ -514,6 +516,7 @@ class GatewayClient:
                                    "utterance": self._utterance, "offset": self._samples,
                                    "pcm": base64.b64encode(pcm16).decode("ascii")})
             self._samples += len(pcm16) // 2
+            self._has_signal = self._has_signal or any(pcm16)
             return
         if not self.session_id or not pcm16 or len(pcm16) % 2 != 0:
             return
@@ -533,6 +536,9 @@ class GatewayClient:
             if not self._audio_started:
                 raise GatewayConnectionError("No active speech")
             self._audio_started = False
+            if not self._has_signal:
+                self.media_error = "The microphone input was silent. Check the microphone and try again."
+                raise GatewayConnectionError(self.media_error)
             await self.media_control("media.end", utterance=self._utterance, offset=self._samples)
             return
         async with self._send_lock:

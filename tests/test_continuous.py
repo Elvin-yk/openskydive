@@ -824,3 +824,36 @@ def test_cancelled_microphone_stop_still_drains_the_detached_transport():
                 await client.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("direct_gateway", [False, True])
+def test_silent_continuous_utterance_cannot_bind_a_goal_or_reuse_previous_voice(direct_gateway):
+    async def run():
+        async with deployment() as (url, probe, gw), session(url) as client:
+            sid = client.session_id
+            await frame(client)
+            padding = bytes(6400)
+            await client.begin_speech(0)
+            for samples in (padding, b"\x20\x00\x41\x01" * 1600, padding):
+                await client.send_audio(samples)
+            await client.end_audio()
+            await client.set_goal("", spoken=True)
+            await client.media_control("goal.clear")
+
+            await client.begin_speech(1000)
+            await client.send_audio(padding)
+            await client.send_audio(padding)
+            if direct_gateway:
+                # Emulate a client without the local check.
+                with pytest.raises(GatewayConnectionError):
+                    await client.media_control("media.end", utterance=2, offset=6400)
+                await wait_until(lambda: sid not in gw.sessions)
+            else:
+                with pytest.raises(GatewayConnectionError, match="silent"):
+                    await client.end_audio()
+            with pytest.raises(GatewayConnectionError):
+                await client.set_goal("", spoken=True)
+            assert not probe.goals
+        assert not gw.sessions
+
+    asyncio.run(run())

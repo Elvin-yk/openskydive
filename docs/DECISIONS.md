@@ -311,6 +311,14 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Keep the first frame, stable images and every observation bound to an action at the configured resolution. When consecutive changes are less than 700 ms apart, allow the wide prefix worker at a 1080p budget to prepare small copies for background inference. Limit those copies to a 640-pixel long edge. Apply the same rule to an optional reference frame. Tag reduced work in progress events. The transport, original ring and pinned observation stay intact.
 - Use the digest of the actual processed bytes. Never reuse a thumbnail's visual or language prefix as a different full image. Audio features remain independently reusable. This trades extra encoding work and occasional cold prefill after motion stops for more frequent speech processing. Compare static and moving replays with the same final pixels and require identical pinned outputs. Disable the wide path or lower the gateway budget to opt out. Do not deploy a result that compromises target checks.
 
+## D043 — 2026-12-17 — Reject digitally silent spoken goals
+
+**Accepted for continuous native input.** A direct replay bypassed the HUD speech detector and declared 54,800 zero-valued samples to be an utterance. With no task text, the v4 policy proposed a click on both color layouts. The test had no actuator. A valid sample count alone does not prove that speech exists.
+
+- Check for at least one nonzero PCM byte across the entire utterance before the client commits it. Check the assembled buffer again at the policy gateway for other clients. Allow silence before, during and after speech. Reject a zero-only endpoint, retire the media session and require fresh microphone activation. Do not retry as text or switch providers.
+- Keep the existing error and acknowledgement paths. No settings migration, wire fields, new device access or model thresholds are needed. This narrow input check does not classify noise or prove intent. A second VAD would add latency and could reject quiet speakers. Keep the HUD detector and require confirmation for every real input from raw speech.
+- Verify a silent utterance after valid speech and one with padding around a signal. Exercise the gateway directly and through the client. Switch to keyboard or separate ASR to disable native input.
+
 ## Decision template
 
 ```text
