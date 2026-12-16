@@ -401,6 +401,24 @@ the vocabulary projection, so keep the planner on a separate model instance.
 The standalone `GroundingHeadProvider` also uses the checkpoint pixel budget
 unless explicitly overridden. Older checkpoints without that field use 262144.
 
+To locate one target on a saved screenshot, run this from the repository
+root with the local Omni model and trained head. The command emits one JSON
+object with `x`, `y`, and `screen_size` in original image pixels. It does
+not control the mouse.
+
+```bash
+python -m training.predict_grounding_head \
+  --model training/cache/Qwen2.5-Omni-3B \
+  --head training/results/v3_grounding_head_v5_524_scale.pt \
+  --image panel.png --task "Click the filter icon"
+```
+
+Use the repository provider with the published 524K weights. In Transformers
+5.17.0 the example bundled with the initial upload can fail to resolve the
+image token ID, and selecting the inner text decoder can skip vision. On
+5.24.1 the inner model layout differs. The provider handles both layouts,
+passes the actual frame size in the prompt and scales the prediction once.
+
 For cached evaluation `bbox_hit` allows a four-pixel margin on each side.
 `strict_bbox_hit` uses the original box. `predicted_cell_center_bbox_hit`
 scores the center of the predicted cell. `grid_center_oracle_bbox_hit`

@@ -413,4 +413,5 @@ lr 5e-5 → 2.5e-5、监控 healthy、无告警。说明修复后的训练链路
 - 归档产物：
   - 新最佳 head：[training/results/v3_grounding_head_v5_524_scale.pt](training/results/v3_grounding_head_v5_524_scale.pt)，结果 `v3_grounding_head_v5_524_results.json` / `_live.json`；已上传 Hugging Face：[`rui232/openskydive-grounding-head-v5-524k`](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k)（checkpoint + `grounding_head.py` + config + results + 模型卡，Qwen Research License 非商用）；
   - 262K 扩容对照结果 `v3_grounding_head_scaled_v4_results.json`、`v3_grounding_head_scaled_v5_results.json`、`v3_grounding_head_scaled_v2_results.json`。
+- 本地单图复现请使用[仓库推理入口](../training/README.md#frozen-grounding-head)，配合已发布的 524K 权重。首版模型卡示例在 Transformers 5.17.0 上可能无法读取图像 token ID，直接选择内层文本模型还会跳过视觉编码。5.24.1 的模型层次不同。仓库入口兼容两版，并传入图像尺寸。上面的 `bbox` 指标允许边界外 4 像素，严格框内命中请看 `strict_bbox_hit`。
 - 当前最佳 524K head 已把 bbox 从 31.7% 提升到 42.5%，中位中心误差降至 51.6px，但 center≤24px 仅 34.2%，距离生产可用仍需继续改进 **选格**（冻结 3B 末层特征的 query/cell 匹配率仍只有 ~54% oracle）：下一步方向为 multi-layer / vision-encoder 特征、两阶段 crop-zoom 复核、以及 GUI 专项 backbone。
