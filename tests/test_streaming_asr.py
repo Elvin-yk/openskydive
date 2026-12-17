@@ -279,7 +279,7 @@ def test_qwen3_asr_prefix_cleaning_and_callable_vad_session():
     assert len(calls) >= 2
 
     # Batch WAV path via Qwen3ASRVadASR.transcribe_wav_sync (mocked transcribe_samples_sync)
-    engine = Qwen3ASRVadASR(model_path="/tmp/fake-qwen3-asr", device="cpu", language="zh")
+    engine = Qwen3ASRVadASR(model_path="/tmp/fake-qwen3-asr", device="cpu", language="zh", denoiser="off")
     engine.transcribe_samples_sync = lambda arr, language=None, max_new_tokens=None: "打开哔哩哔哩。"  # type: ignore[method-assign]
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -291,3 +291,56 @@ def test_qwen3_asr_prefix_cleaning_and_callable_vad_session():
     assert res["ok"] is True
     assert res["text"] == "打开哔哩哔哩。"
     assert "qwen3-asr:fake-qwen3-asr" in res["backend"]
+
+
+def test_anti_noise_and_false_bargein_gate_rejects_background_and_glitches():
+    from types import SimpleNamespace
+    import numpy as np
+    from openskydive.gateway.streaming_asr import SenseVoiceVadSession
+
+    called = {"count": 0}
+    speaking = {"on": True}
+    dummy_vad = SimpleNamespace(
+        accept_waveform=lambda f: None,
+        is_speech_detected=lambda: speaking["on"],
+        empty=lambda: True,
+        pop=lambda: None,
+        reset=lambda: None,
+    )
+
+    def fake_asr(_samples: np.ndarray) -> str:
+        called["count"] += 1
+        return "背景声音"
+
+    sess = SenseVoiceVadSession(
+        recognizer=None,
+        vad=dummy_vad,
+        min_speech_rms=0.024,
+        min_snr_ratio=2.8,
+        onset_min_frames=4,
+        active_rms_multiplier=1.35,
+        transcribe_fn=fake_asr,
+    )
+    sess.set_agent_active(True)
+
+    # 1) Quiet distant background chatter (RMS ~0.015 < active threshold 0.0324) MUST NOT trigger VAD or ASR!
+    t = np.arange(16000, dtype=np.float32) / 16000.0
+    quiet_bg = (np.sin(2.0 * np.pi * 400.0 * t) * 700.0).astype("<i2").tobytes()
+    evs_bg = sess.feed_pcm16(quiet_bg)
+    assert not any(e["type"] in {"vad", "partial", "final"} for e in evs_bg)
+    assert called["count"] == 0
+
+    # 2) Brief 64ms keyboard click (2 frames < active onset 5 frames) MUST NOT trigger VAD!
+    click = (np.sin(2.0 * np.pi * 800.0 * t[:1024]) * 10000.0).astype("<i2").tobytes()
+    silence = np.zeros(10240, dtype="<i2").tobytes()
+    evs_click = sess.feed_pcm16(click + silence)
+    assert not any(e["type"] in {"vad", "partial", "final"} for e in evs_click)
+    assert called["count"] == 0
+
+    # 3) Clear near-field voice (400ms, RMS ~0.25) MUST trigger VAD + final cleanly!
+    loud_voice = (np.sin(2.0 * np.pi * 440.0 * t[:6400]) * 12000.0).astype("<i2").tobytes()
+    evs_v1 = sess.feed_pcm16(loud_voice)
+    assert any(e["type"] == "vad" and e["speaking"] is True for e in evs_v1)
+    speaking["on"] = False
+    evs_v2 = sess.feed_pcm16(silence)
+    assert any(e["type"] == "final" and e["text"] == "背景声音" for e in evs_v2)

@@ -39,6 +39,12 @@ DEFAULT_SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-20
 DEFAULT_SILERO_VAD_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
 )
+DEFAULT_DPDFNET4_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet4.onnx"
+)
+DEFAULT_GTCRN_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
+)
 DEFAULT_MODEL_SUBDIR = "streaming-paraformer-bilingual-zh-en"
 DEFAULT_SENSEVOICE_SUBDIR = "sense-voice-zh-en-ja-ko-yue-int8"
 
@@ -250,6 +256,126 @@ def ensure_silero_vad(base_dir: Path | None = None) -> Path:
     return vad_path
 
 
+def ensure_denoiser_model(
+    base_dir: Path | None = None,
+    preference: str = "auto",
+) -> tuple[str, Path] | None:
+    """Locate (or download if online) a sherpa-onnx neural speech denoiser (DPDFNet4 or GTCRN)."""
+    pref = (preference or "auto").strip().lower()
+    if pref in {"off", "none", "0", "false"}:
+        return None
+    root = (base_dir or default_sherpa_models_dir()).expanduser()
+    candidates: list[tuple[str, str, str]] = []
+    if pref in {"dpdfnet4", "dpdfnet", "auto"}:
+        candidates.append(("dpdfnet4", "dpdfnet4.onnx", DEFAULT_DPDFNET4_URL))
+    if pref in {"gtcrn", "auto"}:
+        candidates.append(("gtcrn", "gtcrn_simple.onnx", DEFAULT_GTCRN_URL))
+    for kind, fname, _url in candidates:
+        p = root / fname
+        if p.exists() and p.stat().st_size > 0:
+            return kind, p
+    if os.environ.get("HF_HUB_OFFLINE", "").strip() in {"1", "true", "yes"}:
+        return None
+    root.mkdir(parents=True, exist_ok=True)
+    for kind, fname, url in candidates:
+        dest = root / fname
+        try:
+            logger.info("Downloading neural speech denoiser %s -> %s", fname, dest)
+            urllib.request.urlretrieve(url, str(dest))
+            if dest.exists() and dest.stat().st_size > 0:
+                return kind, dest
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to download denoiser %s: %s", fname, exc)
+    return None
+
+
+def create_online_denoiser(
+    kind: str,
+    model_path: Path,
+    *,
+    attenuation_limit_db: float = 40.0,
+    num_threads: int = 2,
+) -> Any:
+    """Create a per-stream sherpa-onnx OnlineSpeechDenoiser (DPDFNet4 or GTCRN)."""
+    import sherpa_onnx
+
+    mcfg = sherpa_onnx.OfflineSpeechDenoiserModelConfig(
+        num_threads=max(1, int(num_threads)),
+        provider="cpu",
+    )
+    if kind == "gtcrn":
+        mcfg.gtcrn.model = str(model_path)
+    else:
+        mcfg.dpdfnet.model = str(model_path)
+        mcfg.dpdfnet.attenuation_limit_db = float(attenuation_limit_db)
+    cfg = sherpa_onnx.OnlineSpeechDenoiserConfig(model=mcfg)
+    return sherpa_onnx.OnlineSpeechDenoiser(cfg)
+
+
+def create_offline_denoiser(
+    kind: str,
+    model_path: Path,
+    *,
+    attenuation_limit_db: float = 40.0,
+    num_threads: int = 2,
+) -> Any:
+    """Create a batch sherpa-onnx OfflineSpeechDenoiser (DPDFNet4 or GTCRN)."""
+    import sherpa_onnx
+
+    mcfg = sherpa_onnx.OfflineSpeechDenoiserModelConfig(
+        num_threads=max(1, int(num_threads)),
+        provider="cpu",
+    )
+    if kind == "gtcrn":
+        mcfg.gtcrn.model = str(model_path)
+    else:
+        mcfg.dpdfnet.model = str(model_path)
+        mcfg.dpdfnet.attenuation_limit_db = float(attenuation_limit_db)
+    cfg = sherpa_onnx.OfflineSpeechDenoiserConfig(model=mcfg)
+    return sherpa_onnx.OfflineSpeechDenoiser(cfg)
+
+
+class _HighPass80Hz:
+    """Stateful 1st-order ~80 Hz high-pass filter at 16 kHz to strip DC, fan hum & desk thuds."""
+
+    def __init__(self, alpha: float = 0.969) -> None:
+        self._alpha = float(alpha)
+        self._prev_x = 0.0
+        self._prev_y = 0.0
+
+    def reset(self) -> None:
+        self._prev_x = 0.0
+        self._prev_y = 0.0
+
+    def process(self, samples: np.ndarray) -> np.ndarray:
+        if samples.size == 0:
+            return samples
+        a = self._alpha
+        try:
+            from scipy.signal import lfilter
+
+            b = np.array([a, -a], dtype=np.float32)
+            a_coef = np.array([1.0, -a], dtype=np.float32)
+            zi = np.array([a * (self._prev_y - self._prev_x)], dtype=np.float32)
+            out, _zf = lfilter(b, a_coef, samples.astype(np.float32, copy=False), zi=zi)
+            self._prev_x = float(samples[-1])
+            self._prev_y = float(out[-1])
+            return np.asarray(out, dtype=np.float32)
+        except Exception:  # noqa: BLE001
+            out = np.empty_like(samples, dtype=np.float32)
+            px = self._prev_x
+            py = self._prev_y
+            for i in range(samples.size):
+                x = float(samples[i])
+                y = a * (py + x - px)
+                out[i] = y
+                px = x
+                py = y
+            self._prev_x = px
+            self._prev_y = py
+            return out
+
+
 def _find_sensevoice_files(base_dir: Path) -> tuple[Path, Path, Path] | None:
     """Return (model_onnx, tokens_txt, silero_vad_onnx) if all exist."""
     candidates = [base_dir / DEFAULT_SENSEVOICE_SUBDIR, base_dir]
@@ -342,11 +468,19 @@ class SenseVoiceVadSession:
         semantic_silence_ms: int = 120,
         clock: Any = None,
         transcribe_fn: Callable[[np.ndarray], str] | None = None,
+        denoiser: Any = None,
+        enable_highpass: bool = True,
+        min_speech_rms: float = 0.024,
+        min_snr_ratio: float = 2.8,
+        onset_min_frames: int = 4,
+        active_rms_multiplier: float = 1.35,
     ) -> None:
         _require_numpy()
         self._recognizer = recognizer
         self._transcribe_fn = transcribe_fn
         self._vad = vad
+        self._denoiser = denoiser
+        self._hpf = _HighPass80Hz() if enable_highpass else None
         self._external_clock = clock if callable(clock) else None
         self._sample_clock_s = 0.0
         self._clock = self._external_clock if self._external_clock is not None else (lambda: self._sample_clock_s)
@@ -354,7 +488,10 @@ class SenseVoiceVadSession:
         self._vad_buf = np.empty(0, dtype=np.float32)
         self._pre_roll_frames = max(1, int(round((pre_roll_ms / 1000.0) * SAMPLE_RATE / VAD_WINDOW_SAMPLES)))
         self._pre_roll: deque[np.ndarray] = deque(maxlen=self._pre_roll_frames)
+        self._onset_frames: deque[np.ndarray] = deque(maxlen=max(2, int(onset_min_frames) + 2))
+        self._onset_rms: deque[float] = deque(maxlen=max(2, int(onset_min_frames) + 2))
         self._speech_frames: list[np.ndarray] = []
+        self._voiced_rms_list: list[float] = []
         self._in_speech = False
         self._speech_started_at = 0.0
         self._last_speech_at = 0.0
@@ -367,6 +504,11 @@ class SenseVoiceVadSession:
         self._min_partial_speech_s = max(0.0, float(min_partial_speech_ms) / 1000.0)
         self._semantic_endpoint = bool(semantic_endpoint)
         self._semantic_silence_s = max(0.08, float(semantic_silence_ms) / 1000.0)
+        self._min_speech_rms = max(0.005, float(min_speech_rms))
+        self._min_snr_ratio = max(1.2, float(min_snr_ratio))
+        self._onset_min_frames = max(1, int(onset_min_frames))
+        self._active_rms_multiplier = max(1.0, float(active_rms_multiplier))
+        self._noise_floor_rms = 0.004
         self._last_partial_text = ""
         self._last_partial_at = 0.0
 
@@ -377,10 +519,18 @@ class SenseVoiceVadSession:
     def reset(self) -> None:
         with self._lock:
             self._vad.reset()
+            if self._denoiser is not None and hasattr(self._denoiser, "reset"):
+                self._denoiser.reset()
+            if self._hpf is not None:
+                self._hpf.reset()
             self._vad_buf = np.empty(0, dtype=np.float32)
             self._pre_roll.clear()
+            self._onset_frames.clear()
+            self._onset_rms.clear()
             self._speech_frames.clear()
+            self._voiced_rms_list.clear()
             self._in_speech = False
+            self._noise_floor_rms = 0.004
             self._last_partial_text = ""
             self._last_partial_at = 0.0
 
@@ -429,7 +579,12 @@ class SenseVoiceVadSession:
         events: list[dict[str, Any]] = []
         was_speaking = self._in_speech
         frames = self._speech_frames
+        voiced_rms_list = self._voiced_rms_list
+        agent_was_active = self._agent_active
         self._speech_frames = []
+        self._voiced_rms_list = []
+        self._onset_frames.clear()
+        self._onset_rms.clear()
         self._in_speech = False
         self._last_partial_text = ""
         self._last_partial_at = 0.0
@@ -444,14 +599,33 @@ class SenseVoiceVadSession:
             return events
 
         audio = np.concatenate(frames) if len(frames) > 1 else frames[0]
-        # Ignore ultra-short clicks/pops (< 300 ms total with pre-roll) or quiet ambient leakage.
-        rms = float(np.sqrt(np.mean(audio * audio))) if audio.size else 0.0
-        if audio.size < int(SAMPLE_RATE * 0.30) or rms < 0.010:
-            return events
+        # Ignore ultra-short clicks/pops or quiet far-field ambient leakage.
+        eff_min_rms = self._min_speech_rms * (self._active_rms_multiplier if agent_was_active else 1.0)
+        if voiced_rms_list:
+            voiced_rms = float(np.sqrt(np.mean(np.square(voiced_rms_list))))
+            peak_rms = float(max(voiced_rms_list))
+            min_voiced_frames = max(3, self._onset_min_frames)
+            if (
+                audio.size < int(SAMPLE_RATE * 0.32)
+                or len(voiced_rms_list) < min_voiced_frames
+                or voiced_rms < eff_min_rms * 0.78
+                or peak_rms < eff_min_rms * 1.10
+            ):
+                return events
+        else:
+            rms = float(np.sqrt(np.mean(audio * audio))) if audio.size else 0.0
+            if audio.size < int(SAMPLE_RATE * 0.32) or rms < eff_min_rms:
+                return events
 
         t0 = time.monotonic()
         text = self._transcribe_samples(audio)
         latency_ms = int(round((time.monotonic() - t0) * 1000))
+        # While agent is actively executing, ignore stray 1-char non-stop-word chatter
+        # so distant ambient interjections never trigger false barge-ins.
+        if text and agent_was_active and not self._is_stop_word(text):
+            stripped = re.sub(r"[，,。.！!？?、~…\s]+", "", text)
+            if len(stripped) <= 1:
+                text = ""
         if text:
             events.append(
                 {
@@ -472,8 +646,21 @@ class SenseVoiceVadSession:
 
     def _feed_samples_locked(self, samples: np.ndarray) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
+        if self._hpf is not None:
+            samples = self._hpf.process(samples)
+        if self._denoiser is not None:
+            try:
+                dn_res = self._denoiser.run(samples, SAMPLE_RATE)
+                samples = np.asarray(dn_res.samples, dtype=np.float32)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("OnlineSpeechDenoiser run failed: %s", exc)
+            if samples.size == 0:
+                return events
+
         now = float(self._clock())
         self._vad_buf = np.concatenate((self._vad_buf, samples)) if self._vad_buf.size else samples
+        eff_min_rms = self._min_speech_rms * (self._active_rms_multiplier if self._agent_active else 1.0)
+        eff_onset_frames = self._onset_min_frames + (1 if self._agent_active else 0)
 
         while self._vad_buf.size >= VAD_WINDOW_SAMPLES:
             frame = self._vad_buf[:VAD_WINDOW_SAMPLES]
@@ -481,25 +668,62 @@ class SenseVoiceVadSession:
             if self._external_clock is None:
                 self._sample_clock_s += float(frame.size) / float(SAMPLE_RATE)
             now = float(self._clock())
+            frame_rms = float(np.sqrt(np.mean(frame * frame)))
             self._vad.accept_waveform(frame)
-            speaking = bool(self._vad.is_speech_detected())
+            vad_hit = bool(self._vad.is_speech_detected())
+
+            onset_thresh = max(eff_min_rms, self._noise_floor_rms * self._min_snr_ratio)
+            hold_thresh = max(eff_min_rms * 0.50, self._noise_floor_rms * max(1.5, self._min_snr_ratio * 0.55))
 
             if not self._in_speech:
-                if speaking:
-                    self._in_speech = True
-                    self._speech_started_at = now
-                    self._last_speech_at = now
-                    if self._pre_roll:
-                        self._speech_frames.extend(self._pre_roll)
-                        self._pre_roll.clear()
-                    self._speech_frames.append(frame)
-                    events.append({"type": "vad", "speaking": True})
+                if vad_hit:
+                    self._onset_frames.append(frame)
+                    self._onset_rms.append(frame_rms)
+                    if len(self._onset_frames) >= eff_onset_frames:
+                        recent_rms = list(self._onset_rms)[-eff_onset_frames:]
+                        win_rms = float(np.sqrt(np.mean(np.square(recent_rms))))
+                        loud_frames = sum(1 for r in recent_rms if r >= onset_thresh * 0.62)
+                        min_loud = max(2, eff_onset_frames - 1)
+                        near_field = (loud_frames >= min_loud) and (win_rms >= onset_thresh)
+                        if near_field:
+                            self._in_speech = True
+                            onset_list = list(self._onset_frames)
+                            onset_rms_list = list(self._onset_rms)
+                            onset_dur = (len(onset_list) - 1) * (float(VAD_WINDOW_SAMPLES) / float(SAMPLE_RATE))
+                            self._speech_started_at = max(0.0, now - onset_dur)
+                            self._last_speech_at = now
+                            if self._pre_roll:
+                                self._speech_frames.extend(self._pre_roll)
+                                self._pre_roll.clear()
+                            self._speech_frames.extend(onset_list)
+                            self._voiced_rms_list.extend(onset_rms_list)
+                            self._onset_frames.clear()
+                            self._onset_rms.clear()
+                            events.append({"type": "vad", "speaking": True})
+                        else:
+                            # Distant quiet background voice: slide window without firing VAD!
+                            dropped = self._onset_frames.popleft()
+                            self._onset_rms.popleft()
+                            self._pre_roll.append(dropped)
                 else:
+                    if self._onset_frames:
+                        for f in self._onset_frames:
+                            self._pre_roll.append(f)
+                        self._onset_frames.clear()
+                        self._onset_rms.clear()
                     self._pre_roll.append(frame)
+                    # Smoothly track ambient noise floor ONLY on truly quiet non-speech frames
+                    # so speech onset syllables (before Silero VAD's 160ms latency flips) never poison the floor.
+                    if frame_rms < eff_min_rms * 0.75:
+                        self._noise_floor_rms = max(
+                            0.001,
+                            min(0.010, self._noise_floor_rms * 0.96 + frame_rms * 0.04),
+                        )
             else:
                 self._speech_frames.append(frame)
-                if speaking:
+                if vad_hit and frame_rms >= hold_thresh * 0.45:
                     self._last_speech_at = now
+                    self._voiced_rms_list.append(frame_rms)
 
         if self._in_speech:
             # Drain internal VAD queue so it doesn't accumulate unbounded segments;
@@ -510,7 +734,7 @@ class SenseVoiceVadSession:
             target_silence = self._active_silence_s if self._agent_active else self._idle_silence_s
             silent_for = now - self._last_speech_at
             utt_len = now - self._speech_started_at
-            if (not bool(self._vad.is_speech_detected()) and silent_for >= target_silence) or utt_len >= self._max_utterance_s:
+            if silent_for >= target_silence or utt_len >= self._max_utterance_s:
                 reason = "max_duration" if utt_len >= self._max_utterance_s else "silence"
                 events.extend(self._finalize_locked(reason=reason))
                 return events
@@ -1002,14 +1226,20 @@ class Qwen3ASRVadASR:
         model_path: str = DEFAULT_QWEN3_ASR_MODEL,
         device: str = "cuda:1",
         models_dir: str | Path | None = None,
-        vad_threshold: float = 0.42,
-        min_speech_duration: float = 0.18,
+        vad_threshold: float = 0.58,
+        min_speech_duration: float = 0.16,
         idle_silence_ms: int = 480,
         active_silence_ms: int = 380,
         partial_interval_ms: int = 240,
         max_new_tokens: int = 96,
         language: str | None = None,
         context_prompt: str | None = None,
+        denoiser: str = "auto",
+        denoise_attenuation_db: float = 28.0,
+        min_speech_rms: float = 0.022,
+        min_snr_ratio: float = 2.6,
+        onset_min_frames: int = 3,
+        active_rms_multiplier: float = 1.45,
     ) -> None:
         def _env_int(name: str, default: int) -> int:
             raw = (os.environ.get(name) or "").strip()
@@ -1018,11 +1248,18 @@ class Qwen3ASRVadASR:
             except ValueError:
                 return default
 
+        def _env_float(name: str, default: float) -> float:
+            raw = (os.environ.get(name) or "").strip()
+            try:
+                return float(raw) if raw else default
+            except ValueError:
+                return default
+
         self.model_path = (model_path or DEFAULT_QWEN3_ASR_MODEL).strip() or DEFAULT_QWEN3_ASR_MODEL
         self.requested_device = (device or "cuda:1").strip() or "cuda:1"
         self.device = _resolve_torch_asr_device(self.requested_device)
         self.models_dir = Path(models_dir).expanduser() if models_dir else default_sherpa_models_dir()
-        self.vad_threshold = float(vad_threshold)
+        self.vad_threshold = _env_float("OPENSKYDIVE_STT_VAD_THRESHOLD", float(vad_threshold))
         self.min_speech_duration = float(min_speech_duration)
         self.idle_silence_ms = _env_int("OPENSKYDIVE_STT_IDLE_SILENCE_MS", int(idle_silence_ms))
         self.active_silence_ms = _env_int("OPENSKYDIVE_STT_ACTIVE_SILENCE_MS", int(active_silence_ms))
@@ -1031,6 +1268,14 @@ class Qwen3ASRVadASR:
             os.environ.get("OPENSKYDIVE_STT_SEMANTIC_ENDPOINT", "1").strip().lower()
             not in {"0", "false", "no", "off"}
         )
+        self.denoiser_pref = (os.environ.get("OPENSKYDIVE_STT_DENOISE") or denoiser or "auto").strip().lower()
+        self.denoise_attenuation_db = _env_float(
+            "OPENSKYDIVE_STT_DENOISE_ATTENUATION_DB", float(denoise_attenuation_db)
+        )
+        self.min_speech_rms = _env_float("OPENSKYDIVE_STT_MIN_SPEECH_RMS", float(min_speech_rms))
+        self.min_snr_ratio = _env_float("OPENSKYDIVE_STT_MIN_SNR_RATIO", float(min_snr_ratio))
+        self.onset_min_frames = _env_int("OPENSKYDIVE_STT_ONSET_FRAMES", int(onset_min_frames))
+        self.active_rms_multiplier = _env_float("OPENSKYDIVE_STT_ACTIVE_RMS_MULT", float(active_rms_multiplier))
         self.max_new_tokens = max(16, int(max_new_tokens))
 
         raw_lang = language if language is not None else (os.environ.get("OPENSKYDIVE_STT_LANGUAGE") or "")
@@ -1047,19 +1292,51 @@ class Qwen3ASRVadASR:
 
         self._load_lock = threading.Lock()
         self._infer_lock = threading.Lock()
+        self._denoise_lock = threading.Lock()
         self._processor: Any = None
         self._model: Any = None
         self._vad_path: Path | None = None
+        self._denoiser_spec: tuple[str, Path] | None = None
+        self._offline_denoiser: Any = None
 
     @property
     def backend_name(self) -> str:
         tag = Path(self.model_path).name or self.model_path
         lang_tag = self.language or "auto"
-        return f"qwen3-asr:{tag}+silero-vad({self.device},lang={lang_tag})"
+        dn_tag = f"+{self._denoiser_spec[0]}" if self._denoiser_spec is not None else ""
+        return (
+            f"qwen3-asr:{tag}{dn_tag}+silero-vad"
+            f"({self.device},lang={lang_tag},vad={self.vad_threshold:.2f},rms={self.min_speech_rms:.3f})"
+        )
 
     def preload(self) -> bool:
         self._ensure_loaded()
         return True
+
+    def _ensure_denoiser_loaded(self) -> Any:
+        if self._offline_denoiser is not None or self._denoiser_spec is not None:
+            return self._offline_denoiser
+        if not sherpa_onnx_installed():
+            return None
+        try:
+            denoiser_spec = ensure_denoiser_model(self.models_dir, preference=self.denoiser_pref)
+            if denoiser_spec is not None:
+                self._denoiser_spec = denoiser_spec
+                self._offline_denoiser = create_offline_denoiser(
+                    denoiser_spec[0],
+                    denoiser_spec[1],
+                    attenuation_limit_db=self.denoise_attenuation_db,
+                    num_threads=2,
+                )
+                logger.info(
+                    "Enabled neural speech denoiser %s (%s, atten=%.0fdB) for Qwen3-ASR",
+                    denoiser_spec[0],
+                    denoiser_spec[1].name,
+                    self.denoise_attenuation_db,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to initialize neural speech denoiser: %s", exc)
+        return self._offline_denoiser
 
     def _ensure_loaded(self) -> tuple[Any, Any, Path | None]:
         if self._model is not None and self._processor is not None:
@@ -1097,6 +1374,7 @@ class Qwen3ASRVadASR:
                     vad_path = ensure_silero_vad(self.models_dir)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Failed to prepare silero_vad.onnx for Qwen3-ASR streaming: %s", exc)
+            self._ensure_denoiser_loaded()
             self._processor = processor
             self._model = model
             self._vad_path = vad_path
@@ -1198,6 +1476,17 @@ class Qwen3ASRVadASR:
         vad_cfg.num_threads = 1
         vad_cfg.provider = "cpu"
         vad = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=30)
+        online_denoiser: Any = None
+        if self._denoiser_spec is not None:
+            try:
+                online_denoiser = create_online_denoiser(
+                    self._denoiser_spec[0],
+                    self._denoiser_spec[1],
+                    attenuation_limit_db=self.denoise_attenuation_db,
+                    num_threads=2,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to create OnlineSpeechDenoiser for session: %s", exc)
         return SenseVoiceVadSession(
             recognizer=None,
             vad=vad,
@@ -1205,9 +1494,15 @@ class Qwen3ASRVadASR:
             idle_silence_ms=self.idle_silence_ms,
             active_silence_ms=self.active_silence_ms,
             partial_interval_ms=self.partial_interval_ms,
-            semantic_endpoint=self.semantic_endpoint,
-            semantic_silence_ms=260,
+            semantic_endpoint=False,
+            semantic_silence_ms=360,
             transcribe_fn=self.transcribe_samples_sync,
+            denoiser=online_denoiser,
+            enable_highpass=True,
+            min_speech_rms=self.min_speech_rms,
+            min_snr_ratio=self.min_snr_ratio,
+            onset_min_frames=self.onset_min_frames,
+            active_rms_multiplier=self.active_rms_multiplier,
         )
 
     def transcribe_wav_sync(self, audio_bytes: bytes, *, language: str = "") -> dict[str, Any]:
@@ -1236,6 +1531,26 @@ class Qwen3ASRVadASR:
                     "error": "Qwen3-ASR expects valid 16 kHz PCM WAV audio.",
                     "backend": self.backend_name,
                 }
+            hpf = _HighPass80Hz()
+            samples = hpf.process(samples)
+            dn_engine = self._ensure_denoiser_loaded()
+            if dn_engine is not None:
+                with self._denoise_lock:
+                    dn = dn_engine.run(samples, SAMPLE_RATE)
+                    samples = np.asarray(dn.samples, dtype=np.float32)
+                if samples.size >= VAD_WINDOW_SAMPLES:
+                    n_f = samples.size // VAD_WINDOW_SAMPLES
+                    f_rms = np.sqrt(np.mean(samples[: n_f * VAD_WINDOW_SAMPLES].reshape(n_f, VAD_WINDOW_SAMPLES) ** 2, axis=1))
+                    if float(f_rms.max()) < self.min_speech_rms * 0.75:
+                        ms = int(round((time.monotonic() - t0) * 1000))
+                        return {
+                            "ok": True,
+                            "status": 200,
+                            "latency_ms": ms,
+                            "text": "",
+                            "language": (language or "").strip() or self.language or "auto",
+                            "backend": self.backend_name,
+                        }
             lang_override = (language or "").strip() or None
             text = self.transcribe_samples_sync(samples, language=lang_override)
             ms = int(round((time.monotonic() - t0) * 1000))

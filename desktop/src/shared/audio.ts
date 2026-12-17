@@ -34,9 +34,9 @@ export interface AudioCaptureOptions {
 }
 
 const TARGET_SAMPLE_RATE = 16000;
-const BASE_VAD_THRESHOLD = 0.016;
-const MIN_SPEECH_MS = 120;
-const MIN_VALID_AUDIO_MS = 260;
+const BASE_VAD_THRESHOLD = 0.026;
+const MIN_SPEECH_MS = 140;
+const MIN_VALID_AUDIO_MS = 300;
 
 function resampleTo16kPcm16(input: Float32Array, srcRate: number): ArrayBuffer {
   if (srcRate === TARGET_SAMPLE_RATE) {
@@ -165,7 +165,8 @@ export class VoiceAudioPipeline {
           channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
+          // Disable AGC so WebRTC does not boost quiet room/background chatter during silence.
+          autoGainControl: false,
         },
         video: false,
       });
