@@ -135,7 +135,9 @@ class QwenHybridKVAdapter(InferenceAdapter):
                 enable_triton_conv1d=self.enable_triton_conv1d,
             )
             logger.info(
-                "QwenHybridKVEngine ready: kernels=%s swa_tokens=%d patch_delta=%s speculative_vit=%s",
+                "QwenHybridKVEngine ready (%s, type=%s): kernels=%s swa_tokens=%d patch_delta=%s speculative_vit=%s",
+                self._engine.model_name,
+                self._engine.model_type,
                 self._engine.kernels_active,
                 self.swa_full_kv_tokens,
                 self.enable_patch_delta,
@@ -251,7 +253,8 @@ class _QwenHybridSession(AdapterSession):
             active_goal = non_sys[-1] if non_sys else self.cfg.task.replace("[VOICE_BROWSER]", "").strip()
 
         if self._kv_session is None or (
-            engine.swa_full_kv_tokens <= 0 and self._kv_session.seq_len >= self.owner.max_kv_tokens
+            (engine.swa_full_kv_tokens <= 0 or getattr(engine, "has_indexed_attention", False))
+            and self._kv_session.seq_len >= self.owner.max_kv_tokens
         ):
             self._kv_session = engine.init_session(
                 active_goal or "Linux browser control",
@@ -468,8 +471,9 @@ class _QwenHybridSession(AdapterSession):
         if rollback_ms is not None:
             extras.append(f"rollback={rollback_ms:.2f}ms")
         extra_str = (" | " + " ".join(extras)) if extras else ""
+        model_tag = getattr(engine, "model_name", "qwen-hybrid")
         thought = (
-            f"[HybridKV-Unified F{tel.frame_idx} | seq={tel.seq_len} tok | DeltaNet={tel.deltanet_mem_mb:.1f}MB "
+            f"[HybridKV({model_tag}) F{tel.frame_idx} | seq={tel.seq_len} tok | DeltaNet={tel.deltanet_mem_mb:.1f}MB "
             f"FullKV={tel.full_attn_kv_mb:.1f}MB | ViT_cos={tel.vis_cos_sim} | inspect={tel.triggered_inspect}{extra_str} | "
             f"{tel.total_ms:.0f}ms] goal='{active_goal}' -> {detail_tag}"
         )

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import inspect
+import json
 import math
 from pathlib import Path
 import time
@@ -85,7 +86,7 @@ class ActivationTelemetry:
 
 @dataclass
 class HybridKVSnapshot:
-    """Microsecond transactional checkpoint of a live HybridKVSession (DeltaNet clone + Full-Attn KV lengths)."""
+    """Microsecond transactional checkpoint of a live HybridKVSession (DeltaNet clone + Full/Indexed-Attn KV lengths)."""
 
     deltanet_states: dict[int, dict[str, Any]]
     full_attn_kv_lens: dict[int, int]
@@ -106,6 +107,7 @@ class HybridKVSnapshot:
     prev_hidden: torch.Tensor | None
     first_hidden: torch.Tensor | None
     telemetry_len: int
+    indexed_attn_states: dict[int, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -350,13 +352,16 @@ def measure_hybrid_cache_memory(cache: Any, layer_types: list[str]) -> tuple[flo
                 for t in _iter_state_tensors(getattr(layer, attr, None)):
                     delta_bytes += t.numel() * t.element_size()
                     rec_norms.append(float(t.float().norm().item()))
-        elif kind == "full_attention":
+        elif kind in ("full_attention", "indexed_attention"):
             k = getattr(layer, "keys", None)
             v = getattr(layer, "values", None)
             if torch.is_tensor(k):
                 full_bytes += k.numel() * k.element_size()
             if torch.is_tensor(v):
                 full_bytes += v.numel() * v.element_size()
+            for attr in ("compressed_states", "compression_tails"):
+                for t in _iter_state_tensors(getattr(layer, attr, None)):
+                    full_bytes += t.numel() * t.element_size()
 
     mean_norm = sum(rec_norms) / len(rec_norms) if rec_norms else 0.0
     return delta_bytes / (1024**2), full_bytes / (1024**2), mean_norm
@@ -375,8 +380,56 @@ def _shannon_entropy_norm(logits: torch.Tensor) -> tuple[float, float, float, in
     return ent / max_ent, p1, p1 - p2, idx
 
 
+def _build_qwen4_single_gpu_device_map(model_dir: Path, gpu_idx: int = 0) -> dict[str, int | str]:
+    """Build a non-overlapping device_map placing Qwen4's giant 20B n-gram table on CPU and all compute layers on one GPU."""
+    from accelerate import init_empty_weights
+    from transformers import AutoConfig, Qwen4MoeForConditionalGeneration
+
+    cfg = AutoConfig.from_pretrained(model_dir, local_files_only=True)
+    with init_empty_weights():
+        empty = Qwen4MoeForConditionalGeneration(cfg)
+    dmap: dict[str, int | str] = {}
+
+    def _walk(mod: Any, prefix: str) -> None:
+        if prefix.endswith("ngram_embedding"):
+            dmap[prefix] = "cpu"
+            return
+        has_ngram = any("ngram_embedding" in n for n, _ in mod.named_modules())
+        if not has_ngram:
+            if prefix:
+                dmap[prefix] = gpu_idx
+            return
+        for name, child in mod.named_children():
+            _walk(child, f"{prefix}.{name}" if prefix else name)
+        for name, _ in mod.named_parameters(recurse=False):
+            dmap[f"{prefix}.{name}" if prefix else name] = gpu_idx
+        for name, _ in mod.named_buffers(recurse=False):
+            dmap[f"{prefix}.{name}" if prefix else name] = gpu_idx
+
+    _walk(empty, "")
+    return dmap
+
+
+def _pin_qwen4_ngram_on_cpu(model: Any) -> list[str]:
+    """Detach accelerate offload hooks so Qwen4 ngram_embedding stays permanently on CPU (0 GPU transfer, ~1 ms lookup)."""
+    from accelerate.hooks import remove_hook_from_module
+
+    pinned: list[str] = []
+    for name, mod in model.named_modules():
+        if name.endswith("ngram_embedding") and hasattr(mod, "_hf_hook"):
+            hook = mod._hf_hook
+            wmap = getattr(hook, "weights_map", None)
+            w = wmap["weight"] if (wmap is not None and "weight" in wmap) else None
+            remove_hook_from_module(mod, recurse=True)
+            if w is not None:
+                mod.weight = torch.nn.Parameter(w.to("cpu"), requires_grad=False)
+            pinned.append(name)
+    remove_hook_from_module(model, recurse=True)
+    return pinned
+
+
 class QwenHybridKVEngine:
-    """White-box Qwen3.5 engine with true cross-frame Append-Only HybridCache and activation gating."""
+    """White-box Qwen3.5 / Qwen4-MoE engine with true cross-frame Append-Only HybridCache and activation gating."""
 
     def __init__(
         self,
@@ -395,42 +448,89 @@ class QwenHybridKVEngine:
         device: str = "cuda",
     ) -> None:
         path = Path(model_dir).expanduser()
-        if not path.is_dir() or not (path / "config.json").is_file():
-            raise ValueError(f"Expected local Qwen3.5 checkpoint directory: {model_dir}")
+        cfg_file = path / "config.json"
+        if not path.is_dir() or not cfg_file.is_file():
+            raise ValueError(f"Expected local Qwen3.5 / Qwen4-MoE checkpoint directory: {model_dir}")
 
-        self.kernels_active = (
-            enable_fla_triton_conv1d_kernels()
-            if (enable_triton_conv1d and device.startswith("cuda"))
-            else {"fla_gated_delta": False, "triton_conv1d_fn": False, "triton_conv1d_update": False}
-        )
-
-        from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
+        raw_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.model_type = str(raw_cfg.get("model_type") or "")
+        self.is_qwen4_moe = self.model_type == "qwen4_moe"
+        self.model_name = path.name
 
         self.model_dir = str(path)
         self.cruise_pixels = int(cruise_pixels)
         self.inspect_pixels = int(inspect_pixels)
         self.dtype = dtype
         self.device = torch.device(device)
-        self.use_vision_graph = bool(use_vision_graph and dtype == torch.bfloat16)
+        self.use_vision_graph = bool(use_vision_graph and dtype == torch.bfloat16 and not self.is_qwen4_moe)
         self.swa_full_kv_tokens = max(0, int(swa_full_kv_tokens))
         self.enable_patch_delta = bool(enable_patch_delta)
         self.patch_delta_thresh = float(patch_delta_thresh)
         self.patch_delta_halo = max(0, int(patch_delta_halo))
         self.patch_delta_max_keep = float(patch_delta_max_keep)
 
-        self.processor = AutoProcessor.from_pretrained(path, local_files_only=True, trust_remote_code=False)
-        configure_image_pixels(self.processor, self.cruise_pixels)
-        self.tokenizer = self.processor.tokenizer
+        from transformers import AutoProcessor
 
-        model = Qwen3_5ForConditionalGeneration.from_pretrained(
-            path,
-            local_files_only=True,
-            trust_remote_code=False,
-            use_safetensors=True,
-            dtype=dtype,
-            attn_implementation="sdpa",
-        ).eval().requires_grad_(False)
-        model.to(self.device)
+        if self.is_qwen4_moe:
+            from transformers import Qwen4MoeForConditionalGeneration
+
+            self.processor = AutoProcessor.from_pretrained(path, local_files_only=True, trust_remote_code=True)
+            configure_image_pixels(self.processor, self.cruise_pixels)
+            self.tokenizer = self.processor.tokenizer
+
+            gpu_idx = int(self.device.index or 0) if self.device.type == "cuda" else 0
+            dmap = _build_qwen4_single_gpu_device_map(path, gpu_idx=gpu_idx)
+            hub_kernels_ok = False
+            try:
+                model = Qwen4MoeForConditionalGeneration.from_pretrained(
+                    path,
+                    local_files_only=True,
+                    trust_remote_code=False,
+                    use_safetensors=True,
+                    dtype=dtype,
+                    device_map=dmap,
+                    attn_implementation="sdpa",
+                    use_kernels=True,
+                ).eval().requires_grad_(False)
+                hub_kernels_ok = True
+            except Exception:
+                model = Qwen4MoeForConditionalGeneration.from_pretrained(
+                    path,
+                    local_files_only=True,
+                    trust_remote_code=False,
+                    use_safetensors=True,
+                    dtype=dtype,
+                    device_map=dmap,
+                    attn_implementation="sdpa",
+                    use_kernels=False,
+                ).eval().requires_grad_(False)
+            pinned = _pin_qwen4_ngram_on_cpu(model)
+            self.kernels_active = {
+                "fla_gated_delta": hub_kernels_ok,
+                "hf_hub_kernels": hub_kernels_ok,
+                "qwen4_cpu_ngram": bool(pinned),
+            }
+        else:
+            self.kernels_active = (
+                enable_fla_triton_conv1d_kernels()
+                if (enable_triton_conv1d and device.startswith("cuda"))
+                else {"fla_gated_delta": False, "triton_conv1d_fn": False, "triton_conv1d_update": False}
+            )
+            from transformers import Qwen3_5ForConditionalGeneration
+
+            self.processor = AutoProcessor.from_pretrained(path, local_files_only=True, trust_remote_code=False)
+            configure_image_pixels(self.processor, self.cruise_pixels)
+            self.tokenizer = self.processor.tokenizer
+
+            model = Qwen3_5ForConditionalGeneration.from_pretrained(
+                path,
+                local_files_only=True,
+                trust_remote_code=False,
+                use_safetensors=True,
+                dtype=dtype,
+                attn_implementation="sdpa",
+            ).eval().requires_grad_(False)
+            model.to(self.device)
 
         self.model = model
         self.core = model.model
@@ -440,7 +540,9 @@ class QwenHybridKVEngine:
         self.image_id = int(model.config.image_token_id)
         self.layer_types = list(model.config.text_config.layer_types)
         self.num_linear_layers = self.layer_types.count("linear_attention")
-        self.num_full_layers = self.layer_types.count("full_attention")
+        self.num_full_layers = sum(1 for k in self.layer_types if k in ("full_attention", "indexed_attention"))
+        self.has_indexed_attention = "indexed_attention" in self.layer_types
+        self._pass_ple_input_ids = bool(getattr(model.config.text_config, "ple_layer_ids", None))
         self.cache_arg = "cache" if "cache" in inspect.signature(self.lang.forward).parameters else "past_key_values"
 
         # Precompute compact action projection and coordinate digit projection on GPU
@@ -576,13 +678,16 @@ class QwenHybridKVEngine:
             next_cursor = int(precomputed_next_cursor)
         else:
             pos4, next_cursor = self._build_4d_positions(ids, grid, seq_offset, pos_cursor)
-        out = self.lang(
-            inputs_embeds=embeds,
-            position_ids=pos4,
-            use_cache=True,
-            return_dict=True,
-            **{self.cache_arg: cache},
-        )
+        fwd_kwargs: dict[str, Any] = {
+            "inputs_embeds": embeds,
+            "position_ids": pos4,
+            "use_cache": True,
+            "return_dict": True,
+            self.cache_arg: cache,
+        }
+        if self._pass_ple_input_ids:
+            fwd_kwargs["ple_input_ids"] = ids_gpu
+        out = self.lang(**fwd_kwargs)
         new_seq_len = seq_offset + int(ids.shape[1])
         return out.last_hidden_state, getattr(out, self.cache_arg), new_seq_len, next_cursor
 
@@ -628,23 +733,41 @@ class QwenHybridKVEngine:
         return evicted
 
     def snapshot_session(self, session: HybridKVSession) -> HybridKVSnapshot:
-        """Take a microsecond transactional snapshot of DeltaNet states (clone) + Full-Attn KV lengths (O(1))."""
+        """Take a microsecond transactional snapshot of DeltaNet states (clone) + Full/Indexed-Attn KV lengths."""
         delta_snap: dict[int, dict[str, Any]] = {}
         full_lens: dict[int, int] = {}
+        indexed_snap: dict[int, dict[str, Any]] = {}
         with torch.inference_mode():
             if session.cache is not None and hasattr(session.cache, "layers"):
                 for idx, (kind, layer) in enumerate(zip(self.layer_types, session.cache.layers)):
                     if kind == "linear_attention":
                         layer_d: dict[str, Any] = {}
-                        for attr in ("conv_states", "conv_state", "recurrent_states", "recurrent_state"):
+                        for attr in (
+                            "conv_states",
+                            "conv_state",
+                            "recurrent_states",
+                            "recurrent_state",
+                            "cumulative_length_linear",
+                            "is_conv_states_initialized",
+                            "is_recurrent_states_initialized",
+                            "has_previous_state",
+                        ):
                             if hasattr(layer, attr):
                                 val = getattr(layer, attr)
                                 if val is not None:
                                     layer_d[attr] = _clone_state_container(val)
                         delta_snap[idx] = layer_d
-                    elif kind == "full_attention":
+                    elif kind in ("full_attention", "indexed_attention"):
                         k = getattr(layer, "keys", None)
                         full_lens[idx] = int(k.shape[2]) if torch.is_tensor(k) else 0
+                        if kind == "indexed_attention":
+                            idx_d: dict[str, Any] = {}
+                            for attr in ("compressed_states", "compression_tails"):
+                                if hasattr(layer, attr):
+                                    val = getattr(layer, attr)
+                                    if val is not None:
+                                        idx_d[attr] = _clone_state_container(val)
+                            indexed_snap[idx] = idx_d
         return HybridKVSnapshot(
             deltanet_states=delta_snap,
             full_attn_kv_lens=full_lens,
@@ -665,10 +788,11 @@ class QwenHybridKVEngine:
             prev_hidden=session.prev_hidden,
             first_hidden=session.first_hidden,
             telemetry_len=len(session.telemetry),
+            indexed_attn_states=indexed_snap,
         )
 
     def rollback_session(self, session: HybridKVSession, snapshot: HybridKVSnapshot) -> float:
-        """Atomically roll back DeltaNet states and Full-Attn KV caches to ``snapshot`` (returns elapsed ms)."""
+        """Atomically roll back DeltaNet states and Full/Indexed-Attn KV caches to ``snapshot`` (returns elapsed ms)."""
         if self.device.type == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
@@ -678,13 +802,21 @@ class QwenHybridKVEngine:
                     if kind == "linear_attention" and idx in snapshot.deltanet_states:
                         for attr, saved_val in snapshot.deltanet_states[idx].items():
                             _restore_state_container(layer, attr, saved_val)
-                    elif kind == "full_attention" and idx in snapshot.full_attn_kv_lens:
+                    elif kind in ("full_attention", "indexed_attention") and idx in snapshot.full_attn_kv_lens:
                         snap_len = snapshot.full_attn_kv_lens[idx]
                         k = getattr(layer, "keys", None)
                         v = getattr(layer, "values", None)
                         if torch.is_tensor(k) and torch.is_tensor(v) and k.shape[2] > snap_len:
                             layer.keys = k[:, :, :snap_len, :].contiguous() if snap_len > 0 else None
                             layer.values = v[:, :, :snap_len, :].contiguous() if snap_len > 0 else None
+                        if kind == "indexed_attention" and idx in snapshot.indexed_attn_states:
+                            for attr, saved_val in snapshot.indexed_attn_states[idx].items():
+                                _restore_state_container(layer, attr, saved_val)
+                            hist = getattr(layer, "compression_history", None)
+                            if isinstance(hist, dict):
+                                hist.clear()
+                            elif isinstance(hist, list):
+                                hist.clear()
         session.pos_cursor = snapshot.pos_cursor
         session.seq_len = snapshot.seq_len
         session.total_tokens_seen = snapshot.total_tokens_seen
@@ -707,6 +839,8 @@ class QwenHybridKVEngine:
         return (time.perf_counter() - t0) * 1000.0
 
     def build_system_prefix_ids(self, system_prompt: str) -> torch.Tensor:
+        if getattr(self, "is_qwen4_moe", False) and "Reasoning effort" not in system_prompt:
+            system_prompt = f"Reasoning effort is set to off.\n{system_prompt}"
         text = f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
         ids = self.tokenizer.encode(text, add_special_tokens=False)
         return torch.tensor([ids], dtype=torch.long)

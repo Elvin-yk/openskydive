@@ -176,3 +176,64 @@ def test_transactional_snapshot_and_rollback_bit_exact():
     assert torch.equal(full_l1.values, orig_v)
     assert torch.equal(lin_l0.conv_states[0], orig_conv)
     assert torch.equal(lin_l0.recurrent_states[0], orig_rec)
+
+
+def test_qwen4_indexed_attention_memory_swa_skip_and_rollback():
+    eng = QwenHybridKVEngine.__new__(QwenHybridKVEngine)
+    eng.layer_types = ["linear_attention", "indexed_attention"]
+    eng.swa_full_kv_tokens = 128
+    eng.device = torch.device("cpu")
+
+    orig_conv0 = torch.randn(1, 16, 4)
+    orig_ple_hist = torch.tensor([[101, 202]], dtype=torch.long)
+    orig_rec = torch.randn(1, 2, 8, 8)
+    orig_cum = torch.tensor(100, dtype=torch.long)
+    orig_k = torch.randn(1, 2, 100, 16)
+    orig_v = torch.randn(1, 2, 100, 16)
+    orig_comp = torch.randn(1, 25, 8)
+    orig_tail = torch.randn(1, 4, 16)
+
+    lin_l0 = SimpleNamespace(
+        conv_states={0: orig_conv0.clone(), 2: orig_ple_hist.clone()},
+        recurrent_states={0: orig_rec.clone()},
+        cumulative_length_linear=orig_cum.clone(),
+    )
+    idx_l1 = SimpleNamespace(
+        keys=orig_k.clone(),
+        values=orig_v.clone(),
+        compressed_states={"indexer": orig_comp.clone()},
+        compression_tails={"indexer": orig_tail.clone()},
+        compression_history={"indexer": ["dummy"]},
+    )
+    cache = SimpleNamespace(layers=[lin_l0, idx_l1])
+    s = HybridKVSession(task="qwen4", cache=cache, pos_cursor=120, seq_len=100, sink_len=20, frame_count=2)
+
+    # 1. Memory accounting includes indexed_attention KV + compressed states
+    d_mb, f_mb, _ = measure_hybrid_cache_memory(cache, eng.layer_types)
+    assert d_mb > 0 and f_mb > 0
+
+    # 2. Hybrid SWA safely skips indexed_attention (leaves native QSA indexer intact)
+    assert eng.compact_full_attn_kv(s, max_kv_tokens=64) == 0
+    assert idx_l1.keys.shape[2] == 100
+
+    # 3. Bit-exact rollback restores DeltaNet, PLE n-gram history, and compressed QSA states
+    snap = eng.snapshot_session(s)
+    lin_l0.conv_states[0].fill_(7.0)
+    lin_l0.conv_states[2].fill_(999)
+    lin_l0.cumulative_length_linear.fill_(180)
+    idx_l1.keys = torch.cat([idx_l1.keys, torch.randn(1, 2, 80, 16)], dim=2)
+    idx_l1.values = torch.cat([idx_l1.values, torch.randn(1, 2, 80, 16)], dim=2)
+    idx_l1.compressed_states["indexer"] = torch.randn(1, 45, 8)
+    idx_l1.compression_tails["indexer"].fill_(-3.0)
+    s.seq_len = 180
+
+    eng.rollback_session(s, snap)
+    assert s.seq_len == 100
+    assert torch.equal(lin_l0.conv_states[0], orig_conv0)
+    assert torch.equal(lin_l0.conv_states[2], orig_ple_hist)
+    assert int(lin_l0.cumulative_length_linear.item()) == 100
+    assert idx_l1.keys.shape[2] == 100
+    assert torch.equal(idx_l1.keys, orig_k)
+    assert torch.equal(idx_l1.compressed_states["indexer"], orig_comp)
+    assert torch.equal(idx_l1.compression_tails["indexer"], orig_tail)
+    assert idx_l1.compression_history == {}
