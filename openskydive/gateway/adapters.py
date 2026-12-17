@@ -768,13 +768,17 @@ def build_default_registry(
         return registry
 
     if settings.provider == "deepseek":
+        from urllib.parse import urlsplit
         from .deepseek_realtime import DeepSeekRealtimeSimAdapter
 
+        ds_base = settings.effective_base_url
+        ds_host = (urlsplit(ds_base).hostname or "").lower()
+        ds_key = settings.effective_api_key or ("" if ds_host == "api.deepseek.com" else "local")
         registry.register(
             DeepSeekRealtimeSimAdapter(
                 model=settings.effective_model,
-                base_url=settings.effective_base_url,
-                api_key=settings.effective_api_key,
+                base_url=ds_base,
+                api_key=ds_key,
                 route="deepseek-realtime-sim",
                 profiles=("auto", "realtime", "low-latency", "deepseek"),
                 priority=15,

@@ -1037,7 +1037,42 @@ def test_local_omni_stateful_streaming_and_mid_gen_cancel():
     asyncio.run(scenario())
 
 
+def test_deepseek_v4_flash_disables_thinking_by_default_and_supports_open_app(monkeypatch):
+    from aiohttp import web
+    from openskydive.gateway import DeepSeekRealtimeSimAdapter
 
+    monkeypatch.delenv("OPENSKYDIVE_DEEPSEEK_THINKING", raising=False)
 
+    async def scenario():
+        seen: list[dict] = []
 
+        async def mock_vllm(request: web.Request) -> web.StreamResponse:
+            seen.append(await request.json())
+            resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            chunk = {"choices": [{"delta": {"content": '{"thought":"open","message":"Opening browser","action":{"type":"open_app","text":"Google Chrome"}}'}}]}
+            await resp.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
 
+        ds_app = web.Application()
+        ds_app.router.add_post("/v1/chat/completions", mock_vllm)
+        async with TestServer(ds_app) as ds_srv:
+            adapter = DeepSeekRealtimeSimAdapter(
+                model="DeepSeek-V4.1-Flash-1214",
+                base_url=str(ds_srv.make_url("/v1")),
+                api_key="local",
+            )
+            sess = await adapter.open(SessionConfig(session_id="s_ds4", mode="realtime", task="Open Chrome"))
+            img = Image.new("RGB", (1280, 720), color=(10, 20, 30))
+            msg, _ = encode_frame_message(img, session_id="s_ds4", frame_seq=1, screen_size=(1280, 720))
+            pkt = validate_frame_message(msg, expected_session_id="s_ds4")
+            req = TurnRequest(session_id="s_ds4", turn_id="t1", obs_seq=1, step=1, frame=pkt)
+            evs = [ev async for ev in sess.infer(req)]
+            acts = [ev.data["action"] for ev in evs if ev.kind == "action"]
+            assert acts == [{"type": "open_app", "text": "Google Chrome"}]
+            assert seen and seen[0].get("chat_template_kwargs") == {"thinking": False}
+            await sess.close()
+
+    asyncio.run(scenario())

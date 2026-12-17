@@ -24,9 +24,11 @@ import codecs
 import json
 import logging
 import math
+import os
 import time
 from collections import deque
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
 
 import aiohttp
 from PIL import Image
@@ -64,6 +66,7 @@ Choose each target from the current observation and the user's instruction.
 
 All coordinates MUST use norm1000 integers in [0, 999] (0,0 = top-left, 999,999 = bottom-right, 500,500 = screen center).
 Allowed canonical action types (openskydive.actions.v2):
+- {"type":"open_app","text":"<application name or https:// URL>"}
 - {"type":"click","x":0..999,"y":0..999,"label":"<target description>"}
 - {"type":"double_click","x":0..999,"y":0..999,"label":"<target>"}
 - {"type":"right_click","x":0..999,"y":0..999,"label":"<target>"}
@@ -81,6 +84,7 @@ Allowed canonical action types (openskydive.actions.v2):
 Rules:
 - Output strictly valid json matching the schema above. Never output plain text outside the json object.
 - Keep "message" crisp and conversational (1 short sentence).
+- When asked to open an application or website URL not already visible on screen, use {"type":"open_app","text":"<app name or https://...>"} directly.
 - Always include a clear "label" on click/drag so the client safety layer can inspect sensitive actions.
 - If the user interrupts with new instructions, immediately adapt to the latest instruction.
 - If the task is complete (or confirmed by desktop state/history), emit {"type":"done","text":"..."}."""
@@ -492,8 +496,17 @@ class _DeepSeekRealtimeSession(AdapterSession):
 
         user_text = self._build_user_prompt(req)
         vision_content = self._build_vision_content(req, user_text)
-        is_reasoner = "reasoner" in self.model.lower() or "r1" in self.model.lower()
-        max_tokens = 2048 if is_reasoner else 1024
+        model_lc = self.model.lower()
+        is_reasoner = "reasoner" in model_lc or "r1" in model_lc
+        is_flash_v4 = ("flash" in model_lc) or ("v4" in model_lc)
+        official_host = (urlsplit(self.base_url).hostname or "").lower() == "api.deepseek.com"
+        raw_thinking = (os.environ.get("OPENSKYDIVE_DEEPSEEK_THINKING") or "").strip().lower()
+        disable_thinking = (
+            not is_reasoner
+            and is_flash_v4
+            and raw_thinking in {"", "0", "false", "no", "off", "none", "disabled"}
+        )
+        max_tokens = 2048 if (is_reasoner or (is_flash_v4 and not disable_thinking)) else 1024
 
         def _make_payload(mode_tuple: tuple[bool, bool, bool]) -> dict[str, Any]:
             with_images, with_json_mode, with_stream_opts = mode_tuple
@@ -510,6 +523,13 @@ class _DeepSeekRealtimeSession(AdapterSession):
                 p["temperature"] = 0.1
                 if with_json_mode:
                     p["response_format"] = {"type": "json_object"}
+            if disable_thinking and with_stream_opts:
+                if official_host:
+                    p["thinking"] = {"type": "disabled"}
+                else:
+                    p["chat_template_kwargs"] = {"thinking": False}
+            elif is_flash_v4 and not official_host and raw_thinking in {"low", "high", "max"} and with_stream_opts:
+                p["chat_template_kwargs"] = {"thinking": True, "reasoning_effort": raw_thinking}
             if with_stream_opts:
                 p["stream_options"] = {"include_usage": True}
             return p
