@@ -159,3 +159,36 @@ Closes the remaining architectural gaps cleanly with **0 MiB GPU usage on `boden
      - `S6_edge_closed_recovery_1.15x`: **`3/3 (100%)`** (fixed from `1/3` -> **`3/3`**, bringing all 6 scenarios `S1`–`S6` to **`100%`**!)
 
 ![Stage 7 Live Scheme A Web Console & Unified HybridCache Proof](../experiments/whitebox/results/fig5_scheme_a_unified_live.png)
+
+---
+
+## 7. Stage 8: Real-Time Core Upgrades & Pure-Domestic Low-Latency CUA (`bench_stage8_realtime_upgrades.py`)
+
+Five targeted real-time upgrades implemented and benchmarked on `boden-beijing-A100-8-node-02` (`Qwen3.5-4B`, `flash-linear-attention==0.6.1`, zero-oracle Chromium):
+
+1. **Fused Triton DeltaNet + `causal_conv1d_update` (`openskydive/gateway/qwen_hybrid_kv.py`)**:
+   - Installed `flash-linear-attention==0.6.1` (`fla_gated_delta=True`) and monkey-patched `modeling_qwen3_5.causal_conv1d_update` to `fla`'s Triton kernel (`triton_conv1d_update=True`), while keeping cuDNN `F.conv1d` for `causal_conv1d_fn` (measured faster than Triton on short 250-token chunks due to zero `(B,D,L)↔(B,L,D)` transpose overhead).
+   - Steady-state 60-frame latency dropped from Stage 3 **`84.96 ms (11.77 Hz)` → `69.48 ms (14.39 Hz)`** (unbounded) and **`68.11 ms (14.68 Hz)`** with Hybrid SWA.
+2. **True $O(1)$ Bounded Hybrid SWA (`swa_full_kv_tokens=3072`, 200-Frame Endurance)**:
+   - Keeps all 24 DeltaNet layers completely untouched (`49.5 MB` continuous recurrent memory, `||S||_F: 8.116 → 8.977`) while pinning the system prompt prefix (`[0 : sink_end]`) and keeping the most recent `3072` tokens on the 8 Full-Attention KV layers (with smooth `189` in-place compactions and monotonically advancing 3D M-RoPE `pos_cursor` — zero rebase latency spikes!).
+   - Across **200 continuous frames (`49,440` cumulative tokens)**: Full-Attn KV caps strictly at **`96.0 MB` ($O(1)$)** vs `1,550 MB` projected unbounded (**16.1× memory reduction**), with flat frame time **`67.67 → 69.37 ms`** (`early → late`).
+3. **Microsecond Bit-Exact Transactional HybridCache Rollback (`snapshot_session` / `rollback_session`)**:
+   - Clones the 24 tiny DeltaNet states (`49.5 MB`) and records Full-Attn `seq_len` before each turn (`0.928 ms`); on mid-flight voice barge-in or cancel, restores DeltaNet states in-place and crops the 8 Full-Attn KV layers back (`0.71 ms`, `seq 634 → 890 → 634`).
+   - Verified against an untouched twin session: **`max_abs_diff = 0.00e+00`, `cosine = 1.0000000`, `bit_exact = True`**.
+4. **Speculative Background ViT Pre-Encoding + Always-On Static-Frame ViT Cache Reuse**:
+   - Overlaps `visual()` (~11.4 ms) with inter-frame arrival on a background thread (`OPENSKYDIVE_HYBRID_SPECULATIVE_VIT=1`), pushing steady latency to **`57.63 ms (17.35 Hz)`** (**1.47× faster than Stage 3**, zero drift across 200 frames: `57.50 → 57.75 ms`).
+   - Pixel-identical frames reuse the cached ViT embeddings at `0 ms` ViT cost with **0% accuracy loss**.
+5. **Honest Finding on Zero-Shot RGB-Tile Patch-Delta Sparse Injection (`OPENSKYDIVE_HYBRID_PATCH_DELTA`)**:
+   - RGB spatial tile diff eliminated ViT global-attention bleed (`220 → 27.4` visual tokens = **`8.03×` visual token reduction**; `49,440 → 11,111` total tokens over 200F).
+   - However, on **zero-shot pretrained `Qwen3.5-4B`**, sparse non-rectangular grids degraded zero-oracle Chromium CUA from **`4/5 → 2/5`** (`dense_toolbar` & `delayed_button_wait` collapsed into excessive `<SILENT>` waits), while dense `fused_swa_dense` matched Stage 4 **`4/5`** (`delayed_button_wait` Wait step down from **`90.5 ms → 70.6 ms`**). Therefore `OPENSKYDIVE_HYBRID_PATCH_DELTA=0` (dense + static-frame ViT reuse) is the production default, keeping `=1` opt-in for future sparse-frame SFT experiments.
+6. **Sample-Clock & Fast Barge-In Streaming ASR (`openskydive/gateway/streaming_asr.py`)**:
+   - Deterministic audio-sample clock + incomplete-prefix guard (`"给我用浏览器打开。"` no longer splits early) + `60 ms` instant barge-in finalization: `open_browser`, `oh_no` (`reason=barge_in`), and `open_xhs` all finalize with **`+0 ms` post-speech tail** (`67–100 ms` CPU compute).
+
+| Configuration (Qwen3.5-4B, A100) | Steady p50 (ms) | Rate (Hz) | 200F Full-Attn KV | 200F DeltaNet | Visual Tok/F | Zero-Oracle CUA |
+|---|---:|---:|---:|---:|---:|---:|
+| Stage 3 Baseline (PyTorch fallback, unbounded) | 84.96 | 11.77 | 1,550 MB (proj.) | 49.5 MB | 220 | 4/5 (`Wait 90.5 ms`) |
+| Stage 8 Fused Triton (unbounded, 60F) | 69.48 | 14.39 | 465.6 MB (@60F) | 49.5 MB | 220 | — |
+| **Stage 8 Fused Triton + Hybrid SWA 3072 (Default)** | **68.11** | **14.68** | **96.0 MB ($O(1)$, 16.1×)** | **49.5 MB ($O(1)$)** | 220 | **4/5 (`Wait 70.6 ms`)** |
+| **Stage 8 + Speculative ViT (Default Live)** | **57.63** | **17.35 (1.47×)** | **96.0 MB ($O(1)$)** | **49.5 MB ($O(1)$)** | 220 / 27.4* | 4/5 (dense) / 2/5* (sparse opt-in) |
+
+![Stage 8 Real-Time Upgrades Benchmark](../experiments/whitebox/results/fig6_stage8_realtime_upgrades.png)

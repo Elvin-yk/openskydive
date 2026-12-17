@@ -293,6 +293,12 @@ class SenseVoiceVadSession:
     """
 
     _SEMANTIC_TERMINAL_RE = re.compile(r"[。！？!?]\s*$")
+    # Dangling transitive prefixes that must NOT be prematurely finalized just because SenseVoice
+    # inserts a trailing period during a brief mid-sentence breath (e.g. "给我用浏览器打开。" + "哔哩哔哩").
+    _INCOMPLETE_PREFIX_RE = re.compile(
+        r"(?:给我|帮我|请|用浏览器|在浏览器|去)?(?:打开|开启|启动|点击|搜索|输入|进入|前往|切换到|查看|open|click|go to|search for|type)\s*$",
+        re.IGNORECASE,
+    )
     _STOP_WORDS = {
         "停", "停下", "停止", "别动", "停下吧", "停止吧",
         "不对", "哦不对", "不是", "等等", "等一下", "算了", "取消",
@@ -308,15 +314,17 @@ class SenseVoiceVadSession:
         idle_silence_ms: int = 450,
         active_silence_ms: int = 330,
         max_utterance_s: float = 15.0,
-        partial_interval_ms: int = 220,
-        min_partial_speech_ms: int = 300,
+        partial_interval_ms: int = 150,
+        min_partial_speech_ms: int = 240,
         semantic_endpoint: bool = True,
         clock: Any = None,
     ) -> None:
         _require_numpy()
         self._recognizer = recognizer
         self._vad = vad
-        self._clock = clock if callable(clock) else time.monotonic
+        self._external_clock = clock if callable(clock) else None
+        self._sample_clock_s = 0.0
+        self._clock = self._external_clock if self._external_clock is not None else (lambda: self._sample_clock_s)
         self._lock = threading.Lock()
         self._vad_buf = np.empty(0, dtype=np.float32)
         self._pre_roll_frames = max(1, int(round((pre_roll_ms / 1000.0) * SAMPLE_RATE / VAD_WINDOW_SAMPLES)))
@@ -365,12 +373,26 @@ class SenseVoiceVadSession:
         self._recognizer.decode_stream(stream)
         return _clean_transcript(getattr(stream.result, "text", ""))
 
+    def _is_stop_word(self, text: str) -> bool:
+        if not text:
+            return False
+        cleaned = re.sub(r"[，,。.！!？?\s]+", "", text).lower()
+        return cleaned in self._STOP_WORDS
+
+    def _is_incomplete_prefix(self, text: str) -> bool:
+        if not text:
+            return False
+        stripped = re.sub(r"[，,。.！!？?\s]+$", "", text.strip())
+        return bool(stripped) and bool(self._INCOMPLETE_PREFIX_RE.search(stripped))
+
     def _is_semantic_endpoint(self, text: str) -> bool:
         if not self._semantic_endpoint or not text:
             return False
-        cleaned = text.strip()
-        if cleaned.lower() in self._STOP_WORDS:
+        if self._is_stop_word(text):
             return True
+        if self._is_incomplete_prefix(text):
+            return False
+        cleaned = text.strip()
         return len(cleaned) >= 2 and bool(self._SEMANTIC_TERMINAL_RE.search(cleaned))
 
     def _finalize_locked(self, reason: str = "silence") -> list[dict[str, Any]]:
@@ -426,6 +448,9 @@ class SenseVoiceVadSession:
         while self._vad_buf.size >= VAD_WINDOW_SAMPLES:
             frame = self._vad_buf[:VAD_WINDOW_SAMPLES]
             self._vad_buf = self._vad_buf[VAD_WINDOW_SAMPLES:]
+            if self._external_clock is None:
+                self._sample_clock_s += float(frame.size) / float(SAMPLE_RATE)
+            now = float(self._clock())
             self._vad.accept_waveform(frame)
             speaking = bool(self._vad.is_speech_detected())
 
@@ -476,7 +501,9 @@ class SenseVoiceVadSession:
                 if partial and partial != self._last_partial_text:
                     self._last_partial_text = partial
                     events.append({"type": "partial", "text": partial})
-                if self._is_semantic_endpoint(partial) and silent_for >= 0.12:
+                if self._is_stop_word(partial) and silent_for >= 0.06:
+                    events.extend(self._finalize_locked(reason="barge_in"))
+                elif self._is_semantic_endpoint(partial) and silent_for >= 0.12:
                     events.extend(self._finalize_locked(reason="semantic"))
         return events
 
@@ -499,7 +526,7 @@ class SenseVoiceVadASR:
         min_speech_duration: float = 0.18,
         idle_silence_ms: int = 450,
         active_silence_ms: int = 330,
-        partial_interval_ms: int = 220,
+        partial_interval_ms: int = 150,
     ) -> None:
         def _env_int(name: str, default: int) -> int:
             raw = (os.environ.get(name) or "").strip()
@@ -727,6 +754,9 @@ class StreamingASRSession:
         while self._vad_buf.size >= VAD_WINDOW_SAMPLES:
             frame = self._vad_buf[:VAD_WINDOW_SAMPLES]
             self._vad_buf = self._vad_buf[VAD_WINDOW_SAMPLES:]
+            if self._external_clock is None:
+                self._sample_clock_s += float(frame.size) / float(SAMPLE_RATE)
+            now = float(self._clock())
             self._vad.accept_waveform(frame)
             speaking = bool(self._vad.is_speech_detected())
 

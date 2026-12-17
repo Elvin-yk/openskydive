@@ -260,6 +260,7 @@ class BrowserRuntime(Runtime):
                 viewport={"width": w, "height": h}, color_scheme="light", device_scale_factor=1,
                 accept_downloads=False,
             )
+        self._page = page
         self._pages = [page]
         page.on("framenavigated", self._navigation)
         page.on("popup", self._dismiss_popup)
@@ -276,7 +277,7 @@ class BrowserRuntime(Runtime):
             await popup.close()
 
     def _navigation(self, frame: Any) -> None:
-        if self._open_navigation:
+        if self._open_navigation or self._page is None:
             return
         if frame == self._page.main_frame and frame.url != "about:blank":
             try:

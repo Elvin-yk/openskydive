@@ -45,6 +45,11 @@ class ActivationTelemetry:
     pos_cursor: int
     visual_tokens: int
     pixel_budget: int
+    full_visual_tokens: int = 0
+    total_tokens_seen: int = 0
+    patch_delta_mode: str = "dense"
+    swa_compacted: bool = False
+    speculative_vit_hit: bool = False
     # Pre-LLM ViT signals
     vis_cos_sim: float | None = None
     vis_max_patch_l2: float | None = None
@@ -79,15 +84,46 @@ class ActivationTelemetry:
 
 
 @dataclass
+class HybridKVSnapshot:
+    """Microsecond transactional checkpoint of a live HybridKVSession (DeltaNet clone + Full-Attn KV lengths)."""
+
+    deltanet_states: dict[int, dict[str, Any]]
+    full_attn_kv_lens: dict[int, int]
+    pos_cursor: int
+    seq_len: int
+    total_tokens_seen: int
+    frame_count: int
+    sink_len: int
+    swa_compactions: int
+    last_action_str: str
+    last_click_norm1000: tuple[int, int] | None
+    consecutive_no_effect: int
+    pending_commit_ids: list[int]
+    prev_vis_features: torch.Tensor | None
+    prev_grid: torch.Tensor | None
+    prev_pixel_budget: int
+    prev_rgb_tiles: torch.Tensor | None
+    prev_hidden: torch.Tensor | None
+    first_hidden: torch.Tensor | None
+    telemetry_len: int
+
+
+@dataclass
 class HybridKVSession:
-    """Mutable per-session Append-Only live HybridCache state."""
+    """Mutable per-session Append-Only live HybridCache state with optional O(1) Hybrid SWA."""
 
     task: str
     cache: Any = None
     pos_cursor: int = 0
     seq_len: int = 0
+    total_tokens_seen: int = 0
+    sink_len: int = 0
+    swa_compactions: int = 0
     frame_count: int = 0
     prev_vis_features: torch.Tensor | None = None
+    prev_grid: torch.Tensor | None = None
+    prev_pixel_budget: int = 0
+    prev_rgb_tiles: torch.Tensor | None = None
     prev_hidden: torch.Tensor | None = None
     first_hidden: torch.Tensor | None = None
     last_action_str: str = "NONE"
@@ -95,6 +131,191 @@ class HybridKVSession:
     consecutive_no_effect: int = 0
     pending_commit_ids: list[int] = field(default_factory=list)
     telemetry: list[ActivationTelemetry] = field(default_factory=list)
+
+
+def _clone_state_container(obj: Any) -> Any:
+    if torch.is_tensor(obj):
+        return obj.detach().clone()
+    if isinstance(obj, dict):
+        return {k: (v.detach().clone() if torch.is_tensor(v) else v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [(v.detach().clone() if torch.is_tensor(v) else v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple((v.detach().clone() if torch.is_tensor(v) else v) for v in obj)
+    return obj
+
+
+def _restore_state_container(layer: Any, attr: str, saved: Any) -> None:
+    cur = getattr(layer, attr, None)
+    if torch.is_tensor(saved):
+        if torch.is_tensor(cur) and cur.shape == saved.shape:
+            cur.copy_(saved)
+        else:
+            setattr(layer, attr, saved.clone())
+    elif isinstance(saved, dict):
+        if isinstance(cur, dict):
+            # Remove any keys added during aborted turn and restore saved tensors in-place
+            for extra_k in list(cur.keys()):
+                if extra_k not in saved:
+                    del cur[extra_k]
+            for k, v in saved.items():
+                if torch.is_tensor(v):
+                    if k in cur and torch.is_tensor(cur[k]) and cur[k].shape == v.shape:
+                        cur[k].copy_(v)
+                    else:
+                        cur[k] = v.clone()
+                else:
+                    cur[k] = v
+        else:
+            setattr(layer, attr, _clone_state_container(saved))
+    elif isinstance(saved, list):
+        setattr(layer, attr, _clone_state_container(saved))
+    elif isinstance(saved, tuple):
+        setattr(layer, attr, _clone_state_container(saved))
+    else:
+        setattr(layer, attr, saved)
+
+
+def _image_to_rgb_tiles(image: Image.Image, h_m: int, w_m: int, sub: int = 4) -> torch.Tensor:
+    """Downsample RGB frame cleanly into (h_m, w_m, sub*sub*3) uint8 spatial tiles aligned 1:1 with ViT merged tokens."""
+    small = image.convert("RGB").resize((w_m * sub, h_m * sub), Image.Resampling.BILINEAR)
+    raw = torch.frombuffer(bytearray(small.tobytes()), dtype=torch.uint8).view(h_m, sub, w_m, sub, 3)
+    return raw.permute(0, 2, 1, 3, 4).reshape(h_m, w_m, sub * sub * 3).contiguous()
+
+
+def select_changed_visual_tokens(
+    prev_vis: torch.Tensor | None,
+    curr_vis: torch.Tensor,
+    grid: torch.Tensor,
+    *,
+    merge_size: int = 2,
+    cos_diff_thresh: float = 0.04,
+    halo_radius: int = 1,
+    max_keep_ratio: float = 0.65,
+    prev_rgb_tiles: torch.Tensor | None = None,
+    curr_rgb_tiles: torch.Tensor | None = None,
+    rgb_pixel_thresh: int = 12,
+) -> tuple[list[int] | None, str]:
+    """Identify changed 2x2 merged visual patches on the exact 2D ViT grid.
+
+    Prefers exact RGB spatial tile diffs (``prev_rgb_tiles`` vs ``curr_rgb_tiles``) when supplied,
+    completely avoiding ViT global-attention feature bleed onto static background regions!
+    Falls back to per-token ViT cosine distance when RGB tiles are unavailable.
+
+    Returns ``(kept_indices, mode)`` where:
+      - ``mode == "dense"`` and ``kept_indices is None``: full frame should be injected
+      - ``mode == "sparse"``: only changed patches (+ spatial halo) should be injected with exact 3D M-RoPE
+      - ``mode == "static"``: screen is unchanged; inject only 4 corner anchors (4 tokens vs ~220)
+    """
+    if prev_vis is None or prev_vis.shape != curr_vis.shape:
+        return None, "dense"
+    g = [int(x) for x in grid.reshape(-1).tolist()]
+    if len(g) != 3 or g[0] != 1:
+        return None, "dense"
+    h_m = g[1] // merge_size
+    w_m = g[2] // merge_size
+    n_tokens = int(curr_vis.shape[0])
+    if h_m <= 0 or w_m <= 0 or h_m * w_m != n_tokens:
+        return None, "dense"
+
+    corner_anchors = sorted({0, max(0, w_m - 1), max(0, (h_m - 1) * w_m), max(0, n_tokens - 1)})
+
+    if (
+        prev_rgb_tiles is not None
+        and curr_rgb_tiles is not None
+        and prev_rgb_tiles.shape == curr_rgb_tiles.shape
+        and prev_rgb_tiles.shape[:2] == (h_m, w_m)
+    ):
+        tile_diff = (prev_rgb_tiles.to(torch.int16) - curr_rgb_tiles.to(torch.int16)).abs().max(dim=-1).values
+        max_px = int(tile_diff.max().item())
+        if max_px == 0:
+            return corner_anchors, "static"
+        changed = (tile_diff > int(rgb_pixel_thresh)).float().view(1, 1, h_m, w_m)
+        if int(changed.sum().item()) == 0:
+            return corner_anchors, "static"
+    else:
+        diff = 1.0 - F.cosine_similarity(prev_vis.float(), curr_vis.float(), dim=-1)
+        max_diff = float(diff.max().item())
+        if max_diff < 1e-4:
+            return corner_anchors, "static"
+        changed = (diff > float(cos_diff_thresh)).float().view(1, 1, h_m, w_m)
+        if int(changed.sum().item()) == 0:
+            top_k = diff.topk(min(2, n_tokens)).indices.tolist()
+            return sorted(set(corner_anchors) | set(int(i) for i in top_k)), "static"
+
+    if halo_radius > 0:
+        k = 2 * int(halo_radius) + 1
+        changed = F.max_pool2d(changed, kernel_size=k, stride=1, padding=int(halo_radius))
+
+    kept = changed.flatten().nonzero(as_tuple=False).squeeze(-1).tolist()
+    if len(kept) <= int(n_tokens * float(max_keep_ratio)):
+        return [int(i) for i in kept], "sparse"
+    return None, "dense"
+
+
+def enable_fla_triton_conv1d_kernels() -> dict[str, bool]:
+    """Bridge transformers Qwen3.5 causal_conv1d_fn/update to fla pure-Triton kernels with exactness guard.
+
+    Returns dict of active kernel flags: ``{"fla_gated_delta": bool, "triton_conv1d_fn": bool, "triton_conv1d_update": bool}``.
+    """
+    status = {"fla_gated_delta": False, "triton_conv1d_fn": False, "triton_conv1d_update": False}
+    try:
+        import fla  # noqa: F401
+        from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule  # noqa: F401
+        status["fla_gated_delta"] = True
+    except Exception:
+        return status
+
+    if not torch.cuda.is_available():
+        return status
+
+    try:
+        from fla.modules.causal_conv1d import (
+            causal_conv1d as fla_conv1d_fn,
+            causal_conv1d_update as fla_conv1d_update,
+        )
+        from transformers.models.qwen3_5 import modeling_qwen3_5 as m35
+    except Exception:
+        return status
+
+    # NOTE: We intentionally keep PyTorch's native cuDNN F.conv1d for multi-token prefill
+    # (`causal_conv1d_fn`), because fla's Triton conv1d requires (B,D,L)<->(B,L,D) transposes
+    # across 24 layers (+3-5 ms slower than cuDNN on 256-token chunks), while bridging
+    # `causal_conv1d_update` (1-token cached decode) directly to fla's in-place Triton kernel!
+    orig_upd = getattr(m35, "_orig_causal_conv1d_update", m35.causal_conv1d_update)
+    if not hasattr(m35, "_orig_causal_conv1d_update"):
+        m35._orig_causal_conv1d_update = orig_upd
+
+    def _triton_conv1d_update(hidden_states, conv_state, weight, bias=None, activation=None):
+        x_b1d = hidden_states.transpose(1, 2).contiguous()
+        res = fla_conv1d_update(
+            x=x_b1d,
+            cache=conv_state,
+            weight=weight,
+            bias=bias,
+            activation=activation,
+        )
+        y_b1d = res[0] if isinstance(res, tuple) else res
+        return y_b1d.transpose(1, 2).to(hidden_states.dtype)
+
+    try:
+        with torch.inference_mode():
+            x_u = torch.randn(1, 64, 1, device="cuda", dtype=torch.bfloat16)
+            s_ref = torch.randn(1, 64, 4, device="cuda", dtype=torch.bfloat16)
+            s_got = s_ref.clone()
+            w_u = torch.randn(64, 4, device="cuda", dtype=torch.bfloat16)
+            b_u = torch.randn(64, device="cuda", dtype=torch.bfloat16)
+            ref_u = orig_upd(x_u, s_ref, w_u, b_u, activation="silu")
+            got_u = _triton_conv1d_update(x_u, s_got, w_u, b_u, activation="silu")
+            out_err = float((ref_u.float() - got_u.float()).abs().max().item())
+            st_err = float((s_ref.float() - s_got.float()).abs().max().item())
+            if out_err < 5e-2 and st_err < 1e-3:
+                m35.causal_conv1d_update = _triton_conv1d_update
+                status["triton_conv1d_update"] = True
+    except Exception:
+        pass
+
+    return status
 
 
 def _iter_state_tensors(obj: Any) -> list[torch.Tensor]:
@@ -165,11 +386,23 @@ class QwenHybridKVEngine:
         inspect_pixels: int = 1048576,
         dtype: torch.dtype = torch.bfloat16,
         use_vision_graph: bool = True,
+        swa_full_kv_tokens: int = 0,
+        enable_patch_delta: bool = False,
+        patch_delta_thresh: float = 0.04,
+        patch_delta_halo: int = 1,
+        patch_delta_max_keep: float = 0.65,
+        enable_triton_conv1d: bool = True,
         device: str = "cuda",
     ) -> None:
         path = Path(model_dir).expanduser()
         if not path.is_dir() or not (path / "config.json").is_file():
             raise ValueError(f"Expected local Qwen3.5 checkpoint directory: {model_dir}")
+
+        self.kernels_active = (
+            enable_fla_triton_conv1d_kernels()
+            if (enable_triton_conv1d and device.startswith("cuda"))
+            else {"fla_gated_delta": False, "triton_conv1d_fn": False, "triton_conv1d_update": False}
+        )
 
         from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 
@@ -179,6 +412,11 @@ class QwenHybridKVEngine:
         self.dtype = dtype
         self.device = torch.device(device)
         self.use_vision_graph = bool(use_vision_graph and dtype == torch.bfloat16)
+        self.swa_full_kv_tokens = max(0, int(swa_full_kv_tokens))
+        self.enable_patch_delta = bool(enable_patch_delta)
+        self.patch_delta_thresh = float(patch_delta_thresh)
+        self.patch_delta_halo = max(0, int(patch_delta_halo))
+        self.patch_delta_max_keep = float(patch_delta_max_keep)
 
         self.processor = AutoProcessor.from_pretrained(path, local_files_only=True, trust_remote_code=False)
         configure_image_pixels(self.processor, self.cruise_pixels)
@@ -318,6 +556,8 @@ class QwenHybridKVEngine:
         cache: Any,
         seq_offset: int,
         pos_cursor: int,
+        precomputed_pos4: torch.Tensor | None = None,
+        precomputed_next_cursor: int | None = None,
     ) -> tuple[torch.Tensor, Any, int, int]:
         """Run one incremental forward chunk into ``cache`` without recomputing prior tokens."""
         ids_gpu = ids.to(self.device)
@@ -331,7 +571,11 @@ class QwenHybridKVEngine:
             embeds = embeds.clone()
             embeds[0, mask] = vis_features.to(device=embeds.device, dtype=embeds.dtype)
 
-        pos4, next_cursor = self._build_4d_positions(ids, grid, seq_offset, pos_cursor)
+        if precomputed_pos4 is not None and precomputed_next_cursor is not None:
+            pos4 = precomputed_pos4
+            next_cursor = int(precomputed_next_cursor)
+        else:
+            pos4, next_cursor = self._build_4d_positions(ids, grid, seq_offset, pos_cursor)
         out = self.lang(
             inputs_embeds=embeds,
             position_ids=pos4,
@@ -341,6 +585,126 @@ class QwenHybridKVEngine:
         )
         new_seq_len = seq_offset + int(ids.shape[1])
         return out.last_hidden_state, getattr(out, self.cache_arg), new_seq_len, next_cursor
+
+    def compact_full_attn_kv(
+        self,
+        session: HybridKVSession,
+        *,
+        max_kv_tokens: int | None = None,
+        incoming_tokens: int = 0,
+    ) -> int:
+        """Enforce O(1) bounded Hybrid SWA on the 8 Full-Attention layers while leaving all 24 DeltaNet layers untouched!
+
+        Keeps the pinned Attention Sink ``[:session.sink_len]`` plus the most recent sliding tail
+        ``[-(target - sink_len):]`` with baked RoPE positions intact. ``session.pos_cursor`` continues
+        advancing monotonically; ``session.seq_len`` tracks the exact cached KV length for causal masking.
+        Returns the number of evicted KV tokens (0 if no compaction was needed).
+        """
+        limit = int(self.swa_full_kv_tokens if max_kv_tokens is None else max_kv_tokens)
+        if limit <= 0 or session.cache is None or not hasattr(session.cache, "layers"):
+            return 0
+        target = max(session.sink_len + 64, limit - max(0, int(incoming_tokens)))
+        if session.seq_len <= target:
+            return 0
+        keep_tail = max(1, target - session.sink_len)
+        new_len = session.sink_len + keep_tail
+        evicted = 0
+        for kind, layer in zip(self.layer_types, session.cache.layers):
+            if kind != "full_attention":
+                continue
+            k = getattr(layer, "keys", None)
+            v = getattr(layer, "values", None)
+            if torch.is_tensor(k) and torch.is_tensor(v) and k.shape[2] > new_len:
+                evicted = max(evicted, int(k.shape[2]) - new_len)
+                layer.keys = torch.cat(
+                    [k[:, :, : session.sink_len, :], k[:, :, -keep_tail:, :]], dim=2
+                ).contiguous()
+                layer.values = torch.cat(
+                    [v[:, :, : session.sink_len, :], v[:, :, -keep_tail:, :]], dim=2
+                ).contiguous()
+        if evicted > 0:
+            session.seq_len = new_len
+            session.swa_compactions += 1
+        return evicted
+
+    def snapshot_session(self, session: HybridKVSession) -> HybridKVSnapshot:
+        """Take a microsecond transactional snapshot of DeltaNet states (clone) + Full-Attn KV lengths (O(1))."""
+        delta_snap: dict[int, dict[str, Any]] = {}
+        full_lens: dict[int, int] = {}
+        with torch.inference_mode():
+            if session.cache is not None and hasattr(session.cache, "layers"):
+                for idx, (kind, layer) in enumerate(zip(self.layer_types, session.cache.layers)):
+                    if kind == "linear_attention":
+                        layer_d: dict[str, Any] = {}
+                        for attr in ("conv_states", "conv_state", "recurrent_states", "recurrent_state"):
+                            if hasattr(layer, attr):
+                                val = getattr(layer, attr)
+                                if val is not None:
+                                    layer_d[attr] = _clone_state_container(val)
+                        delta_snap[idx] = layer_d
+                    elif kind == "full_attention":
+                        k = getattr(layer, "keys", None)
+                        full_lens[idx] = int(k.shape[2]) if torch.is_tensor(k) else 0
+        return HybridKVSnapshot(
+            deltanet_states=delta_snap,
+            full_attn_kv_lens=full_lens,
+            pos_cursor=session.pos_cursor,
+            seq_len=session.seq_len,
+            total_tokens_seen=session.total_tokens_seen,
+            frame_count=session.frame_count,
+            sink_len=session.sink_len,
+            swa_compactions=session.swa_compactions,
+            last_action_str=session.last_action_str,
+            last_click_norm1000=session.last_click_norm1000,
+            consecutive_no_effect=session.consecutive_no_effect,
+            pending_commit_ids=list(session.pending_commit_ids),
+            prev_vis_features=session.prev_vis_features,
+            prev_grid=session.prev_grid,
+            prev_pixel_budget=session.prev_pixel_budget,
+            prev_rgb_tiles=session.prev_rgb_tiles,
+            prev_hidden=session.prev_hidden,
+            first_hidden=session.first_hidden,
+            telemetry_len=len(session.telemetry),
+        )
+
+    def rollback_session(self, session: HybridKVSession, snapshot: HybridKVSnapshot) -> float:
+        """Atomically roll back DeltaNet states and Full-Attn KV caches to ``snapshot`` (returns elapsed ms)."""
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        with torch.inference_mode():
+            if session.cache is not None and hasattr(session.cache, "layers"):
+                for idx, (kind, layer) in enumerate(zip(self.layer_types, session.cache.layers)):
+                    if kind == "linear_attention" and idx in snapshot.deltanet_states:
+                        for attr, saved_val in snapshot.deltanet_states[idx].items():
+                            _restore_state_container(layer, attr, saved_val)
+                    elif kind == "full_attention" and idx in snapshot.full_attn_kv_lens:
+                        snap_len = snapshot.full_attn_kv_lens[idx]
+                        k = getattr(layer, "keys", None)
+                        v = getattr(layer, "values", None)
+                        if torch.is_tensor(k) and torch.is_tensor(v) and k.shape[2] > snap_len:
+                            layer.keys = k[:, :, :snap_len, :].contiguous() if snap_len > 0 else None
+                            layer.values = v[:, :, :snap_len, :].contiguous() if snap_len > 0 else None
+        session.pos_cursor = snapshot.pos_cursor
+        session.seq_len = snapshot.seq_len
+        session.total_tokens_seen = snapshot.total_tokens_seen
+        session.frame_count = snapshot.frame_count
+        session.sink_len = snapshot.sink_len
+        session.swa_compactions = snapshot.swa_compactions
+        session.last_action_str = snapshot.last_action_str
+        session.last_click_norm1000 = snapshot.last_click_norm1000
+        session.consecutive_no_effect = snapshot.consecutive_no_effect
+        session.pending_commit_ids = list(snapshot.pending_commit_ids)
+        session.prev_vis_features = snapshot.prev_vis_features
+        session.prev_grid = snapshot.prev_grid
+        session.prev_pixel_budget = snapshot.prev_pixel_budget
+        session.prev_rgb_tiles = snapshot.prev_rgb_tiles
+        session.prev_hidden = snapshot.prev_hidden
+        session.first_hidden = snapshot.first_hidden
+        del session.telemetry[snapshot.telemetry_len :]
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+        return (time.perf_counter() - t0) * 1000.0
 
     def build_system_prefix_ids(self, system_prompt: str) -> torch.Tensor:
         text = f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
@@ -390,7 +754,14 @@ class QwenHybridKVEngine:
                 seq_offset=0,
                 pos_cursor=0,
             )
-        return HybridKVSession(task=task, cache=cache, pos_cursor=pos_cursor, seq_len=seq_len)
+        return HybridKVSession(
+            task=task,
+            cache=cache,
+            pos_cursor=pos_cursor,
+            seq_len=seq_len,
+            total_tokens_seen=seq_len,
+            sink_len=seq_len,
+        )
 
     def append_frame_step(
         self,
@@ -399,46 +770,145 @@ class QwenHybridKVEngine:
         step_text: str,
         *,
         pixel_budget: int | None = None,
+        precomputed_vis: tuple[torch.Tensor, torch.Tensor, float] | None = None,
+        use_patch_delta: bool | None = None,
     ) -> tuple[torch.Tensor, dict[str, float], ActivationTelemetry, torch.Tensor, torch.Tensor]:
         """Incrementally inject one frame into the live HybridCache and inspect internal activations.
 
-        Returns (last_hidden, action_scores_dict, telemetry, grid, vis_features).
+        Supports:
+          - Background pre-encoded ViT features via ``precomputed_vis=(grid, vis_features, vit_ms)``
+          - Exact 3D M-RoPE Patch-Delta sparse visual token injection (``use_patch_delta``)
+          - Bounded O(1) Hybrid SWA compaction on the 8 Full-Attention layers (24 DeltaNet layers untouched)
+        Returns (last_hidden, action_scores_dict, telemetry, grid, full_vis_features).
         """
         budget = int(pixel_budget or self.cruise_pixels)
         t_all0 = time.perf_counter()
+        do_sparse = self.enable_patch_delta if use_patch_delta is None else bool(use_patch_delta)
+        merge_size = int(getattr(self.processor.image_processor, "merge_size", 2))
 
-        grid, vis_features, vit_ms = self.encode_image(image, pixel_budget=budget)
+        # Fast exact RGB-tile check BEFORE ViT: whenever the screen is 100% pixel-identical at the
+        # same budget, reuse prev_vis_features directly (0 ms ViT!) with zero numerical loss —
+        # works cleanly in BOTH dense mode (full cached features) and sparse patch-delta mode.
+        curr_rgb_tiles: torch.Tensor | None = None
+        reused_static_vit = False
+        if (
+            precomputed_vis is None
+            and session.prev_vis_features is not None
+            and session.prev_grid is not None
+            and session.prev_rgb_tiles is not None
+            and session.prev_pixel_budget == budget
+        ):
+            g_prev = [int(x) for x in session.prev_grid.reshape(-1).tolist()]
+            if len(g_prev) == 3 and g_prev[0] == 1:
+                h_m, w_m = g_prev[1] // merge_size, g_prev[2] // merge_size
+                if h_m > 0 and w_m > 0:
+                    curr_rgb_tiles = _image_to_rgb_tiles(image, h_m, w_m)
+                    if curr_rgb_tiles.shape == session.prev_rgb_tiles.shape and torch.equal(
+                        curr_rgb_tiles, session.prev_rgb_tiles
+                    ):
+                        grid, vis_features, vit_ms = session.prev_grid, session.prev_vis_features, 0.0
+                        reused_static_vit = True
+
+        speculative_hit = (precomputed_vis is not None) or reused_static_vit
+        if not reused_static_vit:
+            if precomputed_vis is not None:
+                grid, vis_features, vit_ms = precomputed_vis
+            else:
+                grid, vis_features, vit_ms = self.encode_image(image, pixel_budget=budget)
+            g_cur = [int(x) for x in grid.reshape(-1).tolist()]
+            if len(g_cur) == 3 and g_cur[0] == 1:
+                h_m, w_m = g_cur[1] // merge_size, g_cur[2] // merge_size
+                if h_m > 0 and w_m > 0 and (curr_rgb_tiles is None or curr_rgb_tiles.shape[:2] != (h_m, w_m)):
+                    curr_rgb_tiles = _image_to_rgb_tiles(image, h_m, w_m)
+
+        full_vis_count = int(vis_features.shape[0])
 
         # Pre-LLM ViT patch cosine similarity & localized max-patch drift
         vis_cos: float | None = None
         vis_max_l2: float | None = None
         if session.prev_vis_features is not None and session.prev_vis_features.shape == vis_features.shape:
-            a = session.prev_vis_features.float()
-            b = vis_features.float()
-            vis_cos = float(F.cosine_similarity(a, b, dim=-1).mean().item())
-            vis_max_l2 = float((a - b).norm(dim=-1).max().item())
+            if reused_static_vit:
+                vis_cos = 1.0
+                vis_max_l2 = 0.0
+            else:
+                a = session.prev_vis_features.float()
+                b = vis_features.float()
+                vis_cos = float(F.cosine_similarity(a, b, dim=-1).mean().item())
+                vis_max_l2 = float((a - b).norm(dim=-1).max().item())
 
-        turn_ids = self.build_frame_turn_ids(int(vis_features.shape[0]), step_text)
-        if session.pending_commit_ids:
-            prefix = torch.tensor([session.pending_commit_ids], dtype=torch.long)
-            turn_ids = torch.cat([prefix, turn_ids], dim=1)
-            session.pending_commit_ids.clear()
+        # Optional Patch-Delta sparse token selection preserving exact 3D M-RoPE coordinates
+        kept_indices: list[int] | None = None
+        patch_mode = "dense"
+        if do_sparse and session.frame_count >= 1:
+            kept_indices, patch_mode = select_changed_visual_tokens(
+                session.prev_vis_features,
+                vis_features,
+                grid,
+                merge_size=merge_size,
+                cos_diff_thresh=self.patch_delta_thresh,
+                halo_radius=self.patch_delta_halo,
+                max_keep_ratio=self.patch_delta_max_keep,
+                prev_rgb_tiles=session.prev_rgb_tiles,
+                curr_rgb_tiles=curr_rgb_tiles,
+            )
+
+        pending_prefix = list(session.pending_commit_ids)
+        session.pending_commit_ids.clear()
+
+        full_turn_ids = self.build_frame_turn_ids(full_vis_count, step_text)
+        if pending_prefix:
+            full_turn_ids = torch.cat([torch.tensor([pending_prefix], dtype=torch.long), full_turn_ids], dim=1)
+
+        if kept_indices is not None:
+            # Slice visual placeholders & exact 3D M-RoPE coordinates from full_turn_ids
+            injected_vis = vis_features[kept_indices]
+            img_positions = full_turn_ids[0].eq(self.image_id).nonzero(as_tuple=False).squeeze(-1).tolist()
+            first_img_pos = img_positions[0]
+            last_img_pos = img_positions[-1]
+            keep_seq_idx = (
+                list(range(0, first_img_pos))
+                + [first_img_pos + idx for idx in kept_indices]
+                + list(range(last_img_pos + 1, int(full_turn_ids.shape[1])))
+            )
+            turn_ids = full_turn_ids[:, keep_seq_idx]
+
+            # Compact Full-Attn KV BEFORE building text_pos so text_pos aligns 1:1 with cache.get_seq_length()
+            evicted = self.compact_full_attn_kv(session, incoming_tokens=int(turn_ids.shape[1]))
+
+            full_types = full_turn_ids.eq(self.image_id).to(dtype=torch.long)
+            full_rel_pos, _ = self.core.get_rope_index(full_turn_ids, full_types, image_grid_thw=grid)
+            sparse_mrope = full_rel_pos[:, :, keep_seq_idx].to(self.device) + session.pos_cursor
+            next_cursor = int(full_rel_pos.max().item()) + session.pos_cursor + 1
+            text_pos = (
+                torch.arange(int(turn_ids.shape[1]), device=self.device, dtype=torch.long) + session.seq_len
+            ).view(1, 1, -1)
+            precomputed_pos4 = torch.cat([text_pos, sparse_mrope], dim=0)
+            precomputed_next_cursor: int | None = next_cursor
+        else:
+            injected_vis = vis_features
+            turn_ids = full_turn_ids
+            evicted = self.compact_full_attn_kv(session, incoming_tokens=int(turn_ids.shape[1]))
+            precomputed_pos4 = None
+            precomputed_next_cursor = None
 
         torch.cuda.synchronize()
         t_pf0 = time.perf_counter()
         with torch.inference_mode():
             hidden_seq, session.cache, session.seq_len, session.pos_cursor = self._forward_chunk(
                 turn_ids,
-                vis_features=vis_features,
+                vis_features=injected_vis,
                 grid=grid,
                 cache=session.cache,
                 seq_offset=session.seq_len,
                 pos_cursor=session.pos_cursor,
+                precomputed_pos4=precomputed_pos4,
+                precomputed_next_cursor=precomputed_next_cursor,
             )
             last_hidden = hidden_seq[:, -1, :]  # (1, D)
             action_logits = F.linear(last_hidden.float(), self.action_proj)[0]
         torch.cuda.synchronize()
         prefill_ms = (time.perf_counter() - t_pf0) * 1000.0
+        session.total_tokens_seen += int(turn_ids.shape[1])
 
         # White-box internal activation & uncertainty signals
         ent_norm, p1, margin12, top_idx = _shannon_entropy_norm(action_logits)
@@ -467,14 +937,22 @@ class QwenHybridKVEngine:
 
         session.frame_count += 1
         session.prev_vis_features = vis_features.detach()
+        session.prev_grid = grid
+        session.prev_pixel_budget = budget
+        session.prev_rgb_tiles = curr_rgb_tiles
         session.prev_hidden = h_vec.detach()
 
         tel = ActivationTelemetry(
             frame_idx=session.frame_count,
             seq_len=session.seq_len,
             pos_cursor=session.pos_cursor,
-            visual_tokens=int(vis_features.shape[0]),
+            visual_tokens=int(injected_vis.shape[0]),
             pixel_budget=budget,
+            full_visual_tokens=full_vis_count,
+            total_tokens_seen=session.total_tokens_seen,
+            patch_delta_mode=patch_mode,
+            swa_compacted=(evicted > 0),
+            speculative_vit_hit=speculative_hit,
             vis_cos_sim=round(vis_cos, 5) if vis_cos is not None else None,
             vis_max_patch_l2=round(vis_max_l2, 4) if vis_max_l2 is not None else None,
             hidden_l2_norm=round(h_norm, 3),

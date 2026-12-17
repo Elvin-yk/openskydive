@@ -573,10 +573,35 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
     if settings.provider == "qwen-hybrid":
         from .qwen_hybrid_adapter import QwenHybridKVAdapter
 
+        def _env_bool(name: str, default: bool) -> bool:
+            raw = os.environ.get(name)
+            if raw is None or not raw.strip():
+                return default
+            return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+        cruise_px = int(
+            os.environ.get("OPENSKYDIVE_HYBRID_CRUISE_PIXELS")
+            or os.environ.get("OPENSKYDIVE_QWEN_PIXELS")
+            or "262144"
+        )
+        inspect_px = int(
+            os.environ.get("OPENSKYDIVE_HYBRID_INSPECT_PIXELS")
+            or os.environ.get("OPENSKYDIVE_QWEN_INSPECT_PIXELS")
+            or "1048576"
+        )
+        swa_tokens = int(os.environ.get("OPENSKYDIVE_HYBRID_SWA_TOKENS", "3072") or "3072")
+        max_kv = int(os.environ.get("OPENSKYDIVE_HYBRID_MAX_KV_TOKENS", "16384") or "16384")
+        patch_thresh = float(os.environ.get("OPENSKYDIVE_HYBRID_PATCH_THRESH", "0.04") or "0.04")
         registry.register(QwenHybridKVAdapter(
             settings.effective_model,
-            cruise_pixels=int(os.environ.get("OPENSKYDIVE_QWEN_PIXELS", "262144")),
-            inspect_pixels=int(os.environ.get("OPENSKYDIVE_QWEN_INSPECT_PIXELS", "1048576")),
+            cruise_pixels=cruise_px,
+            inspect_pixels=inspect_px,
+            max_kv_tokens=max_kv,
+            swa_full_kv_tokens=swa_tokens,
+            enable_patch_delta=_env_bool("OPENSKYDIVE_HYBRID_PATCH_DELTA", False),
+            patch_delta_thresh=patch_thresh,
+            enable_speculative_vit=_env_bool("OPENSKYDIVE_HYBRID_SPECULATIVE_VIT", True),
+            enable_triton_conv1d=_env_bool("OPENSKYDIVE_HYBRID_TRITON_CONV1D", True),
         ))
         return registry
 

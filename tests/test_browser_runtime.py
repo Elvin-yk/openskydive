@@ -102,3 +102,48 @@ def test_actions_wait_for_fresh_pixels_and_never_control_the_host():
         await close_runtime(rt)
         assert rt._page is None and rt.frames.current is None
     asyncio.run(exercise())
+
+
+def test_open_assigns_page_before_navigation_and_check():
+    async def exercise():
+        rt = BrowserRuntime("https://example.org/app", (400, 500), open_navigation=False)
+        callbacks = {}
+
+        class FakePage:
+            def __init__(self):
+                self.url = "about:blank"
+                self.main_frame = SimpleNamespace(url="https://example.org/app")
+
+            def is_closed(self):
+                return False
+
+            def on(self, event, cb):
+                callbacks[event] = cb
+
+            async def goto(self, url, **_kwargs):
+                self.url = url
+                # Simulate framenavigated firing during initial goto
+                callbacks["framenavigated"](self.main_frame)
+
+        fake_page = FakePage()
+
+        async def fake_launch():
+            rt._browser = SimpleNamespace(new_page=lambda **_kw: asyncio.sleep(0, result=fake_page))
+            rt._browser_open = True
+
+        async def fake_attach(page):
+            assert page is fake_page
+
+        async def fake_capture():
+            return Image.new("RGB", rt.size, "black")
+
+        rt._launch_browser_process = fake_launch
+        rt._attach_screencast = fake_attach
+        rt.capture = fake_capture
+        rt.frames.put(encode_jpeg(Image.new("RGB", rt.size, "black")))
+
+        await rt._open()
+        assert rt._page is fake_page
+        assert not rt._departed
+
+    asyncio.run(exercise())

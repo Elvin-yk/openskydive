@@ -200,3 +200,29 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert _clean_transcript("请下载这个文件。") == "请下载这个文件。"
     assert _clean_transcript("继续听下去。") == "继续听下去。"
     assert _clean_transcript("听一下音乐。") == "听一下音乐。"
+
+
+def test_sensevoice_incomplete_prefix_guard_and_fast_bargein():
+    from types import SimpleNamespace
+    from openskydive.gateway.streaming_asr import SenseVoiceVadSession
+
+    dummy_vad = SimpleNamespace(
+        accept_waveform=lambda f: None,
+        is_speech_detected=lambda: False,
+        empty=lambda: True,
+        pop=lambda: None,
+        reset=lambda: None,
+    )
+    sess = SenseVoiceVadSession(recognizer=None, vad=dummy_vad)
+    # Dangling transitive prefixes MUST NOT trigger premature semantic endpointing
+    assert sess._is_incomplete_prefix("给我用浏览器打开。") is True
+    assert sess._is_semantic_endpoint("给我用浏览器打开。") is False
+    assert sess._is_semantic_endpoint("请帮我点击。") is False
+    assert sess._is_semantic_endpoint("open") is False
+    # Complete commands still trigger semantic endpointing
+    assert sess._is_semantic_endpoint("给我用浏览器打开哔哩哔哩。") is True
+    assert sess._is_semantic_endpoint("打开浏览器。") is True
+    # Barge-in stop words trigger fast barge-in path even with punctuation
+    assert sess._is_stop_word("哦，不对。") is True
+    assert sess._is_stop_word("停下！") is True
+    assert sess._is_stop_word("打开哔哩哔哩。") is False

@@ -108,11 +108,27 @@ cd "${HOME}/openskydive"
 
 ### 路线 A（推荐，全双工白盒 HybridCache + SenseVoice 中文语音打断）：连接远端 A100 网关
 
-当前项目已有一台常驻运行的白盒 A100 网关：`boden-beijing-A100-8-node-02`（VPC 内网 `172.16.0.28`，监听 `127.0.0.1:8780`，已加载 `Qwen3.5-4B` Unified HybridCache + `SenseVoice-Small int8 zh`）。
+当前项目已有一台常驻运行的白盒 A100 网关：`boden-beijing-A100-8-node-02`（监听 `127.0.0.1:8780`，已加载 `Qwen3.5-4B` v6：Fused Triton DeltaNet + 有界 $O(1)$ Hybrid SWA + 0.71 ms 事务回滚 + 后台推测 ViT + `SenseVoice-Small int8 zh`）。
 
-按你本机 Mac 具备的网络通道，任选一种把远端 `8780` 映射到本地：
+按你本机 Mac 具备的网络通道，任选一种接入（**优先 A0 纯国内直连**）：
 
-#### 方式 A1：SSH 隧道直连（延迟最低，推荐，RTT ~20–40 ms）
+#### 方式 A0：纯国内 HTTPS/WSS 反向代理直连（强烈推荐，零 SSH、零 VPN、实测 RTT ~35–45 ms）
+将管理员私信提供的完整 WSS 网关地址（**必须保留完整 `/gateway/v1/ws` 后缀**，客户端据此自动推导 `health` / `audio/stream` 等 4 个端点）设为环境变量即可直接启动：
+
+```bash
+export OPENSKYDIVE_GATEWAY_URL="wss://<your-domestic-gateway-host>/<gateway-path>/gateway/v1/ws"
+
+# 1. 验证健康检查（把 wss:// 换成 https://，把 /ws 换成 /health）
+curl -sS --max-time 6 -w "\nRTT=%{time_total}s\n" \
+  "https://<your-domestic-gateway-host>/<gateway-path>/gateway/v1/health"
+
+# 2. 直接启动 Mac 浏览器模式（零权限最稳）
+./scripts/start_macos_client.sh browser https://www.bilibili.com
+```
+
+> **关键代理避坑（必看）**：如果本机 Mac 开启了 **Clash / Surge / Mihomo** 等代理，务必把网关域名（例如 `evomind-tech.com`）加入 **`DIRECT` 直连规则**，否则流量经海外代理绕回国内会让 RTT 从 `~40 ms` 暴涨到 `500–600 ms`！
+
+#### 方式 A1：SSH 隧道直连（若本机有博登 VPN / VPC SSH 权限，RTT ~20–40 ms）
 若本机 Mac 已连博登 VPN 且有 `node-02`（或堡垒机）SSH 权限：
 
 ```bash

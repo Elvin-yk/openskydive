@@ -8,7 +8,14 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from openskydive.gateway.qwen_hybrid_kv import ACTION_VOCAB, HybridKVSession, _shannon_entropy_norm, measure_hybrid_cache_memory
+from openskydive.gateway.qwen_hybrid_kv import (
+    ACTION_VOCAB,
+    HybridKVSession,
+    QwenHybridKVEngine,
+    _shannon_entropy_norm,
+    measure_hybrid_cache_memory,
+    select_changed_visual_tokens,
+)
 
 
 def test_shannon_entropy_and_margin():
@@ -63,3 +70,109 @@ def test_qwen_hybrid_adapter_registration():
     assert reg.adapters[0].route == "qwen-hybrid"
     caps = reg.adapters[0].capabilities()
     assert "realtime" in caps.modes and "step" in caps.modes
+
+
+def test_patch_delta_selection_static_sparse_dense():
+    # 12x20 = 240 merged visual tokens (grid = [1, 24, 40], merge_size = 2)
+    grid = torch.tensor([[1, 24, 40]], dtype=torch.long)
+    base = torch.randn(240, 32)
+    # 1. Identical -> static 4-corner anchor
+    kept_static, mode_static = select_changed_visual_tokens(base, base.clone(), grid)
+    assert mode_static == "static"
+    assert kept_static is not None and len(kept_static) == 4
+
+    # 2. Localized 2-patch change -> sparse (2 patches + 3x3 halo <= ~15 tokens, << 240)
+    local_mod = base.clone()
+    local_mod[5 * 20 + 8] = -base[5 * 20 + 8]
+    local_mod[5 * 20 + 9] = -base[5 * 20 + 9]
+    kept_sparse, mode_sparse = select_changed_visual_tokens(base, local_mod, grid, halo_radius=1)
+    assert mode_sparse == "sparse"
+    assert kept_sparse is not None and 8 <= len(kept_sparse) <= 20
+
+    # 3. Full page change -> dense (kept=None)
+    full_mod = -base
+    kept_dense, mode_dense = select_changed_visual_tokens(base, full_mod, grid)
+    assert mode_dense == "dense" and kept_dense is None
+
+
+def test_hybrid_swa_compacts_full_attn_only_and_keeps_deltanet_untouched():
+    eng = QwenHybridKVEngine.__new__(QwenHybridKVEngine)
+    eng.layer_types = ["linear_attention", "linear_attention", "full_attention"]
+    eng.swa_full_kv_tokens = 256
+    eng.device = torch.device("cpu")
+
+    delta_rec = torch.randn(1, 4, 8, 8)
+    delta_conv = torch.randn(1, 32, 4)
+    lin_l0 = SimpleNamespace(conv_states={0: delta_conv.clone()}, recurrent_states={0: delta_rec.clone()})
+    lin_l1 = SimpleNamespace(conv_states={0: delta_conv.clone()}, recurrent_states={0: delta_rec.clone()})
+    # Full-Attn KV with 400 tokens (sink=40 + 360 body)
+    k_orig = torch.arange(400, dtype=torch.float32).view(1, 1, 400, 1).expand(1, 2, 400, 8).clone()
+    v_orig = (k_orig * 2.0).clone()
+    full_l2 = SimpleNamespace(keys=k_orig, values=v_orig)
+
+    s = HybridKVSession(
+        task="swa",
+        cache=SimpleNamespace(layers=[lin_l0, lin_l1, full_l2]),
+        pos_cursor=500,
+        seq_len=400,
+        total_tokens_seen=400,
+        sink_len=40,
+    )
+    evicted = eng.compact_full_attn_kv(s, incoming_tokens=56)
+    assert evicted == 200  # 400 -> 200 (256 - 56)
+    assert s.seq_len == 200
+    assert s.pos_cursor == 500  # monotonic!
+    assert s.swa_compactions == 1
+    assert full_l2.keys.shape[2] == 200
+    # Verify Attention Sink [:40] and Sliding Tail [-160:] preserved verbatim!
+    assert torch.equal(full_l2.keys[0, 0, :40, 0], torch.arange(0, 40, dtype=torch.float32))
+    assert torch.equal(full_l2.keys[0, 0, 40:, 0], torch.arange(240, 400, dtype=torch.float32))
+    # Verify DeltaNet layers were 100% untouched!
+    assert torch.equal(lin_l0.recurrent_states[0], delta_rec)
+    assert torch.equal(lin_l1.conv_states[0], delta_conv)
+
+
+def test_transactional_snapshot_and_rollback_bit_exact():
+    eng = QwenHybridKVEngine.__new__(QwenHybridKVEngine)
+    eng.layer_types = ["linear_attention", "full_attention"]
+    eng.device = torch.device("cpu")
+
+    orig_conv = torch.randn(1, 16, 4)
+    orig_rec = torch.randn(1, 2, 8, 8)
+    orig_k = torch.randn(1, 2, 100, 16)
+    orig_v = torch.randn(1, 2, 100, 16)
+
+    lin_l0 = SimpleNamespace(conv_states={0: orig_conv.clone()}, recurrent_states={0: orig_rec.clone()})
+    full_l1 = SimpleNamespace(keys=orig_k.clone(), values=orig_v.clone())
+    s = HybridKVSession(
+        task="rollback",
+        cache=SimpleNamespace(layers=[lin_l0, full_l1]),
+        pos_cursor=120,
+        seq_len=100,
+        total_tokens_seen=100,
+        sink_len=20,
+        frame_count=2,
+        last_action_str="OPEN_BROWSER",
+    )
+
+    snap = eng.snapshot_session(s)
+    # Simulate aborted turn mutating both DeltaNet in-place and appending 80 tokens to Full-Attn KV
+    lin_l0.conv_states[0].fill_(99.0)
+    lin_l0.recurrent_states[0].fill_(-42.0)
+    full_l1.keys = torch.cat([full_l1.keys, torch.randn(1, 2, 80, 16)], dim=2)
+    full_l1.values = torch.cat([full_l1.values, torch.randn(1, 2, 80, 16)], dim=2)
+    s.seq_len = 180
+    s.pos_cursor = 210
+    s.frame_count = 3
+    s.last_action_str = "OPEN_URL https://www.bilibili.com"
+
+    eng.rollback_session(s, snap)
+    assert s.seq_len == 100
+    assert s.pos_cursor == 120
+    assert s.frame_count == 2
+    assert s.last_action_str == "OPEN_BROWSER"
+    assert full_l1.keys.shape[2] == 100
+    assert torch.equal(full_l1.keys, orig_k)
+    assert torch.equal(full_l1.values, orig_v)
+    assert torch.equal(lin_l0.conv_states[0], orig_conv)
+    assert torch.equal(lin_l0.recurrent_states[0], orig_rec)
