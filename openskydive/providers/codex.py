@@ -39,6 +39,8 @@ def _output_schema(ctx: PlanContext) -> dict:
              shape={"type": "string", "enum": ["arrow", "rect", "highlight"]}),
         step("annotate", **point, text=text, shape={"type": "string", "enum": ["circle", "text"]}),
     ]
+    if ctx.metadata.get("entry_stage") != "taskbar":
+        actions.append(step("click double_click right_click", **point))
     if ctx.response_types:
         for action in actions:
             kind = action["properties"]["type"]

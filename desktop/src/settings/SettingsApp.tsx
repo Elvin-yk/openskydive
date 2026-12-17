@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
+import { HoloPanel } from "./HoloPanel";
+import { LocalAsrPanel } from "./LocalAsrPanel";
+import { FlashDiagnostics } from "./FlashDiagnostics";
 import {
   activeGateway, architectureFor, canShareControls, changeProfile, CONNECTION_PRESETS, connectionDraft,
-  draftVoice, editConnection, settingsPatch, type ConnectionDraft,
+  draftVoice, editConnection, localAsrError, settingsPatch, speechEndpoint, usesLocalAsr, type ConnectionDraft,
 } from "../shared/connection";
 import type { ClientSettings, GatewayTestResult, ProviderTestResult } from "../shared/types";
 import { ApiFields, Destinations, GatewayFields, Toggle, VoiceFields, type Editor, type Protocols } from "./ConnectionForm";
@@ -56,11 +59,11 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
         </select>
       </label>
       <Toggle label="纯视觉，只使用屏幕画面" checked={d.visionOnly} change={visionOnly => update({ visionOnly })} />
-      {d.visionOnly ? <p>关闭「纯视觉」后，可以分别设置控件标签辅助定位和 L0 本地快捷指令。</p> : <>
+      {d.visionOnly ? <p>纯视觉已停用 L0 快捷指令和控件辅助。关闭「纯视觉」后可分别设置。</p> : <>
         <Toggle label="在本机用控件辅助定位和核验" checked={d.anchor} change={anchor => update({ anchor })} />
         <WindowsControls saved={saved} draft={d} update={update} />
         <Toggle label={shortcutLabel} checked={d.localFast} change={localFast => update({ localFast })} />
-        <p>控件定位取决于平台和授权。快捷指令同样经过安全检查。</p>
+        <p>单独说「打开浏览器」可走 L0。指定任务栏图标或要求继续搜索时交给模型。快捷指令同样经过安全检查。</p>
       </>}
       {d.profile === "continuous" && <>
         <Toggle label="推理时附带上一步画面" checked={d.previousFrame} change={previousFrame => update({ previousFrame })} />
@@ -163,15 +166,18 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
     setSpeechTest(null);
     try {
       const destination = independent
-        ? { stt_base_url: draft.sttUrl.trim(), stt_api_key: draft.sttKey.trim() || undefined }
+        ? speechEndpoint(draft, saved)
         : { gateway_url: gw.url.trim(), gateway_token: gw.token.trim() || undefined };
       const res = await fetch(`${http}/api/audio/stream/test`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ voice_input: voice, ...destination }),
       });
       const result = await res.json();
-      if (!res.ok || !result.ok) throw new Error(result.error || "流式转写不可用。");
-      setSpeechTest({ ok: true, text: `${result.backend} · 流式转写就绪。未发送音频。` });
+      if (!res.ok || !result.ok) {
+        throw new Error(result.reason ? localAsrError(result.reason) : result.error || "流式转写不可用。");
+      }
+      const temporary = usesLocalAsr(draft, saved) && !saved.local_asr?.enabled;
+      setSpeechTest({ ok: true, text: `${result.backend} · ${temporary ? "临时测试通过，保存后生效。" : "转写测试通过。"}未发送音频。` });
     } catch (error) {
       setSpeechTest({ ok: false, text: error instanceof Error ? error.message : "连接失败。" });
     } finally {
@@ -273,6 +279,9 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
                       onClick={() => choose(p.profile)}>{p.name}</button>)}
                 </div>
                 {direct ? <ApiFields {...editor} protocols={protocols} models={models} /> : <GatewayFields {...editor} />}
+                {direct && draft.output === "flash" && saved.openai_json_format === "flash" &&
+                  !saved.openai_tool_calling && !saved.gateway_url && !dirty &&
+                  <FlashDiagnostics http={http} revision={saved.connection_revision} />}
                 {!direct && !live && <details key={draft.profile} open={legacy}>
                   <summary>网关路由 · {draft.profile}</summary>
                   <label className="field">
@@ -296,6 +305,8 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
               <section>
                 <h3>{draft.profile === "native-realtime" ? "原生语音" : "输入与播报"}</h3>
                 <VoiceFields {...editor} />
+                {usesLocalAsr(draft, saved) && <LocalAsrPanel key={saved.connection_revision}
+                  http={http} saved={saved} onDownload={() => setSpeechTest(null)} />}
                 {(voice === "stream" || voice === "gateway") &&
                   <div className="test">
                     <button type="button" className="btn" onClick={probeSpeech}>
@@ -307,6 +318,8 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
             </div>
             <div className="stack">
               <Destinations {...editor} />
+              {saved.holo_supported && !(direct && draft.provider === "codex") &&
+                <HoloPanel key={saved.connection_revision} http={http} dirty={dirty} {...editor} />}
               <ExecutionFields {...editor} />
               <div className="key-hint"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd> 紧急停止</div>
             </div>

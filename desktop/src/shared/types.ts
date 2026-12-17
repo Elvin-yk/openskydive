@@ -83,6 +83,8 @@ export interface DaemonStatus {
   screen: [number, number];
   provider?: string;
   model?: string;
+  planner?: string;
+  first_proposal?: string;
   ownership?: "agent" | "user";
   gateway_mode: boolean;
   gateway_url: string;
@@ -97,6 +99,12 @@ export interface DaemonStatus {
 
 export type VoiceInput = "auto" | "off" | "shared" | "whisper" | "gateway" | "clip" | "stream" | "native";
 export type VoiceRoute = Exclude<VoiceInput, "auto"> | "native" | "unavailable";
+
+export type LocalAsrStatus = {
+  enabled: boolean;
+  state: "disabled" | "starting" | "loading" | "downloading" | "ready" | "external" | "failed" | "stopping";
+  reason: string;
+};
 
 export interface ClientSettings {
   connection_revision?: number;
@@ -114,6 +122,12 @@ export interface ClientSettings {
   skip_duplicate_l2?: boolean;
   grounder_base_url?: string;
   grounder_model?: string;
+  grounder_zoom_crop?: boolean;
+  holo_supported?: boolean;
+  holo_nf4?: boolean;
+  holo_precision?: "auto" | "bf16" | "nf4";
+  holo_load?: "auto" | "startup" | "on_demand" | "manual";
+  holo_idle_minutes?: number;
   monitor?: "auto" | "off";
   gateway_monitor_origin?: string;
   grounding_anchor?: boolean;
@@ -129,7 +143,8 @@ export interface ClientSettings {
   has_api_key: boolean;
   codex_fast?: boolean;
   openai_tool_calling?: boolean;
-  openai_json_format?: "pixel" | "normalized" | "norm1000";
+  openai_json_format?: "pixel" | "normalized" | "norm1000" | "flash";
+  flash_thinking?: "auto" | "off" | "low";
   openai_hd_points?: boolean;
   focus_guard?: boolean;
   focus_guard_windows?: string;
@@ -137,6 +152,7 @@ export interface ClientSettings {
   stt_base_url?: string;
   effective_stt_base_url?: string;
   has_stt_api_key?: boolean;
+  local_asr?: LocalAsrStatus;
   stt_model?: string;
   effective_stt_model?: string;
   voice_auto_send?: boolean;

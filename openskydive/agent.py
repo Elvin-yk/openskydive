@@ -31,6 +31,7 @@ from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.directions import Directions
 from .client.documents import capture_block_reason, client_settings_visible, extra_protected, untitled_document
 from .client.continuous import ContinuousTurns
+from .client.holo import HoloWorker
 from .client.scope import TaskScope
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .config import Settings
@@ -52,11 +53,12 @@ from .providers.base import (
 )
 from .providers.codex_server import CodexAppServer
 from .providers.factory import create_provider
+from .providers.flash import FlashTurn, choose_view, elapsed
 from .routing import resolve_connection
 from .safety import GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict
 from .store import Store
 from .streaming import ScreenDiffDetector
-from .ui_elements import AmbiguousTarget, TargetConflict, WindowId
+from .ui_elements import AmbiguousTarget, ControlSnapshot, TargetConflict, WindowId, taskbar_target
 
 logger = logging.getLogger("openskydive.agent")
 
@@ -96,7 +98,11 @@ class SessionInfo:
     step: int = 0
     history: list[dict[str, Any]] = field(default_factory=list)
     corrections: list[str] = field(default_factory=list)
+    latest_guidance: str = field(default="", repr=False)
+    correction_step: int | None = None
     revision: int = 0
+    planner: str = ""
+    first_proposal: str = ""
     scope: TaskScope = field(default_factory=TaskScope)
     directions: Directions = field(default_factory=Directions)
     editor_window: WindowId | None = None
@@ -107,6 +113,7 @@ class SessionInfo:
     control_retry: ControlRetry | None = None
     clarifying_target: bool = False
     text_verification: str = "unknown"
+    flash_turns: list[dict[str, Any]] = field(default_factory=list, repr=False)
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -196,6 +203,8 @@ class AgentEngine:
         self.last_tier: dict[str, Any] | None = None
         self._local_router = LocalCommandRouter()
         self._grounder: GroundingRefiner | None = None
+        self.holo_worker: HoloWorker | None = None
+        self._flash_serial = 0
         # Pre-session PCM16 16kHz mono ring (max 6s, memory only) so users can speak
         # before a gateway session opens and have the full clip flushed to native-audio models.
         self._pending_audio = bytearray()
@@ -239,6 +248,7 @@ class AgentEngine:
             "provider": "gateway" if gateway_mode else (self._provider.name if self.active and self._provider else self.settings.provider),
             "model": (self._gateway.route if self._gateway else self.settings.gateway_profile) if gateway_mode else self.settings.effective_model,
             "gateway_mode": gateway_mode,
+            **({"flash_turns": s.flash_turns} if s and not gateway_mode and self.settings.flash_desktop else {}),
             "connection": resolve_connection(self.settings, gateway=gateway_mode).public(),
             "continuous": bool(self._continuous and not self._continuous.closing),
             "revision": s.revision if s else 0,
@@ -252,6 +262,8 @@ class AgentEngine:
             "budget_tokens": self.settings.budget_tokens,
             "confirmation": self._pending_confirm_payload,
             "tier": self.last_tier,
+            "planner": s.planner if s else "",
+            "first_proposal": s.first_proposal if s else "",
             "ownership": self._ownership,
         }
 
@@ -267,7 +279,7 @@ class AgentEngine:
 
     async def _emit(self, type_: str, data: dict[str, Any]) -> dict[str, Any]:
         session = self.session
-        if session is not None and type_ in {"observation", "safety", "action", "confirm_request", "done"}:
+        if session is not None and type_ in {"observation", "model_proposal", "safety", "action", "confirm_request", "done"}:
             turn = self._turn
             data = {
                 **data,
@@ -332,6 +344,7 @@ class AgentEngine:
         if route.mode == "step" and not session.scope.read_only:
             session.directions = Directions.from_text(task)
         self.session = session
+        self.last_tier = None
         self._current_source = source
         self.state = "running"
         self.stop_reason = None
@@ -504,6 +517,11 @@ class AgentEngine:
         if stream is not None and not stream.done():
             stream.cancel()
 
+    def _advance_revision(self, session: SessionInfo) -> None:
+        session.revision += 1
+        session.planner = session.first_proposal = ""
+        self.last_tier = None
+
     def _interrupted(self, session: SessionInfo) -> bool:
         if self._turn is not None:
             return self._cancel.is_set() or self._turn.revision != session.revision
@@ -596,11 +614,14 @@ class AgentEngine:
                 return False
             if not scope.read_only:
                 name = single_click_target(text) or text
-                scope = replace(self.session.scope, click_target=name)
+                if self.session.scope.taskbar_click and not taskbar_target(name):
+                    name = "taskbar " + name
+                scope = replace(self.session.scope, click_target=name, exact_click=True)
                 guidance = f"Click the single control named {json.dumps(name, ensure_ascii=False)} once. Ask if unclear."
             self.session.clarifying_target = False
         # Invalidate the old plan before yielding to any event listener.
-        self.session.revision += 1
+        self._advance_revision(self.session)
+        self.session.control_retry = None
         if scope.editor != self.session.scope.editor:
             self.session.editor_window = None
             self.session.search_query_sent = False
@@ -613,7 +634,9 @@ class AgentEngine:
             and resolve_connection(self.settings, gateway=self.using_gateway).mode == "step"
             else Directions()
         )
-        self.session.corrections.append(scope.planning_text(guidance))
+        self.session.latest_guidance = scope.planning_text(guidance)
+        self.session.corrections.append(self.session.latest_guidance)
+        self.session.correction_step = self.session.step
         self._interrupt_turn()
         await self._emit("user_message", {"text": text, "source": "text"})
         if self.settings.memory_enabled and not naming:
@@ -816,6 +839,8 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 pass
         await self._close_codex()
+        if self.holo_worker is not None:
+            await self.holo_worker.close()
         if self._grounder is not None:
             try:
                 await self._grounder.aclose()
@@ -846,15 +871,20 @@ class AgentEngine:
             meta["virtual_state"] = {k: v for k, v in meta.items() if k not in {"targets", "mode"}}
         return meta
 
-    def _planner_history(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _planner_history(self, events: list[dict[str, Any]], *, flash_pixels: bool = False) -> list[dict[str, Any]]:
         if not self.settings.vision_only:
             return list(events)
         # Receipts can reveal file names, window titles or even a simulator's
         # exact state. A delivered input is not proof of completing the task.
-        return [
-            {k: item[k] for k in ("step", "action", "describe", "ok", "kind") if k in item}
-            for item in events
-        ]
+        history = []
+        for item in events:
+            row = {k: item[k] for k in ("step", "action", "describe", "ok", "kind") if k in item}
+            # Only the local comparison of real frames can supply this bit.
+            # The separate effect field can also come from the control tree.
+            if flash_pixels and type(item.get("screen_changed")) is bool:
+                row["effect"] = "changed" if item["screen_changed"] else "unchanged"
+            history.append(row)
+        return history
 
     @property
     def _use_shortcuts(self) -> bool:
@@ -864,11 +894,13 @@ class AgentEngine:
                 and not (scope.read_only or scope.review_only))
 
     async def prepare_local_grounder(self) -> None:
-        """Warm the explicitly selected NF4 locator before the real client is ready."""
-        if (not self.settings.direct_codex and self.settings.grounder_base_url.rstrip("/") == "local://holo"
-                and self.settings.grounder_model and os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"):
-            await asyncio.to_thread(self._get_grounder().preload)
-            print("Local Holo NF4 ready on CUDA", flush=True)
+        """Apply the saved real daemon configuration without waiting for a cold GPU load."""
+        if self.holo_worker is None:
+            self.holo_worker = HoloWorker()
+        await self.holo_worker.configure(self.settings)
+        if self._grounder:
+            await self._grounder.aclose()
+            self._grounder = None
 
     def _get_grounder(self) -> GroundingRefiner:
         if self.settings.direct_codex:
@@ -877,8 +909,9 @@ class AgentEngine:
         if (
             self._grounder is None
             or self._grounder.anchor_enabled != (self.settings.grounding_anchor and not self.settings.vision_only)
-            or self._grounder.base_url != self.settings.grounder_base_url
+            or self._grounder.base_url != self.settings.grounder_base_url.rstrip("/")
             or self._grounder.model != self.settings.grounder_model
+            or (self._grounder.base_url == "local://holo" and self._grounder.holo_4bit != self.settings.holo_nf4)
             or self._grounder.zoom_crop != bool(self.settings.grounder_zoom_crop)
             or self._grounder.offload_embeddings != bool(self.settings.grounder_offload_embeddings)
             or self._grounder.prefill_graph != bool(self.settings.grounder_prefill_graph)
@@ -891,6 +924,8 @@ class AgentEngine:
                 zoom_crop=bool(self.settings.grounder_zoom_crop),
                 offload_embeddings=bool(self.settings.grounder_offload_embeddings),
                 prefill_graph=bool(self.settings.grounder_prefill_graph),
+                holo_worker=getattr(self, "holo_worker", None),
+                holo_nf4=self.settings.holo_nf4,
             )
         return self._grounder
 
@@ -909,6 +944,7 @@ class AgentEngine:
             screen_size=self.runtime.size,
             runtime_mode=self.runtime.mode,
             allow_macros=bool(getattr(self.settings, "local_macros", False)),
+            spoken=session.source == "voice" and override_text is None,
         )
         if not plans:
             return None
@@ -927,6 +963,7 @@ class AgentEngine:
             "budget_ms": 0,
             "mode": self.settings.tier_mode,
         }
+        session.planner = "l0"
         self.last_tier = tier_info
         await self._emit("tier", tier_info)
         wrote_input = False
@@ -961,17 +998,26 @@ class AgentEngine:
             return None
         return "done"
 
-    async def _try_l0_corrections(self, session: SessionInfo) -> str | None:
-        """Route deterministic mid-session corrections, such as repeated arrow key sequences, through L0."""
+    def _local_guidance(self, session: SessionInfo) -> str | None:
+        """Only explicit direction guidance may replace the current task locally."""
         if not session.corrections or not self._use_shortcuts or session.scope.click_target or session.scope.single_location:
             return None
         latest = session.corrections[-1]
-        if not self._local_router.match(
+        plans = self._local_router.match(
             latest,
             screen_size=self.runtime.size,
             runtime_mode=self.runtime.mode,
-            allow_macros=bool(getattr(self.settings, "local_macros", False)),
-        ):
+            allow_macros=False,
+        )
+        if not plans or len(plans) < 2 or plans[-1].action.type != "done":
+            return None
+        if any(p.action.type != "key" or p.action.keys not in {"up", "down", "left", "right"} for p in plans[:-1]):
+            return None
+        return latest
+
+    async def _try_l0_corrections(self, session: SessionInfo) -> str | None:
+        latest = self._local_guidance(session)
+        if latest is None:
             return None
         saved = list(session.corrections)
         session.corrections.clear()
@@ -1153,6 +1199,7 @@ class AgentEngine:
         seen_revision = -1
         stale_retries = 0
         format_retry: tuple[int, int] | None = None
+        truncated_retry = False
         while not self._cancel.is_set():
             if session.step >= self.settings.max_steps:
                 await self._emit("error", {
@@ -1207,6 +1254,8 @@ class AgentEngine:
                 session.search_refresh_until = 0.0
             if format_retry == (session.step, revision):
                 turn.context.metadata["retry_envelope"] = True
+                if truncated_retry:
+                    turn.context.metadata["retry_truncated"] = True
             if retry := session.pending_control_retry:
                 if (not turn.controls or turn.window_id != retry.window or turn.context.screen_size != retry.size
                         or turn.controls.window != retry.window or turn.controls.size != retry.size
@@ -1218,10 +1267,25 @@ class AgentEngine:
                     return "error"
                 turn.context.metadata["control_feedback"] = retry.reason
             self._turn = turn
+            outcome = "error"
             try:
                 outcome = await self._run_turn(session, turn, link)
+                if (turn.context.flash and session.revision == revision and session.step > step_before
+                        and (outcome == "continue" or (outcome == "replan" and turn.sent_input))):
+                    await self._settle_observation(session, flash_turn=turn)
             finally:
                 self._turn = None
+                if flash := turn.context.flash:
+                    flash.frame = flash.controls = ""
+                    flash.targets.clear()
+                    turn.context.metadata.pop("control_hints", None)
+                    summary = {
+                        **flash.metrics, "step": turn.context.step, "outcome": outcome,
+                        "revision": turn.revision, "obs_seq": turn.obs_seq,
+                        "input_attempted": turn.sent_input, "turn_ms": elapsed(flash.started),
+                    }
+                    session.flash_turns = [*session.flash_turns[-7:], summary]
+                    await self._emit("flash_turn", summary)
                 if link is not None:
                     link.stream_enabled.clear()
                     link.last_action_ms = now_ms()
@@ -1240,7 +1304,7 @@ class AgentEngine:
                     await self._emit("error", {
                         "code": outcome,
                         "message": "The requested key sequence is incomplete." if early_done else
-                                   "Expected one normalized JSON action. Check the model output.",
+                                   "Expected a single unambiguous desktop action. Check the model output.",
                     })
                     return "error"
                 session.step += 1
@@ -1248,6 +1312,7 @@ class AgentEngine:
                     session.directions.corrected = True
                 else:
                     format_retry = (session.step, revision)
+                    truncated_retry = bool(turn.context.flash and turn.context.flash.metrics.get("rejection") == "truncated")
                 self._pending_frame = self._prev_frame = None
                 await self._emit("reobserve", {
                     "reason": "direction_conflict" if early_done else outcome, "step": session.step,
@@ -1266,7 +1331,8 @@ class AgentEngine:
                 self._pending_frame = None
                 continue
             if session.step > step_before and (outcome == "continue" or turn.sent_input):
-                await self._settle_observation(session)
+                if not turn.context.flash:
+                    await self._settle_observation(session)
                 if session.revision != revision:
                     self._pending_frame = None
                 elif session.directions.stalled and not self._cancel.is_set():
@@ -1287,6 +1353,59 @@ class AgentEngine:
             return bool(self._capture_block(preview=True))
         return self.settings_in_front()
 
+    async def _observe_controls(
+        self, session: SessionInfo, ctx: PlanContext, window_id: WindowId | int | None, revision: int,
+    ) -> ControlSnapshot | None:
+        controls = getattr(self.runtime, "controls", None)
+        anchor = self.settings.grounding_anchor
+        share = self._can_share_controls()
+        link = self._gateway_turns
+        if (not controls or self.settings.vision_only or not (anchor or share)
+                or (link and not isinstance(link, ContinuousTurns) and link.mode != "step")):
+            return None
+
+        flash = ctx.flash
+        started = time.perf_counter()
+        # Only optional disclosure has a shorter budget. When assistance is on, keep
+        # the full local observation deadline and bound just the extra hit tests.
+        hint_budget = 0.16
+        try:
+            read = controls.observe(window_id, ctx.screen_size)
+            observed = await asyncio.wait_for(read, hint_budget) if flash and not anchor else await read
+        except asyncio.TimeoutError:
+            if not flash or anchor:
+                raise
+            flash.metrics.update(hints_timeout=True, uia_ms=elapsed(started))
+            return None
+        if flash:
+            flash.metrics["uia_ms"] = elapsed(started)
+        snapshot = observed if anchor else None
+
+        def permitted() -> bool:
+            return (self._can_share_controls() and session.revision == revision and not self._cancel.is_set()
+                    and not self._capture_block(preview=True))
+
+        if (not share or observed.window != window_id or observed.size != ctx.screen_size
+                or observed.status != "ready" or not permitted() or (flash and ctx.next_arrow)):
+            return snapshot
+        check = time.perf_counter()
+        try:
+            if flash:
+                remaining = hint_budget if anchor else hint_budget - (check - started)
+                rows = await asyncio.wait_for(controls.model_hints(observed), remaining)
+            else:
+                rows = await controls.model_hints(observed)
+            if rows and permitted():
+                ctx.metadata["control_hints"] = rows
+        except asyncio.TimeoutError:
+            if not flash:
+                raise
+            flash.metrics["hints_timeout"] = True
+        finally:
+            if flash:
+                flash.metrics["hints_ms"] = elapsed(check)
+        return snapshot
+
     async def _observe_turn(self, session: SessionInfo) -> Turn | None:
         revision = session.revision
         live = isinstance(self._gateway_turns, ContinuousTurns)
@@ -1306,32 +1425,51 @@ class AgentEngine:
             self._pending_frame = None
         if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
+        use_flash = not self.using_gateway and self.settings.flash_desktop
+        bounds = self._foreground_bounds() if use_flash and not session.pending_control_retry else None
         start = time.perf_counter()
         frame = await self._capture_observation()
         if self.settings_in_front() or (live and self._suspend_capture()):
             return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
-        snapshot = None
-        hints = []
-        share = self._can_share_controls()
-        if (controls and (self.settings.grounding_anchor or share) and not self.settings.vision_only
-                and (live or self._gateway_turns is None or self._gateway_turns.mode == "step")):
-            observed = await controls.observe(window_id, size)
-            if self.settings.grounding_anchor:
-                snapshot = observed
-            if (share and observed.window == window_id and observed.size == size and observed.status == "ready"
-                    and not self._capture_block(preview=True) and not self._cancel.is_set()
-                    and session.revision == revision):
-                hints = await controls.model_hints(observed)
+        meta = self._planner_metadata()
+        meta.update(session.directions.metadata())
+        ctx = PlanContext(
+            task=session.scope.planning_text(session.task),
+            step=session.step + 1,
+            screen=frame,
+            screen_size=size,
+            action_frame_size=model_screen_size(frame.size),
+            history=self._planner_history(session.history, flash_pixels=use_flash and self.runtime.mode == "real"),
+            corrections=list(session.corrections),
+            instructions=session.scope.instructions(self.settings.custom_instructions),
+            memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
+            metadata=meta,
+            action_speed=self._speed_name(),
+            prev_screen=self._prev_frame if self.settings.temporal_context else None,
+        )
+        if use_flash:
+            if session.scope.taskbar_editor and not session.editor_window:
+                bounds = None
+            view = choose_view(ctx, bounds)
+            flash = ctx.flash = FlashTurn(view, start, bounds if view.kind != "screen" else None)
+            flash.fresh_guidance = session.correction_step == session.step
+            flash.named_click = session.scope.exact_click and not session.scope.read_only
+            flash.metrics.update(capture_ms=capture_ms, view=view.kind)
+            flash.local_holo = bool(self.settings.grounder_base_url.rstrip("/") == "local://holo"
+                                    and self.settings.grounder_model)
+            self._flash_serial += 1
+            # The optional table and local target checks use the same pinned observation.
+            _, snapshot = await asyncio.gather(
+                asyncio.to_thread(flash.pack, frame), self._observe_controls(session, ctx, window_id, revision),
+            )
+        else:
+            snapshot = await self._observe_controls(session, ctx, window_id, revision)
         focus = None
         if (controls and controls.keyboard_focus and session.scope.editor and not session.scope.review_only
                 and self.settings.policy != "guide" and (not self._gateway_turns or self._gateway_turns.mode == "step")
                 and self.runtime.editor_window_role(window_id, session.scope.editor) == "editor"):
             focus = await controls.editor_focus(window_id, assisted=snapshot is not None)
-        meta = self._planner_metadata()
-        if hints and self._can_share_controls() and not self._capture_block(preview=True):
-            meta["control_hints"] = hints
-        meta.update(session.directions.metadata())
         if snapshot is not None and session.scope.editor and not session.scope.review_only:
             if session.new_document_title or (
                 session.scope.taskbar_editor and session.editor_window == window_id
@@ -1347,24 +1485,15 @@ class AgentEngine:
                     meta["stream"] = analysis.to_dict()
             except Exception:
                 logger.debug("No frame analysis available", exc_info=True)
-        ctx = PlanContext(
-            task=session.scope.planning_text(session.task),
-            step=session.step + 1,
-            screen=frame,
-            screen_size=size,
-            action_frame_size=model_screen_size(frame.size),
-            history=self._planner_history(session.history),
-            corrections=list(session.corrections),
-            instructions=session.scope.instructions(self.settings.custom_instructions),
-            memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
-            metadata=meta,
-            action_speed=self._speed_name(),
-            prev_screen=self._prev_frame if self.settings.temporal_context else None,
-        )
+        if ctx.flash:
+            ctx.flash.bind(ctx, snapshot, self._flash_serial, click_target=session.scope.click_target)
         return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot, editor_focus=focus)
 
     async def _run_turn(self, session: SessionInfo, turn: Turn, link: GatewayTurns | None) -> str:
         ctx = turn.context
+        if ctx.flash and (not self._view_current(ctx) or self.settings_in_front()):
+            await self._emit("reobserve", {"reason": "window_geometry_changed"})
+            return "stale_observation"
         if turn.window_id is not None and (
             not turn.window_id or (isinstance(turn.window_id, tuple) and not all(turn.window_id))
             or turn.window_id != self._foreground_id()
@@ -1392,7 +1521,23 @@ class AgentEngine:
                 jpeg = await asyncio.to_thread(encode_jpeg, ctx.screen, 72)
             self._last_recorded_frame_seq = turn.obs_seq
             self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, turn.obs_seq, jpeg)
+        # Identify the selected adapter separately from a returned proposal.
+        # A connection, a screenshot or even an HTTP request can fail before one arrives.
+        if isinstance(link, ContinuousTurns):
+            planner = "continuous"
+        elif link is not None:
+            planner = "step" if link.mode == "step" else "realtime"
+        elif self._provider and self._provider.name == "mock":
+            planner = "mock"
+        else:
+            planner = "flash" if ctx.flash else "direct"
+        first = turn.revision == session.revision and session.planner != planner
+        if first:
+            session.planner = planner
+            session.first_proposal = ""
+            self.last_tier = None
         await self._emit("observation", {
+            "planner": planner, "path_start": first,
             "step": ctx.step,
             "screen": list(ctx.screen_size),
             "mode": self.runtime.mode,
@@ -1400,7 +1545,8 @@ class AgentEngine:
             "active_app": ctx.metadata.get("active_window") or ctx.metadata.get("active_app"),
             "controls": turn.controls.status if turn.controls else "off",
             "control_count": len(turn.controls.items) if turn.controls else 0,
-            **({"control_hint_count": len(ctx.metadata.get("control_hints", []))} if self._can_share_controls() else {}),
+            **({"control_hint_count": ctx.flash.metrics.get("visible_controls", 0) if ctx.flash
+                else len(ctx.metadata.get("control_hints", []))} if self._can_share_controls() else {}),
         })
         if link is None:
             return await self._direct_turn(session, ctx)
@@ -1411,10 +1557,7 @@ class AgentEngine:
         link.stream_enabled.clear()
         if outcome == "guidance":
             # Local guidance must be matched before forwarding it to a model.
-            if session.corrections and self._use_shortcuts and self._local_router.match(
-                session.corrections[-1], screen_size=self.runtime.size, runtime_mode=self.runtime.mode,
-                allow_macros=self.settings.local_macros,
-            ):
+            if self._local_guidance(session):
                 await link.client.cancel_turn(turn.turn_id, reason="local_command")
                 await self._emit("interrupted", {"turn_id": turn.turn_id, "reason": "local_command"})
             else:
@@ -1424,6 +1567,8 @@ class AgentEngine:
 
     async def _direct_turn(self, session: SessionInfo, ctx: PlanContext) -> str:
         assert self._provider is not None
+        if self._interrupted(session):
+            return "replan"
         provider = self._provider
         policy = getattr(provider, "policy", None)
         tier_info = None
@@ -1439,8 +1584,14 @@ class AgentEngine:
         try:
             outcome = await self._consume_model_turn(session, ctx, provider)
         except NormalizedEnvelopeError as exc:
+            if ctx.flash:
+                ctx.flash.metrics["rejection"] = exc.reason
             await self._emit("model_format", {"reason": exc.reason, "step": ctx.step})
             outcome = exc.outcome
+        except ProviderError:
+            if ctx.flash:
+                ctx.flash.metrics["rejection"] = "provider"
+            raise
         except ActionError as exc:
             # A single malformed object shouldn't kill the run if the stream is otherwise valid.
             await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
@@ -1453,7 +1604,7 @@ class AgentEngine:
             if await self._budget_reached(session):
                 return "stopped"
         actual = getattr(provider, "last_decision", None)
-        if tier_info is not None and isinstance(actual, dict):
+        if tier_info is not None and isinstance(actual, dict) and not self._interrupted(session):
             if actual.get("fallback") or actual.get("used_tier") != tier_info.get("tier"):
                 self.last_tier = actual
                 await self._emit("tier_result", actual)
@@ -1702,7 +1853,7 @@ class AgentEngine:
             return frame
         return await self.runtime.capture()
 
-    async def _settle_observation(self, session: SessionInfo) -> None:
+    async def _settle_observation(self, session: SessionInfo, *, flash_turn: Turn | None = None) -> None:
         """L1 UI-ready settle gate for the real desktop.
 
         After an action, capture until the screen is stable (2 frames) or the timeout
@@ -1759,11 +1910,26 @@ class AgentEngine:
                 diff.analyze(self._pre_action_frame)
                 changed_analysis = diff.analyze(last_frame)
                 changed = bool(changed_analysis.changed)
+                if (flash_turn and not changed and kind in {"click", "double_click", "right_click"}
+                        and last_frame.size == flash_turn.context.screen.size):
+                    # A small button may change without affecting enough of the full display.
+                    point = Action(type=kind, x=last_action.get("x"), y=last_action.get("y"))
+                    changed = not flash_turn.same_pointer_target(point, last_frame)
                 if kind == "type":
                     tile_count = await asyncio.to_thread(changed_tiles, self._pre_action_frame, last_frame)
             except Exception:  # noqa: BLE001
                 changed = None
         self._last_screen_changed = changed
+        if (flash_turn and flash_turn.context.flash and last_action and history[-1].get("ok")
+                and not self._interrupted(session)):
+            visual = "unknown" if changed is None else "changed" if changed else "unchanged"
+            history[-1].setdefault("effect", visual)
+            if self.settings.vision_only and changed is not None:
+                history[-1]["screen_changed"] = changed
+            metrics = flash_turn.context.flash.metrics
+            metrics.update(visual=visual, settle_ms=elapsed(started), settle_timeout=timed_out)
+            if metrics.get("effect", "unknown") == "unknown":
+                metrics["effect"] = visual
         if (last_action and history[-1].get("ok") and self.settings.loop_guard
                 and not session.scope.read_only and not session.scope.editor
                 and (not self._gateway_turns or self._gateway_turns.mode == "step")):
@@ -2155,6 +2321,7 @@ class AgentEngine:
         if self.settings.vision_only and ctx is not None and session.step >= ctx.step:
             return "replan"
         action = session.scope.propose(plan.action, self.runtime.size)
+        flash = ctx.flash if ctx else None
         preview_only = action is not plan.action
         if preview_only:
             # A provider's original wire coordinates and action type no longer apply.
@@ -2178,10 +2345,20 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 canonical_action = action.to_dict()
 
+        turn = self._turn
+        if turn is not None and not session.first_proposal:
+            session.first_proposal = plan.action.type
+            await self._emit("model_proposal", {
+                "planner": session.planner, "kind": session.first_proposal, "step": session.step + 1,
+            })
+            if self._interrupted(session):
+                return "replan"
         pending_control = session.pending_control_retry
         session.step += 1
         step_no = session.step
         async def refuse(code: str, detail: str, *, cause: str = "") -> str:
+            if flash:
+                flash.metrics["rejection"] = code
             await self._report_gateway_result(
                 gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
                 ok=False, blocked=True, denied=True, detail=detail,
@@ -2196,13 +2373,13 @@ class AgentEngine:
         if pending_control and action.type not in {pending_control.kind, "ask"}:
             return await refuse("control_changed" if pending_control.cause else "control_conflict",
                                 "The new proposal did not resolve the rejected target. No input sent.",
-                                cause=pending_control.cause)
+                                cause=pending_control.cause or pending_control.reason)
         if session.scope.review_only and action.type not in {"ask", "done"}:
             if not session.scope.literal:
                 return await refuse("annotation_cancelled", "The user withdrew the annotation request.")
             return await refuse("input_already_sent", "The requested text was already sent. Check the result before retrying.")
         if session.source == "voice" and session.scope.conflicts_with_spoken_launch(
-            session.corrections[-1] if session.corrections else session.task, action
+            session.latest_guidance or session.task, action
         ):
             return await refuse("spoken_launch_mismatch",
                                 "The proposed text differs from the spoken launch target. Check the transcript.")
@@ -2235,15 +2412,18 @@ class AgentEngine:
         if self._interrupted(session):
             return "replan"
 
-        turn = self._turn
         snapshot = turn.controls if turn else None
-        # Apply the named-control contract only to assisted observations. Other
-        # transports may require a follow-up image to evaluate an ordinary click.
-        click_target = session.scope.click_target if snapshot is not None else ""
+        if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+            return await refuse("client_obscured", "Move the floating controller away from the requested target.")
+        # A second click can minimize the window that the first click just
+        # activated. A surface-specific user request needs only one dispatch,
+        # even when only pixels are available to the planner.
+        one_icon = self.runtime.mode == "real" and session.scope.taskbar_click
+        click_target = session.scope.click_target if snapshot is not None or one_icon else ""
         if click_target and action.type == "done":
             return await refuse("click_not_sent", "The model ended the task without sending the requested click.")
         if click_target and action.type in GUIDE_BLOCKED_INPUTS and action.type != "click":
-            return await refuse("click_scope", "The request was for a single click on a named target.")
+            return await refuse("click_scope", "The request was for a single click.")
         if editor and snapshot and session.scope.activation_only and action.type == "done":
             return await refuse("editor_not_activated", "The requested taskbar button was never activated.")
         window = turn.window_id if turn else (controls.foreground() if controls else None)
@@ -2322,6 +2502,9 @@ class AgentEngine:
                                     "Focus the document at an empty insertion point and retry.")
         target = None
         requested_click = click_target if action.type == "click" else ""
+        # A request for one click is a dispatch limit. It need not be the
+        # literal accessible name of a control ("the first result").
+        named_click = bool(requested_click and session.scope.exact_click)
 
         async def retry_control(reason: str, *, cause: str = "", manual: bool = False,
                                 reconfirm: bool = False) -> str | None:
@@ -2338,6 +2521,8 @@ class AgentEngine:
             if self._watch_mouse() and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
             detail = "No input sent. " + FEEDBACK[reason]
+            if flash:
+                flash.metrics["rejection"] = cause or reason
             session.history.append({"step": step_no, "kind": "denied", "ok": False, "detail": detail})
             session.control_retry = ControlRetry(
                 step_no, session.revision, snapshot.window, turn.window, snapshot.size, action.type, reason, cause,
@@ -2353,34 +2538,85 @@ class AgentEngine:
             })
             return "replan"
 
+        numbered = flash is not None and flash.selected is not None
+        if numbered and requested_click:
+            # A number selects a specific control, with no independent visual
+            # coordinates. Do not use it to substitute a different named target.
+            named_click = True
+        if numbered and (not turn or turn.context is not ctx or not snapshot or not controls
+                         or self.settings.vision_only or not self._can_share_controls()
+                         or not self.settings.grounding_anchor or not self.settings.flash_desktop
+                         or turn.revision != session.revision or snapshot.status != "ready"
+                         or snapshot.window != turn.window_id or snapshot.size != self.runtime.size):
+            return await refuse("control_changed", "The numbered target no longer has a matching observation.")
         if snapshot is not None:
             original = action
             try:
-                if (action.type == "click" and snapshot.status == "partial"
-                        and (requested_click or snapshot.at(action.x, action.y))):
+                if (action.type == "click" and not one_icon and snapshot.status == "partial"
+                        and (named_click or snapshot.at(action.x, action.y))):
                     raise TargetConflict("The control observation was incomplete.", feedback="partial")
+                if requested_click and not named_click and snapshot.status == "ready":
+                    # A real match for the user's words can contradict the
+                    # proposed point. Never invent a match from a description.
+                    candidates = snapshot.named(requested_click)
+                    if candidates:
+                        hit = snapshot.at(action.x, action.y)
+                        if hit and hit not in candidates:
+                            raise TargetConflict("The requested control is elsewhere.", feedback="mismatch")
+                        named_click = not hit
                 snapshot, action, target = await controls.bind(
-                    snapshot, replace(action, label=requested_click) if requested_click else action,
+                    snapshot, replace(action, label=requested_click) if named_click else action,
                     single_location=session.scope.single_location,
                     taskbar_editor=taskbar_editor,
-                    allow_hit=not (requested_click or editor),
+                    allow_hit=not (named_click or editor),
                 )
-                if requested_click and target is None:
+                if numbered:
+                    # A number selects only the original hit. Named-click and editor restrictions
+                    # still apply. Never turn an unverified ID into a pixel-only action.
+                    role_name, x, y = flash.targets[flash.selected]
+                    hit = snapshot.at(x, y)
+                    if (snapshot is not turn.controls or not hit or not hit.enabled or hit.role != role_name
+                            or hit.center != (x, y) or (action.x, action.y) != (x, y)
+                            or (action.type == "click" and target != hit)
+                            or action.type not in ("click", "annotate")):
+                        raise TargetConflict("The numbered target could not be verified.", feedback="mismatch")
+                    target = hit
+                if named_click and target is None:
                     # Never treat an unmatched user label as evidence from the screen.
                     action = original
             except TargetConflict as exc:
                 if isinstance(exc, AmbiguousTarget) and launching and role == "search":
                     return await retry_search()
+                if (exc.feedback == "choose_browser" and one_icon and requested_click
+                        and step_no < self.settings.max_steps and not self._interrupted(session)):
+                    detail = "No click sent. The user must identify the taskbar button."
+                    session.history.append({"step": step_no, "kind": "denied", "ok": False, "detail": detail})
+                    await self._report_gateway_result(
+                        gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                        ok=False, denied=True, blocked=True, detail=detail,
+                    )
+                    if self._interrupted(session):
+                        return "replan"
+                    session.clarifying_target = True
+                    try:
+                        if not await self._ask_user(session, "任务栏里有多个浏览器。要点开哪一个？请说浏览器名称。"):
+                            return "stopped"
+                    finally:
+                        session.clarifying_target = False
+                    return "replan"
                 if outcome := await retry_control(exc.feedback):
                     return outcome
-                return await refuse("control_conflict", str(exc))
+                return await refuse("control_conflict", str(exc), cause=exc.feedback or "unavailable")
             if pending_control and action.type != "ask":
-                if snapshot.taskbar or (pending_control.expected and (
+                if (snapshot.taskbar and not (one_icon and target)) or (pending_control.expected and (
                         not target or (target.role, target.name) != pending_control.expected)):
                     return await refuse("control_changed", "The previous target could not be reacquired.",
                                         cause=pending_control.cause)
-                if action.type == "click" and not target and not requested_click:
-                    return await refuse("control_conflict", "The fresh observation did not verify a unique control.")
+                pixel_refresh = (pending_control.cause == "pixels_changed" and not pending_control.expected
+                                 and snapshot.status in {"ready", "empty"} and not snapshot.taskbar)
+                if action.type == "click" and not target and not named_click and not pixel_refresh:
+                    return await refuse("control_conflict", "The fresh observation did not verify a unique control.",
+                                        cause="unresolved")
             if taskbar_editor:
                 if not target or not snapshot.taskbar:
                     return await refuse("taskbar_target", "The requested editor could not be verified.")
@@ -2391,6 +2627,8 @@ class AgentEngine:
                 return "replan"
             if target is not None:
                 canonical_action = action_pixel_to_norm1000(action, *snapshot.size)
+                if flash:
+                    flash.metrics["binding"] = "number" if numbered else "control"
                 await self._emit("grounding", {
                     "step": step_no, "source": "windows_uia", "role": target.role,
                     "surface": "taskbar" if snapshot.taskbar else "foreground",
@@ -2506,7 +2744,10 @@ class AgentEngine:
 
         # ---- Precision grounding refinement (anchor + optional zoom grounder)
         grounder = self._get_grounder()
-        if target is None and ((grounder.anchor_enabled and not controls) or grounder.has_visual_grounder):
+        local_holo = grounder.base_url == "local://holo"
+        skip_locator = local_holo and (one_icon or (flash and not flash.refine))
+        disputed_point = False
+        if target is None and not skip_locator and ((grounder.anchor_enabled and not controls) or grounder.has_visual_grounder):
             try:
                 rt_meta = None if self.settings.vision_only or controls else self.runtime.metadata()
             except Exception:  # noqa: BLE001
@@ -2519,14 +2760,38 @@ class AgentEngine:
                 if elements and not rt_meta.get("elements"):
                     rt_meta = {**rt_meta, "elements": elements}
             ref_screen = ctx.screen if (ctx is not None and ctx.screen is not None) else self._prev_frame
+            refinement_start = time.perf_counter()
             ref = await grounder.refine(
                 action,
                 screen=ref_screen,
                 screen_size=self.runtime.size,
                 runtime_metadata=rt_meta,
-                first_click_task=session.task if step_no == 1 and not session.corrections and not session.history else "",
+                first_click_task=session.task if step_no == 1 and not session.revision and not session.history else "",
             )
-            if ref.refined:
+            if flash and action.type in {"click", "annotate", "right_click", "double_click"}:
+                flash.metrics["refinement_ms"] = elapsed(refinement_start)
+                flash.metrics["refinement"] = ref.source if ref.refined else "unchanged"
+                if local_holo and self.holo_worker:
+                    flash.metrics["holo_state"] = self.holo_worker.state
+                if ref.refined and not flash.view.contains(ref.action.x, ref.action.y):
+                    return await refuse("control_conflict", "The refined point left the observed image.", cause="outside_view")
+                if ref.refined and self._repeated_live_click(turn, ref.action):
+                    return await refuse("repeated_click", "The refined point repeats an unchanged target.")
+            if (ref.refined and local_holo and self.runtime.mode == "real"
+                    and action.type in {"click", "right_click", "double_click"}
+                    and action.x is not None and action.y is not None):
+                # A locator can improve the center of a nearby target. A jump
+                # across the desktop requires review of the original proposal.
+                width, height = flash.view.size if flash else self.runtime.size
+                disputed_point = (abs(ref.action.x - action.x) > width * .10
+                                  or abs(ref.action.y - action.y) > height * .10)
+            if disputed_point:
+                if flash:
+                    flash.metrics["refinement"] = "distance_rejected"
+                await self._emit("grounding_rejected", {
+                    "step": step_no, "source": ref.source, "reason": "distance",
+                })
+            elif ref.refined:
                 action = ref.action
                 try:
                     canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
@@ -2544,13 +2809,22 @@ class AgentEngine:
                 )
 
         # ---- Safety review ------------------------------------------------
+        if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+            return await refuse("client_obscured", "The refined point is covered by the floating controller.")
+        if (flash and action.x is not None and action.y is not None
+                and not flash.view.contains(action.x, action.y)):
+            return await refuse("control_conflict", "The bound point left the observed image.", cause="outside_view")
         point_ctx = None
         if snapshot is not None and action.x is not None and action.y is not None:
             hit = target or snapshot.at(action.x, action.y)
             if hit:
                 if not hit.enabled and action.type in {"click", "double_click", "right_click"}:
-                    return await refuse("control_conflict", "The final point lies on a disabled control.")
+                    return await refuse("control_conflict", "The final point lies on a disabled control.", cause="disabled")
                 point_ctx = f"{hit.name} ({hit.role})"
+            # User wording can raise the risk even on a canvas with no UIA
+            # hit. Never convert that wording into evidence of a control.
+            if requested_click:
+                point_ctx = " ".join(filter(None, (point_ctx, requested_click)))
         elif not controls and action.x is not None and action.y is not None:
             try:
                 point_ctx = self.runtime.describe_point(action.x, action.y)
@@ -2568,6 +2842,7 @@ class AgentEngine:
             active_window = None
         if new_document_guard is not None or client_settings_visible(str(active_window or "")):
             active_window = None
+        safety_started = time.perf_counter()
         verdict, trace = await self._safety.assess(
             action,
             task=session.task,
@@ -2581,15 +2856,20 @@ class AgentEngine:
                 and verdict.decision == "allow"):
             verdict = Verdict("confirm", "native_speech",
                               "Check the proposed input. Native audio has no independent transcript.")
-        if requested_click and self.runtime.mode == "real" and target is None and verdict.decision == "allow":
+        if named_click and snapshot is not None and self.runtime.mode == "real" and target is None and verdict.decision == "allow":
             verdict = Verdict("confirm", "unverified_target",
                               "The named control could not be verified. Check the proposed point before clicking.")
+        if disputed_point and verdict.decision == "allow":
+            verdict = Verdict("confirm", "visual_disagreement",
+                              "The locator suggested a distant point. Check the original target before clicking.")
         if pending_control and pending_control.reconfirm and verdict.decision == "allow":
             verdict = Verdict("confirm", "replaced_target", "The target changed. Check the new proposal separately.")
         if new_document_guard is not None and verdict.decision != "block":
             verdict = Verdict("confirm", "protected_document",
                               "OpenSkydive settings are visible. Press Ctrl+N in the selected editor to "
                               "request a new blank document before continuing? No text will be sent to settings.")
+        if flash:
+            flash.metrics.update(safety=verdict.decision, safety_ms=elapsed(safety_started))
         safety_summary = {
             "decision": verdict.decision,
             "category": verdict.category,
@@ -2641,7 +2921,10 @@ class AgentEngine:
         if verdict.decision == "confirm":
             if self._gateway_turns:
                 self._gateway_turns.stream_enabled.clear()
+            confirmation_started = time.perf_counter()
             answer = await self._ask_confirmation(session, step_no, action, verdict, plan, trace)
+            if flash:
+                flash.metrics["confirmation_ms"] = elapsed(confirmation_started)
             if answer is None:
                 await self._report_gateway_result(
                     gateway_turn_id=gateway_turn_id,
@@ -2678,7 +2961,7 @@ class AgentEngine:
                     return "replan"
                 if alternative == "point":
                     session.scope = TaskScope(read_only=True, single_location=True)
-                    session.revision += 1
+                    self._advance_revision(session)
                     session.corrections.append(f"Mark the location of “{requested_click}” only. Do not click.")
                     self._interrupt_turn()
                 else:
@@ -2724,8 +3007,8 @@ class AgentEngine:
         live = isinstance(self._gateway_turns, ContinuousTurns)
         if live and self._suspend_capture():
             return await refuse("protected_screen", "The active screen is protected.")
-        located_preview = live and action.type == "annotate" and action.x is not None and action.y is not None
-        if (turn is not None and self.runtime.mode == "real" and (verdict.decision == "confirm" or live)
+        located_preview = (live or flash is not None) and action.type == "annotate" and action.x is not None and action.y is not None
+        if (turn is not None and self.runtime.mode == "real" and (verdict.decision == "confirm" or live or flash)
                 and (action.type in {"click", "double_click", "right_click", "drag", "move"} or located_preview)):
             try:
                 if not turn.same_pointer_target(action, await self.runtime.capture()):
@@ -2743,6 +3026,8 @@ class AgentEngine:
         if turn and turn.window_id is not None and (action.type in GUIDE_BLOCKED_INPUTS or action.type == "annotate"):
             if turn.window_id != self._foreground_id():
                 change_reason = "foreground_changed"
+            elif not self._view_current(ctx):
+                change_reason = "window_moved"
             elif turn.context.screen_size != self.runtime.size:
                 change_reason = "display_changed"
             if change_reason:
@@ -2756,6 +3041,7 @@ class AgentEngine:
                     "control_mismatch": "Windows could not verify the same control at this point.",
                     "foreground_changed": "The foreground window changed before dispatch.",
                     "display_changed": "The display size changed before dispatch.",
+                    "window_moved": "The observed window moved or resized before dispatch.",
                 }[change_reason]
                 return await refuse("control_changed", detail + " Check the target and retry.", cause=change_reason)
 
@@ -2777,6 +3063,7 @@ class AgentEngine:
             if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
             if (change_reason or turn.context.screen_size != self.runtime.size
+                    or not self._view_current(ctx)
                     or (turn.window_id is not None and turn.window_id != self._foreground_id())
                     or (target is not None and not controls.current(snapshot, target))
                     or (turn.window and turn.window != self._safe_foreground_window_title())):
@@ -2786,7 +3073,8 @@ class AgentEngine:
                     if outcome := await retry_control("changed", cause="control_mismatch",
                                                       reconfirm=verdict.decision == "confirm"):
                         return outcome
-                    return await refuse("control_changed", "The target changed immediately before dispatch.")
+                    return await refuse("control_changed", "The target changed immediately before dispatch.",
+                                        cause="control_mismatch")
                 await self._emit("reobserve", {"reason": "target_changed", "obs_seq": turn.obs_seq})
                 await self._report_gateway_result(
                     gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
@@ -2822,31 +3110,27 @@ class AgentEngine:
                 ):
                     is_system_nav_key = True
             if not is_system_nav_key:
-                fg_title = self._safe_foreground_window_title()
-                fg_low = fg_title.lower()
-                task_low = (session.task or "").lower()
-                protected_names = ["openskydive"]
-                extra_windows = str(getattr(self.settings, "focus_guard_windows", "") or "")
-                for item in extra_windows.split(","):
-                    kw = item.strip().lower()
-                    if kw and kw not in protected_names:
-                        protected_names.append(kw)
-                for protected in protected_names:
-                    if protected in fg_low and protected not in task_low:
-                        focus_blocked_detail = (
-                            f"Focus guard blocked {action.type} into a protected window. "
-                            "Focus the target application before retrying."
-                        )
-                        break
+                # A browser tab or folder can contain the project name without
+                # belonging to the desktop client. Task text grants no exception.
+                title, owned = self.runtime.capture_foreground()
+                if capture_block_reason(title, owned, self.settings.focus_guard_windows):
+                    focus_blocked_detail = (
+                        f"Focus guard blocked {action.type} into a protected window. "
+                        "Focus the target application before retrying."
+                    )
 
         # ---- Execute ------------------------------------------------------
         if isinstance(self._gateway_turns, ContinuousTurns):
             # A media error or disconnect may arrive during human confirmation.
             self._gateway_turns.check()
+        if self.runtime.input_obscured(action):
+            return await refuse("client_obscured", "The floating controller moved over the target. No input sent.")
         native = (not live and target is not None and not snapshot.taskbar and target.pattern and action.type == "click"
                   and self.settings.windows_uia_actions and not self.settings.vision_only
                   and self.settings.policy != "guide" and not session.scope.read_only)
         started = time.perf_counter()
+        if flash:
+            flash.metrics["before_execute_ms"] = elapsed(flash.started)
         if focus_blocked_detail is not None:
             result = ActionResult(ok=False, detail=focus_blocked_detail)
         elif action.type == "wait":
@@ -2871,6 +3155,8 @@ class AgentEngine:
                 if native:
                     def allowed() -> bool:
                         return (self._turn is turn and not self._interrupted(session)
+                                and self._view_current(ctx)
+                                and not self.runtime.input_obscured(action)
                                 and self.runtime.size == snapshot.size
                                 and (not self.settings.takeover_guard
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
@@ -2911,6 +3197,7 @@ class AgentEngine:
                                 return False
                         return (self._turn is turn and not self._interrupted(session)
                                 and self.runtime.size == turn.context.screen_size
+                                and self._view_current(ctx)
                                 and controls.foreground() == turn.window_id
                                 and (target is None or controls.current(snapshot, target)))
 
@@ -2935,7 +3222,11 @@ class AgentEngine:
                 result = ActionResult(False, "UIA effect uncertain. No retry.", cancelled=True) if native else (
                     ActionResult(False, f"{type(exc).__name__}: {exc}"))
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
-        if live and turn is not None and result.ok and action.type in GUIDE_BLOCKED_INPUTS:
+        if flash:
+            flash.metrics.update(execute_ms=latency_ms, receipt_ms=elapsed(flash.started),
+                                 receipt_ok=bool(result.ok and not result.cancelled))
+        if ((live or (flash and self.runtime.mode == "real")) and turn is not None
+                and result.ok and action.type in GUIDE_BLOCKED_INPUTS):
             self._last_live_click = ((turn, action)
                                      if action.type in {"click", "double_click", "right_click"} else None)
         is_mouse_takeover = bool(result.cancelled and "takeover" in (result.detail or "").lower())
@@ -3002,7 +3293,7 @@ class AgentEngine:
         if native and not result.ok:
             await self._emit("error", {"code": "native_input_uncertain", "message": result.detail})
             return "error"
-        if (not result.ok and snapshot is not None and turn.sent_input and not is_mouse_takeover
+        if (not result.ok and (snapshot is not None or flash) and turn and turn.sent_input and not is_mouse_takeover
                 and action.type in {"click", "double_click", "right_click"} and not result.cancelled):
             await self._emit("error", {"code": "click_uncertain", "message": "Check the target before retrying."})
             return "error"
@@ -3012,6 +3303,11 @@ class AgentEngine:
 
         if self._cancel.is_set():
             return "stopped"
+        if flash and turn and turn.sent_input and not result.ok and not result.cancelled:
+            await self._emit("error", {
+                "code": "input_uncertain", "message": "Input may be incomplete. Check the result before retrying.",
+            })
+            return "error"
         if self._interrupted(session):
             return "replan"
         if session.scope.arrows_only and action.type == "key" and result.ok:
@@ -3054,6 +3350,32 @@ class AgentEngine:
             return "error"
         if result.cancelled:
             return "stopped"
+        effect = "unknown"
+        if flash and result.ok and action.type == "click" and turn and turn.sent_input:
+            check_started = time.perf_counter()
+            if target and target.pattern in {"Toggle", "SelectionItem"}:
+                if native:
+                    effect = "toggled" if target.pattern == "Toggle" else "selected"
+                elif callable(getattr(controls, "read_effect", None)):
+                    effect = await controls.read_effect(snapshot, target)
+                    if effect == "unchanged":
+                        effect = "control_unchanged"
+            if self._interrupted(session):
+                return "replan"
+            if effect in {"toggled", "selected", "control_unchanged"}:
+                if self._can_share_controls():
+                    session.history[-1]["effect"] = "unchanged" if effect == "control_unchanged" else effect
+            elif requested_click:
+                # The normal loop settles subsequent turns. A one-click request ends here.
+                await self._settle_observation(session, flash_turn=turn)
+                effect = session.history[-1].get("effect", effect)
+            if self._interrupted(session):
+                return "replan"
+            flash.metrics.update(effect=effect, verify_ms=elapsed(check_started))
+            if effect in {"toggled", "selected"}:
+                flash.metrics["verified_state_ms"] = elapsed(flash.started)
+            if requested_click or effect != "unknown":
+                await self._emit("click_effect", {"step": step_no, "effect": effect})
         if requested_click:
             if not result.ok:
                 await self._emit("error", {"code": "click_uncertain", "message": "Check the target before retrying."})
@@ -3062,6 +3384,7 @@ class AgentEngine:
                 return outcome
             await self._emit("done", {
                 "step": step_no, "session_id": session.id, "reason": "click_dispatched",
+                **({"effect": effect} if flash else {}),
                 "text": "Sent one click. Check the result in the application.",
             })
             return "done"
@@ -3317,6 +3640,20 @@ class AgentEngine:
         if controls:
             return controls.foreground()
         return self.runtime.foreground_window_id()
+
+    def _foreground_bounds(self) -> tuple[int, int, int, int] | None:
+        if self.runtime.mode != "real" or self.settings.vision_only:
+            return None
+        read = getattr(self.runtime, "foreground_bounds", None)
+        if read:
+            try:
+                return read()
+            except OSError:
+                pass
+        return None
+
+    def _view_current(self, ctx: PlanContext | None) -> bool:
+        return not ctx or not ctx.flash or ctx.flash.window is None or ctx.flash.window == self._foreground_bounds()
 
     def _safe_foreground_window_title(self) -> str:
         try:

@@ -10,6 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from openskydive import cli, server
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
+from openskydive.client.asr import selects_local_asr
 from openskydive.config import Settings, load_settings, save_settings
 from openskydive.routing import resolve_connection
 from openskydive.store import Store
@@ -28,6 +29,7 @@ def test_connection_round_trip(tmp_path, name, fields, architecture, mode, voice
     assert route == resolve_connection(initial)
     assert (route.architecture, route.mode, route.voice) == (architecture, mode, voice)
     assert bool(route.problem) == (voice == "unavailable")
+    assert selects_local_asr(route.voice, settings.stt_base_url, settings.stt_api_key) == name.startswith("local-asr-")
     public = settings.public_dict()
     assert public["connection"] == route.public()
     assert "speech-test" not in json.dumps(public)

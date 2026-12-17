@@ -24,13 +24,18 @@ def _create_external(settings: Settings) -> Provider:
     if name == "mock":
         return MockProvider()
     if name in {"openai", "deepseek"}:
+        try:
+            settings.check_flash_route()
+        except ValueError as exc:
+            raise ProviderError(str(exc)) from exc
         return OpenAICompatProvider(
             model=model,
             base_url=base_url,
             api_key=api_key,
             reuse_connections=True,
             tool_calling=bool(getattr(settings, "openai_tool_calling", True)),
-            json_format=settings.openai_json_format,
+            json_format=settings.openai_json_format if not settings.gateway_url or settings.openai_json_format != "flash" else "normalized",
+            flash_thinking=settings.flash_thinking,
             hd_points=settings.openai_hd_points,
         )
     if name == "anthropic":

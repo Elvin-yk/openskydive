@@ -222,6 +222,24 @@ def test_gateway_mouse_takeover_discards_old_observation():
     asyncio.run(scenario())
 
 
+def test_gateway_shortcut_correction_stays_with_the_active_goal():
+    async def scenario():
+        provider = Batch()
+        async with step_engine(provider, local_fast_commands=True) as (engine, _):
+            async def correct(ev):
+                if ev["type"] == "action" and ev["data"]["action"]["type"] == "noop":
+                    await engine.send_message("新建标签页")
+
+            engine.broadcaster = correct
+            result = await asyncio.wait_for(engine.run_task("Search for the manual in the browser"), timeout=5)
+            assert result["status"] == "done"
+            assert len(provider.prompts) == 2 and provider.prompts[-1][-1] == "新建标签页"
+            assert not any(call.args[0].type in {"key", "click"} for call in engine.runtime.execute.await_args_list)
+            assert not any(ev["type"] == "tier" and ev["data"].get("tier") == "L0" for ev in result["events"])
+
+    asyncio.run(scenario())
+
+
 def test_gateway_mid_session_l0_guidance_bypasses_vlm():
     async def scenario():
         provider = Batch()

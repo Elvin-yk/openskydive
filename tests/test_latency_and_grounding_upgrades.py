@@ -105,10 +105,17 @@ def test_explicit_web_addresses_and_spoken_directions() -> None:
         "open https://user:pass@example.org", "open https://example.org and press enter",
         "visit https://example.org:70000", "visit https://example.org\\path", "openexample.com",
         "不要按上", "保持向上", "大概十个左右",
+        "点开任务栏里的浏览器。", "打开任务栏里的浏览器。", "打开桌面上的微信。", "切换到浏览器",
+        "点击新游戏，按方向键上下", "不要按上下左右", "好，打开浏览器？", "type abc and press enter",
+        "open the browser on the taskbar", "open chrome and find a game",
+        "open chrome and type hello", "打开浏览器并输入测试然后回车", "打开微信然后输入你好",
+        "type a query in the address bar", "type test in the search box",
     ]:
         assert router.match(command, runtime_mode="real") is None, command
     result = router.match("听我指挥，按方向键下。", runtime_mode="real")
     assert result and [plan.action.keys for plan in result[:-1]] == ["down"]
+    launch = router.match("打开浏览器。", runtime_mode="real")
+    assert launch and launch[0].action.type == "open_app" and launch[0].action.text == "browser"
 
 
 def test_local_command_router_english_chinese_and_followup() -> None:

@@ -42,6 +42,40 @@ export interface DaemonClientHandlers {
   onVoiceStopped?: () => void;
 }
 
+const plannerNames = new Map([
+  ["flash", "DeepSeek Flash"], ["direct", "直连模型"], ["step", "Step 网关"],
+  ["realtime", "实时网关"], ["continuous", "B 持续会话"], ["mock", "演示脚本"],
+  ["l0", "L0 本地快捷指令"],
+]);
+
+export function plannerSummary(planner?: string, proposal?: string): string {
+  const name = plannerNames.get(planner || "");
+  if (!name) return "";
+  return proposal && planner !== "l0"
+    ? name + " 已返回 " + proposal + "，执行前由本机核验"
+    : "本轮选用 " + name;
+}
+
+function controlFailure(code: string, cause: unknown): string {
+  switch (cause) {
+    case "disabled": return "目标控件已禁用，未执行。";
+    case "ambiguous": return "有多个同名或重叠的控件，未执行。请说明要操作哪一个。";
+    case "partial": return "未能完整读取窗口控件，未执行。请等窗口加载后重试。";
+    case "mismatch": return "名称或编号指向的控件与建议位置不一致，未执行。";
+    case "distance": return "建议位置离指定控件太远，未执行。";
+    case "taskbar": return "未能在任务栏核对指定图标，未执行。";
+    case "outside_view": return "校正后的位置超出了本轮截图，未执行。";
+    case "unresolved": return "重新查看后仍无法确定原目标，未执行。";
+    case "foreground_changed": return "前台窗口已切换，未执行。请切回目标窗口。";
+    case "pixels_changed": return "准备操作时目标区域的画面变了，未执行。";
+    case "window_moved": return "目标窗口移动或调整了大小，未执行。";
+    case "display_changed": return "屏幕尺寸发生变化，未执行。";
+    case "capture_failed": return "执行前无法再次截取目标，未执行。";
+    case "control_mismatch": return "执行前无法核对原控件的身份或位置，未执行。";
+    default: return code === "control_changed" ? "窗口或目标已变化，未执行。" : "本机未能核验目标，未执行。";
+  }
+}
+
 export class DaemonClient {
   private ws: WebSocket | null = null;
   private wsUrl: string;
@@ -455,10 +489,34 @@ export class DaemonClient {
       return;
     }
 
+    if (etype === "task" || (etype === "user_message" && !data.confirm)
+        || (etype === "confirm_result" && data.alternative === "point")) {
+      this.handlers.onStatusPatch?.({ planner: "", first_proposal: "" });
+    }
+
+    const local = etype === "tier" && data.tier === "L0";
+    if (local || (etype === "observation" && data.path_start === true) || etype === "model_proposal") {
+      const planner = local ? "l0" : String(data.planner || "");
+      const proposal = etype === "model_proposal" ? String(data.kind || "") : "";
+      const text = plannerSummary(planner, proposal);
+      if (text) {
+        this.handlers.onStatusPatch?.({ planner, first_proposal: proposal });
+        this.handlers.onTimeline({ id: etype + "-" + now, kind: "message", ts: now, text });
+      }
+    }
+
     if (etype === "observation" && typeof data.control_hint_count === "number") {
       this.handlers.onTimeline({
         id: "hints-" + now, kind: "message", ts: now,
         text: data.control_hint_count > 0 ? `本轮附带 ${data.control_hint_count} 条控件摘要` : "本轮没有可共享的控件摘要",
+      });
+      return;
+    }
+
+    if (etype === "grounding_rejected" && data.reason === "distance") {
+      this.handlers.onTimeline({
+        id: "grounding-review-" + now, kind: "message", ts: now,
+        text: "Holo 建议的位置偏离原目标太远，已舍弃该建议。请核对原位置。",
       });
       return;
     }
@@ -607,6 +665,11 @@ export class DaemonClient {
       const result = String(data.text || "任务已结束。");
       const text = data.reason === "entry_checked" && data.text_verification === "matched"
         ? "已在光标处核对输入文字，请确认目标文档。"
+        : data.reason === "click_dispatched" && data.effect === "toggled" ? "已点击一次，已核对开关状态发生变化。"
+        : data.reason === "click_dispatched" && data.effect === "selected" ? "已点击一次，已核对目标处于选中状态。"
+        : data.reason === "click_dispatched" && data.effect === "control_unchanged" ? "已点击一次，目标控件状态未变，请核对。"
+        : data.reason === "click_dispatched" && data.effect === "changed" ? "点击后画面有变化，请核对实际效果。"
+        : data.reason === "click_dispatched" && data.effect === "unchanged" ? "已点击一次，未检测到画面变化，请核对。"
         : data.reason === "click_dispatched" ? "已发送一次点击，实际效果待核对。"
         : data.verification === "unknown" && data.reason !== "preview_only" ? "结果待核对 · " + result : result;
       this.handlers.onTimeline({
@@ -628,10 +691,12 @@ export class DaemonClient {
         protection = "模型建议的操作超出了单击指令，已拦截。";
       } else if (code === "click_uncertain") {
         protection = "点击结果不确定，已停止重试。请检查目标窗口。";
-      } else if (code === "control_changed") {
-        protection = "窗口或目标位置发生变化，已取消本次操作。请等界面稳定后重试。";
-      } else if (code === "control_conflict") {
-        protection = "无法唯一核对控件和位置，已停止。请确认控件名称及所在窗口。";
+      } else if (code === "client_obscured") {
+        protection = "目标被悬浮球挡住了，未执行。请移开悬浮球后重试。";
+      } else if (code === "control_changed" || code === "control_conflict") {
+        protection = controlFailure(code, data.cause);
+      } else if (code === "invalid_envelope") {
+        protection = "模型回复中无法确认唯一动作，已停止。本次回复没有执行。";
       } else if (code === "direction_conflict") {
         protection = "模型建议与方向键指令不符，已停止。请检查焦点或指定方向。";
       } else if (code === "protected_document") {
@@ -649,7 +714,7 @@ export class DaemonClient {
         kind: "error",
         code,
         text: protection || String(data.message || "Error"),
-        detail: String(data.hint || (code === "control_conflict" && data.message) || ""),
+        detail: String(data.hint || ((code === "control_conflict" || code === "control_changed") && data.message) || ""),
         ts: now,
       });
       return;

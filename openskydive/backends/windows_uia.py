@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from ..actions import Action
 from ..control_hints import foreground_hints
-from ..ui_elements import Control, ControlSnapshot, EditorFocus, TargetConflict, WindowId
+from ..ui_elements import Control, ControlSnapshot, EditorFocus, TargetConflict, WindowId, taskbar_target
 from .base import ActionResult
 from .windows_text import inspect_focus
 
@@ -294,6 +294,9 @@ class WindowsControls:
         shell = self.taskbar() if self.taskbar and (named_point or action.type == "click") else None
         over_bar = bool(shell and action.x is not None and action.y is not None
                         and self.top_window(action.x, action.y) == shell[0])
+        explicit_bar = bool(not allow_hit and action.type == "click" and taskbar_target(action.label or ""))
+        if explicit_bar and not over_bar:
+            raise TargetConflict("The requested icon must be on the visible taskbar.", feedback="taskbar")
         if taskbar_editor and (not over_bar or action.type != "click"):
             raise TargetConflict("Expected a named click on the visible primary taskbar.")
         if over_bar and not named_point:
@@ -319,12 +322,15 @@ class WindowsControls:
             raise TargetConflict("The foreground or taskbar changed during lookup.")
         if bar is None or bar.status != "ready":
             if over_bar and action.type == "click":
-                raise TargetConflict("Cannot verify the taskbar button. Check the target before retrying.")
+                raise TargetConflict("Cannot verify the taskbar button. Check the target before retrying.",
+                                     feedback="taskbar" if explicit_bar else "")
             return snapshot, action, None
         bar = replace(bar, window=snapshot.window, taskbar=shell)
-        refined, target = bar.bind(action, taskbar_editor=taskbar_editor)
+        refined, target = bar.bind(action, taskbar_editor=taskbar_editor, allow_hit=allow_hit)
         if target:
             return bar, refined, target
+        if explicit_bar:
+            raise TargetConflict("The requested taskbar icon was not verified.", feedback="taskbar")
         if over_bar and action.type == "click" and bar.at(action.x, action.y):
             raise TargetConflict("The named taskbar button does not match the proposed point.")
         return snapshot, action, None
@@ -342,6 +348,23 @@ class WindowsControls:
             return (self.current(snapshot, target) and bool(client.resolve(target, snapshot.size))
                     and valid() and self.current(snapshot, target))
         return bool(await self._call(check, 0.5))
+
+    async def read_effect(self, snapshot: ControlSnapshot, target: Control) -> str:
+        """Read a specific post-click state without relaxing the identity check for dispatch."""
+        if target.state not in (0, 1) or target.pattern not in ("Toggle", "SelectionItem"):
+            return "unknown"
+        expected = replace(target, state=1 - target.state if target.pattern == "Toggle" else 1)
+
+        def read(client, valid):
+            if not valid() or not self.current(snapshot, target):
+                return "unknown"
+            if client.resolve(expected, snapshot.size) and valid() and self.current(snapshot, target):
+                return "toggled" if target.pattern == "Toggle" else "selected"
+            if client.resolve(target, snapshot.size) and valid() and self.current(snapshot, target):
+                return "unchanged"
+            return "unknown"
+
+        return await self._call(read, 0.15) or "unknown"
 
     async def activate(self, snapshot: ControlSnapshot, target: Control, allowed: Callable[[], bool]) -> ActionResult:
         def send(client, valid):

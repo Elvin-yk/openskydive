@@ -117,6 +117,8 @@ if IS_WIN:
     _user32.GetCursorPos.restype = wintypes.BOOL
     _user32.GetSystemMetrics.argtypes = [ctypes.c_int]
     _user32.GetSystemMetrics.restype = ctypes.c_int
+    _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _user32.GetWindowRect.restype = wintypes.BOOL
     _user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
     _user32.VkKeyScanW.restype = ctypes.c_short
     _user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
@@ -129,6 +131,8 @@ if IS_WIN:
     _user32.GetShellWindow.restype = wintypes.HWND
     _user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
     _user32.FindWindowW.restype = wintypes.HWND
+    _user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    _user32.FindWindowExW.restype = wintypes.HWND
     _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     _user32.GetWindowTextLengthW.restype = ctypes.c_int
     _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -491,10 +495,53 @@ class RealRuntime(Runtime):
 
     def _capture_sync(self) -> Image.Image:
         if IS_WIN:
-            return self._capture_windows()
+            # The remote viewer needs the HUD. A model must not use a transcript
+            # toast as screen evidence or click the approval UI. Keep physical
+            # coordinates unchanged, including across a layout transition.
+            before = self._shared_hud_bounds()
+            image = self._capture_windows()
+            regions = tuple(dict.fromkeys(box for box in (before, self._shared_hud_bounds()) if box))
+            if regions:
+                for box in regions:
+                    image.paste((40, 40, 40), box)
+                image.info["_client_masks"] = regions
+            return image
         if IS_MAC:
             return self._capture_mac()
         return self._capture_linux()
+
+    def _shared_hud_bounds(self) -> tuple[int, int, int, int] | None:
+        """Find only the launching Electron HUD, in primary-monitor physical pixels."""
+        owner = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
+        if (not IS_WIN or os.environ.get("OPENSKYDIVE_HUD_ALLOW_CAPTURE") != "1"
+                or not owner.isdecimal() or int(owner) <= 0):
+            return None
+        hwnd = None
+        while hwnd := _user32.FindWindowExW(None, hwnd, None, "OpenSkydive HUD"):
+            if not _user32.IsWindowVisible(hwnd) or self._window_identity(hwnd)[1] != int(owner):
+                continue
+            rect = wintypes.RECT()
+            if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                continue
+            width, height = self.size
+            left, top = max(0, rect.left), max(0, rect.top)
+            right, bottom = min(width, rect.right), min(height, rect.bottom)
+            if left < right and top < bottom:
+                return left, top, right, bottom
+        return None
+
+    def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
+        if action.type not in {"click", "right_click", "double_click", "drag", "move", "scroll"}:
+            return False
+        recorded = frame.info.get("_client_masks", ()) if frame is not None else ()
+        for region in (*recorded, self._shared_hud_bounds()):
+            if region is None:
+                continue
+            left, top, right, bottom = region
+            for x, y in ((action.x, action.y), (action.to_x, action.to_y)):
+                if x is not None and y is not None and left <= x < right and top <= y < bottom:
+                    return True
+        return False
 
     def _capture_windows_dxgi(self) -> Image.Image | None:
         # Guard against unit tests constructing RealRuntime via object.__new__ to test mss decoding.
@@ -753,6 +800,16 @@ class RealRuntime(Runtime):
             return int(_user32.GetForegroundWindow() or 0)
         return None
 
+    def foreground_bounds(self) -> tuple[int, int, int, int] | None:
+        """Physical pixels on the captured primary monitor. An uncertain window uses the full screen."""
+        if not IS_WIN:
+            return None
+        hwnd = self.foreground_window_id()
+        rect = wintypes.RECT()
+        if not hwnd or not _user32.GetWindowRect(hwnd, ctypes.byref(rect)) or self.foreground_window_id() != hwnd:
+            return None
+        return rect.left, rect.top, rect.right, rect.bottom
+
     def capture_foreground(self) -> tuple[str, bool | None]:
         shell_pid = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
         if not IS_WIN or not shell_pid.isdecimal() or not int(shell_pid):
@@ -938,7 +995,8 @@ class RealRuntime(Runtime):
                 return None
             root = _user32.GetAncestor(hwnd, GA_ROOT) or hwnd
             title = self._window_title_win(root).lower()
-            if "openskydive" in title and ("hud" in title or "overlay" in title):
+            if (title in {"openskydive hud", "openskydive overlay"}
+                    and str(self._window_identity(root)[1]) == os.environ.get("OPENSKYDIVE_SHELL_PID")):
                 exstyle = int(_user32.GetWindowLongW(root, GWL_EXSTYLE))
                 if not (exstyle & WS_EX_TRANSPARENT):
                     return (int(root), exstyle)
@@ -974,6 +1032,8 @@ class RealRuntime(Runtime):
         # temporarily make it click-through so the click reaches the target app underneath.
         hud_bypass = self._hud_hwnd_at_point_win(x, y)
         if hud_bypass is not None:
+            if os.environ.get("OPENSKYDIVE_HUD_ALLOW_CAPTURE") == "1":
+                raise _TargetChangedError("The desktop controller moved over the target.")
             try:
                 _user32.SetWindowLongW(hud_bypass[0], GWL_EXSTYLE, hud_bypass[1] | WS_EX_TRANSPARENT)
             except Exception:  # noqa: BLE001
@@ -1311,6 +1371,8 @@ class RealRuntime(Runtime):
     ) -> ActionResult:
         t = action.type
         try:
+            if self.input_obscured(action):
+                raise _TargetChangedError("Move the desktop controller away from the target.")
             if t == "open_app":
                 return self._open_app_win(action.text or "")
             if t in {"click", "double_click", "right_click"}:
@@ -1347,6 +1409,8 @@ class RealRuntime(Runtime):
                     self._move_to_win(action.x, action.y, speed, takeover_guard=True)
                 else:
                     self._move_to_win(action.x, action.y, speed)
+                if self.input_obscured(action):
+                    raise _TargetChangedError("The desktop controller moved over the drag target.")
                 _send_inputs([_mouse_input(MOUSEEVENTF_LEFTDOWN)])
                 try:
                     cur = self._cursor_pos_win() or (action.x, action.y)
@@ -1375,6 +1439,8 @@ class RealRuntime(Runtime):
                         self._move_to_win(action.x, action.y, speed, takeover_guard=True)
                     else:
                         self._move_to_win(action.x, action.y, speed)
+                if self.input_obscured(action):
+                    raise _TargetChangedError("The desktop controller moved over the scroll target.")
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")

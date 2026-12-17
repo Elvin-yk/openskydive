@@ -12,6 +12,22 @@
 
 For published recordings, identify the evidence level, commit, system, hardware, app version, model and quantization, engine settings, permissions, speech source, scripts or human intervention, retries, and playback speed changes. Retain the original failure count and redacted reproduction instructions. Screenshots and animations cannot replace independent state checks. Publish only authorized material. [Historical assets](../assets/README.md) illustrate the earlier UI.
 
+## Flash desktop comparison
+
+Local regression tests use a synthetic desktop and a loopback HTTP stream. They check coordinate conversion, hint isolation, one-action validation, failure handling and result evidence at E0. A 4K crop retaining a 24-pixel target measures image detail only. No measured advantage over [DeepSeek Harness](https://api-docs.deepseek.com/guides/computer_use/) follows from these checks.
+
+Use the same Flash release, Windows build, display scale, resettable application version, starting document, keyboard task, approval policy, network, timeout and independent verifier. Record differing permissions and available tools. Disable L0, extra memory and unrelated model calls for all comparable trials. Alternate order across tasks. Separate cold launches from warm runs. Include small icons, duplicate labels, menu transitions, stale targets, toggles, text entry and interrupted actions. Run paid or live tests only with authorization. Verify the first intended effect and final application state independently. Retain failures and record extra input and missed stops.
+
+Compare `normalized` (A Direct normalized JSON), `dsh` (Harness Computer Use), `flash` (optimized A Direct) and `flash_holo` (same, with the ready local locator). For a component comparison keep control sharing, anchoring and native activation fixed across A arms. Measure UIA and image-only cohorts separately. Inspect `flash_turn` in local session events for image size, model ID when reported, reasoning setting, prompt cache counts, first token, first answer content, model, locator, review, confirmation, dispatch and settle timings. Model timings start at request submission. Turn timings start just before capture. Some stages overlap. These diagnostics cannot substitute for an independent verifier.
+
+Run `python -m benchmarks.flash_compare trials.json` on an array containing one redacted row per arm, case, condition and trial. Use opaque case IDs. A single row has this shape.
+
+```json
+{"case":"c01","trial":1,"condition":"warm","arm":"normalized","outcome":"verified","first_effect_ms":850,"elapsed_ms":1700,"extra_inputs":0,"missed_stops":0}
+```
+
+Use `warm` or `cold`. Both clocks start at task submission. Use `null` for a missing first correct effect. Stop the elapsed clock at independently verified completion or the end of the unsuccessful attempt. Use `verified`, `wrong_target`, `no_effect`, `invalid`, `blocked`, `uncertain`, `false_done`, `handoff`, `timeout` or `other`. The [comparator](../benchmarks/flash_compare.py) rejects incomplete groups and duplicate arms. It reports nearest-rank p50/p95 for all attempts and for matched effects and completions against DSH. Read sample counts and failure rates alongside conditional timings. A small or biased matched subset cannot establish a speedup. [D063](DECISIONS.md#d063--2026-12-17--add-an-opt-in-flash-desktop-turn) keeps this experimental pending independent accuracy, safety and p95 evidence.
+
 ## Local trials of turn-based inference (A)
 
 The [per-task record](../benchmarks/2026-12-16-architecture-a.json) covers uncommitted changes on top of upstream revision `b19c86d` and includes SHA-256 hashes of the measured source files. The client ran on Windows 11. SGLang served Qwen3-VL-4B-Instruct-FP8 under WSL2 on an RTX 4070 with 12 GB VRAM. Use the [quickstart](../QUICKSTART.md) to start the server.

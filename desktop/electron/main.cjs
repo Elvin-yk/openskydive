@@ -390,7 +390,7 @@ async function ensureDaemonRunning() {
     }
   });
 
-  const attempts = process.env.OPENSKYDIVE_HOLO_4BIT === "1" ? 600 : 75;
+  const attempts = 75;
   for (let i = 0; i < attempts && !exitedEarly; i += 1) {
     if ((await checkDaemonHealth()) === true) return;
     await new Promise((r) => setTimeout(r, 200));
@@ -505,7 +505,7 @@ function createHudWindow(baseUrl) {
   orbAnchor = { right: x + width, bottom: y + height };
 
   hudWin = new BrowserWindow({
-    title: "OpenSkydive",
+    title: "OpenSkydive HUD",
     icon: createOrbIcon(64),
     x,
     y,

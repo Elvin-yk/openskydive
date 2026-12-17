@@ -7,6 +7,7 @@ import base64
 import json
 from io import BytesIO
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
@@ -14,10 +15,13 @@ from aiohttp.test_utils import TestServer
 from PIL import Image
 
 from openskydive.actions import Action, parse_plans
+from openskydive.agent import AgentEngine
+from openskydive.backends.base import ActionResult
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 from openskydive.protocol import validate_norm1000_action
-from openskydive.providers.base import PlanContext, Provider, ProviderError
+from openskydive.providers import openai_compat
+from openskydive.providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError
 from openskydive.providers.desktop_stream import MAX_ARGUMENT_CHARS, DesktopCall
 from openskydive.providers.openai_compat import OpenAICompatProvider, probe_openai_compat
 from openskydive.server import create_app
@@ -510,3 +514,146 @@ def test_probe_openai_compat_and_server_endpoint(tmp_path):
             store.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_official_flash_uses_only_one_valid_call_and_discards_narration(monkeypatch, stream):
+    async def run():
+        requests = []
+        prose = "我会检查当前按钮。"
+        action = {"type": "click", "x": 500, "y": 1000, "label": "Save"}
+        args = json.dumps({"steps": [action]})
+
+        async def handle(request):
+            requests.append(await request.json())
+            if len(requests) > 1:
+                return web.json_response({"choices": [{"message": {"content": "Done"}, "finish_reason": "stop"}]})
+            if stream:
+                events = [
+                    _sse({"choices": [{"delta": {"content": piece}}]}) for piece in [prose[:2], prose[2:]]
+                ] + [
+                    _tool_event(_delta(args[:20], id="call_1")),
+                    _tool_event(_delta(args[20:], name="")),
+                    _sse({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+                    _sse({"choices": [], "usage": {"total_tokens": 18}}), b"data: [DONE]\n\n",
+                ]
+                return web.Response(content_type="text/event-stream", body=b"".join(events))
+            message = {"content": [{"type": "text", "text": prose}], "tool_calls": [_delta(args, id="call_1")]}
+            return web.json_response({"choices": [{"message": message, "finish_reason": "tool_calls"}],
+                                      "usage": {"total_tokens": 18}})
+
+        app = web.Application()
+        app.router.add_post("/fixture", handle)
+        async with TestServer(app) as http:
+            monkeypatch.setattr(openai_compat, "_chat_url", lambda _: str(http.make_url("/fixture")))
+            p = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1",
+                                     tool_calling=True, api_key="test", reuse_connections=True)
+            ctx = PlanContext("Click Save", 1, Image.new("RGB", (400, 320)), (400, 320))
+            try:
+                result = [json.loads(chunk) async for chunk in p.stream_raw(ctx)]
+                assert len(requests) == 1 and p.last_usage.total_tokens == 18
+                assert len(result) == 1 and result[0]["actions"] == [{**action, "x": 200, "y": 319}]
+                assert result[0]["message"] == "" and prose not in repr(result)
+                assert requests[0]["thinking"] == {"type": "disabled"}
+                ctx.step += 1
+                ctx.history.append({"action": action, "ok": True, "detail": "dispatched"})
+                assert len([chunk async for chunk in p.stream_raw(ctx)]) == 1
+                assert len(requests) == 2 and prose not in repr(requests[1])
+                assistant = next(item for item in requests[1]["messages"] if item["role"] == "assistant")
+                assert assistant["content"] is None and assistant["tool_calls"][0]["id"] == "call_1"
+            finally:
+                await p.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", [
+    "other_model", "custom_url", "http", "batch", "malformed", "two_calls", "bad_coord",
+    "refusal", "incomplete", "restricted", "structured", "finish_stop", "large", "code_fence",
+])
+def test_narrated_tool_never_relaxes_call_or_destination_validation(monkeypatch, case):
+    async def run():
+        action = {"type": "click", "x": 1001 if case == "bad_coord" else 200, "y": 1}
+        args = json.dumps({"steps": [action] * (2 if case == "batch" else 1)})
+        call = _delta(args[:-1] if case == "malformed" else args, id="call_a")
+        content = {"structured": 'Other {"action":{"type":"done","text":"ok"}}',
+                   "large": "x" * 1025, "code_fence": "```desktop\nkey(enter)\n```"}.get(case, "Opening")
+        message = {"content": content, "tool_calls": [call] * (2 if case == "two_calls" else 1)}
+        if case == "refusal":
+            message["refusal"] = "rejected"
+        reason = {"incomplete": "length", "finish_stop": "stop"}.get(case, "tool_calls")
+
+        async def handle(request):
+            return web.json_response({"choices": [{"message": message, "finish_reason": reason}]})
+
+        app = web.Application()
+        app.router.add_post("/fixture", handle)
+        async with TestServer(app) as http:
+            monkeypatch.setattr(openai_compat, "_chat_url", lambda _: str(http.make_url("/fixture")))
+            base = {"http": "http://api.deepseek.com", "custom_url": "https://api.deepseek.com/other"}.get(
+                case, "https://api.deepseek.com")
+            p = OpenAICompatProvider(model="stub" if case == "other_model" else "deepseek-flash",
+                                     base_url=base, tool_calling=True, api_key="test")
+            ctx = PlanContext("Click", 1, Image.new("RGB", (64, 64)), (64, 64))
+            if case == "restricted":
+                ctx.metadata["read_only"] = True
+            try:
+                with pytest.raises(ProviderError) as error:
+                    async for _ in p.stream_raw(ctx):
+                        pytest.fail("Released an invalid call")
+                assert isinstance(error.value, NormalizedEnvelopeError) == (
+                    case in {"structured", "finish_stop", "large", "code_fence"})
+                assert not p._last_tool_call_id and all(m["role"] == "system" for m in p._conv_messages)
+            finally:
+                await p.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("recover", [True, False])
+@pytest.mark.parametrize("failure", ["mixed", "extra_fields"])
+def test_ambiguous_flash_response_gets_one_fresh_turn_and_never_replays_input(monkeypatch, recover, failure):
+    async def run():
+        requests = []
+        step = {"type": "key", "keys": "enter"}
+        if failure == "extra_fields":
+            step["x"] = 500
+        wrong = json.dumps({"steps": [step]})
+        right = json.dumps({"steps": [{"type": "key", "keys": "ctrl+l"}]})
+
+        async def handle(request):
+            requests.append(await request.json())
+            if recover and len(requests) == 3:
+                return web.json_response({"choices": [{"message": {"content": "Done"}, "finish_reason": "stop"}]})
+            retry = recover and len(requests) == 2
+            extra = '{"action":{"type":"key","keys":"tab"}}' if failure == "mixed" else None
+            message = {"content": "Focusing" if retry else extra,
+                       "tool_calls": [_delta(right if retry else wrong, id=f"call_{len(requests)}")]}
+            return web.json_response({"choices": [{"message": message, "finish_reason": "tool_calls"}]})
+
+        app = web.Application()
+        app.router.add_post("/fixture", handle)
+        async with TestServer(app) as http:
+            monkeypatch.setattr(openai_compat, "_chat_url", lambda _: str(http.make_url("/fixture")))
+            cfg = Settings(provider="deepseek", model="deepseek-flash", base_url="https://api.deepseek.com/v1",
+                           api_key="test", openai_tool_calling=True, monitor="off", tier_mode="L3",
+                           vision_only=True, max_steps=5, step_delay_ms=0)
+            rt, store = VirtualRuntime(), Store(":memory:")
+            rt.execute = AsyncMock(return_value=ActionResult())
+            engine = AgentEngine(cfg, rt, store)
+            try:
+                result = await asyncio.wait_for(engine.run_task("Focus the address bar"), 8)
+                assert result["status"] == ("done" if recover else "error"), [
+                    e["data"] for e in result["events"] if e["type"] == "error"]
+                assert len(requests) == (3 if recover else 2)
+                assert "rejected before execution" in repr(requests[1]) and "call_1" not in repr(requests[1])
+                assert len([event for event in result["events"] if event["type"] == "reobserve"]) == 1
+                assert rt.execute.await_count == int(recover)
+                if recover:
+                    assert rt.execute.await_args.args[0].keys.lower() == "ctrl+l"
+            finally:
+                await engine.close()
+                rt.close()
+                store.close()
+
+    asyncio.run(run())

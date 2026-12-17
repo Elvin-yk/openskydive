@@ -342,6 +342,16 @@ body,
   color: #86efac;
 }
 
+.pop-pill.holo {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: #bfdbfe;
+  background: #203047;
+}
+
+.pop-pill.holo.ready, .pop-pill.holo.busy { color: #86efac; background: #143a35; }
+.pop-pill.holo.failed { color: #fecaca; background: #522329; }
+
 .pop-pill.stop {
   background: rgba(239, 68, 68, 0.18);
   border-color: rgba(239, 68, 68, 0.5);

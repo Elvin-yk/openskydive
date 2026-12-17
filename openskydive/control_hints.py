@@ -26,7 +26,9 @@ MAX_HINT_BYTES = 3072
 FEEDBACK = {
     "ambiguous": "Several controls matched. Disambiguate from the new screen or ask the user.",
     "distance": "The point was too far from the requested control. Locate it on the new screen.",
-    "mismatch": "The point and control name disagreed. Check the intended label on the new screen.",
+    "mismatch": "The proposed point and name identify different controls. Locate the intended center again. "
+                "Do not guess a label. Ask if you cannot identify the target.",
+    "taskbar": "Locate the requested icon on the primary taskbar. If unclear, ask which icon the user means.",
     "partial": "The control observation was incomplete. Check the fresh observation or ask.",
     "changed": "The previous target changed before dispatch. Locate it again on the new screen.",
     "unverified": "The named target could not be verified. Locate it again or ask for clarification.",
@@ -82,6 +84,31 @@ def foreground_hints(snapshot: ControlSnapshot, visible: Callable[[Control], boo
         if len(rows) == MAX_HINTS:
             break
     return _bounded(rows)
+
+
+def visible_centers(rows: Any, size: tuple[int, int], snapshot: ControlSnapshot | None) -> list[tuple[str, str, int, int]]:
+    """Recover native centers only from one uniquely identified, already shared hit."""
+    width, height = size
+    hints = _bounded(rows)
+    if snapshot is None:
+        return [(role, name, norm1000_to_pixel(x, width), norm1000_to_pixel(y, height)) for role, name, x, y in hints]
+    if snapshot.status != "ready" or snapshot.taskbar or snapshot.size != size:
+        return []
+    candidates: dict[tuple, list[Control]] = {}
+    for item in snapshot.items:
+        x, y = item.center
+        if item.enabled and 0 <= x < width and 0 <= y < height:
+            key = item.role, _name(item.name), pixel_to_norm1000(x, width), pixel_to_norm1000(y, height)
+            candidates.setdefault(key, []).append(item)
+    centers = []
+    for row in hints:
+        matches = candidates.get(tuple(row), [])
+        if len(matches) != 1:
+            continue
+        x, y = matches[0].center
+        if sum(item.contains(x, y) for item in snapshot.items) == 1:
+            centers.append((row[0], row[1], x, y))
+    return centers
 
 
 def observation_metadata(raw: Any, *, turn: bool = False, vision_only: bool = False) -> dict[str, Any]:

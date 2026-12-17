@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import time
 import urllib.request
@@ -188,41 +189,30 @@ def wav_bytes_to_float32_16k(audio_bytes: bytes) -> np.ndarray | None:
         return None
 
 
-_APP_PHONETIC_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
-    # Common Chinese-accented ASR slips for popular English desktop apps in voice commands.
-    (
-        re.compile(
-            r"(?:(?<=^)|(?<=[\u4e00-\u9fff\s]))"
-            r"(?:fire\s*force|file\s*source|fire\s*fox|firerefox|firef|file\s*f|filef|fif)"
-            r"(?=$|[\s，,。.！!？?\u4e00-\u9fff])",
-            re.I,
-        ),
-        "Firefox",
-    ),
-    (re.compile(r"\bwe\s*chat\b", re.I), "WeChat"),
-    (re.compile(r"\bvs\s*code\b", re.I), "VSCode"),
-    (re.compile(r"\bsub\s*lime(?:\s*text)?\b", re.I), "Sublime Text"),
-    # Correct common SenseVoice homophone errors in Mandarin stop commands.
-    (re.compile(r"[听请]下来"), "停下来"),
-    (re.compile(r"(?:(?<=^)|(?<=[，,、\s])|(?<=[先快就再]))听下(?=$|[，,。.！!？?吧呀啊])"), "停下"),
+# Limit the stop homophone correction to a standalone order or an explicit
+# score condition. The recognizer does not know the active shortcut policy.
+_STOP_HOMOPHONE = re.compile(
+    r"(?P<prefix>(?:(?:超过|达到|到)\s*\d+\s*分(?:的时候|时|后)?)?(?:先|快|就|再)*)"
+    r"(?P<verb>[听请]下来|听下)(?P<tail>(?:就行了|吧|呀|啊)?[，,。.！!？?\s]*)$"
 )
 
 
 def _clean_transcript(text: str) -> str:
-    """Strip SenseVoice metadata tags, drop 1-letter noise hallucinations, and fix common app slips."""
-    cleaned = _SENSEVOICE_TAG_RE.sub("", text or "")
-    cleaned = " ".join(cleaned.strip().split())
+    """Remove speech tags and isolated noise without rewriting named targets or dictation."""
+    cleaned = _SENSEVOICE_TAG_RE.sub("", text or "").strip()
     stripped_punc = cleaned.strip("，,。.！!？?、~… \t\n").lower()
     if not stripped_punc or stripped_punc in _FILLER_ONLY_SET:
         return ""
-    # Filter single ASCII letters and repeated-character echoes commonly caused by breath noise.
     if len(stripped_punc) == 1 and stripped_punc.isascii() and stripped_punc.isalpha():
         return ""
-    if _REPEATED_CHAR_HALLUCINATION_RE.match(stripped_punc):
+    if (_REPEATED_CHAR_HALLUCINATION_RE.match(stripped_punc)
+            and not re.fullmatch(r"[上下左右]{1,12}|停+", stripped_punc)):
         return ""
-    for pat, repl in _APP_PHONETIC_FIXES:
-        cleaned = pat.sub(repl, cleaned)
-    return cleaned
+    if stop := _STOP_HOMOPHONE.fullmatch(cleaned):
+        return stop["prefix"] + "停" + stop["verb"][1:] + stop["tail"]
+    if re.search(r"""["'“”「」『』]|输入|键入|写入|写下|\b(?:type|write|enter)\b""", cleaned, re.I):
+        return cleaned
+    return " ".join(cleaned.split())
 
 
 def _find_sensevoice_files(base_dir: Path) -> tuple[Path, Path, Path] | None:
@@ -233,12 +223,24 @@ def _find_sensevoice_files(base_dir: Path) -> tuple[Path, Path, Path] | None:
         model = model_dir / "model.int8.onnx"
         if not model.exists():
             model = model_dir / "model.onnx"
-        if tokens.exists() and model.exists() and model.stat().st_size > 0:
+        if tokens.is_file() and tokens.stat().st_size and model.is_file() and model.stat().st_size:
             vad = base_dir / "silero_vad.onnx"
             if not vad.exists():
                 vad = model_dir / "silero_vad.onnx"
-            if vad.exists() and vad.stat().st_size > 0:
+            if vad.is_file() and vad.stat().st_size > 0:
                 return model, tokens, vad
+    return None
+
+
+def cached_sensevoice_dir() -> Path | None:
+    """A desktop profile may share the user's model files, never a different explicit override."""
+    root = default_sherpa_models_dir()
+    if _find_sensevoice_files(root):
+        return root
+    if not os.getenv("OPENSKYDIVE_SHERPA_DIR", "").strip():
+        shared = Path.home() / ".openskydive" / "models" / "sherpa-onnx"
+        if root != shared and _find_sensevoice_files(shared):
+            return shared
     return None
 
 
@@ -248,6 +250,8 @@ def ensure_sensevoice_models(base_dir: Path | None = None) -> tuple[Path, Path, 
     found = _find_sensevoice_files(root)
     if found is not None:
         return found
+    if os.environ.get("HF_HUB_OFFLINE") == "1":
+        raise FileNotFoundError("SenseVoice and Silero VAD are not cached for offline use.")
 
     sv_dir = root / DEFAULT_SENSEVOICE_SUBDIR
     sv_dir.mkdir(parents=True, exist_ok=True)
@@ -271,7 +275,17 @@ def ensure_sensevoice_models(base_dir: Path | None = None) -> tuple[Path, Path, 
     vad_path = root / "silero_vad.onnx"
     if not vad_path.exists() or vad_path.stat().st_size == 0:
         logger.info("Downloading silero_vad.onnx -> %s", vad_path)
-        urllib.request.urlretrieve(DEFAULT_SILERO_VAD_URL, str(vad_path))
+        # The client may stop the worker in mid-download. Never expose a
+        # partial VAD as a completed model on the next launch.
+        with tempfile.NamedTemporaryFile(dir=root, prefix="silero-", suffix=".part", delete=False) as tmp:
+            pending = Path(tmp.name)
+        try:
+            urllib.request.urlretrieve(DEFAULT_SILERO_VAD_URL, str(pending))
+            if not pending.stat().st_size:
+                raise RuntimeError("Downloaded Silero VAD file is empty.")
+            pending.replace(vad_path)
+        finally:
+            pending.unlink(missing_ok=True)
 
     found = _find_sensevoice_files(root)
     if found is None:

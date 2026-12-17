@@ -267,7 +267,13 @@ async def _run_headless(args: argparse.Namespace) -> int:
         data = event["data"]
         if args.json:
             return
-        if etype == "thought":
+        if etype == "tier" and data.get("tier") == "L0":
+            print("  · Selected L0 local shortcut")
+        elif etype == "observation" and data.get("path_start"):
+            print(f"  · Selected planner · {data['planner']}")
+        elif etype == "model_proposal":
+            print(f"  · {data['planner']} proposed {data['kind']} · Checking locally")
+        elif etype == "thought":
             print(f"  · {data.get('text', '')}")
         elif etype == "message":
             print(f"  💬 {data.get('text', '')}")
@@ -602,6 +608,28 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _wait_for_desktop_exit() -> None:
+    """On Windows a crashed Electron shell cannot run its normal child cleanup."""
+    shell = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
+    if sys.platform == "win32" and shell.isdecimal() and 0 < int(shell) < 2**32:
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, int(shell))
+        except OSError as exc:
+            if exc.winerror == 87:  # The shell exited before the daemon was ready.
+                return
+        else:
+            try:
+                while _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT:
+                    await asyncio.sleep(0.5)
+            finally:
+                _winapi.CloseHandle(handle)
+            return
+    # A standalone or separately managed daemon has no Electron owner.
+    await asyncio.Event().wait()
+
+
 async def _run_daemon(args: argparse.Namespace) -> int:
     from aiohttp import web
     from .server import create_app
@@ -678,7 +706,7 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     print(f"  recording       : {settings.record_trajectory}")
     print("  press Ctrl+C to stop")
     try:
-        await asyncio.Event().wait()
+        await _wait_for_desktop_exit()
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:

@@ -23,6 +23,7 @@ from .agent import AgentEngine, BusyError
 from .backends import Runtime, create_runtime
 from .backends.base import close_runtime, encode_jpeg
 from .client import list_recordings
+from .client.asr import LocalASR, LocalASRError, probe_stream, selects_local_asr, speech_session
 from .config import (
     Settings, db_path, direct_providers, gateway_stt_url, gateway_stt_ws_url, load_settings,
     normalize_gateway_url, save_settings,
@@ -337,6 +338,11 @@ def create_app(
     voice_generation = 0
     speech_streams: set[web.WebSocketResponse] = set()
     media_owner: WsClient | None = None
+    local_asr = LocalASR()
+
+    def local_asr_selected() -> bool:
+        voice = resolve_connection(settings, gateway=engine.using_gateway).voice
+        return selects_local_asr(voice, settings.stt_base_url, settings.stt_api_key)
 
     async def stop_input(reason: str) -> bool:
         # Also invalidate speech that has not produced a task yet. Leave the
@@ -380,6 +386,9 @@ def create_app(
             data["provider_defaults"] = choices
         data["gateway_monitor_origin"] = _gateway_monitor_origin()
         data["persist_settings"] = persist_settings
+        data["local_asr"] = local_asr.status()
+        data["holo_supported"] = runtime.mode == "real"
+        data["holo_nf4"] = settings.holo_nf4
         data["connection_revision"] = connection_revision
         return data
 
@@ -433,6 +442,25 @@ def create_app(
     async def api_settings_get(request: web.Request) -> web.Response:
         return web.json_response(public_settings())
 
+    async def api_holo(request: web.Request) -> web.Response:
+        worker = engine.holo_worker
+        if request.method == "POST":
+            body, err = await _read_json_object(request)
+            if err is not None:
+                return err
+            assert body is not None
+            if (set(body) != {"connection_revision", "action"} or type(body["connection_revision"]) is not int
+                    or body["action"] not in ("load", "unload", "restart")):
+                return web.json_response({"error": "Invalid Holo command."}, status=400)
+            if body["connection_revision"] != connection_revision or engine.active:
+                return web.json_response({"error": "Stop the task and refresh settings before changing Holo."}, status=409)
+            if worker is None or worker.options is None or settings.direct_codex:
+                return web.json_response({"error": "Save a local Holo configuration first."}, status=409)
+            await worker.command(body["action"])
+        status = worker.status() if worker is not None else {"state": "disabled"}
+        return web.json_response({**status, "active": engine.active, "connection_revision": connection_revision},
+                                 headers={"Cache-Control": "no-store"})
+
     async def api_settings_put(request: web.Request) -> web.Response:
         nonlocal connection_revision
         patch, err = await _read_json_object(request)
@@ -449,6 +477,11 @@ def create_app(
             return web.json_response({"error": "Windows control activation requires a boolean."}, status=400)
         if "share_controls" in patch and not isinstance(patch["share_controls"], bool):
             return web.json_response({"error": "Sharing control hints requires a boolean."}, status=400)
+        if (patch.get("holo_precision", "auto") not in ("auto", "nf4", "bf16")
+                or patch.get("holo_load", "auto") not in ("auto", "startup", "on_demand", "manual")
+                or type(patch.get("holo_idle_minutes", 0)) is not int
+                or not 0 <= patch.get("holo_idle_minutes", 0) <= 1440):
+            return web.json_response({"error": "Invalid Holo precision, startup or idle timeout."}, status=400)
         for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
             secret = patch.get(key)
             if not isinstance(secret, str) or not secret.strip() or set(secret.strip()) <= {"*", "•"}:
@@ -458,8 +491,16 @@ def create_app(
         candidate = replace(settings)
         try:
             candidate.update(patch)
-            if candidate.openai_json_format not in {"pixel", "norm1000", "normalized"}:
-                raise ValueError("Choose pixel JSON, normalized JSON or norm1000 JSON Schema.")
+            if (candidate.grounder_base_url.rstrip("/") == "local://holo"
+                    and ("grounder_model" in patch or "grounder_base_url" in patch)):
+                path = candidate.grounder_model
+                if not path or "://" in path or path.startswith(("//", "\\\\")) or "\x00" in path:
+                    raise ValueError("Use a local Holo checkpoint directory.")
+            if candidate.openai_json_format not in {"pixel", "norm1000", "normalized", "flash"}:
+                raise ValueError("Choose pixel JSON, normalized JSON, Flash desktop or norm1000 JSON Schema.")
+            if patch.get("flash_thinking", "auto") not in ("auto", "off", "low"):
+                raise ValueError("Choose auto, off or low thinking for Flash desktop.")
+            candidate.check_flash_route()
             if "voice_input" in patch and candidate.voice_input not in VOICE_INPUTS:
                 raise ValueError("Unknown voice input.")
             plan = resolve_connection(candidate)
@@ -491,14 +532,19 @@ def create_app(
             save_settings(candidate)
         if changed:
             connection_revision += 1
+            if engine.session:
+                engine.session.flash_turns.clear()
             if media_owner:
                 await stop_input("connection_changed")
             engine.discard_pending_audio()
         was_codex = settings.direct_codex
         settings.update(patch)
+        if changed and runtime.mode == "real":
+            await engine.prepare_local_grounder()
         if changed:
             for stream in tuple(speech_streams):
                 await stream.close(message=b"connection changed")
+        await local_asr.configure(local_asr_selected())
         if was_codex != settings.direct_codex:
             await engine.prepare_codex()
         data = public_settings()
@@ -630,6 +676,21 @@ def create_app(
             result = await probe_gateway(raw_url, token=token)
         return web.json_response(result)
 
+    async def api_local_asr(request: web.Request) -> web.Response:
+        if request.method == "POST":
+            body, err = await _read_json_object(request)
+            if err is not None:
+                return err
+            assert body is not None
+            if (set(body) != {"connection_revision", "action"} or type(body["connection_revision"]) is not int
+                    or body["action"] != "download"):
+                return web.json_response({"error": "Invalid local ASR request."}, status=400)
+            if (body["connection_revision"] != connection_revision or not local_asr_selected()
+                    or not await local_asr.download()):
+                return web.json_response({"error": "Recheck the saved local ASR configuration."}, status=409)
+        return web.json_response({**local_asr.status(), "connection_revision": connection_revision},
+                                 headers={"Cache-Control": "no-store"})
+
     async def api_stream_test(request: web.Request) -> web.Response:
         """Confirm that a selected streaming recognizer accepts an empty connection."""
         import aiohttp
@@ -644,7 +705,8 @@ def create_app(
                 address = str(body.get("stt_base_url") or "").strip()
                 _check_endpoint(address)
                 token = str(body.get("stt_api_key") or "").strip()
-                if not token and settings.stt_base_url == address:
+                if (not token and settings.stt_base_url.rstrip("/") == address.rstrip("/")
+                        and body.get("clear_stt_api_key") is not True):
                     token = settings.stt_api_key
             elif voice == "gateway":
                 address = normalize_gateway_url(str(body.get("gateway_url") or ""))
@@ -657,18 +719,14 @@ def create_app(
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
-        async def check() -> dict:
-            headers = {"Authorization": f"Bearer {token}"} if token else {}
-            async with aiohttp.ClientSession() as http:
-                async with http.ws_connect(gateway_stt_ws_url(address), headers=headers) as stream:
-                    event = await stream.receive_json()
-                    if (not isinstance(event, dict) or event.get("type") != "ready"
-                            or event.get("sample_rate", 16000) != 16000):
-                        raise ValueError("Streaming recognition unavailable")
-                    return {"ok": True, "backend": str(event.get("backend") or "ASR")[:100]}
-
         try:
-            return web.json_response(await asyncio.wait_for(check(), timeout=8))
+            if selects_local_asr(voice, address, token):
+                backend, _ = await local_asr.connect(test=True)
+            else:
+                backend = await probe_stream(address, token)
+            return web.json_response({"ok": True, "backend": backend})
+        except LocalASRError as exc:
+            return web.json_response({"ok": False, "reason": str(exc), "error": "Local ASR unavailable."})
         except (ValueError, TypeError, asyncio.TimeoutError, aiohttp.ClientError, OSError):
             return web.json_response({"ok": False, "error": "Streaming ASR unavailable. Check the URL, key and backend."})
 
@@ -1196,9 +1254,10 @@ def create_app(
                     logger.debug("frame publish failed", exc_info=True)
 
     async def on_startup(app: web.Application) -> None:
+        await local_asr.configure(local_asr_selected())
         if settings.direct_codex:
             await engine.prepare_codex()
-        elif runtime.mode == "real":
+        if runtime.mode == "real":
             await engine.prepare_local_grounder()
         ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
         if runtime.mode == "real":
@@ -1218,6 +1277,7 @@ def create_app(
                 logger.debug("could not start Esc watcher", exc_info=True)
 
     async def on_cleanup(app: web.Application) -> None:
+        await local_asr.configure(False)
         if ctx.stop_esc is not None:
             try:
                 ctx.stop_esc()
@@ -1272,18 +1332,17 @@ def create_app(
             await ws.close()
             return ws
 
-        import aiohttp
-
         gw_ws_url = gateway_stt_ws_url(address)
         speech_streams.add(ws)
-        headers: dict[str, str] = {}
-        if token.strip():
-            headers["Authorization"] = f"Bearer {token.strip()}"
-
         try:
+            if selects_local_asr(route.voice, address, token):
+                _, token = await local_asr.connect()
+                if revision != connection_revision or generation != voice_generation or ws.closed:
+                    return ws
+            headers = {"Authorization": f"Bearer {token.strip()}"} if token.strip() else {}
             client_sess = ctx.gateway_http
             if client_sess is None or client_sess.closed:
-                client_sess = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=6.0))
+                client_sess = speech_session()
                 ctx.gateway_http = client_sess
             async with client_sess.ws_connect(gw_ws_url, headers=headers, heartbeat=20.0) as gw_ws:
 
@@ -1319,6 +1378,9 @@ def create_app(
                     for task in (t_up, t_dn):
                         task.cancel()
                     await asyncio.gather(t_up, t_dn, return_exceptions=True)
+        except LocalASRError as exc:
+            if not ws.closed:
+                await ws.send_json({"type": "unavailable", "reason": f"local_asr_{exc}"})
         except Exception as exc:  # noqa: BLE001
             if not ws.closed:
                 await ws.send_json({"type": "unavailable", "error": f"Could not reach streaming ASR ({type(exc).__name__})."})
@@ -1336,10 +1398,14 @@ def create_app(
     app.router.add_get("/api/status", api_status)
     app.router.add_get("/api/settings", api_settings_get)
     app.router.add_put("/api/settings", api_settings_put)
+    app.router.add_get("/api/holo", api_holo)
+    app.router.add_post("/api/holo", api_holo)
     app.router.add_get("/api/providers", api_providers)
     app.router.add_post("/api/provider/test", api_provider_test)
     app.router.add_post("/api/gateway/test", api_gateway_test)
     app.router.add_post("/api/audio/stream/test", api_stream_test)
+    app.router.add_get("/api/audio/stream/local", api_local_asr)
+    app.router.add_post("/api/audio/stream/local", api_local_asr)
     app.router.add_post("/api/audio/transcribe", api_audio_transcribe)
     app.router.add_post("/api/session/start", api_task_start)
     app.router.add_post("/api/session/message", api_task_message)

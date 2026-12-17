@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { cancelNarration, speakNarration, VoiceAudioPipeline } from "../shared/audio";
-import { resolveRecordedInput, voiceInput } from "../shared/connection";
-import { DaemonClient, type StreamingAudioHandle } from "../shared/client";
+import { cancelNarration, isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, speakNarration, VoiceAudioPipeline } from "../shared/audio";
+import { localAsrError, resolveRecordedInput, voiceInput } from "../shared/connection";
+import { holoFailure, holoSummary, useHoloWorker } from "../shared/holo";
+import { DaemonClient, plannerSummary, type StreamingAudioHandle } from "../shared/client";
 import type {
   ClientSettings,
   ConfirmAlternative,
@@ -28,38 +29,6 @@ const STATUS_TOAST_H = 148;
 function isLocalUrl(url: string): boolean {
   const low = (url || "").toLowerCase();
   return low.includes("127.0.0.1") || low.includes("localhost") || low.includes("::1");
-}
-
-const VOICE_STOP_SUBSTRINGS_ZH = ["停", "别动", "别点", "暂停", "取消", "算了", "不要动"];
-const VOICE_STOP_WORDS_EN = new Set(["stop", "halt", "cancel", "abort", "pause"]);
-
-function isVoiceStopCommand(raw: string): boolean {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
-  if (!cleaned) return false;
-  // Accept short stop phrases (up to 10 characters), including repeated or qualified commands.
-  if (cleaned.length <= 10 && VOICE_STOP_SUBSTRINGS_ZH.some((kw) => cleaned.includes(kw))) {
-    return true;
-  }
-  const words = cleaned.split(/\s+/);
-  return words.length <= 3 && words.some((w) => VOICE_STOP_WORDS_EN.has(w));
-}
-
-const SINGLE_CHAR_VALID_COMMANDS = new Set(["上", "下", "左", "右"]);
-
-function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
-  if (!cleaned) return true;
-  if (SINGLE_CHAR_VALID_COMMANDS.has(cleaned)) return false;
-  // Drop single-character noise and repeated-character echoes.
-  if (cleaned.length <= 1) return true;
-  if (/^(.)\1{2,}$/.test(cleaned)) return true;
-  return false;
 }
 
 function MicIcon({ size = 16 }: { size?: number }) {
@@ -113,6 +82,7 @@ export function HudApp() {
   const [expanded, setExpanded] = useState(true);
   const [shareHud, setShareHud] = useState(false);
   const [demo, setDemo] = useState(false);
+  const [daemonHttp, setDaemonHttp] = useState("");
   const [input, setInput] = useState("");
   const [micOn, setMicOn] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -120,6 +90,9 @@ export function HudApp() {
   const [voiceHint, setVoiceHint] = useState("");
   const [toastText, setToastText] = useState("");
   const [dispatchError, setDispatchError] = useState("");
+  const showHolo = connected && expanded && settings?.holo_supported && settings.provider !== "codex" &&
+    settings.grounder_base_url?.replace(/\/+$/, "") === "local://holo";
+  const [holo] = useHoloWorker(showHolo ? daemonHttp : undefined);
 
   const clientRef = useRef<DaemonClient | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
@@ -328,6 +301,7 @@ export function HudApp() {
         return;
       }
       if (!statusRef.current?.active && isLikelyVoiceNoiseWhenIdle(text)) {
+        showBriefToast("语音过短或重复，未提交任务。", 2000);
         return;
       }
       const curSettings = settingsRef.current;
@@ -690,9 +664,16 @@ export function HudApp() {
         if (!clean || (continuous && !completed)) return;
         dispatchSpokenText(clean, completed);
       },
-      onUnavailable: (_reason, backend) => {
+      onUnavailable: (reason, backend) => {
         if (streamAsrRef.current === handle) {
           streamAsrRef.current = null;
+        }
+        if (capture.aborted) return;
+        if (reason.startsWith("local_asr_") && settingsRef.current?.local_asr?.enabled) {
+          setVoiceHint("");
+          setDispatchError(localAsrError(reason.slice("local_asr_".length)));
+          setExpanded(true);
+          return;
         }
         void startClientVad(backend);
       },
@@ -723,6 +704,7 @@ export function HudApp() {
       setPinned(Boolean(cfg.alwaysOnTop ?? true));
       setShareHud(Boolean(cfg.shareHud));
       setDemo(cfg.runMode === "demo");
+      setDaemonHttp(cfg.daemonHttp.replace(/\/+$/, ""));
 
       client = new DaemonClient(cfg.daemonHttp, cfg.daemonWs, {
         onConnectionChange: (ok) => {
@@ -1030,6 +1012,8 @@ export function HudApp() {
 
   const surface = status?.runtime === "virtual" ? "模拟桌面" : status?.runtime === "browser" ? "隔离网页" : "真实桌面";
   const planner = demo ? "脚本演示" : settings?.vision_only ? "纯视觉" : settings?.local_fast_commands ? "混合" : "模型";
+  const pathSummary = plannerSummary(status?.planner, status?.first_proposal);
+  const recent = history.slice(-8);
   const stateLabel = !connected
     ? "正在连接..."
     : micOn
@@ -1089,6 +1073,13 @@ export function HudApp() {
             </span>
             <span className="pop-spacer" />
 
+            {showHolo && holo && holo.connection_revision === settings?.connection_revision && (
+              <button className={`pop-pill holo ${holo.state}`} type="button"
+                      title={holo.state === "failed" ? holoFailure(holo) : "查看本机精定位和显存使用情况"}
+                      onClick={() => window.skydiveShell?.openSettings()}>
+                Holo {holoSummary(holo)}
+              </button>
+            )}
             {status && status.runtime !== "real" && window.skydiveShell && (
               <button className="pop-pill" type="button" onClick={() => window.skydiveShell?.openInspector()}
                       title="打开本地控制台查看画面">画面</button>
@@ -1115,7 +1106,7 @@ export function HudApp() {
               </button>
             )}
 
-            {history.length > 0 && (
+            {(recent.length > 0 || pathSummary) && (
               <button
                 type="button"
                 className={`pop-icon-btn ${showHistory ? "active" : ""}`}
@@ -1166,11 +1157,14 @@ export function HudApp() {
 
           {confirmReq && (
             <div className="confirm-box">
-              <div className="confirm-head">{confirmReq.category === "unverified_target"
+              <div className="confirm-head">{["unverified_target", "visual_disagreement"].includes(confirmReq.category)
                 ? "请核对点击位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
               <div className="confirm-desc">{confirmReq.describe}</div>
               <div className="confirm-reason">{confirmReq.category === "unverified_target"
-                ? "无法核对你指定的控件。仅在确认位置正确时允许执行。" : confirmReq.reason}</div>
+                ? "无法核对你指定的控件。仅在确认位置正确时允许执行。"
+                : confirmReq.category === "visual_disagreement"
+                  ? "Holo 建议的位置偏离过大，已舍弃。仅在确认原位置正确时允许点击。"
+                  : confirmReq.reason}</div>
               {confirmReq.category === "unverified_target" && !!confirmReq.alternatives?.length &&
                 <div className="confirm-btns alternatives">
                   {TARGET_OPTIONS.filter(({ id }) => confirmReq.alternatives?.includes(id)).map(({ id, label }) =>
@@ -1224,9 +1218,15 @@ export function HudApp() {
             </div>
           )}
 
-          {showHistory && history.length > 0 && (
+          {showHistory && (recent.length > 0 || pathSummary) && (
             <div className="mini-history">
-              {history.slice(-8).map((item) => (
+              {pathSummary && !recent.some(item => item.text === pathSummary) && (
+                <div className="hist-item">
+                  <span className="hist-tag">路径</span>
+                  <span className="hist-text">{pathSummary}</span>
+                </div>
+              )}
+              {recent.map((item) => (
                 <div key={item.id} className={`hist-item ${item.kind}`}>
                   <span className="hist-tag">{item.kind}</span>
                   <span className="hist-text">{item.text}</span>

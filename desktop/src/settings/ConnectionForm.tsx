@@ -1,6 +1,7 @@
 import React from "react";
 import {
-  activeGateway, architectureFor, canShareControls, draftVoice, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, supportsSharedStt, voiceChoices,
+  activeGateway, architectureFor, canShareControls, draftVoice, isFlashEndpoint, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY,
+  savedSpeechKey, supportsSharedStt, usesLocalAsr, voiceChoices,
   type ConnectionDraft,
 } from "../shared/connection";
 import type { ClientSettings, VoiceInput, VoiceRoute } from "../shared/types";
@@ -108,22 +109,41 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
             </label>
             <Secret label="API Key" value={d.apiKey} saved={same && saved.has_api_key} change={apiKey => update({ apiKey })} />
           </div>
+          {isFlashEndpoint(d) && d.output !== "flash" && <div className="shortcuts">
+            <button type="button" onClick={() => update({ model: "deepseek-flash", output: "flash" })}>
+              {d.model.trim() === "deepseek-flash" ? "启用 Flash 电脑操作（实验）" : "改用 deepseek-flash · 电脑操作（实验）"}
+            </button>
+          </div>}
           {["openai", "deepseek"].includes(d.provider) && <label className="field">
             动作输出
             <select value={d.output} onChange={e => update({ output: e.target.value })}>
               <option value="tools">优先工具调用 · 归一化 0–1000</option>
               <option value="normalized">JSON · 归一化 0–1000</option>
+              {isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
+                <option value="flash">Flash 电脑操作 · 实验</option>}
               <option value="pixel">JSON · 截图像素</option>
               <option value="norm1000">JSON Schema · 归一化 0–999</option>
             </select>
+            {d.output === "tools" && isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
+              <small>当前使用标准工具调用。选择「Flash 电脑操作」可启用按需裁剪和选择性精定位。</small>}
             {d.output === "norm1000" && <small>每轮一个动作。服务需支持 JSON Schema，失败时停止。</small>}
             {d.output === "normalized" && <small>每轮一个动作。需要支持 JSON Object 的视觉模型，可用于 DeepSeek Flash。</small>}
           </label>}
-          {["openai", "deepseek"].includes(d.provider) && d.output !== "pixel" && <>
+          {d.output === "flash" && isFlashEndpoint(d) && <label className="field">
+            Flash 思考
+            <select value={d.flashThinking} onChange={e => update({ flashThinking: e.target.value as ConnectionDraft["flashThinking"] })}>
+              <option value="auto">自动 · 难题或结果异常时轻量思考</option>
+              <option value="off">关闭 · 优先响应速度</option>
+              <option value="low">每步轻量思考</option>
+            </select>
+            <small>仅直连上方视觉 API，每次请求一个动作。按任务选择整屏、窗口或局部截图。思考可能增加用时和费用。</small>
+            {!d.visionOnly && saved.windows_uia && <small>若要使用控件编号，请先保存连接，再开启控件辅助和控件摘要共享。</small>}
+          </label>}
+          {["openai", "deepseek"].includes(d.provider) && !["pixel", "flash"].includes(d.output) && <>
             <Toggle label="高清单点标注" checked={d.hdPoints} change={hdPoints => update({ hdPoints })} />
             <small>仅限真实桌面的单目标标注。向上方视觉 API 发送最高 1920 像素宽的当前截图，可能增加耗时和费用。</small>
           </>}
-          {saved.l2_base_url && <label className="field">
+          {saved.l2_base_url && d.output !== "flash" && <label className="field">
             已有分层配置
             <select value={d.tier} onChange={e => update({ tier: e.target.value })}>
               <option value="L3">仅使用上方视觉 API</option>
@@ -164,18 +184,23 @@ export function VoiceFields({ draft: d, saved, update }: Editor) {
   const voice = draftVoice(d, saved);
   const transcribes = ["shared", "whisper", "gateway", "stream"].includes(voice);
   const streaming = voice === "stream" || (d.profile === "continuous" && voice === "gateway");
+  const local = usesLocalAsr(d, saved);
   const legacy = d.voice === "auto" && ["local-realtime", "realtime"].includes(d.profile || "") && voice === "gateway";
   return (
     <>
       {d.profile !== "native-realtime" &&
-        <label className="field">
-          语音输入
-          <select value={voice} onChange={e => update({ voice: e.target.value as VoiceInput })}>
+        <div className="field">
+          <div className="row">
+            <label htmlFor="voice-input">语音输入</label>
+            <button type="button" className="link"
+              onClick={() => update({ voice: "stream", sttUrl: LOCAL_ASR, sttKey: "", clearSttKey: true })}>使用本机 ASR</button>
+          </div>
+          <select id="voice-input" value={voice} onChange={e => update({ voice: e.target.value as VoiceInput })}>
             {voice === "unavailable" && <option value="unavailable" disabled>{voiceLabels.unavailable}</option>}
             {voiceChoices(d.profile, d.provider).map(id => id !== "auto" &&
               <option value={id} key={id}>{voiceLabels[id]}</option>)}
           </select>
-        </label>}
+        </div>}
       {voice === "native" && <p>语音直接交给上方网关的模型，不经过转写。键盘指令仍可使用。</p>}
       {d.profile === "continuous" && voice === "native" &&
         <p>语音命令限 15 秒。真实桌面上每次输入都需确认，建议先用只读指导。</p>}
@@ -187,17 +212,16 @@ export function VoiceFields({ draft: d, saved, update }: Editor) {
       {voice === "shared" && <p>同一地址需支持音频转写。仅支持图片的模型服务可另选独立转写。</p>}
       {(voice === "whisper" || voice === "stream") && <>
         <div className="field">
-          <div className="row">
-            <label htmlFor="asr-url">独立转写地址</label>
-            {voice === "stream" && <button type="button" className="link"
-              onClick={() => update({ sttUrl: LOCAL_ASR, sttKey: "" })}>使用本机</button>}
-          </div>
+          <label htmlFor="asr-url">独立转写地址</label>
           <input id="asr-url" value={d.sttUrl} spellCheck={false}
             placeholder={voice === "stream" ? LOCAL_ASR : "例如 http://127.0.0.1:8178/v1"}
             onChange={e => update({ voice, sttUrl: e.target.value, sttKey: "" })} />
         </div>
-        <Secret label="转写 API Key" value={d.sttKey} saved={!!saved.has_stt_api_key && saved.stt_base_url === d.sttUrl.trim()}
+        <Secret label="转写 API Key" value={d.sttKey} saved={savedSpeechKey(d, saved) && !(local && d.clearSttKey)}
           change={sttKey => update({ sttKey })} />
+        {local && d.clearSttKey && savedSpeechKey(d, saved) && <p>使用本机 ASR 将在保存后清除此地址的转写密钥。</p>}
+        {voice === "stream" && !local && d.sttUrl.trim().replace(/\/+$/, "") === LOCAL_ASR &&
+          <p>已设置密钥，仅连接已有服务。选择「使用本机 ASR」可清除密钥并启用自动启动。</p>}
       </>}
       {transcribes && <>
         {!streaming && <div className={voice === "gateway" ? "" : "fields"}>
@@ -239,13 +263,16 @@ export function Destinations({ draft: d, saved }: Editor) {
     <section className="destinations" aria-live="polite">
       <h3>数据去向</h3>
       <dl>
-        <dt>截图与指令</dt><dd>{screenTarget}</dd>
+        <dt>截图与指令</dt><dd>{screenTarget}
+          {d.output === "flash" && isFlashEndpoint(d) && (d.visionOnly ? " · 整屏" : " · 整屏或裁剪")}</dd>
         {saved.windows_uia && typeof saved.share_controls === "boolean" &&
           <><dt>控件摘要</dt><dd>{d.shareControls && canShareControls(d, saved) ? screenTarget : "不共享"}</dd></>}
         <dt>麦克风</dt><dd>{audioTarget}</dd>
-        {!codex && saved.grounder_base_url && saved.grounder_model && <>
-          <dt>定位截图</dt><dd>{saved.grounder_base_url}</dd>
-        </>}
+        {!codex && d.holoEnabled && <><dt>定位截图</dt><dd>本机 Holo · 仅在需要精定位时</dd></>}
+        {!codex && !d.holoEnabled && saved.grounder_base_url && saved.grounder_model &&
+          !saved.grounder_base_url.startsWith("local://") && <>
+            <dt>定位截图</dt><dd>{saved.grounder_base_url}</dd>
+          </>}
         {d.monitor && monitor && (d.profile !== null || local) && <>
           <dt>文字复核</dt><dd>{monitor}</dd>
         </>}

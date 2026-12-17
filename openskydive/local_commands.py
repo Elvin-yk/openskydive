@@ -83,6 +83,15 @@ _APP_ALIASES: dict[str, str] = {
 }
 
 
+# Only the enabled local launcher can interpret a recognition variant.
+# Never change the transcript sent to a model, a search field or a document.
+_SPOKEN_LAUNCH_ALIASES = {
+    "fire force": "firefox", "file source": "firefox", "fire fox": "firefox",
+    "firerefox": "firefox", "firef": "firefox", "file f": "firefox", "filef": "firefox", "fif": "firefox",
+    "we chat": "wechat", "vs code": "vscode", "sub lime": "sublime text", "sub lime text": "sublime text",
+}
+
+
 def editor_name(label: str) -> str:
     """Canonical editor labels for local input checks. Never dispatch a command here."""
     name = " ".join(label.casefold().split())
@@ -193,9 +202,8 @@ _FOLLOWUP_RE = re.compile(
     re.I,
 )
 _OPEN_EN_RE = re.compile(r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.-]+)(?:\s+(?:app|folder))?$", re.I)
-_OPEN_ZH_RE = re.compile(
-    r"^(?:打开|启动|点开|切换到|切到)\s*(?:(?:任务栏|桌面)(?:里|上|中)?(?:的)?)?\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40})$"
-)
+# A launcher cannot select a particular running window or icon on a named surface.
+_OPEN_ZH_RE = re.compile(r"^(?:打开|启动|点开)\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40})$")
 _OPEN_SITE_RE = re.compile(
     r"^(?:(?:open|launch|visit|go\s+to)\s+|(?:打开|访问|进入|去)\s*(?:一下\s*)?)(\S+)$", re.I,
 )
@@ -238,13 +246,17 @@ _PRESS_KEY_RE = re.compile(
 )
 _LITERAL_LABEL_RE = re.compile(r"^(?:label|标注)\s+(.{1,120})$", re.I)
 _LITERAL_TYPE_RE = re.compile(r"^type\s+(.{1,500})$", re.I)
+_TYPE_DESTINATION = re.compile(
+    r"\b(?:in|on|at)\s+(?:(?:the|this|that|my|a)\s+)?(?:[a-z0-9_-]+\s+){0,4}"
+    r"(?:field|box|bar|input|window|tab|page|document|editor|browser|notepad)\b", re.I,
+)
 # Match Chinese and English arrow key sequences for games and navigation.
 _ARROW_ZH_DIRECT_RE = re.compile(
     r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:键)?$"
 )
-_ARROW_ZH_EMBEDDED_RE = re.compile(
-    r"(?:(?:方向键|按|敲|滑|移|往|向)\s*([上下左右]{1,12})"
-    r"|(?:[，,、\s]|来个|继续|一直)([上下左右]{2,12}))(?:键)?$"
+_ARROW_ZH_GUIDANCE_RE = re.compile(
+    r"^(?:(?:听我指挥|我(?:来)?指挥(?:你)?(?:玩)?吧?|我说|按照?我说的|依次|继续|再来|来个)\s*[,，:：、]?\s*)+"
+    r"(?:按|敲)?(?:方向键)?\s*([上下左右]{1,12})键?$"
 )
 _ARROW_EN_SEQ_RE = re.compile(
     r"^(?:(?:press|go|move|swipe)\s+)?((?:(?:up|down|left|right)(?:\s+|$)){1,12})$",
@@ -389,31 +401,28 @@ class LocalCommandRouter:
         screen_size: tuple[int, int] = (1280, 800),
         runtime_mode: str = "real",
         allow_macros: bool = True,
+        spoken: bool = False,
     ) -> list[ParsedPlan] | None:
         """Return a deterministic plan list (action + done) or ``None`` if a VLM is needed."""
         stripped = (raw_text or "").strip()
-        if not stripped:
+        if not stripped or stripped.endswith(("?", "？")):
             return None
 
         low_full = stripped.lower()
-        # The optional "open <app> and type <text>" macro supports English and
-        # Chinese. The engine checks and audits each real desktop action.
+        # Only an editor has a destination guard for the second half of this macro.
         if runtime_mode == "real" and allow_macros:
             macro_text = _normalize_phrase(stripped)
             m_en = _OPEN_AND_TYPE_EN_RE.match(macro_text)
             m_zh = _OPEN_AND_TYPE_ZH_RE.match(macro_text) if m_en is None else None
             if m_en is not None or m_zh is not None:
                 raw_app = (m_en.group(1) if m_en is not None else m_zh.group(1)).strip()  # type: ignore[union-attr]
-                text = (m_en.group(2) if m_en is not None else m_zh.group(2)).strip()  # type: ignore[union-attr]
                 app_key = _APP_ALIASES.get(raw_app.lower()) or _APP_ALIASES.get(raw_app)
-                if app_key and text:
+                if app_key and editor_name(app_key):
                     # Preserve quoted content, punctuation and spacing from the
                     # original command, even when routing used a normalized phrase.
-                    if editor_name(app_key):
-                        editor, literal = editor_entry(stripped)
-                        if editor != app_key or not literal or len(literal) > 500:
-                            return None
-                        text = literal
+                    editor, text = editor_entry(stripped)
+                    if editor != app_key or not text or len(text) > 500:
+                        return None
                     return [
                         ParsedPlan(
                             thought=f"L0 local open+type macro: {raw_app}",
@@ -424,7 +433,7 @@ class LocalCommandRouter:
                         ParsedPlan(action=Action(type="done", text=f"Opened {app_key} and typed the text.")),
                     ]
         # Multi-clause compound tasks always need a planner.
-        if any(sep in low_full for sep in (" and then ", " then ", " after that ", "然后", "接着", "并且", ";", "\n")):
+        if any(sep in low_full for sep in (" and then ", " then ", " after that ", "然后", "接着", "并且", ";", "；", "\n")):
             return None
 
         w, h = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
@@ -446,6 +455,8 @@ class LocalCommandRouter:
         m_type = _LITERAL_TYPE_RE.match(stripped)
         if m_type:
             literal = m_type.group(1)
+            if not single_argument(literal) or (not literal.startswith(('"', "'", "“")) and _TYPE_DESTINATION.search(literal)):
+                return None
             return [
                 ParsedPlan(
                     thought="L0 local command: literal type",
@@ -546,24 +557,10 @@ class LocalCommandRouter:
             arrow_keys = list(ordered)
         elif m_arr_zh:
             arrow_keys = [_ARROW_ZH_MAP[ch] for ch in m_arr_zh.group(1)]
-        else:
-            m_arr_emb = _ARROW_ZH_EMBEDDED_RE.search(phrase)
-            if m_arr_emb:
-                explicit_seq = m_arr_emb.group(1)
-                clause_seq = m_arr_emb.group(2)
-                # In Chinese, an unqualified left-right pair can also mean "approximately".
-                matched_seq = explicit_seq or (clause_seq if clause_seq and clause_seq != "左右" else "")
-                # A single direction inside a sentence needs an explicit key instruction.
-                if len(matched_seq) == 1 and not re.search(
-                    r"(?:^|[，,。\s]|我说|请|继续)(?:按|敲)?方向键\s*[上下左右]键?$", phrase,
-                ):
-                    return None
-                if matched_seq:
-                    arrow_keys = [_ARROW_ZH_MAP[ch] for ch in matched_seq]
-            else:
-                m_arr_en = _ARROW_EN_SEQ_RE.match(low)
-                if m_arr_en:
-                    arrow_keys = [tok.lower() for tok in m_arr_en.group(1).split() if tok]
+        elif guidance := _ARROW_ZH_GUIDANCE_RE.fullmatch(phrase):
+            arrow_keys = [_ARROW_ZH_MAP[ch] for ch in guidance[1]]
+        elif m_arr_en := _ARROW_EN_SEQ_RE.fullmatch(low):
+            arrow_keys = [tok.lower() for tok in m_arr_en.group(1).split() if tok]
         if arrow_keys:
             plans: list[ParsedPlan] = [
                 ParsedPlan(
@@ -609,6 +606,12 @@ class LocalCommandRouter:
                 m_open_zh = _OPEN_ZH_RE.match(phrase)
                 if m_open_zh:
                     target_key = _APP_ALIASES.get(m_open_zh.group(1)) or _APP_ALIASES.get(m_open_zh.group(1).lower())
+            if spoken and not target_key:
+                heard = _OPEN_ZH_RE.fullmatch(phrase) or re.fullmatch(
+                    r"(?:open|launch)\s+(?:my\s+|the\s+)?([a-z ]{1,40})", low,
+                )
+                if heard:
+                    target_key = _SPOKEN_LAUNCH_ALIASES.get(heard[1].casefold())
             if target_key:
                 return [
                     ParsedPlan(

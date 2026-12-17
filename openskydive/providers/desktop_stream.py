@@ -35,6 +35,10 @@ def load_desktop_json(text: str) -> dict[str, Any]:
     return data
 
 
+class UnexpectedDesktopFields(ProviderError):
+    """A single action included fields belonging to other action kinds."""
+
+
 def validate_desktop_step(step: Any, *, vision_only: bool) -> dict[str, Any]:
     """Return an inclusive-coordinate step with a canonical key chord."""
     if (not isinstance(step, dict) or step.keys() - _FIELDS or not isinstance(step.get("type"), str)
@@ -59,7 +63,7 @@ def validate_desktop_step(step: Any, *, vision_only: bool) -> dict[str, Any]:
         if step["type"] == "open_app" and valid["text"] != step["text"].strip():
             raise ProviderError("Desktop launch target exceeds the size limit.")
         if check.keys() - valid.keys() - {"label"}:
-            raise ProviderError("Unexpected fields for this desktop action.")
+            raise UnexpectedDesktopFields("Unexpected fields for this desktop action.")
         if "label" in step and not isinstance(step["label"], str):
             raise ProviderError("Invalid action label.")
         if step.get("type") == "wait" and step["duration_ms"] > 15000:

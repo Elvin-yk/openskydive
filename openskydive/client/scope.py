@@ -6,8 +6,9 @@ import re
 from dataclasses import dataclass, replace
 
 from ..actions import Action
-from ..grounding import single_click_target
+from ..grounding import single_click_request
 from ..local_commands import editor_entry, editor_name, single_argument
+from ..ui_elements import taskbar_target
 from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for_guide
 
 
@@ -67,7 +68,15 @@ _CANCEL_MARK = re.compile(
     r"(?:annotations?|annotating|annotate|mark|marking|highlights?|highlighting)\b",
     re.I,
 )
+# A verb in a menu name or a noun phrase ("the file type field") does
+# not request selection or authorize the Holo policy to type the suffix.
+_DIRECTIVE = (
+    r"(?:^(?:(?:please|only|just|now|can you|could you)\s+|(?:请|麻烦|帮我|只要|只需|只)\s*)*"
+    r"(?:在[^，。！？；\n]{1,60}?(?:里面|里|中|内)\s*)?|[,，;；。]\s*|"
+    r"\b(?:and(?:\s+then)?|then)\s+|(?:然后|接着|并且|再|并|(?:打开|切换|启动|进入|点击|加载)(?:之)?后)\s*)"
+)
 _LITERAL = re.compile(
+    _DIRECTIVE +
     r"(?:\btype(?:\s+exactly)?(?:\s*:\s*|\s+)|(?:输入|键入|写下|写入)(?:\s*[:：]\s*|\s+))(.+)$",
     re.I,
 )
@@ -79,7 +88,20 @@ _OPEN_NAME = re.compile(
     r"^(?:(?:please\s+)?(?:open|launch)\s+|(?:(?:请|麻烦|帮我)\s*)*(?:打开|启动)\s*)(.{1,100})$",
     re.I,
 )
-_SELECT = re.compile(r"(?:\bselect\s+|选中\s*)(.+)$", re.I)
+_SELECT = re.compile(_DIRECTIVE + r"(?:\bselect\s+|选中\s*)(.+)$", re.I)
+_LAUNCH_FOLLOW_UP = re.compile(
+    r"\s+to\s+(?:search|find|look up|type|visit|go to|check|play|edit|open)\b|"
+    r"(?:浏览器|网页|网站|应用|客户端|文档|页面|窗口|chrome|edge|firefox)\s*(?:搜索|查找|查询|访问|输入|播放|查看|编辑).+",
+    re.I,
+)
+_RELATIVE_LOCATION = re.compile(
+    r"第[一二三四五六七八九十百零两\d]+(?:个|条|项|行|列|页|张)|首(?:条|个|项)|"
+    r"搜索结果|(?:最[上下左右]|[上下左右][方侧边]|旁边|当前|选中|上一个|下一个)(?:的|面|那个)?|"
+    r"\b(?:the\s+)?(?:first|second|third|fourth|fifth|last|next|previous|selected|current|highlighted|"
+    r"top|bottom|leftmost|rightmost|\d+(?:st|nd|rd|th))\s+(?:\w+\s+){0,3}"
+    r"(?:entry|result|link|tab|file|folder|image|icon|window|item|page|row|button|menu)\b|"
+    r"\b(?:next to|to the (?:left|right) of|on the (?:left|right)|search results?)\b", re.I,
+)
 
 # Limit input modality only. The planner still needs a fresh image to choose a move.
 _ARROW_PLAY = re.compile(
@@ -96,7 +118,27 @@ def _single_argument(pattern: re.Pattern[str], text: str) -> str:
     if "\n" in text:
         return ""
     match = pattern.search(text.strip())
+    if match and pattern in (_LITERAL, _SELECT):
+        prefix = match.string[:match.start()]
+        if (prefix.count('"') % 2 or prefix.count("“") > prefix.count("”")
+                or prefix.count("「") > prefix.count("」") or prefix.count("『") > prefix.count("』")):
+            return ""
     return single_argument(match[1]) if match else ""
+
+
+def _launch_name(text: str, *, for_point: bool = False) -> str:
+    """Only a simple named launch can contradict a visual target's label."""
+    match = _OPEN_NAME.fullmatch(text.strip())
+    if not match:
+        return ""
+    value = match[1].strip()
+    if value.startswith(('"', "'", "“")):
+        return single_argument(value.rstrip("。.!！"))
+    name = single_argument(value)
+    if not name or _LAUNCH_FOLLOW_UP.search(name):
+        return ""
+    # A relative location does not grant unrelated keyboard input.
+    return "" if for_point and _RELATIVE_LOCATION.search(name) else name
 
 
 def _same_phrase(first: str, second: str) -> bool:
@@ -121,6 +163,7 @@ class TaskScope:
     location_question: bool = False
     arrows_only: bool = False
     click_target: str = ""
+    exact_click: bool = False
 
     def restrict(self, user_text: str) -> TaskScope:
         if self.review_only:
@@ -149,10 +192,11 @@ class TaskScope:
         if not literal:
             literal = _single_argument(_LITERAL, user_text) or _single_argument(_JOINED_ENTRY, user_text)
         select = not literal and bool(_single_argument(_SELECT, user_text))
-        click_target = "" if editor or self.editor or literal or self.literal else single_click_target(request)
+        click_target, exact_click = ("", False) if editor or self.editor or literal or self.literal else single_click_request(request)
         return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal,
                        editor=editor or self.editor, taskbar_editor=taskbar if editor else self.taskbar_editor,
-                       arrows_only=self.arrows_only or bool(_ARROW_PLAY.fullmatch(request)), click_target=click_target)
+                       arrows_only=self.arrows_only or bool(_ARROW_PLAY.fullmatch(request)),
+                       click_target=click_target, exact_click=exact_click)
 
     def planning_text(self, text: str) -> str:
         """Keep withdrawn actions out of the plan without changing the user-facing task."""
@@ -165,6 +209,10 @@ class TaskScope:
     @property
     def activation_only(self) -> bool:
         return self.taskbar_editor and not self.literal
+
+    @property
+    def taskbar_click(self) -> bool:
+        return bool(taskbar_target(self.click_target))
 
     def expects_editor(self, action: Action) -> bool:
         """An activation hint can delay observation. It never grants input permission."""
@@ -195,7 +243,7 @@ class TaskScope:
         """A short request to open a name does not authorize unrelated typing."""
         if action.type != "type" or self.literal or self.selection_only:
             return False
-        target = _single_argument(_OPEN_NAME, text)
+        target = _launch_name(text)
         query = action.text or ""
         return bool(target and (not query.isprintable() or not _same_phrase(target, query)))
 
@@ -203,7 +251,7 @@ class TaskScope:
         """Reject a conflicting proposed label. Agreement cannot verify a control."""
         if self.literal or self.selection_only:
             return False
-        target = _single_argument(_OPEN_NAME, text)
+        target = _launch_name(text, for_point=True)
         if not target or _same_phrase(target, label):
             return False
         return not (editor_name(target) and editor_name(target) == editor_name(label))
@@ -243,6 +291,9 @@ class TaskScope:
         if self.activation_only:
             return (custom.rstrip() + "\nClick the requested editor's taskbar button once, or ask if unclear. "
                     "Do not interact with the contents of the editor.").strip()
+        if self.taskbar_click:
+            return (custom.rstrip() + "\nClick the requested existing taskbar icon once. Use the actual app name "
+                    "as the label. Do not launch another copy or click inside the app. If unclear, ask.").strip()
         if self.editor and self.literal:
             if self.taskbar_editor:
                 return (custom.rstrip() + "\nOnly before activation, propose one click on the requested editor's "

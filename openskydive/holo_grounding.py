@@ -13,7 +13,7 @@ import math
 import os
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, Callable
 
 from PIL import Image
 
@@ -252,8 +252,10 @@ class HoloLocator:
         self, model_dir: str, *, use_graph: bool = True, offload_embeddings: bool = False,
         prefill_graph: bool = False, image_max_pixels: int = 1_048_576,
         adapter_dir: str | Path | None = None, load_in_4bit: bool = False,
+        on_stage: Callable[[str], None] | None = None,
     ) -> None:
         self.path = Path(model_dir).expanduser()
+        self._on_stage = on_stage
         if adapter_dir is None:
             adapter_dir = os.environ.get("OPENSKYDIVE_HOLO_ADAPTER", "").strip()
         self.adapter_dir = Path(adapter_dir).expanduser() if adapter_dir else None
@@ -306,21 +308,35 @@ class HoloLocator:
         with self._lock:
             self._load()
 
+    def _stage(self, name: str) -> None:
+        if self._on_stage:
+            self._on_stage(name)
+
     def _load(self) -> None:
         if self._model is not None:
             return
         if not self.path.is_dir() or not (self.path / "config.json").is_file():
             raise ValueError("local://holo requires a local Holo-3.1 checkpoint directory")
+        self._stage("torch")
         import torch
-        import transformers
-        from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 
+        self._stage("transformers")
+        import transformers
+        from transformers import AutoProcessor
+
+        # Transformers resolves model classes lazily, including their native dependencies.
+        self._stage("qwen")
+        from transformers import Qwen3_5ForConditionalGeneration
+
+        self._stage("cuda")
         if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
             raise RuntimeError("local://holo requires CUDA with bfloat16 support")
+        self._stage("processor")
         processor = AutoProcessor.from_pretrained(self.path, local_files_only=True, trust_remote_code=False)
         configure_image_pixels(processor, self.image_max_pixels)
         placement = {}
         if self.load_in_4bit:
+            self._stage("quantization")
             from transformers import BitsAndBytesConfig
 
             placement = {
@@ -330,10 +346,12 @@ class HoloLocator:
                     bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16,
                 ),
             }
+        self._stage("weights")
         model = Qwen3_5ForConditionalGeneration.from_pretrained(
             self.path, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True,
             trust_remote_code=False, use_safetensors=True, **placement,
         )
+        self._stage("finalizing")
         if self.adapter_dir is not None:
             model = _merge_holo_adapter(model, self.adapter_dir)
         model.eval().requires_grad_(False)

@@ -262,10 +262,32 @@ def test_foreground_supersedes_a_blocked_prefetch_without_replacing_pixels():
     asyncio.run(scenario())
 
 
-def test_ambiguous_launch_does_not_ground_an_unrelated_item():
+@pytest.mark.parametrize("provider", ["sglang", "vllm"])
+@pytest.mark.parametrize("task", [
+    "点击搜索结果的第一条链接。", "打开搜索结果的第一条链接。", "打开右侧的链接", "打开浏览器搜索天气",
+    "Click the first search result", "Open the first search result", "Open the selected tab",
+    "Open Chrome to search for the weather",
+])
+def test_descriptions_are_not_exact_launch_names(provider, task):
+    async def scenario():
+        async with engine("Click: Visible title", '{"x":500,"y":400}', provider=provider) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task=task))
+            try:
+                events = await turn(session, frame())
+                assert events[0].data["action"]["type"] == "click" and len(calls) == 2
+                assert task in calls[0]["messages"][0]["content"][1]["text"]
+                assert "Visible title" in calls[1]["messages"][0]["content"][1]["text"]
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("task", ["Open Cal.", 'Open "First Result".', "打开“第一条链接”。"])
+def test_ambiguous_launch_does_not_ground_an_unrelated_item(task):
     async def scenario():
         async with engine("Click: Settings") as (adapter, calls):
-            session = await adapter.open(SessionConfig("s", task="Open Cal."))
+            session = await adapter.open(SessionConfig("s", task=task))
             try:
                 events = await turn(session, frame())
                 assert events[0].data["action"]["type"] == "ask" and len(calls) == 1

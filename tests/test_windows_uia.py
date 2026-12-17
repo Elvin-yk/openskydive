@@ -19,21 +19,33 @@ SCREEN = ControlSnapshot((12, 15), (3840, 2160), (SAVE,))
 CLICK = Action("click", x=100, y=130, label="Save button")
 
 
-def test_only_an_unambiguous_visible_label_can_redirect_a_click():
-    action, target = SCREEN.bind(CLICK)
+def test_only_a_user_specified_name_can_redirect_a_click():
+    assert SCREEN.bind(CLICK) == (CLICK, None)
+    action, target = SCREEN.bind(CLICK, allow_hit=False)
     assert (action.x, action.y) == SAVE.center and target == SAVE
-    assert SCREEN.bind(replace(CLICK, label="Save as"))[1] is None
-    assert SCREEN.bind(replace(CLICK, label="Save!"))[1] is None
+    assert SCREEN.bind(replace(CLICK, label="Save as"), allow_hit=False)[1] is None
+    assert SCREEN.bind(replace(CLICK, label="Save!"), allow_hit=False)[1] is None
     assert SCREEN.bind(replace(CLICK, type="drag"))[1] is None
     assert not SAVE.contains(240, 150)
     assert not SAVE.contains(200, 180)
-    assert replace(SCREEN, status="partial").bind(CLICK)[1] is None
+    assert replace(SCREEN, status="partial").bind(CLICK, allow_hit=False)[1] is None
     with pytest.raises(TargetConflict):
-        replace(SCREEN, items=(SAVE, replace(SAVE, runtime_id=(42, 79)))).bind(CLICK)
+        replace(SCREEN, items=(SAVE, replace(SAVE, runtime_id=(42, 79)))).bind(CLICK, allow_hit=False)
     with pytest.raises(TargetConflict):
-        replace(SCREEN, items=(replace(SAVE, enabled=False),)).bind(CLICK)
+        replace(SCREEN, items=(replace(SAVE, enabled=False),)).bind(CLICK, allow_hit=False)
     with pytest.raises(TargetConflict):
-        SCREEN.bind(replace(CLICK, x=3300))
+        SCREEN.bind(replace(CLICK, x=3300), allow_hit=False)
+
+
+@pytest.mark.parametrize("kind", ["right_click", "double_click"])
+def test_secondary_pointer_actions_never_jump_to_a_generated_name(kind):
+    outside = replace(CLICK, type=kind)
+    assert SCREEN.bind(outside) == (outside, None)
+    inside = replace(outside, x=185)
+    assert SCREEN.bind(inside) == (inside, SAVE)
+    with pytest.raises(TargetConflict) as exc:
+        replace(SCREEN, items=(replace(SAVE, enabled=False),)).bind(inside)
+    assert exc.value.feedback == "disabled"
 
 
 def test_generic_hit_uses_one_foreground_control_and_never_promotes_its_name():
@@ -46,14 +58,70 @@ def test_generic_hit_uses_one_foreground_control_and_never_promotes_its_name():
     assert replace(SCREEN, status="partial").bind(click)[1] is None
     assert replace(SCREEN, taskbar=(23, 17)).bind(click)[1] is None
     assert replace(SCREEN, items=(replace(SAVE, role="Edit"),)).bind(click)[1] is None
+    separate = replace(SAVE, name="Discard", runtime_id=(42, 79), box=(250, 120, 310, 180))
     with pytest.raises(TargetConflict) as exc:
-        SCREEN.bind(replace(click, label="Discard"))
+        replace(SCREEN, items=(SAVE, separate)).bind(replace(click, label="Discard"))
     assert exc.value.feedback == "mismatch"
     for box in ((182, 126, 199, 132), (206, 146, 218, 162)):
         other = replace(SAVE, name="Other", runtime_id=(42, 111), box=box)
         with pytest.raises(TargetConflict) as exc:
             replace(SCREEN, items=(SAVE, other)).bind(click)
         assert exc.value.feedback == "ambiguous"
+
+
+@pytest.mark.parametrize("role,accessible,label", [
+    ("Hyperlink", "2048 游戏 - 在线玩", "2048 游戏- 在线玩"),
+    ("TabItem", "Document – Example", "Document –Example"),
+    ("Button", "新建标签页 （Ctrl+T）", "新建标签页"),
+    ("MenuItem", "Save as (Ctrl+Shift+S)", "Save as"),
+])
+def test_display_formatting_can_only_bind_a_unique_ordinary_hit(role, accessible, label):
+    item = replace(SAVE, name=accessible, role=role)
+    screen = replace(SCREEN, items=(item,))
+    click = replace(CLICK, x=190, label=label)
+    bound, target = screen.bind(click)
+    assert target is item and (bound.x, bound.y) == item.center and bound.label == label
+    assert screen.bind(click, allow_hit=False) == (click, None)
+    assert screen.bind(replace(click, x=179))[1] is None
+    assert screen.bind(replace(click, type="right_click"))[1] is None
+    assert replace(screen, taskbar=(23, 17)).bind(click)[1] is None
+    assert replace(screen, status="partial").bind(click)[1] is None
+    with pytest.raises(TargetConflict):
+        replace(screen, items=(replace(item, enabled=False),)).bind(click)
+    other = replace(item, runtime_id=(78, 20), box=(450, 330, 510, 390))
+    assert replace(screen, items=(item, other)).bind(click)[1] == item
+    with pytest.raises(TargetConflict) as exc:
+        replace(screen, items=(item, replace(other, name="Other", box=(200, 140, 220, 160)))).bind(click)
+    assert exc.value.feedback == "ambiguous"
+
+
+@pytest.mark.parametrize("role,accessible,label", [
+    ("Button", "Save (Ctrl+S)", "Save (Ctrl+T)"),
+    ("Button", "Save (cloud)", "Save"),
+    ("Button", "New tab (Ctrl+T)", "+"),
+    ("Hyperlink", "A-B", "A - B"),
+    ("Hyperlink", "Guide - reference", "Guide"),
+    ("TabItem", "Title - Home", "Title – Home"),
+    ("Hyperlink", "Open (Ctrl+L)", "Open"),
+])
+def test_generated_descriptions_cannot_veto_a_unique_hit_or_supply_authority(role, accessible, label):
+    item = replace(SAVE, name=accessible, role=role)
+    screen = replace(SCREEN, items=(item,))
+    click = replace(CLICK, x=190, label=label)
+    action, target = screen.bind(click)
+    assert target == item and (action.x, action.y) == item.center and action.label == label
+    assert screen.bind(click, allow_hit=False) == (click, None)
+
+
+def test_close_button_within_a_tab_binds_only_the_recheckable_child():
+    tab = replace(SAVE, name="Page", role="TabItem", runtime_id=(99, 1), box=(20, 100, 251, 185))
+    close = replace(SAVE, name="Close tab (Ctrl+W)")
+    click = replace(CLICK, x=199, label="×")
+    assert replace(SCREEN, items=(tab, close)).bind(click)[1] == close
+    for unsafe in (replace(tab, enabled=False), replace(tab, box=close.box),
+                   replace(tab, role="Button"), replace(tab, box=(20, 100, 202, 150))):
+        with pytest.raises(TargetConflict):
+            replace(SCREEN, items=(unsafe, close)).bind(click)
 
 
 def test_reacquisition_requires_the_same_control_at_the_same_position():
@@ -102,6 +170,20 @@ def test_taskbar_uses_whole_names_and_rechecks_the_shell_owner(name, proposal):
     asyncio.run(scenario())
 
 
+def test_only_a_user_specified_taskbar_request_can_resolve_a_browser_category():
+    async def scenario():
+        shell = (210, 88)
+        item = replace(SAVE, name="Google Chrome", box=(2150, 2080, 2234, 2158))
+        controls = windows_uia.WindowsControls(lambda: SCREEN.window, Mock(return_value=shell[0]), lambda: shell)
+        controls._call = AsyncMock(return_value=ControlSnapshot(shell, SCREEN.size, (item,)))
+        click = Action("click", x=2190, y=2100, label="任务栏里的浏览器")
+        with pytest.raises(TargetConflict):
+            await controls.bind(SCREEN, click, single_location=False)
+        assert (await controls.bind(SCREEN, click, single_location=False, allow_hit=False))[2] == item
+
+    asyncio.run(scenario())
+
+
 def test_localized_shell_labels_are_scoped_and_keep_the_distance_limit():
     search = replace(SAVE, name="Search", box=(134, 2070, 534, 2154))
     click = Action("click", x=718, y=2090, label="搜索")
@@ -136,7 +218,7 @@ def test_taskbar_does_not_authorize_ambiguous_distant_or_unrelated_clicks():
         controls.top_window.return_value = SCREEN.window[0]
         controls._call = AsyncMock(side_effect=AssertionError("Unexpected taskbar access"))
         assert (await controls.bind(SCREEN, click, single_location=False))[2] is None
-        assert (await controls.bind(SCREEN, CLICK, single_location=False))[2] == SAVE
+        assert (await controls.bind(SCREEN, CLICK, single_location=False, allow_hit=False))[2] == SAVE
     asyncio.run(scenario())
 
 

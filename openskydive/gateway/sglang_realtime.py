@@ -161,7 +161,7 @@ Actions:
 Rules:
 - Keep "thought" ultra-short (<= 8 words).
 - NEVER click blindly if the request is garbled, incomplete, or ambiguous: return [{"type":"ask","text":"..."}] or [{"type":"done","text":"..."}].
-- Aim at the exact geometric center of the target icon/button/link and include "label".
+- Aim at the center of the visible target. Omit "label" if the name is unclear unless explicitly required.
 - Prefer "open_app" or keyboard shortcuts (ctrl+l, enter, arrow keys, alt+f4) over fragile clicks.
 - If "open_app" fails for a web app/game (e.g. 2048, GitHub), use the browser (ctrl+l) to navigate/search instead.
 - Return [{"type":"done","text":"..."}] as soon as the goal is visible on screen."""

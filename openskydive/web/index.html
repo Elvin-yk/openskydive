@@ -222,9 +222,19 @@
             <select id="set-output">
               <option value="tools">Prefer tools · normalized 0–1000</option>
               <option value="normalized">JSON object · normalized 0–1000</option>
+              <option id="output-flash" value="flash" hidden disabled>Flash desktop · experimental</option>
               <option value="pixel">JSON · screenshot pixels</option>
               <option value="norm1000">JSON Schema · normalized 0–999</option>
             </select>
+          </label>
+          <label class="field span-2" data-route="flash">
+            <span>Flash thinking · direct vision API only</span>
+            <select id="set-flash-thinking">
+              <option value="auto">Automatic · low effort on difficult steps</option>
+              <option value="off">Off · prioritize response time</option>
+              <option value="low">Low effort on every step</option>
+            </select>
+            <small>Uses a current screen, window or region. Thinking can increase latency and cost.</small>
           </label>
             <label class="toggle" data-route="hdPoints">
               <input type="checkbox" id="set-hd-points">
@@ -278,6 +288,7 @@
             <span>Transcription API key</span>
             <input id="set-stt-key" type="password" autocomplete="new-password">
           </label>
+          <div class="field span-2" data-route="localAsr">For automatic CPU recognition, save http://127.0.0.1:17881 without a transcription key. Use the desktop HUD to check readiness, prepare missing models or open the microphone.</div>
           <label class="field" data-route="transcriber">
             <span>Transcription model</span>
             <input id="set-stt-model" type="text" placeholder="whisper-1">

@@ -313,11 +313,17 @@ function eventHTML(ev) {
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon">✎</div></div><div class="ev-body"><div class="ev-thought">${esc(d.text)}</div></div></div>`;
     case "message":
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon info">◆</div></div><div class="ev-body"><div class="ev-message">${esc(d.text)}</div></div></div>`;
-    case "observation":
+    case "tier":
+      return d.tier === "L0" ? '<div class="ev-system">Selected L0 local shortcut</div>' : "";
+    case "model_proposal":
+      return `<div class="ev-system">${esc(d.planner)} proposed ${esc(d.kind)} · Checking locally</div>`;
+    case "observation": {
+      const path = d.path_start && d.planner ? `<div class="ev-system">Selected planner · ${esc(d.planner)}</div>` : "";
       if (Number.isInteger(d.control_hint_count)) {
-        return `<div class="ev-system">Control hints included in this request · ${d.control_hint_count}</div>`;
+        return path + `<div class="ev-system">Control hints included in this request · ${d.control_hint_count}</div>`;
       }
-      return "";
+      return path;
+    }
     case "reobserve":
       if (d.reason === "control_retry") return '<div class="ev-system">No input sent. Checking the target on a fresh screen.</div>';
       return d.reason === "search_conflict"
@@ -698,10 +704,17 @@ function buildProviderOptions() {
 function completionText(data) {
   const message = data.text || "Run ended.";
   if (data.reason === "entry_checked" && data.text_verification === "matched") return message;
+  if (data.reason === "click_dispatched") {
+    if (data.effect === "toggled") return "Clicked once. The control's toggle state changed.";
+    if (data.effect === "selected") return "Clicked once. The control is selected.";
+    if (data.effect === "control_unchanged") return "Clicked once. The control state did not change. Check the result.";
+    if (data.effect === "changed") return "The screen changed after one click. Check the result.";
+    if (data.effect === "unchanged") return "No visible change detected after one click. Check the result.";
+  }
   return data.verification === "unknown" ? "Unverified · " + message : message;
 }
 
-function updateConnection() {
+function updateConnection(event) {
   const route = $("set-connection").value;
   const gateway = route !== "direct";
   const turn = route !== "native";
@@ -710,6 +723,15 @@ function updateConnection() {
   const codex = !gateway && provider === "codex";
   const model = !gateway && !!provider && provider !== "mock" && !codex;
   const openai = model && ["openai", "deepseek"].includes(provider);
+  const d = directChoices[provider] || {};
+  const base = ($("set-base-url").value.trim() || d.base_url || "").replace(/\/+$/, "");
+  const output = $("set-output");
+  const supportsFlash = openai && ($("set-model").value.trim() || d.model) === "deepseek-flash" &&
+    /^https:\/\/api\.deepseek\.com(?:\/v1)?(?:\/chat\/completions)?$/.test(base);
+  $("output-flash").hidden = $("output-flash").disabled = !supportsFlash;
+  if (!gateway && !supportsFlash && output.value === "flash") output.value = "normalized";
+  const flash = supportsFlash && output.value === "flash";
+  if (flash) $("set-tier-mode").value = "L3";
   const audio = $("set-voice-input");
   for (const opt of audio.options) {
     opt.hidden = opt.disabled = (opt.value === "shared" && !openai)
@@ -727,19 +749,18 @@ function updateConnection() {
     && (route === "direct" || route === "gateway") && !$("set-vision-only").checked
     && $("set-anchor").checked && $("set-policy").value !== "guide";
   const visible = { gateway, direct: !gateway, model, openai, turn, continuous, legacy: route === "legacy",
-    codex, modelId: codex || model, tiers: !gateway && !codex, monitor: !codex,
+    codex, modelId: codex || model, tiers: !gateway && !codex && !flash, monitor: !codex,
     controlHints: !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
       && typeof state.settings.share_controls === "boolean" && !$("set-vision-only").checked,
-    uia, hdPoints: openai && $("set-output").value !== "pixel",
-    whisper, transcriber, asr: transcriber || (turn && ["gateway", "stream"].includes(audio.value)) };
+    uia, flash, hdPoints: openai && !flash && output.value !== "pixel",
+    whisper, transcriber, localAsr: turn && audio.value === "stream",
+    asr: transcriber || (turn && ["gateway", "stream"].includes(audio.value)) };
   for (const el of document.querySelectorAll("[data-route]")) {
     el.classList.toggle("hidden", !visible[el.dataset.route]);
   }
   updateControlSharing();
-  const d = directChoices[provider] || {};
   $("set-model").placeholder = codex ? ($("set-codex-fast").checked ? "gpt-6.3-astra" : "optional · CLI default") : d.model || "model ID";
   $("set-base-url").placeholder = d.base_url || "server URL";
-  const base = ($("set-base-url").value.trim() || d.base_url || "").replace(/\/+$/, "");
   $("set-api-key-env").placeholder = base === d.base_url ? d.api_key_env : "optional";
   const s = state.settings;
   const same = s.provider === provider && base === s.effective_base_url;
@@ -769,7 +790,7 @@ function updateConnection() {
     : turn
     ? "The gateway selects its model and output format. Use wss:// for remote servers."
     : "Experimental. Use the desktop client for native audio. The web console supports keyboard commands only in B.";
-  $("model-list").replaceChildren();
+  if (event?.target !== $("set-model")) $("model-list").replaceChildren();
   probeEpoch++;
 }
 
@@ -841,6 +862,7 @@ function renderSettingsForm(fill = true) {
   $("clear-gateway-token").checked = false;
   $("set-provider").value = s.provider === "gateway" ? "" : s.provider;
   $("set-output").value = s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel";
+  $("set-flash-thinking").value = s.flash_thinking || "auto";
   $("set-hd-points").checked = s.openai_hd_points === true;
   selectProtocol();
   $("set-policy").value = s.policy || "balanced";
@@ -985,7 +1007,11 @@ async function saveSettings() {
     if (["whisper", "shared"].includes(voice)) patch.stt_model = $("set-stt-model").value.trim();
     if (["whisper", "shared", "gateway", "stream"].includes(voice)) patch.voice_auto_send = $("set-auto-send").checked;
   }
-  if (!gateway && !codex) {
+  const flash = !gateway && ["openai", "deepseek"].includes($("set-provider").value) && $("set-output").value === "flash";
+  if (flash) {
+    patch.tier_mode = "L3";
+    patch.flash_thinking = $("set-flash-thinking").value;
+  } else if (!gateway && !codex) {
     patch.tier_mode = $("set-tier-mode").value;
     patch.tier_latency_budget_ms = Number($("set-tier-budget").value);
     patch.l2_base_url = $("set-l2-url").value.trim();
@@ -1003,7 +1029,7 @@ async function saveSettings() {
       const output = $("set-output").value;
       patch.openai_tool_calling = output === "tools";
       patch.openai_json_format = output === "tools" ? "pixel" : output;
-      patch.openai_hd_points = output !== "pixel" && $("set-hd-points").checked;
+      patch.openai_hd_points = !flash && output !== "pixel" && $("set-hd-points").checked;
     }
     patch.model = $("set-model").value.trim();
     patch.base_url = $("set-base-url").value.trim();
@@ -1389,7 +1415,8 @@ function bindEvents() {
     updateConnection();
   });
   $("set-anchor").addEventListener("change", updateConnection);
-  for (const field of ["set-model", "set-l2-url", "set-l2-model", "set-tier-mode"]) {
+  $("set-model").addEventListener("input", updateConnection);
+  for (const field of ["set-l2-url", "set-l2-model", "set-tier-mode"]) {
     $(field).addEventListener("input", updateControlSharing);
   }
   $("set-output").addEventListener("change", updateConnection);

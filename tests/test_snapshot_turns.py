@@ -80,6 +80,48 @@ def assisted(engine, runtime, *, native=False):
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("title,owner,blocked", [
+    ("Project / OpenSkydive - Chromium", False, False),
+    ("Project / OpenSkydive - Chromium", None, True),
+    ("Project / OpenSkydive - Chromium", True, True),
+    ("OpenSkydive 设置", False, True),
+    ("Confidential - Chromium", False, True),
+])
+def test_input_focus_uses_the_owner_and_keeps_explicit_protections(transport, title, owner, blocked):
+    async def scenario():
+        plan = Script([{"type": "key", "keys": "ctrl+l"}], [{"type": "type", "text": "example"}], [DONE])
+        async with desktop(transport, plan, focus_guard_windows="Confidential") as (engine, rt):
+            assisted(engine, rt)
+            rt.foreground_window_title = lambda: title
+            rt.capture_foreground = lambda: (title, owner)
+            result = await asyncio.wait_for(engine.run_task("Search for the OpenSkydive Confidential manual"), 6)
+            events = [e["data"] for e in result["events"] if e["type"] == "action"]
+            if blocked:
+                rt.execute.assert_not_awaited()
+                assert any(e.get("focus_blocked") for e in events)
+            else:
+                assert [c.args[0].type for c in rt.execute.await_args_list] == ["key", "type"]
+                assert not any(e.get("focus_blocked") for e in events)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("stage", ["observed", "bound", "moved"])
+def test_hud_occlusion_never_becomes_input_or_native_activation(transport, stage):
+    async def scenario():
+        plan = Script([CLICK])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt, native=True)
+            checks = {"observed": 1, "bound": 2, "moved": 3}
+            rt.input_obscured = Mock(side_effect=[False] * (checks[stage] - 1) + [True])
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), 6)
+            assert any(e["data"].get("code") == "client_obscured" for e in result["events"])
+            rt.execute.assert_not_awaited()
+            controls.activate.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("sharing,anchor,vision", [
     (True, True, False), (False, True, False), (True, False, False), (False, False, False), (True, True, True),
 ])
@@ -192,6 +234,45 @@ def test_single_control_recovery_uses_a_fresh_request(transport, case):
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_user_correction_gets_a_fresh_control_check_without_replaying_the_previous_goal(transport):
+    async def scenario():
+        next_click = {**CLICK, "label": "Tasks"}
+        plan = Script([CLICK], [next_click], [next_click])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt, native=True)
+            snapshot = controls.observe.return_value
+            old = snapshot.items[0]
+            new = replace(old, name="Tasks", runtime_id=(123, 98))
+            controls.observe.side_effect = [
+                replace(snapshot, items=(old, replace(old, runtime_id=(123, 46)))),
+                replace(snapshot, items=(new, replace(new, runtime_id=(123, 99)))),
+                replace(snapshot, items=(new,)),
+            ]
+            retries = []
+
+            async def correct(event):
+                if event["type"] == "reobserve" and event["data"]["reason"] == "control_retry":
+                    retries.append(event["data"]["feedback"])
+                    if len(retries) == 1:
+                        await engine.send_message("Click Tasks")
+
+            engine.broadcaster = correct
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), 6)
+            assert result["status"] == "done", result["events"][-3:]
+            assert retries == ["ambiguous", "ambiguous"]
+            for kind in ("observation", "model_proposal"):
+                observed = [e["data"] for e in result["events"] if e["type"] == kind]
+                assert [d["revision"] for d in observed if d.get("path_start", True)] == [0, 1]
+            assert [c.metadata.get("control_feedback") for c in plan.requests] == [None, None, "ambiguous"]
+            assert plan.requests[-1].corrections == ["Click Tasks"]
+            controls.activate.assert_awaited_once()
+            assert controls.activate.await_args.args[1] == new
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("replaced_twice", [True, False])
 def test_control_changes_during_overlay_require_fresh_approval_and_consume_retry(transport, replaced_twice):
     async def scenario():
@@ -252,7 +333,7 @@ def test_unverified_click_alternatives_never_approve_the_old_action(transport, c
                         assert await engine.send_message({"cancel": "取消", "mark": "只标注 Notes"}.get(choice, "Revised"))
 
             engine.broadcaster = answer
-            result = await asyncio.wait_for(engine.run_task("Click Notes"), 6)
+            result = await asyncio.wait_for(engine.run_task('Click "Notes"'), 6)
             assert len(seen) == 1
             if choice in {"deny", "stop", "cancel"}:
                 assert result["status"] == "stopped" and len(plan.requests) == 1
@@ -380,6 +461,134 @@ def test_keyboard_play_uses_only_a_model_selected_arrow(transport, case):
             assert result["status"] == ("done" if case == "corrected" else "error")
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("source", ["voice", "text"])
+@pytest.mark.parametrize("task", [
+    "点击搜索结果的第一条链接。", "打开第一条链接。", "点击B站。", "打开B站。", "点击第一个标签的关闭按钮",
+    "Click the first search result", "Open the first search result",
+])
+def test_l0_off_preserves_the_request_and_uses_the_same_visual_hit(transport, source, task):
+    async def scenario():
+        # Simulate a title whose visible and accessible forms differ.
+        point = {**CLICK, "label": "Visible title • Site"}
+        plan = Script([point], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            engine._local_router.match = Mock(side_effect=AssertionError("L0 must not run"))
+            snap = controls.observe.return_value
+            link = replace(snap.items[0], name="Title of a result - Site - opens in new tab", role="Hyperlink")
+            controls.observe.return_value = replace(snap, items=(link,))
+            result = await asyncio.wait_for(engine.run_task(task, source=source), 6)
+            assert result["status"] == "done", result["events"][-4:]
+            assert plan.requests[0].task == task and not plan.requests[0].corrections
+            path = "direct" if transport == "direct" else "step"
+            trace = [e["data"] for e in result["events"] if e["type"] in {"observation", "model_proposal"}]
+            assert trace[0]["path_start"] and trace[0]["planner"] == path
+            assert trace[1] == {"step": 1, "kind": "click", "planner": path,
+                                "revision": 0, "obs_seq": trace[0]["obs_seq"]}
+            assert not any(d.get("path_start") or d.get("kind") for d in trace[2:])
+            assert not any(e["type"] in {"confirm_request", "reobserve"} for e in result["events"])
+            assert not any(e["type"] == "tier" and e["data"]["tier"] == "L0" for e in result["events"])
+            rt.execute.assert_awaited_once()
+            action = rt.execute.await_args.args[0]
+            assert (action.x, action.y, action.label) == (*link.center, point["label"])
+            controls.verify.assert_awaited_once()
+            controls.activate.assert_not_awaited()
+            engine._local_router.match.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case,risk", [
+    ("unbound", ""), ("competing", ""), ("disabled", ""), ("explicit", ""),
+    ("sensitive", "Delete"), ("sensitive", "Discard changes"), ("sensitive", "Don’t Save"), ("sensitive", "不保存"),
+])
+def test_descriptive_click_never_bypasses_independent_evidence_or_safety(transport, case, risk):
+    async def scenario():
+        click = {**CLICK, "label": "Item icon"}
+        plan = Script([click], [click])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            snap = controls.observe.return_value
+            item = snap.items[0]
+            others = ()
+            if case == "sensitive":
+                item = replace(item, name=risk)
+            elif case == "disabled":
+                item = replace(item, enabled=False)
+            elif case == "competing":
+                others = (replace(item, runtime_id=(1, 3), name=click["label"], box=(160, 90, 215, 124)),)
+            controls.observe.return_value = replace(snap, items=() if case == "unbound" else (item, *others))
+            prompts = []
+
+            async def decline(event):
+                if event["type"] == "confirm_request":
+                    prompts.append(event["data"]["category"])
+                    engine.resolve_confirmation(False, event["data"]["request_id"])
+
+            engine.broadcaster = decline
+            task = 'Click "Close panel"' if case == "explicit" else "点击第一条链接。"
+            result = await asyncio.wait_for(engine.run_task(task), 6)
+            if case == "unbound":
+                assert result["status"] == "done" and len(plan.requests) == 1
+                rt.execute.assert_awaited_once()
+                action = rt.execute.await_args.args[0]
+                assert (action.x, action.y) == (click["x"], click["y"])
+                return
+            rt.execute.assert_not_awaited()
+            assert prompts == {"sensitive": ["destructive"], "explicit": ["unverified_target"]}.get(case, [])
+            if case in ("competing", "disabled"):
+                assert result["status"] == "error"
+                assert len(plan.requests) == (2 if case == "competing" else 1)
+                err = next(e["data"] for e in result["events"] if e["type"] == "error")
+                assert err["cause"] == ("mismatch" if case == "competing" else "disabled")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("task_text,label", [
+    ("点击删除按钮", ""), ("Click Discard changes", ""), ("点击第一个图标", "Delete"),
+])
+def test_unbound_click_keeps_risk_from_either_description(transport, task_text, label):
+    async def scenario():
+        action = {"type": "click", "x": 450, "y": 220}
+        if label:
+            action["label"] = label
+        plan = Script([action])
+        async with desktop(transport, plan, policy="balanced") as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.observe.return_value = replace(controls.observe.return_value, status="empty", items=())
+            categories = []
+
+            async def decline(event):
+                if event["type"] == "confirm_request":
+                    categories.append(event["data"]["category"])
+                    engine.resolve_confirmation(False, event["data"]["request_id"])
+
+            engine.broadcaster = decline
+            await asyncio.wait_for(engine.run_task(task_text), 5)
+            assert categories == ["destructive"]
+            rt.execute.assert_not_awaited()
+            controls.activate.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_literal_click_distinguishes_names_from_relative_descriptions():
+    for task in ('Click "Save"', "点击“保存”按钮", "点击名为保存", "Click the button named Save",
+                 "点击任务栏里的浏览器"):
+        assert TaskScope().restrict(task).exact_click
+    for task in ("点击搜索结果的第一条链接。", "Click the tab next to 'Save'", "点击“保存”左侧的按钮",
+                 "点击第一个搜索结果", "点击下载按钮", "点击上面的输入框", "点击地址栏的搜索图标"):
+        scope = TaskScope().restrict(task)
+        assert scope.click_target and not scope.exact_click
+    for task in ("点击链接进入主页", "Click the first result to open the page", "点击第一条链接，然后输入文字",
+                 "点击输入框输入新闻", "点击B站搜索视频", "点击B站进入首页", "点击第一条后帮我总结"):
+        assert not TaskScope().restrict(task).click_target
 
 
 def test_input_restrictions_do_not_invent_a_task_or_a_target():
@@ -537,6 +746,39 @@ def test_literal_key_order_is_shared_by_l0_and_model_turns(local):
             assert result["status"] == "done"
             assert [c.args[0].keys for c in rt.execute.await_args_list] == ["up", "up"]
             assert len(plan.requests) == (0 if local else 2)
+            assert any(e["type"] == "tier" and e["data"]["tier"] == "L0" for e in result["events"]) == local
+            for kind in ("observation", "model_proposal"):
+                assert any(e["type"] == kind for e in result["events"]) != local
+            assert engine.status()["planner"] == ("l0" if local else "direct")
+            assert engine.status()["first_proposal"] == ("" if local else "key")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_previous_shortcut_cannot_be_reported_for_a_new_model_task(transport):
+    async def scenario():
+        plan = Script([DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            engine.settings.local_fast_commands = True
+            local = await asyncio.wait_for(engine.run_task("press up"), 5)
+            assert local["status"] == "done" and not plan.requests
+            assert engine.status()["tier"]["tier"] == "L0" and engine.status()["planner"] == "l0"
+            engine.settings.local_fast_commands = False
+            trace = []
+
+            async def inspect(event):
+                if event["type"] in ("task", "observation", "model_proposal"):
+                    status = engine.status()
+                    trace.append((status["planner"], status["first_proposal"], status["tier"]))
+
+            engine.broadcaster = inspect
+            result = await asyncio.wait_for(engine.run_task("press up"), 5)
+            path = "step" if transport == "gateway" else "direct"
+            assert trace == [("", "", None), (path, "", None), (path, "done", None)]
+            assert result["status"] == "done" and len(plan.requests) == 1
+            assert engine.status()["first_proposal"] == "done"
+            rt.execute.assert_awaited_once()
 
     asyncio.run(scenario())
 
@@ -965,6 +1207,73 @@ def test_location_question_allows_one_marker_or_a_verbal_answer_without_granting
         assert scope.restrict("取消标注").review_only
         assert not scope.restrict("还有保存和关闭两个按钮").location_question
     assert not TaskScope().restrict("在哪个文件夹里创建一个文档").location_question
+
+
+@pytest.mark.parametrize("text", [
+    "点开任务栏里的浏览器。", "打开任务栏里的浏览器。", "点击任务栏里的浏览器。", "找到任务栏里的浏览器，然后点开。",
+    "请切换到任务栏中的 Chrome", "Open the browser on the taskbar", "Click the taskbar Chrome icon.",
+])
+def test_taskbar_activation_is_one_explicit_click(text):
+    scope = TaskScope().restrict(text)
+    assert scope.taskbar_click and not scope.read_only
+    assert "taskbar icon once" in scope.instructions("")
+
+
+@pytest.mark.parametrize("text", [
+    "打开浏览器", "打开任务栏里的浏览器，然后搜索测试", "打开桌面上的浏览器", "任务栏里的浏览器在哪？",
+    "Open Chrome on the taskbar and type a query", "点击任务栏里的浏览器，打开后输入 test",
+    "打开任务栏里的浏览器搜索天气", "打开任务栏里的 Chrome 访问网页", "Open taskbar Chrome to search for cats",
+])
+def test_taskbar_scope_does_not_truncate_other_goals(text):
+    assert not TaskScope().restrict(text).taskbar_click
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("source", ["voice", "text"])
+@pytest.mark.parametrize("case", ["unique", "ambiguous", "vision", "outside", "correction"])
+def test_taskbar_launch_preserves_the_requested_icon_and_never_toggles_twice(transport, source, case):
+    async def scenario():
+        point = {"type": "click", "x": 570, "y": 770, "label": "Chrome browser taskbar icon"}
+        off_bar = {**point, "y": 190}
+        plan = Script([off_bar if case in {"outside", "correction"} else point], [off_bar if case == "outside" else point])
+        async with desktop(transport, plan, vision_only=case == "vision") as (engine, rt):
+            engine.settings.local_fast_commands = True
+            controls = assisted(engine, rt, native=True)
+            bar = (456, 99)
+            chrome = Control((1, 2), "Button", "Google Chrome - 2 running windows", (554, 742, 612, 796), True)
+            edge = replace(chrome, runtime_id=(1, 3), name="Microsoft Edge", box=(710, 742, 768, 796))
+            controls.taskbar = Mock(return_value=bar)
+            controls.top_window = lambda x, y: bar[0] if y > 740 else 123
+            icons = (chrome, edge) if case == "ambiguous" else (chrome,)
+            controls._call = AsyncMock(return_value=ControlSnapshot(bar, rt.size, icons))
+
+            async def answer(event):
+                if event["type"] == "ask":
+                    assert case == "ambiguous" and not rt.execute.await_count
+                    assert await engine.send_message("Chrome")
+
+            engine.broadcaster = answer
+            result = await asyncio.wait_for(engine.run_task("点开任务栏里的浏览器。", source=source), 6)
+            assert not any(e["type"] == "tier" and e["data"].get("tier") == "L0" for e in result["events"])
+            assert not any("running windows" in str(r.metadata) for r in plan.requests)
+            controls.activate.assert_not_awaited()
+            if case == "outside":
+                assert result["status"] == "error" and len(plan.requests) == 2
+                rt.execute.assert_not_awaited()
+                return
+            assert result["status"] == "done", result["events"][-3:]
+            assert len(plan.requests) == (2 if case in {"ambiguous", "correction"} else 1)
+            rt.execute.assert_awaited_once()
+            click = rt.execute.await_args.args[0]
+            assert click.type == "click"
+            if case == "vision":
+                controls.taskbar.assert_not_called()
+                controls.observe.assert_not_awaited()
+                controls._call.assert_not_awaited()
+            else:
+                assert (click.x, click.y) == chrome.center
+                controls.verify.assert_awaited_once()
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
@@ -1664,6 +1973,17 @@ def test_small_visual_change_cannot_verify_text():
     asyncio.run(scenario())
 
 
+def test_input_and_selection_verbs_must_introduce_a_directive():
+    for task in ("Click the file type field", "Open the Select All menu", "点击选中项的右侧按钮",
+                 "点击输入 设置", 'Click "Find and select File"', "点击“打开并输入 文本”"):
+        scope = TaskScope().restrict(task)
+        assert not scope.literal and not scope.selection_only, task
+    for task in ("Open the app then type hello", "Please type hello", "在搜索栏里输入 hello", "请帮我输入：hello"):
+        assert TaskScope().restrict(task).literal == "hello"
+    for task in ("Open the list and select File", "Select File", "请选中报告", "打开列表，然后选中报告"):
+        assert TaskScope().restrict(task).selection_only
+
+
 def test_explicit_followup_steps_are_not_restricted_to_one_literal_or_selection():
     for task in ["Type hello and press Enter", "输入：hello 然后回车", "Type X twice", "Select an item then click Share"]:
         scope = TaskScope().restrict(task)
@@ -1760,6 +2080,32 @@ def test_transcribed_launch_cannot_type_an_unrelated_target(transport, task):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("proposal", ["Calendar", "Notes"])
+def test_spoken_launch_checks_the_latest_revision_after_delivery(transport, proposal):
+    async def scenario():
+        plan = Script([CLICK], [{"type": "type", "text": proposal}], [DONE])
+        async with desktop(transport, plan, policy="balanced") as (engine, rt):
+            async def correct(event):
+                if event["type"] == "model_proposal" and event["data"]["revision"] == 0:
+                    assert await engine.send_message("Open Calendar")
+
+            engine.broadcaster = correct
+            result = await asyncio.wait_for(engine.run_task("Open Notes", source="voice"), 6)
+            assert plan.requests[1].corrections == ["Open Calendar"]
+            assert [ev["data"]["revision"] for ev in result["events"] if ev["type"] == "model_proposal"] == [0, 1]
+            if proposal == "Calendar":
+                assert result["status"] == "done", result["events"][-4:]
+                rt.execute.assert_awaited_once()
+                assert rt.execute.await_args.args[0].text == proposal
+            else:
+                assert result["status"] == "error"
+                assert any(e["data"].get("code") == "spoken_launch_mismatch" for e in result["events"])
+                rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 def test_transcription_guards_do_not_infer_literals_or_relax_destination_checks():
     for task in ("切换输入法", "输入框在哪里", "打开输入设置", "在搜索框里输入文件然后回车", "键入甲两次"):
         assert not TaskScope().restrict(task).literal
@@ -1767,6 +2113,8 @@ def test_transcription_guards_do_not_infer_literals_or_relax_destination_checks(
     assert not editor.matches_entry("good morning", "editor", pinned=True)
     assert not editor.after_dispatch(Action(type="type", text="notepad")).review_only
     assert TaskScope().conflicts_with_spoken_launch("Open Calendar", Action(type="type", text="Calendar\n"))
+    assert TaskScope().conflicts_with_spoken_launch("打开第一条链接。", Action(type="type", text="unrelated"))
+    assert not TaskScope().conflicts_with_spoken_launch("打开浏览器搜索天气", Action(type="type", text="天气"))
     for task, query in (("Please open Calendar.", "calendar"), ("请打开日历。", "日历"),
                         ("Open the app and type a message", "search"), ("打开图册然后搜索照片", "照片")):
         assert not TaskScope().conflicts_with_spoken_launch(task, Action(type="type", text=query))

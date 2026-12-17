@@ -21,8 +21,9 @@ from .actions import Action
 # Categories of risky operations ------------------------------------------------
 CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
     "destructive": re.compile(
-        r"\b(delete|remove|erase|wipe|trash|format|overwrite|uninstall|reset|clear\s+all|destroy|drop\s+table)\b"
-        r"|删(除|掉|库)|清空|格式化|卸载|重置",
+        r"\b(delete|remove|erase|wipe|trash|format|overwrite|uninstall|reset|clear\s+all|destroy|drop\s+table"
+        r"|discard|don['’]t\s+save|close\s+without\s+saving)\b"
+        r"|删(除|掉|库)|清空|格式化|卸载|重置|丢弃|放弃(?:更改|修改|保存)|不保存",
         re.I,
     ),
     "external": re.compile(

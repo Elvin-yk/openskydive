@@ -253,8 +253,10 @@ def test_only_a_first_explicit_click_can_supply_the_missing_local_holo_label(mon
         assert len(queries) == 2
         # Explicit click instructions are authoritative over a drifting model label.
         named = Action(type="click", x=8, y=6, label="Open")
-        result = await local.refine(named, **options, first_click_task="Click Save")
+        result = await local.refine(named, **options, first_click_task='Click "Save"')
         assert result.refined and result.action.label == "Save" and queries[-1] == "Save"
+        await local.refine(named, **options, first_click_task="Click the first result")
+        assert queries[-1] == "Open"
         # GroundCUA-style prose with a quoted visual label extracts the label itself.
         for task, label in (
             ('Click the others labeled "Content".', "Content"),

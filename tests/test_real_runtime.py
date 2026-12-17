@@ -34,6 +34,53 @@ def make_runtime():
     return real.RealRuntime.__new__(real.RealRuntime)
 
 
+def test_shared_hud_masks_the_observed_and_moved_window_without_rescaling(monkeypatch):
+    from PIL import Image
+    rt = make_runtime()
+    rt._capture_windows = lambda: Image.new("RGB", (3840, 2160), "white")
+    positions = iter([(3200, 1650, 3800, 2030), (3400, 1750, 3800, 2050)])
+    rt._shared_hud_bounds = lambda: next(positions, None)
+    frame = rt._capture_sync()
+    assert frame.size == (3840, 2160)
+    for x, y in [(3200, 1650), (3705, 1781), (3705, 1910), (3799, 2049)]:
+        assert frame.getpixel((x, y)) == (40, 40, 40)
+        assert rt.input_obscured(Action("click", x=x, y=y), frame)
+    assert frame.getpixel((3100, 1850)) == (255, 255, 255)
+    assert not rt.input_obscured(Action("click", x=3705, y=2112), frame)
+    assert rt.input_obscured(Action("drag", x=100, y=100, to_x=3705, to_y=1800), frame)
+    assert not rt.input_obscured(Action("click", x=3705, y=1800))
+    rt._shared_hud_bounds = lambda: (50, 80, 150, 180)
+    rt._move_to_win = lambda *args, **kwargs: pytest.fail("must stop before a real pointer move")
+    for kind in ("click", "right_click", "double_click", "drag", "scroll", "move"):
+        assert rt._execute_windows(Action(kind, x=100, y=100), speed=0).cancelled
+
+
+def test_hud_lookup_requires_the_visible_launching_shell_and_clips_bounds(monkeypatch):
+    rt = make_runtime()
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    monkeypatch.setenv("OPENSKYDIVE_HUD_ALLOW_CAPTURE", "1")
+    rt._window_identity = lambda hwnd: (hwnd, 91 if hwnd != 1 else 123)
+    rt._detect_size = lambda: (3840, 2160)
+
+    def bounds(hwnd, ptr):
+        assert hwnd == 3
+        rect = ptr._obj
+        rect.left, rect.top, rect.right, rect.bottom = 3333, 2000, 4150, 2400
+        return True
+
+    user32 = SimpleNamespace(
+        FindWindowExW=lambda parent, prev, cls, title: {None: 1, 1: 2, 2: 3}.get(prev),
+        IsWindowVisible=lambda hwnd: hwnd != 2, GetWindowRect=bounds,
+    )
+    monkeypatch.setattr(real, "_user32", user32)
+    assert rt._shared_hud_bounds() == (3333, 2000, 3840, 2160)
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "37")
+    assert rt._shared_hud_bounds() is None
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    monkeypatch.setenv("OPENSKYDIVE_HUD_ALLOW_CAPTURE", "0")
+    assert rt._shared_hud_bounds() is None
+
+
 @pytest.mark.parametrize("pid,owned", [(91, True), (17, False), (0, None)])
 def test_capture_uses_the_owner_and_title_of_one_window(monkeypatch, pid, owned):
     rt = make_runtime()

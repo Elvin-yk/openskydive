@@ -43,6 +43,15 @@ Check the first `state` event for `runtime=virtual`, `gateway_mode=false`, and `
 
 To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, normalized JSON (0–1000), and keyboard-only input. Save and check the target before submitting the task in the HUD.
 
+For the [optimized Flash trial](docs/ARCHITECTURE.md#flash-desktop-turns-on-a-direct), keep the same official HTTPS endpoint and choose **Flash desktop** in the action output menu. If DeepSeek still shows the legacy model, use the button that selects `deepseek-flash` and the experimental output together. This chooses the direct vision API alone. Use the ordinary `npm start` in `desktop` for a separate, authorized Windows trial. Start in Guide. Use keyboard only or configure a separate recognizer. Review the displayed destinations before saving. Do not submit personal screens for a test.
+
+- **Thinking** defaults to Auto. Use Off for a latency baseline or Low for every step. Auto keeps simple actions short and can request low effort on ambiguity, corrections and retries.
+- Full-screen input remains available in vision-only mode. With assistance, current windows and some explicitly named regions can be cropped. To enable temporary control numbers, save the destination, then enable both local control assistance and consent to share control summaries. Sharing can expose visible labels. Leave it off for screenshot-only model input.
+- [Holo](docs/V4_LOCAL.md#optional-dual-nf4-experiment) is optional. Check that the local worker is ready before comparing its effect. A verified control or a regular visual click skips this model.
+- Inspect **Recent Flash requests** after a task. [Compare](docs/EVALUATION.md#flash-desktop-comparison) independently verified outcomes. Switching output to normalized JSON restores the baseline. Restore previous tier and HD options as needed. Disable Holo or control sharing separately.
+
+For the isolated CLI trial above, replace `"normalized"` with `"flash"` in the temporary configuration before running it. Virtual vision-only trials cannot establish Windows control accuracy.
+
 ## Try Codex CLI
 
 This optional A direct provider uses your existing Codex CLI login. Check `codex login status` in the same terminal as the daemon. A real request sends screenshots and task context to OpenAI and can consume account usage. Start with an isolated, virtual desktop and a fresh OpenSkydive configuration.
@@ -133,13 +142,17 @@ Closing the microphone normally attempts to submit the last utterance. To discar
 
 ### Independent streaming ASR for either A preset
 
-The recognizer can also run on its own. Keep the vision service running. In another terminal, install the `asr` extra above and start a CPU recognizer. Omit this command when the recognizer is already running.
+Install `python -m pip install -e ".[asr]"` in the Python environment used by the client. Start the desktop normally with `npm --prefix desktop start`. In **Settings → Voice input**, choose **Use local ASR** and save. The client prepares SenseVoice and Silero VAD on the CPU in the background at startup and when you save the selection. This also works in B Continuous. Testing before saving can start a temporary recognizer. Neither action opens the microphone.
+
+The shortcut selects `stream` at `http://127.0.0.1:17881` without a transcription key. Existing matching profiles work automatically. An explicit `OPENSKYDIVE_SHERPA_DIR` takes precedence. Otherwise the daemon checks the current profile's `models/sherpa-onnx` directory, then the user's `~/.openskydive/models/sherpa-onnx`. If files are missing, choose **Download models and start** to fetch SenseVoice from Hugging Face and Silero VAD from GitHub. The empty streaming test checks readiness without sending audio.
+
+Keep automatic submission off while checking recognition. Only the recognizer receives microphone audio. The selected model receives final text and screenshots. Review the draft before sending, especially for file names and short English commands. Switching to keyboard input or exiting the daemon releases its recognizer. A conflicting listener stays untouched. Check the service and key, then test again. Other addresses and keyed endpoints are managed separately.
+
+For the replay harness below or to share a recognizer between clients, run a standalone service **before** opening the desktop. The client reuses a compatible existing service and leaves it running on exit. A client-owned worker uses a private credential.
 
 ```shell
 python -m openskydive gateway --host 127.0.0.1 --port 17881 --stt-only --stt-backend sensevoice --preload
 ```
-
-In the HUD settings choose A, select Step or Direct and set the speech input to **Separate streaming ASR** (`stream`). Enter `http://127.0.0.1:17881`. Test the speech connection and keep automatic submission off. Only the recognizer receives microphone audio. The selected model receives the final text and screenshots. Review the draft before sending, especially for file names and short English commands. The same recognizer can serve B.
 
 To compare both A presets on the [ten spoken fixtures](#replay-the-virtual-tasks-with-speech), leave the local 4B service on port 30000. Use the synthesis command below once if the fixtures are missing. Skip the Omni service on a single 12 GB GPU.
 
@@ -166,6 +179,8 @@ Fully quit any existing client from the system tray. `npm --prefix desktop run s
 3. Place a non-sensitive test window on the primary monitor. The configured service receives real screenshots and may receive the active window title. The Windows control tree stays local. Ask for a marker on one visible, uniquely named button. Check the HUD for a Windows UI Automation match and compare the marker with the button. Reopen settings to inspect the last read status and count.
 4. To test model hints, reopen **Observation and execution**, check the screenshot destination and enable **Share control hints with the action model**. Save and repeat the same marker request. This separate option sends up to 48 filtered foreground control names, roles and centers on each action request. Names can reveal private information. Changing the destination or enabling vision-only clears consent. A gateway may forward the request. Leave sharing off to keep the table local.
 5. Use a disposable target for input tests. Choose **Strict** and leave native activation off to test pointer accuracy. The separate Windows activation option allows a verified A single click to use a supported control operation. An uncertain result stops the task. Check the actual application before retrying.
+
+Open the HUD history and compare the selected path, the first returned proposal and the client decision. An L0 shortcut has its own entry. A model can propose a click without a label. A request such as “Click the first result” uses a visual location. Quoting a visible name, as in `Click "Save"`, requests stricter name verification. Control hint sharing is optional for both.
 
 When a conflict occurs before dispatch, the client may request one fresh proposal. If it cannot verify a named click and steps remain, choose **Look again** to refresh the target, **Mark only** to show a location without clicking, or **Specify name** to enter a more precise name. Reject the action to end the named click request. A marker or a dispatch receipt alone cannot establish that an action worked.
 

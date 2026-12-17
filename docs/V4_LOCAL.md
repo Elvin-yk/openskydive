@@ -76,11 +76,14 @@ Set `OPENSKYDIVE_HOLO_ADAPTER` to the absolute path of the adapter directory
 in the **client** environment. Set `grounder_base_url` to `local://holo`,
 `grounder_model` to the absolute path of the base directory and
 `grounder_zoom_crop` to `false` to search the entire screen when the
-policy's initial coordinates can be far off. The default timeout with this
-adapter is 90 seconds including the first load. Override it with
-`OPENSKYDIVE_HOLO_TIMEOUT_S`. The original budget is 1,048,576 pixels. Set
-`OPENSKYDIVE_HOLO_MAX_PIXELS=2097152` to reproduce the larger budget. If refinement times out, the existing client
-can retain the original point. Review clicks during evaluation.
+policy's initial coordinates can be far off. The standalone in-process
+adapter allows 90 seconds including the first load. The real desktop daemon
+loads its worker separately with a 180-second startup deadline and an
+8-second query deadline. Override the latter with `OPENSKYDIVE_HOLO_TIMEOUT_S`.
+The default BF16 image budget is 1,048,576 pixels. Set
+`OPENSKYDIVE_HOLO_MAX_PIXELS=2097152` to reproduce the larger budget. When
+the locator is unavailable, the original point still needs the usual
+target and permission checks. Review clicks during evaluation.
 
 Holo requires CUDA bfloat16. A single consumer GPU may lack enough free
 memory for both models at once. In that case run the policy gateway on
@@ -104,12 +107,37 @@ or the extra inference does not improve localization.
 2. In the client, select `local://holo` and set `grounder_model` to a
    standalone safetensors checkpoint with any desired adapter already merged.
    Unset `OPENSKYDIVE_HOLO_ADAPTER`. Disable embedding offload and prefill graphs.
-3. Set `OPENSKYDIVE_HOLO_4BIT=1` in the client environment or the local
-   [desktop preferences](../desktop/README.md) and restart the real client.
-   This path requires bitsandbytes, uses bfloat16 compute and eager generation,
-   and defaults to 2,097,152 image pixels and a 90-second query timeout.
-   The daemon must finish loading Holo on CUDA before it reports readiness.
+3. In **Settings → Holo**, choose NF4 and automatic background startup.
+   Alternatively use Auto precision and `OPENSKYDIVE_HOLO_4BIT=1` in the
+   client environment or [desktop preferences](../desktop/README.md).
+   The worker requires bitsandbytes, uses bfloat16 compute and eager
+   generation, and defaults to 2,097,152 image pixels. Use the same Python
+   environment as the daemon. No separate locator server is required.
 
-For rollback, clear the grounder URL and model, remove the client NF4 flag
-and fully quit the client. Remove the wide decoder override before restarting
-the gateway and the client.
+Use `npm start` from `desktop`. A healthy daemon can still have a loading or
+failed locator. Check its state and memory in Settings before measuring.
+Auto starts NF4 in the background and loads BF16 on first use. On-demand
+or idle-evicted models start on a later localization request without
+holding the current action or queuing its pixels. Select **Load** before
+the first task to avoid an unrefined cold turn. Manual mode requires
+**Load** even after idle eviction. The idle timer accepts 0–1440 minutes
+with zero keeping the model resident. **Unload** releases memory and
+suspends automatic loading until a manual load, a change of model or
+loading mode, or daemon restart.
+
+An unexpected exit during automatic operation gets one delayed restart.
+Pending work is discarded. A second exit or a diagnosed model, memory,
+permission, dependency or protocol failure requires explicit action.
+Check the failed stage, OS error and process exit code in Settings.
+Resolve the reported issue before selecting **Load**. If system memory
+is low, check the available Windows commit limit as well as GPU memory.
+Manual loading disables automatic recovery.
+
+The expanded HUD shows readiness and completed lookups for this process.
+Settings also counts returned candidate points. A ready worker may have
+zero lookups after keyboard, launch or already bound control actions.
+In the optimized Flash route only a requested visual refinement uses Holo.
+A point is a candidate for validation and does not establish task success.
+
+For rollback, disable Holo and save. Remove the NF4 flag if using Auto.
+Remove the wide decoder override before restarting the gateway and client.

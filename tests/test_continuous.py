@@ -864,6 +864,8 @@ def test_continuous_hints_belong_to_requested_frames_and_retries_only(case):
             probe.hold.clear()
             result = await asyncio.wait_for(task, 6)
             controls.activate.assert_not_awaited()
+            trace = [e["data"] for e in result["events"] if e["type"] == "model_proposal"]
+            assert [d["planner"] for d in trace] == ([] if case == "cancel" else ["continuous"])
             if case == "cancel":
                 assert result["status"] == "stopped" and len(probe.goals) == 1
                 rt.execute.assert_not_awaited()
@@ -901,7 +903,7 @@ def test_continuous_target_confirmation_across_daemon_and_gateway(choice):
             if choice == "clarify":
                 ready = replace(ready, items=(replace(item, name="Notebook"),))
             controls.observe = AsyncMock(side_effect=[replace(ready, items=(), status="empty"), ready])
-            task = asyncio.create_task(engine.run_task("Click Notes"))
+            task = asyncio.create_task(engine.run_task('Click "Notes"'))
             await wait_until(lambda: engine.status()["confirmation"])
             payload = engine.status()["confirmation"]
             rid = payload["request_id"]

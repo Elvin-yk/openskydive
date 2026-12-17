@@ -45,6 +45,10 @@ class Runtime(ABC):
     async def execute(self, action: Action, *, cursor_speed: int = 1800, annotate_ttl_ms: int = 4000) -> ActionResult:
         ...
 
+    def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
+        """Is the destination hidden by the client's own controls?"""
+        return False
+
     def describe_point(self, x: int, y: int) -> str | None:
         """Return a human description of a sensitive target at (x, y), if known."""
         return None

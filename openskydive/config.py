@@ -47,7 +47,7 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "model": "deepseek-chat",
         "base_url": "https://api.deepseek.com/v1",
         "api_key_env": "DEEPSEEK_API_KEY",
-        "label": "DeepSeek (simulated realtime)",
+        "label": "DeepSeek",
     },
     "vllm": {
         "model": "holo-3.1-4b",
@@ -188,6 +188,18 @@ def _safe_bool(value: Any) -> bool:
     return bool(value)
 
 
+def flash_endpoint(url: str) -> bool:
+    return url.rstrip("/") in {
+        "https://api.deepseek.com", "https://api.deepseek.com/v1",
+        "https://api.deepseek.com/chat/completions", "https://api.deepseek.com/v1/chat/completions",
+    }
+
+
+def holo_pixel_limit(nf4: bool) -> int:
+    default = 2_097_152 if nf4 else 1_048_576
+    return max(65536, _safe_int(os.getenv("OPENSKYDIVE_HOLO_MAX_PIXELS") or default, default))
+
+
 def default_home() -> Path:
     env = os.environ.get("OPENSKYDIVE_HOME")
     home = Path(env).expanduser() if env else Path.home() / ".openskydive"
@@ -214,7 +226,8 @@ class Settings:
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
     codex_fast: bool = False  # Explicit opt-in to priority service.
-    openai_json_format: str = "pixel"  # pixel, normalized (0..1000 JSON), or norm1000 (0..999 schema)
+    openai_json_format: str = "pixel"  # pixel, normalized, norm1000 schema or opt-in Flash desktop
+    flash_thinking: str = "auto"  # auto, off, low. Only for the direct Flash desktop format.
     openai_hd_points: bool = False  # larger current frame only for single-target, normalized markers
     voice_lang: str = ""
     voice_input: str = "auto"  # Resolved independently from the policy by resolve_connection.
@@ -261,6 +274,9 @@ class Settings:
     grounder_zoom_crop: bool = True  # crop around coarse L2 coordinates before calling grounder
     grounder_offload_embeddings: bool = False  # local Holo graph only
     grounder_prefill_graph: bool = False  # optional Holo 0.8B language prefill
+    holo_precision: str = "auto"  # auto follows the existing NF4 environment flag
+    holo_load: str = "auto"  # background startup for NF4, on demand for BF16
+    holo_idle_minutes: int = 0  # 0 keeps the saved locator resident
     # Real-desktop L1 observation gate & anti-loop guard ----------------------
     ui_settle: bool = True  # wait for the screen to settle after an action before re-observing
     ui_settle_timeout_ms: int = 400  # cap settle wait; use last frame when it expires
@@ -287,6 +303,8 @@ class Settings:
         self.focus_guard_windows = str(self.focus_guard_windows or "").strip()
         self.openai_tool_calling = _safe_bool(self.openai_tool_calling)
         self.openai_json_format = str(self.openai_json_format or "").strip()
+        if self.flash_thinking not in ("auto", "off", "low"):
+            self.flash_thinking = "auto"
         self.openai_hd_points = self.openai_hd_points is True
         self.voice_lang = str(self.voice_lang or "").strip()
         # Keep invalid saved values visible. Resolving them must fail closed.
@@ -330,6 +348,11 @@ class Settings:
         self.grounder_zoom_crop = _safe_bool(self.grounder_zoom_crop)
         self.grounder_offload_embeddings = _safe_bool(self.grounder_offload_embeddings)
         self.grounder_prefill_graph = _safe_bool(self.grounder_prefill_graph)
+        if self.holo_precision not in ("auto", "nf4", "bf16"):
+            self.holo_precision = "auto"
+        if self.holo_load not in ("auto", "startup", "on_demand", "manual"):
+            self.holo_load = "auto"
+        self.holo_idle_minutes = max(0, min(1440, _safe_int(self.holo_idle_minutes, 0)))
         for attr in ("grounder_base_url", "grounder_model", "grounder_api_key", "grounder_api_key_env"):
             val = getattr(self, attr)
             setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))
@@ -366,6 +389,12 @@ class Settings:
         self._control_destination = destination
 
     @property
+    def holo_nf4(self) -> bool:
+        if self.holo_precision == "auto":
+            return os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"
+        return self.holo_precision == "nf4"
+
+    @property
     def controls_shared(self) -> bool:
         """Check again at the observation boundary, including one-run overrides."""
         return bool(self.share_controls is True and not self.vision_only and self._control_destination
@@ -379,6 +408,19 @@ class Settings:
     @property
     def direct_codex(self) -> bool:
         return self.provider == "codex" and not self.gateway_url
+
+    @property
+    def flash_desktop(self) -> bool:
+        return (not self.gateway_url and self.provider in {"openai", "deepseek"}
+                and not self.openai_tool_calling and self.openai_json_format == "flash")
+
+    def check_flash_route(self) -> None:
+        if not self.flash_desktop:
+            return
+        if self.effective_model != "deepseek-flash" or not flash_endpoint(self.effective_base_url):
+            raise ValueError("Flash desktop requires deepseek-flash at the official HTTPS endpoint.")
+        if self.tier_mode == "L1" or (self.tier_mode != "L3" and self.l2_base_url):
+            raise ValueError("Choose only the direct vision API for Flash desktop.")
 
     @property
     def effective_model(self) -> str:

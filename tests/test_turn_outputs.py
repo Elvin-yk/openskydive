@@ -21,6 +21,7 @@ from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gat
 from openskydive.gateway.stt import GatewaySTT
 from openskydive.gateway.sglang_realtime import _ANNOTATION_REGEX
 from openskydive.providers.base import PlanContext, ProviderError, build_system_prompt
+from openskydive.providers.codex import _output_schema
 from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_normalized, _desktop_tool, _normalized_schema
 from openskydive.store import Store
 
@@ -193,6 +194,22 @@ def test_structured_json_requires_one_complete_permitted_action(bad):
     ctx = PlanContext("Select the icon", 1, Image.new("RGB", (1280, 800)), (1280, 800), metadata={"vision_only": True})
     with pytest.raises(ProviderError):
         _decode_normalized(bad, ctx)
+
+
+@pytest.mark.parametrize("kind", ["click", "double_click", "right_click"])
+def test_structured_pointer_actions_can_omit_an_unknown_label(kind):
+    ctx = PlanContext("Open the result", 1, Image.new("RGB", (800, 600)), (800, 600))
+    action = {"type": kind, "x": 480, "y": 220}
+    for value in (action, {**action, "label": "Visible title"}):
+        decoded = json.loads(_decode_normalized(json.dumps({"action": value}), ctx))["action"]
+        assert decoded["type"] == kind and decoded.get("label") == value.get("label")
+        options = _output_schema(ctx)["properties"]["steps"]["items"]["anyOf"]
+        assert any(kind in v["properties"]["type"]["enum"] and set(v["required"]) == set(value) for v in options)
+    ctx.metadata["entry_stage"] = "taskbar"
+    with pytest.raises(ProviderError):
+        _decode_normalized(json.dumps({"action": action}), ctx)
+    options = _output_schema(ctx)["properties"]["steps"]["items"]["anyOf"]
+    assert all("label" in v["required"] for v in options if "click" in v["properties"]["type"]["enum"])
 
 
 def test_structured_json_read_only_schema_and_edges():

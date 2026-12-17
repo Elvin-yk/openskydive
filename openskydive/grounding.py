@@ -25,14 +25,19 @@ import logging
 import math
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from PIL import Image
 
 from .actions import Action
-from .ui_elements import GENERIC_LABELS as _GENERIC_LABELS
+from .config import holo_pixel_limit
+from .ui_elements import GENERIC_LABELS as _GENERIC_LABELS, taskbar_target
+
+if TYPE_CHECKING:
+    from .client.holo import HoloWorker
 
 logger = logging.getLogger("openskydive.grounding")
 
@@ -58,38 +63,87 @@ _QUOTED_LABEL = re.compile(
 )
 
 
-def single_click_target(task: str) -> str:
-    """Extract one named target from a short, unconditional click request."""
+def single_click_request(task: str) -> tuple[str, bool]:
+    """Return a single click description and whether the user required a literal label."""
+    task = task.strip()
+    # A standalone taskbar activation refers to an existing icon. Do not
+    # turn ordinary "open" commands or multi-step tasks into single clicks.
+    activate = re.fullmatch(
+        r"(?:(?:请|帮我|麻烦|好的?[，,]?\s*)\s*)*(?:点开|打开|切换到|切到)\s*(任务栏.{1,160}?)\s*[。！]?"
+        r"|(?:please\s+)?(?:open|switch to)\s+(.{1,160}?)\s*[.!]?"
+        r"|(?:请|帮我)?找到(任务栏.{1,160}?)[，,]?\s*然后(?:点开|点击|单击)(?:它)?[。！]?", task, re.I,
+    )
+    if activate:
+        button = activate[1] or activate[2] or activate[3]
+        if taskbar_target(button):
+            task = "Click " + button
     match = re.fullmatch(
         r"(?:(?:please\s+)?click\s+(?:on\s+)?|(?:请)?(?:帮我)?(?:点击|单击|点一下)\s*)(.{1,192}?)\s*[.。]?",
         task.strip(), re.IGNORECASE,
     )
     if not match:
-        return ""
+        return "", False
     target = match[1].strip()
     # Quoted menu names can contain punctuation or words such as "type".
     # Check the surrounding instruction independently for conflicting clauses.
     quotes = list(_QUOTED_LABEL.finditer(target))
     if len(quotes) > 1:
-        return ""
+        return "", False
     instruction = _QUOTED_LABEL.sub(" target ", target)
     if re.search(r"""["“”「」『』‘’]|(?<![A-Za-z])'""", instruction):
-        return ""
+        return "", False
+    if taskbar_target(target) and re.search(
+        r"\bto (?:search|find|type|visit|open|look|check)\b|.+(?:搜索|查询|访问|输入|键入|打开|查找|新建|播放|查看)",
+        taskbar_target(instruction), re.I,
+    ):
+        return "", False
     if re.search(
         r"[\r\n,，;；。!?！？&|<>]|\.\s|\b(?:and|or|then|before|after|when|if|unless|until|except|"
         r"instead|without|don't|not|twice|click|drag|press|type)\b|然后|并|接着|之后|接下来|如果|不要|"
+        r"\bto (?:open|start|visit|find|enter|type|search|download|play|view)\b|"
+        r"(?:链接|图标|按钮|菜单|页面|标签页|结果)(?:以便|来)?(?:打开|进入|切换|访问|输入|下载|搜索|查看)|"
+        r".+(?:以便|用来|之后|后再|后继续|后帮我|接着)|"
+        r".+(?:输入|键入|写入|填写)(?!法|框|栏|区|设备|模式|设置|源).+|"
+        r".+(?:进入|跳转到|访问|下载|播放|搜索)(?!结果|按钮|图标|框|栏|页|引擎|选项).+|"
         r"再|双击|右键|点击|单击|拖动|两次|或者|否则|\d+\s*(?:[x×]|\s)\s*\d+",
         instruction, re.IGNORECASE,
     ):
-        return ""
-    if quotes:
-        target = quotes[0][0][1:-1].strip()
+        return "", False
+    # A quoted reference can also describe a neighbor ("next to Save").
+    # Keep the whole description for the planner in that case.
+    literal = bool(taskbar_target(target))
+    if not literal and quotes:
+        before, after = target[:quotes[0].start()].strip(), target[quotes[0].end():].strip()
+        reference = re.search(r"\b(?:next to|beside|above|below|under|near|left of|right of|before|after)\s*$"
+                              r"|(?:旁边|附近|左侧|右侧|上方|下方)$", before, re.I)
+        if not reference and re.fullmatch(
+            r"(?:的?\s*(?:按钮|链接|菜单|图标|标签页)|button|tab|link|icon|item)?", after, re.I,
+        ):
+            target = quotes[0][0][1:-1].strip()
+            literal = True
+    elif not literal and (named := re.fullmatch(
+        r"(?:(?:the )?(?:button|tab|link|icon|item) (?:named|labelled|labeled) |名为|名称为|文字为)(.+)", target, re.I,
+    )):
+        target, literal = named[1].strip(), True
+    if literal and target:
+        return target, True
     name = normalize_target_name(target)
+    if not name and target.isprintable() and any(
+        ch.isalpha() or unicodedata.category(ch).startswith("S") for ch in target
+    ):
+        # A visible glyph can describe one click even when the text-only
+        # anchor normalizer has no searchable word for it.
+        return target, False
     if not name or name in _GENERIC_LABELS or name in {
         "here", "there", "it", "control", "center", "centre", "这里", "那里", "按钮", "图标", "它", "控件", "中心", "中间",
     }:
-        return ""
-    return "" if name.isdigit() else target
+        return "", False
+    return ("" if name.isdigit() else target), False
+
+
+def single_click_target(task: str) -> str:
+    """Return the visual description for a single click, if one was requested."""
+    return single_click_request(task)[0]
 
 
 def parse_norm1000_point(content: str) -> tuple[int, int] | None:
@@ -313,11 +367,11 @@ def _grounding_prompt(target: str) -> str:
     )
 
 
-def _default_timeout_s(base_url: str) -> float:
+def _default_timeout_s(base_url: str, *, nf4: bool, managed: bool) -> float:
     if base_url != "local://holo":
         return 8.0
     # A cold request may need to merge an adapter or quantize the checkpoint.
-    cold_load = os.getenv("OPENSKYDIVE_HOLO_ADAPTER", "").strip() or os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"
+    cold_load = not managed and (nf4 or os.getenv("OPENSKYDIVE_HOLO_ADAPTER", "").strip())
     default = 90.0 if cold_load else 8.0
     value = os.getenv("OPENSKYDIVE_HOLO_TIMEOUT_S", "").strip()
     if value:
@@ -345,6 +399,8 @@ class GroundingRefiner:
         offload_embeddings: bool = False,
         prefill_graph: bool = False,
         holo_max_pixels: int | None = None,
+        holo_worker: HoloWorker | None = None,
+        holo_nf4: bool | None = None,
         timeout_s: float | None = None,
     ) -> None:
         self.anchor_enabled = bool(anchor_enabled)
@@ -354,13 +410,15 @@ class GroundingRefiner:
         self.zoom_crop = bool(zoom_crop)
         self.offload_embeddings = bool(offload_embeddings)
         self.prefill_graph = bool(prefill_graph)
-        self.holo_4bit = self.base_url == "local://holo" and os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"
+        self.holo_worker = holo_worker
+        self.holo_4bit = self.base_url == "local://holo" and (
+            os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1" if holo_nf4 is None else holo_nf4
+        )
         if holo_max_pixels is None:
-            value = os.getenv("OPENSKYDIVE_HOLO_MAX_PIXELS") if self.base_url == "local://holo" else None
-            holo_max_pixels = int(value or (2_097_152 if self.holo_4bit else 1_048_576))
+            holo_max_pixels = holo_pixel_limit(self.holo_4bit) if self.base_url == "local://holo" else 1_048_576
         self.holo_max_pixels = max(65536, int(holo_max_pixels))
         if timeout_s is None:
-            timeout_s = _default_timeout_s(self.base_url)
+            timeout_s = _default_timeout_s(self.base_url, nf4=self.holo_4bit, managed=holo_worker is not None)
         self.timeout_s = max(1.0, float(timeout_s))
         self._session: aiohttp.ClientSession | None = None
         self._holo: Any = None
@@ -400,12 +458,12 @@ class GroundingRefiner:
             return RefinementResult(action=action)
         target = self._target_label_for(action)
         from_task = False
-        task_target = single_click_target(first_click_task) if (
+        task_target, literal = single_click_request(first_click_task) if (
             first_click_task and self.base_url == "local://holo" and action.type == "click"
-        ) else ""
-        if task_target:
-            # Explicit "click <target>" instructions are more reliable than a
-            # small policy's generated label, which can drift on cluttered real desktops.
+        ) else ("", False)
+        if task_target and (literal or not target):
+            # A user-named label is authoritative. A free description can
+            # supply missing context without overwriting the visual evidence.
             target = task_target
             from_task = True
         if not target:
@@ -458,6 +516,8 @@ class GroundingRefiner:
 
         # 2) Optional high-res zoom-in visual grounder (e.g. Ollama qwen3-vl:2b-instruct).
         if not self.has_visual_grounder or screen is None:
+            return RefinementResult(action=action)
+        if self.base_url == "local://holo" and self.holo_worker and not self.holo_worker.available():
             return RefinementResult(action=action)
 
         img_w, img_h = screen.size
@@ -516,11 +576,13 @@ class GroundingRefiner:
         return self._holo
 
     def preload(self) -> None:
-        if self.holo_4bit and self.model:
+        if self.holo_4bit and self.model and self.holo_worker is None:
             self._local_holo().preload()
 
     async def _query_grounder(self, img: Image.Image, target: str) -> tuple[int, int] | None:
         if self.base_url == "local://holo":
+            if self.holo_worker is not None:
+                return await self.holo_worker.locate(img, target)
             try:
                 return await asyncio.wait_for(
                     asyncio.to_thread(self._local_holo().locate, img, target), timeout=self.timeout_s

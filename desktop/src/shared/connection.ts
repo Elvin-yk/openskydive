@@ -93,6 +93,7 @@ export function resolveRecordedInput(settings: VoiceSettings | null, backend?: s
 export function connectionDraft(s: ClientSettings) {
   const profile = profileOf(s);
   const native = architectureFor(profile) === "B";
+  const holoEnabled = s.grounder_base_url?.replace(/\/+$/, "") === "local://holo";
   return {
     profile,
     provider: s.gateway_url ? "" : s.provider,
@@ -101,7 +102,14 @@ export function connectionDraft(s: ClientSettings) {
     baseUrl: s.effective_base_url || s.base_url || "",
     apiKey: "",
     output: s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel",
+    flashThinking: s.flash_thinking || "auto",
     hdPoints: s.openai_hd_points === true,
+    holoEnabled,
+    holoPath: holoEnabled || !s.grounder_base_url ? s.grounder_model || "" : "",
+    holoPrecision: s.holo_precision || "auto",
+    holoLoad: s.holo_load || "auto",
+    holoIdle: String(s.holo_idle_minutes ?? 0),
+    holoZoom: s.grounder_zoom_crop !== false,
     tier: s.tier_mode || "auto",
     monitor: s.monitor !== "off",
     gateway: { url: !native && s.gateway_url ? s.gateway_url : LOCAL_GATEWAY, token: "" },
@@ -109,6 +117,7 @@ export function connectionDraft(s: ClientSettings) {
     voice: s.voice_input ?? "auto",
     sttUrl: s.stt_base_url || "",
     sttKey: "",
+    clearSttKey: false,
     sttModel: s.stt_model || s.effective_stt_model || "whisper-1",
     language: s.voice_lang || "",
     autoSend: s.voice_auto_send !== false,
@@ -151,9 +160,51 @@ export function canShareControls(d: ConnectionDraft, saved: ClientSettings) {
     (!saved.l2_base_url || d.tier === prior.tier);
 }
 
+export function isFlashEndpoint(d: ConnectionDraft) {
+  return d.profile === null && ["openai", "deepseek"].includes(d.provider) &&
+    /^https:\/\/api\.deepseek\.com(?:\/v1)?(?:\/chat\/completions)?\/*$/.test(d.baseUrl.trim());
+}
+
 export function editConnection(d: ConnectionDraft, fields: Partial<ConnectionDraft>, saved: ClientSettings) {
   const next = { ...d, ...fields };
+  if ("sttUrl" in fields && !fields.clearSttKey) next.clearSttKey = false;
+  if (fields.output === "flash") next.tier = "L3";
+  if (next.output === "flash" && next.profile === null &&
+      (!isFlashEndpoint(next) || next.model.trim() !== "deepseek-flash")) next.output = "normalized";
   return next.shareControls && !canShareControls(next, saved) ? { ...next, shareControls: false } : next;
+}
+
+export function savedSpeechKey(d: ConnectionDraft, saved: ClientSettings) {
+  return !!saved.has_stt_api_key &&
+    saved.stt_base_url?.replace(/\/+$/, "") === d.sttUrl.trim().replace(/\/+$/, "");
+}
+
+export function usesLocalAsr(d: ConnectionDraft, saved: ClientSettings) {
+  return draftVoice(d, saved) === "stream" && d.sttUrl.trim().replace(/\/+$/, "") === LOCAL_ASR &&
+    !d.sttKey.trim() && (d.clearSttKey || !savedSpeechKey(d, saved));
+}
+
+/** Use one destination and the same masked-key behavior for a probe and a save. */
+export function speechEndpoint(d: ConnectionDraft, saved: ClientSettings) {
+  return {
+    stt_base_url: d.sttUrl.trim(),
+    ...(d.sttKey.trim() && { stt_api_key: d.sttKey.trim() }),
+    ...(d.clearSttKey && savedSpeechKey(d, saved) && usesLocalAsr(d, saved) && { clear_stt_api_key: true }),
+  };
+}
+
+export function localAsrError(reason: string): string {
+  const messages: Record<string, string> = {
+    starting: "本机 ASR 正在启动，请稍后重试。",
+    dependencies: '请在客户端的 Python 环境中运行 python -m pip install -e ".[asr]"，然后重新测试。',
+    models: "缺少本机语音模型。保存本机设置后可下载并启动。",
+    download: "语音模型下载失败，请检查网络或手动准备 SenseVoice 和 Silero VAD。",
+    port: "本机 17881 端口已被占用，未找到可用的免密流式 ASR。请检查服务或密钥。",
+    timeout: "本机 ASR 启动超时，请检查服务后重试。",
+    process: "本机 ASR 进程已退出。请点击「测试流式转写」重试。",
+    model: "语音模型加载失败，请检查 SenseVoice 和 Silero VAD 文件。",
+  };
+  return messages[reason] || "本机 ASR 暂时不可用，请在设置中重新测试。";
 }
 
 export function draftVoice(draft: ConnectionDraft, saved: ClientSettings): VoiceRoute {
@@ -164,7 +215,7 @@ export function draftVoice(draft: ConnectionDraft, saved: ClientSettings): Voice
     gateway_profile: draft.profile || "auto",
     provider: draft.provider,
     stt_base_url: draft.sttUrl,
-    has_stt_api_key: !!(draft.sttKey || (saved.has_stt_api_key && saved.stt_base_url === draft.sttUrl.trim())),
+    has_stt_api_key: !!draft.sttKey || savedSpeechKey(draft, saved),
   });
 }
 
@@ -200,6 +251,22 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
     record_trajectory: d.record,
     vision_only: d.visionOnly,
   };
+  if (saved.holo_supported && !codex) {
+    if (d.holoEnabled) {
+      if (!d.holoPath.trim() || /:\/\/|^(?:\\\\|\/\/)/.test(d.holoPath.trim())) {
+        throw new Error("请填写本机 Holo 模型目录。");
+      }
+      if (!/^\d+$/.test(d.holoIdle) || Number(d.holoIdle) > 1440) {
+        throw new Error("Holo 空闲时间应为 0 到 1440 之间的整分钟数。");
+      }
+      Object.assign(patch, {
+        grounder_base_url: "local://holo", grounder_model: d.holoPath.trim(), grounder_zoom_crop: d.holoZoom,
+        holo_precision: d.holoPrecision, holo_load: d.holoLoad, holo_idle_minutes: Number(d.holoIdle),
+      });
+    } else if (connectionDraft(saved).holoEnabled) {
+      patch.grounder_base_url = "";
+    }
+  }
   if (useGateway && gw.token.trim()) patch.gateway_token = gw.token.trim();
   if (d.profile === "continuous") patch.temporal_context = d.previousFrame;
   if (saved.windows_uia) {
@@ -234,7 +301,14 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
       if (["openai", "deepseek"].includes(d.provider)) {
         patch.openai_tool_calling = d.output === "tools";
         patch.openai_json_format = d.output === "tools" ? "pixel" : d.output;
-        patch.openai_hd_points = d.output !== "pixel" && d.hdPoints;
+        patch.openai_hd_points = d.output !== "pixel" && d.output !== "flash" && d.hdPoints;
+        if (d.output === "flash") {
+          if (!isFlashEndpoint(d) || d.model.trim() !== "deepseek-flash") {
+            throw new Error("Flash 电脑操作需要 DeepSeek 官方 HTTPS 地址和 deepseek-flash 模型。");
+          }
+          patch.tier_mode = "L3";
+          patch.flash_thinking = d.flashThinking;
+        }
       }
     }
   }
@@ -247,8 +321,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
   patch.voice_input = !useGateway && !d.provider ? input : d.voice;
   if (input === "whisper" || input === "stream") {
     if (!d.sttUrl.trim()) throw new Error("请填写独立转写服务的地址。");
-    patch.stt_base_url = d.sttUrl.trim();
-    if (d.sttKey.trim()) patch.stt_api_key = d.sttKey.trim();
+    Object.assign(patch, speechEndpoint(d, saved));
   }
   if (input === "whisper" || input === "shared") {
     if (!d.sttModel.trim()) throw new Error("请填写转写模型。");

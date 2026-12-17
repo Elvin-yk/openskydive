@@ -162,9 +162,8 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert _clean_transcript("H.") == ""
     assert _clean_transcript("The.") == ""
     assert _clean_transcript("你你你你你。") == ""
-    assert _clean_transcript("打开fif。") == "打开Firefox。"
-    assert _clean_transcript("打开 fire force。") == "打开 Firefox。"
-    assert _clean_transcript("打开 file source.") == "打开 Firefox."
+    assert _clean_transcript("上上上。") == "上上上。"
+    assert _clean_transcript("停停停！") == "停停停！"
     assert _clean_transcript("  打开   Chrome  ") == "打开 Chrome"
 
     router = LocalCommandRouter()
@@ -172,19 +171,25 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert m1 and m1[0].action.type == "open_app" and m1[0].action.text == "firefox"
     m2 = router.match("点开微信。", screen_size=(3840, 2160), runtime_mode="real")
     assert m2 and m2[0].action.type == "open_app" and m2[0].action.text == "wechat"
-    assert _clean_transcript("打开filef。") == "打开Firefox。"
-    assert _clean_transcript("在fire force上玩2048游戏。") == "在Firefox上玩2048游戏。"
-    assert _clean_transcript("firerefox.") == "Firefox."
+    for phrase in ("打开fif。", "打开filef。", "打开 fire force。", "打开 file source.", "open fire fox"):
+        assert _clean_transcript(phrase) == phrase
+        local = router.match(phrase, runtime_mode="real", spoken=True)
+        assert local and local[0].action.type == "open_app" and local[0].action.text == "firefox"
+        assert router.match(phrase, runtime_mode="real") is None
+    for phrase in ("在fire force上玩2048游戏。", "firerefox.", "搜索 fire force", "输入“请下来  we chat”",
+                   'type "we chat  and sub lime"', "输入打开fif。", "点击任务栏里的filef。"):
+        assert _clean_transcript(phrase) == phrase
+        assert not (plans := router.match(phrase, spoken=True)) or plans[0].action.type != "open_app"
     m3 = router.match("好，打开Firefox。", screen_size=(3840, 2160), runtime_mode="real")
     assert m3 and m3[0].action.type == "open_app" and m3[0].action.text == "firefox"
     m4 = router.match("点开任务栏里的微信。", screen_size=(3840, 2160), runtime_mode="real")
-    assert m4 and m4[0].action.type == "open_app" and m4[0].action.text == "wechat"
+    assert m4 is None  # The requested taskbar icon is not a generic launch.
     m5 = router.match("上。", screen_size=(3840, 2160), runtime_mode="real")
     assert m5 and [p.action.keys for p in m5[:-1]] == ["up"] and m5[-1].action.type == "done"
     m6 = router.match("按方向键上下上下。", screen_size=(3840, 2160), runtime_mode="real")
     assert m6 and [p.action.keys for p in m6[:-1]] == ["up", "down", "up", "down"]
     m7 = router.match("好，开始玩这个游戏呃，我说方向键上下上下。", screen_size=(3840, 2160), runtime_mode="real")
-    assert m7 and [p.action.keys for p in m7[:-1]] == ["up", "down", "up", "down"]
+    assert m7 is None  # Starting the game needs an observation before the first key.
     m8 = router.match("up down left right", screen_size=(3840, 2160), runtime_mode="real")
     assert m8 and [p.action.keys for p in m8[:-1]] == ["up", "down", "left", "right"]
     m9 = router.match("啊，我指挥你玩吧，左右左右。", screen_size=(3840, 2160), runtime_mode="real")

@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from io import BytesIO
-from typing import Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from PIL import Image
 
@@ -21,6 +21,9 @@ from ..actions import (
 )
 from ..control_hints import control_context
 from ..json_stream import JsonObjectStream
+
+if TYPE_CHECKING:
+    from .flash import FlashTurn
 
 # Usage can arrive in a final event after the model has emitted a terminal action.
 USAGE_DRAIN_TIMEOUT_S = 0.25
@@ -42,6 +45,8 @@ class NormalizedEnvelopeError(ProviderError):
         reason: f"Invalid normalized action envelope ({reason})."
         for reason in ("batch", "non_object", "duplicate_field", "syntax", "missing_action", "extra_fields", "premature_done")
     }
+    diagnostics["mixed_tool_output"] = "Ambiguous desktop tool response. Return only one desktop call."
+    diagnostics["truncated"] = "Flash desktop response reached its generation limit."
 
     def __init__(self, reason: str) -> None:
         super().__init__(self.diagnostics[reason])
@@ -98,6 +103,7 @@ class PlanContext:
     response_frame_size: tuple[int, int] | None = None
     coordinate_source: str = ""
     request_frame_size: tuple[int, int] | None = None
+    flash: FlashTurn | None = field(default=None, repr=False)
 
     @property
     def vision_only(self) -> bool:
@@ -182,9 +188,9 @@ When the next two actions are deterministic you may instead emit a batched actio
 {"thought": "<short private reasoning>", "message": "", "actions": [{...}, {...}]}"""
 _ACTIONS = """\
 Action objects (screen pixel coordinates, origin top-left):
-- {"type":"click","x":int,"y":int,"label":"<exact visible name>"}
-- {"type":"double_click","x":int,"y":int,"label":"..."}
-- {"type":"right_click","x":int,"y":int,"label":"..."}
+- {"type":"click","x":int,"y":int}
+- {"type":"double_click","x":int,"y":int}
+- {"type":"right_click","x":int,"y":int}
 - {"type":"move","x":int,"y":int}
 - {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
 - {"type":"scroll","x":int,"y":int,"amount":int}   (positive scrolls down, negative up)
@@ -198,7 +204,7 @@ Action objects (screen pixel coordinates, origin top-left):
 Rules:
 """
 _SAFETY_INSTRUCTIONS = """\
-- Copy the exact visible target name into "label" on clicks and drags. Use the target's center.
+- Aim at the target's center. The "label" on clicks and drags is optional unless explicitly required. Never guess a name.
 - For a single target, annotate its center with a circle, x, y and the exact visible name in "text". Omit to_x and to_y.
 - Prefer keyboard shortcuts when they are reliable; verify the effect from the next screenshot.
 - A safety layer reviews sensitive actions (send, delete, pay, system changes). If the user denies an action, do not repeat it; ask or stop.

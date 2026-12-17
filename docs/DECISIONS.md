@@ -123,6 +123,8 @@ The initial design used revision `b19c86d` as its reference. Consult the [route 
 
 ## D017 — 2026-12-16 — Make the coordinate contract explicit on every direct turn
 
+Extended by [D063](#d063--2026-12-17--add-an-opt-in-flash-desktop-turn).
+
 **Accepted.** A 4K desktop can produce a resized JPEG. A normalized tool response was rounded through the smaller image. JSON returned as tool message content could instead be interpreted as pixels. Those mistakes have different magnitudes. An action receipt alone cannot identify what the model meant.
 
 - Keep pixel JSON, tools, and the existing 0–999 JSON Schema option. Add an explicit JSON object option for endpoints supporting [JSON output](https://api-docs.deepseek.com/guides/json_mode/) without JSON Schema. This option and tool calls use inclusive 0–1000 model coordinates. Convert them directly to the consumer's pixel frame. Never guess units from magnitudes. Reject malformed normalized positions. Keep actions.v2 unchanged.
@@ -139,6 +141,8 @@ Extended by [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-
 - The Windows capture and execution target remains the physical primary monitor. Never treat a secondary display as the primary. Refresh dimensions after display changes. Test DPI, duplicate labels, changed targets, missing providers, and cancellation. For rollback disable native activation first, then switch off control assistance. Existing clients can continue to use the same action protocol.
 
 ## D019 — 2026-12-16 — Resolve Windows taskbar targets independently of the foreground
+
+See [D067](#d067--2026-12-17--keep-the-requested-surface-and-action) for localized names and single-click scope.
 
 See [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-consent) for the separate foreground option. Taskbar lookup remains local.
 
@@ -240,6 +244,7 @@ See [D061](#d061--2026-12-17--bind-unique-hits-and-recover-before-dispatch) for 
 - Measure speech boundaries in samples. Let Silero and trailing silence govern finalization while the recognizer supplies partial text. Reject truncation and malformed PCM. A partial result can update a caption or stop a task. It cannot authorize ordinary input.
 - Add explicit independent OpenSkydive streaming recognition using the existing transcription URL and its own key. Support an ASR-only gateway without a planner. During recognition only the chosen ASR service receives PCM. The planner receives the final instruction. Keep file transcription and existing gateway settings available. Do not retry a failed stream against a different recipient.
 - Running a separate service costs CPU and another connection. Check split packets, pauses, failure, reset, cancellation and credential isolation. Restore the previous voice selection and stop the local service to roll back. Existing defaults stay unchanged.
+- [D064](#d064--2026-12-17--start-the-local-streaming-recognizer-with-the-client) adds lifecycle management at the desktop's keyless loopback address.
 
 ## D033 — 2026-12-17 — Negotiate continuous perception separately from execution
 
@@ -337,6 +342,8 @@ Extended by [D057](#d057--2026-12-17--keep-detail-in-local-step-requests-and-bou
 
 ## D045 — 2026-12-17 — Narrow text dispatch after speech recognition
 
+See [D073](#d073--2026-12-17--preserve-spoken-tasks-and-literal-payloads) for transcript handling.
+
 **Accepted.** In a virtual A run with independent ASR, the recognizer omitted the separator after a Mandarin dictation verb and added a full stop. The first insertion left out that punctuation. The client then accepted four more writes. In another trial a truncated spoken launch request was followed by a proposal to type an unrelated filename.
 
 - Recognize a single Mandarin entry after a direct verb or a named destination even without a colon. Keep explicit sequences outside this restriction. After dispatch, an entry matching apart from sentence punctuation or case can also lock further input. This comparison can only narrow the task. Never rewrite a transcript, infer missing words, authorize a mismatched editor destination, change a proposed text or claim verification from the comparison.
@@ -352,6 +359,8 @@ Extended by [D057](#d057--2026-12-17--keep-detail-in-local-step-requests-and-bou
 - Test early termination, exact-limit replies, multiline commands and malformed actions offline. Check the real worker with the failed replays. Switch to the Step gateway or Guide when reviewing a regression. Do not re-enable truncated writes.
 
 ## D047 — 2026-12-17 — Serve the Holo visual policy through local vLLM
+
+See [D072](#d072--2026-12-17--make-command-routing-observable) for the scope of the named launch comparison.
 
 **Opt-in experiment.** The existing vLLM L2 client sends prompts per turn and can attach audio. The Holo 3.1 4B grounding adapter expects an image and a target label. It has no audio encoder. The existing local visual worker and the same ten virtual tasks provide a baseline. Test whether preparing the image on vLLM before the ASR final reduces time to a correct marker at 1080p.
 
@@ -413,6 +422,8 @@ Extended by [D056](#d056--2026-12-17--remember-window-visibility-for-local-deskt
 
 ## D054 — 2026-12-17 — Disambiguate foreground windows and location questions
 
+Extended by [D068](#d068--2026-12-17--exclude-the-visible-desktop-controller-from-observations) for the input focus guard.
+
 Partially superseded by D055 for local read-only tasks.
 
 **Accepted.** Three typed Guide requests stopped before observation. The continuous capture guard treated any title containing the project name as settings. Ordinary Explorer and browser windows matched. A second issue appeared when replaying the task text. Holo only attempted grounding for explicit marker commands and could ask for clarification on a single location question.
@@ -429,6 +440,8 @@ Partially superseded by D055 for local read-only tasks.
 - A loopback address identifies the first recipient only. Check the configured inference service before sharing private screens. Exercise both policies, genuine input tasks, configuration windows, remote destinations and a foreground change during capture. No new setting or protocol change is required. Restore D054's foreground check to roll back.
 
 ## D056 — 2026-12-17 — Remember window visibility for local desktop development
+
+See [D068](#d068--2026-12-17--exclude-the-visible-desktop-controller-from-observations) for visible Windows HUD isolation.
 
 Extended by [D059](#d059--2026-12-17--allow-two-resident-nf4-models-on-one-gpu) for explicit local Holo loading preferences.
 
@@ -450,6 +463,10 @@ Extended by [D059](#d059--2026-12-17--allow-two-resident-nf4-models-on-one-gpu) 
 
 ## D058 — 2026-12-17 — Bind a single named click to the user's target
 
+[D071](#d071--2026-12-17--separate-click-location-from-control-names) distinguishes a literal name from a visual description.
+
+Extended by [D067](#d067--2026-12-17--keep-the-requested-surface-and-action) for explicit taskbar clicks.
+
 Extended by [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-consent) and [D061](#d061--2026-12-17--bind-unique-hits-and-recover-before-dispatch).
 
 **Accepted.** A Compact policy often supplies only coordinates and a generic label. Windows control lookup previously matched the generated label, even when the user explicitly named one button. Pixel changes alone cannot prove that a click reached the requested control.
@@ -460,6 +477,8 @@ Extended by [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-
 
 ## D059 — 2026-12-17 — Allow two resident NF4 models on one GPU
 
+[D062](#d062--2026-12-17--isolate-local-holo-in-the-desktop-daemon) supersedes the blocking desktop startup rule.
+
 **Local opt-in experiment.** A 12 GiB Windows GPU could hold the v4 Full Clean adapter and a merged Holo 4B locator in separate processes when both used NF4 for eligible linear layers. A short run on three synthetic 1080p forms left as little as 829 MiB free. This establishes feasibility for that workload only. The default wide Omni decoder and an unquantized Holo model exceed the same budget.
 
 - Respect an explicit wide decoder override in the Windows gateway launcher. Enable NF4 Holo only for an explicitly configured local locator. Load the exported checkpoint directly with bitsandbytes and eager generation. Reject a second adapter and incompatible graph options. Keep the ordinary BF16 loader and the existing controller, capture rules, task scope and permissions.
@@ -467,6 +486,8 @@ Extended by [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-
 - Check fresh startup, synthetic imagery, low memory and failure behavior. A shared GPU can slow down both models. Clear the grounder URL and NF4 preference together, quit the client and restore the wide Omni setting before restarting the original service to roll back.
 
 ## D060 — 2026-12-17 — Share bounded foreground control hints by consent
+
+Extended by [D063](#d063--2026-12-17--add-an-opt-in-flash-desktop-turn).
 
 **Opt-in experiment.** The foreground reader supplied local checks after inference. A screenshot-only policy could propose the wrong button, and separate adapters interpreted legacy element metadata differently. Compare identical tasks with and without hints, measuring wrong targets, missing hints, token cost and latency. Disable sharing if privacy checks fail or the added cost provides no useful improvement.
 
@@ -477,11 +498,120 @@ Extended by [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-
 
 ## D061 — 2026-12-17 — Bind unique hits and recover before dispatch
 
+Updated by [D071](#d071--2026-12-17--separate-click-location-from-control-names) for coordinate proposals with a model label.
+
+See [D067](#d067--2026-12-17--keep-the-requested-surface-and-action) for recovery after a user revision.
+
+See [D070](#d070--2026-12-17--recognize-display-formatting-at-a-unique-hit) for presentation differences at a unique foreground hit.
+
 **Accepted.** Coordinate-only proposals and generic labels could miss control identity checks. A transient ambiguity or a changed control could end the session before the model saw a fresh observation. Blindly retrying a dispatched input risks duplicate effects.
 
 - For an ordinary click use one unambiguous enabled foreground hit on a complete snapshot when a useful model label is absent. Retain the explicit user name, taskbar, editor, distance, policy, takeover, confirmation and identity checks. Keep native activation opt-in and limited to eligible A clicks. No label, hint or hit authorizes input.
 - Allow one automatic new proposal per task for a recoverable pre-dispatch conflict on the same foreground. Report a bounded reason, discard the old proposal, acquire a fresh observation, charge the normal budget and recheck every permission. No retry for user denial, a different destination, uncertain effects or a dispatched input. Preserve the independent, stricter editor and direction rules.
 - For an unverified named click, let the user request a fresh look, a read-only marker or clarification instead of approving. Invalidate superseded approvals. Test Direct, Step and Continuous with fake controls, stale replies, ambiguity, cancellation and failed receipts. Disable local control assistance to roll back hit binding and control recovery. Disable sharing separately to withhold hints.
+
+## D062 — 2026-12-17 — Isolate local Holo in the desktop daemon
+
+**Accepted for the optional real desktop locator.** The NF4 preload in D059 delayed daemon health and HUD creation. A CUDA failure at startup could prevent use of unrelated models and local controls. Keep the selected checkpoint on this machine and use a child of the daemon. A separate HTTP server would add a listening socket and another credential and lifecycle to manage.
+
+- Use private pipes and one bounded request for the current target and its image. The child can return a point or no result. It cannot capture, execute input, select a provider or bypass the controller. No GPU package is required by the daemon. Reap the child on shutdown or a change of model. End it on loss of the parent.
+- Start the saved local NF4 configuration in the background. Retain on-demand loading for legacy full precision. While unavailable, keep the original proposal subject to all existing checks. Report load stage, capacity, allocator usage and failures without images, labels or secrets. Manual unload stays in effect until reload or restart. Optional idle eviction allows a later request to wake the worker. Loading never requires a real screen.
+- Test crash, cancellation, stale settings, idle release and shutdown during loading. Measure the extra image copy and cold and warm behavior with synthetic inputs. Keep CLI and library compatibility. Unset the local grounder to disable it or revert the daemon and desktop together for the earlier lifecycle.
+- [D066](#d066--2026-12-17--recover-one-lost-holo-process) refines recovery for unexpected child exit.
+
+## D063 — 2026-12-17 — Add an opt-in Flash desktop turn
+
+See [D069](#d069--2026-12-17--give-flash-bounded-action-feedback) for feedback and format recovery.
+
+**Experiment on A Direct.** Encoding a synthetic 24-pixel target on a 3840×2160 desktop produced an 8-pixel target with the normalized JSON baseline and 9 pixels with tools. A native 1280×720 crop retained 24 pixels. These are image dimensions only. The [Flash release](https://api-docs.deepseek.com/updates/) reports task results on an offline subset. It does not establish real desktop accuracy here.
+
+- Explicitly select the official Flash model and optimized JSON output. Keep other outputs and the gateway unchanged. Use one short action per observation. Use a fresh stateless request for optional low-effort thinking on difficult decisions. Keep tool history and private reasoning out of this route. No extra planning call, tool batch or new wire action.
+- Use current window or local region images when justified, preserving full-screen context for uncertain areas. Clip and project the same observation's permitted hints with the image. Optional numbers refer only to that frame and require both sharing consent and local control checks. Resolve a number locally before policy and revalidate before dispatch. Keep native handles and the table out of history. Pure vision has no window, tree or control hints. Reject stale or invalid mappings.
+- Retain local target binding. Reserve optional Holo work for uncertain visual points. Track target choice, pre-dispatch rejection, execution and post-action evidence separately. Pixel changes do not prove task completion. Never replay uncertain input. A decision to use stronger reasoning can cost latency and tokens. Cropping can hide context. Keep the full desktop and ordinary normalized JSON as the rollback.
+- Compare normalized JSON, the official desktop client, optimized Flash and optimized Flash with Holo under the same conditions. Measure first correct effect and completion, p50/p95, timeouts and error classes. Require no loss of accuracy or safety and a 20% reduction in p95 versus the external client before considering promotion. Live paid tests, recordings and real input need separate authorization.
+
+## D064 — 2026-12-17 — Start the local streaming recognizer with the client
+
+**Accepted.** The local ASR shortcut filled in an address, but a clean start still required a second terminal. A separate client profile also hid already installed weights. Keep the independent streaming transport in D032. A dedicated CPU child isolates native failures and frees the model on exit at the cost of a process and a short cold start.
+
+- Apply to an active independent stream at `http://127.0.0.1:17881` with no saved recognition key, including existing profiles. Reuse a compatible listener and leave it running. When the port is free, start a private SenseVoice and Silero speech-only child in the daemon's Python environment. A successful empty 16 kHz handshake establishes readiness. Never take over a conflicting port, follow redirects, start a microphone or retry on another service.
+- Load in the background after save and on startup. Editing a draft has no effect. Explicit tests may temporarily start a recognizer. Prefer the configured model directory, then a complete user cache when a profile has its own home. Missing weights require a separate download action. Keep credentials out of the child and its ephemeral access key out of saved settings.
+- Verify cold and concurrent startup, save and reload, cancellation, failure and recovery, release on route change and parent exit, and independent speech in A and B. Roll back by disabling speech, selecting another endpoint or starting a standalone recognizer before the client. No new persisted setting or wire action is required.
+
+## D065 — 2026-12-17 — Isolate accompanying prose on Flash desktop tool calls
+
+**Accepted for the official DeepSeek Flash tool route.** Three requests in one desktop trial ended at the mixed text and tool check. The previous adapter rejected the envelope before validating the tool. Switching all users to the experimental JSON route would change output and model context. Sending a second request for every preamble would add latency.
+
+- Prompt for one tool call without narration. On a complete response explicitly finished as a tool call, accept only one fully validated desktop call. Discard short accompanying prose before it can reach the user, history or parser. Never treat it as a second action, success, permission or execution feedback. Keep refusals, truncated responses, batches, ambiguous IDs, out-of-range arguments and restricted actions blocked.
+- For competing structured text or an ambiguous finish, discard the entire proposal. Reuse the bounded pre-dispatch format recovery with a fresh observation where permitted. Never replay a partial or dispatched action. Preserve the strict mixed-response rule elsewhere and retain the separate opt-in Flash JSON path from D063.
+- Exercise streamed and buffered replies, cancellation, invalid calls, history, corrections and the single retry bound. No new setting, destination or protocol field is required. Revert the adapter exception to restore strict rejection.
+
+## D066 — 2026-12-17 — Recover one lost Holo process
+
+**Accepted for the optional desktop worker.** An unavailable locator exposed no failure stage after the child exited. The same local weights initialized both in isolation and alongside local ASR. An unconditional restart loop risks repeated GPU allocation and repeated inference on stale observations.
+
+- Permit one delayed cold restart after an unexpected pipe loss or child exit in an automatically managed lifetime. Release the first process before starting the second. Resolve any outstanding request without a point. Never replay an image or user action. A second exit, explicit unload, manual loading, memory pressure, dependency problems, malformed replies and invalid model settings cannot trigger a restart.
+- Expose coarse stages, process and OS result codes, current precision and completed localization counts to the local client. Keep all image data, labels, paths, credentials and tracebacks out of diagnostics. Distinguish a loaded model from an actual lookup. Local readiness does not prove correct action selection.
+- Test cancellation, route changes, launch failures and recovery with synthetic observations. Use manual loading to disable recovery. No new protocol fields for policy inference, media destinations or saved settings.
+
+## D067 — 2026-12-17 — Keep the requested surface and action
+
+See [D072](#d072--2026-12-17--make-command-routing-observable) for the distinction between shortcuts and task restrictions.
+
+**Accepted.** In a desktop speech trial, two requests to open a browser on the taskbar launched an application. A generic browser name failed to match a browser button, a correction inherited an exhausted retry, and a visual refinement moved a proposed taskbar click into the page. In a separate pure-vision turn, the model proposed a second click on the same taskbar button.
+
+- Keep standalone launches and shortcuts. A specified desktop surface, an app switch, a question or a multi-step request needs the selected planner. The optional launch-and-type shortcut is limited to a recognized editor with a checked destination. Preserve explicit arrow guidance during a task. Other corrections belong to the current goal. Do not silently terminate it with an unrelated launch or chord.
+- Treat a single explicit taskbar activation as one click. In assisted Windows mode require a fresh shell hit and unique enabled button. A generic browser request can resolve only to a unique recognized browser. Never guess among competing buttons or promote a model description to user authority. Keep the existing distance limit and editor exception. In pure vision use only the instruction and pixels, stop after the requested dispatch, and make no claim of activation.
+- Preserve conflicting targets as a reason to stop. Allow a fresh pre-dispatch correction budget after the user revises the goal. Never retry a dispatched or uncertain input. Limit visual refinement of real desktop clicks to the proposed neighborhood. Discard shifts over 10% of the view on either axis and require review of the original click.
+- Exercise typed and transcribed tasks, both A transports, duplicate targets, interrupted work, and visual isolation. Contextual commands can cost a model call. Disable L0 or the optional locator independently. Revert the routing and controller changes together to restore the prior behavior. No settings migration.
+
+## D068 — 2026-12-17 — Exclude the visible desktop controller from observations
+
+**Accepted for Windows.** A model treated the floating transcription as a completed search and targeted the microphone control. OS capture protection would also hide the controls from the person using a remote desktop.
+
+- For an Electron-owned visible HUD shared with remote viewers, mask its physical bounds locally before using desktop frames. Keep the original dimensions and leave the user's display alone. Reject pointer input into the covered area, including after the window moves. Never make a visible controller click through to hidden content. Check the shell process identity so unrelated windows with similar titles are unaffected.
+- The keyboard guard rejected three inputs in a browser showing this project's name. Reuse the local foreground owner and protected-caption checks from D054 for keyboard input. Keep the conservative fallback for unknown ownership and honor explicit user-protected keywords. A task mentioning a protected name cannot authorize input there.
+- A masked region can hide an application target. Move the orb and observe again. Test motion, scaling, identity, changed observations, and activation with no real input. The existing capture switches can restore OS protection. No new endpoint, permission or saved preference.
+
+## D069 — 2026-12-17 — Give Flash bounded action feedback
+
+**Accepted on the experimental Direct route.** A browser search kept reopening the address bar after typing. The history showed only that a key had been sent. A tool response with extra fields and an incomplete or rejected generation each stopped a different task before input. The latter event did not distinguish truncation from refusal.
+
+- Include a limited set of navigation chords in the existing recent action summary. Keep typed text, old coordinates, labels and element numbers out. Give the model the current instruction and require evidence from the application before completion. Reuse a single format retry for action-specific extra fields or an explicit Flash JSON generation limit. Only automatic mode drops reasoning after truncation. Keep the user's correction available without boosting every subsequent turn. Never dispatch partial JSON, accept batches or retry a refusal.
+- Check model payloads, response validation, one retry, and cancellation without a paid call. A retry adds latency only on a rejected proposal. Revert the adapter changes or select the previous output mode. No new data recipient, action format or stored credential.
+- On real vision-only Flash turns, pass the result of comparing two captured frames as changed or unchanged. Do not use private control state or backend receipts. A small focus or text change can be missed, so an unchanged frame after keyboard input alone does not enable reasoning. The next image remains necessary.
+
+## D070 — 2026-12-17 — Recognize display formatting at a unique hit
+
+Superseded for ordinary hits by [D071](#d071--2026-12-17--separate-click-location-from-control-names).
+
+**Accepted for ordinary assisted clicks.** Several rejected proposals repeated the same visible link label with uneven spaces around a dash. The event log does not record the underlying control name, so the exact mismatch is unknown. Visible text can differ from an accessible name by separator spacing or a keyboard shortcut.
+
+- Keep exact matching first. For an otherwise mismatched left click on one enabled foreground target, compare link or tab separator spacing and allow a trailing parenthesized keyboard shortcut on a button or menu item. Keep words, punctuation and substantive suffixes intact. Require a complete observation, one matching control, and no overlap at the original point or the center. These rules cannot select a neighboring control.
+- Preserve strict user-named clicks, editors, taskbar binding, permission checks, target revalidation and pure vision. Do not send a control label to resolve a conflict. Test differences, duplicates, disabled controls and identity changes. Revert the local comparison to restore strict rejection. No migration.
+
+## D071 — 2026-12-17 — Separate click location from control names
+
+**Accepted.** Seven of twelve recent Flash tasks stopped on a label mismatch. The client had a complete foreground snapshot. The model received zero labels under the user's sharing preference. Requiring a generated visual description to equal an undisclosed accessible name made even a plus icon unreliable.
+
+- For ordinary coordinate clicks, use a unique, enabled foreground hit. A model label may describe an icon, a website or a page title. Keep it for safety review. It may neither redirect the pointer to another control nor veto a hit just because the accessible name differs. A separately identified competing control, disabled target, unsafe overlap, partial evidence or identity change still requires rejection or a fresh check. An unbound visual point stays at its proposed coordinates. A pixel-only refresh cannot replace a previously bound control.
+- Keep a single-click limit independent of label verification. Explicitly quoted, named, clarified or shell targets retain strict name checks. Plain descriptions such as a link's relative position do not claim an accessible name. Preserve exact local evidence for a real user-specified control. An unverified literal still requires review. Never use a missing label as permission. Contextual single clicks can take one visual action without a table match.
+- Right and double clicks keep their proposed coordinates. A generated name cannot move either action onto a different control. Review the requested click description as well as the visual proposal and local target. Risky words such as Delete or Discard can still require confirmation on an unbound point with no generated label. Test the risk independently of the proposal label. Revert the risk vocabulary independently if it overmatches.
+- Apply the same binding in both A transports and continuous sessions. Preserve permissions, native activation eligibility, read-only restrictions, risk checks, takeover and post-motion verification. Test visual symbols, translated and duplicate labels, competing and disabled targets, pixel-only points, user revisions and failure after dispatch. Disable control assistance or restore the previous binding and scope together. No new setting, data destination or wire format.
+
+## D072 — 2026-12-17 — Make command routing observable
+
+**Accepted.** All twelve sessions above reached Flash with L0 off. A separate phrase parser could nevertheless treat the whole object of a click as the exact control name, narrow the action list or inject that string into a locator. There was no clear distinction between sending a request and blocking a returned action.
+
+- Preserve the user goal and corrections on active model paths. Limit literal constraints to clear requests. Keep the existing withdrawn-input, read-only, explicit direction, editor, confirmation and protected-screen boundaries. Do not use loose launch text as an exact comparison for a descriptive location or multi-step task.
+- Show the selected action path, the point at which a proposal arrives, and a specific local failure when blocked. Never count opening a connection as successful inference or report dispatch as completion. Keep route diagnostics local and free of control names, credentials and screenshots. Check typed tasks, final transcripts, corrections and both gateway drivers. Revert the client and event display together. No protocol or configuration migration.
+
+## D073 — 2026-12-17 — Preserve spoken tasks and literal payloads
+
+**Accepted.** Stop detection treated a short instruction to click a Cancel or Pause button as a stop. Blanket phonetic replacements also changed app-like words inside dictation, searches and quoted text.
+
+- Keep instant stop for direct stop phrases and urgent interjections. Distinguish explicit commands about a visible control from requests to stop the agent. Preserve a genuine withdrawal and the hardware and UI stop paths. Restrict recognition cleanup to its intended context. Do not rewrite ordinary requests or quoted payloads into a command. Validate partial and final transcripts without opening a microphone.
+- An ambiguous utterance can still interrupt a task. Keep the stop path conservative and surface the reason locally. Test noise suppression, interruptions, punctuation and literal text. Roll back the transcript cleaner and desktop matcher independently. No changes to audio recipients or permissions.
 
 ## Decision template
 

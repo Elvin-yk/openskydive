@@ -4,12 +4,64 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, architectureFor, changeProfile, connectionDraft, connectionFields,
-  canShareControls, draftVoice, editConnection, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
+  canShareControls, draftVoice, editConnection, isFlashEndpoint, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
+  localAsrError, speechEndpoint, usesLocalAsr,
 } from "../src/shared/connection.ts";
-import { DaemonClient } from "../src/shared/client.ts";
-import { VoiceAudioPipeline } from "../src/shared/audio.ts";
+import { DaemonClient, plannerSummary } from "../src/shared/client.ts";
+import { holoFailure, holoSummary } from "../src/shared/holo.ts";
+import { isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, VoiceAudioPipeline } from "../src/shared/audio.ts";
 
 const gateway = { gateway_profile: "realtime", gateway_url: "http://localhost:9000" };
+
+test("partial and final speech distinguish a button from a stop request", () => {
+  for (const text of ["点击取消", "点击取消按钮。", "选择暂停", "打开停车场", "搜索暂停键", "输入取消",
+                      "Click Stop", "click the Cancel button", "Press pause", "type stop", "点击“停止”", "点取消",
+                      "按暂停", "输入“别动”", "type “hello, stop now”", "Click on the Stop"]) {
+    assert.equal(isVoiceStopCommand(text), false, text);
+  }
+  for (const text of ["停止", "暂停一下！", "停停停。", "快停下", "别点取消", "不要动", "点击取消，停下！",
+                      "Stop", "please stop", "Cancel", "abort", "freeze", "click here, stop now", "点击保存然后停",
+                      "click Save stop", "click the button then stop", "Please stop what you are doing", "点击保存快停"]) {
+    assert.equal(isVoiceStopCommand(text), true, text);
+  }
+  for (const text of ["上。", "下下下", "右右右右！", "点击暂停"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), false);
+  for (const text of ["", "嗯", "啊啊啊"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), true);
+});
+
+test("local shortcuts, planner selection, returned proposals and client refusals stay distinct", () => {
+  const timeline = [], status = {};
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item.text), onOverlay: () => {},
+    onStatusPatch: patch => Object.assign(status, patch),
+  });
+  const emit = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
+  emit("tier", { tier: "L0" });
+  assert.equal(plannerSummary(status.planner, status.first_proposal), timeline[0]);
+  emit("task", {});
+  assert.equal(plannerSummary(status.planner, status.first_proposal), "");
+  emit("tier", { tier: "L2" });
+  emit("observation", { planner: "flash", path_start: true });
+  emit("observation", { planner: "flash", path_start: false });
+  assert.deepEqual(timeline, ["本轮选用 L0 本地快捷指令", "本轮选用 DeepSeek Flash"]);
+  emit("model_proposal", { planner: "flash", kind: "click", label: "private label" });
+  assert.match(timeline.at(-1), /Flash 已返回 click.*核验/);
+  const first = timeline.at(-1);
+  emit("user_message", { confirm: "approve" });
+  assert.equal(plannerSummary(status.planner, status.first_proposal), first);
+  for (const [cause, expected] of [["disabled", "禁用"], ["ambiguous", "重叠"], ["partial", "完整"],
+                                   ["mismatch", "位置不一致"], ["distance", "太远"], ["unresolved", "原目标"]]) {
+    emit("error", { code: "control_conflict", cause });
+    assert.ok(timeline.at(-1).includes(expected), cause);
+  }
+  emit("error", { code: "control_changed", cause: "foreground_changed" });
+  assert.match(timeline.at(-1), /前台窗口已切换/);
+  emit("error", { code: "control_changed", cause: "pixels_changed" });
+  assert.match(timeline.at(-1), /画面变了/);
+  assert.equal(timeline.join("").includes("private label"), false);
+  assert.equal(plannerSummary(status.planner, status.first_proposal), first);
+  emit("user_message", {});
+  assert.equal(plannerSummary(status.planner, status.first_proposal), "");
+});
 
 test("HD pointing is opt-in and follows the direct normalized output selection", () => {
   const draft = { ...connectionDraft(saved), provider: "openai", profile: null, output: "normalized" };
@@ -71,6 +123,17 @@ test("sharing is independent of local anchoring and bound to the saved action re
   }
 });
 
+test("HUD explains a discarded locator suggestion and how to uncover a hidden target", () => {
+  const timeline = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item.text), onOverlay: () => {},
+  });
+  client.handleMessage({ type: "event", event: { type: "grounding_rejected", data: { reason: "distance" } } });
+  client.handleMessage({ type: "event", event: { type: "error", data: { code: "client_obscured" } } });
+  assert.match(timeline[0], /Holo.*原位置/);
+  assert.match(timeline[1], /未执行.*移开悬浮球/);
+});
+
 test("HUD confirmation alternatives address one request and never authorize an input", () => {
   const messages = [], timeline = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", { onTimeline: item => timeline.push(item.text) });
@@ -103,9 +166,42 @@ test("unverified results remain explicit in HUD and narration", () => {
   finish({ verification: "unknown", reason: "entry_checked", text_verification: "matched" });
   finish({ verification: "unknown", reason: "entry_checked", text_verification: "unknown", text: "Sent" });
   finish({ verification: "unknown", reason: "click_dispatched" });
+  for (const effect of ["changed", "unchanged", "selected", "toggled"]) finish({ reason: "click_dispatched", effect });
   assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已在光标处核对输入文字，请确认目标文档。", "结果待核对 · Sent",
-    "已发送一次点击，实际效果待核对。"]);
+    "已发送一次点击，实际效果待核对。", "点击后画面有变化，请核对实际效果。", "已点击一次，未检测到画面变化，请核对。",
+    "已点击一次，已核对目标处于选中状态。", "已点击一次，已核对开关状态发生变化。"]);
   assert.deepEqual(speech, timeline);
+});
+
+test("Flash desktop is an explicit direct output, isolated from other destinations and speech", () => {
+  const saved = {
+    provider: "deepseek", effective_base_url: "https://api.deepseek.com/v1", effective_model: "deepseek-flash",
+    openai_tool_calling: false, openai_json_format: "normalized", openai_hd_points: true, voice_input: "off",
+    l2_base_url: "http://localhost:8000", tier_mode: "auto", share_controls: true, windows_uia: { status: "ready" },
+  };
+  const prior = connectionDraft(saved);
+  assert.equal(prior.output, "normalized");
+  assert.equal(isFlashEndpoint(prior), true);
+  const draft = editConnection(prior, { output: "flash", flashThinking: "low" }, saved);
+  assert.equal(draft.shareControls, false);
+  const patch = settingsPatch(draft, saved);
+  assert.equal(patch.openai_tool_calling, false);
+  assert.equal(patch.openai_json_format, "flash");
+  assert.equal(patch.openai_hd_points, false);
+  assert.equal(patch.tier_mode, "L3");
+  assert.equal(patch.voice_input, "off");
+  const reloaded = connectionDraft({ ...saved, ...patch });
+  assert.equal(reloaded.output, "flash");
+  assert.equal(reloaded.flashThinking, "low");
+  for (const baseUrl of ["http://api.deepseek.com", "https://api.deepseek.com.proxy", "https://api.deepseek.com@other", "https://example.org"]) {
+    assert.equal(editConnection(reloaded, { baseUrl }, saved).output, "normalized");
+    assert.throws(() => settingsPatch({ ...draft, baseUrl }, saved), /DeepSeek/);
+  }
+  assert.equal(editConnection(draft, { model: "deepseek-chat" }, saved).output, "normalized");
+  assert.equal(settingsPatch({ ...draft, output: "normalized" }, saved).flash_thinking, undefined);
+  const gateway = settingsPatch({ ...draft, profile: "continuous" }, saved);
+  assert.equal(gateway.flash_thinking, undefined);
+  assert.equal(gateway.openai_json_format, undefined);
 });
 
 test("the daemon and the settings preview agree for current and legacy connections", () => {
@@ -114,6 +210,7 @@ test("the daemon and the settings preview agree for current and legacy connectio
     const settings = { provider: "openai", ...input, has_stt_api_key: !!input.stt_api_key };
     assert.equal(architectureFor(profileOf(settings)), architecture, name);
     assert.equal(voiceRoute(settings), voice, name);
+    assert.equal(usesLocalAsr(connectionDraft(settings), settings), name.startsWith("local-asr-"), name);
   }
   assert.equal(voiceInput({ ...gateway, connection: { voice: "off" } }), "off");
   assert.equal(resolveRecordedInput({ ...gateway, voice_input: "gateway" }, "off"), "unavailable");
@@ -124,6 +221,94 @@ const saved = {
   stt_base_url: "http://localhost:8178/v1", stt_model: "whisper-1", has_stt_api_key: true,
   policy: "strict", voice_input: "whisper", connection_revision: 7, vision_only: true,
 };
+
+test("local ASR uses the same unkeyed destination for test, save and reload without changing draft permissions", () => {
+  const initial = { ...saved, voice_input: "off", stt_base_url: LOCAL_ASR + "/", voice_auto_send: false };
+  const prior = connectionDraft(initial);
+  const selected = { voice: "stream", sttUrl: LOCAL_ASR, sttKey: "", clearSttKey: true };
+  for (const profile of [null, "step", "continuous"]) {
+    const draft = editConnection(changeProfile(prior, profile), selected, initial);
+    assert.equal(prior.voice, "off");
+    assert.equal(usesLocalAsr(draft, initial), true);
+    const endpoint = speechEndpoint(draft, initial);
+    assert.deepEqual(endpoint, { stt_base_url: LOCAL_ASR, clear_stt_api_key: true });
+    const patch = settingsPatch(draft, initial);
+    assert.equal(patch.voice_auto_send, false);
+    assert.equal(patch.voice_input, "stream");
+    assert.equal(patch.stt_api_key, undefined);
+    assert.equal(patch.clear_stt_api_key, true);
+    assert.equal(patch.stt_base_url, endpoint.stt_base_url);
+    const applied = { ...initial, ...patch, has_stt_api_key: false };
+    assert.ok(usesLocalAsr(connectionDraft(applied), applied));
+    const keyed = editConnection(draft, { sttKey: "manual" }, initial);
+    assert.equal(usesLocalAsr(keyed, initial), false);
+    assert.deepEqual(speechEndpoint(keyed, initial), { stt_base_url: LOCAL_ASR, stt_api_key: "manual" });
+    const moved = editConnection(draft, { sttUrl: LOCAL_ASR + "/custom" }, initial);
+    assert.equal(usesLocalAsr(moved, initial), false);
+    assert.equal(settingsPatch(moved, initial).clear_stt_api_key, undefined);
+    const inactive = settingsPatch({ ...draft, voice: "off" }, initial);
+    assert.ok(!("clear_stt_api_key" in inactive || "stt_base_url" in inactive));
+  }
+  assert.match(localAsrError("port"), /17881/);
+  assert.match(localAsrError("dependencies"), /pip install/);
+});
+
+test("Holo status distinguishes readiness, completed lookups and a failed cold start", () => {
+  assert.equal(holoSummary({ state: "ready", completed: 0 }), "已就绪");
+  assert.equal(holoSummary({ state: "ready", completed: 2, points: 1 }), "定位 2 次");
+  assert.equal(holoSummary({ state: "loading", stage: "restarting" }), "重启中");
+  assert.equal(holoSummary({ state: "loading", stage: "processor", recovery_attempted: true }), "重启中");
+  const diagnostic = holoFailure({
+    state: "failed",
+    last_failure: { stage: "libraries", reason: "system_memory", os_error: 1455, exit_code: 1, raw: "private" },
+  });
+  assert.match(diagnostic, /准备推理环境/);
+  assert.match(diagnostic, /系统错误 1455/);
+  assert.match(diagnostic, /退出码 1/);
+  assert.match(diagnostic, /虚拟内存/);
+  assert.doesNotMatch(diagnostic, /private/);
+  assert.match(holoFailure({ state: "failed", reason: "out_of_memory" }), /显存不足/);
+});
+
+test("Holo import failures identify the active interpreter, package and load step", () => {
+  const missing = holoFailure({
+    state: "failed", precision: "nf4",
+    last_failure: { stage: "torch", reason: "missing_dependency", dependency: "torch", python: "3.12", exit_code: 1 },
+  });
+  assert.match(missing, /导入 PyTorch · Python 3\.12 · torch · 退出码 1/);
+  assert.match(missing, /缺少依赖/);
+  assert.doesNotMatch(missing, /量化依赖|bitsandbytes/);
+  const incompatible = holoFailure({
+    state: "failed", last_failure: { stage: "qwen", reason: "dependencies", dependency: "transformers" },
+  });
+  assert.match(incompatible, /导入 Qwen3\.5 模型/);
+  assert.match(incompatible, /Qwen3_5ForConditionalGeneration/);
+  const dll = holoFailure({
+    state: "failed", last_failure: { stage: "transformers", reason: "dll", dependency: "torchvision", os_error: 126 },
+  });
+  assert.match(dll, /torchvision · 系统错误 126/);
+});
+
+test("Holo settings are local, explicit, reversible, and dormant on Codex", () => {
+  const original = { ...saved, holo_supported: true, grounder_base_url: "http://old", grounder_model: "remote" };
+  const empty = connectionDraft(original);
+  assert.equal(empty.holoEnabled, false);
+  assert.equal(empty.holoPath, "");
+  assert.ok(!("grounder_base_url" in settingsPatch(empty, original)));
+  const local = { ...empty, holoEnabled: true, holoPath: "model", holoPrecision: "nf4", holoLoad: "manual", holoIdle: "10" };
+  const patch = settingsPatch(local, original);
+  assert.equal(patch.grounder_base_url, "local://holo");
+  assert.equal(patch.holo_idle_minutes, 10);
+  const restored = { ...original, ...patch };
+  const reloaded = connectionDraft(restored);
+  assert.equal(reloaded.holoPath, "model");
+  assert.equal(reloaded.holoPrecision, "nf4");
+  assert.equal(reloaded.holoLoad, "manual");
+  assert.equal(settingsPatch({ ...reloaded, holoEnabled: false }, restored).grounder_base_url, "");
+  assert.ok(!("grounder_base_url" in settingsPatch({ ...local, provider: "codex" }, original)));
+  assert.throws(() => settingsPatch({ ...local, holoIdle: "1.5" }, original), /空闲/);
+  assert.throws(() => settingsPatch({ ...local, holoPath: "https://example.org" }, original), /目录/);
+});
 
 test("Codex saves only a model override, priority and an explicit speech route", () => {
   const prior = { ...saved, provider: "codex", codex_fast: true, model: "", effective_model: "gpt-6.3-astra",
