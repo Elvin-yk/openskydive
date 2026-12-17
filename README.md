@@ -17,7 +17,7 @@ Run commands from the repository root.
 
 The [4B model trials](benchmarks/2026-12-16-architecture-a.json) include independent checks of the open application, annotation location, selected file, and typed text. A synthetic speech test exposed a truncated English transcript and an extra click. The [evaluation report](docs/EVALUATION.md) includes the conditions and failures. Earlier demonstration footage lacks a verifiable model trace.
 
-On the same ten [virtual desktop tasks](docs/EVALUATION.md#local-trials-of-continuous-inference-b), the v4 Omni policy completed seven with keyboard input, four with external ASR and three with native speech. The 4B Step gateway completed eight with the same external recognizer. Start with Guide and review the transcript before sending. Real desktop reliability remains unverified.
+On ten [virtual desktop tasks](docs/EVALUATION.md#holo-31-4b-on-vllm), [Holo 3.1 4B on local vLLM](docs/VLLM.md) completed ten with keyboard input in both Step and Continuous. Continuous with separate ASR completed six. The [earlier comparison](docs/EVALUATION.md#local-trials-of-continuous-inference-b) covers Omni, SGLang and speech options. Start with Guide and review transcripts before sending. Real desktop reliability remains unverified.
 
 ## Configure a task
 

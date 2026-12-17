@@ -163,6 +163,31 @@ Before D044, the v4 policy at `f8a4e9c` and speech harness at `255b95b` passed 7
 - **Move the target.** A separate two-step 1080p replay moved the button after a simulated receipt. Latest-only followed the new position. With a previous image the second proposal used the old location. Increasing JPEG quality from 72 to 85 or 95 improved some single-step icon proposals but left keyboard success at 7/10.
 - **Compare workers.** The earlier JSON v2 setup at `c868595` passed 3/10 keyboard cases and hit 9/24 fixed targets at 960×600. The [visual-only Holo 4B adapter](QWEN_STREAM.md#evaluate-the-holo-4b-adapter) rejected native audio, hit 6/6 fixed targets with streaming ASR and passed 2/10 keyboard tasks. Both passes were pointing tasks. Models, image budgets, formats and builds differ. These trials cannot isolate the effect of a single optimization.
 
+## Holo 3.1 4B on vLLM
+
+The [2026-12-17 run record](../benchmarks/2026-12-17-vllm.json) covers the [local deployment](VLLM.md) at `57e0a6f`. Windows ran the visual gateway and CPU SenseVoice. Ubuntu under WSL2 served a BF16 merge of Holo 3.1 4B and the 1080p grounding LoRA. vLLM 0.35.0 quantized supported layers to per-channel FP8. On a 12 GB RTX 4070, the engine reported 6.0 GiB for model loading and 1.62 GiB available for the KV cache. These figures exclude other GPU allocations.
+
+**E1, one fixed target.** Each row summarizes three replays of the same synthetic utterance. The clock starts at the last PCM chunk. The proposal time includes recognition, transmission, action selection and localization. It ends when the client receives the proposal, before dispatch. An unrelated region changes in the moving condition. The target remains stationary.
+
+| Wire image | Background | Median ASR final | Median proposal | Cached tokens in first foreground call | Hits |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 960×600 | Static | 310 ms | 722 ms | 576 | 3/3 |
+| 960×600 | Changing | 302 ms | 799 ms | 0 | 3/3 |
+| 1920×1080 | Static | 290 ms | 699 ms | 1,728 | 3/3 |
+| 1920×1080 | Changing | 285 ms | 1,280 ms | 0 | 3/3 |
+
+All 12 trials returned a single proposal for the active request. At 1080p the model completed preparation for one distinct static frame or seven changed frames before the end of speech. The changed final frame had no reusable prefix. The engine was warm, with one client and a new cache salt per trial. No speech samples entered the visual policy. Native audio negotiation returned `unsupported_capability`. A separate cancellation after 60 ms emitted no action. A new goal in the same session then located the red button.
+
+**E2, complete virtual tasks.** The [replay harness](../benchmarks/turn_smoke.py) used the same six base cases and four variants. Step used `run_case` with `profile="step"` against the same visual gateway. All runs disabled L0 and used the built-in virtual desktop, vision only and independent state checks.
+
+| Driver and input | Base | Variants | Total |
+| --- | ---: | ---: | ---: |
+| A Step, keyboard | 6/6 | 4/4 | 10/10 |
+| B Continuous, keyboard | 6/6 | 4/4 | 10/10 |
+| B Continuous, separate ASR | 3/6 | 3/4 | 6/10 |
+
+In the speech run, a truncated application name triggered clarification with zero actions. One English and two Chinese text entries differed from the exact references in case or punctuation. All three model completion claims failed the independent check. These are familiar development tasks. The earlier PyTorch experiment used a different action selector. Neither comparison isolates the engine's effect or establishes real desktop accuracy.
+
 ## Run records and proposed targets
 
 Record code and model versions, quantization, GPU and driver, engine version, input dimensions, system load, data fingerprint, concurrency, warmup, sample size, failures, aborts, and timing boundaries. Measure monotonic durations per machine. Correlate machines by request ID without subtracting unrelated clock readings.
