@@ -508,17 +508,44 @@ class RealRuntime(Runtime):
             return ImageGrab.grab().convert("RGB")
 
     def _capture_mac(self) -> Image.Image:
+        target_size = getattr(self, "_size", None)
+        backend = (os.environ.get("OPENSKYDIVE_CAPTURE_BACKEND") or "auto").strip().lower()
+        if backend not in {"screencapture", "cli"}:
+            try:
+                import mss  # type: ignore
+
+                tl = getattr(self, "_thread_local", None)
+                mss_obj = getattr(tl, "mss", None) if tl is not None else None
+                if mss_obj is None:
+                    mss_obj = mss.mss()
+                    if tl is not None:
+                        tl.mss = mss_obj
+                mon = mss_obj.monitors[1] if len(mss_obj.monitors) > 1 else mss_obj.monitors[0]
+                shot = mss_obj.grab(mon)
+                bgra = getattr(shot, "bgra", None)
+                if isinstance(bgra, (bytes, bytearray, memoryview)):
+                    img = Image.frombuffer("RGB", shot.size, bgra, "raw", "BGRX", 0, 1)
+                else:
+                    img = Image.frombytes("RGB", shot.size, shot.rgb)
+                if target_size and img.size != target_size and target_size[0] > 0:
+                    ratio = target_size[0] / float(img.width)
+                    if 0.25 <= ratio <= 1.0:
+                        img = img.resize(target_size, Image.Resampling.BILINEAR)
+                return img
+            except Exception:  # noqa: BLE001
+                pass
+
         fd, path = tempfile.mkstemp(suffix=".jpg")
         os.close(fd)
         try:
             subprocess.run(["screencapture", "-x", "-t", "jpg", path], check=True, timeout=10, capture_output=True)
             with Image.open(path) as im:
                 img = im.convert("RGB")
-            if img.size != self._size and self._size[0] > 0:
+            if target_size and img.size != target_size and target_size[0] > 0:
                 # Retina captures are 2x logical points; scale to logical coordinates.
-                ratio = self._size[0] / float(img.width)
-                if 0.5 <= ratio <= 1.0:
-                    img = img.resize(self._size, Image.LANCZOS)
+                ratio = target_size[0] / float(img.width)
+                if 0.25 <= ratio <= 1.0:
+                    img = img.resize(target_size, Image.Resampling.BILINEAR)
             return img
         except FileNotFoundError as exc:
             raise RuntimeError("screencapture not found — real capture is unavailable on this host.") from exc
@@ -1325,6 +1352,85 @@ class RealRuntime(Runtime):
             raise RuntimeError(f"'{tool}' is required for real desktop control on this platform (install it and retry).")
         return exe
 
+    def _scroll_mac(self, amount: int) -> None:
+        """Emit native macOS scroll wheel events via non-variadic CoreGraphics API (Apple Silicon & Intel safe).
+
+        Sign convention matches Windows/Linux: amount > 0 scrolls DOWN, amount < 0 scrolls UP.
+        Falls back to System Events Down/Up arrow key codes if CoreGraphics is unavailable.
+        """
+        steps = min(max(1, abs(int(amount))), 20)
+        # CoreGraphics kCGScrollEventUnitLine (1): negative wheel1 scrolls DOWN, positive scrolls UP.
+        wheel_delta = -3 if amount > 0 else 3
+        try:
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            create_scroll = cg.CGEventCreateScrollWheelEvent2
+            create_scroll.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                ctypes.c_uint32,
+                ctypes.c_int32,
+                ctypes.c_int32,
+                ctypes.c_int32,
+            ]
+            create_scroll.restype = ctypes.c_void_p
+            post_ev = cg.CGEventPost
+            post_ev.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+            post_ev.restype = None
+            cf_release = cf.CFRelease
+            cf_release.argtypes = [ctypes.c_void_p]
+            cf_release.restype = None
+
+            for _ in range(steps):
+                ev = create_scroll(None, 1, 1, wheel_delta, 0, 0)
+                if not ev:
+                    raise RuntimeError("CGEventCreateScrollWheelEvent2 returned NULL")
+                try:
+                    post_ev(0, ev)  # 0 = kCGHIDEventTap
+                finally:
+                    cf_release(ev)
+                if steps > 1:
+                    time.sleep(0.02)
+            return
+        except Exception:  # noqa: BLE001
+            # Fallback: Down arrow (125) / Up arrow (126) via System Events (never invalid `scroll d N`).
+            key_code = 125 if amount > 0 else 126
+            repeat = min(steps, 10)
+            script = (
+                f'tell application "System Events" to repeat {repeat} times\n'
+                f"  key code {key_code}\n"
+                "end repeat"
+            )
+            self._run(["osascript", "-e", script])
+
+    def _type_mac(self, text: str) -> None:
+        """Type ASCII quickly via System Events, or CJK/Unicode/multiline safely via pbcopy + Cmd+V."""
+        if not text:
+            return
+        is_simple_ascii = all(32 <= ord(ch) <= 126 for ch in text)
+        if is_simple_ascii:
+            escaped = self._applescript_escape(text)
+            self._run(["osascript", "-e", f'tell application "System Events" to keystroke "{escaped}"'])
+            return
+
+        utf8_env = {**os.environ, "LANG": "en_US.UTF-8"}
+        prev_clip: bytes | None = None
+        try:
+            prev_clip = subprocess.check_output(["pbpaste"], timeout=3, env=utf8_env)
+        except Exception:  # noqa: BLE001
+            prev_clip = None
+
+        subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=5, env=utf8_env)
+        try:
+            self._run(["osascript", "-e", 'tell application "System Events" to keystroke "v" using {command down}'])
+            time.sleep(0.08)
+        finally:
+            if prev_clip is not None:
+                try:
+                    subprocess.run(["pbcopy"], input=prev_clip, check=False, timeout=3, env=utf8_env)
+                except Exception:  # noqa: BLE001
+                    pass
+
     def _execute_mac(self, action: Action, speed: int) -> ActionResult:
         t = action.type
         try:
@@ -1332,8 +1438,20 @@ class RealRuntime(Runtime):
                 raw = (action.text or "").strip()
                 if not raw:
                     return ActionResult(False, "Missing app name for open_app.")
+                if raw.lower().startswith("url:"):
+                    url = raw[4:].strip()
+                    if url and not url.lower().startswith(("http://", "https://")):
+                        url = "https://" + url
+                    self._run(["open", url])
+                    time.sleep(0.35)
+                    return ActionResult(True, f"Opened {url}.")
                 if raw.lower().startswith(("http://", "https://")):
                     self._run(["open", raw])
+                elif raw.lower() in {"browser", "chrome", "google chrome"}:
+                    try:
+                        self._run(["open", "-a", "Google Chrome"])
+                    except Exception:  # noqa: BLE001
+                        self._run(["open", "-a", "Safari"])
                 else:
                     self._run(["open", "-a", raw])
                 time.sleep(0.35)
@@ -1379,21 +1497,18 @@ class RealRuntime(Runtime):
                     raise
                 return ActionResult(True, f"Dragged to ({action.to_x}, {action.to_y}).")
             if t == "scroll":
-                cliclick = self._require("cliclick")
                 if action.x is not None and action.y is not None:
-                    self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
+                    cliclick = shutil.which("cliclick")
+                    if cliclick:
+                        self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
-                direction = "d" if amount > 0 else "u"  # cliclick: w: wait, kd/ku; scrolling via "w" unsupported
-                # cliclick has no scroll verb; fall back to System Events arrow/wheel via osascript.
-                script = f'tell application "System Events" to scroll {direction} {abs(amount)}'
-                self._run(["osascript", "-e", script])
+                self._scroll_mac(amount)
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
                 text = action.text or ""
-                escaped = self._applescript_escape(text)
-                self._run(["osascript", "-e", f'tell application "System Events" to keystroke "{escaped}"'])
+                self._type_mac(text)
                 return ActionResult(True, f"Typed {len(text)} characters.")
             if t == "key":
                 self._press_chord_mac(action.keys or "")
@@ -1403,7 +1518,13 @@ class RealRuntime(Runtime):
         return ActionResult(False, f"Unsupported action: {t}")
 
     def _press_chord_mac(self, combo: str) -> None:
-        tokens = [tok.strip().lower() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
+        normalized = "+".join(tok.strip().lower() for tok in combo.replace(" ", "+").split("+") if tok.strip())
+        # Map Linux/Windows browser-lifecycle shortcuts emitted by cross-platform models onto macOS equivalents.
+        if normalized == "alt+f4":
+            normalized = "cmd+q"
+        elif normalized == "ctrl+shift+w":
+            normalized = "cmd+shift+w"
+        tokens = [tok for tok in normalized.split("+") if tok]
         mods = {"ctrl": "control down", "control": "control down", "shift": "shift down", "alt": "option down", "option": "option down", "cmd": "command down", "command": "command down"}
         using = [mods[tok] for tok in tokens[:-1] if tok in mods]
         key = tokens[-1] if tokens else ""

@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from openskydive.gateway.qwen_hybrid_kv import ACTION_VOCAB, HybridKVSession, _shannon_entropy_norm, measure_hybrid_cache_memory
-
 torch = pytest.importorskip("torch")
+
+from openskydive.gateway.qwen_hybrid_kv import ACTION_VOCAB, HybridKVSession, _shannon_entropy_norm, measure_hybrid_cache_memory
 
 
 def test_shannon_entropy_and_margin():

@@ -42,12 +42,18 @@ def runtime_capabilities(mode: str = "real") -> dict:
             details["notes"].append("Optional: `pip install mss` for lower-latency screen capture on Windows.")
     elif plat == "darwin":
         has_cliclick = bool(shutil.which("cliclick"))
-        details["capture"] = "screencapture CLI" if shutil.which("screencapture") else None
-        details["input"] = "cliclick + osascript" if has_cliclick else None
+        has_mss = bool(importlib.util.find_spec("mss"))
+        has_sc = bool(shutil.which("screencapture"))
+        details["capture"] = (
+            "mss (fast) + screencapture fallback"
+            if has_mss
+            else ("screencapture CLI" if has_sc else None)
+        )
+        details["input"] = "cliclick + CoreGraphics/osascript + pbcopy" if has_cliclick else None
         details["available"] = bool(details["capture"])
-        details["notes"].append("Grant Screen Recording and Accessibility to the terminal/Python app.")
+        details["notes"].append("Grant Screen Recording and Accessibility to the terminal/Python/Electron app.")
         if not has_cliclick:
-            details["notes"].append("Install cliclick (`brew install cliclick`) for pointer/keyboard control.")
+            details["notes"].append("Install cliclick (`brew install cliclick`) for pointer control.")
     else:
         has_xdotool = bool(shutil.which("xdotool"))
         details["capture"] = next((c for c in ("grim", "gnome-screenshot", "scrot", "import") if shutil.which(c)), None)
