@@ -6,6 +6,18 @@ OpenSkydive is a desktop assistant that can run on a personal GPU or a server sh
 
 [Quickstart](QUICKSTART.md) · [Architecture](docs/ARCHITECTURE.md) · [Routes](docs/ROUTES.md) · [Roadmap](docs/ROADMAP.md) · [Development guidelines](AGENTS.md)
 
+## Demo
+
+![OpenSkydive 2048 loop test: an isolated Chrome window plays 2048 while the gateway streams one key command per step](assets/demo-2048.gif)
+
+*Earlier isolated-browser 2048 loop test: the 3B policy sends 60 arrow-key steps in a narrowed setup. [Full MP4](assets/demo-2048.mp4)*
+
+![OpenSkydive floating orb on a clean Windows desktop: it opens Chrome and 2048, sends four arrow commands, then plays 40 autonomous steps to score 104](assets/demo-orb-2048.gif)
+
+*Floating orb on a clean Windows desktop: opens Chrome/2048, presses up/down/left/right, then plays 40 autonomous steps to score 104. [Full 3:04 MP4](assets/demo-orb-2048.mp4)*
+
+L0 opens the browser/URL and sends the four arrow keys; the local v4 RFT-v2 policy plays the 40-step self-play phase (37 accepted, 3 blocked). A narrow 2048 test — not general desktop autonomy. [Console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
+
 ## Choose what to test
 
 Run commands from the repository root.
