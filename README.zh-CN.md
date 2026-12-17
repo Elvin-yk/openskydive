@@ -15,13 +15,19 @@
 
 ## 演示
 
+**之前的隔离浏览器 2048 回路测试。** 这是更早方案的真实录屏：Playwright 用有头 Chrome 打开 `play2048.co`，3B compact 策略在收窄的四命令回路里连续发送 60 步方向键（[完整 MP4](assets/demo-2048.mp4)）。
+
+![OpenSkydive 2048 回路测试：隔离 Chrome 窗口在玩 2048，网关逐步输出按键命令](assets/demo-2048.gif)
+
+**干净 Windows 桌面上的悬浮球。** 当前端到端演示：悬浮球打开 Chrome 和 2048，输入四个方向键，再自主玩 40 步拿到 104 分。
+
 ![OpenSkydive 悬浮球在干净 Windows 桌面上端到端玩 2048：打开浏览器和 2048，输入四个方向键，再自主玩 40 步拿到 104 分](assets/demo-orb-2048.gif)
 
 *真实录屏（GIF 为剪短预览，[完整 3:04 MP4](assets/demo-orb-2048.mp4)）。录制前隐藏了本地桌面图标并关闭浏览器，只保留壁纸、任务栏和右下角的悬浮球。通过悬浮球的文字输入依次下达：“帮我打开浏览器吧” → “帮我打开2048的网站吧” → `press escape` 退出地址栏焦点 → “按一下上键 / 按一下下键 / 往左 / 往右” → “接下来你自己玩，用方向键一直玩到游戏结束，尽量拿高分，别老按同一个方向，不要提前结束”。*
 
 **这个演示说明了什么、没说明什么。** 打开浏览器、打开 URL 和四条方向键走的是确定性 L0 快速路径；40 步自主阶段由本地 **v4 RFT-v2 Qwen2.5-Omni-3B** 策略逐步决策（gateway 路由 `local-omni-4bit`，2,359,296 px 画面），并配置 Holo-3.1-4B LoRA 作为坐标精修器。本轮最终得分 **104**，运行到 `max_steps=40` 结束（37 步有效、3 步被 loop guard 拦截），并未通关。任务仍然很窄——单一 2048 页面、自主阶段只用方向键，没有图标/菜单导航——它证明的是悬浮球、Windows 真实桌面输入/焦点交接、L0/L2 分层和实时观察→动作回路能端到端跑通，不代表通用桌面自主能力。
 
-[完整画质 MP4](assets/demo-orb-2048.mp4) · [之前的隔离浏览器 2048 回路测试](assets/demo-2048.mp4) · [真实浏览器控制台截图](assets/screenshot-demo.png) · [审批弹窗截图](assets/screenshot-approval.png)
+[完整画质 MP4（3:04）](assets/demo-orb-2048.mp4) · [真实浏览器控制台截图](assets/screenshot-demo.png) · [审批弹窗截图](assets/screenshot-approval.png)
 
 ## 状态
 

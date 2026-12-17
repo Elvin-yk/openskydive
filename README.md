@@ -15,13 +15,19 @@ English | [简体中文](README.zh-CN.md)
 
 ## Demo
 
+**Earlier isolated-browser 2048 loop test.** A real screen recording of the earlier setup: Playwright opens headed Chrome on `play2048.co`, and the 3B compact policy sends 60 arrow-key steps in a narrowed four-command loop ([full MP4](assets/demo-2048.mp4)).
+
+![OpenSkydive 2048 loop test: an isolated Chrome window plays 2048 while the gateway streams one key command per step](assets/demo-2048.gif)
+
+**Floating orb on a clean Windows desktop.** The current end-to-end demo: the orb opens Chrome and 2048, sends four arrow commands, then plays 40 autonomous steps to score 104.
+
 ![OpenSkydive floating orb on a clean Windows desktop: it opens Chrome and 2048, sends four arrow commands, then plays 40 autonomous steps to score 104](assets/demo-orb-2048.gif)
 
 *A real screen recording (shortened GIF preview; [full 3:04 MP4](assets/demo-orb-2048.mp4)). Local desktop icons were hidden and Chrome was closed before recording, leaving only the wallpaper, taskbar and the floating orb at the bottom right. Through the orb's text input we ask it to open the browser and 2048, leave the address bar (`press escape`), press up/down/left/right, then say “接下来你自己玩，用方向键一直玩到游戏结束，尽量拿高分，别老按同一个方向，不要提前结束” (now play by yourself until the game ends).*
 
 **What it does and does not show.** Opening the browser, opening the URL and the four arrow commands use OpenSkydive's deterministic L0 fast path; the 40-step self-play phase is decided step by step by the locally served **v4 RFT-v2 Qwen2.5-Omni-3B** policy (gateway route `local-omni-4bit`, 2,359,296-pixel observations) with Holo-3.1-4B LoRA configured as the grounding refiner. The run reaches **score 104** and stops at `max_steps=40` (37 accepted actions, 3 blocked by the loop guard) rather than completing the game. The task is still narrow — one 2048 page with arrow keys only, no icon or menu navigation in the autonomous phase — so this demonstrates the floating orb, Windows input/focus handoff, L0/L2 routing and the real-time observe→act loop end to end, not general desktop autonomy.
 
-[Full-quality MP4](assets/demo-orb-2048.mp4) · [Previous isolated-browser 2048 loop test](assets/demo-2048.mp4) · [Actual browser console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
+[Full-quality MP4 (3:04)](assets/demo-orb-2048.mp4) · [Actual browser console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
 
 ## Status
 
