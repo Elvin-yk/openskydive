@@ -138,7 +138,8 @@
           <div id="listening-pill" class="listening-pill hidden">
             <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
             <span id="listening-text">Listening…</span>
-            <button id="stop-listening-btn" class="pill-stop">stop</button>
+            <button id="send-recording-btn" class="pill-stop">Send</button>
+            <button id="stop-listening-btn" class="pill-stop">Cancel</button>
           </div>
         </div>
       </div>
@@ -183,24 +184,26 @@
       <div class="settings-body">
         <div class="settings-grid">
           <label class="field span-2">
-            <span>Connection</span>
+            <span>Architecture and connection</span>
             <select id="set-connection">
-              <option value="direct">Direct API or Codex CLI</option>
-              <option value="gateway">OpenSkydive gateway · team or local inference</option>
+              <option value="direct">A · Direct vision API</option>
+              <option value="gateway">A · Step gateway</option>
+              <option value="continuous">B · Continuous video with selectable speech (experimental)</option>
+              <option value="native">B · Realtime gateway (compatibility)</option>
+              <option value="legacy">A · Existing gateway profile (compatibility)</option>
             </select>
           </label>
           <label class="field span-2" data-route="gateway">
             <span>Gateway URL</span>
             <input id="set-gateway-url" type="text" placeholder="127.0.0.1:8780 or wss://team.example.com" autocomplete="off">
           </label>
-          <label class="field" data-route="gateway">
-            <span>Gateway profile</span>
+          <label class="field" data-route="legacy">
+            <span>Compatibility profile</span>
             <select id="set-gateway-profile">
               <option value="auto">Auto</option>
               <option value="realtime">Realtime</option>
               <option value="local-realtime">Local realtime</option>
               <option value="low-latency">Low latency</option>
-              <option value="step">Step</option>
             </select>
           </label>
           <label class="field" data-route="gateway">
@@ -215,17 +218,30 @@
           </label>
           <div class="field span-2" id="gateway-status" data-route="gateway" role="status"></div>
           <label class="field" data-route="direct">
-            <span>Model provider</span>
+            <span>Direct provider</span>
             <select id="set-provider"></select>
           </label>
-          <label class="field" data-route="model-id">
+          <label class="field" data-route="openai">
+            <span>Action output</span>
+            <select id="set-output">
+              <option value="tools">Prefer tools · normalized 0–1000</option>
+              <option value="normalized">JSON object · normalized 0–1000</option>
+              <option value="pixel">JSON · screenshot pixels</option>
+              <option value="norm1000">JSON Schema · normalized 0–999</option>
+            </select>
+          </label>
+            <label class="toggle" data-route="hdPoints">
+              <input type="checkbox" id="set-hd-points">
+              <span>HD single markers on real desktops. Images up to 1920 pixels wide may cost more.</span>
+            </label>
+          <label class="toggle" data-route="codex">
+            <input type="checkbox" id="set-codex-fast">
+            <span>Request Fast priority service. This can increase usage.</span>
+          </label>
+          <label class="field" data-route="modelId">
             <span>Vision model ID</span>
             <input id="set-model" type="text" list="model-list" placeholder="provider default" autocomplete="off">
             <datalist id="model-list"></datalist>
-          </label>
-          <label class="toggle span-2" data-route="codex">
-            <input type="checkbox" id="set-codex-fast">
-            <span>Request Fast (optional). A blank model ID selects gpt-6.3-astra, which typically uses 2× the Standard allowance on Fast. Rates vary by ChatGPT plan.</span>
           </label>
           <label class="field span-2" data-route="model">
             <span>Base URL · use your local server's /v1 URL for an OpenAI-compatible model</span>
@@ -246,6 +262,33 @@
             <input type="checkbox" id="clear-api-key"><span>Forget key on save</span>
           </label>
           <div class="field span-2" data-route="direct" id="api-key-status" role="status"></div>
+          <label class="field span-2" data-route="turn">
+            <span>Voice input · streaming and native microphone modes require the desktop HUD</span>
+            <select id="set-voice-input">
+              <option value="off">Keyboard only</option>
+              <option value="shared">Transcription at the vision API</option>
+              <option value="whisper">Independent Whisper-compatible API</option>
+              <option value="gateway">Gateway ASR</option>
+              <option value="stream">Independent streaming ASR</option>
+              <option value="native">Native incremental audio</option>
+              <option value="clip">Recorded audio to Omni · up to 6 seconds (experimental)</option>
+            </select>
+          </label>
+          <label class="field span-2" data-route="whisper">
+            <span>Transcription API base URL</span>
+            <input id="set-stt-url" type="text" placeholder="http://127.0.0.1:8178/v1" autocomplete="off">
+          </label>
+          <label class="field" data-route="whisper">
+            <span>Transcription API key</span>
+            <input id="set-stt-key" type="password" autocomplete="new-password">
+          </label>
+          <label class="field" data-route="transcriber">
+            <span>Transcription model</span>
+            <input id="set-stt-model" type="text" placeholder="whisper-1">
+          </label>
+          <label class="toggle" data-route="asr">
+            <input id="set-auto-send" type="checkbox"><span>Submit final transcript automatically</span>
+          </label>
           <label class="field">
             <span>Safety policy</span>
             <select id="set-policy">
@@ -255,7 +298,7 @@
               <option value="guide">Guide (read-only annotations)</option>
             </select>
           </label>
-          <label class="field">
+          <label class="field" data-route="monitor">
             <span>Reasoning monitor (tier 2)</span>
             <select id="set-monitor">
               <option value="auto">Auto — escalate flagged actions</option>
@@ -279,7 +322,7 @@
             <span>Max steps</span>
             <input id="set-max-steps" type="number" min="1" max="200" step="1">
           </label>
-          <label class="field" data-route="tier">
+          <label class="field" data-route="tiers">
             <span>Latency tier mode</span>
             <select id="set-tier-mode">
               <option value="auto">Auto — L1 gate + L2 local + L3 escalate</option>
@@ -288,19 +331,20 @@
               <option value="L3">L3 — external large model only</option>
             </select>
           </label>
-          <label class="field" data-route="tier">
+          <label class="field" data-route="tiers">
             <span>L2 latency budget (ms)</span>
             <input id="set-tier-budget" type="number" min="50" max="60000" step="50">
           </label>
-          <label class="field" data-route="tier">
+          <label class="field" data-route="tiers">
             <span>L2 base URL (local OpenAI-compatible)</span>
+            <small id="l2-duplicate" hidden>Auto skips the saved duplicate L2 endpoint and model without a separate key.</small>
             <input id="set-l2-url" type="text" placeholder="http://127.0.0.1:8000/v1">
           </label>
-          <label class="field" data-route="tier">
+          <label class="field" data-route="tiers">
             <span>L2 model</span>
             <input id="set-l2-model" type="text" placeholder="local-omni">
           </label>
-          <label class="field" data-route="tier">
+          <label class="field" data-route="tiers">
             <span>L2 action format</span>
             <select id="set-l2-format">
               <option value="compact">Compact DSL (fastest)</option>
@@ -316,12 +360,16 @@
             <textarea id="set-instructions" rows="2" placeholder="e.g. Use Mail for email. Always reply in Chinese."></textarea>
           </label>
           <div class="toggle-row span-2">
-            <label class="toggle"><input id="set-stream-actions" type="checkbox"><span>Execute actions while tokens stream</span></label>
+            <label class="toggle"><input id="set-stream-actions" type="checkbox"><span>Stream complete action proposals</span></label>
             <label class="toggle"><input id="set-memory" type="checkbox"><span>Remember user preferences ("Remember that…")</span></label>
             <label class="toggle"><input id="set-takeover" type="checkbox"><span>Mouse-takeover pause (real desktop)</span></label>
             <label class="toggle"><input id="set-vision-only" type="checkbox"><span>Vision only · use pixels without app launchers, shortcuts or control labels</span></label>
-            <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 zero-screenshot local fast commands</span></label>
-            <label class="toggle"><input id="set-temporal" type="checkbox"><span>Temporal context · stream during actions with a realtime gateway</span></label>
+            <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 local commands for text and final transcripts</span></label>
+            <label class="toggle"><input id="set-anchor" type="checkbox"><span>Use available control labels to refine targets</span></label>
+            <p data-route="uia">For a single entry in a supported Windows editor, control assistance checks focus and compares newly inserted text locally when available.</p>
+            <label class="toggle" data-route="uia"><input id="set-uia" type="checkbox"><span>Allow verified Windows controls to handle single clicks</span></label>
+            <label class="toggle" data-route="legacy"><input id="set-temporal" type="checkbox"><span>Stream frames during actions with a realtime gateway</span></label>
+            <label class="toggle" data-route="continuous"><input id="set-previous-frame" type="checkbox"><span>Include the previous accepted frame when supported. Live video continues with this off.</span></label>
           </div>
         </div>
 

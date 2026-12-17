@@ -3,6 +3,7 @@ export interface ShellConfig {
   daemonWs: string;
   runMode: string;
   shareHud?: boolean;
+  shareSettings?: boolean;
   platform: string;
   alwaysOnTop?: boolean;
 }
@@ -91,15 +92,41 @@ export interface DaemonStatus {
   confirmation: ConfirmRequest | null;
 }
 
+export type VoiceInput = "auto" | "off" | "shared" | "whisper" | "gateway" | "clip" | "stream" | "native";
+export type VoiceRoute = Exclude<VoiceInput, "auto"> | "native" | "unavailable";
+
 export interface ClientSettings {
+  connection_revision?: number;
+  connection?: {
+    architecture: "A" | "B";
+    transport: "direct" | "gateway";
+    mode: "step" | "realtime";
+    voice: VoiceRoute;
+    problem: string;
+  };
+  voice_input?: VoiceInput;
+  persist_settings?: boolean;
+  tier_mode?: string;
+  l2_base_url?: string;
+  skip_duplicate_l2?: boolean;
+  grounder_base_url?: string;
+  grounder_model?: string;
+  monitor?: "auto" | "off";
+  gateway_monitor_origin?: string;
+  grounding_anchor?: boolean;
+  windows_uia?: { status: string; count: number };
+  windows_uia_actions?: boolean;
+  max_steps?: number;
   provider: string;
   model: string;
   effective_model: string;
   base_url: string;
   effective_base_url: string;
   has_api_key: boolean;
-  openai_tool_calling?: boolean;
   codex_fast?: boolean;
+  openai_tool_calling?: boolean;
+  openai_json_format?: "pixel" | "normalized" | "norm1000";
+  openai_hd_points?: boolean;
   focus_guard?: boolean;
   focus_guard_windows?: string;
   voice_lang?: string;
@@ -144,6 +171,7 @@ export interface GatewayTestResult {
   version?: string;
   modes: string[];
   active_sessions?: number;
+  capabilities?: { continuous?: string; live_vision?: boolean; incremental_audio?: boolean };
   code?: string;
   error?: string;
 }
@@ -202,6 +230,7 @@ export interface FrameMessage {
 
 export interface TimelineItem {
   id: string;
+  code?: string;
   kind: "thought" | "message" | "action" | "safety" | "error" | "done" | "ask" | "recording";
   text: string;
   detail?: string;

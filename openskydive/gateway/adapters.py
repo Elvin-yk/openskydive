@@ -20,6 +20,7 @@ from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
     INTERNAL,
+    INVALID_ACTION,
     MODEL_UNAVAILABLE,
     RATE_LIMITED,
     TERMINAL_ACTION_TYPES,
@@ -28,9 +29,10 @@ from ..protocol import (
     action_pixel_to_norm1000,
     validate_norm1000_action,
 )
-from ..providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
+from ..providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
+from .continuous import ContinuousInput
 
 
 @dataclass
@@ -43,6 +45,8 @@ class AdapterCapabilities:
     max_fps: int = 4
     max_frame_width: int = 1280
     modes: tuple[str, ...] = ("step",)
+    live_vision: bool = False
+    incremental_audio: bool = False
 
 
 @dataclass
@@ -54,6 +58,13 @@ class SessionConfig:
     profile: str = "auto"
     requirements: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    media: ContinuousInput | None = None
+
+    @property
+    def requires_clip(self) -> bool:
+        # In step mode an audio requirement is the user's recorded goal.
+        # Its absence can never be interpreted as permission to guess from pixels.
+        return self.mode == "step" and bool(self.requirements.get("audio"))
 
 
 @dataclass
@@ -80,6 +91,12 @@ class AdapterEvent:
 
 
 class AdapterSession(ABC):
+    async def media_changed(self) -> None:
+        """Notify an opted-in adapter of new speech or a goal boundary."""
+
+    async def clear_goal(self) -> None:
+        """Drop all instruction-specific state while keeping the visual stream."""
+
     @abstractmethod
     async def push_frame(self, frame: FramePacket) -> None:
         raise NotImplementedError
@@ -141,6 +158,7 @@ class _StepAdapterSession(AdapterSession):
         self.provider = provider
         self._owns_provider = owns_provider
         self._model_coord_space = model_coord_space
+        self._corrections: deque[str] = deque(maxlen=6)
         self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._latest_frame: FramePacket | None = None
 
@@ -176,15 +194,25 @@ class _StepAdapterSession(AdapterSession):
         meta = dict(self.cfg.metadata)
         meta.update(req.metadata)
         meta.setdefault("mode", "real")
+        # The client sends each correction once. Stateless HTTP calls still
+        # need prior guidance on later observations in the same task.
+        self._corrections.extend(req.user_messages)
+        instructions = self.cfg.instructions
+        if req.metadata.get("text_submitted") is True:
+            instructions += ("\nThe requested text was sent once. Inspect the result. "
+                             "Reply done if visible, or ask if unsure. Do not input the text again.")
+        elif req.metadata.get("review_only") is True:
+            instructions = "The user withdrew the marker request. Reply without marking or operating the desktop."
 
         ctx = PlanContext(
             task=self.cfg.task,
             step=req.step,
             screen=screen_img,
             screen_size=(frame.screen_width, frame.screen_height),
+            action_frame_size=model_screen_size(screen_img.size),
             history=list(req.history[-18:]),
-            corrections=list(req.user_messages),
-            instructions=self.cfg.instructions,
+            corrections=list(self._corrections),
+            instructions=instructions,
             memories=list(req.memories[-20:]),
             metadata=meta,
             action_speed="balanced",
@@ -199,8 +227,6 @@ class _StepAdapterSession(AdapterSession):
         parse_errors: list[str] = []
 
         model_w, model_h = model_screen_size(screen_img.size)
-        parse_w = None if self._model_coord_space == COORDINATE_SPACE else model_w
-        parse_h = None if self._model_coord_space == COORDINATE_SPACE else model_h
 
         def emit_from_objects(objects: list[str]) -> list[AdapterEvent]:
             nonlocal action_count, finish_reason, terminated
@@ -209,7 +235,9 @@ class _StepAdapterSession(AdapterSession):
                 if terminated:
                     break
                 try:
-                    plans = parse_plans(obj_text, parse_w, parse_h)
+                    dimensions = ctx.response_frame_size or (model_w, model_h)
+                    bounds = (None, None) if self._model_coord_space == COORDINATE_SPACE else dimensions
+                    plans = parse_plans(obj_text, *bounds)
                 except ActionError as exc:
                     parse_errors.append(str(exc))
                     continue
@@ -217,7 +245,7 @@ class _StepAdapterSession(AdapterSession):
                     if terminated:
                         break
                     try:
-                        norm_action = self._normalize_parsed_action(plan.action, model_w, model_h)
+                        norm_action = self._normalize_parsed_action(plan.action, *dimensions)
                     except ProtocolError as exc:
                         parse_errors.append(str(exc))
                         continue
@@ -245,6 +273,7 @@ class _StepAdapterSession(AdapterSession):
                         finish_reason = "noop"
             return out
 
+        envelope_error = None
         try:
             async with open_provider_stream(self.provider, ctx) as stream:
                 async for chunk in stream:
@@ -264,6 +293,8 @@ class _StepAdapterSession(AdapterSession):
                 raise asyncio.CancelledError()
         except asyncio.CancelledError:
             raise
+        except NormalizedEnvelopeError as exc:
+            envelope_error = exc
         except Exception as exc:  # noqa: BLE001
             perr = _map_provider_error(exc)
             yield AdapterEvent("error", perr.to_error_dict())
@@ -282,6 +313,9 @@ class _StepAdapterSession(AdapterSession):
                 },
             )
 
+        if envelope_error is not None:
+            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, str(envelope_error)).to_error_dict())
+            return
         if action_count == 0:
             detail = (
                 f"Model returned invalid action JSON: {'; '.join(parse_errors[-2:])}"
@@ -353,7 +387,7 @@ class _RealtimeAdapterSession(AdapterSession):
         self.cfg = cfg
         self.rt = rt_session
         self._frame_lock = asyncio.Lock()
-        self._pushed_seq: int | None = None
+        self._pushed: FramePacket | None = None
         self._connected = False
         self._connect_lock = asyncio.Lock()
         self._cancelled_turns: deque[str] = deque(maxlen=128)
@@ -364,15 +398,15 @@ class _RealtimeAdapterSession(AdapterSession):
         async with self._connect_lock:
             if not self._connected:
                 await self.rt.connect()
-                self._pushed_seq = None
+                self._pushed = None
                 self._connected = True
 
     async def push_frame(self, frame: FramePacket) -> None:
         await self._ensure_connected()
         async with self._frame_lock:
-            self._pushed_seq = None
+            self._pushed = None
             await self.rt.send_frame(frame.data)
-            self._pushed_seq = frame.frame_seq
+            self._pushed = frame
 
     async def push_audio(self, pcm16: bytes) -> None:
         await self._ensure_connected()
@@ -384,8 +418,9 @@ class _RealtimeAdapterSession(AdapterSession):
         # The gateway normally forwards the observation before turn.request.
         # Consume that push once. New/fallback sessions still need the image.
         async with self._frame_lock:
-            pushed_seq, self._pushed_seq = self._pushed_seq, None
-            if pushed_seq != req.frame.frame_seq:
+            pushed, self._pushed = self._pushed, None
+            if (pushed is None or pushed.session_id != req.frame.session_id
+                    or pushed.frame_seq != req.frame.frame_seq or pushed.data != req.frame.data):
                 await self.rt.send_frame(req.frame.data)
             await self.rt.send_text(prompt)
 
@@ -441,6 +476,7 @@ class _RealtimeAdapterSession(AdapterSession):
             self._cancelled_turns.append(turn_id)
 
     async def close(self) -> None:
+        self._pushed = None
         try:
             await self.rt.close()
         except Exception:  # noqa: BLE001
@@ -532,15 +568,28 @@ class AdapterRegistry:
             return []
 
         norm_profile = (profile or "auto").strip() or "auto"
+        if norm_profile == "continuous":
+            # Never route a live session to an ordinary image/clip backend.
+            return [a for a in candidates if a.capabilities().live_vision
+                    and (not need_audio or a.capabilities().incremental_audio)][:1]
         if norm_profile == "auto" or (norm_profile == "step" and mode == "step"):
             # Only adapters explicitly opting into "auto" may serve default routing;
             # demo/mock adapters must never silently catch real-desktop failures.
-            return [a for a in candidates if "auto" in a.profiles]
+            eligible = [a for a in candidates if "auto" in a.profiles]
+            # A/step pins the first compatible deployment for the task. The
+            # old auto profile retains explicitly configured failover.
+            return eligible[:1] if norm_profile == "step" else eligible
 
         return [a for a in candidates if norm_profile in a.profiles or a.route == norm_profile]
 
 
-def build_default_registry(settings: Settings, *, include_mock_fallback: bool = False) -> AdapterRegistry:
+def resolve_sglang_format(override: str | None = None) -> str:
+    return (override or os.environ.get("OPENSKYDIVE_SGLANG_FORMAT") or "compact").strip().lower()
+
+
+def build_default_registry(
+    settings: Settings, *, include_mock_fallback: bool = False, sglang_format: str | None = None,
+) -> AdapterRegistry:
     """Create an :class:`AdapterRegistry` from server-side provider settings."""
     if settings.provider == "codex":
         raise ValueError("Codex CLI is a direct provider only. Choose a different gateway provider.")
@@ -559,11 +608,18 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         )
         return registry
 
+    if settings.provider == "vllm":
+        from .holo_visual import HoloVllmAdapter
+
+        registry.register(HoloVllmAdapter(settings.effective_base_url, settings.effective_model))
+        return registry
+
     if settings.provider == "qwen-stream":
         from .qwen_stream import QwenStreamAdapter
 
         registry.register(QwenStreamAdapter(
             settings.effective_model,
+            adapter=os.environ.get("OPENSKYDIVE_QWEN_ADAPTER", ""),
             pixels=int(os.environ.get("OPENSKYDIVE_QWEN_PIXELS", "262144")),
             kv_mode=os.environ.get("OPENSKYDIVE_QWEN_KV_MODE", "auto"),
             allowed_actions=os.environ.get("OPENSKYDIVE_QWEN_ACTIONS", ""),
@@ -606,39 +662,46 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         return registry
 
     if settings.provider == "local-omni":
-        from .local_omni import DEFAULT_OMNI_ADAPTER, LocalOmniAdapter
+        from .local_omni import LocalOmniAdapter
 
-        adapter_id = os.environ.get("OPENSKYDIVE_OMNI_ADAPTER", DEFAULT_OMNI_ADAPTER)
+        adapter_id = os.environ.get("OPENSKYDIVE_OMNI_ADAPTER")
         load_4bit = os.environ.get("OPENSKYDIVE_OMNI_4BIT", "1") != "0"
         compact_env = os.environ.get("OPENSKYDIVE_OMNI_COMPACT", "").strip().lower()
         compact_flag = None if not compact_env else (compact_env in {"1", "true", "yes"})
-        max_px = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS", "2359296") or "2359296")
+        max_px = os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS")
         kv_mode = os.environ.get("OPENSKYDIVE_OMNI_KV_MODE", "auto").strip().lower() or "auto"
         max_kv_turns = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TURNS", "4") or "4")
-        max_kv_tokens = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TOKENS", "8192") or "8192")
+        max_kv_tokens = os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TOKENS")
         swa_window = int(os.environ.get("OPENSKYDIVE_OMNI_SWA_WINDOW", "0") or "0")
         registry.register(
             LocalOmniAdapter(
                 model_id=settings.effective_model,
-                adapter_id=adapter_id,
                 load_in_4bit=load_4bit,
-                image_max_pixels=max_px,
+                wide_decoder=os.environ.get("OPENSKYDIVE_OMNI_WIDE_DECODER") == "1",
+                image_max_pixels=int(max_px) if max_px else None,
                 compact=compact_flag,
                 kv_mode=kv_mode,
                 max_kv_turns=max_kv_turns,
-                max_kv_tokens=max_kv_tokens,
+                max_kv_tokens=int(max_kv_tokens) if max_kv_tokens else None,
                 swa_window=swa_window,
                 route="local-omni-4bit" if load_4bit else "local-omni",
                 profiles=("auto", "local", "realtime", "low-latency"),
                 priority=10,
+                **({"adapter_id": adapter_id} if adapter_id is not None else {}),
             )
         )
         return registry
 
     if settings.provider == "sglang":
+        fmt = resolve_sglang_format(sglang_format)
+        if fmt == "holo":
+            from .holo_visual import HoloSGLangAdapter
+
+            registry.register(HoloSGLangAdapter(settings.effective_base_url, settings.model or "holo-3.1-4b"))
+            return registry
+
         from .sglang_realtime import DEFAULT_SGLANG_BASE_URL, DEFAULT_SGLANG_MODEL, SGLangRealtimeAdapter
 
-        fmt = (os.environ.get("OPENSKYDIVE_SGLANG_FORMAT", "compact") or "compact").strip().lower()
         kv_mode = (os.environ.get("OPENSKYDIVE_SGLANG_KV_MODE", "auto") or "auto").strip().lower()
         max_turns = int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TURNS", "4") or "4")
         raw_constrained = os.environ.get("OPENSKYDIVE_SGLANG_CONSTRAINED")
@@ -679,11 +742,7 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         # required in the client). When unset, behavior is unchanged.
         fb_base = (os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_BASE_URL") or "").strip()
         fb_model = (os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_MODEL") or "").strip()
-        fb_key = (
-            os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        ).strip()
+        fb_key = (os.environ.get("OPENSKYDIVE_SGLANG_FALLBACK_API_KEY") or "").strip()
         if fb_base and fb_model:
             from ..providers.openai_compat import OpenAICompatProvider
 

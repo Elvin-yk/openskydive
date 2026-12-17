@@ -1,0 +1,395 @@
+// Run with node --experimental-strip-types desktop/tests/voice-input.test.mjs
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, architectureFor, changeProfile, connectionDraft, connectionFields,
+  draftVoice, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
+} from "../src/shared/connection.ts";
+import { DaemonClient } from "../src/shared/client.ts";
+import { VoiceAudioPipeline } from "../src/shared/audio.ts";
+
+const gateway = { gateway_profile: "realtime", gateway_url: "http://localhost:9000" };
+
+test("HD pointing is opt-in and follows the direct normalized output selection", () => {
+  const draft = { ...connectionDraft(saved), provider: "openai", profile: null, output: "normalized" };
+  assert.equal(draft.hdPoints, false);
+  const patch = settingsPatch({ ...draft, hdPoints: true }, saved);
+  assert.equal(patch.openai_hd_points, true);
+  assert.equal(connectionDraft({ ...saved, ...patch }).hdPoints, true);
+  assert.equal(settingsPatch({ ...draft, hdPoints: true, output: "pixel" }, saved).openai_hd_points, false);
+  assert.ok(!("openai_hd_points" in settingsPatch({ ...draft, hdPoints: true, profile: "step" }, saved)));
+});
+
+test("Windows native clicks require an assisted A draft and an explicit opt-in", () => {
+  const initial = { ...saved, windows_uia: { status: "idle", count: 0 } };
+  const draft = { ...connectionDraft(initial), visionOnly: false, anchor: true, output: "normalized" };
+  assert.equal(settingsPatch(draft, initial).windows_uia_actions, false);
+  const enabled = { ...draft, nativeControls: true };
+  const patch = settingsPatch(enabled, initial);
+  assert.equal(patch.windows_uia_actions, true);
+  assert.equal(patch.openai_tool_calling, false);
+  assert.equal(connectionDraft({ ...initial, ...patch }).output, "normalized");
+  for (const edits of [{ visionOnly: true }, { anchor: false }, { policy: "guide" }, { profile: "native-realtime" }]) {
+    assert.equal(settingsPatch({ ...enabled, ...edits }, initial).windows_uia_actions, false);
+  }
+  assert.ok(!("windows_uia_actions" in settingsPatch(enabled, saved)));
+});
+
+test("unverified results remain explicit in HUD and narration", () => {
+  const timeline = [], speech = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item.text), onSpokenMessage: text => speech.push(text),
+  });
+  const finish = data => client.handleMessage({ type: "event", event: { type: "done", data } });
+  finish({ verification: "unknown", text: "Sent" });
+  finish({ verification: "unknown", reason: "preview_only", text: "请核对标注" });
+  finish({ verification: "unknown", reason: "entry_checked", text_verification: "matched" });
+  finish({ verification: "unknown", reason: "entry_checked", text_verification: "unknown", text: "Sent" });
+  assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已在光标处核对输入文字，请确认目标文档。", "结果待核对 · Sent"]);
+  assert.deepEqual(speech, timeline);
+});
+
+test("the daemon and the settings preview agree for current and legacy connections", () => {
+  const cases = JSON.parse(readFileSync(new URL("../../tests/connection_cases.json", import.meta.url)));
+  for (const [name, input, architecture, , voice] of cases) {
+    const settings = { provider: "openai", ...input, has_stt_api_key: !!input.stt_api_key };
+    assert.equal(architectureFor(profileOf(settings)), architecture, name);
+    assert.equal(voiceRoute(settings), voice, name);
+  }
+  assert.equal(voiceInput({ ...gateway, connection: { voice: "off" } }), "off");
+  assert.equal(resolveRecordedInput({ ...gateway, voice_input: "gateway" }, "off"), "unavailable");
+});
+
+const saved = {
+  provider: "openai", effective_model: "vl", effective_base_url: "http://localhost:8000/v1",
+  stt_base_url: "http://localhost:8178/v1", stt_model: "whisper-1", has_stt_api_key: true,
+  policy: "strict", voice_input: "whisper", connection_revision: 7, vision_only: true,
+};
+
+test("Codex saves only a model override, priority and an explicit speech route", () => {
+  const prior = { ...saved, provider: "codex", codex_fast: true, model: "", effective_model: "gpt-6.3-astra",
+    voice_input: "auto", l2_base_url: "http://localhost:8888/v1" };
+  const draft = { ...connectionDraft(prior), apiKey: "unused", sttKey: "unused" };
+  const patch = settingsPatch(draft, prior);
+  assert.equal(patch.model, "");
+  assert.equal(patch.codex_fast, true);
+  for (const field of ["base_url", "api_key", "tier_mode", "monitor", "stt_api_key", "openai_tool_calling"]) {
+    assert.equal(field in patch, false, field);
+  }
+  assert.equal(voiceRoute(patch), "off");
+  const reloaded = connectionDraft({ ...prior, ...patch });
+  assert.equal(reloaded.model, "");
+  assert.equal(reloaded.codexFast, true);
+  assert.equal(settingsPatch({ ...reloaded, codexFast: false }, prior).codex_fast, false);
+  assert.equal("codex_fast" in settingsPatch(changeProfile(draft, "step"), prior), false);
+  assert.equal(settingsPatch({ ...draft, voice: "whisper", sttKey: "speech" }, prior).stt_api_key, "speech");
+});
+
+test("switching recipes keeps drafts separate and never submits inactive credentials", () => {
+  const direct = { ...connectionDraft(saved), apiKey: "direct-key", sttKey: "stt-key" };
+  const step = { ...changeProfile(direct, "step"), gateway: { url: "ws://localhost:8701", token: "step-key" } };
+  const live = { ...changeProfile(step, "native-realtime"), live: { url: "ws://localhost:8702", token: "live-key" } };
+  const b = settingsPatch(live, saved);
+  assert.equal(b.connection_revision, 7);
+  assert.equal(b.gateway_profile, "native-realtime");
+  assert.equal(b.gateway_token, "live-key");
+  assert.equal(b.gateway_url, "ws://localhost:8702");
+  for (const name of ["api_key", "voice_input", "stt_base_url", "stt_api_key", "stt_model", "local_fast_commands"]) {
+    assert.equal(name in b, false, name);
+  }
+  const back = changeProfile(live, "step");
+  assert.equal(draftVoice(back, saved), "whisper");
+  const a = settingsPatch({ ...back, voice: "gateway" }, saved);
+  assert.equal(a.gateway_token, "step-key");
+  assert.equal(a.gateway_url, "ws://localhost:8701");
+  assert.equal(a.voice_input, "gateway");
+  assert.equal(a.temporal_context, false);
+  assert.equal(a.policy, "strict");
+  assert.ok(!("api_key" in a || "stt_api_key" in a || "stt_base_url" in a));
+  const restored = settingsPatch(changeProfile(back, null), saved);
+  assert.equal(restored.api_key, "direct-key");
+  assert.equal(restored.stt_api_key, "stt-key");
+  assert.equal(restored.gateway_url, "");
+  assert.ok(!("gateway_token" in restored));
+});
+
+test("both drivers expose the same desktop controls without re-enabling shortcuts in vision-only mode", () => {
+  for (const profile of [null, "step", "native-realtime"]) {
+    const draft = { ...changeProfile(connectionDraft(saved), profile),
+      visionOnly: false, localFast: false, anchor: false, maxSteps: "12", stream: false };
+    const patch = settingsPatch(draft, saved);
+    assert.equal(patch.max_steps, 12);
+    assert.equal(patch.stream_actions, false);
+    assert.equal(patch.local_fast_commands, false);
+    assert.equal(patch.grounding_anchor, false);
+    const pure = settingsPatch({ ...draft, visionOnly: true, localFast: true, anchor: true }, saved);
+    assert.ok(!("local_fast_commands" in pure || "grounding_anchor" in pure));
+  }
+});
+
+test("invalid input combinations cannot be saved or silently changed to shared transcription", () => {
+  const direct = connectionDraft(saved);
+  assert.throws(() => settingsPatch({ ...direct, sttUrl: " " }, saved), /转写服务/);
+  assert.throws(() => settingsPatch({ ...direct, voice: "clip" }, saved), /语音输入/);
+  assert.throws(() => settingsPatch({ ...direct, maxSteps: "0" }, saved), /步数/);
+  const clip = { ...changeProfile(direct, "step"), voice: "clip" };
+  assert.equal(changeProfile(clip, null).voice, "off");
+  assert.equal(settingsPatch(clip, saved).voice_input, "clip");
+  assert.throws(() => settingsPatch({ ...clip, gateway: { url: " ", token: "" } }, saved), /网关地址/);
+});
+
+test("recipes resolve to existing connection fields and round trip without a preset flag", () => {
+  const saved = { ...gateway, realtime: true, temporal_context: true, policy: "strict", api_key: "test" };
+  const modules = CONNECTION_PRESETS.map(({ profile }) =>
+    connectionFields(profile !== null, LOCAL_GATEWAY, profile ?? "auto", saved));
+  assert.deepEqual(modules, [
+    { gateway_url: "", gateway_profile: "auto", realtime: false, temporal_context: false },
+    { gateway_url: LOCAL_GATEWAY, gateway_profile: "step", realtime: false, temporal_context: false },
+    { gateway_url: LOCAL_GATEWAY, gateway_profile: "native-realtime", realtime: true, temporal_context: true },
+    { gateway_url: LOCAL_GATEWAY, gateway_profile: "continuous", realtime: true, temporal_context: false },
+  ]);
+  for (const fields of modules) {
+    assert.deepEqual(connectionFields(!!fields.gateway_url, fields.gateway_url, fields.gateway_profile, fields), fields);
+  }
+  assert.deepEqual(modules.map(voiceInput), ["transcribe", "probe", "native", "off"]);
+  assert.equal(voiceInput({ ...modules[2], stt_base_url: "http://localhost:8178" }), "native");
+  assert.equal(voiceInput({ ...modules[1], stt_base_url: "http://localhost:8178" }), "transcribe");
+});
+
+test("continuous video stays on independently of the saved previous-frame option", () => {
+  const live = changeProfile(connectionDraft({ ...saved, temporal_context: true }), "continuous");
+  assert.equal(live.previousFrame, false);
+  for (const previousFrame of [true, false]) {
+    const patch = settingsPatch({ ...live, previousFrame, voice: "native" }, saved);
+    assert.equal(patch.temporal_context, previousFrame);
+    assert.equal(patch.realtime, true);
+    const reloaded = { ...saved, ...patch };
+    const draft = connectionDraft(reloaded);
+    assert.equal(draft.previousFrame, previousFrame);
+    assert.equal(settingsPatch(draft, reloaded).temporal_context, previousFrame);
+    assert.equal(settingsPatch(changeProfile(draft, "step"), reloaded).temporal_context, false);
+    assert.equal(voiceInput(reloaded), "native");
+  }
+});
+
+test("HTTP transcription and failed streaming probes never select raw PCM", () => {
+  for (const backend of [undefined, "remote:stt", "faster-whisper:small", "unknown"]) {
+    assert.equal(resolveRecordedInput(gateway, backend), "transcribe");
+  }
+  assert.equal(resolveRecordedInput({ ...gateway, stt_base_url: "http://localhost:8178" }, "off"), "transcribe");
+  // No URL means no authorized destination for the key. Never reuse a hidden direct endpoint.
+  assert.equal(resolveRecordedInput({ ...gateway, has_stt_api_key: true }, "off"), "unavailable");
+});
+
+test("a legacy STT probe only allows raw audio on explicit realtime profiles with STT off", () => {
+  for (const gateway_profile of ["auto", "step", "balanced"]) {
+    assert.equal(resolveRecordedInput({ ...gateway, gateway_profile }, "off"), "unavailable");
+  }
+  for (const gateway_profile of ["realtime", "local-realtime"]) {
+    assert.equal(resolveRecordedInput({ ...gateway, gateway_profile }, "off"), "native");
+  }
+  assert.equal(resolveRecordedInput(null, "off"), "unavailable");
+});
+
+test("the ASR probe chooses at most one pipeline, including a late ready event", () => {
+  let socket;
+  const original = { window: globalThis.window, WebSocket: globalThis.WebSocket };
+  globalThis.window = globalThis;
+  globalThis.WebSocket = class {
+    constructor(url) { this.url = String(url); socket = this; }
+    close() {}
+  };
+  try {
+    const client = new DaemonClient("http://localhost", "ws://localhost/ws", {});
+    const choices = [];
+    const start = () => client.openStreamingAudio({
+      onReady: () => choices.push("stream"),
+      onUnavailable: (_, backend) => choices.push(resolveRecordedInput(gateway, backend)),
+    });
+    const send = (type, backend) => socket.onmessage({ data: JSON.stringify({ type, backend }) });
+    start();
+    send("unavailable", "off");
+    send("ready");
+    start();
+    send("error", "off");
+    start();
+    send("ready");
+    send("unavailable", "off");
+    assert.deepEqual(choices, ["native", "transcribe", "stream"]);
+    const handle = client.openStreamingAudio({
+      onFinal: text => choices.push(text), onClose: () => choices.push("closed"),
+    }, 42);
+    assert.equal(new URL(socket.url).searchParams.get("revision"), "42");
+    send("ready");
+    send("error");
+    send("final");
+    socket.onclose();
+    handle.close();
+    assert.deepEqual(choices, ["native", "transcribe", "stream", "closed"]);
+    const incompatible = client.openStreamingAudio({
+      onReady: () => assert.fail("Started a microphone on the wrong sample rate"),
+      onUnavailable: reason => choices.push(reason),
+    });
+    socket.onmessage({ data: JSON.stringify({ type: "ready", sample_rate: 24000 }) });
+    send("ready");
+    incompatible.close();
+    assert.equal(choices.at(-1), "incompatible_sample_rate");
+  } finally {
+    Object.assign(globalThis, original);
+  }
+});
+
+test("continuous speech round trips without sending inactive secrets or switching to file recognition", () => {
+  const base = changeProfile(connectionDraft(saved), "continuous");
+  assert.equal(base.live.url, LOCAL_CONTINUOUS);
+  assert.equal(base.voice, "off");
+  for (const voice of ["off", "stream", "gateway", "native"]) {
+    const draft = { ...base, voice, sttUrl: LOCAL_ASR, sttKey: "speech-only", apiKey: "direct-only" };
+    const patch = settingsPatch(draft, saved);
+    assert.equal(patch.voice_input, voice);
+    assert.equal(patch.gateway_profile, "continuous");
+    assert.equal(patch.stt_api_key, voice === "stream" ? "speech-only" : undefined);
+    assert.equal(patch.api_key, undefined);
+    assert.equal(patch.stt_model, undefined);
+    const reloaded = { ...saved, ...patch };
+    const next = connectionDraft(reloaded);
+    assert.equal(draftVoice(next, reloaded), voice);
+    assert.equal(next.live.url, LOCAL_CONTINUOUS);
+    assert.equal(next.sttKey, "");
+    assert.equal(voiceInput(reloaded), ["stream", "gateway"].includes(voice) ? "probe" : voice);
+    if (["stream", "gateway"].includes(voice)) {
+      for (const backend of ["off", "whisper", undefined]) {
+        assert.equal(resolveRecordedInput(reloaded, backend), "unavailable");
+      }
+    }
+  }
+  for (const profile of [null, "step"]) {
+    const draft = { ...changeProfile(base, profile), voice: "stream", sttUrl: LOCAL_ASR };
+    const patch = settingsPatch(draft, saved);
+    assert.equal(voiceInput({ ...saved, ...patch }), "probe");
+    assert.equal(resolveRecordedInput({ ...saved, ...patch }, "off"), "unavailable");
+    assert.throws(() => settingsPatch({ ...draft, voice: "native" }, saved));
+  }
+});
+
+test("flush waits for a final, close suppresses stale transcripts, and backpressure retires input", async () => {
+  let socket;
+  const original = { window: globalThis.window, WebSocket: globalThis.WebSocket };
+  globalThis.window = globalThis;
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    bufferedAmount = 0;
+    constructor() { socket = this; }
+    send(data) { this.data = data; }
+    close() { this.readyState = 3; }
+  };
+  try {
+    const client = new DaemonClient("http://localhost", "ws://localhost/ws", {});
+    const finals = [];
+    const send = (type, text) => socket.onmessage({ data: JSON.stringify({ type, text }) });
+    const stream = client.openStreamingAudio({ onFinal: text => finals.push(text) });
+    send("ready");
+    const flushed = stream.flush();
+    assert.equal(JSON.parse(socket.data).type, "flush");
+    send("final", "one");
+    send("flushed");
+    assert.ok(await flushed);
+    stream.close();
+    send("final", "late");
+    assert.deepEqual(finals, ["one"]);
+    const overrun = client.openStreamingAudio({ onClose: () => finals.push("closed") });
+    send("ready");
+    socket.bufferedAmount = 32000;
+    overrun.sendPcm(new ArrayBuffer(20));
+    assert.deepEqual(finals, ["one", "closed"]);
+    assert.equal(overrun.isOpen(), false);
+    client.ws = new WebSocket();
+    assert.ok(client.sendAudioChunk(new ArrayBuffer(1280)));
+    socket.bufferedAmount = 32000;
+    assert.equal(client.sendAudioChunk(new ArrayBuffer(1280)), false);
+  } finally {
+    Object.assign(globalThis, original);
+  }
+});
+
+test("native audio starts before pre-roll, ends on media time and never exports a second command", async () => {
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const audio = globalThis.AudioContext;
+  let processor, ended, rate = 48000;
+  const track = { stop() {}, addEventListener(name, fn) { if (name === "ended") ended = fn; } };
+  const node = () => ({ gain: {}, connect() {}, disconnect() {} });
+  Object.defineProperty(globalThis, "navigator", { configurable: true,
+    value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } } });
+  globalThis.AudioContext = class {
+    sampleRate = rate;
+    createMediaStreamSource = node;
+    createGain = node;
+    createScriptProcessor() { return processor = node(); }
+    async close() {}
+  };
+  try {
+    const events = [];
+    const pipeline = new VoiceAudioPipeline({
+      onSpeechStart: () => events.push("begin"), onPcmChunk: () => events.push("pcm"),
+      onSpeechEnd: () => events.push("end"), onUtterance: () => events.push("wav"),
+      onError: () => events.push("error"),
+    });
+    const feed = (value, n) => {
+      for (let i = 0; i < n; i++) {
+        processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(2048).fill(value) } });
+      }
+    };
+    await pipeline.start({ continuous: true });
+    feed(0, 4);
+    feed(0.5, 2);
+    assert.deepEqual(events, []);
+    feed(0.5, 1);
+    assert.deepEqual(events, ["begin", ...Array(7).fill("pcm")]);
+    feed(0, 13);
+    assert.equal(events.at(-1), "end");
+    assert.equal(events.filter(e => e === "end").length, 1);
+    assert(!events.includes("wav"));
+    ended();
+    assert.equal(events.at(-1), "error");
+    assert(!pipeline.active);
+    feed(0.5, 4);
+    assert.equal(events.at(-1), "error");
+    events.length = 0;
+    await pipeline.start({ continuous: true });
+    feed(0.5, 360);
+    assert(!events.includes("end"));
+    assert.equal(events.at(-1), "error");
+    assert(!pipeline.active);
+    events.length = 0;
+    await pipeline.start({ streamOnly: true });
+    feed(0.5, 4);
+    feed(0, 13);
+    assert.equal(events.filter(e => e === "pcm").length, 17);
+    assert.equal(events.filter(e => e === "begin").length, 1);
+    assert(!events.includes("end") && !events.includes("wav"));
+    pipeline.stop();
+    for (rate of [44100, 48000]) {
+      const samples = new Float32Array(2048 * 75).map((_, i) => Math.sin(i * 0.125));
+      const resample = async blockSize => {
+        const buffers = [];
+        const stream = new VoiceAudioPipeline({ onPcmChunk: b => buffers.push(Buffer.from(b)) });
+        await stream.start({ streamOnly: true });
+        for (let i = 0; i < samples.length; i += blockSize) {
+          const data = samples.subarray(i, i + blockSize);
+          processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
+        }
+        stream.stop();
+        return Buffer.concat(buffers);
+      };
+      const actual = await resample(2048);
+      assert.equal(actual.length / 2, Math.floor((samples.length - 1) * 16000 / rate) + 1);
+      assert.deepEqual(actual, await resample(samples.length));
+    }
+  } finally {
+    if (navigator) Object.defineProperty(globalThis, "navigator", navigator);
+    else delete globalThis.navigator;
+    globalThis.AudioContext = audio;
+  }
+});

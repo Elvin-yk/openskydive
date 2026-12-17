@@ -1,5 +1,7 @@
 # Three-tier latency architecture (L1 / L2 / L3) and the 500 ms target
 
+> Historical tiering design. The former L1/L2/L3 tiers do not map directly to the current fast and slow model roles. See the [architecture](ARCHITECTURE.md).
+
 OpenSkydive routes every step through three latency tiers so that most actions
 are cheap and local, while hard or long-horizon tasks can still reach a frontier
 model:

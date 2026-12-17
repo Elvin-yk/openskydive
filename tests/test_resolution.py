@@ -270,33 +270,34 @@ def test_local_omni_adapter_4k_frame_uses_encoded_frame_coordinates():
 
 def test_local_omni_1080p_working_frame_preserves_4k_geometry():
     """1080P working frames + norm1000 stay resolution-independent on a 4K screen."""
-    adapter = LocalOmniAdapter(compact=True, kv_mode="stateful")
-    assert adapter.capabilities().max_frame_width == 1920
+    adapter = LocalOmniAdapter(
+        compact=True, kv_mode="stateful", image_max_pixels=2_359_296, max_kv_tokens=8192,
+    )
+    width = adapter.capabilities().max_frame_width
+    assert width == 1920
     assert adapter._runtime.image_max_pixels == 2359296
     assert adapter._runtime.max_kv_tokens >= 8192
 
     # 1080P and 16:10 desktop frames pass through without upscaling.
     img_1080 = Image.new("RGB", (1920, 1080), (18, 24, 32))
     msg_1080, _ = encode_frame_message(
-        img_1080, session_id="s_1080", frame_seq=1, screen_size=(1920, 1080)
+        img_1080, session_id="s_1080", frame_seq=1, max_width=width, screen_size=(1920, 1080)
     )
     assert (msg_1080["width"], msg_1080["height"]) == (1920, 1080)
     img_1610 = Image.new("RGB", (1920, 1200), (18, 24, 32))
     msg_1610, _ = encode_frame_message(
-        img_1610, session_id="s_1610", frame_seq=1, screen_size=(1920, 1200)
+        img_1610, session_id="s_1610", frame_seq=1, max_width=width, screen_size=(1920, 1200)
     )
     assert (msg_1610["width"], msg_1610["height"]) == (1920, 1200)
 
     async def scenario():
         img = Image.new("RGB", (3840, 2160), (18, 24, 32))
         msg, _ = encode_frame_message(
-            img, session_id="s_omni1080", frame_seq=1, screen_size=(3840, 2160)
+            img, session_id="s_omni1080", frame_seq=1, max_width=width, screen_size=(3840, 2160)
         )
         assert (msg["width"], msg["height"]) == (1920, 1080)
         assert (msg["screen_width"], msg["screen_height"]) == (3840, 2160)
         frame = validate_frame_message(msg, expected_session_id="s_omni1080")
-
-        adapter = LocalOmniAdapter(compact=True, kv_mode="stateful")
         captured = {}
 
         def fake_generate(**kwargs):

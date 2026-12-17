@@ -16,6 +16,7 @@ class FakeServer:
         self.events = asyncio.Queue()
         self.split = split
         self.release = None
+        self.waiting = asyncio.Event()
         self.started = self.closed = False
         self.threads = []
         self.turns = []
@@ -72,8 +73,8 @@ class FakeServer:
             notify("turn/completed", turn={"id": turn, "status": "completed", "items": []})
 
         if partial:
-            # No more bytes, including the closing array, until the runtime acts.
             self.release = finish
+            self.waiting.set()
         else:
             finish()
         return {"turn": {"id": turn}}
@@ -94,9 +95,6 @@ class Desktop(Runtime):
 
     async def execute(self, action, **kwargs):
         self.inputs.append(action.keys or action.text)
-        if self.server.release:
-            release, self.server.release = self.server.release, None
-            release()
         return ActionResult(True, "Delivered")
 
 
@@ -130,21 +128,23 @@ def test_codex_reuses_process_and_isolates_identical_tasks(monkeypatch):
             assert server.turns == ["t1", "t1", "t2", "t2"]
             assert server.unsubscribed == ["t1", "t2"]
             assert desktop.inputs == ["ctrl+l", "ctrl+l"]
+            assert server.screens[0] != server.screens[1]
         assert server.closed
 
     asyncio.run(scenario())
 
 
-def test_codex_dispatches_before_second_delta_then_observes_before_done(monkeypatch):
+def test_codex_does_not_dispatch_a_split_batch(monkeypatch):
     async def scenario():
         async with _engine(monkeypatch, split=True) as (engine, server, desktop):
-            result = await asyncio.wait_for(engine.run_task("Put 2048 in the address bar"), 5)
-            assert result["status"] == "done", result["events"]
-            assert desktop.inputs == ["ctrl+l", "2048"]
-            assert desktop.observations == [0, 2]
-            assert server.turns == ["t1", "t1"]
-            assert server.screens[0] != server.screens[1]
-            assert (result["input_tokens"], result["output_tokens"]) == (20, 6)
-            assert [e["data"]["text"] for e in result["events"] if e["type"] == "done"] == ["Verified"]
+            task = asyncio.create_task(engine.run_task("Put 2048 in the address bar"))
+            await asyncio.wait_for(server.waiting.wait(), 5)
+            assert not desktop.inputs and not task.done()
+            server.release()
+            result = await asyncio.wait_for(task, 5)
+            assert result["status"] == "error", result["events"]
+            assert desktop.inputs == []
+            assert server.turns == ["t1"]
+            assert not any(e["type"] == "done" for e in result["events"])
 
     asyncio.run(scenario())

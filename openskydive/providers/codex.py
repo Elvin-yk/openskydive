@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing
 import json
 import re
 from typing import AsyncIterator
@@ -13,11 +12,11 @@ from .base import (
     image_data_url, model_frame_size_for_context,
 )
 from .codex_server import CodexAppServer
-from .desktop_stream import DesktopCall
-from .openai_compat import _build_tool_system_prompt, _convert_tool_steps_to_pixels
+from .desktop_stream import MAX_ARGUMENT_CHARS, decode_desktop
+from .openai_compat import _build_tool_system_prompt, _tool_actions
 
 
-def _output_schema(vision_only: bool) -> dict:
+def _output_schema(ctx: PlanContext) -> dict:
     """Strict structured output. Only fields relevant to this action are required."""
     def obj(fields: dict) -> dict:
         return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
@@ -34,76 +33,58 @@ def _output_schema(vision_only: bool) -> dict:
         step("drag", **point, to_x=coord, to_y=coord, label=text),
         step("scroll", **point, amount={"type": "integer"}),
         step("key", keys=text),
-        step("type ask done" if vision_only else "type ask done open_app", text=text),
+        step("type ask done" if ctx.vision_only else "type ask done open_app", text=text),
         step("wait", duration_ms={"type": "integer", "minimum": 0, "maximum": 15000}),
         step("annotate", **point, to_x=coord, to_y=coord, text=text,
-             shape={"type": "string", "enum": ["circle", "arrow", "rect", "highlight", "text"]}),
+             shape={"type": "string", "enum": ["arrow", "rect", "highlight"]}),
+        step("annotate", **point, text=text, shape={"type": "string", "enum": ["circle", "text"]}),
     ]
-    return obj({"steps": {"type": "array", "minItems": 1, "maxItems": 1 if vision_only else 8,
+    if ctx.response_types:
+        for action in actions:
+            kind = action["properties"]["type"]
+            kind["enum"] = [name for name in kind["enum"] if name in ctx.response_types]
+        actions = [action for action in actions if action["properties"]["type"]["enum"]]
+    return obj({"steps": {"type": "array", "minItems": 1, "maxItems": 1,
                           "items": {"anyOf": actions}}})
 
 
 class _Answer:
-    """Only stream an explicitly identified final answer, never a progress message."""
+    """Match final-answer deltas to a single completed message. Never execute a prefix."""
 
-    def __init__(self, vision_only: bool) -> None:
-        self.call = DesktopCall(vision_only=vision_only)
-        self.call.name = "desktop"
+    def __init__(self) -> None:
         self.item_id: str | None = None
         self.prefix = ""
-        self.complete = False
-        self.on_success: list[dict] = []
+        self.text: str | None = None
 
-    def feed(self, method: str, params: dict) -> list[dict]:
+    def feed(self, method: str, params: dict) -> None:
         if method == "item/agentMessage/delta":
             if not self.item_id or params.get("itemId") != self.item_id:
-                return []
+                return
             fragment = params.get("delta")
-            if not isinstance(fragment, str) or self.complete:
+            if (not isinstance(fragment, str) or self.text is not None
+                    or len(self.prefix) + len(fragment) > MAX_ARGUMENT_CHARS):
                 raise ProviderError("Invalid Codex answer delta.")
             self.prefix += fragment
-            steps = self.call.feed_arguments(fragment)
-        else:
-            item = params.get("item", {})
-            if item.get("type") != "agentMessage" or item.get("phase") not in ("final_answer", None):
-                return []
-            if method == "item/started":
-                if item.get("phase") == "final_answer":
-                    if self.item_id or self.complete:
-                        raise ProviderError("Multiple Codex answers in one turn.")
-                    self.item_id = item.get("id")
-                return []
-            if method != "item/completed":
-                return []
+            return
+        item = params.get("item", {})
+        if item.get("type") != "agentMessage" or item.get("phase") not in ("final_answer", None):
+            return
+        if method == "item/started" and item.get("phase") == "final_answer":
+            if self.item_id or self.text is not None or not item.get("id"):
+                raise ProviderError("Invalid or multiple Codex answers.")
+            self.item_id = item["id"]
+        elif method == "item/completed":
             text = item.get("text")
-            if (self.complete or (self.item_id and self.item_id != item.get("id"))
+            if (self.text is not None or (self.item_id and self.item_id != item.get("id"))
                     or not isinstance(text, str) or not text.startswith(self.prefix)):
                 raise ProviderError("Conflicting Codex final answer.")
-            # Some versions send no deltas, or coalesce the last few characters.
-            steps = self.call.feed_arguments(text[len(self.prefix):], final=True)
-            self.complete = True
-
-        ready = []
-        for step in steps:
-            if self.on_success:
-                raise ProviderError("Unexpected input after a terminal action.")
-            if step["type"] in {"ask", "done"}:
-                self.on_success.append(step)
-            else:
-                ready.append(step)
-        if not self.item_id:
-            # When a CLI omits the final-answer start event, wait for a successful
-            # turn before trusting the completed message, including nonterminal input.
-            self.on_success[:0] = ready
-            return []
-        return ready
+            self.text = text
 
 
 class CodexProvider(Provider):
     """One instance per task. Process ownership stays with the engine when supplied."""
 
     name = "codex"
-    verify_actions = True
 
     def __init__(self, *, model: str = "", fast: bool = False, timeout: float = 90.0,
                  server: CodexAppServer | None = None) -> None:
@@ -126,9 +107,9 @@ class CodexProvider(Provider):
             "approvalPolicy": "never", "environments": [], "serviceTier": "priority" if self.fast else "default",
             "baseInstructions": _build_tool_system_prompt(ctx, cli=True) + "\n"
             "Output only a steps array inside a JSON object. Use one final answer, no commentary. "
-            "Use lower-case key chords like ctrl+l. Propose no more than 8 actions. "
+            "Use lower-case key chords like ctrl+l. Propose exactly one action. "
             "Past plans are only proposals. Only execution receipts describe actual inputs. "
-            "Compare the latest screen with the goal; never repeat an already applied input.",
+            "Compare the latest screen with the goal. Never repeat an already applied input.",
         }
         if self.model:
             params["model"] = self.model
@@ -144,10 +125,14 @@ class CodexProvider(Provider):
                                     hint="Disable Fast in Settings or select a supported model.")
         result = await self._server.request("thread/start", params)
         self._thread = result["thread"]["id"]
-        if result.get("serviceTier", "default") != params["serviceTier"]:
+        if not isinstance(self._thread, str) or not self._thread:
+            raise ProviderError("Missing Codex thread ID.")
+        if result.get("modelProvider", params["modelProvider"]) != params["modelProvider"]:
+            raise ProviderError("Codex returned a different provider.")
+        if (result.get("serviceTier") or "default") != params["serviceTier"]:
             raise ProviderError("Codex did not accept the selected speed tier.")
         sandbox = result.get("sandbox", {})
-        if (sandbox.get("type") != "readOnly" or sandbox.get("networkAccess", False)
+        if (sandbox.get("type") != "readOnly" or sandbox.get("networkAccess") is not False
                 or result.get("approvalPolicy") != "never"):
             raise ProviderError("Codex did not accept the requested read-only sandbox.")
         self._rounds = 0
@@ -170,8 +155,9 @@ class CodexProvider(Provider):
         if self._owner:
             await self._server.aclose()
 
-    async def _turn(self, ctx: PlanContext) -> AsyncIterator[list[dict]]:
-        context = (ctx.task, ctx.vision_only, ctx.instructions, tuple(ctx.memories))
+    async def _turn(self, ctx: PlanContext) -> list[dict]:
+        context = (ctx.task, ctx.vision_only, ctx.instructions, tuple(ctx.memories), tuple(ctx.corrections),
+                   ctx.response_types, ctx.entry_instruction, ctx.direction_instruction)
         if self._thread and (context != self._context or self._rounds >= 12):
             await self._release()
         turn_id = None
@@ -180,9 +166,10 @@ class CodexProvider(Provider):
             if not self._thread:
                 await self._start_thread(ctx)
                 self._context = context
-            text = build_history_text(ctx)
+            text = build_history_text(ctx, normalized=True)
             if not ctx.vision_only and ctx.metadata.get("active_window"):
                 text += "\nActive window: " + str(ctx.metadata["active_window"])
+            ctx.request_frame_size = model_frame_size_for_context(ctx)
             images = [ctx.screen]
             if ctx.prev_screen is not None and not self._rounds:
                 images.insert(0, ctx.prev_screen)
@@ -191,11 +178,13 @@ class CodexProvider(Provider):
             inputs.append({"type": "text", "text": text, "text_elements": []})
             result = await self._server.request("turn/start", {
                 "threadId": self._thread, "input": inputs, "effort": "low",
-                "outputSchema": _output_schema(ctx.vision_only),
+                "outputSchema": _output_schema(ctx),
             })
             turn_id = result["turn"]["id"]
+            if not isinstance(turn_id, str) or not turn_id:
+                raise ProviderError("Missing Codex turn ID.")
             self._rounds += 1
-            answer = _Answer(ctx.vision_only)
+            answer = _Answer()
             deadline = asyncio.get_running_loop().time() + self.timeout
             while True:
                 left = deadline - asyncio.get_running_loop().time()
@@ -217,19 +206,16 @@ class CodexProvider(Provider):
                     self.last_usage = Usage(inputs_used, outputs_used,
                                             _to_int(last.get("totalTokens"), inputs_used + outputs_used))
                 elif method == "turn/completed":
-                    if params["turn"].get("status") != "completed" or not answer.complete:
+                    if params["turn"].get("status") != "completed" or answer.text is None:
                         raise ProviderError("Codex did not complete a valid action plan.")
+                    proposal = decode_desktop(answer.text, vision_only=ctx.vision_only)
+                    actions = _tool_actions(proposal["steps"], ctx)
                     completed = True
-                    if answer.on_success:
-                        yield answer.on_success
-                    return
+                    return actions
                 elif method == "error":
-                    if not params.get("willRetry") or answer.call.steps:
-                        raise ProviderError("Codex failed during planning. Check the screen before retrying.")
+                    raise ProviderError("Codex failed during planning. Check the screen before retrying.")
                 else:
-                    steps = answer.feed(method, params)
-                    if steps:
-                        yield steps
+                    answer.feed(method, params)
         except asyncio.TimeoutError as exc:
             raise ProviderError("Codex timed out. Check your connection and retry.") from exc
         except (KeyError, TypeError, AttributeError) as exc:
@@ -246,9 +232,5 @@ class CodexProvider(Provider):
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()
-        size = model_frame_size_for_context(ctx)
-        async with aclosing(self._turn(ctx)) as stream:
-            async for steps in stream:
-                actions = _convert_tool_steps_to_pixels(steps, size)
-                payload = {"action": actions[0]} if len(actions) == 1 else {"actions": actions}
-                yield json.dumps(payload, ensure_ascii=False)
+        action, = await self._turn(ctx)
+        yield json.dumps({"action": action}, ensure_ascii=False)

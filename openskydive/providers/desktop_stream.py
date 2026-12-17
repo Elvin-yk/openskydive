@@ -35,8 +35,10 @@ def load_desktop_json(text: str) -> dict[str, Any]:
     return data
 
 
-def _validate_step(step: Any, *, vision_only: bool) -> None:
-    if not isinstance(step, dict) or step.keys() - _FIELDS or step.get("type") == "noop":
+def validate_desktop_step(step: Any, *, vision_only: bool) -> dict[str, Any]:
+    """Return an inclusive-coordinate step with a canonical key chord."""
+    if (not isinstance(step, dict) or step.keys() - _FIELDS or not isinstance(step.get("type"), str)
+            or step["type"] == "noop" or any(value is None for value in step.values())):
         raise ProviderError("Invalid desktop step.")
     if vision_only and step.get("type") == "open_app":
         raise ProviderError("Screen-only mode does not permit launching apps directly.")
@@ -50,29 +52,33 @@ def _validate_step(step: Any, *, vision_only: bool) -> None:
             check[k] = min(step[k], 999)
     try:
         if step.get("type") == "key":
-            check["keys"] = canonicalize_key_chord(step.get("keys"))
-        validate_norm1000_action(check)
+            if not isinstance(step.get("keys"), str):
+                raise ProviderError("Missing desktop key chord.")
+            check["keys"] = canonicalize_key_chord(step["keys"])
+        valid = validate_norm1000_action(check)
+        if step["type"] == "open_app" and valid["text"] != step["text"].strip():
+            raise ProviderError("Desktop launch target exceeds the size limit.")
+        if check.keys() - valid.keys() - {"label"}:
+            raise ProviderError("Unexpected fields for this desktop action.")
+        if "label" in step and not isinstance(step["label"], str):
+            raise ProviderError("Invalid action label.")
         if step.get("type") == "wait" and step["duration_ms"] > 15000:
             raise ProviderError("Desktop wait exceeds 15000 ms.")
     except ProtocolError as exc:
         raise ProviderError(f"Invalid desktop step: {exc}") from exc
+    return {**step, "keys": valid["keys"]} if step["type"] == "key" else step
 
 
 class DesktopCall:
-    """Accept one append-only call. No opening brace inside a string starts an action."""
+    """Accumulate a bounded call. A valid prefix never authorizes an action."""
 
     def __init__(self, *, vision_only: bool) -> None:
         self.vision_only = vision_only
         self.call_id = ""
         self.name = ""
-        self.message = ""
-        self.steps: list[dict[str, Any]] = []
         self._args = StringIO()
-        self._stack = ""
-        self._quoted = self._escaped = self._closed = False
-        self._emitted = 0
 
-    def feed(self, calls: Any, *, final: bool = False) -> list[dict[str, Any]]:
+    def feed(self, calls: Any) -> None:
         if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
             raise ProviderError("Expected one desktop tool call.")
         call = calls[0]
@@ -80,89 +86,40 @@ class DesktopCall:
         if type(index) is not int or index != 0 or call.get("type") not in (None, "function"):
             raise ProviderError("Unexpected tool call index or type.")
         call_id = call.get("id")
-        if call_id:
+        if call_id is not None and call_id != "":
             if not isinstance(call_id, str) or len(call_id) > 512 or (self.call_id and self.call_id != call_id):
                 raise ProviderError("Invalid or changing desktop tool call ID.")
             self.call_id = call_id
         fn = call.get("function")
         if not isinstance(fn, dict):
             raise ProviderError("Missing desktop function.")
-        # Some compatible gateways serialize absent delta fields as null.
         name, fragment = fn.get("name"), fn.get("arguments")
         if any(value is not None and not isinstance(value, str) for value in (name, fragment)):
             raise ProviderError("Invalid desktop function delta.")
         self.name += name or ""
         if not "desktop".startswith(self.name):
             raise ProviderError("Unexpected function, expected desktop.")
-        return self.feed_arguments(fragment or "", final=final)
+        if self._args.tell() + len(fragment or "") > MAX_ARGUMENT_CHARS:
+            raise ProviderError("Desktop arguments exceed the size limit.")
+        self._args.write(fragment or "")
 
-    def feed_arguments(self, fragment: str, *, final: bool = False) -> list[dict[str, Any]]:
-        """Read an append-only desktop plan from a tool call or structured output."""
-        self._append(fragment)
-        if final:
-            self.finish()
-        if self.name != "desktop" or (self.vision_only and not self._closed):
-            return []
-        new = self.steps[self._emitted:]
-        self._emitted = len(self.steps)
-        return new
-
-    def _append(self, fragment: str) -> None:
-        start = self._args.tell()
-        if start + len(fragment) > MAX_ARGUMENT_CHARS:
-            raise ProviderError("Desktop tool arguments too large.")
-        self._args.write(fragment)
-        boundary = None
-        for i, char in enumerate(fragment, start + 1):
-            if self._closed:
-                if char not in " \t\n\r":
-                    raise ProviderError("Unexpected data after desktop arguments.")
-            elif self._quoted:
-                if self._escaped:
-                    self._escaped = False
-                elif char == "\\":
-                    self._escaped = True
-                elif char == '"':
-                    self._quoted = False
-            elif char == '"':
-                self._quoted = True
-            elif char in "[{":
-                self._stack += char
-                # Arguments, steps array, and step. All other fields are scalars.
-                if not "{[{".startswith(self._stack):
-                    raise ProviderError("Unexpected nesting in desktop arguments.")
-            elif char in "]}":
-                if not self._stack or (self._stack[-1], char) not in (("[", "]"), ("{", "}")):
-                    raise ProviderError("Unbalanced desktop arguments.")
-                self._stack = self._stack[:-1]
-                if not self._stack:
-                    self._closed = True
-                    boundary = i
-                elif self._stack == "{[":
-                    boundary = i
-
-        if boundary is None:
-            return
-        # Validate the whole prefix with Python's JSON parser, including the
-        # parent key and commas. At most eight step boundaries per request.
-        args = self._args.getvalue()
-        if not self._closed:
-            suffix = args[boundary:].lstrip()
-            if suffix and suffix[0] not in ",]":
-                raise ProviderError("Invalid character after desktop step.")
-        obj = load_desktop_json(args if self._closed else args[:boundary] + "]}")
-        if obj.keys() - {"steps", "message", "thought"}:
-            raise ProviderError("Unexpected desktop argument.")
-        if any(not isinstance(obj.get(k, ""), str) for k in ("message", "thought")):
-            raise ProviderError("Invalid desktop message.")
-        steps = obj.get("steps")
-        if not isinstance(steps, list) or not 1 <= len(steps) <= (1 if self.vision_only else 8):
-            raise ProviderError("Invalid number of desktop steps.")
-        for step in steps[len(self.steps):]:
-            _validate_step(step, vision_only=self.vision_only)
-        self.steps = steps
-        self.message = obj.get("message", "").strip()
-
-    def finish(self) -> None:
-        if self.name != "desktop" or not self._closed:
+    def finish(self) -> dict[str, Any]:
+        if self.name != "desktop":
             raise ProviderError("Incomplete desktop tool call.")
+        return decode_desktop(self._args.getvalue(), vision_only=self.vision_only)
+
+
+def decode_desktop(text: str, *, vision_only: bool) -> dict[str, Any]:
+    """Validate the same complete proposal for HTTP tools and Codex structured output."""
+    if len(text) > MAX_ARGUMENT_CHARS:
+        raise ProviderError("Desktop arguments exceed the size limit.")
+    data = load_desktop_json(text)
+    if data.keys() - {"thought", "message", "steps"} or any(
+        not isinstance(data[key], str) for key in ("thought", "message") if key in data
+    ):
+        raise ProviderError("Unexpected desktop arguments.")
+    steps = data.get("steps")
+    if not isinstance(steps, list) or len(steps) != 1:
+        raise ProviderError("Expected exactly one desktop step.")
+    steps[0] = validate_desktop_step(steps[0], vision_only=vision_only)
+    return data

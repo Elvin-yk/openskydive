@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
-from .providers.base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
+from .providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 
 TIER_MODES = ("auto", "L1", "L2", "L3")
 
@@ -205,6 +205,7 @@ class TieredProvider(Provider):
     policy: TierPolicy = field(default_factory=TierPolicy)
     failures: int = 0
     last_decision: dict[str, Any] | None = None
+    duplicate_l2: bool = False
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -221,17 +222,13 @@ class TieredProvider(Provider):
         return self.l3.name
 
     @property
-    def verify_actions(self) -> bool:
-        used_local = self.last_decision and self.last_decision.get("used_tier") == "L2"
-        active = self.l2 if used_local and self.l2 is not None else self.l3
-        return getattr(active, "verify_actions", False)
-
-    @property
     def l2_available(self) -> bool:
         return self.l2 is not None
 
     def choose_tier(self, ctx: PlanContext) -> dict[str, Any]:
         decision = self.policy.route(ctx, l2_available=self.l2_available, failures=self.failures)
+        if self.duplicate_l2:
+            decision["reason"] = "Skipped duplicate L2 with no independent credentials. Using the selected API."
         self.last_decision = decision
         return decision
 
@@ -258,6 +255,9 @@ class TieredProvider(Provider):
 
                 try:
                     first_chunk = await asyncio.wait_for(first_content(), timeout=max(0.001, budget_ms / 1000.0))
+                except NormalizedEnvelopeError:
+                    self._copy_usage(self.l2)
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     self.failures += 1
                     if isinstance(exc, asyncio.TimeoutError):
@@ -265,7 +265,8 @@ class TieredProvider(Provider):
                     elif isinstance(exc, StopAsyncIteration):
                         reason = "L2 returned an empty stream"
                     else:
-                        reason = f"L2 error ({type(exc).__name__}: {str(exc)[:120]})"
+                        # Server error bodies can echo credentials or the request.
+                        reason = f"L2 error ({type(exc).__name__})"
                     decision = dict(decision)
                     if decision["mode"] == "L1":
                         decision.update(fallback=False, reason=reason)
@@ -336,7 +337,7 @@ def tier_status(settings: Any) -> dict[str, Any]:
             "latency_budget_ms": 50,
         },
         "L2": {
-            "available": bool(getattr(settings, "l2_base_url", "")),
+            "available": bool(getattr(settings, "l2_base_url", "")) and not getattr(settings, "skip_duplicate_l2", False),
             "model": getattr(settings, "l2_model", "") or "local-omni",
             "base_url": getattr(settings, "l2_base_url", ""),
             "format": getattr(settings, "l2_format", "compact"),

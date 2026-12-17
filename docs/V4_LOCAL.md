@@ -1,4 +1,6 @@
-# Public OpenSkydive v4 1080p policy
+# Experimental v4 Compact policy
+
+The [two-stage setup](../QUICKSTART.md#try-the-1080p-compact-policy) loads a separate v4 adapter at runtime. Use this guide instead to merge both adapters once. The comparison is a packaging check against the same public weights. Keep the existing JSON model and configuration available until the exported policy loads and returns a valid action on a virtual screen.
 
 The [public Omni v4 adapter](https://huggingface.co/rui232/openskydive-omni-3b-v4-1080-lora)
 predicts the next desktop action from a screenshot. It was trained on the
@@ -19,7 +21,7 @@ python -m pip install -e ".[local-omni]"
 python training/export_merged_l2.py --preset v4-1080 --output ./training/outputs/v4-1080
 ```
 
-Pass `--model /path/to/Qwen2.5-Omni-3B` to reuse an unmodified local base.
+Use a new or empty output directory. Pass `--model /path/to/Qwen2.5-Omni-3B` to reuse an unmodified local base.
 The preset pins both adapters by Hub revision, checks their safetensors
 against the target modules and records the sources in `export_meta.json`.
 Keep this file beside the weights. Do not merge either adapter a second time.
@@ -27,14 +29,13 @@ Keep this file beside the weights. Do not merge either adapter a second time.
 ## Start the gateway
 
 ```bash
-python -m openskydive gateway --provider local-omni --model ./training/outputs/v4-1080 --preload --no-stt
+python -m openskydive gateway --host 127.0.0.1 --port 17880 --provider local-omni --model ./training/outputs/v4-1080 --preload --no-stt
 ```
 
-Connect the desktop client to `127.0.0.1:8780`. To check connectivity in
-an isolated workspace first, run the following in a second terminal.
+Clear any old `OPENSKYDIVE_OMNI_ADAPTER` setting before starting this gateway. Select **A → Step gateway** and use `127.0.0.1:17880` with voice off. Use a fresh configuration for this virtual trial in a second terminal.
 
 ```bash
-python -m openskydive serve --virtual --vision-only --gateway-url 127.0.0.1:8780 --realtime --max-steps 10
+python -m openskydive run "Point to the browser icon without clicking" --virtual --vision-only --gateway-url 127.0.0.1:17880 --profile step --max-steps 4 --json
 ```
 
 The gateway recognizes the preset, skips the legacy JSON adapter and
@@ -42,7 +43,13 @@ uses compact commands with one current frame plus text history. By default
 it reuses the system prefix KV cache and loads the merged weights in NF4.
 `--no-4bit` requests the unquantized path. `--image-max-pixels` can lower the
 2,359,296 pixel budget for large targets. Check fine text and small icons
-before adopting a lower budget. Long tasks still need supervision.
+before adopting a lower budget. The default KV limit for v4 is 8192 tokens.
+A step client still sends a frame at most 1280 pixels wide. For 1920-pixel
+working frames, use the local [continuous preset](../QUICKSTART.md#connect-the-desktop)
+with a compatible capability reply. The native screen dimensions are preserved in either case.
+
+To roll back, stop this gateway and restart the previous model with its original adapter
+and limits. Leave the exported directory intact until the original connection works.
 
 ## Optional click refinement
 
@@ -63,10 +70,14 @@ in the **client** environment. Set `grounder_base_url` to `local://holo`,
 `grounder_zoom_crop` to `false` to search the entire screen when the
 policy's initial coordinates can be far off. The default timeout with this
 adapter is 90 seconds including the first load. Override it with
-`OPENSKYDIVE_HOLO_TIMEOUT_S`. If refinement times out, the existing client
+`OPENSKYDIVE_HOLO_TIMEOUT_S`. The original budget is 1,048,576 pixels. Set
+`OPENSKYDIVE_HOLO_MAX_PIXELS=2097152` to reproduce the larger budget. If refinement times out, the existing client
 can retain the original point. Review clicks during evaluation.
 
 Holo requires CUDA bfloat16. A single consumer GPU may lack enough free
 memory for both models at once. In that case run the policy gateway on
 another GPU or leave refinement disabled. The gateway alone does not
-enable Holo, launch programs or perform browser navigation.
+enable Holo, launch programs or perform browser navigation. This optional
+refiner has a separate lifetime from [the vLLM visual worker](VLLM.md).
+Compare the same targets with and without refinement before using it.
+Disable it by clearing the client grounder URL and the adapter variable and restarting the client.

@@ -34,6 +34,36 @@ def make_runtime():
     return real.RealRuntime.__new__(real.RealRuntime)
 
 
+@pytest.mark.parametrize("pid,owned", [(91, True), (17, False), (0, None)])
+def test_capture_uses_the_owner_and_title_of_one_window(monkeypatch, pid, owned):
+    rt = make_runtime()
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    rt._foreground_identity = lambda: (37, pid)
+    rt._window_title_win = lambda hwnd: f"openskydive {hwnd}"
+    rt.foreground_window_title = lambda: "fallback"
+    assert rt.capture_foreground() == ("openskydive 37", owned)
+    monkeypatch.delenv("OPENSKYDIVE_SHELL_PID")
+    assert rt.capture_foreground() == ("fallback", None)
+
+
+@pytest.mark.parametrize("case", ["ok", "later_motion", "held", "additional_press", "other_app", "no_shell", "inactive"])
+def test_only_one_physical_shell_click_can_belong_to_the_approval(monkeypatch, case):
+    rt = make_runtime()
+    hook = rt._mouse_hook = real._PhysicalMouseHook()
+    hook.active = case != "inactive"
+    hook.last_pos = (400, 800)
+    hook.seq = 25
+    hook.press_count = 7 if case == "additional_press" else 6
+    hook.left_press_seq = 24 if case == "later_motion" else 25
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    if case == "no_shell":
+        monkeypatch.delenv("OPENSKYDIVE_SHELL_PID")
+    rt._top_window = lambda x, y: 37
+    rt._window_identity = lambda hwnd: (hwnd, 99 if case == "other_app" else 91)
+    rt.mouse_button_down = lambda: case == "held"
+    assert rt.approval_click_seq(5) == (25 if case == "ok" else None)
+
+
 def capture_inputs(monkeypatch, *, fail_at=None):
     calls = []
 
@@ -130,6 +160,67 @@ def test_type_win_unicode_bmp_and_surrogate_pairs(monkeypatch):
         ("key", 0x0D, enter_scan, 0),
         ("key", 0x0D, enter_scan, real.KEYEVENTF_KEYUP),
     ]
+
+
+@pytest.mark.parametrize("text,accepted", [("test", 0), ("test", 2), ("中😀", 1)])
+def test_typing_stops_on_a_stale_destination_even_for_short_text(monkeypatch, text, accepted):
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    checks = iter([True] * accepted + [False])
+    result = rt._execute_windows(Action(type="type", text=text), speed=0, target_guard=lambda: next(checks))
+    assert not result.ok and result.cancelled
+    assert len(calls) == accepted
+    assert not rt._execute_windows(Action(type="key", keys="enter"), speed=0, target_guard=lambda: False).ok
+    assert len(calls) == accepted
+
+
+@pytest.mark.parametrize("root,pid,menu,expected", [(10, 100, 0, 11), (12, 100, 0, 0),
+                                                   (10, 101, 0, 0), (10, 100, 12, 0)])
+def test_editor_child_must_belong_to_the_pinned_window(monkeypatch, root, pid, menu, expected):
+    def thread_info(thread, pointer):
+        info = pointer._obj
+        assert thread == 0 and info.cbSize == ctypes.sizeof(real._GUITHREADINFO)
+        info.hwndActive, info.hwndFocus, info.hwndMenuOwner = 10, 11, menu
+        return True
+
+    def window_thread(hwnd, pointer):
+        assert hwnd == 11
+        pointer._obj.value = pid
+        return 123
+
+    fake = SimpleNamespace(GetGUIThreadInfo=thread_info, GetAncestor=lambda hwnd, flag: root,
+                           GetWindowThreadProcessId=window_thread)
+    monkeypatch.setattr(real, "_user32", fake)
+    assert real.RealRuntime._keyboard_focus((10, 100)) == expected
+    assert not real.RealRuntime._keyboard_focus((12, 100))
+
+
+def test_windows_editor_guard_uses_process_and_releases_query_handle(monkeypatch):
+    window = (50, 90)
+    closed = []
+    path = r"C:\Apps\Sublime_Text.exe"
+    rt = make_runtime()
+    monkeypatch.setattr(rt, "_foreground_identity", lambda: window)
+
+    def query(handle, flags, buffer, size):
+        if path is None:
+            return False
+        buffer.value = path
+        return True
+
+    kernel = SimpleNamespace(OpenProcess=lambda access, inherit, pid: 25 if pid == 90 else 0,
+                             QueryFullProcessImageNameW=query, CloseHandle=closed.append)
+    monkeypatch.setattr(real, "_kernel32", kernel)
+    assert rt.editor_window_role((50, 12), "sublime text") == "unknown"
+    assert rt.editor_window_role(window, "sublime text") == "editor"
+    path = r"C:\Apps\Other_Sublime_Text.exe"
+    assert rt.editor_window_role(window, "sublime text") == "other"
+    path = r"C:\Windows\SearchHost.exe"
+    assert rt.editor_window_role(window, "sublime text") == "search"
+    path = None
+    assert rt.editor_window_role(window, "sublime text") == "unknown"
+    assert closed == [25] * 4
 
 
 def test_windows_scroll_sign_and_zero_amount(monkeypatch):
@@ -248,6 +339,22 @@ def test_drag_releases_button_on_mid_drag_mouse_takeover(monkeypatch):
     assert result.cancelled
     flags = [item[1] for call in calls for item in call if item[0] == "mouse"]
     assert flags == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
+
+
+@pytest.mark.parametrize("guard_ok", [True, False])
+def test_target_change_or_clipped_cursor_cancels_before_button_down(monkeypatch, guard_ok):
+    calls = capture_inputs(monkeypatch)
+    fake = FakeUser32()
+    monkeypatch.setattr(real, "_user32", fake)
+    rt = make_runtime()
+    rt._cursor_pos_win = lambda: (900, 500)
+    rt.physical_mouse_seq = lambda: 0
+    result = rt._execute_windows(Action(type="click", x=120, y=240), speed=0,
+                                 takeover_guard=True, target_guard=lambda: guard_ok)
+    assert not result.ok and result.cancelled
+    assert ("did not reach" if guard_ok else "target changed") in result.detail
+    assert fake.cursor_calls == [(120, 240), (900, 500)]
+    assert not calls
 
 
 def test_instant_click_teleports_and_restores_cursor(monkeypatch):

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
+import os
 import time
-from dataclasses import replace
+import wave
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,6 +28,7 @@ from .config import (
     normalize_gateway_url, save_settings,
 )
 from .gateway import GatewayServer, build_default_registry, mount_gateway
+from .routing import VOICE_INPUTS, resolve_connection
 from .store import Store
 from .streaming import FastUICheckHook, StreamingVideoMonitor, apply_fast_ui_hook
 from .tiers import tier_status
@@ -35,12 +39,47 @@ WEB_DIR = Path(__file__).parent / "web"
 _TRUE_STRINGS = {"1", "true", "yes", "on", "y"}
 
 
+def _gateway_monitor_origin() -> str:
+    """Only disclose the origin of the client's optional extra review endpoint."""
+    url = os.environ.get("OPENSKYDIVE_MONITOR_BASE_URL", "").strip()
+    if not url or not os.environ.get("OPENSKYDIVE_MONITOR_MODEL", "").strip():
+        return ""
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        if parsed.scheme in ("http", "https") and host and "\\" not in host:
+            if ":" in host:
+                host = f"[{host}]"
+            port = f":{parsed.port}" if parsed.port is not None else ""
+            return f"{parsed.scheme}://{host}{port}"
+    except ValueError:
+        pass
+    return "OPENSKYDIVE_MONITOR_BASE_URL"
+
+
 def _check_endpoint(url: str, schemes: tuple[str, ...] = ("http", "https")) -> None:
     parsed = urlsplit(url)
     if (parsed.scheme not in schemes or not parsed.hostname or parsed.username is not None
             or parsed.password is not None or parsed.fragment or parsed.query
             or "\\" in url or any(c.isspace() for c in url) or parsed.port == 0):
         raise ValueError(f"Use a {' or '.join(schemes)} URL without credentials, query or fragment.")
+
+
+def _read_voice_clip(data: bytes) -> bytes:
+    """Validate a complete HUD recording before opening any model session."""
+    try:
+        with wave.open(io.BytesIO(data), "rb") as wav:
+            if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) != (16000, 2, 1):
+                raise ValueError("Use mono PCM16 WAV at 16 kHz.")
+            count = wav.getnframes()
+            if not 1600 <= count <= 96000:
+                raise ValueError("Record a command between 0.1 and 6 seconds. Longer clips are not truncated.")
+            pcm = wav.readframes(count)
+            if len(pcm) != count * 2 or not any(pcm):
+                raise ValueError("The recording is silent or incomplete.")
+            return pcm
+    except (EOFError, wave.Error) as exc:
+        raise ValueError("Invalid voice recording.") from exc
 
 
 def _parse_bool(value: Any, default: bool = False) -> bool:
@@ -104,6 +143,9 @@ class WsClient:
         self._frames = True
         self._frame_pending = False
         self._closing = False
+        self.audio_revision: int | None = None
+        self.asr_utterance: str | None = None
+        self.asr_speaking = False
 
     @property
     def frames(self) -> bool:
@@ -220,7 +262,7 @@ class ServerContext:
         self.stop_esc: Any = None
         self.stop_hotkey: Any = None
         self._capture_errors = 0
-        self.esc_tasks: set[asyncio.Task] = set()
+        self.stop_tasks: set[asyncio.Task] = set()
         self.gateway_http: Any = None
 
 
@@ -252,6 +294,10 @@ def create_app(
     hub = Hub()
 
     async def broadcast_engine_event(event: dict[str, Any]) -> None:
+        if event.get("type") == "media_failed":
+            await stop_input("media_failed")
+            await hub.publish({"type": "error", "message": event["data"]["message"]})
+            return
         await hub.publish({"type": "event", "event": event})
 
     if engine is None:
@@ -287,12 +333,54 @@ def create_app(
 
     # ------------------------------------------------------------------ helpers
     choices = direct_providers(virtual=runtime.mode == "virtual")
+    connection_revision = 0
+    voice_generation = 0
+    speech_streams: set[web.WebSocketResponse] = set()
+    media_owner: WsClient | None = None
+
+    async def stop_input(reason: str) -> bool:
+        # Also invalidate speech that has not produced a task yet. Leave the
+        # connection revision alone so open settings drafts remain valid.
+        nonlocal voice_generation, media_owner
+        voice_generation += 1
+        media_owner = None
+        streams = tuple(speech_streams)
+        for client in hub.clients:
+            client.audio_revision = None
+            client.asr_utterance = None
+            client.asr_speaking = False
+        await hub.publish({"type": "voice_state", "data": {"state": "stopped", "client": False}})
+        try:
+            return await engine.stop(reason)
+        finally:
+            for stream in streams:
+                await stream.close(message=b"voice stopped")
+
+    async def disconnect_input(reason: str, generation: int) -> None:
+        # aiohttp may cancel the handler while the peer closes. Revoke the
+        # matching capture even if the GUI can no longer send an idle message.
+        async def revoke() -> None:
+            if generation == voice_generation and media_owner is not None:
+                await stop_input(reason)
+
+        cleanup = asyncio.create_task(revoke())
+        ctx.stop_tasks.add(cleanup)
+        cleanup.add_done_callback(ctx.stop_tasks.discard)
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
 
     def public_settings() -> dict[str, Any]:
         data = settings.public_dict(gateway_mode=engine.using_gateway)
+        controls = getattr(runtime, "controls", None)
+        if controls is not None:
+            data["windows_uia"] = {"status": controls.status, "count": controls.count}
         if not engine.using_gateway:
             data["provider_defaults"] = choices
+        data["gateway_monitor_origin"] = _gateway_monitor_origin()
         data["persist_settings"] = persist_settings
+        data["connection_revision"] = connection_revision
         return data
 
     async def api_providers(request: web.Request) -> web.Response:
@@ -346,12 +434,19 @@ def create_app(
         return web.json_response(public_settings())
 
     async def api_settings_put(request: web.Request) -> web.Response:
+        nonlocal connection_revision
         patch, err = await _read_json_object(request)
         if err is not None:
             return err
         assert patch is not None
+        if patch.pop("connection_revision", connection_revision) != connection_revision:
+            return web.json_response({"error": "Settings changed. Reopen settings before saving."}, status=409)
         if "provider" in patch and str(patch["provider"]) not in choices:
             return web.json_response({"error": "Choose a supported direct provider or use a gateway."}, status=400)
+        if "codex_fast" in patch and not isinstance(patch["codex_fast"], bool):
+            return web.json_response({"error": "Codex Fast requires a boolean."}, status=400)
+        if "windows_uia_actions" in patch and not isinstance(patch["windows_uia_actions"], bool):
+            return web.json_response({"error": "Windows control activation requires a boolean."}, status=400)
         for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
             secret = patch.get(key)
             if not isinstance(secret, str) or not secret.strip() or set(secret.strip()) <= {"*", "•"}:
@@ -361,6 +456,17 @@ def create_app(
         candidate = replace(settings)
         try:
             candidate.update(patch)
+            if candidate.openai_json_format not in {"pixel", "norm1000", "normalized"}:
+                raise ValueError("Choose pixel JSON, normalized JSON or norm1000 JSON Schema.")
+            if "voice_input" in patch and candidate.voice_input not in VOICE_INPUTS:
+                raise ValueError("Unknown voice input.")
+            plan = resolve_connection(candidate)
+            if plan.problem and any(key in patch for key in (
+                "voice_input", "gateway_profile", "gateway_url", "stt_base_url", "stt_api_key",
+            )):
+                raise ValueError(plan.problem)
+            if candidate.stt_base_url and (plan.voice in {"whisper", "stream"} or "stt_base_url" in patch):
+                _check_endpoint(candidate.stt_base_url)
             if candidate.gateway_url:
                 _check_endpoint(candidate.gateway_url, ("ws", "wss"))
             elif candidate.provider not in choices and ("provider" in patch or "gateway_url" in patch):
@@ -369,16 +475,30 @@ def create_app(
                 _check_endpoint(candidate.effective_base_url)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        route_keys = ("provider", "model", "codex_fast", "base_url", "api_key", "api_key_env", "gateway_url",
-                      "gateway_token", "gateway_profile", "l2_base_url", "l2_model", "realtime", "vision_only")
-        if engine.active and any(getattr(candidate, k) != getattr(settings, k) for k in route_keys):
+        # Freeze the effective task configuration, including indirect changes
+        # like clearing a secret on a URL change. Live display controls and
+        # the opt-in recorder have their own independent lifecycles.
+        live_fields = {"voice_tts", "auto_overlay", "annotate_ttl_ms", "record_trajectory"}
+        changed = any(
+            getattr(candidate, f.name) != getattr(settings, f.name)
+            for f in fields(settings) if f.name not in live_fields
+        )
+        if changed and engine.active:
             return web.json_response({"error": "Stop the current task before changing connections."}, status=409)
-        was_codex = settings.provider == "codex" and not settings.gateway_url
-        settings.update(patch)
-        if was_codex != (settings.provider == "codex" and not settings.gateway_url):
-            await engine.prepare_codex()
         if persist_settings:
-            save_settings(settings)
+            save_settings(candidate)
+        if changed:
+            connection_revision += 1
+            if media_owner:
+                await stop_input("connection_changed")
+            engine.discard_pending_audio()
+        was_codex = settings.direct_codex
+        settings.update(patch)
+        if changed:
+            for stream in tuple(speech_streams):
+                await stream.close(message=b"connection changed")
+        if was_codex != settings.direct_codex:
+            await engine.prepare_codex()
         data = public_settings()
         await hub.publish({"type": "settings", "data": data})
         await hub.publish(
@@ -390,12 +510,33 @@ def create_app(
         return web.json_response(data)
 
     async def api_task_start(request: web.Request) -> web.Response:
+        if request.content_type == "audio/wav":
+            # A clip and its task are submitted atomically. No global PCM ring
+            # can carry a failed recording into the next keyboard command.
+            saved, generation = connection_revision, voice_generation
+            if resolve_connection(settings).voice != "clip":
+                return web.json_response({"error": "Recorded audio is disabled for this connection."}, status=409)
+            raw = await request.read()
+            if (saved != connection_revision or generation != voice_generation
+                    or request.query.get("revision", str(saved)) != str(saved)):
+                return web.json_response({"error": "Recording expired. Record the command again."}, status=409)
+            try:
+                sid = engine.start_voice_clip(_read_voice_clip(raw))
+            except BusyError as exc:
+                return web.json_response({"error": str(exc), "code": "busy"}, status=409)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"ok": True, "session_id": sid})
         body, err = await _read_json_object(request)
         if err is not None:
             return err
         assert body is not None
+        if body.get("revision", connection_revision) != connection_revision:
+            return web.json_response({"error": "Connection changed. Resubmit the command."}, status=409)
         task = str(body.get("text") or body.get("task") or "").strip()
         source = str(body.get("source") or "text")
+        if source == "voice" and resolve_connection(settings, gateway=engine.using_gateway).continuous:
+            return web.json_response({"error": "Use the active microphone connection for live speech."}, status=409)
         if not task:
             return web.json_response({"error": "Task text is empty"}, status=400)
         try:
@@ -420,7 +561,7 @@ def create_app(
         return web.json_response({"ok": True})
 
     async def api_task_stop(request: web.Request) -> web.Response:
-        stopped = await engine.stop("user")
+        stopped = await stop_input("user")
         return web.json_response({"ok": True, "stopped": stopped})
 
     async def api_task_resume(request: web.Request) -> web.Response:
@@ -440,7 +581,7 @@ def create_app(
         name = str(body.get("provider") or ("openai" if default == "mock" else default))
         if name == "codex":
             return web.json_response(
-                {"ok": False, "error": "Codex CLI uses its own login and does not expose an HTTP model list.", "models": []},
+                {"ok": False, "error": "Codex CLI uses its own login and has no HTTP model list.", "models": []},
                 status=400,
             )
         if name not in choices or name == "mock":
@@ -481,11 +622,66 @@ def create_app(
             token = raw_tok.strip()
         else:
             token = settings.gateway_token if settings.gateway_url == raw_url and not body.get("clear_gateway_token") else ""
-        result = await probe_gateway(raw_url, token=token)
+        if body.get("gateway_profile") == "continuous":
+            result = await probe_gateway(raw_url, token=token, continuous_audio=body.get("voice_input") == "native")
+        else:
+            result = await probe_gateway(raw_url, token=token)
         return web.json_response(result)
+
+    async def api_stream_test(request: web.Request) -> web.Response:
+        """Confirm that a selected streaming recognizer accepts an empty connection."""
+        import aiohttp
+
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
+        voice = body.get("voice_input")
+        try:
+            if voice == "stream":
+                address = str(body.get("stt_base_url") or "").strip()
+                _check_endpoint(address)
+                token = str(body.get("stt_api_key") or "").strip()
+                if not token and settings.stt_base_url == address:
+                    token = settings.stt_api_key
+            elif voice == "gateway":
+                address = normalize_gateway_url(str(body.get("gateway_url") or ""))
+                _check_endpoint(address, ("ws", "wss"))
+                token = str(body.get("gateway_token") or "").strip()
+                if not token and settings.gateway_url == address:
+                    token = settings.gateway_token
+            else:
+                raise ValueError("Select a streaming recognition service.")
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+        async def check() -> dict:
+            headers = {"Authorization": f"Bearer {token}"} if token else {}
+            async with aiohttp.ClientSession() as http:
+                async with http.ws_connect(gateway_stt_ws_url(address), headers=headers) as stream:
+                    event = await stream.receive_json()
+                    if (not isinstance(event, dict) or event.get("type") != "ready"
+                            or event.get("sample_rate", 16000) != 16000):
+                        raise ValueError("Streaming recognition unavailable")
+                    return {"ok": True, "backend": str(event.get("backend") or "ASR")[:100]}
+
+        try:
+            return web.json_response(await asyncio.wait_for(check(), timeout=8))
+        except (ValueError, TypeError, asyncio.TimeoutError, aiohttp.ClientError, OSError):
+            return web.json_response({"ok": False, "error": "Streaming ASR unavailable. Check the URL, key and backend."})
 
     async def api_audio_transcribe(request: web.Request) -> web.Response:
         from .providers.openai_compat import transcribe_openai_compat
+
+        revision, generation = connection_revision, voice_generation
+        route = resolve_connection(settings, gateway=engine.using_gateway)
+        if settings.direct_codex and route.voice != "whisper":
+            return web.json_response(
+                {"ok": False, "error": "Codex CLI has no audio upload. Select independent file transcription."},
+                status=400,
+            )
+        if route.continuous or route.voice not in {"gateway", "whisper", "shared"}:
+            return web.json_response({"ok": False, "error": route.problem or "Transcription is disabled."}, status=409)
 
         max_bytes = 15 * 1024 * 1024
         audio_bytes = b""
@@ -537,15 +733,10 @@ def create_app(
             elif "mpeg" in content_type.lower() or "mp3" in content_type.lower():
                 filename = "voice.mp3"
 
-        # Recheck the route after receiving the audio in case the user switched providers.
-        if not engine.using_gateway and settings.provider == "codex":
-            return web.json_response({"ok": False, "error": "Use text input with Codex CLI."}, status=400)
-
-        # In Gateway mode without a dedicated client-side STT override, proxy
-        # voice transcription to the gateway's /gateway/v1/audio/transcriptions
-        # so clients only ever need to configure the gateway URL.
-        has_custom_stt = bool(settings.stt_base_url.strip() or settings.stt_api_key.strip())
-        if engine.using_gateway and not has_custom_stt and settings.gateway_url.strip():
+        if (revision != connection_revision or generation != voice_generation
+                or request.query.get("revision", str(revision)) != str(revision)):
+            return web.json_response({"ok": False, "error": "Transcription expired. Record the command again."}, status=409)
+        if route.voice == "gateway":
             import aiohttp
 
             gw_stt = gateway_stt_url(settings.gateway_url)
@@ -560,6 +751,8 @@ def create_app(
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as sess:
                     async with sess.post(gw_stt, allow_redirects=False, data=form, headers=headers) as resp:
                         data = await resp.json(content_type=None)
+                        if revision != connection_revision or generation != voice_generation:
+                            return web.json_response({"ok": False, "error": "Transcription expired. Record the command again."}, status=409)
                         if isinstance(data, dict):
                             return web.json_response(data, status=resp.status)
                         return web.json_response(
@@ -581,6 +774,8 @@ def create_app(
             filename=filename,
             content_type=content_type,
         )
+        if revision != connection_revision or generation != voice_generation:
+            return web.json_response({"ok": False, "error": "Transcription expired. Record the command again."}, status=409)
         return web.json_response(result, status=200 if result.get("ok") else (result.get("status") or 502))
 
     async def api_confirm(request: web.Request) -> web.Response:
@@ -673,11 +868,25 @@ def create_app(
         await hub.publish({"type": "memories", "data": []})
         return web.json_response({"ok": True, "cleared": n})
 
+    def preview_blocked() -> bool:
+        if not engine.preview_blocked():
+            return False
+        ctx.latest_frame = None
+        ctx.latest_frame_ts = 0
+        return True
+
     async def api_frame(request: web.Request) -> web.Response:
+        if preview_blocked():
+            return web.json_response({"error": "Preview paused for protected settings."}, status=403)
         if ctx.latest_frame is None or time.time() - ctx.latest_frame_ts > 2.0:
             try:
                 img = await runtime.capture()
-                ctx.latest_frame = await asyncio.to_thread(encode_jpeg, img, 74)
+                if preview_blocked():
+                    return web.json_response({"error": "Preview paused for protected settings."}, status=403)
+                jpeg = await asyncio.to_thread(encode_jpeg, img, 74)
+                if preview_blocked():
+                    return web.json_response({"error": "Preview paused for protected settings."}, status=403)
+                ctx.latest_frame = jpeg
                 ctx.latest_frame_ts = time.time()
             except Exception as exc:  # noqa: BLE001
                 return web.json_response({"error": f"Capture failed: {exc}"}, status=503)
@@ -713,12 +922,13 @@ def create_app(
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=8 * 1024 * 1024, compress=False)
         await ws.prepare(request)
         client = WsClient(ws)
+        client.audio_revision = connection_revision
         client.frames = request.query.get("frames") != "0"
         hub.add(client)
         client.task = asyncio.create_task(client.writer(), name="openskydive-ws-writer")
         try:
             client.enqueue({"type": "snapshot", "data": build_snapshot()})
-            if client.frames and ctx.latest_frame is not None:
+            if client.frames and not preview_blocked() and ctx.latest_frame is not None:
                 client.enqueue(
                     {
                         "type": "frame",
@@ -737,11 +947,20 @@ def create_app(
                     await _handle_ws_message(client, msg.data)
                 elif msg.type == WSMsgType.BINARY:
                     # Raw mic audio (PCM16 16k mono) — forwarded to realtime voice pipeline if active.
-                    await _handle_ws_audio(msg.data)
+                    if client.audio_revision == connection_revision:
+                        if resolve_connection(settings).continuous and media_owner is not client:
+                            continue
+                        try:
+                            await _handle_ws_audio(msg.data)
+                        except Exception:
+                            await stop_input("invalid_audio")
+                            client.enqueue({"type": "error", "message": "Audio stream interrupted. Repeat the instruction."})
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
             hub.remove(client)
+            if media_owner is client:
+                await disconnect_input("microphone_disconnected", voice_generation)
             try:
                 client.enqueue(None)
             except Exception:  # noqa: BLE001
@@ -757,6 +976,7 @@ def create_app(
         return ws
 
     async def _handle_ws_message(client: WsClient, raw: str) -> None:
+        nonlocal media_owner
         try:
             msg = json.loads(raw)
         except ValueError:
@@ -765,8 +985,60 @@ def create_app(
         if not isinstance(msg, dict):
             return
         mtype = msg.get("type")
+        if mtype in {"task", "message", "audio_end"} and msg.get("revision", connection_revision) != connection_revision:
+            client.enqueue({"type": "error", "message": "Connection changed. Resubmit the command."})
+            return
         if mtype == "ping":
             client.enqueue({"type": "pong", "ts": time.time()})
+            return
+        route = resolve_connection(settings, gateway=engine.using_gateway)
+        if mtype == "speech_interrupt":
+            if route.continuous and media_owner is client and msg.get("revision") == connection_revision:
+                if not client.asr_speaking:
+                    client.asr_utterance = None
+                await engine.stop("speech_onset", keep_listening=True)
+            return
+        if route.continuous and mtype in {"voice_state", "audio_end"}:
+            if msg.get("revision") != connection_revision:
+                client.enqueue({"type": "error", "message": "Connection changed. Reopen the microphone."})
+                return
+            state = msg.get("state") if mtype == "voice_state" else "endpoint"
+            if media_owner is not None and media_owner is not client:
+                client.enqueue({"type": "error", "message": "Another client owns the microphone session."})
+                return
+            try:
+                if state == "listening":
+                    if media_owner is None:
+                        media_owner = client
+                        client.audio_revision = connection_revision
+                        await engine.open_media()
+                        if media_owner is not client:
+                            return
+                    elif route.voice != "native" and client.asr_speaking:
+                        await engine.speech_ended(pcm=False)
+                        client.asr_speaking = False
+                elif media_owner is not client:
+                    return
+                elif state == "speaking":
+                    if route.voice != "native":
+                        utterance = msg.get("utterance")
+                        if not isinstance(utterance, str) or not 1 <= len(utterance) <= 64:
+                            raise ValueError("Missing speech identifier")
+                        client.asr_utterance = utterance
+                        client.asr_speaking = True
+                    await engine.speech_started(pcm=route.voice == "native")
+                elif state == "endpoint" and route.voice == "native":
+                    await engine.speech_ended(pcm=True)
+                elif state in {"idle", "stopped"}:
+                    await stop_input("microphone_closed")
+                    return
+                else:
+                    return
+                await hub.publish({"type": "voice_state", "data": {"state": state, "client": True}})
+            except Exception as exc:
+                if media_owner is client:
+                    await stop_input("media_unavailable")
+                    client.enqueue({"type": "error", "message": f"Continuous input stopped. {exc}"})
             return
         if mtype == "task":
             text = str(msg.get("text") or "").strip()
@@ -774,6 +1046,13 @@ def create_app(
             if not text:
                 client.enqueue({"type": "error", "message": "Task text is empty"})
                 return
+            if route.continuous and source == "voice":
+                if (media_owner is not client or client.asr_speaking or not client.asr_utterance
+                        or msg.get("utterance") != client.asr_utterance or msg.get("revision") != connection_revision):
+                    client.enqueue({"type": "error", "message": "Expired or incomplete voice command."})
+                    return
+            if route.continuous and media_owner and not media_owner.asr_speaking:
+                media_owner.asr_utterance = None
             try:
                 engine.start_task(text, source=source)
             except BusyError as exc:
@@ -790,7 +1069,7 @@ def create_app(
                 client.enqueue({"type": "error", "message": "No active task to guide.", "code": "no_task"})
             return
         if mtype == "stop":
-            await engine.stop(str(msg.get("reason") or "user"))
+            await stop_input(str(msg.get("reason") or "user"))
             return
         if mtype == "resume":
             ok = await engine.resume()
@@ -802,6 +1081,7 @@ def create_app(
             ok = engine.resolve_confirmation(
                 _parse_bool(msg.get("approved"), False),
                 str(request_id) if request_id is not None else None,
+                hud_click=msg.get("hud_click") is True,
             )
             if not ok:
                 client.enqueue({"type": "error", "message": "No pending confirmation."})
@@ -815,6 +1095,10 @@ def create_app(
             client.frames = _parse_bool(msg.get("enabled", True), True)
             return
         if mtype == "voice_state":
+            if msg.get("state") == "listening" and msg.get("revision") == connection_revision:
+                client.audio_revision = connection_revision
+            elif msg.get("state") in {"idle", "stopped"}:
+                client.audio_revision = None
             # Background-listening indicator from the console; metered visually in the UI.
             await hub.publish({"type": "voice_state", "data": {"state": msg.get("state"), "client": True}})
             return
@@ -844,11 +1128,13 @@ def create_app(
             # Keep the L1 streaming monitor alive while a task is running even when
             # only the frameless Electron HUD is connected; skip preview JPEG encoding
             # when nobody subscribes to frames.
-            if not have_subscribers and not engine.active:
+            if (not have_subscribers and not engine.active) or preview_blocked():
                 continue
             t0 = time.perf_counter()
             try:
                 img = await runtime.capture()
+                if preview_blocked():
+                    continue
                 t1 = time.perf_counter()
                 # Streaming Video-to-Action front-end: tile diff, local-change regions,
                 # keyframe selection and UI-ready state (bounded in-memory keyframe ring).
@@ -877,7 +1163,7 @@ def create_app(
             encode_ms = (t2 - t_diff) * 1000
             ctx.perf["capture_ms"] = capture_ms if ctx.perf["capture_ms"] == 0 else ctx.perf["capture_ms"] * 0.85 + capture_ms * 0.15
             ctx.perf["diff_ms"] = diff_ms if ctx.perf["diff_ms"] == 0 else ctx.perf["diff_ms"] * 0.85 + diff_ms * 0.15
-            if have_subscribers and jpeg is not None:
+            if have_subscribers and jpeg is not None and not preview_blocked():
                 ctx.latest_frame = jpeg
                 ctx.latest_frame_ts = time.time()
                 ctx.frame_seq += 1
@@ -906,20 +1192,19 @@ def create_app(
                     logger.debug("frame publish failed", exc_info=True)
 
     async def on_startup(app: web.Application) -> None:
-        if settings.provider == "codex" and not engine.using_gateway:
+        if settings.direct_codex:
             await engine.prepare_codex()
         ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
         if runtime.mode == "real":
             loop = asyncio.get_running_loop()
             try:
                 def schedule_stop() -> None:
-                    task = asyncio.create_task(engine.stop("esc_twice"))
-                    ctx.esc_tasks.add(task)
-                    task.add_done_callback(ctx.esc_tasks.discard)
+                    task = asyncio.create_task(stop_input("esc_twice"))
+                    ctx.stop_tasks.add(task)
+                    task.add_done_callback(ctx.stop_tasks.discard)
 
                 def on_double_esc() -> None:
-                    if engine.active:
-                        loop.call_soon_threadsafe(schedule_stop)
+                    loop.call_soon_threadsafe(schedule_stop)
                 starter = getattr(runtime, "start_esc_watcher", None)
                 if starter is not None:
                     ctx.stop_esc = starter(on_double_esc)
@@ -944,12 +1229,12 @@ def create_app(
             await engine.close()
         except Exception:  # noqa: BLE001
             pass
-        for task in list(ctx.esc_tasks):
+        for task in list(ctx.stop_tasks):
             if not task.done():
                 task.cancel()
-        if ctx.esc_tasks:
-            await asyncio.gather(*list(ctx.esc_tasks), return_exceptions=True)
-            ctx.esc_tasks.clear()
+        if ctx.stop_tasks:
+            await asyncio.gather(*list(ctx.stop_tasks), return_exceptions=True)
+            ctx.stop_tasks.clear()
         try:
             if ctx.gateway_http is not None and not ctx.gateway_http.closed:
                 await ctx.gateway_http.close()
@@ -970,18 +1255,24 @@ def create_app(
         ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=2 * 1024 * 1024)
         await ws.prepare(request)
 
-        has_custom_stt = bool(settings.stt_base_url.strip() or settings.stt_api_key.strip())
-        if not (engine.using_gateway and not has_custom_stt and settings.gateway_url.strip()):
+        revision, generation = connection_revision, voice_generation
+        route = resolve_connection(settings, gateway=engine.using_gateway)
+        independent = route.voice == "stream"
+        address = settings.stt_base_url if independent else settings.gateway_url
+        token = settings.stt_api_key if independent else settings.gateway_token
+        if (route.voice not in {"gateway", "stream"} or not address or (route.continuous and speech_streams) or
+                request.query.get("revision", str(revision)) != str(revision)):
             await ws.send_json({"type": "unavailable", "reason": "not_gateway_mode"})
             await ws.close()
             return ws
 
         import aiohttp
 
-        gw_ws_url = gateway_stt_ws_url(settings.gateway_url)
+        gw_ws_url = gateway_stt_ws_url(address)
+        speech_streams.add(ws)
         headers: dict[str, str] = {}
-        if settings.gateway_token.strip():
-            headers["Authorization"] = f"Bearer {settings.gateway_token.strip()}"
+        if token.strip():
+            headers["Authorization"] = f"Bearer {token.strip()}"
 
         try:
             client_sess = ctx.gateway_http
@@ -992,6 +1283,8 @@ def create_app(
 
                 async def client_to_gw() -> None:
                     async for msg in ws:
+                        if revision != connection_revision or generation != voice_generation:
+                            break
                         if msg.type == WSMsgType.BINARY and msg.data:
                             await gw_ws.send_bytes(bytes(msg.data))
                         elif msg.type == WSMsgType.TEXT:
@@ -1001,6 +1294,8 @@ def create_app(
 
                 async def gw_to_client() -> None:
                     async for msg in gw_ws:
+                        if revision != connection_revision or generation != voice_generation:
+                            break
                         if msg.type == WSMsgType.TEXT:
                             if not ws.closed:
                                 await ws.send_str(msg.data)
@@ -1012,18 +1307,19 @@ def create_app(
 
                 t_up = asyncio.create_task(client_to_gw())
                 t_dn = asyncio.create_task(gw_to_client())
-                done, pending = await asyncio.wait({t_up, t_dn}, return_when=asyncio.FIRST_COMPLETED)
-                for task in pending:
-                    task.cancel()
-                for task in (*done, *pending):
-                    try:
-                        await task
-                    except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                        pass
+                try:
+                    await asyncio.wait({t_up, t_dn}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in (t_up, t_dn):
+                        task.cancel()
+                    await asyncio.gather(t_up, t_dn, return_exceptions=True)
         except Exception as exc:  # noqa: BLE001
             if not ws.closed:
-                await ws.send_json({"type": "unavailable", "error": f"Could not reach gateway streaming ASR {gw_ws_url}: {exc}"})
+                await ws.send_json({"type": "unavailable", "error": f"Could not reach streaming ASR ({type(exc).__name__})."})
         finally:
+            speech_streams.discard(ws)
+            if route.continuous and revision == connection_revision and generation == voice_generation:
+                await disconnect_input("asr_disconnected", generation)
             if not ws.closed:
                 await ws.close()
         return ws
@@ -1037,6 +1333,7 @@ def create_app(
     app.router.add_get("/api/providers", api_providers)
     app.router.add_post("/api/provider/test", api_provider_test)
     app.router.add_post("/api/gateway/test", api_gateway_test)
+    app.router.add_post("/api/audio/stream/test", api_stream_test)
     app.router.add_post("/api/audio/transcribe", api_audio_transcribe)
     app.router.add_post("/api/session/start", api_task_start)
     app.router.add_post("/api/session/message", api_task_message)
@@ -1057,7 +1354,7 @@ def create_app(
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ws/audio", ws_audio_handler)
     if embed_gateway:
-        # The embedded gateway must not adopt a later switch to the user's Codex login.
+        # A later client connection change must not change the embedded service.
         gw_registry = build_default_registry(replace(settings))
         mount_gateway(app, GatewayServer(gw_registry, auth_tokens=gateway_auth_tokens))
     if WEB_DIR.exists():

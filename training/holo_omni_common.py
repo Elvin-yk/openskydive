@@ -63,7 +63,8 @@ def load_tts_map(tsv: str | Path) -> dict[str, str]:
     return out
 
 
-def _read_16k_mono(wav_path: str | Path) -> tuple[np.ndarray, float]:
+def read_16k_mono(wav_path: str | Path) -> tuple[np.ndarray, float]:
+    """Read an evaluation recording. Only non-16 kHz inputs need the resampler."""
     import soundfile as sf
 
     wav, sr = sf.read(str(wav_path), always_2d=False)
@@ -79,7 +80,7 @@ def _read_16k_mono(wav_path: str | Path) -> tuple[np.ndarray, float]:
 def encode_audio_frames(whisper_encoder: Any, processor: Any, wav_path: str | Path,
                         device: torch.device) -> torch.Tensor:
     """Frozen Whisper encoder frame features, sliced to ~50 Hz by duration."""
-    wav, duration = _read_16k_mono(wav_path)
+    wav, duration = read_16k_mono(wav_path)
     feats = processor.feature_extractor(wav, sampling_rate=16000, return_tensors="pt").input_features
     feats = feats.to(device=device, dtype=whisper_encoder.dtype)
     with torch.no_grad():
@@ -110,7 +111,7 @@ def encode_decoder_hidden(whisper_model: Any, processor: Any, wav_path: str | Pa
     if encoded is None:
         return None
     dec_ids, n_text = encoded
-    wav, _ = _read_16k_mono(wav_path)
+    wav, _ = read_16k_mono(wav_path)
     feats = processor.feature_extractor(wav, sampling_rate=16000, return_tensors="pt").input_features
     feats = feats.to(device=device, dtype=whisper_model.dtype)
     dec = torch.tensor([dec_ids], dtype=torch.long, device=device)

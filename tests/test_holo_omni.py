@@ -11,9 +11,35 @@ from training.holo_omni_common import (
     AudioProjector,
     decoder_ids_for,
     normalize_transcript,
+    read_16k_mono,
     resample_features,
     response_text,
 )
+
+
+def test_mono_audio_loading_only_imports_the_resampler_when_needed(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    stereo = np.asarray([[1, 0], [-1, 1]], dtype=np.float32)
+    rate = 16000
+    monkeypatch.setitem(sys.modules, "soundfile", SimpleNamespace(read=lambda *args, **kw: (stereo, rate)))
+    monkeypatch.setitem(sys.modules, "librosa", None)
+    wave, duration = read_16k_mono("in-memory.wav")
+    np.testing.assert_array_equal(wave, [.5, 0])
+    assert duration == 2 / 16000
+
+    rate = 8000
+    def resample(wave, *, orig_sr, target_sr):
+        assert (orig_sr, target_sr) == (8000, 16000)
+        return wave.repeat(2)
+
+    monkeypatch.setitem(sys.modules, "librosa", SimpleNamespace(resample=resample))
+    wave, duration = read_16k_mono("in-memory.wav")
+    np.testing.assert_array_equal(wave, [.5, .5, 0, 0])
+    assert duration == 4 / 16000
 
 
 def test_audio_projector_shape_and_grad():

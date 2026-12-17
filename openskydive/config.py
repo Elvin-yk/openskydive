@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from .routing import resolve_connection
+
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "openai": {
         "model": "gpt-4.1",
@@ -45,6 +47,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "base_url": "https://api.deepseek.com/v1",
         "api_key_env": "DEEPSEEK_API_KEY",
         "label": "DeepSeek (simulated realtime)",
+    },
+    "vllm": {
+        "model": "holo-3.1-4b",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "api_key_env": "",
+        "label": "Local Holo 3.1 4B on vLLM (visual gateway)",
     },
     "qwen-stream": {
         "model": "",
@@ -210,10 +218,13 @@ class Settings:
     focus_guard: bool = True  # block typing/keys into OpenSkydive's own console window
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
-    codex_fast: bool = False  # explicit opt-in to higher usage with the direct Codex CLI provider
+    codex_fast: bool = False  # Explicit opt-in to priority service.
+    openai_json_format: str = "pixel"  # pixel, normalized (0..1000 JSON), or norm1000 (0..999 schema)
+    openai_hd_points: bool = False  # larger current frame only for single-target, normalized markers
     voice_lang: str = ""
-    stt_base_url: str = ""  # optional dedicated OpenAI-compatible STT endpoint (empty = reuse LLM base_url)
-    stt_api_key: str = ""  # optional dedicated STT API key (empty = reuse LLM api_key)
+    voice_input: str = "auto"  # Resolved independently from the policy by resolve_connection.
+    stt_base_url: str = ""  # Dedicated file transcription or OpenSkydive streaming ASR URL.
+    stt_api_key: str = ""  # dedicated transcription key, separate from a shared API
     stt_model: str = "whisper-1"
     voice_auto_send: bool = True  # auto-submit transcribed voice command
     voice_tts: bool = False  # speak assistant replies aloud
@@ -246,6 +257,7 @@ class Settings:
     local_fast_commands: bool = True  # L0 zero-screenshot deterministic bypass (still safety-checked)
     local_macros: bool = False  # opt-in L0 compound real-desktop macros (open app + type text)
     grounding_anchor: bool = True  # local exact-label anchor calibration (annotate + opt-in click)
+    windows_uia_actions: bool = False  # opt-in native activation for a verified A click
     grounder_base_url: str = ""  # optional high-res visual grounder endpoint (e.g. Ollama qwen3-vl)
     grounder_model: str = ""  # e.g. qwen3-vl:2b-instruct
     grounder_api_key: str = ""
@@ -266,7 +278,6 @@ class Settings:
         if not isinstance(self.provider, str) or self.provider not in PROVIDER_DEFAULTS:
             self.provider = "openai"
         if self.provider == "codex":
-            # Codex owns its own login. Never inherit a previous HTTP endpoint or key.
             self.base_url = self.api_key = self.api_key_env = ""
         if not isinstance(self.policy, str) or self.policy not in POLICIES:
             self.policy = "balanced"
@@ -279,7 +290,11 @@ class Settings:
         self.focus_guard = _safe_bool(self.focus_guard)
         self.focus_guard_windows = str(self.focus_guard_windows or "").strip()
         self.openai_tool_calling = _safe_bool(self.openai_tool_calling)
+        self.openai_json_format = str(self.openai_json_format or "").strip()
+        self.openai_hd_points = self.openai_hd_points is True
         self.voice_lang = str(self.voice_lang or "").strip()
+        # Keep invalid saved values visible. Resolving them must fail closed.
+        self.voice_input = str(self.voice_input or "").strip()
         self.stt_base_url = str(self.stt_base_url or "").strip()
         self.stt_api_key = str(self.stt_api_key or "").strip()
         self.stt_model = str(self.stt_model or "whisper-1").strip() or "whisper-1"
@@ -293,7 +308,7 @@ class Settings:
         self.temporal_context = _safe_bool(self.temporal_context)
         self.budget_tokens = max(0, _safe_int(self.budget_tokens or 0, 0))
         self.gateway_url = normalize_gateway_url(str(self.gateway_url or ""))
-        self.codex_fast = self.provider == "codex" and not self.gateway_url and _safe_bool(self.codex_fast)
+        self.codex_fast = self.direct_codex and self.codex_fast is True
         self.gateway_token = str(self.gateway_token or "").strip()
         self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
         self.auto_overlay = _safe_bool(self.auto_overlay)
@@ -315,6 +330,7 @@ class Settings:
         self.local_fast_commands = _safe_bool(self.local_fast_commands)
         self.local_macros = _safe_bool(self.local_macros)
         self.grounding_anchor = _safe_bool(self.grounding_anchor)
+        self.windows_uia_actions = self.windows_uia_actions is True
         self.grounder_zoom_crop = _safe_bool(self.grounder_zoom_crop)
         self.grounder_offload_embeddings = _safe_bool(self.grounder_offload_embeddings)
         self.grounder_prefill_graph = _safe_bool(self.grounder_prefill_graph)
@@ -334,8 +350,12 @@ class Settings:
         return PROVIDER_DEFAULTS[self.provider]
 
     @property
+    def direct_codex(self) -> bool:
+        return self.provider == "codex" and not self.gateway_url
+
+    @property
     def effective_model(self) -> str:
-        if self.provider == "codex" and self.codex_fast:
+        if self.direct_codex and self.codex_fast:
             return self.model.strip() or "gpt-6.3-astra"
         return (self.model or self.defaults["model"]).strip()
 
@@ -366,6 +386,16 @@ class Settings:
         return os.environ.get(env_name, "").strip() if env_name else ""
 
     @property
+    def skip_duplicate_l2(self) -> bool:
+        """Avoid retrying a keyless copy of the selected authenticated API."""
+        return bool(
+            self.tier_mode == "auto" and self.provider in {"openai", "deepseek"}
+            and self.l2_base_url and self.l2_base_url.rstrip("/") == self.effective_base_url
+            and self.l2_model == self.effective_model
+            and not self.effective_l2_api_key and self.effective_api_key
+        )
+
+    @property
     def effective_grounder_api_key(self) -> str:
         if self.grounder_api_key.strip():
             return self.grounder_api_key.strip()
@@ -374,16 +404,19 @@ class Settings:
 
     @property
     def effective_stt_base_url(self) -> str:
-        if self.provider == "codex" and not self.stt_base_url:
-            return ""
-        return (self.stt_base_url or self.effective_base_url or "https://api.openai.com/v1").strip().rstrip("/")
+        if self.voice_input == "shared":
+            return self.effective_base_url
+        return (self.stt_base_url or self.effective_base_url).strip().rstrip("/")
 
     @property
     def effective_stt_api_key(self) -> str:
         if not self.effective_stt_base_url:
             return ""
-        if self.stt_api_key.strip():
+        if self.voice_input == "shared":
+            return self.effective_api_key
+        if self.voice_input in {"whisper", "stream"} or self.stt_api_key.strip():
             return self.stt_api_key.strip()
+        # Only old auto configurations can implicitly reuse a same-address key.
         return self.effective_api_key if self.effective_stt_base_url == self.effective_base_url else ""
 
     @property
@@ -400,11 +433,13 @@ class Settings:
         data["stt_api_key"] = ""
         data["has_gateway_token"] = bool(self.gateway_token.strip())
         data["has_l2_api_key"] = bool(self.effective_l2_api_key)
+        data["skip_duplicate_l2"] = self.skip_duplicate_l2
         data["has_grounder_api_key"] = bool(self.effective_grounder_api_key)
         data["has_stt_api_key"] = bool(self.stt_api_key.strip())
         data["effective_stt_base_url"] = self.effective_stt_base_url
         data["effective_stt_model"] = self.effective_stt_model
         use_gw = bool(self.gateway_url.strip()) if gateway_mode is None else bool(gateway_mode)
+        data["connection"] = resolve_connection(self, gateway=use_gw).public()
         if use_gw:
             # Protocol gateway.v1 §3.1: client UI never sees model provider details when using gateway.
             data["provider"] = "gateway"
@@ -433,13 +468,16 @@ class Settings:
 
     def update(self, patch: dict[str, Any]) -> None:
         old_provider, old_url = self.provider, self.effective_base_url
-        old_gateway, old_stt = self.gateway_url, self.effective_stt_base_url
+        # A dormant independent STT credential stays bound to its own URL.
+        old_gateway, old_stt = self.gateway_url, (self.stt_base_url or self.effective_base_url).rstrip("/")
         old_aux = {name: getattr(self, name + "_base_url") for name in ("l2", "grounder")}
         supplied: set[str] = set()
         allowed = {f.name for f in fields(self)}
         for key, value in patch.items():
             if key not in allowed or value is None:
                 continue
+            if key in {"windows_uia_actions", "openai_hd_points", "codex_fast"}:
+                value = value is True
             current = getattr(self, key)
             if isinstance(current, bool):
                 if isinstance(value, str):
@@ -468,12 +506,14 @@ class Settings:
                     setattr(self, name, "")
 
         if self.provider != old_provider:
+            if self.direct_codex and "voice_input" not in supplied and self.voice_input not in {"whisper", "stream"}:
+                self.voice_input = "off"
             clear_unless_supplied("model", "base_url")
         if self.provider != old_provider or self.effective_base_url != old_url:
             clear_unless_supplied("api_key", "api_key_env")
         if self.gateway_url != old_gateway:
             clear_unless_supplied("gateway_token")
-        if self.effective_stt_base_url != old_stt:
+        if (self.stt_base_url or self.effective_base_url).rstrip("/") != old_stt:
             clear_unless_supplied("stt_api_key")
         for name, old in old_aux.items():
             if old and old.rstrip("/") != getattr(self, name + "_base_url").rstrip("/"):

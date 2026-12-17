@@ -16,6 +16,7 @@ from openskydive.cli import build_parser
 from openskydive.config import Settings
 from openskydive.gateway import build_default_registry, create_gateway_app
 from openskydive.gateway.adapters import AdapterRegistry, SessionConfig, TurnRequest
+from openskydive.gateway.lora import local_lora, validate_weights
 from openskydive.gateway.qwen_policy import action_words, choose_action
 from openskydive.gateway.qwen_stream import QwenStreamAdapter
 from openskydive.gateway.qwen_stream_model import PromptCache, VisualBlock
@@ -89,6 +90,48 @@ def test_stream_registration_requires_no_gpu(monkeypatch):
         QwenStreamAdapter("local", pixels=999999999)
     with pytest.raises(ValueError):
         QwenStreamAdapter("local", kv_mode="invalid")
+
+
+def test_visual_lora_budget_and_explicit_adapter_reach_the_worker(monkeypatch):
+    monkeypatch.setenv("OPENSKYDIVE_QWEN_ADAPTER", "local-weights")
+    monkeypatch.setenv("OPENSKYDIVE_QWEN_PIXELS", "2097152")
+    registry = build_default_registry(Settings(provider="qwen-stream", model="local"))
+    worker, = registry.resolve(mode="realtime", profile="continuous")
+    received = {}
+
+    def factory(path, words, **kwargs):
+        received.update(kwargs)
+        return FakeModel()
+
+    worker.factory = factory
+    worker.preload()
+    assert received["adapter"] == "local-weights" and received["pixels"] == 2097152
+    caps = worker.capabilities()
+    assert caps.max_frame_width == 1920 and caps.live_vision and not caps.audio and caps.temporal_frames == 1
+    assert QwenStreamAdapter("local").capabilities().max_frame_width == 1280
+
+
+def test_visual_adapter_must_be_local_complete_and_shape_compatible(tmp_path):
+    from types import SimpleNamespace
+
+    (tmp_path / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "adapter_model.bin").touch()
+    with pytest.raises(ValueError, match="safetensors"):
+        local_lora(str(tmp_path))
+    weights = tmp_path / "adapter_model.safetensors"
+    weights.touch()
+    assert local_lora(str(tmp_path)) == weights
+    tensor = SimpleNamespace(shape=(4, 8))
+    expected = {"a": tensor, "b": tensor}
+    validate_weights(expected, dict(expected))
+    for bad in [
+        {"a": tensor}, {**expected, "c": tensor}, {"a": tensor, "c": tensor},
+        {**expected, "b": SimpleNamespace(shape=(8, 4))},
+    ]:
+        with pytest.raises(ValueError, match="Incompatible adapter tensors"):
+            validate_weights(expected, bad)
+    with pytest.raises(ValueError, match="expected=0"):
+        validate_weights({}, {})
 
 
 def test_exact_frame_reuse_and_session_boundaries():
@@ -206,7 +249,8 @@ def test_policy_obeys_user_literal_and_navigation_limits():
     assert decide("Wait", [{"action": {"type": "wait"}}] * 3)["type"] == "ask"
 
 
-def test_full_gateway_works_without_native_audio_or_a_model_download(tmp_path):
+@pytest.mark.parametrize("source", ["text", "voice"])
+def test_full_gateway_works_without_native_audio_or_a_model_download(tmp_path, source):
     async def scenario():
         model = FakeModel()
         model.intent = "Done"
@@ -219,7 +263,7 @@ def test_full_gateway_works_without_native_audio_or_a_model_download(tmp_path):
             store = Store(tmp_path / "session.db")
             engine = AgentEngine(settings, VirtualRuntime(), store)
             try:
-                result = await asyncio.wait_for(engine.run_task("Inspect the current screen"), 8)
+                result = await asyncio.wait_for(engine.run_task("Inspect the current screen", source=source), 8)
                 assert result["status"] == "done"
                 assert len(model.tokens) == 1 and "Inspect the current screen" in model.prompts[0]
                 session = next(e["data"] for e in result["events"] if e["type"] == "gateway_session")

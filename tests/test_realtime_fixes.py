@@ -69,6 +69,28 @@ def test_realtime_failed_push_and_new_session_still_send_observation():
     asyncio.run(run())
 
 
+def test_realtime_does_not_reuse_cancelled_or_different_observations():
+    async def run():
+        rt = AsyncMock()
+        session = await _realtime_adapter(rt)
+        first, changed = _observation(1), _observation(2)
+        changed.frame_seq = first.frame_seq
+        await session.push_frame(first)
+        await _infer(session, changed)
+        await session.push_frame(first)
+        rt.send_frame.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await session.push_frame(first)
+        rt.send_frame.side_effect = None
+        await _infer(session, first, "next")
+        assert rt.send_frame.await_args_list == [
+            call(first.data), call(changed.data), call(first.data), call(first.data), call(first.data),
+        ]
+        await session.close()
+
+    asyncio.run(run())
+
+
 def test_realtime_waits_for_an_inflight_push_before_sending_prompt():
     async def run():
         rt = AsyncMock()

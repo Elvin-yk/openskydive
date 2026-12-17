@@ -131,30 +131,13 @@ def _cache_argument(transformers_version: str, torch_version: str) -> str | None
 
 def _merge_holo_adapter(model: Any, directory: Path) -> Any:
     """Merge the local Holo 4B LoRA on CPU before capturing any CUDA graphs."""
-    weights = directory / "adapter_model.safetensors"
-    if not weights.is_file() or not (directory / "adapter_config.json").is_file():
-        raise ValueError("Holo LoRA requires local adapter_config.json and adapter_model.safetensors")
+    from .gateway.lora import load_checked_lora, local_lora
+
+    weights = local_lora(str(directory))
     if getattr(model, "is_quantized", False) or model.config.text_config.hidden_size != 2560:
         raise ValueError("Holo 4B LoRA requires an unquantized Holo-3.1-4B base")
-
-    from peft import PeftConfig, get_peft_model, get_peft_model_state_dict, set_peft_model_state_dict
-    from safetensors.torch import load_file
-
-    config = PeftConfig.from_pretrained(str(directory), local_files_only=True)
-    if config.peft_type != "LORA" or config.base_model_name_or_path != "Hcompany/Holo-3.1-4B":
-        raise ValueError("expected a LoRA adapter for Hcompany/Holo-3.1-4B")
-    config.inference_mode = True
-    wrapped = get_peft_model(model, config)
-    expected = get_peft_model_state_dict(wrapped, save_embedding_layers=False)
-    state = load_file(str(weights), device="cpu")
-    if not expected or state.keys() != expected.keys():
-        raise ValueError("Holo LoRA tensor keys do not match the base model")
-    result = set_peft_model_state_dict(wrapped, state)
-    if result.unexpected_keys or any("lora_" in key for key in result.missing_keys):
-        raise ValueError("Holo LoRA tensors were not fully loaded")
-    merged = wrapped.merge_and_unload(safe_merge=True)
-    logger.info("Merged local Holo LoRA %s (%d tensors)", directory, len(state))
-    return merged
+    wrapped = load_checked_lora(model, str(directory), weights, expected_base="Hcompany/Holo-3.1-4B")
+    return wrapped.merge_and_unload(safe_merge=True)
 
 
 class _Graph:
@@ -267,7 +250,7 @@ class HoloLocator:
 
     def __init__(
         self, model_dir: str, *, use_graph: bool = True, offload_embeddings: bool = False,
-        prefill_graph: bool = False, image_max_pixels: int = 2097152,
+        prefill_graph: bool = False, image_max_pixels: int = 1_048_576,
         adapter_dir: str | Path | None = None,
     ) -> None:
         self.path = Path(model_dir).expanduser()

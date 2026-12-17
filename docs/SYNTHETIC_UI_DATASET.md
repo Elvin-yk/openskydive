@@ -1,5 +1,7 @@
 # Synthetic multi-scenario UI dataset (`synthetic_ui_v1`)
 
+> Synthetic data guide. [Evaluate](EVALUATION.md) synthetic samples separately from tasks in real applications.
+
 `training/generate_synthetic_ui_dataset.py` self-builds a deterministic desktop
 computer-use SFT dataset beyond the fixed 5-app virtual demo desktop. It renders
 realistic Pillow desktop scenes, computes widget bounding boxes, and emits

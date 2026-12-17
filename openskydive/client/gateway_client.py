@@ -8,16 +8,19 @@ It connects exclusively to a single gateway URL (``/gateway/v1/ws``) using the
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import time
 import uuid
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
 
 import aiohttp
 from PIL import Image
 
 from ..config import gateway_health_url, normalize_gateway_url
+from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION, MAX_SPEECH_SAMPLES
 from ..protocol import (
     DEFAULT_JPEG_QUALITY,
     DEFAULT_MAX_MESSAGE_BYTES,
@@ -60,6 +63,19 @@ class GatewayConnectionError(RuntimeError):
 class GatewayClient:
     """Async client for ``openskydive.gateway.v1``."""
 
+    @classmethod
+    def continuous(cls, gateway_url: str, *, token: str = "") -> GatewayClient:
+        """A high pixel budget may lift the transport cap only on loopback."""
+        client = cls(gateway_url, token=token)
+        if client.loopback:
+            client.max_width = 1920
+        return client
+
+    @property
+    def loopback(self) -> bool:
+        """Identify the immediate destination of this client's frames."""
+        return urlsplit(self.gateway_url).hostname in {"localhost", "127.0.0.1", "::1"}
+
     def __init__(
         self,
         gateway_url: str,
@@ -91,6 +107,13 @@ class GatewayClient:
         self.last_event_seq: int = 0
         self.connected: bool = False
         self._audio_started: bool = False
+        self.media_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=8)
+        self.media_error = ""
+        self.goal_revision = 0
+        self._media_waiters: dict[str, asyncio.Future] = {}
+        self._media_closed = asyncio.Event()
+        self._utterance = self._samples = 0
+        self._has_signal = False
 
     async def connect(self, *, resume_session_id: str | None = None, last_event_seq: int = 0) -> dict[str, Any]:
         if not self.gateway_url:
@@ -180,6 +203,8 @@ class GatewayClient:
                         seq = data.get("event_seq")
                         if isinstance(seq, int) and seq > self.last_event_seq:
                             self.last_event_seq = seq
+                        if self._receive_media(data):
+                            continue
                         await self._push_event(data)
                 elif msg.type == aiohttp.WSMsgType.BINARY:
                     await self._push_event({"type": "audio.chunk", "data": msg.data})
@@ -191,7 +216,43 @@ class GatewayClient:
             await self._push_event({"type": "transport.closed", "error": str(exc)})
         finally:
             self.connected = False
+            self._media_closed.set()
+            self._fail_media("Gateway disconnected")
             await self._push_event(None)
+
+    def _fail_media(self, message: str) -> None:
+        if self.session_capabilities.get("continuous") and self.session_id:
+            self.media_error = message
+        for waiter in self._media_waiters.values():
+            if not waiter.done():
+                waiter.set_exception(GatewayConnectionError(message))
+
+    def _receive_media(self, event: dict[str, Any]) -> bool:
+        kind = event.get("type")
+        if not self.session_capabilities.get("continuous") or not self.session_id:
+            return False
+        if kind == "error" and event.get("session_id") in (None, self.session_id):
+            self._fail_media((event.get("error") or {}).get("message") or "Media session error")
+        if event.get("session_id") != self.session_id:
+            return False
+        if kind == "session.closed":
+            self._media_closed.set()
+            self._fail_media("Media session closed")
+        if kind == "route.changed":
+            self._fail_media("Continuous sessions cannot switch routes")
+        if kind == "media.ack":
+            waiter = self._media_waiters.get(event.get("request_id"))
+            if waiter is not None and not waiter.done():
+                waiter.set_result(event)
+            return True
+        if kind == "media.progress":
+            if event.get("failed"):
+                self._fail_media("Continuous model input failed")
+            if self.media_events.full():
+                self.media_events.get_nowait()
+            self.media_events.put_nowait(event)
+            return True
+        return False
 
     async def _push_event(self, item: dict[str, Any] | None) -> None:
         if item is None or (isinstance(item, dict) and item.get("type") in _CRITICAL_EVENT_TYPES):
@@ -269,6 +330,18 @@ class GatewayClient:
                 self.session_capabilities = dict(ev.get("capabilities") or {})
                 self.route = ev.get("route")
                 self.frame_seq = 0
+                self.media_error = ""
+                self._media_closed.clear()
+                self.goal_revision = self._utterance = self._samples = 0
+                self.media_events = asyncio.Queue(maxsize=8)
+                if profile == "continuous" and (
+                    self.session_capabilities.get("continuous") != CONTINUOUS_EXTENSION
+                    or self.session_capabilities.get("live_vision") is not True
+                    or self.session_capabilities.get("audio") is not audio
+                    or (audio and self.session_capabilities.get("incremental_audio") is not True)
+                ):
+                    await self.close_session()
+                    raise GatewayConnectionError("Gateway did not negotiate continuous media")
                 return ev
             if etype == "error":
                 err = ev.get("error") or {}
@@ -278,6 +351,47 @@ class GatewayClient:
                     retryable=bool(err.get("retryable", False)),
                     request_id=req_id,
                 )
+
+    async def media_control(self, kind: str, **fields: Any) -> None:
+        if (not self.session_id or self.session_capabilities.get("continuous") != CONTINUOUS_EXTENSION
+                or self.media_error):
+            raise GatewayConnectionError(self.media_error or "Continuous input was not negotiated")
+        if kind == "goal.clear":
+            fields["revision"] = self.goal_revision
+        request = uuid.uuid4().hex
+        waiter = self._media_waiters[request] = asyncio.get_running_loop().create_future()
+        try:
+            await self._send_json({"type": kind, "session_id": self.session_id, "request_id": request, **fields})
+            ack = await asyncio.wait_for(waiter, timeout=5)
+            if ack.get("operation") != kind:
+                raise GatewayConnectionError("Unexpected media acknowledgement")
+            if kind in {"goal.set", "goal.clear"} and ack.get("revision") != fields["revision"]:
+                raise GatewayConnectionError("Goal acknowledgement mismatch")
+            if kind == "goal.clear":
+                self._samples = 0
+                self._audio_started = False
+            if kind == "media.end" and ack.get("samples") != self._samples:
+                raise GatewayConnectionError("Audio acknowledgement mismatch")
+        except (asyncio.TimeoutError, GatewayConnectionError):
+            self.media_error = self.media_error or "Media synchronization failed"
+            raise GatewayConnectionError(self.media_error) from None
+        finally:
+            self._media_waiters.pop(request, None)
+
+    async def set_goal(self, text: str, *, instructions: str = "", metadata: dict[str, Any] | None = None,
+                       spoken: bool = False) -> None:
+        self.goal_revision += 1
+        await self.media_control("goal.set", text=text, instructions=instructions, metadata=metadata or {},
+                                 revision=self.goal_revision, **({"utterance": self._utterance} if spoken else {}))
+
+    async def begin_speech(self, capture_ms: int) -> None:
+        if not self.session_capabilities.get("incremental_audio"):
+            raise GatewayConnectionError("Streaming PCM is disabled on this session")
+        self._utterance += 1
+        self._samples = 0
+        self._has_signal = False
+        await self.media_control("media.begin", utterance=self._utterance, capture_ms=capture_ms)
+        self._audio_started = True
 
     async def send_frame(
         self,
@@ -291,7 +405,10 @@ class GatewayClient:
         if not self.session_id:
             raise GatewayConnectionError("No active gateway session")
         ts_ms = int(capture_ts_ms if capture_ts_ms is not None else now_ms())
-        max_w = int(self.session_capabilities.get("max_frame_width") or self.max_width)
+        advertised = int(self.session_capabilities.get("max_frame_width") or DEFAULT_MAX_WIDTH)
+        if advertised <= 0:
+            raise GatewayConnectionError("Invalid negotiated frame width")
+        max_w = min(self.max_width, advertised) if self.max_width > 0 else advertised
         # Encode off-loop first, then assign monotonic frame_seq and transmit atomically under _send_lock.
         msg, raw_jpeg = await asyncio.to_thread(
             encode_frame_message,
@@ -343,6 +460,8 @@ class GatewayClient:
             memories=memories,
             metadata=metadata,
         )
+        if self.session_capabilities.get("continuous"):
+            msg["revision"] = self.goal_revision
         await self._send_json(msg)
         return tid
 
@@ -359,18 +478,19 @@ class GatewayClient:
     ) -> None:
         if not self.session_id:
             return
-        await self._send_json(
-            build_action_result(
-                session_id=self.session_id,
-                turn_id=turn_id,
-                action_id=action_id,
-                ok=ok,
-                detail=detail,
-                latency_ms=latency_ms,
-                denied=denied,
-                blocked=blocked,
-            )
+        payload = build_action_result(
+            session_id=self.session_id,
+            turn_id=turn_id,
+            action_id=action_id,
+            ok=ok,
+            detail=detail,
+            latency_ms=latency_ms,
+            denied=denied,
+            blocked=blocked,
         )
+        if self.session_capabilities.get("continuous"):
+            payload["revision"] = self.goal_revision
+        await self._send_json(payload)
 
     async def cancel_turn(self, turn_id: str, reason: str = "user") -> None:
         if not self.session_id or not self.connected:
@@ -387,9 +507,23 @@ class GatewayClient:
     async def send_user_message(self, text: str) -> None:
         if not self.session_id or not self.connected:
             return
-        await self._send_json({"type": "user.message", "session_id": self.session_id, "text": text})
+        msg = {"type": "user.message", "session_id": self.session_id, "text": text}
+        if self.session_capabilities.get("continuous"):
+            msg["revision"] = self.goal_revision
+        await self._send_json(msg)
 
     async def send_audio(self, pcm16: bytes) -> None:
+        if self.session_capabilities.get("continuous"):
+            if (not self._audio_started or not pcm16 or len(pcm16) % 2 or len(pcm16) > 32000
+                    or self._samples + len(pcm16) // 2 > MAX_SPEECH_SAMPLES or self.media_error):
+                self.media_error = self.media_error or "Incomplete, out-of-order or excessive speech"
+                raise GatewayConnectionError(self.media_error)
+            await self._send_json({"type": "media.append", "session_id": self.session_id,
+                                   "utterance": self._utterance, "offset": self._samples,
+                                   "pcm": base64.b64encode(pcm16).decode("ascii")})
+            self._samples += len(pcm16) // 2
+            self._has_signal = self._has_signal or any(pcm16)
+            return
         if not self.session_id or not pcm16 or len(pcm16) % 2 != 0:
             return
         if not self.session_capabilities.get("audio"):
@@ -404,6 +538,15 @@ class GatewayClient:
             await ws.send_bytes(pcm16)
 
     async def end_audio(self) -> None:
+        if self.session_capabilities.get("continuous"):
+            if not self._audio_started:
+                raise GatewayConnectionError("No active speech")
+            self._audio_started = False
+            if not self._has_signal:
+                self.media_error = "The microphone input was silent. Check the microphone and try again."
+                raise GatewayConnectionError(self.media_error)
+            await self.media_control("media.end", utterance=self._utterance, offset=self._samples)
+            return
         async with self._send_lock:
             if not self.session_id or not self._audio_started:
                 return
@@ -420,6 +563,9 @@ class GatewayClient:
         if self.session_id and self.connected:
             try:
                 await self._send_json({"type": "session.close", "session_id": self.session_id})
+                if self.session_capabilities.get("continuous"):
+                    # Acknowledge media eviction before dropping the transport.
+                    await asyncio.wait_for(self._media_closed.wait(), timeout=1)
             except Exception:  # noqa: BLE001
                 pass
         self.session_id = None
@@ -428,6 +574,13 @@ class GatewayClient:
     async def _close_transport(self) -> None:
         self.connected = False
         self._audio_started = False
+        # Let aiohttp release its pending receive and exchange close frames.
+        # Cancelling receive first marks a healthy socket as an abnormal close.
+        if self._ws is not None and not self._ws.closed:
+            try:
+                await asyncio.wait_for(self._ws.close(), timeout=1)
+            except Exception:  # A dead peer must not hold media shutdown open.
+                pass
         if self._reader_task is not None and not self._reader_task.done():
             self._reader_task.cancel()
             try:
@@ -435,11 +588,6 @@ class GatewayClient:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
         self._reader_task = None
-        if self._ws is not None and not self._ws.closed:
-            try:
-                await self._ws.close()
-            except Exception:  # noqa: BLE001
-                pass
         self._ws = None
         if self._http is not None and not self._http.closed:
             try:
@@ -458,8 +606,9 @@ async def probe_gateway(
     *,
     token: str = "",
     timeout_s: float = 8.0,
+    continuous_audio: bool | None = None,
 ) -> dict[str, Any]:
-    """Check gateway reachability, HTTP health metadata, and WS handshake/auth."""
+    """Check the handshake. Optionally negotiate an empty live session without sending media."""
     ws_url = normalize_gateway_url(gateway_url)
     if not ws_url:
         return {
@@ -499,8 +648,13 @@ async def probe_gateway(
     client = GatewayClient(ws_url, token=token, client_name="openskydive-probe")
     try:
         welcome = await asyncio.wait_for(client.connect(), timeout=timeout_s)
-        latency_ms = int(round((time.monotonic() - t0) * 1000))
         caps = welcome.get("capabilities") if isinstance(welcome, dict) else {}
+        if continuous_audio is not None:
+            created = await asyncio.wait_for(client.create_session(
+                task="", profile="continuous", mode="realtime", audio=continuous_audio,
+            ), timeout=timeout_s)
+            caps = {**caps, **created["capabilities"]}
+        latency_ms = int(round((time.monotonic() - t0) * 1000))
         if isinstance(caps, dict) and isinstance(caps.get("modes"), list) and not modes:
             modes = [str(m) for m in caps["modes"]]
         return {
@@ -514,7 +668,7 @@ async def probe_gateway(
             "active_sessions": active_sessions,
             "capabilities": caps if isinstance(caps, dict) else {},
         }
-    except GatewayConnectionError as exc:
+    except (GatewayConnectionError, ProtocolError) as exc:
         latency_ms = int(round((time.monotonic() - t0) * 1000))
         return {
             "ok": False,

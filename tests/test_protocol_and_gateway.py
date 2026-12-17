@@ -106,18 +106,18 @@ def test_canonical_key_chords_and_pixel_roundtrip():
 def test_vision_frame_geometric_and_size_validation():
     img = Image.new("RGB", (1920, 1080), color=(20, 30, 40))
     msg, raw = encode_frame_message(img, session_id="s_1", frame_seq=1, screen_size=(1920, 1080))
-    assert msg["width"] == 1920
-    assert msg["height"] == 1080
+    assert msg["width"] == 1280
+    assert msg["height"] == 720
     assert len(raw) > 0
 
     pkt = validate_frame_message(msg, expected_session_id="s_1")
     assert pkt.frame_seq == 1
     assert pkt.screen_width == 1920 and pkt.screen_height == 1080
 
-    # 4K screens keep a 1920x1080 working frame and the native logical size.
+    # An explicit HD transport keeps native geometry on a 4K screen.
     img_4k = Image.new("RGB", (3840, 2160), color=(20, 30, 40))
     msg_4k, _ = encode_frame_message(
-        img_4k, session_id="s_4k", frame_seq=1, screen_size=(3840, 2160)
+        img_4k, session_id="s_4k", frame_seq=1, max_width=1920, screen_size=(3840, 2160)
     )
     assert (msg_4k["width"], msg_4k["height"]) == (1920, 1080)
     pkt_4k = validate_frame_message(msg_4k, expected_session_id="s_4k")

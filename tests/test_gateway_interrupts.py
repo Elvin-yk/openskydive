@@ -120,6 +120,37 @@ def test_gateway_guidance_wakes_stalled_step_and_falls_back_to_request():
     asyncio.run(scenario())
 
 
+def test_gateway_takeover_after_progress_interrupts_a_stalled_turn():
+    async def scenario():
+        class Stalled(Provider):
+            async def stream_raw(self, ctx):
+                yield json.dumps({"message": "Waiting", "action": {"type": "noop"}})
+                await asyncio.Event().wait()
+
+        async with step_engine(Stalled(), takeover_guard=True) as (engine, client):
+            # Keep all observations and actions virtual, expose only cursor tracking.
+            engine.runtime.mode = "real"
+            engine.runtime.cursor_pos = lambda: (10, 10)
+            client.cancel_turn = AsyncMock(wraps=client.cancel_turn)
+            paused = asyncio.Event()
+
+            async def on_event(event):
+                if event["type"] == "message":
+                    engine.runtime.cursor_pos = lambda: (400, 400)
+                if event["type"] == "state" and event["data"].get("reason") == "mouse_takeover":
+                    paused.set()
+
+            engine.broadcaster = on_event
+            engine.start_task("Observe the window")
+            await asyncio.wait_for(paused.wait(), 4)
+            assert any(c.kwargs.get("reason") == "mouse_takeover" for c in client.cancel_turn.await_args_list)
+            await engine.stop()
+            assert engine.session.status == "stopped"
+            engine.runtime.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 def test_gateway_step_limit_applies_inside_batch():
     async def scenario():
         async with step_engine(Batch(), max_steps=1) as (engine, _):
@@ -205,7 +236,7 @@ def test_gateway_mid_session_l0_guidance_bypasses_vlm():
             engine.broadcaster = correct
             result = await asyncio.wait_for(engine.run_task("页面是2048游戏，按照我的指挥按方向键。"), timeout=5)
             assert result["status"] == "done"
-            # Provider should only be called once (turn 1); the mid-session "上下上下。" must execute on L0.
+            # Only the first turn calls the provider. L0 handles the mid-session arrow sequence.
             assert len(provider.prompts) == 1
             client.send_user_message.assert_not_awaited()
             client.cancel_turn.assert_awaited()

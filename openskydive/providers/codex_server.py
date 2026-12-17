@@ -12,6 +12,7 @@ import tempfile
 from typing import Any
 
 from .base import ProviderError
+from .desktop_stream import load_desktop_json
 
 
 _HINT = "Install a recent Codex CLI, run codex login and check codex login status."
@@ -48,17 +49,20 @@ class CodexAppServer:
             if not cli:
                 raise ProviderError("Codex CLI was not found on PATH.", hint=_HINT)
             args = [
-                cli, "app-server", "--stdio",
+                cli, "app-server", "--listen", "stdio://",
                 "-c", 'model_provider="openskydive"',
                 "-c", 'model_providers.openskydive={name="OpenAI",wire_api="responses",'
                       'requires_openai_auth=true,supports_websockets=false}',
                 "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
             ]
             for feature in _DISABLE:
-                args.extend(["--disable", feature])
-            env = os.environ.copy()
-            for name in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"):
-                env.pop(name, None)
+                args.extend(["-c", f"features.{feature}=false"])
+            # Use CLI login only. Do not inherit HTTP credentials, local routes or API proxies.
+            env = {
+                name: value for name, value in os.environ.items()
+                if not name.upper().startswith(("OPENSKYDIVE_", "OPENAI_"))
+                and not name.upper().endswith(("_API_KEY", "_API_TOKEN"))
+            }
             self._directory = tempfile.TemporaryDirectory(prefix="openskydive-codex-")
             self.events = asyncio.Queue(maxsize=4096)
             try:
@@ -120,7 +124,7 @@ class CodexAppServer:
         assert proc and proc.stdout
         try:
             while line := await proc.stdout.readline():
-                event = json.loads(line)
+                event = load_desktop_json(line.decode("utf-8"))
                 method = event.get("method")
                 if "id" in event:
                     if method:
@@ -128,6 +132,8 @@ class CodexAppServer:
                         await self._write({"id": event["id"], "error": {
                             "code": -32601, "message": "Client requests are disabled.",
                         }})
+                        continue
+                    if type(event["id"]) is not int:
                         continue
                     pending = self._pending.get(event["id"])
                     if pending and not pending.done():
@@ -141,7 +147,7 @@ class CodexAppServer:
                         continue  # Don't queue echoed user messages containing image data.
                     if params.get("threadId") == self._thread:
                         self.events.put_nowait(event)
-        except (ValueError, AttributeError, TypeError, OSError, asyncio.QueueFull):
+        except (ProviderError, ValueError, AttributeError, TypeError, OSError, asyncio.QueueFull):
             pass
         finally:
             for pending in self._pending.values():

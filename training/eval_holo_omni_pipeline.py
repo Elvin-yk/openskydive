@@ -12,20 +12,17 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-import soundfile as sf
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-import librosa
 import torch
 from PIL import Image
 from transformers import WhisperForConditionalGeneration, WhisperProcessor
 import openskydive.holo_grounding as hg
 from openskydive.holo_grounding import HoloLocator, location_pixels
-from training.holo_omni_common import normalize_transcript
+from training.holo_omni_common import normalize_transcript, read_16k_mono
 
 
 def main():
@@ -49,12 +46,7 @@ def main():
     holo = HoloLocator(str(args.holo_model), use_graph=True)
 
     def transcribe(wav_path: Path):
-        wav, sr = sf.read(str(wav_path), always_2d=False)
-        if getattr(wav, "ndim", 1) > 1:
-            wav = wav.mean(axis=-1)
-        wav = np.asarray(wav, dtype=np.float32)
-        if sr != 16000:
-            wav = librosa.resample(wav, orig_sr=sr, target_sr=16000)
+        wav, _ = read_16k_mono(wav_path)
         feats = wproc.feature_extractor(wav, sampling_rate=16000, return_tensors="pt").input_features
         feats = feats.to(device=device, dtype=wmodel.dtype)
         t = time.perf_counter()

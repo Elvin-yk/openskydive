@@ -15,6 +15,7 @@ from . import __version__
 from .backends import create_runtime, runtime_capabilities
 from .backends.base import close_runtime
 from .config import DIRECT_PROVIDERS, PROVIDER_DEFAULTS, Settings, db_path, load_settings, save_settings
+from .routing import resolve_connection
 from .store import Store
 
 
@@ -35,6 +36,10 @@ def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
     # An explicit direct endpoint wins over a previously saved gateway.
     if any(k in patch for k in ("provider", "base_url")) and not getattr(args, "gateway_url", None):
         patch["gateway_url"] = ""
+        patch["gateway_profile"] = "auto"
+        patch["realtime"] = False
+        if settings.voice_input in {"gateway", "clip"}:
+            patch["voice_input"] = "off"
     settings.update(patch)
 
 
@@ -45,7 +50,13 @@ def _add_browser_args(p: argparse.ArgumentParser) -> None:
 
 async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
     if getattr(args, "codex_fast", False) and (args.demo or not settings.codex_fast):
-        raise ValueError("--codex-fast requires the direct Codex CLI provider. Use --provider codex without a gateway.")
+        raise ValueError("--codex-fast requires the direct Codex CLI provider.")
+    if getattr(args, "provider", None) == "codex" and (args.demo or settings.gateway_url):
+        raise ValueError("Codex CLI is direct only. Omit --demo and --gateway-url.")
+    if settings.direct_codex and any(getattr(args, k, None) for k in (
+        "base_url", "api_key", "api_key_env", "l2_base_url", "l2_model", "realtime",
+    )):
+        raise ValueError("Codex CLI uses its own login. Omit HTTP, tier and realtime overrides.")
     if not settings.gateway_url and settings.provider not in DIRECT_PROVIDERS:
         raise ValueError(f"{settings.provider} requires 'openskydive gateway' and a client --gateway-url")
     if getattr(args, "virtual", False):
@@ -61,6 +72,32 @@ async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
     from .backends.browser import BrowserRuntime, viewport
 
     return await BrowserRuntime(args.browser, viewport(args.viewport)).start()
+
+
+def _client_profile(args: argparse.Namespace, settings: Settings) -> None:
+    """Use the same one-run overrides for daemon, serve and run."""
+    requested = (getattr(args, "profile", None) or "").strip()
+    if requested in {"native-realtime", "continuous"} and not settings.gateway_url:
+        raise ValueError(f"--profile {requested} requires a gateway URL.")
+    if requested == "step" and getattr(args, "realtime", False):
+        raise ValueError("--profile step and --realtime cannot be combined.")
+    if requested:
+        previous = settings.gateway_profile
+        settings.gateway_profile = requested
+        if requested in {"step", "native-realtime"}:
+            settings.realtime = settings.temporal_context = requested != "step"
+        if requested == "continuous":
+            settings.realtime = True
+            settings.temporal_context = previous == "continuous" and settings.temporal_context
+            route = resolve_connection(settings)
+            if route.problem:
+                raise ValueError(f"{route.problem} Check the voice input in Settings.")
+    if getattr(args, "realtime", False):
+        if settings.gateway_profile == "step":
+            settings.gateway_profile = "auto"
+        settings.realtime = True
+        if settings.gateway_profile != "continuous":
+            settings.temporal_context = True
 
 
 def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
@@ -79,9 +116,7 @@ def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
     if gateway:
         settings.gateway_url = gateway
         settings.gateway_token = os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN", "")
-    if getattr(args, "realtime", False):
-        settings.realtime = True
-        settings.temporal_context = True
+    _client_profile(args, settings)
     if getattr(args, "max_steps", None) is not None:
         if not 1 <= args.max_steps <= 200:
             raise ValueError("--max-steps must be between 1 and 200")
@@ -95,7 +130,7 @@ def _add_control_args(p: argparse.ArgumentParser) -> None:
     _add_browser_args(p)
     p.add_argument(
         "--codex-fast", action=argparse.BooleanOptionalAction, default=None,
-        help="Request Fast with direct Codex CLI (defaults to gpt-6.3-astra, typically 2x Standard usage on ChatGPT)",
+        help="Request priority service with direct Codex CLI. This may increase usage.",
     )
     p.add_argument("--virtual", action="store_true", help="Run the selected model on the isolated simulated desktop")
     p.add_argument("--vision-only", action="store_true", help="Plan from pixels without shortcuts, UI labels or open_app")
@@ -104,6 +139,7 @@ def _add_control_args(p: argparse.ArgumentParser) -> None:
 def _add_client_args(p: argparse.ArgumentParser) -> None:
     _add_control_args(p)
     p.add_argument("--gateway-url", help="Inference gateway. Token via OPENSKYDIVE_GATEWAY_TOKEN")
+    p.add_argument("--profile", help="Override the gateway profile, e.g. step, continuous or native-realtime")
     p.add_argument("--realtime", action="store_true", help="Enable continuous observation with a realtime gateway")
     p.add_argument("--max-steps", type=int, help="Task step budget (1–200)")
 
@@ -263,7 +299,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
                 if rid in handled:
                     continue
                 handled.add(rid)
-                if args.yes:
+                if args.yes and ev["data"].get("category") != "protected_document":
                     approved = True
                 elif interactive and not args.json:
                     prompt = f"  Approve this action? [y/N] "
@@ -325,7 +361,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"  provider        : {settings.provider} ({settings.defaults.get('label', '')})")
     print(f"  model           : {settings.effective_model}")
     print(f"  base url        : {settings.effective_base_url or '(none)'}")
-    if settings.provider == "codex":
+    if settings.direct_codex:
         print("  account         : check with `codex login status`")
         print(f"  request Fast    : {settings.codex_fast}")
     else:
@@ -385,16 +421,26 @@ def _connectable_host(host: str) -> str:
 
 async def _run_gateway(args: argparse.Namespace) -> int:
     from aiohttp import web
-    from .gateway import build_default_registry, create_gateway_app
+    from .gateway import AdapterRegistry, build_default_registry, create_gateway_app
+    from .gateway.adapters import resolve_sglang_format
     from .gateway.stt import GatewaySTT
 
-    settings = load_settings()
+    speech_only = getattr(args, "stt_only", False)
+    provider = getattr(args, "provider", None)
+    requested_format = getattr(args, "sglang_format", None)
+    if requested_format == "holo" and provider != "sglang":
+        print("error: --sglang-format holo requires --provider sglang", file=sys.stderr)
+        return 2
+    sglang_format = resolve_sglang_format(requested_format)
+
+    def uses_holo(name: str | None) -> bool:
+        return name == "vllm" or (name == "sglang" and sglang_format == "holo")
+
+    # A local visual deployment must not inherit a saved cloud endpoint or keys.
+    settings = Settings() if speech_only or uses_holo(provider) else load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
-    if settings.provider == "codex":
-        print("Codex CLI is direct only. Start a client with --provider codex or choose a different gateway provider.", file=sys.stderr)
-        return 2
     if getattr(args, "l2_model", None):
         settings.l2_model = args.l2_model.strip()
     if getattr(args, "l2_format", None):
@@ -402,8 +448,29 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if getattr(args, "l2_compact_thought", False):
         settings.l2_compact_thought = True
     settings.normalize()
+    if settings.provider == "codex":
+        print("Codex CLI is direct only. Omit the gateway or select another provider.", file=sys.stderr)
+        return 2
+    visual_holo = not speech_only and uses_holo(settings.provider)
+    if visual_holo:
+        if not settings.model:
+            settings.model = "holo-3.1-4b"
+        incompatible = (
+            "demo", "adapter", "compact", "no_4bit", "api_key", "api_key_env", "image_max_pixels",
+            "allowed_actions", "max_kv_turns", "swa_window", "l2_model", "l2_base_url", "l2_format",
+            "l2_compact_thought", "sglang_constrained", "sglang_coord_space",
+            "sglang_max_tokens", "stt_base_url", "stt_api_key", "stt_model", "stt_device",
+        )
+        if (any(getattr(args, name, None) for name in incompatible)
+                or (settings.provider == "vllm" and requested_format)
+                or getattr(args, "kv_mode", None) not in {None, "prefix", "auto"}
+                or getattr(args, "stt_backend", None) not in {None, "off"}):
+            print(f"error: {settings.provider} uses a local merged Holo model, server-managed prefix caching "
+                  "and separate ASR. Check the gateway options.", file=sys.stderr)
+            return 2
     if getattr(args, "adapter", None) is not None:
-        os.environ["OPENSKYDIVE_OMNI_ADAPTER"] = args.adapter.strip()
+        family = "QWEN" if settings.provider == "qwen-stream" else "OMNI"
+        os.environ[f"OPENSKYDIVE_{family}_ADAPTER"] = args.adapter.strip()
     if getattr(args, "no_4bit", False):
         os.environ["OPENSKYDIVE_OMNI_4BIT"] = "0"
     if getattr(args, "compact", False):
@@ -421,7 +488,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         return 2
     if getattr(args, "image_max_pixels", None):
         os.environ["OPENSKYDIVE_OMNI_MAX_PIXELS"] = str(args.image_max_pixels)
-    if getattr(args, "kv_mode", None):
+    if getattr(args, "kv_mode", None) and not visual_holo:
         os.environ["OPENSKYDIVE_OMNI_KV_MODE"] = args.kv_mode
         if args.kv_mode in {"auto", "stateful", "single"}:
             os.environ["OPENSKYDIVE_SGLANG_KV_MODE"] = args.kv_mode
@@ -432,8 +499,6 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_SGLANG_MAX_TURNS"] = str(args.max_kv_turns)
     if getattr(args, "swa_window", None):
         os.environ["OPENSKYDIVE_OMNI_SWA_WINDOW"] = str(args.swa_window)
-    if getattr(args, "sglang_format", None):
-        os.environ["OPENSKYDIVE_SGLANG_FORMAT"] = args.sglang_format
     if getattr(args, "sglang_constrained", False):
         os.environ["OPENSKYDIVE_SGLANG_CONSTRAINED"] = "1"
     if getattr(args, "sglang_coord_space", None):
@@ -442,7 +507,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_SGLANG_MAX_TOKENS"] = str(args.sglang_max_tokens)
 
     try:
-        registry = build_default_registry(settings)
+        registry = AdapterRegistry() if speech_only else build_default_registry(settings, sglang_format=sglang_format)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -450,21 +515,35 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         for adapter in registry.adapters:
             loader = getattr(adapter, "preload", None)
             if callable(loader):
-                print(f"Preloading adapter '{adapter.route}' onto GPU...", flush=True)
-                await asyncio.to_thread(loader)
+                print(f"Preparing adapter '{adapter.route}'...", flush=True)
+                try:
+                    await asyncio.to_thread(loader)
+                except ValueError as exc:
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 2
 
     raw_token = (getattr(args, "token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
     tokens = {raw_token} if raw_token else set()
-    stt_backend = "off" if getattr(args, "no_stt", False) else (
+    stt_backend = "off" if visual_holo or getattr(args, "no_stt", False) else (
         getattr(args, "stt_backend", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_BACKEND") or "auto"
     )
+    if speech_only:
+        # A standalone local recognizer must never inherit a remote fallback.
+        stt_backend = getattr(args, "stt_backend", None) or "sensevoice"
+        if (stt_backend not in {"qwen3-asr", "sensevoice", "sherpa", "paraformer", "whisper"}
+                or args.no_stt or args.stt_base_url or args.demo or getattr(args, "provider", None)):
+            print("error: --stt-only requires a local STT backend and no planner.", file=sys.stderr)
+            return 2
     stt = GatewaySTT(
         backend=stt_backend,
         model=(getattr(args, "stt_model", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_MODEL") or "small"),
         device=(getattr(args, "stt_device", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_DEVICE") or "cpu"),
-        base_url=(getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
-        api_key=(getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
+        base_url="" if speech_only or visual_holo else (getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
+        api_key="" if speech_only or visual_holo else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
     )
+    if not stt.available and stt_backend not in {"auto", "off"}:
+        print(f"error: STT backend '{stt_backend}' unavailable. Install openskydive[asr] or faster-whisper.", file=sys.stderr)
+        return 2
     if getattr(args, "preload", False) and stt.mode in {"qwen3-asr", "sensevoice", "paraformer", "local"}:
         print(f"Preloading gateway STT ({stt.backend_name})...", flush=True)
         await asyncio.to_thread(stt.preload)
@@ -473,10 +552,17 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
     await site.start()
-    ws_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
-    print(f"OpenSkydive Gateway {__version__} listening on {ws_url}")
-    print(f"  backend route   : {settings.provider} ({settings.effective_model})")
-    if settings.provider == "qwen-stream":
+    base = f"{_connectable_host(args.host)}:{args.port}/gateway/v1"
+    if speech_only:
+        print(f"OpenSkydive local ASR {__version__} listening on http://{base}/audio/transcriptions")
+        if stt.supports_streaming:
+            print(f"  streaming       : ws://{base}/audio/stream")
+    else:
+        print(f"OpenSkydive Gateway {__version__} listening on ws://{base}/ws")
+        print(f"  backend route   : {settings.provider} ({settings.effective_model})")
+    if visual_holo:
+        print(f"  visual stream   : {settings.effective_base_url}, image prefix warmup, separate ASR")
+    elif not speech_only and settings.provider == "qwen-stream":
         adapter = registry.adapters[0]
         print(f"  visual stream   : {adapter.pixels} pixels, cache={adapter.kv_mode}")
         print(f"  action set      : {', '.join(adapter.words)}")
@@ -492,11 +578,12 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         label = "v4-1080 (merged)" if adapter.v4_export else runtime.adapter_id or "none"
         print(f"  omni adapter    : {label} ({'compact' if runtime.compact else 'json'})")
         print(f"  4-bit NF4       : {runtime.load_in_4bit}")
-        print(f"  kv cache        : {runtime.kv_mode} (max_turns={runtime.max_kv_turns})")
+        print(f"  image budget    : {runtime.image_max_pixels} pixels")
+        print(f"  kv cache        : {runtime.kv_mode} (max_turns={runtime.max_kv_turns}, tokens={runtime.max_kv_tokens})")
     elif settings.provider == "sglang":
         print(f"  sglang url      : {settings.effective_base_url}")
         print(
-            f"  sglang mode     : format={os.environ.get('OPENSKYDIVE_SGLANG_FORMAT', 'compact')}, "
+            f"  sglang mode     : format={sglang_format}, "
             f"kv={os.environ.get('OPENSKYDIVE_SGLANG_KV_MODE', 'auto')} "
             f"(max_turns={os.environ.get('OPENSKYDIVE_SGLANG_MAX_TURNS', '4')}), "
             f"constrained={os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}, "
@@ -510,7 +597,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         )
     print(f"  stt             : {stt.backend_name}")
     print(f"  auth            : {'Bearer token required' if tokens else 'open (local dev)'}")
-    print("  press Ctrl+C to stop")
+    print("  press Ctrl+C to stop", flush=True)
     try:
         await asyncio.Event().wait()
     except (KeyboardInterrupt, asyncio.CancelledError):
@@ -552,15 +639,10 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         # In --demo without explicit gateway flags, do not inherit a stale persisted gateway_url.
         settings.gateway_url = ""
     gw_token = (getattr(args, "gateway_token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
-    if gw_token:
+    if gw_token and settings.gateway_url:
         settings.gateway_token = gw_token
-    if getattr(args, "profile", None):
-        settings.gateway_profile = args.profile.strip()
     if getattr(args, "record", False):
         settings.record_trajectory = True
-    if getattr(args, "realtime", False):
-        settings.realtime = True
-        settings.temporal_context = True
 
     if args.demo and args.vision_only:
         print("Use --virtual --vision-only with a vision model instead of --demo.", file=sys.stderr)
@@ -571,6 +653,7 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         settings.vision_only = True
     mode = "virtual" if args.demo or args.virtual else "real"
     try:
+        _client_profile(args, settings)
         runtime = await _runtime_for(args, settings, mode)
     except Exception as exc:
         print(f"Cannot start runtime: {exc}", file=sys.stderr)
@@ -629,7 +712,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="Run one task headlessly and print the action log")
     run.add_argument("task")
     run.add_argument("--demo", action="store_true", help="Use the virtual demo desktop + scripted planner")
-    run.add_argument("--yes", action="store_true", help="Auto-approve safety confirmations")
+    run.add_argument("--yes", action="store_true", help="Auto-approve ordinary confirmations except protected documents")
     run.add_argument("--json", action="store_true", help="Print the session result as JSON")
     _add_common_provider_args(run)
     _add_client_args(run)
@@ -650,20 +733,21 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--host", default="127.0.0.1")
     gw.add_argument("--port", type=int, default=8780)
     gw.add_argument("--token", default="", help="Optional Bearer token required by clients")
-    gw.add_argument("--adapter", default=None, help="HF repo or local path for LoRA adapter (used with --provider local-omni)")
+    gw.add_argument("--adapter", default=None, help="LoRA directory for qwen-stream, or local path / Hub ID for local-omni")
     gw.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization for --provider local-omni")
     gw.add_argument("--compact", action="store_true", help="Force compact DSL output mode for --provider local-omni")
     gw.add_argument("--allowed-actions", help="Limit qwen-stream commands, e.g. Left,Right,Up,Down,Tab,Enter")
-    gw.add_argument("--image-max-pixels", type=int, default=None, help="Max vision encoder pixels (default 2359296 = 1080P working frame)")
+    gw.add_argument("--image-max-pixels", type=int, default=None, help="Max encoder pixels (262144, or 2359296 for Omni v4)")
     gw.add_argument(
         "--kv-mode",
         choices=["auto", "stateful", "prefix", "single", "stateless"],
         default=None,
-        help="KV mode for local-omni, sglang or qwen-stream (auto, prefix, stateful, stateless)",
+        help="KV mode for local-omni, sglang or qwen-stream. Holo uses server caching (auto or prefix).",
     )
     gw.add_argument("--max-kv-turns", type=int, default=None, help="Max visual turns in session KV/Radix before rebase (default 4)")
     gw.add_argument("--swa-window", type=int, default=None, help="Optional hybrid sliding-window attention size for local-omni")
-    gw.add_argument("--sglang-format", choices=["compact", "json", "ui-tars"], default=None, help="Output format for --provider sglang (default: compact)")
+    gw.add_argument("--sglang-format", choices=["compact", "json", "ui-tars", "holo"], default=None,
+                    help="SGLang output format (default: compact). Select holo for a merged local Holo visual policy.")
     gw.add_argument("--sglang-constrained", action="store_true", help="Enable XGrammar regex/json_schema constrained decoding for --provider sglang")
     gw.add_argument(
         "--sglang-coord-space",
@@ -691,8 +775,9 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--stt-device", default=None, help="Local STT device: cpu (default), cuda, cuda:0, cuda:1")
     gw.add_argument("--stt-base-url", default=None, help="Optional remote OpenAI-compatible STT base URL for the gateway")
     gw.add_argument("--stt-api-key", default=None, help="Optional API key for --stt-base-url")
+    gw.add_argument("--stt-only", action="store_true", help="Serve only local speech recognition (default: SenseVoice)")
     gw.add_argument("--no-stt", action="store_true", help="Disable gateway-side /gateway/v1/audio/transcriptions")
-    gw.add_argument("--preload", action="store_true", help="Load local model onto GPU at startup before accepting clients")
+    gw.add_argument("--preload", action="store_true", help="Prepare local models or probe the Holo server before accepting clients")
     _add_common_provider_args(gw, gateway=True)
 
     daemon = sub.add_parser("daemon", help="Run the decoupled desktop client daemon for the Electron HUD shell")
@@ -701,7 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
     daemon.add_argument("--port", type=int, default=9998)
     daemon.add_argument("--gateway-url", default="", help="Inference gateway WSS URL (e.g. ws://127.0.0.1:8780/gateway/v1/ws)")
     daemon.add_argument("--gateway-token", default="", help="Bearer token for the inference gateway")
-    daemon.add_argument("--profile", default="auto", help="Opaque gateway routing profile")
+    daemon.add_argument("--profile", help="Override the saved gateway profile for this run")
     daemon.add_argument("--embedded-gateway", action="store_true", help="Mount a local /gateway/v1/ws on this same port for one-command demos")
     daemon.add_argument("--realtime", action="store_true", help="Enable continuous background frame streaming + realtime audio/interruption mode")
     daemon.add_argument("--record", action="store_true", help="Enable opt-in norm1000 trajectory recording")

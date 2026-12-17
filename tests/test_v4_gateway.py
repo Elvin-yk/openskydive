@@ -59,10 +59,30 @@ def test_v4_registry_and_session(merged, monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("field", ["adapter", "init_adapter", "adapter_revision", "init_adapter_revision"])
+def test_v4_rejects_mismatched_export_lineage(tmp_path, field):
+    info = {"preset": "v4-1080", field: "other"}
+    (tmp_path / "export_meta.json").write_text(json.dumps(info), encoding="utf-8")
+    with pytest.raises(ValueError, match="lineage"):
+        LocalOmniAdapter(model_id=str(tmp_path))
+
+
+@pytest.mark.parametrize("contents", ["[", "42", '{"preset":"unknown"}'])
+def test_invalid_export_never_loads_a_legacy_lora(tmp_path, contents):
+    (tmp_path / "export_meta.json").write_text(contents, encoding="utf-8")
+    with pytest.raises(ValueError, match="Omni export"):
+        LocalOmniAdapter(model_id=str(tmp_path))
+
+
 def test_legacy_and_explicit_settings(merged):
     legacy = LocalOmniAdapter()
     assert legacy._runtime.adapter_id == DEFAULT_OMNI_ADAPTER and not legacy._runtime.compact
     assert legacy.capabilities().temporal_frames == 2
+    assert legacy.capabilities().max_frame_width == 1280
+    assert (legacy._runtime.image_max_pixels, legacy._runtime.max_kv_tokens) == (262_144, 4096)
+    small = LocalOmniAdapter(model_id=merged, image_max_pixels=524_288, max_kv_tokens=3072)
+    assert small.capabilities().max_frame_width == 1280
+    assert (small._runtime.image_max_pixels, small._runtime.max_kv_tokens) == (524_288, 3072)
     assert LocalOmniAdapter(model_id=merged, kv_mode="stateless")._runtime.kv_mode == "stateless"
     with pytest.raises(ValueError, match="already includes"):
         LocalOmniAdapter(model_id=merged, adapter_id=V4_OMNI_ADAPTER)
@@ -80,9 +100,11 @@ def test_key_alias_with_modifiers(direction):
 def test_strict_v4_lora_refuses_partial_weights(tmp_path, monkeypatch):
     (tmp_path / "adapter_model.safetensors").touch()
     peft = Mock()
-    peft.get_peft_model_state_dict.return_value = {"a": 1, "b": 2}
+    peft.PeftConfig.from_pretrained.return_value = SimpleNamespace(peft_type="LORA")
+    tensor = SimpleNamespace(shape=(4, 4))
+    peft.get_peft_model_state_dict.return_value = {"a": tensor, "b": tensor}
     monkeypatch.setitem(sys.modules, "peft", peft)
-    monkeypatch.setitem(sys.modules, "safetensors.torch", SimpleNamespace(load_file=lambda _: {"a": 1}))
-    with pytest.raises(ValueError, match="1 missing"):
+    monkeypatch.setitem(sys.modules, "safetensors.torch", SimpleNamespace(load_file=lambda _, device: {"a": tensor}))
+    with pytest.raises(ValueError, match="missing=1"):
         _load_peft_adapter(object(), str(tmp_path), strict=True)
     peft.set_peft_model_state_dict.assert_not_called()

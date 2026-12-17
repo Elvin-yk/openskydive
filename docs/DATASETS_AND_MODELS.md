@@ -1,5 +1,7 @@
 # CUA datasets & models reference
 
+> Research catalog. Check the exact version and permitted uses of each dataset and model before adoption. See the [evaluation protocol](EVALUATION.md) for training priorities.
+
 OpenSkydive's data strategy follows the complementary recipe recommended for
 desktop computer-use agents: **VideoCUA + GroundCUA + NightWatch-Data** covers
 *where to click*, *when to click / wait*, and *when to stop*; **AgentNet** and

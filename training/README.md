@@ -1,5 +1,7 @@
 # OpenSkydive training & distillation
 
+> Offline training and reproduction of earlier models. See the [evaluation protocol](../docs/EVALUATION.md) for the current baseline, data separation, and post-quantization checks. The historical models here do not define desktop defaults.
+
 This folder turns Skydive-style computer-use capability into an open training
 pipeline for **omni models** (screen frame + spoken instruction → next action).
 
@@ -296,8 +298,8 @@ example directory with the local checkpoint path.
 Full-frame mode keeps the target visible when the planner's first point is far
 away. Supply a descriptive action label. For a first click with a missing or
 generic label, local Holo can also use a short explicit instruction such as
-"Click the Save button" or "点击保存按钮". This fallback does not create an
-action. It only refines an existing click before normal safety review. It
+"Click the Save button" or its [Chinese equivalent](../tests/test_local_holo.py#L247).
+This fallback only refines an existing click before normal safety review. It
 is disabled for subsequent steps, user corrections and non-local backends.
 Local anchors run first for descriptive action labels.
 An unavailable model, timeout or invalid reply leaves the planner action unchanged.

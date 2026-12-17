@@ -161,7 +161,7 @@ done TEXT
 You may put one optional short line starting with "think: " before the command.
 Coordinates are screen pixels in the screenshot resolution stated in the user message.
 Prefer one command for the current step; multiple lines execute in order.
-For clicks always add a short label (e.g. "click 76 124 Notes icon").
+For clicks always add a short label describing the visible target.
 Use done as soon as the task is complete; ask only when blocked."""
 
 
@@ -260,7 +260,9 @@ def _parse_line(line: str, width: int | None, height: int | None) -> Action | No
         toks = rest.split(None, 5)
         if len(toks) < 5:
             raise ActionError("annotate requires shape X Y TO_X TO_Y [TEXT]")
-        shape = toks[0]
+        # Compact policies can spell out "rectangle". Preserve opposite
+        # corners rather than falling through to center-and-radius geometry.
+        shape = "rect" if toks[0].lower() == "rectangle" else toks[0]
         tx = None if toks[3] in {"-1", "none", "null"} else _parse_int(toks[3])
         ty = None if toks[4] in {"-1", "none", "null"} else _parse_int(toks[4])
         text = _unescape_text(toks[5]) if len(toks) > 5 else ""

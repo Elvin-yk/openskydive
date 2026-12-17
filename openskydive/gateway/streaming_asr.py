@@ -1,11 +1,7 @@
-"""True-streaming CPU ASR powered by sherpa-onnx (Streaming Paraformer ZH/EN + Silero VAD).
+"""CPU speech recognition with sample-timed Silero VAD.
 
-Runs 100% on CPU (0 MiB GPU VRAM, leaving the entire GPU for SGLang/vLLM) with:
-- Real-time 16 kHz PCM16 ingestion over WebSocket (`/gateway/v1/audio/stream`)
-- Silero neural VAD gating + 320 ms pre-roll ring buffer (never clips first syllable)
-- Incremental `partial` transcript emission every ~80-160 ms while speaking
-- Crisp ~200 ms endpointing into `final` transcripts so desktop HUD can fire
-  instant mid-utterance stop/barge-in without waiting for full sentence silence.
+SenseVoice redecodes a growing waveform for captions. Paraformer uses an
+online recognizer. Only an endpoint or an explicit flush can finish speech.
 """
 
 from __future__ import annotations
@@ -20,7 +16,7 @@ import re
 import threading
 import time
 import urllib.request
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 import wave
 
 try:
@@ -171,6 +167,8 @@ def ensure_sherpa_models(base_dir: Path | None = None) -> tuple[Path, Path, Path
 def pcm16_bytes_to_float32(pcm16: bytes) -> np.ndarray:
     """Convert raw 16 kHz mono PCM16LE bytes into a float32 numpy array in [-1, 1]."""
     _require_numpy()
+    if len(pcm16) % 2:
+        raise ValueError("Incomplete PCM16 sample")
     n = len(pcm16) // 2
     if n <= 0:
         return np.empty(0, dtype=np.float32)
@@ -216,7 +214,7 @@ _APP_PHONETIC_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bwe\s*chat\b", re.I), "WeChat"),
     (re.compile(r"\bvs\s*code\b", re.I), "VSCode"),
     (re.compile(r"\bsub\s*lime(?:\s*text)?\b", re.I), "Sublime Text"),
-    # Common SenseVoice Chinese homophone slips for "停下来" / "停下" (tíng -> tīng/qǐng).
+    # Correct common SenseVoice homophone errors in Mandarin stop commands.
     (re.compile(r"[听请]下来"), "停下来"),
     (re.compile(r"(?:(?<=^)|(?<=[，,、\s])|(?<=[先快就再]))听下(?=$|[，,。.！!？?吧呀啊])"), "停下"),
 )
@@ -230,8 +228,7 @@ def _clean_transcript(text: str) -> str:
     stripped_punc = cleaned.strip("，,。.！!？?、~… \t\n").lower()
     if not stripped_punc or stripped_punc in _FILLER_ONLY_SET:
         return ""
-    # Single-letter ASCII utterances ("H.", "A.", "S.") or repeated-char echo hallucinations
-    # ("你你你你你", "啊啊啊") are mic/breath artifacts, never valid desktop commands.
+    # Filter single ASCII letters and repeated-character echoes commonly caused by breath noise.
     if len(stripped_punc) == 1 and stripped_punc.isascii() and stripped_punc.isalpha():
         return ""
     if _REPEATED_CHAR_HALLUCINATION_RE.match(stripped_punc):
@@ -430,19 +427,48 @@ def ensure_sensevoice_models(base_dir: Path | None = None) -> tuple[Path, Path, 
     return found
 
 
-class SenseVoiceVadSession:
-    """Per-WebSocket Silero VAD + SenseVoice-Small (int8) session.
+class _VadInput:
+    """Use the media clock even if WebSocket delivery is bursty.
 
-    Uses adaptive silence endpointing:
-    - Idle mode (``agent_active=False``): 650 ms trailing silence so complete multi-word
-      commands (e.g. "打开 2048 游戏") are never chopped into fragments.
-    - Active mode (``agent_active=True``): 380 ms trailing silence for fast voice barge-in
-      and emergency stop ("停" / "停止").
+    Feed complete windows in order. Keep less than one window between packets.
+    A saturated utterance is never split into independently actionable commands.
     """
 
-    _SEMANTIC_TERMINAL_RE = re.compile(r"[。！？!?]\s*$")
-    # Dangling transitive prefixes that must NOT be prematurely finalized just because SenseVoice
-    # inserts a trailing period during a brief mid-sentence breath (e.g. "给我用浏览器打开。" + "哔哩哔哩").
+    def __init__(self, vad: Any) -> None:
+        self.vad = vad
+        self.clear()
+
+    def clear(self) -> None:
+        self.tail = np.empty(0, dtype=np.float32)
+        self.samples = 0
+        self.failed = False
+
+    def windows(self, samples: np.ndarray) -> Iterator[tuple[np.ndarray, float, bool]]:
+        if self.failed:
+            raise ValueError("Audio stream needs a reset after overflow")
+        if self.tail.size:
+            samples = np.concatenate((self.tail, samples))
+        end = samples.size - samples.size % VAD_WINDOW_SAMPLES
+        self.tail = samples[end:].copy()
+        for start in range(0, end, VAD_WINDOW_SAMPLES):
+            frame = samples[start:start + VAD_WINDOW_SAMPLES]
+            self.samples += VAD_WINDOW_SAMPLES
+            self.vad.accept_waveform(frame)
+            speaking = bool(self.vad.is_speech_detected())
+            while not self.vad.empty():
+                self.vad.pop()
+            yield frame, self.samples / SAMPLE_RATE, speaking
+
+    def overflow(self) -> list[dict[str, Any]]:
+        self.failed = True
+        return [{"type": "vad", "speaking": False},
+                {"type": "error", "error": "Speech is too long. Restart and repeat the command."}]
+
+
+class SenseVoiceVadSession:
+    """Per-connection sample-timed Silero VAD with neural denoising and anti-false-barge-in gating."""
+
+    # Dangling transitive prefixes that must not be treated as complete standalone commands.
     _INCOMPLETE_PREFIX_RE = re.compile(
         r"(?:给我|帮我|请|用浏览器|在浏览器|去)?(?:打开|开启|启动|点击|搜索|输入|进入|前往|切换到|查看|open|click|go to|search for|type)\s*$",
         re.IGNORECASE,
@@ -469,11 +495,11 @@ class SenseVoiceVadSession:
         clock: Any = None,
         transcribe_fn: Callable[[np.ndarray], str] | None = None,
         denoiser: Any = None,
-        enable_highpass: bool = True,
-        min_speech_rms: float = 0.024,
-        min_snr_ratio: float = 2.8,
-        onset_min_frames: int = 4,
-        active_rms_multiplier: float = 1.35,
+        enable_highpass: bool = False,
+        min_speech_rms: float = 0.022,
+        min_snr_ratio: float = 2.6,
+        onset_min_frames: int = 3,
+        active_rms_multiplier: float = 1.65,
     ) -> None:
         _require_numpy()
         self._recognizer = recognizer
@@ -485,7 +511,7 @@ class SenseVoiceVadSession:
         self._sample_clock_s = 0.0
         self._clock = self._external_clock if self._external_clock is not None else (lambda: self._sample_clock_s)
         self._lock = threading.Lock()
-        self._vad_buf = np.empty(0, dtype=np.float32)
+        self._input = _VadInput(vad)
         self._pre_roll_frames = max(1, int(round((pre_roll_ms / 1000.0) * SAMPLE_RATE / VAD_WINDOW_SAMPLES)))
         self._pre_roll: deque[np.ndarray] = deque(maxlen=self._pre_roll_frames)
         self._onset_frames: deque[np.ndarray] = deque(maxlen=max(2, int(onset_min_frames) + 2))
@@ -523,7 +549,7 @@ class SenseVoiceVadSession:
                 self._denoiser.reset()
             if self._hpf is not None:
                 self._hpf.reset()
-            self._vad_buf = np.empty(0, dtype=np.float32)
+            self._input.clear()
             self._pre_roll.clear()
             self._onset_frames.clear()
             self._onset_rms.clear()
@@ -568,12 +594,9 @@ class SenseVoiceVadSession:
     def _is_semantic_endpoint(self, text: str) -> bool:
         if not self._semantic_endpoint or not text:
             return False
-        if self._is_stop_word(text):
-            return True
-        if self._is_incomplete_prefix(text):
-            return False
-        cleaned = text.strip()
-        return len(cleaned) >= 2 and bool(self._SEMANTIC_TERMINAL_RE.search(cleaned))
+        # Punctuation on a prefix is predicted. It cannot establish that a
+        # command is complete, especially before a spoken correction.
+        return self._is_stop_word(text)
 
     def _finalize_locked(self, reason: str = "silence") -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -626,7 +649,7 @@ class SenseVoiceVadSession:
             stripped = re.sub(r"[，,。.！!？?、~…\s]+", "", text)
             if len(stripped) <= 1:
                 text = ""
-        if text:
+        if text and (reason != "semantic" or self._is_semantic_endpoint(text)):
             events.append(
                 {
                     "type": "final",
@@ -657,21 +680,11 @@ class SenseVoiceVadSession:
             if samples.size == 0:
                 return events
 
-        now = float(self._clock())
-        self._vad_buf = np.concatenate((self._vad_buf, samples)) if self._vad_buf.size else samples
         eff_min_rms = self._min_speech_rms * (self._active_rms_multiplier if self._agent_active else 1.0)
         eff_onset_frames = self._onset_min_frames + (1 if self._agent_active else 0)
 
-        while self._vad_buf.size >= VAD_WINDOW_SAMPLES:
-            frame = self._vad_buf[:VAD_WINDOW_SAMPLES]
-            self._vad_buf = self._vad_buf[VAD_WINDOW_SAMPLES:]
-            if self._external_clock is None:
-                self._sample_clock_s += float(frame.size) / float(SAMPLE_RATE)
-            now = float(self._clock())
+        for frame, now, vad_hit in self._input.windows(samples):
             frame_rms = float(np.sqrt(np.mean(frame * frame)))
-            self._vad.accept_waveform(frame)
-            vad_hit = bool(self._vad.is_speech_detected())
-
             onset_thresh = max(eff_min_rms, self._noise_floor_rms * self._min_snr_ratio)
             hold_thresh = max(eff_min_rms * 0.50, self._noise_floor_rms * max(1.5, self._min_snr_ratio * 0.55))
 
@@ -679,32 +692,34 @@ class SenseVoiceVadSession:
                 if vad_hit:
                     self._onset_frames.append(frame)
                     self._onset_rms.append(frame_rms)
-                    if len(self._onset_frames) >= eff_onset_frames:
-                        recent_rms = list(self._onset_rms)[-eff_onset_frames:]
-                        win_rms = float(np.sqrt(np.mean(np.square(recent_rms))))
-                        loud_frames = sum(1 for r in recent_rms if r >= onset_thresh * 0.62)
-                        min_loud = max(2, eff_onset_frames - 1)
-                        near_field = (loud_frames >= min_loud) and (win_rms >= onset_thresh)
-                        if near_field:
-                            self._in_speech = True
-                            onset_list = list(self._onset_frames)
-                            onset_rms_list = list(self._onset_rms)
-                            onset_dur = (len(onset_list) - 1) * (float(VAD_WINDOW_SAMPLES) / float(SAMPLE_RATE))
-                            self._speech_started_at = max(0.0, now - onset_dur)
-                            self._last_speech_at = now
-                            if self._pre_roll:
-                                self._speech_frames.extend(self._pre_roll)
-                                self._pre_roll.clear()
-                            self._speech_frames.extend(onset_list)
-                            self._voiced_rms_list.extend(onset_rms_list)
-                            self._onset_frames.clear()
-                            self._onset_rms.clear()
-                            events.append({"type": "vad", "speaking": True})
-                        else:
-                            # Distant quiet background voice: slide window without firing VAD!
-                            dropped = self._onset_frames.popleft()
-                            self._onset_rms.popleft()
-                            self._pre_roll.append(dropped)
+                    if len(self._onset_frames) < eff_onset_frames:
+                        continue
+                    recent_rms = list(self._onset_rms)[-eff_onset_frames:]
+                    win_rms = float(np.sqrt(np.mean(np.square(recent_rms))))
+                    loud_frames = sum(1 for r in recent_rms if r >= onset_thresh * 0.62)
+                    min_loud = max(2, eff_onset_frames - 1)
+                    if loud_frames >= min_loud and win_rms >= onset_thresh:
+                        self._in_speech = True
+                        onset_list = list(self._onset_frames)
+                        onset_rms_list = list(self._onset_rms)
+                        onset_dur = (len(onset_list) - 1) * (float(VAD_WINDOW_SAMPLES) / float(SAMPLE_RATE))
+                        self._speech_started_at = max(0.0, now - onset_dur)
+                        self._last_speech_at = now
+                        self._last_partial_at = now
+                        if self._pre_roll:
+                            self._speech_frames.extend(self._pre_roll)
+                            self._pre_roll.clear()
+                        self._speech_frames.extend(onset_list)
+                        self._voiced_rms_list.extend(onset_rms_list)
+                        self._onset_frames.clear()
+                        self._onset_rms.clear()
+                        events.append({"type": "vad", "speaking": True})
+                    else:
+                        # Distant quiet background voice: slide window without firing VAD.
+                        dropped = self._onset_frames.popleft()
+                        self._onset_rms.popleft()
+                        self._pre_roll.append(dropped)
+                        continue
                 else:
                     if self._onset_frames:
                         for f in self._onset_frames:
@@ -712,38 +727,35 @@ class SenseVoiceVadSession:
                         self._onset_frames.clear()
                         self._onset_rms.clear()
                     self._pre_roll.append(frame)
-                    # Smoothly track ambient noise floor ONLY on truly quiet non-speech frames
-                    # so speech onset syllables (before Silero VAD's 160ms latency flips) never poison the floor.
+                    # Track ambient noise floor only on truly quiet non-speech frames so
+                    # speech onset syllables before Silero VAD flips never poison the floor.
                     if frame_rms < eff_min_rms * 0.75:
                         self._noise_floor_rms = max(
                             0.001,
                             min(0.010, self._noise_floor_rms * 0.96 + frame_rms * 0.04),
                         )
+                    continue
             else:
                 self._speech_frames.append(frame)
                 if vad_hit and frame_rms >= hold_thresh * 0.45:
                     self._last_speech_at = now
                     self._voiced_rms_list.append(frame_rms)
 
-        if self._in_speech:
-            # Drain internal VAD queue so it doesn't accumulate unbounded segments;
-            # we govern endpointing using adaptive idle/active silence duration so
-            # natural mid-sentence pauses never fragment commands.
-            while not self._vad.empty():
-                self._vad.pop()
             target_silence = self._active_silence_s if self._agent_active else self._idle_silence_s
             silent_for = now - self._last_speech_at
             utt_len = now - self._speech_started_at
-            if silent_for >= target_silence or utt_len >= self._max_utterance_s:
-                reason = "max_duration" if utt_len >= self._max_utterance_s else "silence"
-                events.extend(self._finalize_locked(reason=reason))
-                return events
-            # Incremental partial + semantic endpointing: emit updated transcripts
-            # while the user is still speaking (partial barge-in/stop, live captions)
-            # and finalize early when the utterance is clearly complete.
+            if utt_len >= self._max_utterance_s:
+                self._speech_frames.clear()
+                self._voiced_rms_list.clear()
+                self._onset_frames.clear()
+                self._onset_rms.clear()
+                self._in_speech = False
+                return events + self._input.overflow()
+            if (not vad_hit or frame_rms < hold_thresh * 0.45) and silent_for >= target_silence:
+                events.extend(self._finalize_locked(reason="silence"))
+                continue
             if (
-                self._speech_frames
-                and utt_len >= self._min_partial_speech_s
+                utt_len >= self._min_partial_speech_s
                 and (now - self._last_partial_at) >= self._partial_interval_s
             ):
                 self._last_partial_at = now
@@ -755,16 +767,26 @@ class SenseVoiceVadSession:
                 if partial and partial != self._last_partial_text:
                     self._last_partial_text = partial
                     events.append({"type": "partial", "text": partial})
-                if self._is_stop_word(partial) and silent_for >= 0.06:
+                if not self._semantic_endpoint and self._is_stop_word(partial) and silent_for >= 0.06:
                     events.extend(self._finalize_locked(reason="barge_in"))
-                elif self._is_semantic_endpoint(partial) and silent_for >= self._semantic_silence_s:
-                    events.extend(self._finalize_locked(reason="semantic"))
+                    continue
+            if silent_for >= 0.12 and self._is_semantic_endpoint(self._last_partial_text):
+                events.extend(self._finalize_locked(reason="semantic"))
         return events
 
     def flush(self) -> list[dict[str, Any]]:
         with self._lock:
             if not self._in_speech and not self._speech_frames:
+                if not self._input.failed:
+                    self._input.clear()
+                    self._pre_roll.clear()
+                    self._onset_frames.clear()
+                    self._onset_rms.clear()
+                    self._vad.reset()
                 return []
+            if self._input.tail.size:
+                self._speech_frames.append(self._input.tail)
+            self._input.clear()
             return self._finalize_locked(reason="flush")
 
 
@@ -860,6 +882,7 @@ class SenseVoiceVadASR:
             active_silence_ms=self.active_silence_ms,
             partial_interval_ms=self.partial_interval_ms,
             semantic_endpoint=self.semantic_endpoint,
+            enable_highpass=True,
         )
 
     def transcribe_wav_sync(self, audio_bytes: bytes) -> dict[str, Any]:
@@ -922,7 +945,7 @@ class StreamingASRSession:
         self._stream = recognizer.create_stream()
         self._lock = threading.Lock()
 
-        self._vad_buf = np.empty(0, dtype=np.float32)
+        self._input = _VadInput(vad)
         self._pre_roll_frames = max(1, int(round((pre_roll_ms / 1000.0) * SAMPLE_RATE / VAD_WINDOW_SAMPLES)))
         self._pre_roll: deque[np.ndarray] = deque(maxlen=self._pre_roll_frames)
         self._trailing_silence_s = max(0.2, float(trailing_silence_ms) / 1000.0)
@@ -938,7 +961,7 @@ class StreamingASRSession:
             self._recognizer.reset(self._stream)
             if self._vad is not None:
                 self._vad.reset()
-            self._vad_buf = np.empty(0, dtype=np.float32)
+            self._input.clear()
             self._pre_roll.clear()
             self._in_speech = False
             self._last_partial = ""
@@ -986,8 +1009,6 @@ class StreamingASRSession:
 
     def _feed_samples_locked(self, samples: np.ndarray) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
-        now = float(self._clock())
-
         if self._vad is None:
             # Pure recognizer endpointing without Silero VAD.
             self._stream.accept_waveform(SAMPLE_RATE, samples)
@@ -1002,62 +1023,51 @@ class StreamingASRSession:
                 events.extend(self._finalize_locked(reason="recognizer_endpoint"))
             return events
 
-        self._vad_buf = np.concatenate((self._vad_buf, samples)) if self._vad_buf.size else samples
-        feed_to_asr: list[np.ndarray] = []
-
-        while self._vad_buf.size >= VAD_WINDOW_SAMPLES:
-            frame = self._vad_buf[:VAD_WINDOW_SAMPLES]
-            self._vad_buf = self._vad_buf[VAD_WINDOW_SAMPLES:]
-            if self._external_clock is None:
-                self._sample_clock_s += float(frame.size) / float(SAMPLE_RATE)
-            now = float(self._clock())
-            self._vad.accept_waveform(frame)
-            speaking = bool(self._vad.is_speech_detected())
-
+        for frame, now, speaking in self._input.windows(samples):
             if not self._in_speech:
-                if speaking:
-                    self._in_speech = True
-                    self._speech_started_at = now
-                    self._last_speech_at = now
-                    # Seed ASR stream with pre-roll so the opening syllable is never lost.
-                    if self._pre_roll:
-                        feed_to_asr.extend(self._pre_roll)
-                        self._pre_roll.clear()
-                    feed_to_asr.append(frame)
-                    events.append({"type": "vad", "speaking": True})
-                else:
+                if not speaking:
                     self._pre_roll.append(frame)
-            else:
-                feed_to_asr.append(frame)
-                if speaking:
-                    self._last_speech_at = now
+                    continue
+                self._in_speech = True
+                self._speech_started_at = now
+                for first in self._pre_roll:
+                    self._stream.accept_waveform(SAMPLE_RATE, first)
+                self._pre_roll.clear()
+                events.append({"type": "vad", "speaking": True})
+            if speaking:
+                self._last_speech_at = now
+            if now - self._speech_started_at >= 15:
+                self._in_speech = False
+                self._last_partial = ""
+                self._recognizer.reset(self._stream)
+                return events + self._input.overflow()
 
-        if feed_to_asr:
-            merged = np.concatenate(feed_to_asr) if len(feed_to_asr) > 1 else feed_to_asr[0]
-            self._stream.accept_waveform(SAMPLE_RATE, merged)
+            self._stream.accept_waveform(SAMPLE_RATE, frame)
             text = self._decode_current()
             if text and text != self._last_partial:
                 self._last_partial = text
                 events.append({"type": "partial", "text": text})
 
-            vad_segment_done = not self._vad.empty()
-            rec_endpoint = self._recognizer.is_endpoint(self._stream)
-            silence_timeout = (
-                self._in_speech
-                and not bool(self._vad.is_speech_detected())
-                and (now - self._last_speech_at) >= self._trailing_silence_s
-            )
-            if vad_segment_done or rec_endpoint or silence_timeout:
-                reason = "vad" if vad_segment_done else ("recognizer_endpoint" if rec_endpoint else "silence")
-                events.extend(self._finalize_locked(reason=reason))
-
+            # Paraformer can report an endpoint during voiced audio. With
+            # Silero active, require consecutive silent media samples instead.
+            if not speaking and now - self._last_speech_at >= self._trailing_silence_s:
+                events.extend(self._finalize_locked(reason="silence"))
         return events
 
     def flush(self) -> list[dict[str, Any]]:
         """Force-finalize any active utterance (e.g., when user turns off mic)."""
         with self._lock:
             if not self._in_speech and not self._last_partial:
+                if not self._input.failed:
+                    self._input.clear()
+                    self._pre_roll.clear()
+                    self._recognizer.reset(self._stream)
+                    if self._vad is not None:
+                        self._vad.reset()
                 return []
+            if self._input.tail.size:
+                self._stream.accept_waveform(SAMPLE_RATE, self._input.tail)
+            self._input.clear()
             return self._finalize_locked(reason="flush")
 
 
@@ -1239,7 +1249,7 @@ class Qwen3ASRVadASR:
         min_speech_rms: float = 0.022,
         min_snr_ratio: float = 2.6,
         onset_min_frames: int = 3,
-        active_rms_multiplier: float = 1.45,
+        active_rms_multiplier: float = 1.65,
     ) -> None:
         def _env_int(name: str, default: int) -> int:
             raw = (os.environ.get(name) or "").strip()

@@ -64,27 +64,14 @@ def normalize_target_name(raw: str) -> str:
     return text.strip()
 
 
-def _quoted_targets(text: str) -> list[str]:
-    """Extract quoted UI labels without mixing delimiter types (e.g. user's "Save")."""
-    patterns = (
-        r'"([^"\r\n]{1,120})"',
-        "“([^”\r\n]{1,120})”",
-        "「([^」\r\n]{1,120})」",
-        "『([^』\r\n]{1,120})』",
-        "‘([^’\r\n]{1,120})’",
-        r"(?<![A-Za-z0-9])'([^'\r\n]{1,120})'(?![A-Za-z0-9])",
-    )
-    found: list[str] = []
-    for pattern in patterns:
-        for match in re.finditer(pattern, text):
-            value = match.group(1).strip()
-            if value and value not in found:
-                found.append(value)
-    return found
+_QUOTED_LABEL = re.compile(
+    r'''"[^"\r\n]{1,120}"|“[^”\r\n]{1,120}”|「[^」\r\n]{1,120}」|『[^』\r\n]{1,120}』'''
+    r"""|‘[^’\r\n]{1,120}’|(?<![A-Za-z0-9])'[^'\r\n]{1,120}'(?![A-Za-z0-9])"""
+)
 
 
 def _single_click_target(task: str) -> str:
-    """Accept only a short, explicit click request as a missing target label."""
+    """Extract one named target from a short, unconditional click request."""
     match = re.fullmatch(
         r"(?:(?:please\s+)?click\s+(?:on\s+)?|(?:请)?(?:点击|单击|点一下)\s*)(.{1,192}?)\s*[.。]?",
         task.strip(), re.IGNORECASE,
@@ -92,29 +79,25 @@ def _single_click_target(task: str) -> str:
     if not match:
         return ""
     target = match[1].strip()
-    # GroundCUA-style instructions often describe the element in prose and put
-    # the actual visual label in quotes: Click the others labeled "Content".
-    # Quoted labels are authoritative and may legitimately contain words like
-    # "type", "when", "&" or "|" that would otherwise look like extra clauses.
-    quoted = _quoted_targets(target)
-    if quoted:
-        labels: list[str] = []
-        for q in quoted:
-            qn = normalize_target_name(q)
-            if qn in _GENERIC_LABELS or qn.isdigit():
-                continue
-            if q not in labels:
-                labels.append(q)
-        return labels[0] if len(labels) == 1 else ""
+    # Quoted menu names can contain punctuation or words such as "type".
+    # Check the surrounding instruction independently for conflicting clauses.
+    quotes = list(_QUOTED_LABEL.finditer(target))
+    if len(quotes) > 1:
+        return ""
+    instruction = _QUOTED_LABEL.sub(" target ", target)
+    if re.search(r"""["“”「」『』‘’]|(?<![A-Za-z])'""", instruction):
+        return ""
     if re.search(
         r"[\r\n,，;；。!?！？&|<>]|\.\s|\b(?:and|or|then|before|after|when|if|unless|until|except|"
         r"instead|without|don't|not|twice|click|drag|press|type)\b|然后|并|接着|之后|接下来|如果|不要|"
         r"再|双击|右键|点击|单击|拖动|两次|或者|否则|\d+\s*(?:[x×]|\s)\s*\d+",
-        target, re.IGNORECASE,
+        instruction, re.IGNORECASE,
     ):
         return ""
+    if quotes:
+        target = quotes[0][0][1:-1].strip()
     name = normalize_target_name(target)
-    if name in _GENERIC_LABELS or name in {"here", "there", "it", "这里", "那里", "按钮", "图标", "它"}:
+    if not name or name in _GENERIC_LABELS or name in {"here", "there", "it", "这里", "那里", "按钮", "图标", "它"}:
         return ""
     return "" if name.isdigit() else target
 
@@ -381,7 +364,8 @@ class GroundingRefiner:
         self.offload_embeddings = bool(offload_embeddings)
         self.prefill_graph = bool(prefill_graph)
         if holo_max_pixels is None:
-            holo_max_pixels = int(os.environ.get("OPENSKYDIVE_HOLO_MAX_PIXELS", "2097152") or "2097152")
+            value = os.getenv("OPENSKYDIVE_HOLO_MAX_PIXELS") if self.base_url == "local://holo" else None
+            holo_max_pixels = int(value or 1_048_576)
         self.holo_max_pixels = max(65536, int(holo_max_pixels))
         if timeout_s is None:
             timeout_s = _default_timeout_s(self.base_url)
@@ -424,13 +408,12 @@ class GroundingRefiner:
             return RefinementResult(action=action)
         target = self._target_label_for(action)
         from_task = False
-        task_target = _single_click_target(first_click_task) if first_click_task else ""
-        if task_target and self.base_url == "local://holo" and action.type in {"click", "double_click", "right_click"}:
+        task_target = _single_click_target(first_click_task) if (
+            first_click_task and self.base_url == "local://holo" and action.type == "click"
+        ) else ""
+        if task_target:
             # Explicit "click <target>" instructions are more reliable than a
             # small policy's generated label, which can drift on cluttered real desktops.
-            target = task_target
-            from_task = True
-        elif not target and self.base_url == "local://holo" and action.type == "click" and task_target:
             target = task_target
             from_task = True
         if not target:

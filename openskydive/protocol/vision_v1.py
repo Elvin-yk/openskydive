@@ -21,7 +21,7 @@ VISION_SCHEMA_VERSION = "openskydive.vision.v1"
 ALLOWED_MIMES = {"image/jpeg", "image/webp", "image/png"}
 DEFAULT_MAX_FRAME_BYTES = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_MAX_MESSAGE_BYTES = 8 * 1024 * 1024  # 8 MiB
-DEFAULT_MAX_WIDTH = 1920  # 1080p working frame; larger screens downscale uniformly
+DEFAULT_MAX_WIDTH = 1280
 DEFAULT_JPEG_QUALITY = 72
 MAX_ASPECT_RATIO_ERROR = 0.01  # 1% max tolerance per openskydive.vision.v1 §1.3
 

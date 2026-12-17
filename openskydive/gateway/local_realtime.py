@@ -204,6 +204,7 @@ class LocalVllmRealtimeSession(AdapterSession):
     async def close(self) -> None:
         self.closed = True
         self._audio_buf.clear()
+        self._sticky_audio_wav_b64 = None
         self._latest_frame = self._prev_frame = None
         try:
             await self.provider.aclose()
@@ -243,13 +244,18 @@ class LocalVllmRealtimeSession(AdapterSession):
             if clip_rms >= self._silence_rms_threshold:
                 wav_b64 = _pcm16_to_wav_b64(clip)
                 meta["audio_wav_b64"] = wav_b64
-                if self.cfg.task.startswith("Listen to the spoken instruction"):
+                if self.cfg.requires_clip or self.cfg.task.startswith("Listen to the spoken instruction"):
                     self._sticky_audio_wav_b64 = wav_b64
             else:
                 self._audio_silence_dropped += 1
-        elif self._sticky_audio_wav_b64 and self.cfg.task.startswith("Listen to the spoken instruction"):
+        elif self._sticky_audio_wav_b64 and (self.cfg.requires_clip or self.cfg.task.startswith("Listen to the spoken instruction")):
             # Preserve the original spoken goal on step 2+ so voice-only tasks never lose context.
             meta["audio_wav_b64"] = self._sticky_audio_wav_b64
+        if self.cfg.requires_clip and not meta.get("audio_wav_b64"):
+            yield AdapterEvent("error", {
+                "code": MODEL_UNAVAILABLE, "message": "Missing or silent audio clip.", "retryable": False,
+            })
+            return
 
         for raw_um in req.user_messages:
             um = str(raw_um).strip()

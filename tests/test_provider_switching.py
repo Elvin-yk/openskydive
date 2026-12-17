@@ -147,6 +147,38 @@ def test_codex_avoids_http_model_probe_and_voice_upload(tmp_path, monkeypatch, c
     asyncio.run(scenario())
 
 
+def test_codex_sends_audio_only_to_explicit_transcription_service(tmp_path, codex_lifecycle):
+    async def scenario():
+        uploads = []
+
+        async def transcribe(request):
+            form = await request.post()
+            uploads.append((request.headers.get("Authorization"), form["model"], form["file"].file.read()))
+            if len(uploads) == 1:
+                return web.json_response({"text": "read the title"})
+            return web.json_response({"error": "unavailable"}, status=503)
+
+        service = web.Application()
+        service.router.add_post("/v1/audio/transcriptions", transcribe)
+        async with TestServer(service) as asr:
+            settings = Settings(provider="openai", api_key="old-policy-key")
+            settings.update({"provider": "codex", "voice_input": "whisper", "stt_base_url": str(asr.make_url("/v1")),
+                             "stt_model": "local-asr", "stt_api_key": "asr-only"})
+            path = tmp_path / "settings.json"
+            save_settings(settings, path)
+            saved = load_settings(path)
+            assert saved.direct_codex and saved.voice_input == "whisper" and not saved.effective_api_key
+            async with TestClient(TestServer(_app(saved, tmp_path))) as client:
+                response = await client.post("/api/audio/transcribe", data=b"test")
+                assert response.status == 200 and (await response.json())["text"] == "read the title"
+                response = await client.post("/api/audio/transcribe", data=b"next")
+                assert response.status == 503 and not (await response.json())["ok"]
+                assert uploads == [("Bearer asr-only", "local-asr", data) for data in (b"test", b"next")]
+                assert codex_lifecycle == ["start"]
+
+    asyncio.run(scenario())
+
+
 def test_custom_http_credentials_do_not_enable_vendor_realtime():
     for name in ("openai", "gemini"):
         s = Settings(provider=name, base_url="https://model.example/v1", api_key="private")

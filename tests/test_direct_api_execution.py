@@ -32,16 +32,19 @@ class RecordingRuntime(Runtime):
         return ActionResult(False, "Target unavailable") if self.fail else ActionResult(True, "Delivered")
 
 
-async def _run(runtime, steps, *, stream=True):
+async def _run(runtime, steps, *, stream=True, batch=False, expected_status="done", on_request=None):
     requests = []
 
     async def chat(request):
         body = await request.json()
         requests.append(body["messages"])
-        batch = steps if len(requests) == 1 else [{"type": "done", "text": "Checked new frame"}]
+        if on_request:
+            on_request(len(requests))
+        proposal = steps if batch else steps[len(requests) - 1:len(requests)]
+        proposal = proposal or [{"type": "done", "text": "Checked new frame"}]
         call = {
             "index": 0, "id": f"call_{len(requests)}", "type": "function",
-            "function": {"name": "desktop", "arguments": json.dumps({"steps": batch})},
+            "function": {"name": "desktop", "arguments": json.dumps({"steps": proposal})},
         }
         event = {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]}
         return web.Response(content_type="text/event-stream", text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n")
@@ -57,7 +60,8 @@ async def _run(runtime, steps, *, stream=True):
         engine = AgentEngine(settings, runtime, store)
         try:
             result = await asyncio.wait_for(engine.run_task("Interact with the canvas"), timeout=8)
-            assert result["status"] == "done", result["events"]
+            assert result["status"] == expected_status, result["events"]
+            runtime.events = result["events"]
             return requests
         finally:
             await engine.close()
@@ -83,12 +87,9 @@ def test_tool_coordinates_reach_runtime_once_in_native_pixels(size, kind):
 
 @pytest.mark.parametrize("stream", [True, False])
 @pytest.mark.parametrize("fail", [True, False])
-def test_dispatch_checks_new_screen_before_done_and_drops_failed_batch_tail(stream, fail):
+def test_dispatch_checks_new_screen_and_receipt_before_done(stream, fail):
     runtime = RecordingRuntime((960, 540), fail=fail)
     steps = [{"type": "click", "x": 500, "y": 500, "label": "Canvas"}]
-    if fail:
-        steps.extend([{"type": "type", "text": "stale text"}, {"type": "key", "keys": "enter"}])
-    steps.append({"type": "done", "text": "Premature completion"})
     requests = asyncio.run(_run(runtime, steps, stream=stream))
     assert [a.type for a in runtime.inputs] == ["click"]
     assert len(requests) == 2, "The model must see the updated screen before declaring success"
@@ -102,27 +103,38 @@ def test_dispatch_checks_new_screen_before_done_and_drops_failed_batch_tail(stre
         assert any("Target unavailable" in str(msg["content"]) for msg in second)
 
 
-def test_shortcut_and_type_share_a_turn_but_launch_needs_a_new_frame():
+@pytest.mark.parametrize("stream", [True, False])
+def test_shortcut_and_type_require_a_new_frame(stream):
     text = {"type": "type", "text": "2048"}
     focus = {"type": "key", "keys": "ctrl+l"}
+    launch = {"type": "open_app", "text": "browser"}
     runtime = RecordingRuntime((960, 540))
-    requests = asyncio.run(_run(runtime, [focus, text]))
-    assert len(requests) == 2
-    assert [a.type for a in runtime.inputs] == ["key", "type"]
+    requests = asyncio.run(_run(runtime, [launch, focus, text], stream=stream))
+    assert len(requests) == 4
+    assert [a.type for a in runtime.inputs] == ["open_app", "key", "type"]
 
-    runtime = RecordingRuntime((960, 540))
-    asyncio.run(_run(runtime, [{"type": "open_app", "text": "browser"}, focus, text]))
-    assert [a.type for a in runtime.inputs] == ["open_app"]
+    for steps in ([focus, text], [launch, focus, text], [focus, {"type": "done", "text": "Premature"}]):
+        runtime = RecordingRuntime((960, 540))
+        requests = asyncio.run(_run(runtime, steps, stream=stream, batch=True, expected_status="error"))
+        assert not runtime.inputs and len(requests) == 1
 
 
 def test_focus_change_discards_pending_typing():
     class ChangingWindow(RecordingRuntime):
+        window = 1
+
         def foreground_window_id(self):
-            return 2 if self.inputs else 1
+            return self.window
 
     runtime = ChangingWindow((960, 540))
+
+    def change_during_inference(turn):
+        if turn == 2:
+            runtime.window = 2
+
     requests = asyncio.run(_run(runtime, [
         {"type": "key", "keys": "ctrl+l"}, {"type": "type", "text": "2048"},
-    ]))
+    ], on_request=change_during_inference, expected_status="error"))
     assert [a.type for a in runtime.inputs] == ["key"]
-    assert "Foreground window changed" in str(requests[1])
+    assert len(requests) == 2
+    assert any(e["data"].get("cause") == "foreground_changed" for e in runtime.events if e["type"] == "error")

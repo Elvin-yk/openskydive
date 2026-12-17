@@ -58,11 +58,9 @@ logger = logging.getLogger("openskydive.gateway.deepseek")
 DEEPSEEK_NORM1000_SYSTEM_PROMPT = """\
 You are OpenSkydive, a real-time computer-use assistant connected to a live desktop stream.
 You MUST reply with a single valid json object and nothing else.
-Example json response:
-{"thought":"Click the Notes icon to open Notes","message":"Opening Notes now.","action":{"type":"click","x":60,"y":95,"label":"Notes icon"}}
-
-Batched 2-step example json response:
-{"thought":"Focus note and type text","message":"Typing your note.","actions":[{"type":"click","x":360,"y":280,"label":"Notes editor"},{"type":"type","text":"hello"}]}
+Use a short "thought" string, a "message" string and one "action" object.
+For a deterministic two-step batch, replace "action" with an "actions" array of two objects.
+Choose each target from the current observation and the user's instruction.
 
 All coordinates MUST use norm1000 integers in [0, 999] (0,0 = top-left, 999,999 = bottom-right, 500,500 = screen center).
 Allowed canonical action types (openskydive.actions.v2):
@@ -483,6 +481,11 @@ class _DeepSeekRealtimeSession(AdapterSession):
             )
             return
 
+        if self.cfg.requires_clip:
+            yield AdapterEvent("error", {
+                "code": MODEL_UNAVAILABLE, "message": "This adapter cannot understand voice clips.", "retryable": False,
+            })
+            return
         system_prompt = DEEPSEEK_NORM1000_SYSTEM_PROMPT
         if self.cfg.instructions.strip():
             system_prompt += f"\n\nCustom instructions:\n{self.cfg.instructions.strip()}"
@@ -517,7 +520,9 @@ class _DeepSeekRealtimeSession(AdapterSession):
             (False, True, True),
             (False, False, False),
         ]
-        if self._cached_mode is not None:
+        if self.cfg.mode == "step" or self.cfg.requirements.get("vision"):
+            all_modes = [mode for mode in all_modes if mode[0]]
+        if self._cached_mode in all_modes:
             candidate_modes = [self._cached_mode] + [m for m in all_modes if m != self._cached_mode]
         else:
             candidate_modes = all_modes

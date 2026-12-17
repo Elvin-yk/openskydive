@@ -78,6 +78,18 @@ def test_compact_annotation_can_omit_text():
     assert parse_compact_commands(encode_action_compact(circle))[0].to_dict() == circle
 
 
+@pytest.mark.parametrize("spelling", ["rectangle", "RECTANGLE", "rect", "box"])
+def test_compact_marker_preserves_opposite_corners(spelling):
+    marker, = parse_compact_commands(f"annotate {spelling} 696 238 874 348 target", 960, 600)
+    assert marker.to_dict() == {
+        "type": "annotate", "shape": "rect", "x": 696, "y": 238, "to_x": 874, "to_y": 348, "text": "target",
+    }
+    canonical = encode_action_compact(marker.to_dict())
+    assert canonical == "annotate rect 696 238 874 348 target"
+    circle, = parse_compact_commands("annotate circle 696 238 874 348 target", 960, 600)
+    assert circle.shape == "circle"
+
+
 def test_compact_parser_clamps_and_reports_errors():
     acts = parse_compact_commands("click 9999 -5 Outside", 1280, 800)
     assert 0 <= acts[0].x < 1280 and 0 <= acts[0].y < 800
@@ -114,3 +126,20 @@ def test_hybrid_swa_config_and_analytical_savings():
     rows = analyze([1024, 8192], window=128, global_every=6, layers=36)
     assert rows[0]["attention_pair_ratio_vs_full"] > rows[1]["attention_pair_ratio_vs_full"]
     assert rows[1]["theoretical_reduction_x"] > 3
+
+
+def test_serving_prompts_describe_commands_without_worked_desktop_answers():
+    import re
+
+    from openskydive.compact import SYSTEM_PROMPT_COMPACT
+    from openskydive.gateway.deepseek_realtime import DEEPSEEK_NORM1000_SYSTEM_PROMPT
+    from openskydive.gateway.sglang_realtime import _COMPACT_NORM_PROMPT
+
+    for prompt in (SYSTEM_PROMPT_COMPACT, _COMPACT_NORM_PROMPT, DEEPSEEK_NORM1000_SYSTEM_PROMPT):
+        assert "label" in prompt
+        assert not re.search(r"\b(?:Notes|expenses\.csv|roadmap\.md)\b", prompt, re.I)
+        assert not re.search(r"\b(?:click|double_click|right_click|move|drag)\s+\d+\s+\d+\b", prompt)
+        assert not re.search(r'"[xy]"\s*:\s*\d+\s*[,}]', prompt)
+    assert "screen pixels" in SYSTEM_PROMPT_COMPACT
+    assert "normalized integers" in _COMPACT_NORM_PROMPT
+    assert "norm1000 integers in [0, 999]" in DEEPSEEK_NORM1000_SYSTEM_PROMPT

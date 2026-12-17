@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cancelNarration, speakNarration, VoiceAudioPipeline } from "../shared/audio";
+import { resolveRecordedInput, voiceInput } from "../shared/connection";
 import { DaemonClient, type StreamingAudioHandle } from "../shared/client";
 import type {
   ClientSettings,
@@ -32,7 +33,7 @@ function isVoiceStopCommand(raw: string): boolean {
     .toLowerCase()
     .replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
   if (!cleaned) return false;
-  // Match any short stop phrase (<= 10 chars, e.g. "停停下", "快停", "先停一下", "stop now").
+  // Accept short stop phrases (up to 10 characters), including repeated or qualified commands.
   if (cleaned.length <= 10 && VOICE_STOP_SUBSTRINGS_ZH.some((kw) => cleaned.includes(kw))) {
     return true;
   }
@@ -49,7 +50,7 @@ function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {
     .replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
   if (!cleaned) return true;
   if (SINGLE_CHAR_VALID_COMMANDS.has(cleaned)) return false;
-  // Drop single-char non-command noise or repeated-character echo ("你你你你你").
+  // Drop single-character noise and repeated-character echoes.
   if (cleaned.length <= 1) return true;
   if (/^(.)\1{2,}$/.test(cleaned)) return true;
   return false;
@@ -116,9 +117,12 @@ export function HudApp() {
 
   const clientRef = useRef<DaemonClient | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
+  const audioKindRef = useRef<"native" | "clip" | "transcribe">("transcribe");
+  const inputController = useRef(new AbortController());
   const streamAsrRef = useRef<StreamingAudioHandle | null>(null);
-  const partialStoppedRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const pendingTypedTask = useRef("");
+  const rejectRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -126,15 +130,13 @@ export function HudApp() {
   const statusRef = useRef<DaemonStatus | null>(null);
   const expandedRef = useRef(false);
   const micOnRef = useRef(false);
-  const transcribingRef = useRef(false);
-  const sttQueueRef = useRef<Blob[]>([]);
+  const sttQueueRef = useRef<Array<{ wav: Blob; target: string | null }>>([]);
   const sttBusyRef = useRef(false);
 
   settingsRef.current = settings;
   statusRef.current = status;
   expandedRef.current = expanded;
   micOnRef.current = micOn;
-  transcribingRef.current = transcribing;
 
   // Drag detection state for the floating orb.
   const dragRef = useRef<{
@@ -212,10 +214,30 @@ export function HudApp() {
   }, [expanded, confirmReq, syncWindowLayout]);
 
   const handingOff = useRef(false);
-  const stopGeneration = useRef(0);
+  const invalidateCapture = useCallback(() => {
+    inputController.current.abort();
+    inputController.current = new AbortController();
+    sttQueueRef.current.length = 0;
+    const stream = streamAsrRef.current;
+    streamAsrRef.current = null;
+    stream?.close();
+    audioRef.current?.stop();
+    audioRef.current = null;
+    audioKindRef.current = "transcribe";
+    micOnRef.current = false;
+    setMicOn(false);
+    setTranscribing(false);
+    setAudioLevel(0);
+    setVoiceHint("");
+  }, []);
+  const stopAll = useCallback((reason: string) => {
+    cancelNarration();
+    invalidateCapture();
+    clientRef.current?.stop(reason);
+  }, [invalidateCapture]);
   const withTargetFocus = useCallback(async (dispatch: () => void) => {
     if (handingOff.current) return;
-    const generation = stopGeneration.current;
+    const signal = inputController.current.signal;
     setDispatchError("");
     handingOff.current = true;
     try {
@@ -228,7 +250,7 @@ export function HudApp() {
           return;
         }
       }
-      if (generation === stopGeneration.current) dispatch();
+      if (!signal.aborted) dispatch();
     } catch {
       setExpanded(true);
       setDispatchError("任务未发送，请检查连接和目标窗口后重试。");
@@ -237,72 +259,98 @@ export function HudApp() {
     }
   }, []);
 
-  const approve = useCallback((id: string) => {
+  const approve = useCallback((id: string, hudClick = false) => {
     void withTargetFocus(() => {
-      if (!clientRef.current?.resolveConfirmation(true, id)) {
+      if (!clientRef.current?.resolveConfirmation(true, id, hudClick)) {
         setDispatchError("确认未送达，请等连接恢复后重新核对动作。");
       }
     });
   }, [withTargetFocus]);
 
   const submitCommand = useCallback(
-    (rawText?: string, source: "text" | "voice" = "text") => {
+    (rawText?: string, source: "text" | "voice" = "text", utterance?: string) => {
       // Keep the voice callbacks and the socket effect stable while editing.
       const text = (rawText ?? inputRef.current?.value ?? "").trim();
       if (!text || !clientRef.current || !statusRef.current) return;
       cancelNarration();
       const { active, session_id } = statusRef.current;
+      const revision = settingsRef.current?.connection_revision;
+      const signal = inputController.current.signal;
       const client = clientRef.current;
       void withTargetFocus(() => {
         const current = statusRef.current;
-        if (clientRef.current !== client || active !== current?.active || session_id !== current?.session_id) {
+        if (clientRef.current !== client || (!utterance && (active !== current?.active || session_id !== current?.session_id)) ||
+            revision !== settingsRef.current?.connection_revision || signal.aborted) {
           setExpanded(true);
           setDispatchError("任务已切换，请检查输入后重新发送。");
           return;
         }
-        const sent = active ? client.sendGuidance(text) : client.startTask(text, source);
+        const guide = active && !utterance;
+        const sent = guide ? client.sendGuidance(text) : client.startTask(text, source, utterance);
         if (!sent) {
           setExpanded(true);
           setDispatchError("连接已断开，内容未发送。请在连接恢复后重试。");
           return;
         }
-        if (active) showBriefToast("已发送补充指令", 1800);
+        if (guide) showBriefToast("已发送补充指令", 1800);
+        if (!guide) pendingTypedTask.current = rawText === undefined && source === "text" ? text : "";
         if (rawText === undefined) setInput((value) => value.trim() === text ? "" : value);
       });
     },
     [showBriefToast, withTargetFocus],
   );
 
+  const dispatchSpokenText = useCallback(
+    (rawText: string, utterance?: string) => {
+      const text = rawText.trim();
+      if (!text || !clientRef.current) return;
+      if ((utterance || statusRef.current?.active) && isVoiceStopCommand(text)) {
+        stopAll("voice_stop");
+        showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
+        return;
+      }
+      if (!statusRef.current?.active && isLikelyVoiceNoiseWhenIdle(text)) {
+        return;
+      }
+      const curSettings = settingsRef.current;
+      const autoSend = curSettings?.voice_auto_send !== false;
+      if (autoSend) {
+        if (statusRef.current?.active) {
+          showBriefToast(`🎙 打断/插话：${text.slice(0, 30)}`, 2600);
+        } else {
+          showBriefToast(`🎙 ${text.slice(0, 34)}`, 2600);
+        }
+        submitCommand(text, "voice", utterance);
+      } else {
+        setInput(text);
+        setExpanded(true);
+        window.setTimeout(() => inputRef.current?.focus(), 60);
+      }
+    },
+    [showBriefToast, stopAll, submitCommand],
+  );
+
   const processRecordedWav = useCallback(
     async (wav: Blob) => {
       if (!clientRef.current) return;
+      const signal = inputController.current.signal;
       const curSettings = settingsRef.current;
-      if (curSettings?.provider === "codex") return;
-      const inGateway = Boolean(statusRef.current?.gateway_mode || curSettings?.gateway_url);
+      const target = statusRef.current?.active ? statusRef.current.session_id : null;
       setTranscribing(true);
       setVoiceHint("正在识别语音...");
       try {
         const res = await clientRef.current.transcribeAudio(wav, {
+          signal,
+          revision: curSettings?.connection_revision,
           language: curSettings?.voice_lang || "",
           model: curSettings?.effective_stt_model || curSettings?.stt_model || "whisper-1",
         });
-        if (settingsRef.current?.provider === "codex") return;
+        if (signal.aborted) return;
+        if (target !== (statusRef.current?.active ? statusRef.current.session_id : null)) {
+          showBriefToast("任务已切换，已忽略上一条转写。");
+          return;
+        }
         if (!res.ok) {
-          // If the connected gateway has no STT enabled (e.g. native-audio-only vLLM),
-          // gracefully fall back to forwarding the raw PCM16 stream directly to the gateway.
-          const gwUnavailable = Boolean((res as unknown as { gateway_stt_unavailable?: boolean }).gateway_stt_unavailable);
-          if (inGateway && gwUnavailable) {
-            if (statusRef.current?.active) {
-              showBriefToast("🎙 原生语音已发送至网关", 2200);
-            } else {
-              showBriefToast("🎙 原生语音直送网关推理中…", 2400);
-              submitCommand(
-                "Listen to the spoken instruction in the audio clip and act on the screenshot.",
-                "voice",
-              );
-            }
-            return;
-          }
           const errMsg = res.error || `语音识别失败 (HTTP ${res.status})`;
           setLatestNotice({
             id: `stt-err-${Date.now()}`,
@@ -321,28 +369,9 @@ export function HudApp() {
           }
           return;
         }
-        // Instant voice emergency stop while running (no VLM round-trip needed!).
-        if (statusRef.current?.active && isVoiceStopCommand(text)) {
-          cancelNarration();
-          stopGeneration.current++;
-          clientRef.current.stop("voice_stop");
-          showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
-          return;
-        }
-        const autoSend = curSettings?.voice_auto_send !== false;
-        if (autoSend) {
-          if (statusRef.current?.active) {
-            showBriefToast(`🎙 打断/插话：${text.slice(0, 30)}`, 2600);
-          } else {
-            showBriefToast(`🎙 ${text.slice(0, 34)}`, 2600);
-          }
-          submitCommand(text, "voice");
-        } else {
-          setInput(text);
-          setExpanded(true);
-          window.setTimeout(() => inputRef.current?.focus(), 60);
-        }
+        dispatchSpokenText(text);
       } catch (err) {
+        if (signal.aborted) return;
         const msg = err instanceof Error ? err.message : String(err);
         setLatestNotice({
           id: `stt-ex-${Date.now()}`,
@@ -352,17 +381,14 @@ export function HudApp() {
         });
         setExpanded(true);
       } finally {
-        setTranscribing(false);
-        if (micOnRef.current) {
-          setVoiceHint("自由说已开启 · 随时可说话或打断");
-          clientRef.current?.setVoiceState("listening");
-        } else {
-          setVoiceHint("");
-          clientRef.current?.setVoiceState("idle");
+        if (!signal.aborted) {
+          setTranscribing(false);
+          setVoiceHint(micOnRef.current ? "自由说已开启 · 随时可说话或打断" : "");
+          clientRef.current?.setVoiceState(micOnRef.current ? "listening" : "idle");
         }
       }
     },
-    [showBriefToast, submitCommand],
+    [showBriefToast, dispatchSpokenText],
   );
 
   const enqueueRecordedWav = useCallback(
@@ -375,14 +401,15 @@ export function HudApp() {
       if (sttQueueRef.current.length >= 2) {
         sttQueueRef.current.shift();
       }
-      sttQueueRef.current.push(wav);
+      const target = statusRef.current?.active ? statusRef.current.session_id : null;
+      sttQueueRef.current.push({ wav, target });
       if (sttBusyRef.current) return;
       sttBusyRef.current = true;
       try {
         while (sttQueueRef.current.length > 0) {
-          const nextWav = sttQueueRef.current.shift();
-          if (nextWav) {
-            await processRecordedWav(nextWav);
+          const next = sttQueueRef.current.shift();
+          if (next && next.target === (statusRef.current?.active ? statusRef.current.session_id : null)) {
+            await processRecordedWav(next.wav);
           }
         }
       } finally {
@@ -392,70 +419,67 @@ export function HudApp() {
     [processRecordedWav],
   );
 
-  const dispatchSpokenText = useCallback(
-    (rawText: string) => {
-      if (settingsRef.current?.provider === "codex") return;
-      const text = rawText.trim();
-      if (!text || !clientRef.current) return;
-      if (statusRef.current?.active && isVoiceStopCommand(text)) {
-        cancelNarration();
-        stopGeneration.current++;
-        clientRef.current.stop("voice_stop");
-        showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
+  const finishUtterance = useCallback(async (wav: Blob | null, kind: typeof audioKindRef.current) => {
+    if (kind === "transcribe") return enqueueRecordedWav(wav);
+    if (kind === "clip") {
+      if (!wav) return;
+      const client = clientRef.current;
+      const revision = settingsRef.current?.connection_revision;
+      if (!client || revision === undefined || statusRef.current?.active) {
+        showBriefToast("无法提交整段语音。请检查连接并在当前任务结束后重试。");
         return;
       }
-      if (!statusRef.current?.active && isLikelyVoiceNoiseWhenIdle(text)) {
+      if (wav.size > 44 + 16000 * 2 * 6) {
+        invalidateCapture();
+        client.setVoiceState("idle");
+        showBriefToast("录音超过 6 秒，已关闭麦克风。请用短句重试。");
         return;
       }
-      const curSettings = settingsRef.current;
-      const autoSend = curSettings?.voice_auto_send !== false;
-      if (autoSend) {
-        if (statusRef.current?.active) {
-          showBriefToast(`🎙 打断/插话：${text.slice(0, 30)}`, 2600);
-        } else {
-          showBriefToast(`🎙 ${text.slice(0, 34)}`, 2600);
-        }
-        submitCommand(text, "voice");
-      } else {
-        setInput(text);
-        setExpanded(true);
-        window.setTimeout(() => inputRef.current?.focus(), 60);
-      }
-    },
-    [showBriefToast, submitCommand],
-  );
-
-  const toggleVoice = useCallback(async () => {
-    if (settingsRef.current?.provider === "codex") {
-      showBriefToast("Codex CLI 暂只支持文字指令", 2400);
+      await withTargetFocus(() => {
+        if (client !== clientRef.current || revision !== settingsRef.current?.connection_revision) return;
+        const signal = inputController.current.signal;
+        void client.startVoiceClip(wav, revision, signal).catch((err: Error) => {
+          if (signal.aborted) return;
+          setExpanded(true);
+          setDispatchError(err.message);
+        });
+      });
       return;
     }
+    clientRef.current?.endAudio();
+    if (wav && !statusRef.current?.active) {
+      submitCommand("Listen to the spoken instruction in the audio clip and act on the screenshot.", "voice");
+    }
+  }, [enqueueRecordedWav, invalidateCapture, showBriefToast, submitCommand, withTargetFocus]);
+
+  const toggleVoice = useCallback(async () => {
+    const continuous = settingsRef.current?.gateway_profile === "continuous" && !!settingsRef.current?.gateway_url;
     if (micOnRef.current) {
+      if (continuous) {
+        invalidateCapture();
+        clientRef.current?.setVoiceState("idle");
+        return;
+      }
       const pipeline = audioRef.current;
       const streamAsr = streamAsrRef.current;
       audioRef.current = null;
-      streamAsrRef.current = null;
-      partialStoppedRef.current = false;
+      micOnRef.current = false;
       setMicOn(false);
       setAudioLevel(0);
-      clientRef.current?.endAudio();
       if (streamAsr) {
         pipeline?.stop();
-        if (streamAsr.isOpen()) {
-          streamAsr.flush();
-          window.setTimeout(() => streamAsr.close(), 260);
-        } else {
-          streamAsr.close();
-        }
+        if (streamAsr.isOpen()) await streamAsr.flush();
+        streamAsr.close();
+        if (streamAsrRef.current !== streamAsr) return;
+        streamAsrRef.current = null;
         setVoiceHint("");
         clientRef.current?.setVoiceState("idle");
         return;
       }
       if (pipeline) {
         const { wav } = pipeline.stopAndExportWav();
-        if (wav) {
-          await enqueueRecordedWav(wav);
-        } else {
+        await finishUtterance(wav, audioKindRef.current);
+        if (!wav || audioKindRef.current !== "transcribe") {
           setVoiceHint("");
           clientRef.current?.setVoiceState("idle");
         }
@@ -466,27 +490,50 @@ export function HudApp() {
       return;
     }
 
+    if (streamAsrRef.current || audioRef.current) return;
     cancelNarration();
-    partialStoppedRef.current = false;
 
-    const startFallbackClientVad = async () => {
-      if (audioRef.current) return;
-      setVoiceHint("自由说已开启 · 随时可说话或打断");
+    const capture = inputController.current.signal;
+    const startClientVad = async (backend?: string) => {
+      if (capture.aborted || audioRef.current) return;
+      const input = resolveRecordedInput(settingsRef.current, backend);
+      if (input === "off" || input === "unavailable") {
+        setVoiceHint("");
+        setDispatchError(input === "off" ? "当前只用键盘输入。可在设置中选择语音输入方式。" : "语音服务不可用，请检查输入方式和服务地址。");
+        setExpanded(true);
+        return;
+      }
+      const native = input === "native";
+      audioKindRef.current = input;
+      setVoiceHint(native ? "原生语音 · 音频发送至实时网关" : input === "clip" ? "整段音频 · 断句后发送，限 6 秒" : "断句后转写");
       const pipeline = new VoiceAudioPipeline({
-        onPcmChunk: (chunk) => clientRef.current?.sendAudioChunk(chunk),
+        onPcmChunk: native ? (chunk) => {
+          if (!capture.aborted && !clientRef.current?.sendAudioChunk(chunk)) {
+            stopAll("audio_backpressure");
+            showBriefToast("语音连接中断或积压，请重新说一次。", 3000);
+          }
+        } : undefined,
         onLevel: (lvl, speaking) => {
           setAudioLevel(lvl);
           if (speaking) cancelNarration();
         },
         onSpeechStart: () => {
+          if (continuous && native && !capture.aborted) clientRef.current?.setVoiceState("speaking");
           cancelNarration();
           setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
         },
+        onSpeechEnd: continuous && native ? () => {
+          if (!capture.aborted) {
+            clientRef.current?.endAudio();
+            setVoiceHint("持续推流中 · 等待模型响应");
+          }
+        } : undefined,
         onUtterance: (wav) => {
-          clientRef.current?.endAudio();
-          void enqueueRecordedWav(wav);
+          if (!capture.aborted) void finishUtterance(wav, input);
         },
         onError: (msg) => {
+          if (capture.aborted || audioRef.current !== pipeline) return;
+          if (continuous) clientRef.current?.setVoiceState("idle");
           audioRef.current = null;
           setMicOn(false);
           setAudioLevel(0);
@@ -506,9 +553,14 @@ export function HudApp() {
         continuous: true,
         utteranceSilenceMs: 550,
         preRollMs: 350,
-        maxUtteranceMs: 15000,
+        maxUtteranceMs: input === "clip" ? 6500 : 15000,
       });
+      if (capture.aborted || audioRef.current !== pipeline) {
+        pipeline.stop();
+        return;
+      }
       if (pipeline.active) {
+        micOnRef.current = true;
         setMicOn(true);
         clientRef.current?.setVoiceState("listening");
       } else {
@@ -517,23 +569,35 @@ export function HudApp() {
       }
     };
 
-    // Prefer true-streaming gateway ASR (sherpa-onnx Streaming Paraformer + Silero VAD)
-    // when available; transparently fall back to client VAD + HTTP STT otherwise.
     const client = clientRef.current;
     if (!client) return;
+    if (voiceInput(settingsRef.current) !== "probe") {
+      await startClientVad();
+      return;
+    }
     setVoiceHint("正在连接流式语音...");
+    let utterance: string | undefined;
     let handle: StreamingAudioHandle | null = null;
     handle = client.openStreamingAudio({
       onReady: async () => {
+        if (capture.aborted || audioRef.current) {
+          handle?.close();
+          return;
+        }
         // Streaming ASR path: PCM goes to the streaming ASR socket only. The
         // gateway step model receives the final transcript; forwarding raw PCM to
         // /ws as well duplicated audio and triggered 6s pre-session buffering.
         const pipeline = new VoiceAudioPipeline({
           onPcmChunk: (chunk) => {
-            handle?.sendPcm(chunk);
+            if (!capture.aborted) handle?.sendPcm(chunk);
+          },
+          onSpeechStart: () => {
+            if (continuous && !capture.aborted) client.interruptForSpeech();
           },
           onLevel: (lvl) => setAudioLevel(lvl),
           onError: (msg) => {
+            if (capture.aborted || audioRef.current !== pipeline) return;
+            if (continuous) client.setVoiceState("idle");
             handle?.close();
             streamAsrRef.current = null;
             audioRef.current = null;
@@ -552,10 +616,16 @@ export function HudApp() {
         audioRef.current = pipeline;
         streamAsrRef.current = handle;
         await pipeline.start({ streamOnly: true });
+        if (capture.aborted || audioRef.current !== pipeline) {
+          pipeline.stop();
+          handle?.close();
+          return;
+        }
         if (pipeline.active) {
+          micOnRef.current = true;
           setMicOn(true);
           handle?.setAgentActive(Boolean(statusRef.current?.active));
-          setVoiceHint("⚡ SenseVoice 自由说 · 随时开口打断");
+          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
           clientRef.current?.setVoiceState("listening");
         } else {
           handle?.close();
@@ -565,78 +635,62 @@ export function HudApp() {
         }
       },
       onVad: (speaking) => {
+        if (capture.aborted) return;
+        if (continuous) {
+          if (speaking) utterance = crypto.randomUUID();
+          client.setVoiceState(speaking ? "speaking" : "listening", utterance);
+        }
         if (speaking) {
-          partialStoppedRef.current = false;
           cancelNarration();
           setToastText("");
           setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
         } else if (micOnRef.current) {
-          setVoiceHint("⚡ SenseVoice 自由说 · 随时开口打断");
+          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
         }
       },
       onPartial: (text) => {
+        if (capture.aborted) return;
         const clean = text.trim();
         if (!clean) return;
         cancelNarration();
         setToastText("");
         setVoiceHint(`🎙 ${clean}…`);
         // Instant mid-utterance stop barge-in: no need to wait for trailing silence!
-        if (statusRef.current?.active && !partialStoppedRef.current && isVoiceStopCommand(clean)) {
-          partialStoppedRef.current = true;
-          stopGeneration.current++;
-          clientRef.current?.stop("voice_stop");
+        if (statusRef.current?.active && isVoiceStopCommand(clean)) {
+          stopAll("voice_stop");
           showBriefToast(`🛑 瞬间急停（“${clean}”）`, 2200);
         }
       },
       onFinal: (text) => {
+        if (capture.aborted) return;
         const clean = text.trim();
-        const alreadyStopped = partialStoppedRef.current;
-        partialStoppedRef.current = false;
         if (micOnRef.current) {
-          setVoiceHint("⚡ SenseVoice 自由说 · 随时开口打断");
+          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
         }
-        if (!clean) return;
-        if (alreadyStopped && isVoiceStopCommand(clean)) {
-          return;
-        }
-        dispatchSpokenText(clean);
+        const completed = utterance;
+        utterance = undefined;
+        if (!clean || (continuous && !completed)) return;
+        dispatchSpokenText(clean, completed);
       },
-      onUnavailable: () => {
+      onUnavailable: (_reason, backend) => {
         if (streamAsrRef.current === handle) {
           streamAsrRef.current = null;
         }
-        void startFallbackClientVad();
+        void startClientVad(backend);
       },
       onClose: () => {
         if (streamAsrRef.current === handle) {
           streamAsrRef.current = null;
-          if (micOnRef.current) {
-            audioRef.current?.stop();
-            audioRef.current = null;
-            setMicOn(false);
-            setAudioLevel(0);
-            setVoiceHint("");
+          if (audioRef.current) {
+            invalidateCapture();
+            client.setVoiceState("idle");
             showBriefToast("流式语音连接已断开", 2400);
           }
         }
       },
-    });
-  }, [dispatchSpokenText, enqueueRecordedWav, showBriefToast]);
-
-  const useCodex = settings?.provider === "codex";
-  useEffect(() => {
-    if (!useCodex || !micOn) return;
-    // Discard buffered audio when switching to a text-only connection.
-    sttQueueRef.current.length = 0;
-    audioRef.current?.stop();
-    streamAsrRef.current?.close();
-    audioRef.current = null;
-    streamAsrRef.current = null;
-    setMicOn(false);
-    setAudioLevel(0);
-    setVoiceHint("");
-    clientRef.current?.setVoiceState("idle");
-  }, [useCodex, micOn]);
+    }, settingsRef.current?.connection_revision);
+    streamAsrRef.current = handle;
+  }, [dispatchSpokenText, finishUtterance, invalidateCapture, showBriefToast, stopAll]);
 
   // Connect daemon + wire Electron shell events.
   useEffect(() => {
@@ -656,7 +710,8 @@ export function HudApp() {
         onConnectionChange: (ok) => {
           setConnected(ok);
           if (!ok) {
-            stopGeneration.current++;
+            pendingTypedTask.current = "";
+            invalidateCapture();
             if (handingOff.current) {
               setExpanded(true);
               setDispatchError("连接已断开，请在恢复后重新核对任务。");
@@ -665,11 +720,33 @@ export function HudApp() {
             setConfirmReq(null);
           }
         },
+        onVoiceStopped: () => {
+          cancelNarration();
+          invalidateCapture();
+        },
         onSnapshot: (st, cfgSettings) => {
+          settingsRef.current = cfgSettings;
           setStatus(st);
           setSettings(cfgSettings);
         },
         onSettings: (next) => {
+          const previous = settingsRef.current;
+          if (previous && (previous.connection_revision !== next.connection_revision ||
+              previous.voice_input !== next.voice_input || previous.gateway_url !== next.gateway_url ||
+              previous.gateway_profile !== next.gateway_profile ||
+              previous.effective_base_url !== next.effective_base_url ||
+              previous.effective_model !== next.effective_model ||
+              previous.effective_stt_base_url !== next.effective_stt_base_url ||
+              previous.has_stt_api_key !== next.has_stt_api_key ||
+              previous.stt_model !== next.stt_model)) {
+            const wasListening = !!audioRef.current;
+            invalidateCapture();
+            if (wasListening) {
+              client?.setVoiceState("idle");
+              showBriefToast("连接已更改，已关闭麦克风。需要语音时请重新开启。");
+            }
+          }
+          settingsRef.current = next;
           setSettings(next);
           setStatus((prev) =>
             prev
@@ -682,6 +759,9 @@ export function HudApp() {
           );
         },
         onStatusPatch: (patch) => {
+          if (patch.state === "idle" || (patch.task && patch.task !== pendingTypedTask.current)) {
+            pendingTypedTask.current = "";
+          }
           setStatus((prev) => (prev ? { ...prev, ...patch } : prev));
         },
         onConfirmRequest: (req) => {
@@ -707,6 +787,14 @@ export function HudApp() {
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
+            if (item.code === "protected_document" || item.code === "protected_screen") {
+              const retry = pendingTypedTask.current;
+              if (retry) setInput((value) => value || retry);
+              setShowHistory(false);
+              setExpanded(true);
+              setDispatchError(item.text);
+              return;
+            }
             showBriefToast(`错误：${item.text.slice(0, 48)}`, 4500);
           }
         },
@@ -729,7 +817,8 @@ export function HudApp() {
 
     const offFocus = window.skydiveShell?.onFocusInput(() => {
       setExpanded(true);
-      window.setTimeout(() => inputRef.current?.focus(), 60);
+      // Let the existing keyboard shortcut reach an approval without a mouse takeover.
+      window.setTimeout(() => (rejectRef.current ?? inputRef.current)?.focus(), 60);
     });
     const offToggleInput = window.skydiveShell?.onToggleInput(() => {
       setExpanded((prev) => {
@@ -755,9 +844,7 @@ export function HudApp() {
       showBriefToast(nextRec ? "已开启轨迹录制 (IR)" : "已停止轨迹录制", 2000);
     });
     const offStop = window.skydiveShell?.onEmergencyStop((d) => {
-      stopGeneration.current++;
-      cancelNarration();
-      clientRef.current?.stop(d?.reason || "hotkey");
+      stopAll(d?.reason || "hotkey");
       showBriefToast("已紧急停止任务", 2000);
     });
     const offPin = window.skydiveShell?.onPinChanged((isPinned) => setPinned(isPinned));
@@ -774,12 +861,11 @@ export function HudApp() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
-      audioRef.current?.stop();
-      streamAsrRef.current?.close();
+      invalidateCapture();
       if (clientRef.current === client) clientRef.current = null;
       client?.disconnect();
     };
-  }, [showBriefToast, toggleVoice, withTargetFocus]);
+  }, [invalidateCapture, showBriefToast, stopAll, toggleVoice, withTargetFocus]);
 
   // Keyboard shortcuts inside orb window: Esc collapses, double Esc stops, Y/N resolves confirm.
   useEffect(() => {
@@ -787,10 +873,8 @@ export function HudApp() {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
         const now = performance.now();
-        if (statusRef.current?.active && now - lastEsc < 800) {
-          cancelNarration();
-          stopGeneration.current++;
-          clientRef.current?.stop("esc_twice");
+        if (lastEsc > 0 && now - lastEsc < 800 && !ev.repeat) {
+          stopAll("esc_twice");
           lastEsc = 0;
           return;
         }
@@ -810,7 +894,7 @@ export function HudApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmReq, approve]);
+  }, [confirmReq, approve, stopAll]);
 
   // Pointer drag vs click handling on the floating orb.
   const onOrbPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -887,11 +971,11 @@ export function HudApp() {
 
   const engineState = status?.state || "idle";
   const isGatewayMode = Boolean(status?.gateway_mode || settings?.gateway_url);
+  const useCodex = !isGatewayMode && settings?.provider === "codex";
   const needsApiSetup =
     connected &&
     settings !== null &&
-    !isGatewayMode &&
-    !useCodex &&
+    !isGatewayMode && !useCodex &&
     !settings.has_api_key &&
     !isLocalUrl(settings.base_url || settings.effective_base_url || "");
 
@@ -1004,11 +1088,7 @@ export function HudApp() {
               <button
                 type="button"
                 className="pop-pill stop"
-                onClick={() => {
-                  cancelNarration();
-                  stopGeneration.current++;
-                  clientRef.current?.stop("user");
-                }}
+                onClick={() => stopAll("user")}
               >
                 ■ 停止
               </button>
@@ -1068,8 +1148,14 @@ export function HudApp() {
               <div className="confirm-head">⚠ 安全拦截 ({confirmReq.category})</div>
               <div className="confirm-desc">{confirmReq.describe}</div>
               <div className="confirm-reason">{confirmReq.reason}</div>
+              {settings?.takeover_guard && (
+                <div className="confirm-reason">
+                  点击允许后请暂时不要移动鼠标。也可按 Ctrl+Shift+Space，确认“拒绝”按钮获得焦点后，按 Y 允许或 N 拒绝。
+                </div>
+              )}
               <div className="confirm-btns">
                 <button
+                  ref={rejectRef}
                   type="button"
                   className="cbtn deny"
                   onClick={() => clientRef.current?.resolveConfirmation(false, confirmReq.request_id)}
@@ -1079,7 +1165,7 @@ export function HudApp() {
                 <button
                   type="button"
                   className="cbtn allow"
-                  onClick={() => approve(confirmReq.request_id)}
+                  onClick={(event) => approve(confirmReq.request_id, event.isTrusted && event.detail > 0)}
                 >
                   允许执行 (Y)
                 </button>
@@ -1102,14 +1188,14 @@ export function HudApp() {
           {dispatchError && <div className="notice-line error" role="alert">{dispatchError}</div>}
           {!showHistory && latestNotice && !dispatchError && (
             <div className={`notice-line ${latestNotice.ok === false ? "error" : latestNotice.kind}`}>
-              <span className="notice-text" title={latestNotice.detail}>{latestNotice.text}</span>
+              <span className="notice-text">{latestNotice.text}</span>
             </div>
           )}
 
           {showHistory && history.length > 0 && (
             <div className="mini-history">
               {history.slice(-8).map((item) => (
-                <div key={item.id} className={`hist-item ${item.ok === false ? "error" : item.kind}`} title={item.detail}>
+                <div key={item.id} className={`hist-item ${item.kind}`}>
                   <span className="hist-tag">{item.kind}</span>
                   <span className="hist-text">{item.text}</span>
                 </div>
@@ -1142,8 +1228,8 @@ export function HudApp() {
               type="button"
               className={`mic-btn ${micOn ? "recording" : ""} ${transcribing ? "busy" : ""}`}
               onClick={() => void toggleVoice()}
-              disabled={!connected || useCodex}
-              title={useCodex ? "Codex CLI 暂只支持文字指令" : micOn ? "关闭自由说麦克风 (Ctrl+Shift+V)" : "开启实时自由说/随时打断 (Ctrl+Shift+V)"}
+              disabled={!connected || (!micOn && voiceInput(settings) === "off")}
+              title={micOn ? "关闭麦克风 (Ctrl+Shift+V)" : voiceInput(settings) === "off" ? "已选择仅键盘输入" : "开启语音输入 (Ctrl+Shift+V)"}
             >
               <MicIcon size={16} />
             </button>

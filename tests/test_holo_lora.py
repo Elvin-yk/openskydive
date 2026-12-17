@@ -58,7 +58,8 @@ def adapter(tmp_path, monkeypatch):
     base = SimpleNamespace(config=SimpleNamespace(text_config=SimpleNamespace(hidden_size=2560)))
     wrapped = Mock()
     config = SimpleNamespace(peft_type="LORA", base_model_name_or_path="Hcompany/Holo-3.1-4B")
-    state = {"x.lora_A.weight": 1, "x.lora_B.weight": 2}
+    state = {"x.lora_A.weight": SimpleNamespace(shape=(16, 2560)),
+             "x.lora_B.weight": SimpleNamespace(shape=(2560, 16))}
     peft = Mock()
     peft.PeftConfig.from_pretrained.return_value = config
     peft.get_peft_model.return_value = wrapped
@@ -79,7 +80,7 @@ def test_holo_adapter_merges_only_checked_local_weights(adapter, tmp_path):
     assert merged is adapter.wrapped.merge_and_unload.return_value
 
 
-@pytest.mark.parametrize("fault", ["small", "quantized", "wrong_base", "missing", "extra", "unloaded"])
+@pytest.mark.parametrize("fault", ["small", "quantized", "wrong_base", "missing", "extra", "shape", "unloaded"])
 def test_holo_adapter_never_merges_incompatible_or_partial_weights(adapter, tmp_path, fault):
     if fault == "small":
         adapter.base.config.text_config.hidden_size = 1024
@@ -91,8 +92,10 @@ def test_holo_adapter_never_merges_incompatible_or_partial_weights(adapter, tmp_
         adapter.state.pop("x.lora_A.weight")
     elif fault == "extra":
         adapter.state["other.weight"] = 3
+    elif fault == "shape":
+        adapter.state["x.lora_A.weight"] = SimpleNamespace(shape=(1, 1))
     else:
         adapter.peft.set_peft_model_state_dict.return_value.missing_keys.append("x.lora_B.default.weight")
-    with pytest.raises(ValueError, match="LoRA"):
+    with pytest.raises(ValueError, match="LoRA|Incompatible adapter|complete adapter"):
         _merge_holo_adapter(adapter.base, tmp_path)
     adapter.wrapped.merge_and_unload.assert_not_called()

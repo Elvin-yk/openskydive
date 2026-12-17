@@ -33,6 +33,14 @@ from .overlay import ScreenOverlay
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 
+_EDITOR_IMAGES = {
+    "notepad": ("notepad.exe",),
+    "sublime text": ("sublime_text.exe", "subl.exe"),
+    "vscode": ("code.exe",),
+    "word": ("winword.exe",),
+}
+_SEARCH_IMAGES = {"searchhost.exe", "searchapp.exe", "searchui.exe", "startmenuexperiencehost.exe"}
+
 if IS_WIN:
     from ctypes import wintypes
 
@@ -78,6 +86,8 @@ if IS_WIN:
     WM_RBUTTONDOWN = 0x0204
     WM_MBUTTONDOWN = 0x0207
     WM_MOUSEWHEEL = 0x020A
+    WM_XBUTTONDOWN = 0x020B
+    WM_MOUSEHWHEEL = 0x020E
     _HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
     class _INPUTUNION(ctypes.Union):
@@ -87,7 +97,18 @@ if IS_WIN:
         _anonymous_ = ("u",)
         _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
 
+    class _GUITHREADINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+            ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
+            ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+            ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
+            ("rcCaret", wintypes.RECT),
+        ]
+
     _user32 = ctypes.windll.user32
+    _user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+    _user32.GetGUIThreadInfo.restype = wintypes.BOOL
     _user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     _user32.SendInput.restype = wintypes.UINT
     _user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
@@ -104,6 +125,10 @@ if IS_WIN:
     _user32.GetAsyncKeyState.restype = ctypes.c_short
     _user32.GetForegroundWindow.argtypes = []
     _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.GetShellWindow.argtypes = []
+    _user32.GetShellWindow.restype = wintypes.HWND
+    _user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    _user32.FindWindowW.restype = wintypes.HWND
     _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     _user32.GetWindowTextLengthW.restype = ctypes.c_int
     _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -151,6 +176,14 @@ if IS_WIN:
     _kernel32 = ctypes.windll.kernel32
     _kernel32.GetCurrentThreadId.argtypes = []
     _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    ]
+    _kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
 
     MOUSEEVENTF_LEFTDOWN = 0x0002
     MOUSEEVENTF_LEFTUP = 0x0004
@@ -295,12 +328,18 @@ class _MouseTakeoverError(RuntimeError):
     """Raised when the physical user moves or presses the mouse during injection."""
 
 
+class _TargetChangedError(RuntimeError):
+    """The foreground window or the control under the pointer changed."""
+
+
 class _PhysicalMouseHook:
     """Low-level Windows mouse hook distinguishing hardware input from LLMHF_INJECTED."""
 
     def __init__(self, move_deadzone: int = 6) -> None:
         self._deadzone = max(1, int(move_deadzone))
         self.seq = 0
+        self.press_count = 0
+        self.left_press_seq = 0
         self.last_pos: tuple[int, int] | None = None
         self.active = False
         self._anchor: tuple[int, int] | None = None
@@ -340,8 +379,11 @@ class _PhysicalMouseHook:
                         # Ignore events injected by OpenSkydive SendInput / SetCursorPos.
                         if not (int(ms.flags) & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)):
                             pos = (int(ms.pt.x), int(ms.pt.y))
-                            if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL):
+                            if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN,
+                                           WM_MOUSEWHEEL, WM_MOUSEHWHEEL):
                                 self.seq += 1
+                                self.press_count += 1
+                                self.left_press_seq = self.seq if w_param == WM_LBUTTONDOWN else 0
                                 self.last_pos = pos
                                 self._anchor = pos
                             elif w_param == WM_MOUSEMOVE:
@@ -408,6 +450,10 @@ class RealRuntime(Runtime):
         self._dxcam: Any = None
         self._dxcam_failed = False
         self._dxcam_lock = threading.Lock()
+        if IS_WIN:
+            from .windows_uia import WindowsControls
+            self.controls = WindowsControls(self._foreground_identity, self._top_window, self._taskbar_identity,
+                                            keyboard_focus=self._keyboard_focus)
 
     # ------------------------------------------------------------------ basics
     def _detect_size(self) -> tuple[int, int]:
@@ -435,6 +481,8 @@ class RealRuntime(Runtime):
 
     @property
     def size(self) -> tuple[int, int]:
+        if IS_WIN:
+            self._size = self._detect_size()
         return self._size
 
     # ----------------------------------------------------------------- capture
@@ -487,8 +535,13 @@ class RealRuntime(Runtime):
                 return None
 
     def _capture_windows(self) -> Image.Image:
-        img = self._capture_windows_dxgi()
-        if img is not None:
+        # The Win32 input origin and the overlay are bound to the primary
+        # monitor. DXGI output zero and the first enumerated MSS display can
+        # both be secondary monitors, including ones at negative origins.
+        size = self.size if hasattr(self, "_size") else None
+        multiple = IS_WIN and _user32.GetSystemMetrics(80) > 1  # SM_CMONITORS
+        img = None if multiple else self._capture_windows_dxgi()
+        if img is not None and img.size == size:
             return img
         try:
             import mss  # type: ignore
@@ -497,7 +550,8 @@ class RealRuntime(Runtime):
             if mss_obj is None:
                 mss_obj = mss.mss()
                 self._thread_local.mss = mss_obj
-            mon = mss_obj.monitors[1] if len(mss_obj.monitors) > 1 else mss_obj.monitors[0]
+            mon = ({"left": 0, "top": 0, "width": size[0], "height": size[1]}
+                   if size else mss_obj.monitors[0])
             shot = mss_obj.grab(mon)
             # Let Pillow unpack BGRX directly from the buffer without a 33 MB bytes() copy.
             bgra = getattr(shot, "bgra", None)
@@ -605,6 +659,7 @@ class RealRuntime(Runtime):
         cursor_speed: int = 1800,
         annotate_ttl_ms: int = 4000,
         takeover_guard: bool = False,
+        target_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         return await asyncio.to_thread(
             self._execute_sync,
@@ -612,6 +667,7 @@ class RealRuntime(Runtime):
             cursor_speed,
             annotate_ttl_ms,
             takeover_guard,
+            target_guard,
         )
 
     def _execute_sync(
@@ -620,6 +676,7 @@ class RealRuntime(Runtime):
         cursor_speed: int,
         annotate_ttl_ms: int,
         takeover_guard: bool = False,
+        target_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         t = action.type
         if t == "annotate":
@@ -632,7 +689,7 @@ class RealRuntime(Runtime):
         if t == "wait":
             return ActionResult(True, "Waited.")
         if IS_WIN:
-            return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard)
+            return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard, target_guard=target_guard)
         if IS_MAC:
             return self._execute_mac(action, cursor_speed)
         return self._execute_linux(action, cursor_speed)
@@ -648,7 +705,7 @@ class RealRuntime(Runtime):
         fn = getattr(_user32, "GetAsyncKeyState", None)
         if fn is None:
             return False
-        for vk in (0x01, 0x02, 0x04):  # VK_LBUTTON, VK_RBUTTON, VK_MBUTTON
+        for vk in (0x01, 0x02, 0x04, 0x05, 0x06):  # Left, right, middle and both auxiliary buttons.
             try:
                 if int(fn(vk)) & 0x8000:
                     return True
@@ -699,10 +756,37 @@ class RealRuntime(Runtime):
                     self._mouse_hook = hook
         return int(hook.seq) if hook.active else 0
 
+    def pointer_press_count(self) -> int | None:
+        hook = self._mouse_hook
+        return hook.press_count if hook and hook.active else None
+
+    def approval_click_seq(self, previous_presses: int) -> int | None:
+        """A renderer flag cannot by itself turn a physical takeover into an approval."""
+        hook = self._mouse_hook
+        if not hook or not hook.active or not hook.last_pos:
+            return None
+        seq = hook.seq
+        if not seq or hook.left_press_seq != seq or hook.press_count != previous_presses + 1:
+            return None
+        # The confirmation stays visible until the server acknowledges it. An
+        # independently launched daemon has no shell identity and falls back to pause.
+        _, pid = self._window_identity(self._top_window(*hook.last_pos))
+        if not pid or str(pid) != os.environ.get("OPENSKYDIVE_SHELL_PID") or self.mouse_button_down():
+            return None
+        return seq if hook.active and hook.seq == seq else None
+
     def foreground_window_id(self) -> int | None:
         if IS_WIN:
             return int(_user32.GetForegroundWindow() or 0)
         return None
+
+    def capture_foreground(self) -> tuple[str, bool | None]:
+        shell_pid = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
+        if not IS_WIN or not shell_pid.isdecimal() or not int(shell_pid):
+            return super().capture_foreground()
+        # Read the caption and owner from the same HWND even during a focus change.
+        hwnd, pid = self._foreground_identity()
+        return self._window_title_win(hwnd), str(pid) == shell_pid if pid else None
 
     def foreground_window_title(self) -> str:
         if IS_WIN:
@@ -899,6 +983,7 @@ class RealRuntime(Runtime):
         *,
         takeover_guard: bool = False,
         restore_cursor: bool = False,
+        target_guard: Callable[[], bool] | None = None,
     ) -> None:
         saved_pos = self._cursor_pos_win() if restore_cursor else None
         start_seq = self.physical_mouse_seq() if (takeover_guard or restore_cursor) else 0
@@ -922,6 +1007,13 @@ class RealRuntime(Runtime):
                 hud_bypass = None
         try:
             for _ in range(max(1, count)):
+                if target_guard is not None:
+                    if not target_guard():
+                        raise _TargetChangedError("The target changed during pointer movement.")
+                    if takeover_guard:
+                        self._check_cursor_takeover_win(None, start_phys_seq=start_seq)
+                    if self._cursor_pos_win() != (x, y):
+                        raise _TargetChangedError("The pointer did not reach the verified target.")
                 _send_inputs([_mouse_input(down)])
                 try:
                     time.sleep(0.015)
@@ -996,7 +1088,7 @@ class RealRuntime(Runtime):
             if release_error is not None and sys.exc_info()[0] is None:
                 raise release_error
 
-    def _type_win(self, text: str) -> None:
+    def _type_win(self, text: str, target_guard: Callable[[], bool] | None = None) -> None:
         get_fg = getattr(_user32, "GetForegroundWindow", None)
         start_hwnd = 0
         if callable(get_fg):
@@ -1005,13 +1097,10 @@ class RealRuntime(Runtime):
             except Exception:  # noqa: BLE001
                 start_hwnd = 0
         for idx, ch in enumerate(text):
-            if start_hwnd and idx > 0 and idx % 8 == 0 and callable(get_fg):
-                try:
-                    cur_hwnd = int(get_fg() or 0)
-                except Exception:  # noqa: BLE001
-                    cur_hwnd = start_hwnd
-                if cur_hwnd and cur_hwnd != start_hwnd:
-                    raise RuntimeError("Foreground window changed while typing; aborted to prevent stray input.")
+            if (target_guard is not None and not target_guard()) or (
+                start_hwnd and idx > 0 and int(get_fg() or 0) != start_hwnd
+            ):
+                raise _TargetChangedError("Input interrupted. Check the destination before retrying.")
             if ch == "\n":
                 self._press_vk_win(0x0D)
                 continue
@@ -1094,7 +1183,7 @@ class RealRuntime(Runtime):
 
         # 4. Built-in & popular Windows app aliases
         alias_map: dict[str, list[str]] = {
-            "notepad": ["notepad.exe"],
+            "notepad": list(_EDITOR_IMAGES["notepad"]),
             "notes": ["notepad.exe"],
             "记事本": ["notepad.exe"],
             "calculator": ["calc.exe"],
@@ -1118,9 +1207,9 @@ class RealRuntime(Runtime):
             "vscode": ["code.cmd", "code.exe", "code"],
             "vs code": ["code.cmd", "code.exe", "code"],
             "visual studio code": ["code.cmd", "code.exe", "code"],
-            "sublime": ["sublime_text.exe", "subl.exe"],
-            "sublime text": ["sublime_text.exe", "subl.exe"],
-            "word": ["winword.exe"],
+            "sublime": list(_EDITOR_IMAGES["sublime text"]),
+            "sublime text": list(_EDITOR_IMAGES["sublime text"]),
+            "word": list(_EDITOR_IMAGES["word"]),
             "excel": ["excel.exe"],
             "powerpoint": ["powerpnt.exe"],
             "wechat": ["WeChat.exe"],
@@ -1245,6 +1334,7 @@ class RealRuntime(Runtime):
         speed: int,
         *,
         takeover_guard: bool = False,
+        target_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         t = action.type
         try:
@@ -1266,6 +1356,7 @@ class RealRuntime(Runtime):
                     speed,
                     takeover_guard=takeover_guard,
                     restore_cursor=restore,
+                    target_guard=target_guard,
                 )
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
@@ -1320,12 +1411,14 @@ class RealRuntime(Runtime):
                     time.sleep(0.012)
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
-                self._type_win(action.text or "")
+                self._type_win(action.text or "", target_guard=target_guard)
                 return ActionResult(True, f"Typed {len(action.text or '')} characters.")
             if t == "key":
+                if target_guard is not None and not target_guard():
+                    raise _TargetChangedError("The foreground changed before the key chord.")
                 self._press_chord_win(action.keys or "")
                 return ActionResult(True, f"Pressed {action.keys}.")
-        except _MouseTakeoverError as exc:
+        except (_MouseTakeoverError, _TargetChangedError) as exc:
             return ActionResult(False, str(exc), cancelled=True)
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
@@ -1636,40 +1729,66 @@ class RealRuntime(Runtime):
                 pass
         return info
 
-    def ui_elements(self) -> list[dict[str, Any]]:
-        """Cached UIAutomation elements of the foreground window (best-effort).
+    @staticmethod
+    def _window_identity(hwnd: int) -> tuple[int, int]:
+        pid = wintypes.DWORD()
+        if hwnd:
+            _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(hwnd or 0), int(pid.value)
 
-        Extraction runs at most ~1.5 times/second and fails open to [] when the
-        optional ``uiautomation`` package is unavailable.
-        """
-        if not IS_WIN:
-            return []
-        now = time.monotonic()
-        cached = getattr(self, "_uia_elements", None)
-        cached_at = float(getattr(self, "_uia_elements_at", 0.0) or 0.0)
-        if isinstance(cached, list) and (now - cached_at) < 0.75:
-            return cached
+    @staticmethod
+    def _foreground_identity() -> tuple[int, int]:
+        return RealRuntime._window_identity(_user32.GetForegroundWindow())
+
+    @staticmethod
+    def _keyboard_focus(window: tuple[int, int]) -> int:
+        """Pin the receiving child window without attaching to another thread's input queue."""
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not _user32.GetGUIThreadInfo(0, ctypes.byref(info)) or info.hwndActive != window[0]:
+            return 0
+        hwnd = info.hwndFocus
+        if (not hwnd or info.hwndMenuOwner or info.hwndMoveSize
+                or _user32.GetAncestor(hwnd, GA_ROOT) != window[0]
+                or RealRuntime._window_identity(hwnd)[1] != window[1]):
+            return 0
+        return int(hwnd)
+
+    def editor_window_role(self, window: tuple[int, int], editor: str) -> str:
+        """Classify only the observed foreground process. Keep its path local."""
+        if not IS_WIN or not all(window) or self._foreground_identity() != window:
+            return "unknown"
+        process = _kernel32.OpenProcess(0x1000, False, window[1])  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            return "unknown"
         try:
-            from ..ui_elements import extract_uia_elements
+            path = ctypes.create_unicode_buffer(32768)
+            length = wintypes.DWORD(len(path))
+            if not _kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(length)):
+                return "unknown"
+            image = Path(path.value).name.casefold()
+        finally:
+            _kernel32.CloseHandle(process)
+        if self._foreground_identity() != window:
+            return "unknown"
+        if image in _EDITOR_IMAGES.get(editor, ()):
+            return "editor"
+        return "search" if image in _SEARCH_IMAGES else "other"
 
-            elements = extract_uia_elements()
-        except Exception:  # noqa: BLE001
-            elements = []
-        self._uia_elements = elements
-        self._uia_elements_at = now
-        return elements
-
-    def describe_point(self, x: int, y: int) -> str | None:
-        if not IS_WIN:
+    @staticmethod
+    def _taskbar_identity() -> tuple[int, int] | None:
+        hwnd = _user32.FindWindowW("Shell_TrayWnd", None)
+        if not hwnd or not _user32.IsWindowVisible(hwnd):
             return None
-        try:
-            from ..ui_elements import describe_point_from_elements
+        window = RealRuntime._window_identity(hwnd)
+        shell = RealRuntime._window_identity(_user32.GetShellWindow())
+        return window if shell[1] and window[1] == shell[1] else None
 
-            return describe_point_from_elements(self.ui_elements(), x, y)
-        except Exception:  # noqa: BLE001
-            return None
+    @staticmethod
+    def _top_window(x: int, y: int) -> int:
+        hwnd = _user32.WindowFromPoint(wintypes.POINT(x, y))
+        return int((_user32.GetAncestor(hwnd, GA_ROOT) or hwnd) if hwnd else 0)
 
-    # ------------------------------------------------- global double-Esc stop
     def start_esc_watcher(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Call *callback* (from a watcher thread) when Esc is pressed twice within 1s."""
         if not IS_WIN:
@@ -1706,6 +1825,8 @@ class RealRuntime(Runtime):
         return stopper
 
     def close(self) -> None:
+        if getattr(self, "controls", None) is not None:
+            self.controls.close()
         if self._esc_stop is not None:
             self._esc_stop.set()
         hook = getattr(self, "_mouse_hook", None)

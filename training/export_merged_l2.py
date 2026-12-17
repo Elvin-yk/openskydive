@@ -30,10 +30,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapter_metadata import export_pixels  # noqa: E402
 
-V4_INIT = "rui232/openskydive-omni-3b-compact-v2-lora"
-V4_INIT_REVISION = "678f78b32bec31a137b7d94a1d60f062022e109a"
-V4_ADAPTER = "rui232/openskydive-omni-3b-v4-1080-lora"
-V4_REVISION = "8856ee56ab3f64870beb45eb20217ce9250c029c"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from openskydive.omni_export import (  # noqa: E402
+    COMPACT_V2_ADAPTER, COMPACT_V2_REVISION, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, V4_REVISION,
+)
 
 
 def _adapter_snapshot(repo_id: str, revision: str) -> str:
@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="Base model directory or Hub ID (v4-1080 defaults to Qwen/Qwen2.5-Omni-3B)")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--adapter")
-    source.add_argument("--preset", choices=["v4-1080"], help="Merge the public compact-v2 and v4 policy in order")
+    source.add_argument("--preset", choices=[V4_PRESET], help="Merge the public compact-v2 and v4 policy in order")
     init = parser.add_mutually_exclusive_group()
     init.add_argument("--init-adapter", help="Merge the same SFT adapter used to initialize GRPO first")
     init.add_argument("--model-includes-init-adapter", action="store_true", help="The base already includes SFT")
@@ -65,8 +65,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.init_adapter is not None or args.model_includes_init_adapter or args.image_max_pixels is not None:
             parser.error("--preset fixes --init-adapter, --model-includes-init-adapter and --image-max-pixels")
         args.model = args.model or "Qwen/Qwen2.5-Omni-3B"
-        args.init_adapter, args.adapter = V4_INIT, V4_ADAPTER
-        pixels = 2_359_296
+        if (Path(args.model) / "export_meta.json").is_file():
+            parser.error("--preset requires the original, unmerged Omni base")
+        output = Path(args.output)
+        if output.exists() and (not output.is_dir() or any(output.iterdir())):
+            parser.error("--preset requires a new or empty output directory")
+        args.init_adapter, args.adapter = COMPACT_V2_ADAPTER, V4_OMNI_ADAPTER
+        pixels = V4_MAX_PIXELS
     else:
         args.model = args.model or "training/cache/Qwen2.5-Omni-3B"
         try:
@@ -80,7 +85,6 @@ def main(argv: list[str] | None = None) -> int:
     import torch
     from transformers import Qwen2_5OmniProcessor, Qwen2_5OmniThinkerForConditionalGeneration
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from openskydive.omni_images import configure_image_pixels
     dtype = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[args.dtype]
     try:
@@ -94,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
 
     init_adapter, adapter = args.init_adapter, args.adapter
     if args.preset:
-        init_adapter = _adapter_snapshot(args.init_adapter, V4_INIT_REVISION)
+        init_adapter = _adapter_snapshot(args.init_adapter, COMPACT_V2_REVISION)
         adapter = _adapter_snapshot(args.adapter, V4_REVISION)
 
     out = Path(args.output)
@@ -126,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         "elapsed_s": round(time.time() - t0, 1),
     }
     if args.preset:
-        meta.update(preset=args.preset, init_adapter_revision=V4_INIT_REVISION, adapter_revision=V4_REVISION)
+        meta.update(preset=args.preset, init_adapter_revision=COMPACT_V2_REVISION, adapter_revision=V4_REVISION)
     (out / "export_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(json.dumps(meta, ensure_ascii=False))
     return 0

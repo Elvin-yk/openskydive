@@ -30,6 +30,8 @@ def _create_external(settings: Settings) -> Provider:
             api_key=api_key,
             reuse_connections=True,
             tool_calling=bool(getattr(settings, "openai_tool_calling", True)),
+            json_format=settings.openai_json_format,
+            hd_points=settings.openai_hd_points,
         )
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url, api_key=api_key)
@@ -52,7 +54,7 @@ def create_provider(settings: Settings, *, codex_server: CodexAppServer | None =
 
     l3 = _create_external(settings)
     l2: Provider | None = None
-    if settings.l2_base_url:
+    if settings.l2_base_url and not settings.skip_duplicate_l2:
         is_compact = settings.l2_format != "json"
         raw_l2 = OpenAICompatProvider(
             model=settings.l2_model or "local-omni",
@@ -69,4 +71,4 @@ def create_provider(settings: Settings, *, codex_server: CodexAppServer | None =
         # The offline demo already has a local scripted action provider.
         l2 = MockProvider()
     policy = TierPolicy(mode=settings.tier_mode, latency_budget_ms=settings.tier_latency_budget_ms)
-    return TieredProvider(l2=l2, l3=l3, policy=policy)
+    return TieredProvider(l2=l2, l3=l3, policy=policy, duplicate_l2=settings.skip_duplicate_l2)

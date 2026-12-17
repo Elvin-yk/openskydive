@@ -39,10 +39,14 @@ class PromptCache:
 class QwenStreamModel:
     """A split prefill for one image, one action, and an optional point."""
 
-    def __init__(self, directory: str, words: tuple[str, ...], *, pixels: int, kv_mode: str):
+    def __init__(self, directory: str, words: tuple[str, ...], *, pixels: int, kv_mode: str, adapter: str = ""):
         path = Path(directory).expanduser()
         if not path.is_dir() or not (path / "config.json").is_file():
             raise ValueError("qwen-stream needs --model pointing to a local Qwen3.5 safetensors directory")
+        if adapter:
+            from .lora import load_checked_lora, local_lora
+
+            weights = local_lora(adapter)
         import torch
         import transformers
         from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
@@ -59,6 +63,12 @@ class QwenStreamModel:
             path, local_files_only=True, trust_remote_code=False, use_safetensors=True,
             dtype=torch.bfloat16, attn_implementation="sdpa",
         ).eval().requires_grad_(False)
+        if adapter:
+            # Merge on the host before extracting the restricted vocabulary or
+            # migrating the visual and language layers to the GPU.
+            wrapped = load_checked_lora(model, str(weights.parent), weights)
+            model = wrapped.merge_and_unload(safe_merge=True).eval().requires_grad_(False)
+            del wrapped
         self.core = model.model
         self.lang = self.core.language_model
         self.image_id = model.config.image_token_id

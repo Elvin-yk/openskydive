@@ -74,6 +74,18 @@ def test_reject_custom_stages_with_preset(export, extra):
     export.download.assert_not_called()
 
 
+def test_v4_rejects_stacked_exports_and_existing_output_before_download(export, tmp_path):
+    prior = tmp_path / "prior"
+    prior.mkdir()
+    (prior / "export_meta.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        main([*export.argv, "--model", str(prior)])
+    with pytest.raises(SystemExit):
+        main(["--preset", "v4-1080", "--output", str(prior)])
+    export.download.assert_not_called()
+    export.base.assert_not_called()
+
+
 def test_v4_reject_partial_cached_snapshot(export, tmp_path):
     (tmp_path / "adapter_config.json").touch()
     export.download.side_effect = None

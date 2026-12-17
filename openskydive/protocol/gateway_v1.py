@@ -22,6 +22,8 @@ GATEWAY_SUBPROTOCOL = "openskydive.gateway.v1"
 GATEWAY_WS_PATH = "/gateway/v1/ws"
 DEFAULT_HEARTBEAT_MS = 15000
 DEFAULT_RESUME_WINDOW_S = 60.0
+CONTINUOUS_EXTENSION = "continuous.v1"
+MAX_SPEECH_SAMPLES = 15 * AUDIO_SAMPLE_RATE
 
 
 def now_ms() -> int:
@@ -123,6 +125,8 @@ def build_session_create(
             "audio": audio,
         },
     }
+    if profile == "continuous":
+        msg["requirements"]["continuous"] = CONTINUOUS_EXTENSION
     if metadata:
         msg["metadata"] = metadata
     return msg

@@ -89,6 +89,28 @@ class _SpyRuntime(Runtime):
 
 
 # ----------------------------------------------------------------- L0 commands
+def test_explicit_web_addresses_and_spoken_directions() -> None:
+    router = LocalCommandRouter()
+    for command, url in [
+        ("打开 example.com。", "https://example.com"),
+        ("visit https://Example.org/A/Site?ID=1#Area", "https://Example.org/A/Site?ID=1#Area"),
+        ("open http://localhost:8080/a", "http://localhost:8080/a"),
+        ("打开 play2048.co", "https://play2048.co"),
+    ]:
+        result = router.match(command, runtime_mode="real")
+        assert result and result[0].action.type == "open_app" and result[0].action.text == url
+        assert router.match(command, runtime_mode="virtual") is None
+    for command in [
+        "open 2048", "open cmd.exe", "open example.txt", "open file:///private", "open https://",
+        "open https://user:pass@example.org", "open https://example.org and press enter",
+        "visit https://example.org:70000", "visit https://example.org\\path", "openexample.com",
+        "不要按上", "保持向上", "大概十个左右",
+    ]:
+        assert router.match(command, runtime_mode="real") is None, command
+    result = router.match("听我指挥，按方向键下。", runtime_mode="real")
+    assert result and [plan.action.keys for plan in result[:-1]] == ["down"]
+
+
 def test_local_command_router_english_chinese_and_followup() -> None:
     now = [100.0]
     router = LocalCommandRouter(clock=lambda: now[0])

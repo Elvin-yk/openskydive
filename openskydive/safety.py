@@ -98,7 +98,7 @@ KEY_RISK = re.compile(r"^(alt\+f4|(?:ctrl|control)\+alt\+(?:delete|del)|win\+l|c
 
 NEVER_ASK = {"move", "scroll", "wait", "annotate", "done", "ask", "noop"}
 POINTER_ACTIONS = {"click", "double_click", "right_click", "drag"}
-GUIDE_BLOCKED_INPUTS = {"click", "double_click", "right_click", "drag", "type", "key", "scroll", "open_app"}
+GUIDE_BLOCKED_INPUTS = {"click", "double_click", "right_click", "move", "drag", "type", "key", "scroll", "open_app"}
 
 
 def downgrade_for_guide(action: Action, *, screen_size: tuple[int, int] = (1280, 800)) -> Action:
@@ -122,7 +122,7 @@ def downgrade_for_guide(action: Action, *, screen_size: tuple[int, int] = (1280,
             to_y=action.to_y,
             text=action.label or action.describe(),
         )
-    if action.x is not None and action.y is not None and t in {"click", "double_click", "right_click"}:
+    if action.x is not None and action.y is not None and t in {"click", "double_click", "right_click", "move"}:
         return Action(
             type="annotate",
             shape="circle",

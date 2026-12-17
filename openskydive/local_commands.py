@@ -19,6 +19,7 @@ import re
 import sys
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from .actions import Action, ParsedPlan
 
@@ -80,6 +81,18 @@ _APP_ALIASES: dict[str, str] = {
     "命令行": "cmd",
     "画图": "paint",
 }
+
+
+def editor_name(label: str) -> str:
+    """Canonical editor labels for local input checks. Never dispatch a command here."""
+    name = " ".join(label.casefold().split())
+    if name in {"visual studio code", "vs code"}:
+        return "vscode"
+    if name == "microsoft word":
+        return "word"
+    app = _APP_ALIASES.get(name)
+    return app if app in {"sublime text", "notepad", "vscode", "word"} else ""
+
 
 _PRIMARY = "cmd" if sys.platform == "darwin" else "ctrl"
 
@@ -183,35 +196,41 @@ _OPEN_EN_RE = re.compile(r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.-]+)(?:
 _OPEN_ZH_RE = re.compile(
     r"^(?:打开|启动|点开|切换到|切到)\s*(?:(?:任务栏|桌面)(?:里|上|中)?(?:的)?)?\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40})$"
 )
-_SITE_ALIASES: dict[str, str] = {
-    "2048": "https://play2048.co",
-}
-_OPEN_SITE_PREFIX_RE = re.compile(
-    r"^(?:打开|访问|进入|去|玩|open|launch|visit|go\s+to|play)\s*(?:一下\s*)?(.+)$",
-    re.I,
+_OPEN_SITE_RE = re.compile(
+    r"^(?:(?:open|launch|visit|go\s+to)\s+|(?:打开|访问|进入|去)\s*(?:一下\s*)?)(\S+)$", re.I,
 )
-_SITE_SUFFIX_RE = re.compile(
-    r"(?:\s*(?:的)?\s*(?:网站|网页|游戏|website|web\s*site|site|game))+$",
-    re.I,
-)
+_HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.I)
 
 
-def _website_target(phrase: str) -> str | None:
-    """Return a URL for explicit website/URL open commands, else None."""
-    m = _OPEN_SITE_PREFIX_RE.match(phrase)
-    if not m:
+def _website_target(command: str) -> str | None:
+    """Accept a single explicit web target without rewriting paths, queries or fragments."""
+    match = _OPEN_SITE_RE.fullmatch(_PREFIX_STRIP_RE.sub("", command).strip())
+    if not match:
         return None
-    raw = _SITE_SUFFIX_RE.sub("", m.group(1)).strip(" .!?。！？").strip()
-    if not raw:
+    raw = match[1].rstrip("。！？")
+    if len(raw) > 490 or re.search(r"""[\x00-\x20\x7f\\<>"'，；]""", raw):
         return None
-    low = raw.lower()
-    if low in _SITE_ALIASES:
-        return _SITE_ALIASES[low]
-    if low.startswith(("http://", "https://")):
-        return raw
-    if re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:/\S*)?", low):
-        return "https://" + raw
-    return None
+    explicit = raw.lower().startswith(("https://", "http://"))
+    if not explicit:
+        raw = raw.removesuffix("网站").removesuffix("网页").rstrip(".")
+    url = raw if explicit else "https://" + raw
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if not host or "@" in parts.netloc or parts.netloc.endswith(":") or parts.port == 0:
+            return None
+    except ValueError:
+        return None
+    if not _HOST_RE.fullmatch(host):
+        return url if explicit and host in {"localhost", "127.0.0.1", "::1"} else None
+    # An unqualified filename or application should not trigger web navigation.
+    if not explicit and host.rsplit(".", 1)[1] not in {
+        "com", "org", "net", "io", "dev", "ai", "co", "edu", "gov", "cn", "uk", "me", "app",
+    }:
+        return None
+    return url
+
+
 _PRESS_KEY_RE = re.compile(
     r"^press\s+((?:(?:primary|cmd|ctrl|control|alt|option|shift|win|meta)\s*\+\s*){0,4}"
     r"(?:[a-z0-9,./=-]|space|enter|return|tab|esc|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f[1-9]|f1[0-2]))$",
@@ -219,7 +238,7 @@ _PRESS_KEY_RE = re.compile(
 )
 _LITERAL_LABEL_RE = re.compile(r"^(?:label|标注)\s+(.{1,120})$", re.I)
 _LITERAL_TYPE_RE = re.compile(r"^type\s+(.{1,500})$", re.I)
-# Directional arrow key sequences for games / navigation ("上", "往左", "按方向键上下上下", "up down left right").
+# Match Chinese and English arrow key sequences for games and navigation.
 _ARROW_ZH_DIRECT_RE = re.compile(
     r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:键)?$"
 )
@@ -232,6 +251,28 @@ _ARROW_EN_SEQ_RE = re.compile(
     re.I,
 )
 _ARROW_ZH_MAP = {"上": "up", "下": "down", "左": "left", "右": "right"}
+_ARROW_SETUP = re.compile(
+    r"^(?:(?:请|先|帮我)\s*)*(?:重新开始|重来|重开|重置)(?:游戏|关卡|本局|当前关卡)?\s*[,，]?\s*(?:然后|再|接着)?\s*"
+    r"|^(?:please\s+)?(?:restart|start over|reset)(?:\s+(?:the\s+)?(?:game|level))?\s*,?\s+(?:and\s+)?then\s+", re.I,
+)
+
+
+def ordered_arrows(text: str) -> tuple[tuple[str, ...], bool]:
+    """Recognize a bounded literal list and distinguish a preceding setup instruction."""
+    text = text.strip().rstrip("。.!！").strip()
+    setup = _ARROW_SETUP.match(text)
+    if setup:
+        text = text[setup.end():]
+    text = re.sub(r"^(?:请)?(?:按照?我说的|按顺序|依次|按下)\s*[,，:：]?\s*", "", text)
+    match = _ARROW_ZH_DIRECT_RE.fullmatch(re.sub(r"(?<=[上下左右])[\s,，、]+(?=[上下左右])", "", text))
+    if match and len(match[1]) > 1:
+        return tuple(_ARROW_ZH_MAP[ch] for ch in match[1]), bool(setup)
+    match = _ARROW_EN_SEQ_RE.fullmatch(text.replace(",", " "))
+    if match and len(match[1].split()) > 1:
+        return tuple(match[1].lower().split()), bool(setup)
+    return (), False
+
+
 _OPEN_AND_TYPE_EN_RE = re.compile(
     r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.\s-]{1,40}?)\s+(?:and|then)\s+(?:type|write|enter)\s+(.{1,500})$",
     re.I,
@@ -239,6 +280,76 @@ _OPEN_AND_TYPE_EN_RE = re.compile(
 _OPEN_AND_TYPE_ZH_RE = re.compile(
     r"^(?:打开|启动|点开)\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40}?)\s*(?:[,，]\s*|\s*并\s*|\s*然后\s*)(?:输入|写下|键入)\s*(.{1,500})$"
 )
+_FOLLOW_UP = re.compile(
+    r"[,，;；\n]|然后|再|之后|接着|并|按下|回车|分别|多次|两次|每个|重复|"
+    r"\b(and|then|before|after|into|twice|times|repeat|each|every|press|click)\b", re.I,
+)
+_EDITOR_ENTRY = re.compile(
+    r"^(?:(?:请|帮我|麻烦)\s*)?(?:"
+    r"(?:(?:打开|启动|点开)\s*(\S.{0,59}?)\s*(?:[,，]\s*)?(?:(?:并且|并|然后|接着)\s*)?"
+    r"(?:在(?:里面|其中|里|此处)\s*)?|在\s*(\S.{0,59}?)\s*(?:(?:里面|中|里)\s*)?)"
+    r"(?:输入|键入|写下|写入)\s*(?:[:：]\s*)?"
+    r"|(?:please\s+)?(?:open|launch)\s+(?:the\s+|my\s+)?(.{1,60}?)\s+(?:and(?:\s+then)?|then)"
+    r"\s+(?:type|enter|write)(?:\s+exactly)?(?:\s*:\s*|\s+)"
+    r")(.+)$", re.I,
+)
+_TASKBAR_ENTRY = re.compile(
+    r"^(?:(?:请|帮我|麻烦)\s*)?(?:"
+    r"(?:点击|点开|单击|点一下|打开|切换到)\s*任务栏(?:上|里|中)?的?\s*(\S.{0,59}?)"
+    r"\s*(?:的?(?:图标|按钮))?\s*(?:(?:[,，]\s*)?(?:(?:然后|并且|并|接着)\s*)?"
+    r"(?:打开(?:之)?后\s*)?(?:在(?:里面|其中|里|此处)\s*)?(?:输入|键入|写下|写入)\s*(?:[:：]\s*)?(.+)|[。！]?)"
+    r"|(?:please\s+)?(?:click|open)\s+(?:the\s+)?(?:taskbar\s+(.{1,60}?)"
+    r"|(.{1,60}?)\s+on\s+(?:the\s+)?taskbar)(?:\s*,?\s+(?:and(?:\s+then)?|then)"
+    r"\s+(?:type|enter|write)(?:\s+exactly)?(?:\s*:\s*|\s+)(.+)|[.!]?)"
+    r")$", re.I,
+)
+_NEW_DOCUMENT = re.compile(
+    r"(?:(?:请|帮我|麻烦)\s*)?在\s*(.{1,60}?)\s*(?:里面|中|里)?\s*新建(?:一个|一份)?(?:空白)?(?:文档|文件)"
+    r"(?:\s*[,，]?\s*(?:然后|并且|并|接着)?\s*(?:输入|键入|写入)\s*[:：]?\s*(.+)|[。！]?)"
+    r"|(?:please\s+)?(?:create|open)\s+a\s+new\s+(?:blank\s+)?(?:document|file)\s+in\s+(.{1,60}?)"
+    r"(?:\s*,?\s+(?:and(?:\s+then)?|then)\s+(?:type|enter)\s+(.+)|[.!]?)", re.I,
+)
+
+
+def single_argument(text: str) -> str:
+    """Keep a single quoted argument intact. Reject unquoted follow-up instructions."""
+    value = text.strip()
+    if "\n" in value:
+        return ""
+    if value.startswith(('"', "'", "“")):
+        close = "”" if value[0] == "“" else value[0]
+        return value[1:-1] if value.find(close, 1) == len(value) - 1 else ""
+    return "" if _FOLLOW_UP.search(value) else value
+
+
+def new_document_entry(text: str) -> tuple[str, str]:
+    """Only an explicit named new document, optionally followed by one literal."""
+    match = _NEW_DOCUMENT.fullmatch(text.strip())
+    if not match:
+        return "", ""
+    editor = editor_name(match[1] or match[3])
+    raw = match[2] or match[4]
+    literal = single_argument(raw) if raw else ""
+    return (editor, literal) if editor and (not raw or literal) else ("", "")
+
+
+def editor_entry(text: str, *, taskbar: bool = False) -> tuple[str, str]:
+    """Recognize a named destination without granting access or selecting L0."""
+    match = (_TASKBAR_ENTRY if taskbar else _EDITOR_ENTRY).fullmatch(text.strip())
+    if match:
+        if taskbar:
+            label = re.sub(r"\s+(?:icon|button)$", "", match[1] or match[3] or match[4], flags=re.I)
+            raw = match[2] or match[5]
+            if raw is None:
+                return editor_name(label), ""
+        else:
+            label, raw = match[1] or match[2] or match[3], match[4]
+        editor = editor_name(label)
+        if editor:
+            literal = single_argument(raw)
+            if literal:
+                return editor, literal
+    return "", ""
 
 
 def _normalize_phrase(raw: str) -> str:
@@ -285,8 +396,8 @@ class LocalCommandRouter:
             return None
 
         low_full = stripped.lower()
-        # Real-desktop deterministic compound macro: "open <app> and type/write <text>"
-        # / "打开<应用>然后输入<文本>". Still goes through full safety/audit via engine.
+        # The optional "open <app> and type <text>" macro supports English and
+        # Chinese. The engine checks and audits each real desktop action.
         if runtime_mode == "real" and allow_macros:
             macro_text = _normalize_phrase(stripped)
             m_en = _OPEN_AND_TYPE_EN_RE.match(macro_text)
@@ -296,6 +407,13 @@ class LocalCommandRouter:
                 text = (m_en.group(2) if m_en is not None else m_zh.group(2)).strip()  # type: ignore[union-attr]
                 app_key = _APP_ALIASES.get(raw_app.lower()) or _APP_ALIASES.get(raw_app)
                 if app_key and text:
+                    # Preserve quoted content, punctuation and spacing from the
+                    # original command, even when routing used a normalized phrase.
+                    if editor_name(app_key):
+                        editor, literal = editor_entry(stripped)
+                        if editor != app_key or not literal or len(literal) > 500:
+                            return None
+                        text = literal
                     return [
                         ParsedPlan(
                             thought=f"L0 local open+type macro: {raw_app}",
@@ -342,7 +460,7 @@ class LocalCommandRouter:
         if not low:
             return None
 
-        # 2) Short follow-up after a recent local scroll ("a little more" / "再多滚一点").
+        # 2) Short follow-up after a recent local scroll, such as "a little more".
         if (
             self._last_scroll_dir is not None
             and (float(self._clock()) - self._last_scroll_at) <= _FOLLOWUP_WINDOW_S
@@ -418,18 +536,28 @@ class LocalCommandRouter:
                 ParsedPlan(action=Action(type="done", text=f"Pressed {chord}.")),
             ]
 
-        # 4b) Directional arrow key sequences ("上", "往左", "按方向键上下上下", "up down left right").
+        # 4b) Directional arrow key sequences, such as "up down left right".
+        ordered, setup = ordered_arrows(phrase)
+        if setup:
+            return None
         arrow_keys: list[str] = []
         m_arr_zh = _ARROW_ZH_DIRECT_RE.match(phrase)
-        if m_arr_zh:
+        if ordered:
+            arrow_keys = list(ordered)
+        elif m_arr_zh:
             arrow_keys = [_ARROW_ZH_MAP[ch] for ch in m_arr_zh.group(1)]
         else:
             m_arr_emb = _ARROW_ZH_EMBEDDED_RE.search(phrase)
             if m_arr_emb:
                 explicit_seq = m_arr_emb.group(1)
                 clause_seq = m_arr_emb.group(2)
-                # Avoid false-matching "左右" ("approximately") after plain punctuation/space.
+                # In Chinese, an unqualified left-right pair can also mean "approximately".
                 matched_seq = explicit_seq or (clause_seq if clause_seq and clause_seq != "左右" else "")
+                # A single direction inside a sentence needs an explicit key instruction.
+                if len(matched_seq) == 1 and not re.search(
+                    r"(?:^|[，,。\s]|我说|请|继续)(?:按|敲)?方向键\s*[上下左右]键?$", phrase,
+                ):
+                    return None
                 if matched_seq:
                     arrow_keys = [_ARROW_ZH_MAP[ch] for ch in matched_seq]
             else:
@@ -463,15 +591,15 @@ class LocalCommandRouter:
 
         # 6) Direct app / folder launch (real desktop only — virtual demo uses its own mock apps).
         if runtime_mode == "real":
-            site_url = _website_target(phrase)
+            site_url = _website_target(stripped)
             if site_url:
                 return [
                     ParsedPlan(
-                        thought=f"L0 local website launch: {site_url}",
+                        thought="L0 explicit web address",
                         message="",
                         action=Action(type="open_app", text=site_url),
                     ),
-                    ParsedPlan(action=Action(type="done", text=f"Opened {site_url}.")),
+                    ParsedPlan(action=Action(type="done", text="Sent the link to the default browser.")),
                 ]
             target_key = None
             m_open_en = _OPEN_EN_RE.match(low)

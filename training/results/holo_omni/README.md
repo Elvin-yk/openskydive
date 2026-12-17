@@ -1,5 +1,7 @@
 # Holo-3.1 & Omni audio-locator experiment results
 
+This summary records [upstream measurements and raw JSON files](https://github.com/wr-web/openskydive/tree/5820e04e5dce27c7a410a1370e3ed4cff1e3ea77/training/results/holo_omni). The per-example dumps remain in the upstream archive. The current integration has not rerun this experiment.
+
 All numbers are on the held-out GroundCUA `strat120` set (120 instructions,
 24 unseen screenshots). `bbox` uses a 4 px margin; `strict` is margin 0;
 `center` counts predictions within 24 px of the annotated box center.
@@ -20,9 +22,9 @@ All numbers are on the held-out GroundCUA `strat120` set (120 instructions,
 | Target-slot decoder-hidden adapter, 690 pilot | 8/120 (6.7%) | 8/120 (6.7%) | 8/120 (6.7%) | 362 px | 704 ms |
 
 \* Latency measured while another GPU job was encoding features concurrently;
-component clean latencies are in docs/V3_EXPERIMENTS.md §13.
+see [the experiment notes](../../../docs/V3_EXPERIMENTS.md#13-holo-speech-and-grounding) for context.
 
-## Files
+## Files in the upstream archive
 
 - `holo_strat120_graph.json`, `holo4b_strat120_graph.json`,
   `holo9b_4bit_strat120.json` — Holo text locator evaluations.

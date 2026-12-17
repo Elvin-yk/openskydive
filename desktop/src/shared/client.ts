@@ -15,14 +15,14 @@ export interface StreamingAudioHandlers {
   onVad?: (speaking: boolean) => void;
   onPartial?: (text: string) => void;
   onFinal?: (text: string, latencyMs: number) => void;
-  onUnavailable?: (reason: string) => void;
+  onUnavailable?: (reason: string, backend?: string) => void;
   onClose?: () => void;
 }
 
 export interface StreamingAudioHandle {
   sendPcm: (pcm16: ArrayBuffer) => void;
   setAgentActive: (active: boolean) => void;
-  flush: () => void;
+  flush: () => Promise<boolean>;
   reset: () => void;
   close: () => void;
   isOpen: () => boolean;
@@ -38,6 +38,7 @@ export interface DaemonClientHandlers {
   onOverlay: (msg: OverlayEventMessage) => void;
   onFrame: (frame: FrameMessage) => void;
   onSpokenMessage?: (text: string) => void;
+  onVoiceStopped?: () => void;
 }
 
 export class DaemonClient {
@@ -47,6 +48,7 @@ export class DaemonClient {
   private handlers: DaemonClientHandlers;
   private reconnectTimer: number | null = null;
   private destroyed = false;
+  private revision?: number;
   private wantFrames = false;
 
   constructor(httpUrl: string, wsUrl: string, handlers: DaemonClientHandlers) {
@@ -77,15 +79,16 @@ export class DaemonClient {
     this.send({ type: "frames", enabled });
   }
 
-  startTask(text: string, source: "text" | "voice" = "text"): boolean {
-    return this.send({ type: "task", text, source });
+  startTask(text: string, source: "text" | "voice" = "text", utterance?: string): boolean {
+    return this.send({ type: "task", text, source, utterance, revision: this.revision });
   }
 
   sendGuidance(text: string): boolean {
-    return this.send({ type: "message", text });
+    return this.send({ type: "message", text, revision: this.revision });
   }
 
   stop(reason = "user"): void {
+    this.handlers.onOverlay({ kind: "clear" });
     this.send({ type: "stop", reason });
   }
 
@@ -93,8 +96,8 @@ export class DaemonClient {
     this.send({ type: "resume" });
   }
 
-  resolveConfirmation(approved: boolean, requestId: string): boolean {
-    return this.send({ type: "confirm", approved, request_id: requestId });
+  resolveConfirmation(approved: boolean, requestId: string, hudClick = false): boolean {
+    return this.send({ type: "confirm", approved, request_id: requestId, ...(hudClick && { hud_click: true }) });
   }
 
   setRecording(enabled: boolean): void {
@@ -105,26 +108,35 @@ export class DaemonClient {
     this.send({ type: "clear_annotations" });
   }
 
-  setVoiceState(state: "idle" | "listening" | "speaking"): void {
-    this.send({ type: "voice_state", state });
+  setVoiceState(state: "idle" | "listening" | "speaking", utterance?: string): void {
+    this.send({ type: "voice_state", state, utterance, revision: this.revision });
   }
 
-  sendAudioChunk(pcm16: ArrayBuffer): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(pcm16);
+  sendAudioChunk(pcm16: ArrayBuffer): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount + pcm16.byteLength > 32000) {
+      return false;
     }
+    ws.send(pcm16);
+    return true;
   }
 
   endAudio(): void {
-    this.send({ type: "audio_end" });
+    this.send({ type: "audio_end", revision: this.revision });
   }
 
-  openStreamingAudio(handlers: StreamingAudioHandlers): StreamingAudioHandle {
-    const audioWsUrl = this.wsUrl.replace(/\/ws(\?.*)?$/, "/ws/audio$1");
+  interruptForSpeech(): void {
+    this.send({ type: "speech_interrupt", revision: this.revision });
+  }
+
+  openStreamingAudio(handlers: StreamingAudioHandlers, revision?: number): StreamingAudioHandle {
+    const audioWsUrl = new URL(this.wsUrl.replace(/\/ws(\?.*)?$/, "/ws/audio$1"));
+    if (revision !== undefined) audioWsUrl.searchParams.set("revision", String(revision));
     const ws = new WebSocket(audioWsUrl);
     ws.binaryType = "arraybuffer";
     let settled = false;
     let ready = false;
+    let flushed: ((ok: boolean) => void) | undefined;
 
     const failTimer = window.setTimeout(() => {
       if (!settled) {
@@ -136,7 +148,7 @@ export class DaemonClient {
         }
         handlers.onUnavailable?.("streaming_timeout");
       }
-    }, 2500);
+    }, 8000);
 
     ws.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
@@ -148,16 +160,33 @@ export class DaemonClient {
       }
       const mtype = String(msg.type || "");
       if (mtype === "ready") {
+        if (settled) return;
         window.clearTimeout(failTimer);
         settled = true;
+        if (msg.sample_rate !== undefined && msg.sample_rate !== 16000) {
+          ws.close();
+          handlers.onUnavailable?.("incompatible_sample_rate");
+          return;
+        }
         ready = true;
         handlers.onReady?.(String(msg.backend || "sherpa-onnx"));
       } else if (mtype === "unavailable" || mtype === "error") {
         window.clearTimeout(failTimer);
         if (!settled) {
           settled = true;
-          handlers.onUnavailable?.(String(msg.error || msg.reason || "unavailable"));
+          handlers.onUnavailable?.(
+            String(msg.error || msg.reason || "unavailable"),
+            mtype === "unavailable" && typeof msg.backend === "string" ? msg.backend : undefined,
+          );
+        } else if (ready) {
+          ready = false;
+          ws.close();
+          handlers.onClose?.();
         }
+      } else if (!ready) {
+        return; // A failed probe must not deliver a second command via late ASR events.
+      } else if (mtype === "flushed") {
+        flushed?.(true);
       } else if (mtype === "vad") {
         handlers.onVad?.(Boolean(msg.speaking));
       } else if (mtype === "partial") {
@@ -176,11 +205,13 @@ export class DaemonClient {
     };
 
     ws.onclose = () => {
+      flushed?.(false);
       window.clearTimeout(failTimer);
       if (!settled) {
         settled = true;
         handlers.onUnavailable?.("ws_closed");
       } else if (ready) {
+        ready = false;
         handlers.onClose?.();
       }
     };
@@ -188,6 +219,12 @@ export class DaemonClient {
     return {
       sendPcm: (pcm16: ArrayBuffer) => {
         if (ready && ws.readyState === WebSocket.OPEN) {
+          if (ws.bufferedAmount + pcm16.byteLength > 32000) {
+            ws.close();
+            ready = false;
+            handlers.onClose?.();
+            return;
+          }
           ws.send(pcm16);
         }
       },
@@ -196,10 +233,17 @@ export class DaemonClient {
           ws.send(JSON.stringify({ type: "mode", active: Boolean(active) }));
         }
       },
-      flush: () => {
-        if (ready && ws.readyState === WebSocket.OPEN) {
+      flush: async () => {
+        if (!ready || ws.readyState !== WebSocket.OPEN || flushed) return false;
+        return new Promise<boolean>((resolve) => {
+          const timer = window.setTimeout(() => flushed?.(false), 2500);
+          flushed = ok => {
+            window.clearTimeout(timer);
+            flushed = undefined;
+            resolve(ok);
+          };
           ws.send(JSON.stringify({ type: "flush" }));
-        }
+        });
       },
       reset: () => {
         if (ready && ws.readyState === WebSocket.OPEN) {
@@ -207,6 +251,7 @@ export class DaemonClient {
         }
       },
       close: () => {
+        flushed?.(false);
         window.clearTimeout(failTimer);
         settled = true;
         ready = false;
@@ -245,16 +290,18 @@ export class DaemonClient {
 
   async transcribeAudio(
     wavBlob: Blob,
-    opts?: { language?: string; model?: string },
+    opts?: { language?: string; model?: string; revision?: number; signal?: AbortSignal },
   ): Promise<TranscribeResult> {
     const qs = new URLSearchParams();
     if (opts?.language) qs.set("language", opts.language);
     if (opts?.model) qs.set("model", opts.model);
+    if (opts?.revision !== undefined) qs.set("revision", String(opts.revision));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const res = await fetch(`${this.httpUrl}/api/audio/transcribe${suffix}`, {
       method: "POST",
       headers: { "Content-Type": wavBlob.type || "audio/wav" },
       body: wavBlob,
+      signal: opts?.signal,
     });
     const data = (await res.json().catch(() => ({
       ok: false,
@@ -264,6 +311,16 @@ export class DaemonClient {
       error: res.statusText || "Transcription failed",
     }))) as TranscribeResult;
     return data;
+  }
+
+  async startVoiceClip(wav: Blob, revision: number, signal?: AbortSignal): Promise<void> {
+    const res = await fetch(`${this.httpUrl}/api/session/start?revision=${revision}`, {
+      method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav, signal,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `无法提交语音（HTTP ${res.status}）`);
+    }
   }
 
   async fetchSettings(): Promise<ClientSettings> {
@@ -296,6 +353,7 @@ export class DaemonClient {
 
     ws.onclose = () => {
       if (this.ws !== ws) return;
+      this.handlers.onOverlay({ kind: "clear" });
       this.handlers.onConnectionChange(false);
       if (!this.destroyed) {
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), 1400);
@@ -323,6 +381,7 @@ export class DaemonClient {
     if (mtype === "snapshot") {
       const data = msg.data as { status: DaemonStatus; settings: ClientSettings };
       if (data?.status && data?.settings) {
+        this.revision = data.settings.connection_revision;
         this.handlers.onSnapshot(data.status, data.settings);
         this.handlers.onConfirmRequest(data.status.confirmation || null);
         this.handlers.onOverlay({
@@ -334,7 +393,13 @@ export class DaemonClient {
       }
       return;
     }
+    if (mtype === "voice_state") {
+      const state = msg.data as { state?: string; client?: boolean };
+      if (state?.state === "stopped" && state.client === false) this.handlers.onVoiceStopped?.();
+      return;
+    }
     if (mtype === "settings") {
+      this.revision = (msg.data as ClientSettings).connection_revision;
       this.handlers.onSettings(msg.data as ClientSettings);
       return;
     }
@@ -368,8 +433,13 @@ export class DaemonClient {
       if (typeof data.session_id === "string") patch.session_id = data.session_id;
       if (typeof data.task === "string") patch.task = data.task;
       this.handlers.onStatusPatch(patch);
+      // Guide can finish only milliseconds after an annotation. Preserve its
+      // lifetime across successful completion and periodic idle snapshots.
       if (st === "idle") {
         this.handlers.onConfirmRequest(null);
+        if (data.status && data.status !== "done") this.handlers.onOverlay({ kind: "clear" });
+      } else if (st === "running" && patch.session_id && patch.task) {
+        this.handlers.onOverlay({ kind: "clear" });
       }
       this.handlers.onOverlay({ kind: "state", state: st });
       return;
@@ -377,6 +447,48 @@ export class DaemonClient {
 
     if (etype === "gateway_session") {
       this.handlers.onStatusPatch({ route: String(data.route || "") || null });
+      return;
+    }
+
+    if (etype === "grounding" && data.source === "windows_uia") {
+      this.handlers.onTimeline({
+        id: `uia-${now}`, kind: "message", ts: now,
+        text: `Windows ${data.surface === "taskbar" ? "任务栏" : "控件"}定位 · ${data.role}  (${data.original}) → (${data.refined})`,
+      });
+      return;
+    }
+
+    if (etype === "key_progress") {
+      this.handlers.onTimeline({
+        id: `direction-${now}-${data.sent}`, kind: "message", ts: now,
+        text: `方向键已发送 ${data.sent}/${data.total} · ${data.key}`,
+      });
+      return;
+    }
+
+    if (etype === "reobserve" && (data.reason === "invalid_envelope" || data.reason === "direction_conflict")) {
+      this.handlers.onTimeline({
+        id: "retry-" + now, kind: "message", ts: now,
+        text: data.reason === "invalid_envelope"
+          ? "模型没有返回单个有效动作，已丢弃本次回复并重新观察。"
+          : "模型建议与指令不符，已拦截并重新观察。",
+      });
+      return;
+    }
+
+    if (etype === "reobserve" && data.reason === "search_conflict") {
+      this.handlers.onTimeline({
+        id: "search-" + now, kind: "message", ts: now,
+        text: "已拦截不确定的搜索操作，正在重新查看搜索框。",
+      });
+      return;
+    }
+
+    if (etype === "entry_verification" && data.status === "unknown") {
+      this.handlers.onTimeline({
+        id: "entry-" + now, kind: "message", ts: now,
+        text: "已发送输入，编辑器未提供足够信息核对文字。请检查文档。",
+      });
       return;
     }
 
@@ -471,7 +583,10 @@ export class DaemonClient {
     }
 
     if (etype === "done") {
-      const text = String(data.text || "Task complete.");
+      const result = String(data.text || "任务已结束。");
+      const text = data.reason === "entry_checked" && data.text_verification === "matched"
+        ? "已在光标处核对输入文字，请确认目标文档。"
+        : data.verification === "unknown" && data.reason !== "preview_only" ? "结果待核对 · " + result : result;
       this.handlers.onTimeline({
         id: `done-${now}-${Math.random()}`,
         kind: "done",
@@ -483,10 +598,23 @@ export class DaemonClient {
     }
 
     if (etype === "error") {
+      const code = String(data.code || "");
+      let protection = "";
+      if (code === "protected_document") {
+        protection = "请先切走 OpenSkydive 配置文件，再重试。";
+      } else if (code === "protected_screen") {
+        switch (data.reason) {
+          case "client_window": protection = "请收起 OpenSkydive 窗口，切到目标窗口后重试。"; break;
+          case "client_caption": protection = "请切出 OpenSkydive 控制台或设置页，再重试。"; break;
+          default: protection = "前台窗口受保护，请切到目标窗口后重试。";
+        }
+      }
+      this.handlers.onOverlay({ kind: "clear" });
       this.handlers.onTimeline({
         id: `e-${now}-${Math.random()}`,
         kind: "error",
-        text: String(data.message || "Error"),
+        code,
+        text: protection || String(data.message || "Error"),
         detail: String(data.hint || ""),
         ts: now,
       });

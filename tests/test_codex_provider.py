@@ -122,9 +122,9 @@ def test_codex_private_stdio_uses_images_in_memory_and_sends_only_final_answer(m
 
     asyncio.run(run())
     assert cli.waited and not cli.cwd.exists()
-    assert cli.args[1:3] == ("app-server", "--stdio")
+    assert cli.args[1:4] == ("app-server", "--listen", "stdio://")
     assert "OPENAI_API_KEY" not in cli.env and not any("2048" in s for s in cli.args)
-    assert "computer_use" in cli.args and "shell_tool" in cli.args
+    assert "features.computer_use=false" in cli.args and "features.shell_tool=false" in cli.args
     thread, = cli.params("thread/start")
     assert thread["ephemeral"] and thread["sandbox"] == "read-only"
     assert thread["environments"] == [] and thread["approvalPolicy"] == "never"
@@ -223,6 +223,32 @@ def test_unphased_answer_cannot_act_before_turn_success(cli):
     asyncio.run(run())
 
 
+def test_codex_restarts_on_correction_and_enforces_review_only(cli):
+    async def run():
+        provider = codex.CodexProvider()
+        ctx = _ctx()
+        ctx.metadata["review_only"] = True
+        click = cli.answer
+        cli.answer = '{"steps":[{"type":"done","text":"Checked"}]}'
+        try:
+            assert (await provider.plan(ctx)).action.type == "done"
+            ctx.corrections.append("Check the new screen.")
+            cli.answer = click
+            with pytest.raises(ProviderError, match="single allowed action"):
+                await provider.plan(ctx)
+        finally:
+            await provider.aclose()
+
+    asyncio.run(run())
+    assert len(cli.params("thread/start")) == len(cli.params("thread/unsubscribe")) == 2
+    second = cli.params("turn/start")[1]
+    assert "Check the new screen." in second["input"][-1]["text"]
+    steps = second["outputSchema"]["properties"]["steps"]
+    assert steps["minItems"] == steps["maxItems"] == 1
+    variant, = steps["items"]["anyOf"]
+    assert variant["properties"]["type"]["enum"] == ["ask", "done"]
+
+
 def test_codex_bounds_thread_history_and_refreshes_on_instruction_change(cli):
     async def run():
         provider = codex.CodexProvider()
@@ -243,7 +269,7 @@ def test_codex_bounds_thread_history_and_refreshes_on_instruction_change(cli):
     assert [len(t["input"]) for t in cli.params("turn/start")] == [3] + [2] * 11 + [3, 3]
 
 
-@pytest.mark.parametrize("failure", ["conflict", "retry", "interrupted", "disconnect"])
+@pytest.mark.parametrize("failure", ["conflict", "retry", "interrupted", "duplicate", "disconnect"])
 def test_partial_plan_is_never_replayed_or_marked_done_on_failure(cli, failure):
     cli.stall = "output"
 
@@ -256,19 +282,24 @@ def test_partial_plan_is_never_replayed_or_marked_done_on_failure(cli, failure):
         prefix = '{"steps":[{"type":"key","keys":"ctrl+l"}'
         cli.event("item/started", item=item)
         cli.event("item/agentMessage/delta", itemId="f", delta=prefix)
-        assert json.loads(await first)["action"]["keys"] == "ctrl+l"
+        await asyncio.sleep(0)
+        assert not first.done()
         if failure == "conflict":
             cli.event("item/completed", item={**item, "text": cli.answer})
         elif failure == "retry":
             cli.event("error", willRetry=True)
         elif failure == "interrupted":
-            text = prefix + ',{"type":"done","text":"finished"}]}'
+            text = prefix + "]}"
             cli.event("item/completed", item={**item, "text": text})
             cli.event("turn/completed", turn={"status": "interrupted", "id": "a"})
+        elif failure == "duplicate":
+            cli.event("item/completed", item={**item, "text": prefix + "]}"})
+            cli.stdout.feed_data(b'{"method":"turn/completed","params":{"threadId":"old","threadId":"t",'
+                                 b'"turnId":"a","turn":{"status":"completed","id":"a"}}}\n')
         else:
             cli.stdout.feed_eof()
         with pytest.raises(ProviderError):
-            await anext(stream)
+            await first
         await provider.aclose()
 
     asyncio.run(run())

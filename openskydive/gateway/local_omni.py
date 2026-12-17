@@ -6,7 +6,7 @@ VRAM in 4-bit) with a trained OpenSkydive LoRA adapter:
 
 * ``rui232/openskydive-omni-3b-lora-v2`` (JSON output, default)
 * ``rui232/openskydive-omni-3b-compact-lora`` (Compact DSL output, ``compact=True``)
-* Merged ``v4-1080`` Thinker exports (single-frame compact DSL, prefix KV)
+* ``v4-1080`` exports (merged Compact policy, one current frame, prefix KV)
 
 Key inference-layer capabilities:
 * **Shared System Prefix KV Cache**: System prompt KV is prefilled once at load
@@ -37,22 +37,24 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 import hashlib
 import io
-import json
 import logging
 import os
 from pathlib import Path
 import sys
 import threading
 import time
+from types import EllipsisType
 from typing import Any, AsyncIterator, Callable
 
 from PIL import Image
 
 from ..actions import ActionError, ParsedPlan, parse_plans
 from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
+from ..omni_export import COMPACT_V2_ADAPTER, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, export_metadata
 from ..omni_images import configure_image_pixels
 from ..protocol import (
     COORDINATE_SPACE,
+    INVALID_ACTION,
     MODEL_UNAVAILABLE,
     TERMINAL_ACTION_TYPES,
     FramePacket,
@@ -67,12 +69,14 @@ from .adapters import (
     SessionConfig,
     TurnRequest,
 )
+from .omni_decode import DecodeGraph
+from .omni_live import LiveOmniInput, MediaPrefix
+from .omni_speech import SpeechFeatures, encode_speech, window_frames
 
 logger = logging.getLogger("openskydive.gateway.local_omni")
 
 DEFAULT_OMNI_BASE_MODEL = "Qwen/Qwen2.5-Omni-3B"
 DEFAULT_OMNI_ADAPTER = "rui232/openskydive-omni-3b-lora-v2"
-V4_OMNI_ADAPTER = "rui232/openskydive-omni-3b-v4-1080-lora"
 VALID_KV_MODES = ("auto", "stateful", "prefix", "stateless")
 
 
@@ -153,18 +157,13 @@ def _apply_hybrid_swa(config: Any, window: int, global_every: int = 6) -> dict[s
 
 def _load_peft_adapter(model: Any, adapter_id: str, *, strict: bool = False) -> Any:
     """Load a PEFT LoRA adapter with automatic Qwen2.5-Omni key-layout alignment."""
-    from peft import (
-        PeftConfig,
-        PeftModel,
-        get_peft_model,
-        get_peft_model_state_dict,
-        set_peft_model_state_dict,
-    )
+    from .lora import load_checked_lora
 
     adapter_dir = Path(adapter_id)
     weights_path: Path | None = None
+    filenames = ("adapter_model.safetensors",) if strict else ("adapter_model.safetensors", "adapter_model.bin")
     if adapter_dir.is_dir():
-        for fname in ("adapter_model.safetensors", "adapter_model.bin"):
+        for fname in filenames:
             cand = adapter_dir / fname
             if cand.exists():
                 weights_path = cand
@@ -173,7 +172,7 @@ def _load_peft_adapter(model: Any, adapter_id: str, *, strict: bool = False) -> 
         try:
             from huggingface_hub import hf_hub_download
 
-            for fname in ("adapter_model.safetensors", "adapter_model.bin"):
+            for fname in filenames:
                 try:
                     weights_path = Path(hf_hub_download(repo_id=adapter_id, filename=fname))
                     break
@@ -183,52 +182,30 @@ def _load_peft_adapter(model: Any, adapter_id: str, *, strict: bool = False) -> 
             weights_path = None
 
     if strict and (weights_path is None or weights_path.suffix != ".safetensors"):
-        raise ValueError(f"Expected safetensors for {adapter_id}")
+        raise ValueError("The v4 adapter requires safetensors")
     if weights_path is None:
-        return PeftModel.from_pretrained(model, adapter_id)
+        raise ValueError("Cannot load the requested Omni LoRA weights")
+    return load_checked_lora(model, adapter_id, weights_path, align=_remap_omni_lora_state_dict)
 
-    peft_config = PeftConfig.from_pretrained(adapter_id)
-    peft_model = get_peft_model(model, peft_config)
-    expected_keys = set(get_peft_model_state_dict(peft_model).keys())
 
-    if weights_path.suffix == ".safetensors":
-        from safetensors.torch import load_file
+def _merge_decoder(model: Any, torch: Any) -> None:
+    """Fold LoRA only into unquantized language layers. Keep both NF4 towers intact."""
+    from peft.tuners.lora import LoraLayer
 
-        state_dict = load_file(str(weights_path))
-    else:
-        import torch
-
-        state_dict = torch.load(str(weights_path), map_location="cpu", weights_only=True)
-
-    remapped_sd, remapped_count = _remap_omni_lora_state_dict(state_dict, expected_keys)
-    if strict and (not expected_keys or set(remapped_sd) != expected_keys):
-        raise ValueError(
-            f"LoRA tensor mismatch for {adapter_id}: "
-            f"{len(expected_keys - remapped_sd.keys())} missing, "
-            f"{len(remapped_sd.keys() - expected_keys)} unexpected"
-        )
-    res = set_peft_model_state_dict(peft_model, remapped_sd)
-    missing_lora = [k for k in getattr(res, "missing_keys", []) if "lora_" in k]
-    unexpected = list(getattr(res, "unexpected_keys", []))
-    if strict and (missing_lora or unexpected):
-        raise ValueError(f"Incomplete PEFT load for {adapter_id}: {len(missing_lora)} missing, {len(unexpected)} unexpected")
-    matched = len(expected_keys) - len(missing_lora)
-    logger.info(
-        "Loaded LoRA adapter %s (%d/%d adapter tensors matched, remapped=%d, unexpected=%d)",
-        adapter_id,
-        matched,
-        len(expected_keys),
-        remapped_count,
-        len(unexpected),
-    )
-    if missing_lora:
-        logger.warning(
-            "LoRA adapter %s had %d missing keys (sample: %s)",
-            adapter_id,
-            len(missing_lora),
-            missing_lora[:3],
-        )
-    return peft_model
+    base = model.get_base_model().model
+    language = getattr(base, "language_model", base)
+    count = 0
+    for name, layer in list(language.layers.named_modules()):
+        if isinstance(layer, LoraLayer):
+            weight = layer.get_base_layer()
+            if type(weight) is not torch.nn.Linear:
+                raise ValueError("The requested full precision decoder was quantized")
+            layer.merge()
+            language.layers.set_submodule(name, weight)
+            count += 1
+    if not count:
+        raise ValueError("No language adapters found for the requested decoder")
+    logger.info("Merged %d language projections. Vision and speech keep their NF4 weights.", count)
 
 
 def _clone_dynamic_cache(cache: Any) -> Any:
@@ -344,6 +321,7 @@ class _SessionKVState:
     # SHA-256(jpeg_bytes) -> (pooler_tensor, image_grid_thw_tensor)
     vision_cache: OrderedDict[str, tuple[Any, Any]] = field(default_factory=OrderedDict)
     max_vision_entries: int = 6
+    live: LiveOmniInput | None = None
 
     def cache_vision(self, key: str, pooler_tensor: Any, grid_thw: Any) -> None:
         self.vision_cache[key] = (pooler_tensor, grid_thw)
@@ -380,19 +358,24 @@ class _LocalOmniRuntime:
         load_in_4bit: bool = True,
         dtype_name: str = "bf16",
         device: str = "cuda",
-        image_max_pixels: int = 2359296,
+        image_max_pixels: int = 262144,
         max_new_tokens: int = 160,
         compact: bool = False,
         kv_mode: str = "auto",
         max_kv_turns: int = 4,
-        max_kv_tokens: int = 8192,
+        max_kv_tokens: int = 4096,
         swa_window: int = 0,
         swa_global_every: int = 6,
+        wide_decoder: bool = False,
     ) -> None:
         self.model_id = resolve_local_omni_path(model_id)
         cleaned_adapter = (adapter_id or "").strip()
+        self.strict_adapter = Path(cleaned_adapter).name == Path(V4_OMNI_ADAPTER).name
         self.adapter_id = resolve_local_omni_path(cleaned_adapter) if cleaned_adapter else None
         self.load_in_4bit = bool(load_in_4bit)
+        self.wide_decoder = wide_decoder
+        self._decode_graph: DecodeGraph | None = None
+        self._audio_window = 0
         self.dtype_name = dtype_name
         self.device_name = device
         self.image_max_pixels = int(image_max_pixels)
@@ -415,6 +398,7 @@ class _LocalOmniRuntime:
         self._processor: Any = None
         self._model: Any = None
         self._base_model: Any = None
+        self._prefix_language: Any = None
         self._torch: Any = None
         self._dtype: Any = None
         self._device: Any = None
@@ -485,6 +469,7 @@ class _LocalOmniRuntime:
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_use_double_quant=True,
                     bnb_4bit_compute_dtype=dtype,
+                    llm_int8_skip_modules=["model.layers", "language_model.layers", "lm_head"] if self.wide_decoder else None,
                 )
                 model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
                     self.model_id,
@@ -501,12 +486,15 @@ class _LocalOmniRuntime:
                     config=model_config,
                     dtype=dtype,
                     attn_implementation="sdpa",
+                    device_map={"": 0} if use_cuda and self.wide_decoder else None,
                     low_cpu_mem_usage=True,
                 )
 
             if self.adapter_id:
-                model = _load_peft_adapter(model, self.adapter_id)
-                # In bf16/fp16, merging LoRA into base weights is lossless and removes all PEFT hook overhead.
+                model = _load_peft_adapter(model, self.adapter_id, strict=self.strict_adapter)
+                if self.wide_decoder and self.load_in_4bit and use_cuda:
+                    _merge_decoder(model, torch)
+                # Merge the BF16/FP16 stack once to avoid per-token PEFT overhead.
                 # In 4-bit NF4, keep LoRA unmerged to avoid 4-bit re-quantization coordinate rounding error.
                 if not self.load_in_4bit and hasattr(model, "merge_and_unload"):
                     model = model.merge_and_unload()
@@ -523,8 +511,19 @@ class _LocalOmniRuntime:
             self._processor = processor
             self._model = model
             self._base_model = model if hasattr(model, "get_rope_index") else model.get_base_model()
+            thinker = model.get_base_model() if hasattr(model, "get_base_model") else model
+            language = getattr(thinker, "model", None)
+            if type(language).__name__ == "Qwen2_5OmniThinkerTextModel":
+                self._prefix_language = language
             self._dtype = dtype
             self._device = device
+            if self.kv_mode == "prefix" and not self.swa_window:
+                self._audio_window = window_frames(self._base_model, torch)
+                if self.wide_decoder and use_cuda:
+                    from .omni_vision import batch_windows
+
+                    if batch_windows(torch, thinker):
+                        logger.info("Checking batched local attention on the first frame of each layout")
             self._image_token = str(getattr(processor, "image_token", "<|IMAGE|>"))
             self._audio_token = str(getattr(processor, "audio_token", "<|AUDIO|>"))
 
@@ -538,6 +537,8 @@ class _LocalOmniRuntime:
 
             if self.kv_mode in {"stateful", "prefix"}:
                 self._precompute_system_prefix_kv()
+                if self.wide_decoder and use_cuda and not self.swa_window:
+                    self._prepare_decode_graph()
 
             self._loaded = True
 
@@ -550,6 +551,20 @@ class _LocalOmniRuntime:
                 self._system_prefix_len,
                 vram_gb,
             )
+
+    def _prepare_decode_graph(self) -> None:
+        torch = self._torch
+        try:
+            with torch.no_grad():
+                base = self._model.get_base_model() if hasattr(self._model, "get_base_model") else self._model
+                slots = 4096 if self.image_max_pixels >= 1920 * 1080 else 2048
+                graph = DecodeGraph(torch, base, self._system_prefix_kv, capacity=slots)
+                graph.verify(torch, self._model, _clone_dynamic_cache(self._system_prefix_kv),
+                             self._close_turn_ids[:, :1])
+                self._decode_graph = graph
+                logger.info("Verified the live CUDA decoder (%d slots)", graph.capacity)
+        except Exception as exc:
+            logger.warning("CUDA graph unavailable (%s). Using eager decode with the same weights.", exc)
 
     def _precompute_system_prefix_kv(self) -> None:
         """Prefill the immutable system prompt once and cache its KV tensors on GPU."""
@@ -684,7 +699,8 @@ class _LocalOmniRuntime:
         if is_incremental:
             if has_audio:
                 user_lines.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
-            user_lines.append(f"Task: {task}")
+            if task.strip():
+                user_lines.append(f"Task: {task}")
             if history_lines:
                 user_lines.append(f"Previous step result: {history_lines[-1]}")
             if user_messages:
@@ -697,7 +713,8 @@ class _LocalOmniRuntime:
                 )
             if has_audio:
                 user_lines.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
-            user_lines.append(f"Task: {task}")
+            if task.strip():
+                user_lines.append(f"Task: {task}")
             user_lines.append(f"Screen size: {sw}x{sh} pixels.")
             if instructions.strip():
                 user_lines.append(f"Custom instructions: {instructions.strip()}")
@@ -713,10 +730,16 @@ class _LocalOmniRuntime:
         else:
             user_lines.append("What is the next action? Reply with the JSON object only.")
 
+        return self._media_prefix(num_images, has_audio) + "\n".join(user_lines) + "<|im_end|>\n<|im_start|>assistant\n"
+
+    def _speech_tokens(self) -> str:
+        return f"<|audio_bos|>{self._audio_token}<|audio_eos|>"
+
+    def _media_prefix(self, num_images: int, has_audio: bool) -> str:
         media_prefix = "".join(f"<|vision_bos|>{self._image_token}<|vision_eos|>" for _ in range(num_images))
         if has_audio:
-            media_prefix += f"<|audio_bos|>{self._audio_token}<|audio_eos|>"
-        return f"<|im_start|>user\n{media_prefix}" + "\n".join(user_lines) + "<|im_end|>\n<|im_start|>assistant\n"
+            media_prefix += self._speech_tokens()
+        return f"<|im_start|>user\n{media_prefix}"
 
     def _decode_incremental(
         self,
@@ -727,8 +750,10 @@ class _LocalOmniRuntime:
         max_new: int,
         cancel_event: threading.Event | None,
         on_line: Callable[[str], None] | None,
+        live: LiveOmniInput | None = None,
+        graph: DecodeGraph | None = None,
     ) -> tuple[str, int, int]:
-        """Greedy token decode directly on a live DynamicCache with sub-50ms cancel & line streaming."""
+        """Greedy decoding with cancellation and optional line streaming between tokens."""
         torch = self._torch
         tok = self._processor.tokenizer
         stop_strings = ("\nHuman:", "\nUser:", "\nAssistant:", "\n\n") if self.compact else ()
@@ -738,10 +763,13 @@ class _LocalOmniRuntime:
         cur_pos = int(start_pos)
         decoded_text = ""
         emitted_lines = 0
+        hit_stop = False
 
         for _ in range(max_new):
             if cancel_event is not None and cancel_event.is_set():
                 raise TurnCancelledError()
+            if live:
+                live.between_tokens()
             tid = int(next_tok.item())
             if tid in self._stop_ids:
                 break
@@ -749,7 +777,6 @@ class _LocalOmniRuntime:
 
             # Decode incrementally to check early-stop conditions and emit complete compact lines.
             decoded_text = tok.decode(gen_ids, skip_special_tokens=True)
-            hit_stop = False
             if self.compact:
                 for ss in stop_strings:
                     idx = decoded_text.find(ss)
@@ -770,7 +797,16 @@ class _LocalOmniRuntime:
                 if _is_balanced_json_object(decoded_text):
                     hit_stop = True
 
-            # Always commit the accepted token into kv so assistant history stays exact.
+            # Live responses are discarded after this proposal. Only stateful
+            # eager decoding needs a final token committed for the next turn.
+            if live and hit_stop:
+                break
+            if graph is not None:
+                next_tok = graph.step(next_tok)
+                cur_pos += 1
+                continue
+
+            # Commit the accepted token into kv so assistant history stays exact.
             cur_attn = torch.ones((1, int(kv.get_seq_length()) + 1), dtype=torch.long, device=self._device)
             tok_pos = torch.full((3, 1, 1), cur_pos, dtype=torch.long, device=self._device)
             with torch.no_grad():
@@ -789,15 +825,18 @@ class _LocalOmniRuntime:
         if cancel_event is not None and cancel_event.is_set():
             raise TurnCancelledError()
 
-        final_text = decoded_text.strip()
-        if self.compact and on_line is not None and final_text:
-            all_lines = [ln.strip() for ln in final_text.splitlines() if ln.strip()]
-            # Emit any trailing line that wasn't followed by a newline.
-            while emitted_lines < len(all_lines):
-                on_line(all_lines[emitted_lines])
-                emitted_lines += 1
+        if self.compact:
+            # A syntactically valid prefix can still be part of a number or a
+            # longer entry. The final forward pass already predicted the next ID.
+            if (len(gen_ids) == max_new and not hit_stop and decoded_text.rpartition("\n")[2].strip()
+                    and int(next_tok.item()) not in self._stop_ids):
+                raise ActionError("Local Omni truncated a command at the token limit")
+            if on_line is not None:
+                for line in decoded_text.split("\n")[emitted_lines:]:
+                    if line.strip():
+                        on_line(line.strip())
 
-        return final_text, len(gen_ids), cur_pos
+        return decoded_text.strip(), len(gen_ids), cur_pos
 
     def generate(
         self,
@@ -834,6 +873,11 @@ class _LocalOmniRuntime:
                 raise TurnCancelledError()
 
             t0 = time.perf_counter()
+            if session_state is not None and session_state.live is not None:
+                return self._generate_live(
+                    session_state, task, screen_size, curr_jpeg, prev_jpeg or b"", audio_pcm16 or b"", history_lines,
+                    user_messages, instructions, cancel_event, on_line, t0,
+                )
             if self.kv_mode == "stateless" or self._system_prefix_kv is None:
                 return self._generate_stateless(
                     task=task,
@@ -962,12 +1006,12 @@ class _LocalOmniRuntime:
                         )
                     session_state.pos_cursor = cur_pos + close_len
                     session_state.turns_in_kv += 1
-            except TurnCancelledError:
+            except (TurnCancelledError, ActionError):
                 if use_stateful and session_state is not None:
                     _rollback_dynamic_cache(kv, pre_turn_kv_len)
                     session_state.pos_cursor = pre_turn_pos
                     logger.info(
-                        "Cancelled turn rolled back KV cleanly to %d tok (pos=%d)",
+                        "Interrupted turn rolled back KV to %d tokens (pos=%d)",
                         pre_turn_kv_len,
                         pre_turn_pos,
                     )
@@ -988,6 +1032,154 @@ class _LocalOmniRuntime:
                 latency_ms,
             )
             return text, delta_len, out_tok, latency_ms
+
+    def prefetch_vision(self, state: _SessionKVState, jpeg: bytes) -> bool:
+        """Keep vision moving during decode without re-encoding an unchanged utterance."""
+        with self._torch.no_grad():
+            inp, _ = self._prepare_multimodal(self._media_prefix(1, False), [jpeg], None, state)
+            if "inputs_embeds" not in inp:
+                return False
+            if self._device.type == "cuda":
+                self._torch.cuda.current_stream(self._device).synchronize()
+            return True
+
+    def _forward_prefix(self, inp: dict[str, Any], pos: Any, base: MediaPrefix,
+                        *, crop: int | None = None, private: bool = False) -> MediaPrefix:
+        """Commit one complete media segment without mutating its reusable KV."""
+        torch = self._torch
+        ids = inp["input_ids"]
+        length = ids.shape[1]
+        kv = base.cache if private else _clone_dynamic_cache(base.cache)
+        if crop is not None:
+            remove = int(kv.get_seq_length()) - crop
+            if remove <= 0:
+                raise ValueError("Expected a provisional audio tail")
+            # Both legacy and current DynamicCache accept negative deltas.
+            kv.crop(-remove)
+            if int(kv.get_seq_length()) != crop:
+                raise ValueError("Unexpected audio cache boundary")
+        total = int(kv.get_seq_length()) + length
+        attention = torch.ones((1, total), dtype=torch.long, device=self._device)
+        media = self._media_inputs(inp)
+        if (self._prefix_language is not None and "inputs_embeds" in media
+                and "pixel_values" not in media and "input_features" not in media):
+            # The towers already filled the placeholders. Only KV is consumed
+            # here, so avoid allocating a vocabulary tensor for every patch.
+            self._prefix_language(inputs_embeds=media["inputs_embeds"], position_ids=pos,
+                                  attention_mask=attention, past_key_values=kv, use_cache=True, return_dict=True)
+        else:
+            self._model(input_ids=ids, position_ids=pos, attention_mask=attention, past_key_values=kv,
+                        use_cache=True, **media)
+        # .item() synchronizes the forward before reporting device progress.
+        cursor = int(pos.max().item()) + 1
+        if int(kv.get_seq_length()) != total:
+            raise ValueError("Omni did not commit the expected prefix")
+        return MediaPrefix(kv, cursor, base.tokens + length)
+
+    def _prepare_speech(self, pcm: bytes, prior: SpeechFeatures | None) -> tuple[SpeechFeatures, int]:
+        """Only the audio tower output is independent of the current image."""
+        import numpy as np
+
+        audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        enc = self._processor(text=[self._speech_tokens()], audio=[audio], return_tensors="pt")
+        if enc.get("feature_attention_mask") is None or enc.get("input_features") is None:
+            raise ValueError("Omni processor omitted the audio features")
+        return encode_speech(self._base_model, self._torch, self._to_device(enc), self._audio_window, prior)
+
+    def prefill_media(
+        self, state: _SessionKVState, jpeg: bytes, pcm: bytes, previous: bytes = b"",
+        *, visual: MediaPrefix | None = None, speech: SpeechFeatures | None = None,
+        prior: MediaPrefix | None = None,
+    ) -> MediaPrefix:
+        """Reuse verified audio windows, with language KV tied to the same visual input."""
+        torch = self._torch
+        with torch.no_grad():
+            if visual is None:
+                images = [previous, jpeg] if previous else [jpeg]
+                inp, _ = self._prepare_multimodal(self._media_prefix(len(images), False), images, None, state)
+                pos, _ = self._base_model.get_rope_index(
+                    input_ids=inp["input_ids"], image_grid_thw=inp["image_grid_thw"],
+                    attention_mask=inp["attention_mask"],
+                )
+                base = MediaPrefix(self._system_prefix_kv, self._system_prefix_len, 0)
+                visual = self._forward_prefix(inp, pos + base.position, base)
+            if not pcm:
+                return visual
+
+            # Qwen2.5-Omni uses ordinary sequential positions on all three
+            # M-RoPE axes for standalone speech following the image EOS.
+            reused = 0
+            if speech is None:
+                speech, reused = self._prepare_speech(pcm, prior.speech if prior else None)
+            inputs = speech.inputs
+            base, crop, keep = visual, None, 0
+            if (reused and prior and prior.visual is visual and callable(getattr(prior.cache, "crop", None))):
+                # Keep BOS and the stable audio features. Discard the open
+                # window and old EOS in a private copy before appending.
+                keep = 1 + reused
+                crop = int(visual.cache.get_seq_length()) + keep
+                base = MediaPrefix(prior.cache, visual.position + keep, visual.tokens + keep)
+            # Keep language prefill shapes stable across packet schedules.
+            # After the first segment the working cache is already private.
+            full = base
+            start = keep
+            for end in (*speech.boundaries, inputs["input_ids"].shape[1]):
+                if end <= start:
+                    continue
+                part = {k: v[:, start:end] for k, v in inputs.items()} if speech.boundaries else inputs
+                pos = torch.arange(full.position, full.position + end - start, device=self._device)
+                full = self._forward_prefix(
+                    part, pos.view(1, 1, -1).expand(3, 1, -1), full,
+                    crop=crop if start == keep else None, private=start != keep,
+                )
+                start = end
+            full.visual = visual
+            full.encoder_tokens_reused = reused
+            full.decoder_tokens_reused = reused if crop is not None else 0
+            if "inputs_embeds" in inputs:
+                full.speech = speech
+            return full
+
+    def _generate_live(
+        self, state: _SessionKVState, task: str, screen_size: tuple[int, int], jpeg: bytes, previous: bytes, pcm: bytes,
+        history_lines: list[str], user_messages: list[str], instructions: str,
+        cancel: threading.Event | None, on_line: Callable[[str], None] | None, t0: float,
+    ) -> tuple[str, int, int, float]:
+        live = state.live
+        assert live is not None
+        images = 2 if previous else 1
+        media = live.bind(jpeg, pcm, previous)
+        if cancel and cancel.is_set():
+            raise TurnCancelledError()
+        prompt = self._build_turn_prompt(
+            is_incremental=False, task=task, screen_size=screen_size, num_images=images, has_audio=bool(pcm),
+            history_lines=history_lines, user_messages=user_messages, instructions=instructions,
+        )
+        suffix = prompt.removeprefix(self._media_prefix(images, bool(pcm)))
+        ids = self._processor.tokenizer(suffix, return_tensors="pt", add_special_tokens=False)["input_ids"]
+        ids = ids.to(self._device)
+        torch = self._torch
+        length = ids.shape[1]
+        with torch.no_grad():
+            kv = _clone_dynamic_cache(media.cache)
+            positions = torch.arange(media.position, media.position + length, device=self._device)
+            attention = torch.ones((1, int(kv.get_seq_length()) + length), device=self._device, dtype=torch.long)
+            out = self._model(input_ids=ids, position_ids=positions.view(1, 1, -1).expand(3, 1, -1),
+                              attention_mask=attention, past_key_values=kv, use_cache=True)
+            budget = 32 if self.compact else self.max_new_tokens
+            cursor = media.position + length
+            graph = self._decode_graph
+            try:
+                if graph is not None and not graph.restore(kv, cursor, budget):
+                    graph = None
+                text, tokens, _ = self._decode_incremental(
+                    logits=out.logits, kv=kv, start_pos=cursor, max_new=budget,
+                    cancel_event=cancel, on_line=on_line, live=live, graph=graph,
+                )
+            finally:
+                if graph is not None:
+                    graph.clear()
+        return text, media.tokens + length, tokens, (time.perf_counter() - t0) * 1000
 
     def _generate_stateless(
         self,
@@ -1057,6 +1249,14 @@ class _LocalOmniRuntime:
         return text, in_len, out_tok, latency_ms
 
 
+def _invalid_reply() -> AdapterEvent:
+    return AdapterEvent("error", {
+        "code": INVALID_ACTION,
+        "message": "Local Omni returned an invalid or incomplete action. Check the last step before retrying.",
+        "retryable": False,
+    })
+
+
 class _LocalOmniSession(AdapterSession):
     """Per-session stateful wrapper holding KV cache, vision cache, audio buffer, and cancel events."""
 
@@ -1065,6 +1265,10 @@ class _LocalOmniSession(AdapterSession):
         self.runtime = runtime
         self.single_frame = single_frame
         self._state = _SessionKVState()
+        if cfg.media:
+            if single_frame:
+                cfg.media.temporal = False
+            self._state.live = LiveOmniInput(cfg.media, runtime, self._state)
         self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._active_cancels: dict[str, threading.Event] = {}
         self._latest_frame: FramePacket | None = None
@@ -1074,6 +1278,16 @@ class _LocalOmniSession(AdapterSession):
 
     async def push_frame(self, frame: FramePacket) -> None:
         self._latest_frame = frame
+        if self._state.live:
+            self._state.live.offer(frame)
+
+    async def media_changed(self) -> None:
+        if self._state.live:
+            self._state.live.offer()
+
+    async def clear_goal(self) -> None:
+        if self._state.live:
+            self._state.live.clear_goal()
 
     async def push_audio(self, pcm16: bytes) -> None:
         if not pcm16:
@@ -1096,9 +1310,18 @@ class _LocalOmniSession(AdapterSession):
             hist_lines.append(f"{desc} -> {ok}: {item.get('detail', '')}")
 
         audio_snapshot: bytes | None = None
-        if self._audio_buf:
+        if self.cfg.media and self.cfg.media.complete:
+            audio_snapshot = bytes(self.cfg.media.pcm)
+        elif self._audio_buf:
             audio_snapshot = bytes(self._audio_buf)
-            self._audio_buf.clear()
+            if not self.cfg.requires_clip:
+                self._audio_buf.clear()
+        if self.cfg.requires_clip and (not audio_snapshot or len(audio_snapshot) < 3200):
+            self._active_cancels.pop(req.turn_id, None)
+            yield AdapterEvent("error", {
+                "code": MODEL_UNAVAILABLE, "message": "Missing or truncated audio clip.", "retryable": False,
+            })
+            return
 
         frame_w, frame_h = int(req.frame.width), int(req.frame.height)
         loop = asyncio.get_running_loop()
@@ -1113,10 +1336,8 @@ class _LocalOmniSession(AdapterSession):
                     task=self.cfg.task,
                     screen_size=(frame_w, frame_h),
                     curr_jpeg=req.frame.data,
-                    prev_jpeg=(
-                        req.prev_frame.data
-                        if not self.single_frame and req.include_prev and req.prev_frame is not None else None
-                    ),
+                    prev_jpeg=(req.prev_frame.data if not self.single_frame and req.include_prev
+                               and req.prev_frame is not None else None),
                     history_lines=hist_lines,
                     user_messages=list(req.user_messages),
                     instructions=self.cfg.instructions,
@@ -1131,6 +1352,9 @@ class _LocalOmniSession(AdapterSession):
             except Exception as exc:  # noqa: BLE001
                 loop.call_soon_threadsafe(line_queue.put_nowait, ("error", exc))
 
+        live = self._state.live
+        if live is not None:
+            live.begin_turn(req.turn_id, req.obs_seq)
         worker_fut = asyncio.to_thread(_worker)
         worker_task = asyncio.create_task(worker_fut)
 
@@ -1159,7 +1383,11 @@ class _LocalOmniSession(AdapterSession):
                         # Defer unparseable partial lines to final parse pass.
                         continue
                     for a in acts:
-                        norm_action = action_pixel_to_norm1000(a, frame_w, frame_h)
+                        try:
+                            norm_action = action_pixel_to_norm1000(a, frame_w, frame_h)
+                        except ProtocolError:
+                            yield _invalid_reply()
+                            return
                         yield AdapterEvent(
                             "action",
                             {"action": norm_action, "thought": pending_thought, "message": ""},
@@ -1174,6 +1402,9 @@ class _LocalOmniSession(AdapterSession):
                 elif kind == "cancelled":
                     raise asyncio.CancelledError()
                 elif kind == "error":
+                    if isinstance(payload, ActionError):
+                        yield _invalid_reply()
+                        return
                     yield AdapterEvent(
                         "error",
                         {"code": MODEL_UNAVAILABLE, "message": f"Local Omni inference failed: {payload}", "retryable": False},
@@ -1188,20 +1419,22 @@ class _LocalOmniSession(AdapterSession):
                 await worker_task
             except Exception:  # noqa: BLE001
                 pass
-            self._active_cancels.pop(req.turn_id, None)
+            finally:
+                if live is not None:
+                    live.end_turn(req.turn_id)
+                self._active_cancels.pop(req.turn_id, None)
 
         if req.turn_id in self._cancelled_turns:
             raise asyncio.CancelledError()
 
         logger.info(
-            "Local Omni step %d [%s] (%d in / %d out tok, kv=%d, %.0f ms): %r",
+            "Local Omni step %d [%s] (%d in / %d out tok, kv=%d, %.0f ms)",
             req.step,
             self.runtime.kv_mode,
             in_tok,
             out_tok,
             int(self._state.kv.get_seq_length()) if self._state.kv is not None else 0,
             latency_ms,
-            raw_text[:120],
         )
 
         if not streamed_lines:
@@ -1211,25 +1444,15 @@ class _LocalOmniSession(AdapterSession):
                     plans = [ParsedPlan(action=a) for a in actions]
                 else:
                     plans = parse_plans(raw_text, frame_w, frame_h)
-            except ActionError as exc:
-                yield AdapterEvent(
-                    "error",
-                    {
-                        "code": MODEL_UNAVAILABLE,
-                        "message": f"Local Omni returned unparseable action ({exc}): {raw_text[:160]!r}",
-                        "retryable": False,
-                    },
-                )
+            except ActionError:
+                yield _invalid_reply()
                 return
 
             for plan in plans:
                 try:
                     norm_action = action_pixel_to_norm1000(plan.action, frame_w, frame_h)
-                except ProtocolError as exc:
-                    yield AdapterEvent(
-                        "error",
-                        {"code": MODEL_UNAVAILABLE, "message": f"Invalid normalized action: {exc}", "retryable": False},
-                    )
+                except ProtocolError:
+                    yield _invalid_reply()
                     return
                 if plan.thought:
                     yield AdapterEvent("thought", {"text": plan.thought})
@@ -1265,17 +1488,11 @@ class _LocalOmniSession(AdapterSession):
             ev.set()
         self._active_cancels.clear()
         self._audio_buf.clear()
+        if self._state.live:
+            await self._state.live.close()
+            self._state.live = None
+        self._latest_frame = None
         self._state.release()
-
-
-def _is_v4_export(model_id: str) -> bool:
-    meta = Path(resolve_local_omni_path(model_id)) / "export_meta.json"
-    if not meta.is_file():
-        return False
-    info = json.loads(meta.read_text(encoding="utf-8-sig"))
-    if not isinstance(info, dict):
-        raise ValueError(f"Invalid model export metadata in {meta}")
-    return info.get("preset") == "v4-1080"
 
 
 class LocalOmniAdapter(InferenceAdapter):
@@ -1285,37 +1502,47 @@ class LocalOmniAdapter(InferenceAdapter):
         self,
         *,
         model_id: str = DEFAULT_OMNI_BASE_MODEL,
-        adapter_id: str | None = DEFAULT_OMNI_ADAPTER,
+        adapter_id: str | None | EllipsisType = ...,
         load_in_4bit: bool = True,
         dtype_name: str = "bf16",
         device: str = "cuda",
-        image_max_pixels: int = 2359296,
+        image_max_pixels: int | None = None,
         max_new_tokens: int = 160,
         compact: bool | None = None,
         kv_mode: str = "auto",
         max_kv_turns: int = 4,
-        max_kv_tokens: int = 8192,
+        max_kv_tokens: int | None = None,
         swa_window: int = 0,
         swa_global_every: int = 6,
         route: str = "local-omni-3b-4bit",
         profiles: tuple[str, ...] = ("auto", "local", "realtime", "low-latency"),
         priority: int = 10,
+        wide_decoder: bool = False,
     ) -> None:
-        # V4 exports already contain both LoRAs. Applying the legacy JSON
-        # adapter again changes the weights and the output language.
-        self.v4_export = _is_v4_export(model_id)
+        # An omitted adapter uses the legacy JSON default. Explicit None or
+        # an empty string still requests the base weights without any adapter.
+        info = export_metadata(resolve_local_omni_path(model_id))
+        self.v4_export = info.get("preset") == V4_PRESET
+        if adapter_id is ...:
+            adapter_id = None if self.v4_export else DEFAULT_OMNI_ADAPTER
+        v4_adapter = Path(adapter_id or "").name == Path(V4_OMNI_ADAPTER).name
+        v4 = self.v4_export or v4_adapter
         if self.v4_export:
-            if adapter_id and adapter_id != DEFAULT_OMNI_ADAPTER:
+            if adapter_id:
                 raise ValueError("The v4-1080 export already includes both LoRAs. Omit --adapter.")
-            adapter_id = None
-        elif adapter_id == V4_OMNI_ADAPTER:
-            if model_id == DEFAULT_OMNI_BASE_MODEL:
-                raise ValueError("V4 needs compact-v2 first. Use training/export_merged_l2.py --preset v4-1080.")
-        v4 = self.v4_export or adapter_id == V4_OMNI_ADAPTER
+        elif v4_adapter:
+            parent = Path(str(info.get("adapter") or "")).name
+            if (Path(model_id).name == Path(DEFAULT_OMNI_BASE_MODEL).name
+                    or (parent and parent != Path(COMPACT_V2_ADAPTER).name)):
+                raise ValueError("V4 needs compact-v2 first. Export the two adapters with --preset v4-1080.")
         if v4:
             compact = True
             if kv_mode == "auto":
                 kv_mode = "prefix"
+        if image_max_pixels is None:
+            image_max_pixels = V4_MAX_PIXELS if v4 else 262_144
+        if max_kv_tokens is None:
+            max_kv_tokens = 8192 if v4 else 4096
         auto_compact = "compact" in (adapter_id or "").lower() if compact is None else bool(compact)
         self.route = route
         self.profiles = profiles
@@ -1334,15 +1561,18 @@ class LocalOmniAdapter(InferenceAdapter):
             max_kv_tokens=max_kv_tokens,
             swa_window=swa_window,
             swa_global_every=swa_global_every,
+            wide_decoder=wide_decoder,
         )
         self._caps = AdapterCapabilities(
             vision=True,
             streaming_actions=True,
             temporal_frames=1 if v4 else 2,
             audio=True,
+            live_vision=self._runtime.kv_mode != "stateless",
+            incremental_audio=self._runtime.kv_mode != "stateless",
             coordinate_space=COORDINATE_SPACE,
             max_fps=4,
-            max_frame_width=1920,
+            max_frame_width=1920 if image_max_pixels >= 1920 * 1080 else 1280,
             modes=("step", "realtime"),
         )
 

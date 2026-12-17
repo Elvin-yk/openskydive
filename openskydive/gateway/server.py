@@ -60,6 +60,8 @@ from .adapters import (
     TurnRequest,
     build_default_registry,
 )
+from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION
+from .continuous import ContinuousInput
 from .stt import GatewaySTT
 
 logger = logging.getLogger("openskydive.gateway")
@@ -95,6 +97,7 @@ class GatewaySessionState:
     history: list[dict[str, Any]] = field(default_factory=list)
     pending_messages: list[str] = field(default_factory=list)
     audio_active: bool = False
+    live: SessionConfig | None = None
 
     # Resume replay ring (60s window)
     event_seq: int = 0
@@ -184,8 +187,11 @@ class GatewaySessionState:
             event["event_seq"] = self.event_seq
             now = time.monotonic()
             self.last_activity = now
-            self.prune_buffer(window_s)
-            self.event_buffer.append((now, event))
+            if self.live is None:
+                self.prune_buffer(window_s)
+                self.event_buffer.append((now, event))
+            elif event.get("turn_id") and self.live.media:
+                event["revision"] = self.live.media.revision
             ws = self.ws
             if ws is not None and not ws.closed:
                 queue = self._ensure_writer()
@@ -350,6 +356,9 @@ class GatewayServer:
                         sess.push_frame(packet)
                         if sess.adapter_session is not None:
                             await sess.adapter_session.push_frame(packet)
+                    elif mtype in ("media.begin", "media.append", "media.end", "goal.set", "goal.clear"):
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        await self._handle_media(sess, data)
                     elif mtype == "turn.request":
                         sess = self._resolve_session(data.get("session_id"), attached_sessions)
                         await self._handle_turn_request(sess, data)
@@ -361,8 +370,14 @@ class GatewayServer:
                         await self._handle_turn_cancel(sess, data)
                     elif mtype == "user.message":
                         sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        if sess.live and sess.live.media and (
+                            not sess.live.media.active or data.get("revision") != sess.live.media.revision
+                        ):
+                            continue
                         text = str(data.get("text") or "").strip()
                         if text:
+                            if sess.live and sess.live.media:
+                                sess.live.media.forget_frames()
                             sess.pending_messages.append(text)
                             sess.last_activity = time.monotonic()
                             if (
@@ -375,7 +390,7 @@ class GatewayServer:
                                 await self._cancel_active_turn(sess, turn_id, reason="user_message")
                     elif mtype == "audio.start":
                         sess = self._resolve_session(data.get("session_id"), attached_sessions)
-                        if not sess.capabilities.get("audio"):
+                        if sess.live or not sess.capabilities.get("audio"):
                             raise ProtocolError(
                                 UNSUPPORTED_CAPABILITY,
                                 "Session was not negotiated with audio capability",
@@ -398,6 +413,8 @@ class GatewayServer:
                         active_audio_session_id = sess.session_id
                     elif mtype == "audio.end":
                         sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        if sess.live:
+                            raise ProtocolError(BAD_MESSAGE, "Use media.end for continuous speech")
                         sess.audio_active = False
                         if active_audio_session_id == sess.session_id:
                             active_audio_session_id = None
@@ -409,6 +426,13 @@ class GatewayServer:
                         raise ProtocolError(BAD_MESSAGE, f"Unknown message type '{mtype}'")
                 except ProtocolError as exc:
                     await self._send_raw(ws, exc.to_payload())
+                    sid = data.get("session_id")
+                    affected = attached_sessions.get(sid) if isinstance(sid, str) else None
+                    if affected and affected.live:
+                        # A missing chunk or stale goal invalidates the entire
+                        # stream, including any request queued behind the gap.
+                        await self._close_session(affected, notify=True)
+                        attached_sessions.pop(sid, None)
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("gateway message handling failed")
                     await self._send_raw(
@@ -418,6 +442,9 @@ class GatewayServer:
         finally:
             for sess in attached_sessions.values():
                 if sess.ws is ws:
+                    if sess.live:
+                        await self._close_session(sess, notify=False)
+                        continue
                     sess.ws = None
                     sess.audio_active = False
                     sess.last_activity = time.monotonic()
@@ -467,7 +494,7 @@ class GatewayServer:
             last_seq = raw_last_seq
 
             sess = self.sessions.get(sid)
-            if sess is None or sess.closed or (time.monotonic() - sess.last_activity > self.resume_window_s):
+            if sess is None or sess.closed or sess.live or (time.monotonic() - sess.last_activity > self.resume_window_s):
                 await self._send_raw(
                     ws,
                     {"type": "session.expired", "session_id": sid, "reason": "resume_window_expired"},
@@ -549,12 +576,19 @@ class GatewayServer:
         if mode not in {"step", "realtime"}:
             raise ProtocolError(BAD_MESSAGE, f"Unsupported mode '{mode}'", request_id=request_id)
         task = str(data.get("task") or "").strip()
-        if not task:
-            raise ProtocolError(BAD_MESSAGE, "session.create requires non-empty 'task'", request_id=request_id)
         instructions = str(data.get("instructions") or "")
         profile = str(data.get("profile") or "auto")
         requirements = data.get("requirements") if isinstance(data.get("requirements"), dict) else {}
         metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        live = profile == "continuous"
+        if live:
+            if (requirements.get("continuous") != CONTINUOUS_EXTENSION or mode != "realtime"
+                    or task or requirements.get("vision") is not True
+                    or type(requirements.get("audio")) is not bool):
+                raise ProtocolError(UNSUPPORTED_CAPABILITY, "Expected an empty continuous.v1 realtime session",
+                                    request_id=request_id)
+        elif not task:
+            raise ProtocolError(BAD_MESSAGE, "session.create requires non-empty 'task'", request_id=request_id)
 
         candidates = self.registry.resolve(mode=mode, profile=profile, requirements=requirements)
         if not candidates:
@@ -575,8 +609,18 @@ class GatewayServer:
             requirements=dict(requirements),
             metadata=dict(metadata),
         )
-        adapter_session = await primary.open(cfg)
         negotiated_caps = self._negotiate_caps(primary, requirements)
+        if live:
+            async def progress(values: dict[str, Any]) -> None:
+                target = self.sessions.get(sid)
+                if target is not None and not target.closed:
+                    await target.emit_event({**values, "type": "media.progress"}, window_s=0)
+
+            cfg.media = ContinuousInput(negotiated_caps["audio"], progress,
+                                        temporal=negotiated_caps["temporal_frames"] >= 2)
+            negotiated_caps.update(continuous=CONTINUOUS_EXTENSION, live_vision=True,
+                                   incremental_audio=negotiated_caps["audio"])
+        adapter_session = await primary.open(cfg)
         sess = GatewaySessionState(
             session_id=sid,
             mode=mode,
@@ -591,6 +635,7 @@ class GatewayServer:
             adapter_index=0,
             adapter_session=adapter_session,
             capabilities=negotiated_caps,
+            live=cfg if live else None,
             ws=ws,
         )
         self.sessions[sid] = sess
@@ -608,6 +653,35 @@ class GatewayServer:
         )
         return sess
 
+    async def _handle_media(self, sess: GatewaySessionState, data: dict[str, Any]) -> None:
+        cfg, adapter = sess.live, sess.adapter_session
+        if cfg is None or cfg.media is None or adapter is None:
+            raise ProtocolError(UNSUPPORTED_CAPABILITY, "Continuous input was not negotiated")
+        media = cfg.media
+        kind = data["type"]
+        if kind == "goal.clear":
+            if type(data.get("revision")) is not int or data["revision"] != media.revision:
+                raise ProtocolError(BAD_MESSAGE, "Stale goal reset")
+            if sess.active_turn_id:
+                await self._cancel_active_turn(sess, sess.active_turn_id, "goal_cleared")
+            media.clear()
+            sess.history.clear()
+            sess.pending_messages.clear()
+            cfg.task = cfg.instructions = sess.task = sess.instructions = ""
+            cfg.metadata.clear()
+            await adapter.clear_goal()
+        elif kind == "goal.set":
+            cfg.task = sess.task = media.activate(data, sess.last_frame_seq or 0)
+            cfg.instructions = sess.instructions = str(data.get("instructions") or "")
+            cfg.metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        elif media.audio(data):
+            await adapter.media_changed()
+        sess.last_activity = time.monotonic()
+        if kind != "media.append":
+            await sess.emit_event({"type": "media.ack", "request_id": data.get("request_id"),
+                                   "operation": kind, "revision": media.revision,
+                                   "samples": media.samples}, window_s=0)
+
     async def _handle_turn_request(self, sess: GatewaySessionState, data: dict[str, Any]) -> None:
         turn_id = str(data.get("turn_id") or f"t_{uuid.uuid4().hex[:8]}")
         if sess.active_turn_task is not None and not sess.active_turn_task.done():
@@ -620,6 +694,11 @@ class GatewayServer:
         include_prev = bool(data.get("include_prev", True)) and sess.capabilities.get("temporal_frames", 1) >= 2
 
         current_frame, prev_frame = sess.snapshot_frames(obs_seq, include_prev)
+        if sess.live and sess.live.media:
+            media = sess.live.media
+            media.require_goal(data, obs_seq)
+            media.pending = None
+            prev_frame = media.reference(current_frame) if include_prev else None
 
         history = data.get("history")
         if isinstance(history, list) and history:
@@ -695,6 +774,9 @@ class GatewayServer:
                             window_s=self.resume_window_s,
                         )
                     elif ev.kind == "action":
+                        if sess.live and emitted_actions:
+                            # Later proposals need a fresh post-action observation.
+                            continue
                         validated_action = validate_norm1000_action(ev.data.get("action"))
                         action_id = f"a_{uuid.uuid4().hex[:12]}"
                         payload = {
@@ -709,6 +791,8 @@ class GatewayServer:
                             "action": validated_action,
                         }
                         emitted_actions += 1
+                        if sess.live and sess.live.media:
+                            sess.live.media.pending = (req.turn_id, action_id, req.frame)
                         await sess.emit_event(payload, window_s=self.resume_window_s)
                     elif ev.kind == "usage":
                         await sess.emit_event(
@@ -744,6 +828,8 @@ class GatewayServer:
                     # Fallback boundary (§3.3): strictly before emitting ANY action and only on retryable errors.
                     if (
                         emitted_actions == 0
+                        and not sess.live
+                        and not sess.requirements.get("audio")
                         and bool(turn_error.get("retryable", False))
                         and sess.adapter_index + 1 < len(sess.candidates)
                     ):
@@ -843,6 +929,8 @@ class GatewayServer:
                 sess.active_turn_task = None
 
     def _handle_action_result(self, sess: GatewaySessionState, data: dict[str, Any]) -> None:
+        if sess.live and sess.live.media and not sess.live.media.receipt(data):
+            return
         action_id = data.get("action_id")
         if not isinstance(action_id, str) or not action_id:
             raise ProtocolError(BAD_MESSAGE, "action.result requires non-empty action_id")
@@ -884,6 +972,8 @@ class GatewayServer:
 
     async def _handle_turn_cancel(self, sess: GatewaySessionState, data: dict[str, Any]) -> None:
         turn_id = str(data.get("turn_id") or sess.active_turn_id or "")
+        if sess.live and turn_id != sess.active_turn_id:
+            return
         reason = str(data.get("reason") or "user")
         await self._cancel_active_turn(sess, turn_id, reason)
 
@@ -905,6 +995,11 @@ class GatewayServer:
             except Exception:  # noqa: BLE001
                 pass
             sess.adapter_session = None
+        if sess.live and sess.live.media:
+            sess.live.media.clear()
+            sess.frames.clear()
+            sess.history.clear()
+            sess.pending_messages.clear()
         if notify:
             await sess.emit_event({"type": "session.closed"}, window_s=self.resume_window_s)
         writer = sess.writer_task
@@ -924,20 +1019,40 @@ class GatewayServer:
 def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer:
     """Attach the openskydive.gateway.v1 WS, STT & health endpoints to an aiohttp app."""
 
+    active_audio_requests = 0
+
+    def count_audio(handler):
+        async def counted(request: web.Request) -> web.StreamResponse:
+            nonlocal active_audio_requests
+            active_audio_requests += 1
+            try:
+                return await handler(request)
+            finally:
+                active_audio_requests -= 1
+
+        return counted
+
     async def health(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "ok": True,
                 "version": __version__,
                 "protocol": GATEWAY_SUBPROTOCOL,
-                "modes": gateway.registry.supported_modes(),
+                "modes": gateway.registry.supported_modes() if gateway.registry.adapters else [],
                 "active_sessions": len(gateway.sessions),
+                "active_audio_requests": active_audio_requests,
+                "live_vision": any(a.capabilities().live_vision for a in gateway.registry.adapters),
+                "incremental_audio": any(
+                    a.capabilities().live_vision and a.capabilities().incremental_audio
+                    for a in gateway.registry.adapters
+                ),
                 "stt": gateway.stt.available,
                 "stt_streaming": gateway.stt.supports_streaming,
                 "stt_backend": gateway.stt.backend_name,
             }
         )
 
+    @count_audio
     async def audio_transcribe(request: web.Request) -> web.Response:
         if gateway._authenticate(request) is None:
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
@@ -994,6 +1109,7 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
         )
         return web.json_response(result, status=200 if result.get("ok") else (result.get("status") or 502))
 
+    @count_audio
     async def audio_stream(request: web.Request) -> web.StreamResponse:
         if gateway._authenticate(request) is None:
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
@@ -1019,7 +1135,7 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
                 {
                     "type": "error",
                     "streaming_unavailable": True,
-                    "error": f"Streaming ASR init failed: {type(exc).__name__}: {exc}",
+                    "error": f"Streaming ASR init failed ({type(exc).__name__}). Check local models.",
                 }
             )
             await ws.close()
@@ -1036,10 +1152,15 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY and msg.data:
+                    if len(msg.data) % 2 or len(msg.data) > 2 * AUDIO_SAMPLE_RATE:
+                        await ws.send_json({"type": "error", "error": "Expected at most one second of PCM16."})
+                        break
                     events = await asyncio.to_thread(asr_session.feed_pcm16, bytes(msg.data))
                     for ev in events:
                         if not ws.closed:
                             await ws.send_json(ev)
+                    if any(ev["type"] == "error" for ev in events):
+                        break
                 elif msg.type == WSMsgType.TEXT:
                     try:
                         payload = json.loads(msg.data)
@@ -1053,6 +1174,8 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
                         for ev in events:
                             if not ws.closed:
                                 await ws.send_json(ev)
+                        if not ws.closed:
+                            await ws.send_json({"type": "flushed"})
                     elif cmd == "reset":
                         await asyncio.to_thread(asr_session.reset)
                     elif cmd == "mode":
@@ -1066,7 +1189,9 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            logger.debug("Streaming ASR websocket error: %s", exc)
+            logger.warning("Streaming ASR failed (%s)", type(exc).__name__)
+            if not ws.closed:
+                await ws.send_json({"type": "error", "error": "Speech recognition failed. Repeat the command."})
         finally:
             if not ws.closed:
                 await ws.close()
@@ -1075,7 +1200,8 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
     async def on_cleanup(_app: web.Application) -> None:
         await gateway.close_all()
 
-    app.router.add_get(GATEWAY_WS_PATH, gateway.ws_handler)
+    if gateway.registry.adapters:
+        app.router.add_get(GATEWAY_WS_PATH, gateway.ws_handler)
     app.router.add_get("/gateway/v1/health", health)
     app.router.add_post("/gateway/v1/audio/transcriptions", audio_transcribe)
     app.router.add_get("/gateway/v1/audio/stream", audio_stream)

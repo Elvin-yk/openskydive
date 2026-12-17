@@ -31,17 +31,22 @@ dependencies = [
   "aiohttp>=3.9",
   "Pillow>=10.1",
   "mss>=9.0",
+  "comtypes>=1.4.8,<2; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "numpy>=1.23"]
 browser = ["playwright>=1.53,<2"]
-qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors"]
-local-omni = [
-  "torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors",
-  "peft>=0.21", "accelerate", "bitsandbytes", "librosa>=0.11",
-]
+qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors", "peft>=0.17"]
 asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
+omni = [
+  "torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors",
+  "accelerate>=1.0", "peft>=0.17", "numpy>=1.23",
+  "bitsandbytes>=0.46; sys_platform != 'darwin'",
+]
+
+# Compatibility with the upstream export command. Keep the original runtime extra available.
+local-omni = ["openskydive[omni]", "peft>=0.21", "librosa>=0.11"]
 
 [project.urls]
 Homepage = "https://github.com/wr-web/openskydive"

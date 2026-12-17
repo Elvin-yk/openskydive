@@ -33,6 +33,7 @@ const AUTO_SPAWN = (process.env.OPENSKYDIVE_AUTO_SPAWN || "1") !== "0";
 const VITE_DEV_URL = process.env.VITE_DEV_SERVER_URL || "";
 
 const SHARE_HUD = RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE === "1";
+const SHARE_SETTINGS = SHARE_HUD && process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
 const ORB_COLLAPSED_SIZE = 92;
 
 let hudWin = null;
@@ -320,7 +321,7 @@ async function ensureDaemonRunning() {
     args.push("--provider", EMBEDDED_PROVIDER);
   }
 
-  const childEnv = { ...process.env, PYTHONUTF8: "1" };
+  const childEnv = { ...process.env, PYTHONUTF8: "1", OPENSKYDIVE_SHELL_PID: String(process.pid) };
   if (RUN_MODE === "demo") {
     delete childEnv.OPENSKYDIVE_GATEWAY_URL;
     delete childEnv.OPENSKYDIVE_GATEWAY_TOKEN;
@@ -411,7 +412,9 @@ function createOverlayWindow(baseUrl) {
   overlayWin.removeMenu();
   hardenWebContents(overlayWin, baseUrl);
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
-  overlayWin.setAlwaysOnTop(true, "floating");
+  // Annotations are mapped to the full display, including the Windows taskbar.
+  overlayWin.setAlwaysOnTop(true, process.platform === "win32" ? "screen-saver" : "floating");
+  if (process.platform === "win32") overlayWin.setBounds(display.bounds, false);
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   if (process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE !== "1") {
     try {
@@ -522,6 +525,7 @@ function createHudWindow(baseUrl) {
       hudWin.showInactive();
       console.log("[openskydive] Orb ready at bottom right. Ctrl/Cmd + Shift + Space opens input.");
       if (SHARE_HUD) console.log("[openskydive] Remote mode shares the orb, tasks and approval prompts with screen capture.");
+      if (SHARE_SETTINGS) openSettingsWindow();
     }
   });
 
@@ -550,8 +554,8 @@ function openSettingsWindow() {
 
   const display = screen.getPrimaryDisplay();
   const wa = display.workArea;
-  const width = 660;
-  const height = 640;
+  const width = Math.min(900, Math.max(540, wa.width - 48));
+  const height = Math.min(820, Math.max(500, wa.height - 48));
   const x = Math.round(wa.x + (wa.width - width) / 2);
   const y = Math.round(wa.y + Math.max(24, (wa.height - height) / 2));
 
@@ -581,8 +585,8 @@ function openSettingsWindow() {
   settingsWin.removeMenu();
   hardenWebContents(settingsWin, uiBaseUrl);
 
-  // The remote view is only for the orb. Settings may show credentials.
-  if (RUN_MODE === "real") {
+  // Sharing the orb alone must keep configuration details protected.
+  if (RUN_MODE === "real" && !SHARE_SETTINGS) {
     try {
       settingsWin.setContentProtection(true);
     } catch (_) {
@@ -751,6 +755,7 @@ function setupIpc() {
     daemonWs: DAEMON_WS,
     runMode: RUN_MODE,
     shareHud: SHARE_HUD,
+    shareSettings: SHARE_SETTINGS,
     platform: process.platform,
     alwaysOnTop: hudWin && !hudWin.isDestroyed() ? hudWin.isAlwaysOnTop() : true,
   }));
@@ -895,6 +900,10 @@ function setupIpc() {
   ipcMain.handle("hud:yield-focus", async (event) => {
     const win = hudWin;
     if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
+    // Keep the settings draft, but remove it from the foreground stack before
+    // releasing the orb. Otherwise it can become the first observation.
+    const settingsVisible = settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible();
+    if (settingsVisible) settingsWin.hide();
     if (win.isFocused()) {
       win.blur();
       if (win.isFocused()) {
@@ -903,7 +912,8 @@ function setupIpc() {
       }
       await new Promise((resolve) => setTimeout(resolve, 45));
     }
-    return !win.isDestroyed() && !win.isFocused();
+    return !win.isDestroyed() && !win.isFocused() &&
+      (!settingsWin || settingsWin.isDestroyed() || !settingsWin.isVisible());
   });
 
   ipcMain.on("hud:release-focus", () => {
@@ -935,13 +945,14 @@ function setupIpc() {
     if (kind === "auto_overlay" || kind === "annotation") {
       if (!overlayWin.isVisible()) {
         overlayWin.showInactive();
+        if (process.platform === "win32") overlayWin.setBounds(screen.getPrimaryDisplay().bounds, false);
       }
       const ttl = Math.max(
         900,
         Number(
           (payload.item && payload.item.ttl_ms) ||
             (payload.annotation && payload.annotation.ttl_ms) ||
-            1800,
+            (kind === "annotation" ? 4000 : 1400),
         ),
       );
       if (overlayHideTimer) clearTimeout(overlayHideTimer);
@@ -951,7 +962,7 @@ function setupIpc() {
           overlayWin.hide();
         }
       }, ttl + 250);
-    } else if (kind === "clear" || (kind === "state" && payload.state === "idle")) {
+    } else if (kind === "clear") {
       if (overlayHideTimer) {
         clearTimeout(overlayHideTimer);
         overlayHideTimer = null;
