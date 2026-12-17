@@ -2,32 +2,30 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**An open, inspectable real-time computer-use agent for your desktop.** Stream your screen, speak or type a task, and let a vision model operate the computer — while every proposed action is checked locally and sensitive steps wait for your approval.
-
-> [!NOTE]
-> **Developer preview.** The control loop, gateway, safety path and training stack work end to end. The local 3B policy and grounding models are research previews and still fail on many unseen real interfaces — see [Status](#status) and [Limitations](#limitations).
-
 [![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg?branch=main&style=flat-square)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-52C41A?style=flat-square&logo=apache&logoColor=white)](LICENSE) [![Python](https://img.shields.io/badge/python-3.10%2B-1677FF?style=flat-square&logo=python&logoColor=white)](pyproject.toml) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Omni%203B%20LoRA%20v2-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Grounding%20Head%20524K-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k) [![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat-square&logo=github&color=1677FF)](https://github.com/wr-web/openskydive/stargazers)
 
-> Independent open-source project inspired by OpenAI's Skydive. Not affiliated with, endorsed by, or sponsored by OpenAI.
-
-[Demo](#demo) · [Status](#status) · [Quick start](#quick-start) · [Run the orb](#run-the-orb) · [Local GPU](#local-gpu) · [How it works](#how-it-works) · [Models & training](#models--training) · [CLI](#cli) · [Docs](#docs)
+[Demo](#demo) · [About](#about) · [Status](#status) · [Quick start](#quick-start) · [Run the orb](#run-the-orb) · [Local GPU](#local-gpu) · [How it works](#how-it-works) · [Models & training](#models--training) · [CLI](#cli) · [Docs](#docs)
 
 ## Demo
 
-**Earlier isolated-browser 2048 loop test.** A real screen recording of the earlier setup: Playwright opens headed Chrome on `play2048.co`, and the 3B compact policy sends 60 arrow-key steps in a narrowed four-command loop ([full MP4](assets/demo-2048.mp4)).
-
 ![OpenSkydive 2048 loop test: an isolated Chrome window plays 2048 while the gateway streams one key command per step](assets/demo-2048.gif)
 
-**Floating orb on a clean Windows desktop.** The current end-to-end demo: the orb opens Chrome and 2048, sends four arrow commands, then plays 40 autonomous steps to score 104.
+*Earlier isolated-browser 2048 loop test: the 3B policy sends 60 arrow-key steps in a narrowed setup. [Full MP4](assets/demo-2048.mp4)*
 
 ![OpenSkydive floating orb on a clean Windows desktop: it opens Chrome and 2048, sends four arrow commands, then plays 40 autonomous steps to score 104](assets/demo-orb-2048.gif)
 
-*A real screen recording (shortened GIF preview; [full 3:04 MP4](assets/demo-orb-2048.mp4)). Local desktop icons were hidden and Chrome was closed before recording, leaving only the wallpaper, taskbar and the floating orb at the bottom right. Through the orb's text input we ask it to open the browser and 2048, leave the address bar (`press escape`), press up/down/left/right, then say “接下来你自己玩，用方向键一直玩到游戏结束，尽量拿高分，别老按同一个方向，不要提前结束” (now play by yourself until the game ends).*
+*Floating orb on a clean Windows desktop: opens Chrome/2048, presses up/down/left/right, then plays 40 autonomous steps to score 104. [Full 3:04 MP4](assets/demo-orb-2048.mp4)*
 
-**What it does and does not show.** Opening the browser, opening the URL and the four arrow commands use OpenSkydive's deterministic L0 fast path; the 40-step self-play phase is decided step by step by the locally served **v4 RFT-v2 Qwen2.5-Omni-3B** policy (gateway route `local-omni-4bit`, 2,359,296-pixel observations) with Holo-3.1-4B LoRA configured as the grounding refiner. The run reaches **score 104** and stops at `max_steps=40` (37 accepted actions, 3 blocked by the loop guard) rather than completing the game. The task is still narrow — one 2048 page with arrow keys only, no icon or menu navigation in the autonomous phase — so this demonstrates the floating orb, Windows input/focus handoff, L0/L2 routing and the real-time observe→act loop end to end, not general desktop autonomy.
+L0 opens the browser/URL and sends the four arrow keys; the local v4 RFT-v2 policy plays the 40-step self-play phase (37 accepted, 3 blocked). A narrow 2048 test — not general desktop autonomy. [Console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
 
-[Full-quality MP4 (3:04)](assets/demo-orb-2048.mp4) · [Actual browser console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
+## About
+
+An open, inspectable real-time computer-use agent for your desktop. Stream your screen, speak or type a task, and let a vision model operate the computer — while every proposed action is checked locally and sensitive steps wait for your approval.
+
+> [!NOTE]
+> **Developer preview.** The control loop, gateway, safety path and training stack work end to end. The local 3B policy and grounding models are research previews and still fail on many unseen real interfaces — see [Status](#status) and [Limitations](#limitations).
+>
+> Independent open-source project inspired by OpenAI's Skydive. Not affiliated with, endorsed by, or sponsored by OpenAI.
 
 ## Status
 
