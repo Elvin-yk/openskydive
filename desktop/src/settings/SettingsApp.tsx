@@ -9,12 +9,30 @@ import { ApiFields, Destinations, GatewayFields, Toggle, VoiceFields, type Edito
 const DEFAULT_HTTP = "http://127.0.0.1:9998";
 const routes = ["step", "auto", "realtime", "local-realtime", "low-latency", "balanced", "high-accuracy"];
 
+function WindowsControls({ saved, draft: d, update }: Editor) {
+  const uia = saved.windows_uia;
+  if (!uia || !d.anchor || (d.profile !== null && !["step", "continuous"].includes(d.profile))) return null;
+  if (uia.status === "unavailable") {
+    return <p>Windows 控件接口不可用。请在客户端 Python 环境安装 comtypes 并重启。</p>;
+  }
+  return <>
+    <p>{uia.status === "idle" ? "下一轮将读取前台窗口的控件，控件树仅在本机使用。" :
+      `上次读取了 ${uia.count} 个控件（${uia.status}）。控件树仅在本机使用。`}</p>
+    {d.profile === "continuous" ? <p>持续推流只用控件核对目标。通过控件执行单击需选择按轮推理。</p>
+      : d.policy === "guide" ? <p>只读指导仅标注位置。要配置控件单击，请先选择允许操作的执行策略。</p>
+      : <>
+        <Toggle label="允许通过 Windows 控件执行已核验的单击" checked={d.nativeControls}
+          change={nativeControls => update({ nativeControls })} />
+        <p>支持按钮、复选框和可选项。关闭时仍会校准鼠标位置。原生操作结果不确定时停止。</p>
+        <p>单次输入时会检查编辑器焦点。支持的控件可在本机核对新插入的文字。关闭控件辅助可停用此读取。</p>
+      </>}
+  </>;
+}
+
 function ExecutionFields({ saved, draft: d, update }: Editor) {
   const speechText = d.profile === "continuous" && ["stream", "gateway"].includes(draftVoice(d, saved));
   const shortcutLabel = architectureFor(d.profile) === "A" ? "L0 本地快捷指令"
     : speechText ? "L0 本地快捷指令 · 键盘和最终转写" : "L0 本地快捷指令 · 仅键盘";
-  const uia = saved.windows_uia;
-  const assisted = !d.visionOnly && d.anchor && (d.profile === null || d.profile === "step" || d.profile === "continuous");
   return (
     <section>
       <h3>观察与执行</h3>
@@ -28,27 +46,16 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
         </select>
       </label>
       <Toggle label="纯视觉，只使用屏幕画面" checked={d.visionOnly} change={visionOnly => update({ visionOnly })} />
+      {d.visionOnly ? <p>关闭「纯视觉」后，可以分别设置控件标签辅助定位和 L0 本地快捷指令。</p> : <>
+        <Toggle label="控件标签辅助定位" checked={d.anchor} change={anchor => update({ anchor })} />
+        <WindowsControls saved={saved} draft={d} update={update} />
+        <Toggle label={shortcutLabel} checked={d.localFast} change={localFast => update({ localFast })} />
+        <p>控件定位取决于平台和授权。快捷指令同样经过安全检查。</p>
+      </>}
       {d.profile === "continuous" && <>
         <Toggle label="推理时附带上一步画面" checked={d.previousFrame} change={previousFrame => update({ previousFrame })} />
         <p>关闭后仍持续推流，每次只用当前画面定位。附带上一步画面需要模型支持，可能增加延迟。</p>
       </>}
-      <Toggle label="控件标签辅助定位" checked={d.anchor} disabled={d.visionOnly} change={anchor => update({ anchor })} />
-      {uia && assisted && <>
-        <p>{uia.status === "unavailable" ? "Windows UI Automation 不可用，请在客户端 Python 环境安装 comtypes 并重启。" :
-          uia.status === "idle" ? "Windows UI Automation 将在下一轮读取前台窗口。控件树留在本机。" :
-          `Windows UI Automation · 上次读取 ${uia.count} 个控件（${uia.status}）`}</p>
-        {d.profile === "continuous" ? <p>持续推流只在本机用控件核对目标，不通过控件直接执行操作。</p> : <>
-          {d.policy !== "guide" && <p>单次输入时会检查编辑器焦点。支持的控件可在本机核对新插入的文字。关闭控件辅助可停用此读取。</p>}
-          <Toggle label="允许通过 Windows 控件执行已核验的单击" checked={d.nativeControls && d.policy !== "guide"}
-            disabled={d.policy === "guide" || uia.status === "unavailable"}
-            change={nativeControls => update({ nativeControls })} />
-          <p>支持按钮、复选框和可选项。关闭时仍会校准鼠标位置。原生操作结果不确定时停止。</p>
-        </>}
-      </>}
-      <Toggle label={shortcutLabel}
-        checked={d.localFast} disabled={d.visionOnly} change={localFast => update({ localFast })} />
-      <p>{d.visionOnly ? "纯视觉已停用控件辅助和本地快捷指令。" :
-        "控件定位取决于平台和授权。快捷指令同样经过安全检查。"}</p>
       <Toggle label="用户移动鼠标时暂停" checked={d.takeover} change={takeover => update({ takeover })} />
       <Toggle label="自动标注动作位置" checked={d.overlay} change={overlay => update({ overlay })} />
       <details>
@@ -279,7 +286,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
               <section>
                 <h3>{draft.profile === "native-realtime" ? "原生语音" : "输入与播报"}</h3>
                 <VoiceFields {...editor} />
-                {(voice === "stream" || (draft.profile === "continuous" && voice === "gateway")) &&
+                {(voice === "stream" || voice === "gateway") &&
                   <div className="test">
                     <button type="button" className="btn" onClick={probeSpeech}>
                       {busy === "voice" ? "检测中…" : "测试流式转写"}

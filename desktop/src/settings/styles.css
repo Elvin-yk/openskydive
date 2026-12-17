@@ -128,6 +128,17 @@ section { padding: 16px 18px; border: 1px solid var(--border); border-radius: 12
 .error { color: #ffa6a0; }
 .toggle { display: flex; gap: 9px; align-items: center; cursor: pointer; font-size: 12.5px; color: #dce6f2; }
 .toggle input { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; flex: none; }
+.toggle input:enabled { cursor: pointer; }
+.toggle:hover input:enabled + span { color: var(--accent); }
+@media (forced-colors: none) {
+  .toggle input:enabled:not(:checked) {
+    appearance: none;
+    border: 1px solid #72b8df;
+    border-radius: 3px;
+    background: #102337;
+  }
+  .toggle:hover input:enabled:not(:checked) { border-color: var(--accent); background: #1b425e; }
+}
 .toggle input:disabled + span { color: #8391a6; }
 details { border-top: 1px solid var(--border); padding-top: 10px; }
 summary { color: #c2d1e3; font-size: 12px; cursor: pointer; }

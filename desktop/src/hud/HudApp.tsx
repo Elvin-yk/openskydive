@@ -1145,9 +1145,11 @@ export function HudApp() {
 
           {confirmReq && (
             <div className="confirm-box">
-              <div className="confirm-head">⚠ 安全拦截 ({confirmReq.category})</div>
+              <div className="confirm-head">{confirmReq.category === "unverified_target"
+                ? "请核对点击位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
               <div className="confirm-desc">{confirmReq.describe}</div>
-              <div className="confirm-reason">{confirmReq.reason}</div>
+              <div className="confirm-reason">{confirmReq.category === "unverified_target"
+                ? "没有匹配到你指定的控件。位置不确定时请拒绝，改用标注检查目标。" : confirmReq.reason}</div>
               {settings?.takeover_guard && (
                 <div className="confirm-reason">
                   点击允许后请暂时不要移动鼠标。也可按 Ctrl+Shift+Space，确认“拒绝”按钮获得焦点后，按 Y 允许或 N 拒绝。

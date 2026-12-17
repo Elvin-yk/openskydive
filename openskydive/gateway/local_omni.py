@@ -40,6 +40,7 @@ import io
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -77,7 +78,20 @@ logger = logging.getLogger("openskydive.gateway.local_omni")
 
 DEFAULT_OMNI_BASE_MODEL = "Qwen/Qwen2.5-Omni-3B"
 DEFAULT_OMNI_ADAPTER = "rui232/openskydive-omni-3b-lora-v2"
+V4_FULL_CLEAN_ADAPTER = "rui232/openskydive-omni-3b-v4-1080-full-clean-lora"
 VALID_KV_MODES = ("auto", "stateful", "prefix", "stateless")
+
+
+def _is_v4_adapter(adapter_id: str | None) -> bool:
+    """Recognize an explicitly selected LoRA, including the full-clean Hub layout."""
+    path = Path((adapter_id or "").strip())
+    if path.name == Path(V4_OMNI_ADAPTER).name:
+        return True
+    if path.name in {"final", "epoch_1"}:
+        path = path.parent
+    elif path.parent.name == "checkpoints" and re.fullmatch(r"checkpoint-[0-9]+", path.name):
+        path = path.parent.parent
+    return path.name == Path(V4_FULL_CLEAN_ADAPTER).name
 
 
 def resolve_local_omni_path(repo_or_path: str) -> str:
@@ -370,7 +384,7 @@ class _LocalOmniRuntime:
     ) -> None:
         self.model_id = resolve_local_omni_path(model_id)
         cleaned_adapter = (adapter_id or "").strip()
-        self.strict_adapter = Path(cleaned_adapter).name == Path(V4_OMNI_ADAPTER).name
+        self.strict_adapter = _is_v4_adapter(cleaned_adapter)
         self.adapter_id = resolve_local_omni_path(cleaned_adapter) if cleaned_adapter else None
         self.load_in_4bit = bool(load_in_4bit)
         self.wide_decoder = wide_decoder
@@ -1525,7 +1539,7 @@ class LocalOmniAdapter(InferenceAdapter):
         self.v4_export = info.get("preset") == V4_PRESET
         if adapter_id is ...:
             adapter_id = None if self.v4_export else DEFAULT_OMNI_ADAPTER
-        v4_adapter = Path(adapter_id or "").name == Path(V4_OMNI_ADAPTER).name
+        v4_adapter = _is_v4_adapter(adapter_id)
         v4 = self.v4_export or v4_adapter
         if self.v4_export:
             if adapter_id:

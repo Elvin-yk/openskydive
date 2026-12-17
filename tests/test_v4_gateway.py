@@ -92,6 +92,31 @@ def test_legacy_and_explicit_settings(merged):
     assert v4._runtime.compact and v4._runtime.kv_mode == "prefix"
 
 
+@pytest.mark.parametrize("folder", ["", "final", "epoch_1", "checkpoints/checkpoint-100"])
+def test_full_clean_uses_v4_runtime_only_for_the_selected_adapter(tmp_path, folder):
+    base = tmp_path / "thinker"
+    base.mkdir()
+    meta = base / "export_meta.json"
+    meta.write_text('{"adapter": "openskydive-omni-3b-compact-v2-lora"}', encoding="utf-8")
+    adapter = tmp_path / "openskydive-omni-3b-v4-1080-full-clean-lora" / folder
+    adapter.mkdir(parents=True)
+    policy = LocalOmniAdapter(model_id=str(base), adapter_id=str(adapter))
+    runtime = policy._runtime
+    assert runtime.adapter_id == str(adapter) and runtime.strict_adapter
+    assert runtime.compact and runtime.kv_mode == "prefix"
+    assert (runtime.image_max_pixels, runtime.max_kv_tokens) == (2_359_296, 8192)
+    assert policy.capabilities().temporal_frames == 1
+    assert policy.capabilities().max_frame_width == 1920
+    meta.write_text('{"adapter": "wrong-base"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="compact-v2"):
+        LocalOmniAdapter(model_id=str(base), adapter_id=str(adapter))
+
+
+def test_unrelated_checkpoint_does_not_select_v4():
+    runtime = LocalOmniAdapter(adapter_id="other/checkpoints/checkpoint-100")._runtime
+    assert not runtime.compact and not runtime.strict_adapter
+
+
 @pytest.mark.parametrize("direction", ["up", "right", "left", "down"])
 def test_key_alias_with_modifiers(direction):
     assert canonicalize_key_chord(f"Shift+Arrow_{direction}") == f"shift+{direction}"

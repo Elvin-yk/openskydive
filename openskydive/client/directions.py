@@ -47,9 +47,13 @@ class Directions:
             }
         return {"unchanged_arrows": self.unchanged} if self.unchanged >= 3 else {}
 
-    def conflict(self, action: Action) -> str:
+    def conflict(self, action: Action, *, arrows_only: bool = False) -> str:
         if action.type == "ask":
             return ""
+        if arrows_only and action.type not in {"done", "wait", "noop"} and not (
+            action.type == "key" and (action.keys or "").casefold() in ARROWS
+        ):
+            return "Only a single arrow key is allowed. Check the current board or ask for help."
         if self.preserve and action.type in {"click", "double_click"} and _RESET.search(action.label or ""):
             return "Continuing a task does not authorize restarting it. Check focus or ask for help."
         if not self.next_key:

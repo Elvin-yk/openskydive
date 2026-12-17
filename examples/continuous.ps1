@@ -48,7 +48,12 @@ function Start-LocalGateway([string]$Name, [int]$Port) {
         $base = (Resolve-Path -LiteralPath $Model).Path
         $lora = (Resolve-Path -LiteralPath $Adapter).Path
         $params += @("--provider", "local-omni", "--model", ('"{0}"' -f $base),
-            "--adapter", ('"{0}"' -f $lora), "--kv-mode", "prefix", "--image-max-pixels", $ImageMaxPixels, "--no-stt")
+            "--adapter", ('"{0}"' -f $lora), "--kv-mode", "prefix", "--image-max-pixels", $ImageMaxPixels)
+        if ($Service -eq "Omni" -and $env:OPENSKYDIVE_GATEWAY_STT_BACKEND -eq "sensevoice") {
+            $params += @("--stt-backend", "sensevoice")
+        } else {
+            $params += "--no-stt"
+        }
         if ($Compact) { $params += "--compact" }
     } elseif ($Name -eq "Vllm") {
         $params += @("--provider", "vllm", "--no-stt")
@@ -89,7 +94,7 @@ $environment = @{
     HF_HUB_DISABLE_PROGRESS_BARS = "1"
     PYTHONUTF8 = "1"
     OPENSKYDIVE_HOME = $state
-    OPENSKYDIVE_OMNI_WIDE_DECODER = "1"
+    OPENSKYDIVE_OMNI_WIDE_DECODER = $(if ($env:OPENSKYDIVE_OMNI_WIDE_DECODER -eq "0") { "0" } else { "1" })
     OPENSKYDIVE_OMNI_COMPACT = $(if ($Compact) { "1" } else { "0" })
     OPENSKYDIVE_OMNI_4BIT = "1"
     OPENSKYDIVE_GATEWAY_STT_URL = ""
@@ -121,6 +126,10 @@ try {
         }
         $health = Get-LocalHealth $port
         if (!$health.ok) { throw "Can't check $name on port $port." }
+        if ($Action -eq "Start" -and $Service -eq "Omni" -and $env:OPENSKYDIVE_GATEWAY_STT_BACKEND -eq "sensevoice" -and
+            (!$health.stt_streaming -or $health.stt_backend -notlike "sherpa-onnx:sensevoice-*")) {
+            throw "The running gateway has no streaming SenseVoice service. Check Status before restarting it."
+        }
         if ($Action -eq "Stop") {
             if ($health.active_sessions -ne 0 -or $health.active_audio_requests -ne 0) {
                 throw "$name is in use. Close active sessions and speech requests first."

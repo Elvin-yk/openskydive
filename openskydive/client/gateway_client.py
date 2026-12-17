@@ -65,9 +65,13 @@ class GatewayClient:
 
     @classmethod
     def continuous(cls, gateway_url: str, *, token: str = "") -> GatewayClient:
-        """A high pixel budget may lift the transport cap only on loopback."""
+        return cls.desktop(gateway_url, profile="continuous", token=token)
+
+    @classmethod
+    def desktop(cls, gateway_url: str, *, profile: str, token: str = "") -> GatewayClient:
+        """The gateway must advertise the larger budget before any wide image is sent."""
         client = cls(gateway_url, token=token)
-        if client.loopback:
+        if profile in {"step", "continuous"} and client.loopback:
             client.max_width = 1920
         return client
 

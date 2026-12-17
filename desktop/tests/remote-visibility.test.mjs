@@ -13,7 +13,7 @@ const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const noop = () => {};
 
 // Exercise the actual IPC handlers without starting Electron or capturing pixels.
-function desktop(hud, settings) {
+function desktop(hud, settings, { env: overrides, localFile } = {}) {
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => { ipcMain[name] = handler; };
   class Window extends EventEmitter {
@@ -43,7 +43,7 @@ function desktop(hud, settings) {
     BrowserWindow: Window, ipcMain, nativeImage: { createFromBuffer: noop },
     screen: { getPrimaryDisplay: () => ({ bounds, workArea: { ...bounds, height: 1032 } }) },
   };
-  const env = { OPENSKYDIVE_HUD_ALLOW_CAPTURE: hud, OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE: settings };
+  const env = { OPENSKYDIVE_HUD_ALLOW_CAPTURE: hud, OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE: settings, ...overrides };
   const windows = vm.runInNewContext(main + `
     uiBaseUrl = "http://localhost";
     setupIpc();
@@ -52,7 +52,18 @@ function desktop(hud, settings) {
     ({ hudWin, overlayWin, get settingsWin() { return settingsWin; } });
   `, {
     process: { platform: "win32", env }, Buffer, __dirname: ".", setTimeout, clearTimeout,
-    require: (name) => name === "electron" ? electron : require(name),
+    require: (name) => {
+      if (name === "electron") return electron;
+      if (name === "node:fs") return {
+        ...require(name),
+        readFileSync(file) {
+          assert.match(file, /[\\/]\.env\.local$/);
+          if (localFile === undefined) throw Object.assign(new Error("No local profile"), { code: "ENOENT" });
+          return localFile;
+        },
+      };
+      return require(name);
+    },
   });
   const timeline = [];
   const client = new DaemonClient("", "", {
@@ -61,8 +72,54 @@ function desktop(hud, settings) {
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
-  return { windows, ipcMain, client, event, timeline };
+  return { windows, ipcMain, client, event, timeline, env };
 }
+
+const localFile = [
+  "OPENSKYDIVE_HUD_ALLOW_CAPTURE=1", "OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE=1",
+  "OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE=1", "OPENSKYDIVE_DAEMON_PORT=17891",
+  "OPENSKYDIVE_HOME=./example", "OPENSKYDIVE_PYTHON=./env/python",
+  "OPENSKYDIVE_GATEWAY_URL=ws://example.invalid", "OPENSKYDIVE_VISION_ONLY=1",
+  "OPENSKYDIVE_GATEWAY_TOKEN=unused", "NODE_OPTIONS=ignored", "OPENSKYDIVE_HOLO_4BIT=1",
+].join("\n");
+
+test("ordinary startup uses only local launch preferences and opens the regular HUD", () => {
+  const { windows, ipcMain, env } = desktop(undefined, undefined, { env: { npm_lifecycle_event: "start" }, localFile });
+  assert.equal(windows.hudWin.protected, false);
+  assert.equal(windows.overlayWin.protected, false);
+  assert.equal(windows.settingsWin, null);
+  ipcMain.emit("settings:open");
+  assert.equal(windows.settingsWin.protected, false);
+  const config = ipcMain["skydive:config"]();
+  assert.ok(config.shareHud && config.shareSettings);
+  assert.equal(config.daemonHttp, "http://127.0.0.1:17891");
+  assert.equal(env.OPENSKYDIVE_HOME, require("node:path").resolve("..", "example"));
+  assert.equal(env.OPENSKYDIVE_PYTHON, require("node:path").resolve("..", "env", "python"));
+  assert.equal(env.OPENSKYDIVE_HOLO_4BIT, "1");
+  for (const key of ["OPENSKYDIVE_VISION_ONLY", "OPENSKYDIVE_GATEWAY_URL", "OPENSKYDIVE_GATEWAY_TOKEN", "NODE_OPTIONS"]) {
+    assert.equal(env[key], undefined);
+  }
+});
+
+test("missing local preferences, explicit protection and other launch modes stay isolated", () => {
+  const plain = { npm_lifecycle_event: "start" };
+  const noFile = desktop(undefined, undefined, { env: plain });
+  assert.ok(noFile.windows.hudWin.protected && noFile.windows.overlayWin.protected);
+  const explicit = desktop("0", undefined, {
+    env: { ...plain, OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE: "0", OPENSKYDIVE_HOLO_4BIT: "0" }, localFile,
+  });
+  assert.equal(explicit.env.OPENSKYDIVE_HOLO_4BIT, "0");
+  explicit.ipcMain.emit("settings:open");
+  assert.ok(explicit.windows.hudWin.protected && explicit.windows.overlayWin.protected && explicit.windows.settingsWin.protected);
+  for (const env of [{ npm_lifecycle_event: "start:vision" }, { ...plain, OPENSKYDIVE_MODE: "virtual" },
+    { ...plain, OPENSKYDIVE_MODE: "demo" }, { ...plain, OPENSKYDIVE_HOME: "another-profile" }]) {
+    const other = desktop(undefined, undefined, { env, localFile });
+    assert.equal(other.ipcMain["skydive:config"]().shareSettings, false);
+    assert.equal(other.env.OPENSKYDIVE_DAEMON_PORT, undefined);
+    assert.equal(other.env.OPENSKYDIVE_PYTHON, undefined);
+    assert.equal(other.env.OPENSKYDIVE_HOLO_4BIT, undefined);
+  }
+});
 
 test("sharing settings requires both switches and hides the draft on handoff", async () => {
   for (const [hud, settings] of [["0", "0"], ["0", "1"], ["1", "0"], ["1", "1"]]) {

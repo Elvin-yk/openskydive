@@ -9,6 +9,7 @@ Tk window. If no display/Tk is available the overlay silently disables itself
 from __future__ import annotations
 
 import ctypes
+import os
 import queue
 import sys
 import threading
@@ -139,7 +140,9 @@ class ScreenOverlay:
             set_long.restype = wintypes.LONG
             ex = get_long(hwnd, GWL_EXSTYLE)
             set_long(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
-            # Exclude the overlay window from desktop capture (openskydive.vision.v1 §1.3).
+            # Match the Electron overlay without changing click-through or focus behavior.
+            if os.environ.get("OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE") == "1":
+                return
             WDA_EXCLUDEFROMCAPTURE = 0x00000011
             set_affinity = getattr(user32, "SetWindowDisplayAffinity", None)
             if set_affinity is not None:

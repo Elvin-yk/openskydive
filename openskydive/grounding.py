@@ -70,10 +70,10 @@ _QUOTED_LABEL = re.compile(
 )
 
 
-def _single_click_target(task: str) -> str:
+def single_click_target(task: str) -> str:
     """Extract one named target from a short, unconditional click request."""
     match = re.fullmatch(
-        r"(?:(?:please\s+)?click\s+(?:on\s+)?|(?:请)?(?:点击|单击|点一下)\s*)(.{1,192}?)\s*[.。]?",
+        r"(?:(?:please\s+)?click\s+(?:on\s+)?|(?:请)?(?:帮我)?(?:点击|单击|点一下)\s*)(.{1,192}?)\s*[.。]?",
         task.strip(), re.IGNORECASE,
     )
     if not match:
@@ -97,7 +97,9 @@ def _single_click_target(task: str) -> str:
     if quotes:
         target = quotes[0][0][1:-1].strip()
     name = normalize_target_name(target)
-    if not name or name in _GENERIC_LABELS or name in {"here", "there", "it", "这里", "那里", "按钮", "图标", "它"}:
+    if not name or name in _GENERIC_LABELS or name in {
+        "here", "there", "it", "control", "center", "centre", "这里", "那里", "按钮", "图标", "它", "控件", "中心", "中间",
+    }:
         return ""
     return "" if name.isdigit() else target
 
@@ -326,8 +328,9 @@ def _grounding_prompt(target: str) -> str:
 def _default_timeout_s(base_url: str) -> float:
     if base_url != "local://holo":
         return 8.0
-    # The first request also loads the 4B base and merges its LoRA on CPU.
-    default = 90.0 if os.getenv("OPENSKYDIVE_HOLO_ADAPTER", "").strip() else 8.0
+    # A cold request may need to merge an adapter or quantize the checkpoint.
+    cold_load = os.getenv("OPENSKYDIVE_HOLO_ADAPTER", "").strip() or os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"
+    default = 90.0 if cold_load else 8.0
     value = os.getenv("OPENSKYDIVE_HOLO_TIMEOUT_S", "").strip()
     if value:
         try:
@@ -363,9 +366,10 @@ class GroundingRefiner:
         self.zoom_crop = bool(zoom_crop)
         self.offload_embeddings = bool(offload_embeddings)
         self.prefill_graph = bool(prefill_graph)
+        self.holo_4bit = self.base_url == "local://holo" and os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"
         if holo_max_pixels is None:
             value = os.getenv("OPENSKYDIVE_HOLO_MAX_PIXELS") if self.base_url == "local://holo" else None
-            holo_max_pixels = int(value or 1_048_576)
+            holo_max_pixels = int(value or (2_097_152 if self.holo_4bit else 1_048_576))
         self.holo_max_pixels = max(65536, int(holo_max_pixels))
         if timeout_s is None:
             timeout_s = _default_timeout_s(self.base_url)
@@ -408,7 +412,7 @@ class GroundingRefiner:
             return RefinementResult(action=action)
         target = self._target_label_for(action)
         from_task = False
-        task_target = _single_click_target(first_click_task) if (
+        task_target = single_click_target(first_click_task) if (
             first_click_task and self.base_url == "local://holo" and action.type == "click"
         ) else ""
         if task_target:
@@ -513,18 +517,25 @@ class GroundingRefiner:
             crop_box=crop_box,
         )
 
+    def _local_holo(self) -> Any:
+        if self._holo is None:
+            from .holo_grounding import HoloLocator
+
+            self._holo = HoloLocator(
+                self.model, offload_embeddings=self.offload_embeddings, load_in_4bit=self.holo_4bit,
+                prefill_graph=self.prefill_graph, image_max_pixels=self.holo_max_pixels,
+            )
+        return self._holo
+
+    def preload(self) -> None:
+        if self.holo_4bit and self.model:
+            self._local_holo().preload()
+
     async def _query_grounder(self, img: Image.Image, target: str) -> tuple[int, int] | None:
         if self.base_url == "local://holo":
             try:
-                if self._holo is None:
-                    from .holo_grounding import HoloLocator
-
-                    self._holo = HoloLocator(
-                        self.model, offload_embeddings=self.offload_embeddings,
-                        prefill_graph=self.prefill_graph, image_max_pixels=self.holo_max_pixels,
-                    )
                 return await asyncio.wait_for(
-                    asyncio.to_thread(self._holo.locate, img, target), timeout=self.timeout_s
+                    asyncio.to_thread(self._local_holo().locate, img, target), timeout=self.timeout_s
                 )
             except asyncio.TimeoutError:
                 logger.warning(

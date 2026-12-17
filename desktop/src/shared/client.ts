@@ -586,6 +586,7 @@ export class DaemonClient {
       const result = String(data.text || "任务已结束。");
       const text = data.reason === "entry_checked" && data.text_verification === "matched"
         ? "已在光标处核对输入文字，请确认目标文档。"
+        : data.reason === "click_dispatched" ? "已发送一次点击，实际效果待核对。"
         : data.verification === "unknown" && data.reason !== "preview_only" ? "结果待核对 · " + result : result;
       this.handlers.onTimeline({
         id: `done-${now}-${Math.random()}`,
@@ -600,7 +601,19 @@ export class DaemonClient {
     if (etype === "error") {
       const code = String(data.code || "");
       let protection = "";
-      if (code === "protected_document") {
+      if (code === "click_not_sent") {
+        protection = "模型未给出点击位置，未执行。请确认目标在屏幕上可见。";
+      } else if (code === "click_scope") {
+        protection = "模型建议的操作超出了单击指令，已拦截。";
+      } else if (code === "click_uncertain") {
+        protection = "点击结果不确定，已停止重试。请检查目标窗口。";
+      } else if (code === "control_changed") {
+        protection = "窗口或目标位置发生变化，已取消本次操作。请等界面稳定后重试。";
+      } else if (code === "control_conflict") {
+        protection = "无法唯一核对控件和位置，已停止。请确认控件名称及所在窗口。";
+      } else if (code === "direction_conflict") {
+        protection = "模型建议与方向键指令不符，已停止。请检查焦点或指定方向。";
+      } else if (code === "protected_document") {
         protection = "请先切走 OpenSkydive 配置文件，再重试。";
       } else if (code === "protected_screen") {
         switch (data.reason) {
@@ -615,7 +628,7 @@ export class DaemonClient {
         kind: "error",
         code,
         text: protection || String(data.message || "Error"),
-        detail: String(data.hint || ""),
+        detail: String(data.hint || (code === "control_conflict" && data.message) || ""),
         ts: now,
       });
       return;

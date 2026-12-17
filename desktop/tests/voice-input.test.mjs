@@ -46,7 +46,9 @@ test("unverified results remain explicit in HUD and narration", () => {
   finish({ verification: "unknown", reason: "preview_only", text: "请核对标注" });
   finish({ verification: "unknown", reason: "entry_checked", text_verification: "matched" });
   finish({ verification: "unknown", reason: "entry_checked", text_verification: "unknown", text: "Sent" });
-  assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已在光标处核对输入文字，请确认目标文档。", "结果待核对 · Sent"]);
+  finish({ verification: "unknown", reason: "click_dispatched" });
+  assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已在光标处核对输入文字，请确认目标文档。", "结果待核对 · Sent",
+    "已发送一次点击，实际效果待核对。"]);
   assert.deepEqual(speech, timeline);
 });
 
@@ -115,7 +117,7 @@ test("switching recipes keeps drafts separate and never submits inactive credent
 });
 
 test("both drivers expose the same desktop controls without re-enabling shortcuts in vision-only mode", () => {
-  for (const profile of [null, "step", "native-realtime"]) {
+  for (const profile of [null, "step", "continuous", "native-realtime"]) {
     const draft = { ...changeProfile(connectionDraft(saved), profile),
       visionOnly: false, localFast: false, anchor: false, maxSteps: "12", stream: false };
     const patch = settingsPatch(draft, saved);
@@ -125,6 +127,12 @@ test("both drivers expose the same desktop controls without re-enabling shortcut
     assert.equal(patch.grounding_anchor, false);
     const pure = settingsPatch({ ...draft, visionOnly: true, localFast: true, anchor: true }, saved);
     assert.ok(!("local_fast_commands" in pure || "grounding_anchor" in pure));
+    const reload = connectionDraft({ ...saved, ...pure });
+    assert.equal(reload.visionOnly, true);
+    const changes = settingsPatch({ ...reload, visionOnly: false, localFast: true, anchor: true }, { ...saved, ...pure });
+    const editable = connectionDraft({ ...saved, ...pure, ...changes });
+    assert.equal(editable.visionOnly, false);
+    assert.ok(editable.anchor && editable.localFast);
   }
 });
 

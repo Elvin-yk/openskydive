@@ -379,18 +379,22 @@ async def receive_type(ws, kind):
     ("127.0.0.1:17880", None, 1280),
     ("wss://localhost.example.org", 1920, 1280),
 ])
-def test_high_resolution_stream_requires_loopback_and_a_matching_budget(url, advertised, expected):
+@pytest.mark.parametrize("profile", ["continuous", "step", "auto", "realtime"])
+def test_high_resolution_stream_requires_loopback_and_a_matching_budget(url, advertised, expected, profile):
     async def run():
-        client = GatewayClient.continuous(url)
+        client = (GatewayClient.continuous(url) if profile == "continuous"
+                  else GatewayClient.desktop(url, profile=profile))
         client._ws = SimpleNamespace(closed=False, send_str=AsyncMock())
         client.session_id = "test"
         if advertised is not None:
             client.session_capabilities["max_frame_width"] = advertised
-        for source in (1920, 640):
+        for source in (3840, 640):
             img = Image.new("RGB", (source, source * 9 // 16))
             _, _, jpeg = await client.send_frame(img, screen_size=img.size)
             with Image.open(io.BytesIO(jpeg)) as wire:
-                assert wire.width == min(source, expected)
+                limit = expected if profile in {"step", "continuous"} else min(1280, expected)
+                assert wire.width == min(source, limit)
+                assert wire.height == wire.width * 9 // 16
         assert GatewayClient(url).max_width == 1280
 
     asyncio.run(run())

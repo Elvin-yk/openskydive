@@ -12,6 +12,55 @@ from openskydive.grounding import GroundingRefiner
 from openskydive.holo_grounding import HoloLocator, _merge_holo_adapter
 
 
+def test_holo_nf4_preloads_once_and_keeps_the_locator_on_cuda(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    monkeypatch.delenv("OPENSKYDIVE_HOLO_ADAPTER", raising=False)
+    monkeypatch.delenv("OPENSKYDIVE_HOLO_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("OPENSKYDIVE_HOLO_MAX_PIXELS", raising=False)
+    monkeypatch.setenv("OPENSKYDIVE_HOLO_4BIT", "1")
+    (tmp_path / "config.json").write_text("{}")
+    torch = SimpleNamespace(cuda=Mock(), bfloat16="bf16", inference_mode=nullcontext)
+    transformers = SimpleNamespace(
+        AutoProcessor=Mock(), Qwen3_5ForConditionalGeneration=Mock(), BitsAndBytesConfig=Mock(),
+    )
+    loader = transformers.Qwen3_5ForConditionalGeneration.from_pretrained
+    model = loader.return_value
+    model.is_loaded_in_4bit = True
+    model.parameters.return_value = [SimpleNamespace(device=SimpleNamespace(type="cuda"))]
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr("openskydive.holo_grounding.configure_image_pixels", Mock())
+    monkeypatch.setattr(HoloLocator, "_predict", lambda *args: (530, 420))
+    remote = GroundingRefiner(base_url="http://example.invalid", model="remote")
+    remote.preload()
+    assert remote._holo is None and remote.timeout_s == 8 and not remote.holo_4bit
+    ref = GroundingRefiner(base_url="local://holo", model=str(tmp_path))
+    ref.preload()
+    assert ref.timeout_s == 90 and ref.holo_max_pixels == 2_097_152
+    assert ref._holo._model is model and not ref._holo.use_graph
+    assert asyncio.run(ref._query_grounder(Image.new("RGB", (2, 2)), "Save")) == (530, 420)
+    loader.assert_called_once()
+    assert loader.call_args.kwargs["device_map"] == {"": 0}
+    assert loader.call_args.kwargs["quantization_config"] is transformers.BitsAndBytesConfig.return_value
+    transformers.BitsAndBytesConfig.assert_called_once_with(
+        load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype="bf16",
+    )
+    model.to.assert_not_called()
+    assert torch.cuda.empty_cache.call_count == 2
+    model.is_loaded_in_4bit = False
+    with pytest.raises(RuntimeError, match="NF4"):
+        GroundingRefiner(base_url="local://holo", model=str(tmp_path)).preload()
+
+
+@pytest.mark.parametrize("options", [
+    {"adapter_dir": "adapter"}, {"offload_embeddings": True}, {"prefill_graph": True},
+])
+def test_holo_nf4_rejects_incompatible_options(options):
+    with pytest.raises(ValueError, match="NF4"):
+        HoloLocator("mock", load_in_4bit=True, **options)
+
+
 def test_holo_adapter_opt_in(monkeypatch, tmp_path):
     monkeypatch.delenv("OPENSKYDIVE_HOLO_ADAPTER", raising=False)
     assert HoloLocator("base").adapter_dir is None

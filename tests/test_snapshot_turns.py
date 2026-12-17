@@ -79,6 +79,92 @@ def assisted(engine, runtime, *, native=False):
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["generic", "wrong_label", "missing", "ambiguous", "distant", "changed",
+                                  "repeat", "uncertain", "no_click", "wrong_action"])
+def test_requested_click_binds_the_user_label_once(transport, case):
+    async def scenario():
+        click = {**CLICK, "label": "Delete" if case == "wrong_label" else "ui element"}
+        if case == "distant":
+            click.update(x=590, y=450)
+        first = {"no_click": DONE, "wrong_action": {"type": "key", "keys": "enter"}}.get(case, click)
+        plan = Script([first], [click if case == "repeat" else DONE])
+        async with desktop(transport, plan, policy="balanced") as (engine, rt):
+            controls = assisted(engine, rt)
+            snapshot = controls.observe.return_value
+            if case in {"ambiguous", "missing"}:
+                items = snapshot.items * 2 if case == "ambiguous" else ()
+                controls.observe.return_value = ControlSnapshot(snapshot.window, snapshot.size, items)
+            if case == "changed":
+                controls.verify.return_value = False
+            if case == "uncertain":
+                rt.execute.return_value = ActionResult(False, "No receipt")
+            confirmations = []
+
+            async def decline(event):
+                if event["type"] == "confirm_request":
+                    confirmations.append(event["data"]["category"])
+                    engine.resolve_confirmation(False, event["data"]["request_id"])
+
+            engine.broadcaster = decline
+            result = await asyncio.wait_for(engine.run_task("请点击“Notes”按钮。"), 6)
+            assert confirmations == (["unverified_target"] if case == "missing" else [])
+            if case in {"generic", "wrong_label", "repeat", "uncertain"}:
+                rt.execute.assert_awaited_once()
+                action = rt.execute.await_args.args[0]
+                assert (action.label, action.x, action.y) == ("Notes", *snapshot.items[0].center)
+                assert controls.verify.await_count >= 1
+                assert len(plan.requests) == 1
+                assert result["status"] == ("error" if case == "uncertain" else "done")
+                if case != "uncertain":
+                    done = next(e["data"] for e in result["events"] if e["type"] == "done")
+                    assert (done["reason"], done["verification"]) == ("click_dispatched", "unknown")
+            else:
+                rt.execute.assert_not_awaited()
+                if case in {"no_click", "wrong_action"}:
+                    assert result["status"] == "error"
+            controls.activate.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["corrected", "repeat", "focus"])
+def test_keyboard_play_uses_only_a_model_selected_arrow(transport, case):
+    async def scenario():
+        arrow = {"type": "key", "keys": "right"}
+        plan = Script([CLICK], [CLICK if case == "repeat" else arrow], [arrow if case == "focus" else DONE])
+        async with desktop(transport, plan, policy="balanced") as (engine, rt):
+            controls = assisted(engine, rt)
+
+            async def moved(event):
+                if event["type"] == "action" and case == "focus":
+                    controls.foreground.return_value = (777, 99)
+
+            engine.broadcaster = moved
+            result = await asyncio.wait_for(engine.run_task("你自己玩一会 2048"), 6)
+            assert "arrow keys" in plan.requests[0].instructions
+            assert any(e["type"] == "reobserve" and e["data"]["reason"] == "direction_conflict"
+                       for e in result["events"])
+            assert [c.args[0].keys for c in rt.execute.await_args_list] == ([] if case == "repeat" else ["right"])
+            assert result["status"] == ("done" if case == "corrected" else "error")
+
+    asyncio.run(scenario())
+
+
+def test_input_restrictions_do_not_invent_a_task_or_a_target():
+    assert TaskScope().restrict("Play 2048 for a while").arrows_only
+    assert TaskScope().restrict("只用方向键").arrows_only
+    for text in ("打开 https://play2048.co", "输入 2048", "Play a video", "点击新游戏然后按上下左右", "2048 在哪？",
+                 "Click the control", "Click the center", "点击中间"):
+        scope = TaskScope().restrict(text)
+        assert not scope.arrows_only and not scope.click_target
+    assert TaskScope().restrict("点击保存").restrict("点击取消").click_target == "取消"
+    assert TaskScope().restrict("请帮我点击“保存”按钮").click_target == "保存"
+    assert TaskScope().restrict("点击保存").restrict("只标注关闭按钮").read_only
+    assert not TaskScope(read_only=True).restrict("点击保存").click_target
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 def test_normalized_http_recovery_preserves_the_next_direction(transport):
     async def scenario():
         def arrow(name):

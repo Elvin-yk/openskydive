@@ -44,9 +44,17 @@ it reuses the system prefix KV cache and loads the merged weights in NF4.
 `--no-4bit` requests the unquantized path. `--image-max-pixels` can lower the
 2,359,296 pixel budget for large targets. Check fine text and small icons
 before adopting a lower budget. The default KV limit for v4 is 8192 tokens.
-A step client still sends a frame at most 1280 pixels wide. For 1920-pixel
-working frames, use the local [continuous preset](../QUICKSTART.md#connect-the-desktop)
-with a compatible capability reply. The native screen dimensions are preserved in either case.
+An explicit desktop Step or continuous connection on loopback can send frames up to
+1920 pixels wide with a matching capability reply. Remote and compatibility connections
+retain the 1280-pixel cap. Native screen dimensions are preserved for coordinate mapping.
+Step observes on demand. The gateway's frame rate ceiling does not establish a live stream.
+
+For local gateway transcription, use `--stt-backend sensevoice` in place of `--no-stt`
+with the CPU speech dependencies and weights installed. The Windows launcher accepts
+`OPENSKYDIVE_GATEWAY_STT_BACKEND=sensevoice` for `-Service Omni`. Its default two-service
+deployment remains separate. Select **A → Step gateway → Gateway ASR**, test the speech
+connection, then open the microphone explicitly. The speech endpoint receives PCM.
+Only final text reaches L0 or the action policy. The action session negotiates `audio=false`.
 
 To roll back, stop this gateway and restart the previous model with its original adapter
 and limits. Leave the exported directory intact until the original connection works.
@@ -81,3 +89,27 @@ enable Holo, launch programs or perform browser navigation. This optional
 refiner has a separate lifetime from [the vLLM visual worker](VLLM.md).
 Compare the same targets with and without refinement before using it.
 Disable it by clearing the client grounder URL and the adapter variable and restarting the client.
+
+### Optional dual NF4 experiment
+
+To test whether both models fit on a single CUDA GPU, compare the same
+tasks with the [D059 setup](DECISIONS.md#d059--2026-12-17--allow-two-resident-nf4-models-on-one-gpu)
+and with the grounder disabled. Record target misses, latency, and peak
+memory. Keep the experiment disabled if either process runs out of memory
+or the extra inference does not improve localization.
+
+1. Start the Windows 4-bit Omni gateway with
+   `OPENSKYDIVE_OMNI_WIDE_DECODER=0`. Check the startup banner for NF4
+   enabled and the wide decoder disabled.
+2. In the client, select `local://holo` and set `grounder_model` to a
+   standalone safetensors checkpoint with any desired adapter already merged.
+   Unset `OPENSKYDIVE_HOLO_ADAPTER`. Disable embedding offload and prefill graphs.
+3. Set `OPENSKYDIVE_HOLO_4BIT=1` in the client environment or the local
+   [desktop preferences](../desktop/README.md) and restart the real client.
+   This path requires bitsandbytes, uses bfloat16 compute and eager generation,
+   and defaults to 2,097,152 image pixels and a 90-second query timeout.
+   The daemon must finish loading Holo on CUDA before it reports readiness.
+
+For rollback, clear the grounder URL and model, remove the client NF4 flag
+and fully quit the client. Remove the wide decoder override before restarting
+the gateway and the client.

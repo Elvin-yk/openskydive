@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, replace
 
 from ..actions import Action
+from ..grounding import single_click_target
 from ..local_commands import editor_entry, editor_name, single_argument
 from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for_guide
 
@@ -80,6 +81,15 @@ _OPEN_NAME = re.compile(
 )
 _SELECT = re.compile(r"(?:\bselect\s+|选中\s*)(.+)$", re.I)
 
+# Limit input modality only. The planner still needs a fresh image to choose a move.
+_ARROW_PLAY = re.compile(
+    r"(?:(?:(?:请|帮我|你|自己|继续)\s*)*玩(?:一会儿?|一下|几步)?\s*2048(?:游戏)?"
+    r"|(?:please\s+)?(?:play|continue playing|keep playing)\s+2048(?:\s+for a (?:bit|while))?"
+    r"|(?:请)?只(?:用|使用)方向键(?:玩|操作|移动)?"
+    r"|(?:please\s+)?(?:use only (?:the )?arrow keys|use (?:the )?arrow keys only))"
+    r"[。！.!\s]*", re.I,
+)
+
 
 def _single_argument(pattern: re.Pattern[str], text: str) -> str:
     """Recognize only a final, unambiguous instruction. Do not infer an action."""
@@ -109,6 +119,8 @@ class TaskScope:
     editor: str = ""
     taskbar_editor: bool = False
     location_question: bool = False
+    arrows_only: bool = False
+    click_target: str = ""
 
     def restrict(self, user_text: str) -> TaskScope:
         if self.review_only:
@@ -137,8 +149,10 @@ class TaskScope:
         if not literal:
             literal = _single_argument(_LITERAL, user_text) or _single_argument(_JOINED_ENTRY, user_text)
         select = not literal and bool(_single_argument(_SELECT, user_text))
+        click_target = "" if editor or self.editor or literal or self.literal else single_click_target(request)
         return replace(self, selection_only=self.selection_only or select, literal=literal or self.literal,
-                       editor=editor or self.editor, taskbar_editor=taskbar if editor else self.taskbar_editor)
+                       editor=editor or self.editor, taskbar_editor=taskbar if editor else self.taskbar_editor,
+                       arrows_only=self.arrows_only or bool(_ARROW_PLAY.fullmatch(request)), click_target=click_target)
 
     def planning_text(self, text: str) -> str:
         """Keep withdrawn actions out of the plan without changing the user-facing task."""
@@ -215,6 +229,9 @@ class TaskScope:
         return {"selection_only": True} if self.selection_only else {}
 
     def instructions(self, custom: str) -> str:
+        if self.arrows_only:
+            return (custom.rstrip() + "\nUse only arrow keys to play. Respond with key and one of up, down, "
+                    "left, right. Ask if you cannot see the board.").strip()
         if self.review_only and not self.literal:
             return (custom.rstrip() + "\nThe user withdrew the marker request. Reply without marking or operating the desktop.").strip()
         if self.review_only:

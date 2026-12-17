@@ -503,9 +503,14 @@ def test_applescript_escape_quotes_and_newlines():
     assert real.RealRuntime._applescript_escape('a"b\\c\nd\re') == 'a\\"b\\\\c\\nd\\ne'
 
 
-def test_overlay_click_through_sets_pointer_safe_ctypes_signatures(monkeypatch):
+@pytest.mark.parametrize("sharing", [None, "0", "1"])
+def test_overlay_click_through_sets_pointer_safe_ctypes_signatures(monkeypatch, sharing):
     from openskydive.backends import overlay
 
+    if sharing is None:
+        monkeypatch.delenv("OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE", raising=False)
+    else:
+        monkeypatch.setenv("OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE", sharing)
     calls = {}
 
     class Callable:
@@ -536,6 +541,7 @@ def test_overlay_click_through_sets_pointer_safe_ctypes_signatures(monkeypatch):
         GetAncestor=get_ancestor_fn,
         GetWindowLongW=get_long_fn,
         SetWindowLongW=set_long_fn,
+        SetWindowDisplayAffinity=Callable(lambda hwnd, flag: calls.update(affinity=(hwnd, flag))),
     )
     fake_ctypes = types.SimpleNamespace(
         windll=SimpleNamespace(user32=fake_user32),
@@ -560,3 +566,4 @@ def test_overlay_click_through_sets_pointer_safe_ctypes_signatures(monkeypatch):
     assert calls["set_long"][0] == 0x123456789
     expected = 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080
     assert (calls["set_long"][2] & expected) == expected
+    assert calls.get("affinity") == (None if sharing == "1" else (0x123456789, 0x11))

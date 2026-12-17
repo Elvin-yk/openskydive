@@ -1194,6 +1194,8 @@ def create_app(
     async def on_startup(app: web.Application) -> None:
         if settings.direct_codex:
             await engine.prepare_codex()
+        elif runtime.mode == "real":
+            await engine.prepare_local_grounder()
         ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
         if runtime.mode == "real":
             loop = asyncio.get_running_loop()

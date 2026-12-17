@@ -20,7 +20,7 @@ import os
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -182,7 +182,7 @@ class AgentEngine:
         self._last_settle_analysis: Any = None
         # Reuse one GatewayClient/WebSocket across tasks on this engine.
         self._gateway_client: GatewayClient | None = None
-        self._gateway_client_key: tuple[str, str] | None = None
+        self._gateway_client_key: tuple[str, str, str] | None = None
         self._monitor_provider: Provider | None = None
 
     # ------------------------------------------------------------------ status
@@ -347,7 +347,7 @@ class AgentEngine:
             elif self._gateway_override is not None:
                 self._gateway = self._gateway_override
             else:
-                key = (self.settings.gateway_url, self.settings.gateway_token)
+                key = (self.settings.gateway_url, self.settings.gateway_token, route.profile)
                 if self._gateway_client is None or self._gateway_client_key != key:
                     old = self._gateway_client
                     if old is not None:
@@ -355,8 +355,9 @@ class AgentEngine:
                             asyncio.get_running_loop().create_task(old.close())
                         except RuntimeError:
                             pass
-                    self._gateway_client = GatewayClient(
+                    self._gateway_client = GatewayClient.desktop(
                         self.settings.gateway_url,
+                        profile=route.profile,
                         token=self.settings.gateway_token,
                     )
                     self._gateway_client_key = key
@@ -822,6 +823,13 @@ class AgentEngine:
         return (self.settings.local_fast_commands and not self.settings.vision_only
                 and not (self.session and self.session.directions.setup)
                 and not (scope.read_only or scope.review_only))
+
+    async def prepare_local_grounder(self) -> None:
+        """Warm the explicitly selected NF4 locator before the real client is ready."""
+        if (not self.settings.direct_codex and self.settings.grounder_base_url.rstrip("/") == "local://holo"
+                and self.settings.grounder_model and os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"):
+            await asyncio.to_thread(self._get_grounder().preload)
+            print("Local Holo NF4 ready on CUDA", flush=True)
 
     def _get_grounder(self) -> GroundingRefiner:
         if self.settings.direct_codex:
@@ -2134,7 +2142,7 @@ class AgentEngine:
             return await refuse("spoken_launch_mismatch",
                                 "The proposed text differs from the spoken launch target. Check the transcript.")
         directions = session.directions
-        if conflict := directions.conflict(action):
+        if conflict := directions.conflict(action, arrows_only=session.scope.arrows_only):
             if self._turn is None or directions.corrected:
                 return await refuse("direction_conflict", conflict)
             directions.corrected = True
@@ -2164,6 +2172,13 @@ class AgentEngine:
 
         turn = self._turn
         snapshot = turn.controls if turn else None
+        # Apply the named-control contract only to assisted observations. Other
+        # transports may require a follow-up image to evaluate an ordinary click.
+        click_target = session.scope.click_target if snapshot is not None else ""
+        if click_target and action.type == "done":
+            return await refuse("click_not_sent", "The model ended the task without sending the requested click.")
+        if click_target and action.type in GUIDE_BLOCKED_INPUTS and action.type != "click":
+            return await refuse("click_scope", "The request was for a single click on a named target.")
         if editor and snapshot and session.scope.activation_only and action.type == "done":
             return await refuse("editor_not_activated", "The requested taskbar button was never activated.")
         window = turn.window_id if turn else (controls.foreground() if controls else None)
@@ -2241,13 +2256,18 @@ class AgentEngine:
                 return await refuse("entry_focus", "Cannot confirm an editable destination. "
                                     "Focus the document at an empty insertion point and retry.")
         target = None
+        requested_click = click_target if action.type == "click" else ""
         if snapshot is not None:
             original = action
             try:
                 snapshot, action, target = await controls.bind(
-                    snapshot, action, single_location=session.scope.single_location,
+                    snapshot, replace(action, label=requested_click) if requested_click else action,
+                    single_location=session.scope.single_location,
                     taskbar_editor=taskbar_editor,
                 )
+                if requested_click and target is None:
+                    # Never treat an unmatched user label as evidence from the screen.
+                    action = original
             except TargetConflict as exc:
                 if isinstance(exc, AmbiguousTarget) and launching and role == "search":
                     return await retry_search()
@@ -2450,6 +2470,9 @@ class AgentEngine:
                 and verdict.decision == "allow"):
             verdict = Verdict("confirm", "native_speech",
                               "Check the proposed input. Native audio has no independent transcript.")
+        if requested_click and self.runtime.mode == "real" and target is None and verdict.decision == "allow":
+            verdict = Verdict("confirm", "unverified_target",
+                              "The named control could not be verified. Check the proposed point before clicking.")
         if new_document_guard is not None and verdict.decision != "block":
             verdict = Verdict("confirm", "protected_document",
                               "OpenSkydive settings are visible. Press Ctrl+N in the selected editor to "
@@ -2830,6 +2853,8 @@ class AgentEngine:
             return "stopped"
         if self._interrupted(session):
             return "replan"
+        if session.scope.arrows_only and action.type == "key" and result.ok:
+            directions.window = window
         if directions.next_key and action.type in {"key", "click"}:
             if not result.ok or result.cancelled:
                 await self._emit("error", {"code": "sequence_uncertain", "message": "Check the partial key sequence."})
@@ -2868,6 +2893,17 @@ class AgentEngine:
             return "error"
         if result.cancelled:
             return "stopped"
+        if requested_click:
+            if not result.ok:
+                await self._emit("error", {"code": "click_uncertain", "message": "Check the target before retrying."})
+                return "error"
+            if outcome := await self._finish_usage(session, ctx):
+                return outcome
+            await self._emit("done", {
+                "step": step_no, "session_id": session.id, "reason": "click_dispatched",
+                "text": "Sent one click. Check the result in the application.",
+            })
+            return "done"
         if not result.ok and session.scope.review_only:
             await self._emit("error", {
                 "code": "input_uncertain", "message": "Input may be incomplete. Check the result before retrying.",

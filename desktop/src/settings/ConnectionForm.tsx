@@ -31,12 +31,12 @@ const voiceLabels: Record<VoiceRoute, string> = {
   unavailable: "请重新选择语音输入",
 };
 
-export function Toggle({ label, checked, change, disabled = false }: {
-  label: string; checked: boolean; change: (value: boolean) => void; disabled?: boolean;
+export function Toggle({ label, checked, change }: {
+  label: string; checked: boolean; change: (value: boolean) => void;
 }) {
   return (
     <label className="toggle">
-      <input type="checkbox" checked={checked && !disabled} disabled={disabled} onChange={e => change(e.target.checked)} />
+      <input type="checkbox" checked={checked} onChange={e => change(e.target.checked)} />
       <span>{label}</span>
     </label>
   );

@@ -19,6 +19,39 @@ const {
   shell,
 } = require("electron");
 
+// A named launcher or an explicitly selected profile owns its environment.
+// Keep provider routes, credentials and input permissions out of this file.
+function loadLocalDesktopPreferences() {
+  const env = process.env;
+  if (env.npm_lifecycle_event !== "start" || env.OPENSKYDIVE_HOME ||
+      (env.OPENSKYDIVE_MODE && env.OPENSKYDIVE_MODE !== "real")) return;
+  const dir = path.resolve(__dirname, "..");
+  let local;
+  try {
+    local = require("node:util").parseEnv(fs.readFileSync(path.join(dir, ".env.local"), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  for (const key of ["OPENSKYDIVE_HOME", "OPENSKYDIVE_PYTHON"]) {
+    if (local[key] && env[key] === undefined) env[key] = path.resolve(dir, local[key]);
+  }
+  const port = local.OPENSKYDIVE_DAEMON_PORT;
+  if (port && env.OPENSKYDIVE_DAEMON_PORT === undefined) {
+    if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) throw new Error("Invalid local daemon port");
+    env.OPENSKYDIVE_DAEMON_PORT = port;
+  }
+  for (const key of [
+    "OPENSKYDIVE_HUD_ALLOW_CAPTURE", "OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE",
+    "OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE", "OPENSKYDIVE_HOLO_4BIT",
+  ]) {
+    if (env[key] === undefined && local[key] === "1") env[key] = "1";
+  }
+}
+
+const OPEN_SETTINGS_ON_START = process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
+loadLocalDesktopPreferences();
+
 const DAEMON_HOST = process.env.OPENSKYDIVE_DAEMON_HOST || "127.0.0.1";
 const DAEMON_PORT = Number(process.env.OPENSKYDIVE_DAEMON_PORT || 9998);
 const DAEMON_HTTP = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
@@ -357,7 +390,8 @@ async function ensureDaemonRunning() {
     }
   });
 
-  for (let i = 0; i < 75 && !exitedEarly; i += 1) {
+  const attempts = process.env.OPENSKYDIVE_HOLO_4BIT === "1" ? 600 : 75;
+  for (let i = 0; i < attempts && !exitedEarly; i += 1) {
     if ((await checkDaemonHealth()) === true) return;
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -422,6 +456,8 @@ function createOverlayWindow(baseUrl) {
     } catch (_) {
       // ignore
     }
+  } else {
+    console.log("[openskydive] Annotations are visible to screen capture.");
   }
 
   overlayWin.loadURL(`${baseUrl}/overlay.html`);
@@ -524,8 +560,9 @@ function createHudWindow(baseUrl) {
     if (hudWin && !hudWin.isDestroyed()) {
       hudWin.showInactive();
       console.log("[openskydive] Orb ready at bottom right. Ctrl/Cmd + Shift + Space opens input.");
-      if (SHARE_HUD) console.log("[openskydive] Remote mode shares the orb, tasks and approval prompts with screen capture.");
-      if (SHARE_SETTINGS) openSettingsWindow();
+      if (SHARE_HUD) console.log("[openskydive] Screen capture includes the orb, tasks and approval prompts.");
+      if (SHARE_SETTINGS) console.log("[openskydive] Settings are visible to screen capture.");
+      if (SHARE_SETTINGS && OPEN_SETTINGS_ON_START) openSettingsWindow();
     }
   });
 

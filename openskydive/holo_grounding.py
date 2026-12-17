@@ -251,13 +251,16 @@ class HoloLocator:
     def __init__(
         self, model_dir: str, *, use_graph: bool = True, offload_embeddings: bool = False,
         prefill_graph: bool = False, image_max_pixels: int = 1_048_576,
-        adapter_dir: str | Path | None = None,
+        adapter_dir: str | Path | None = None, load_in_4bit: bool = False,
     ) -> None:
         self.path = Path(model_dir).expanduser()
         if adapter_dir is None:
             adapter_dir = os.environ.get("OPENSKYDIVE_HOLO_ADAPTER", "").strip()
         self.adapter_dir = Path(adapter_dir).expanduser() if adapter_dir else None
-        self.use_graph = use_graph
+        if load_in_4bit and (self.adapter_dir is not None or offload_embeddings or prefill_graph):
+            raise ValueError("Holo NF4 requires a standalone checkpoint without adapter, embedding offload or prefill graph")
+        self.load_in_4bit = load_in_4bit
+        self.use_graph = use_graph and not load_in_4bit
         self.image_max_pixels = max(65536, int(image_max_pixels))
         self.offload_embeddings = offload_embeddings
         self.prefill_graph = prefill_graph
@@ -298,6 +301,11 @@ class HoloLocator:
             self._model.lm_head.weight = embedding.weight
             self._host_embedding = None
 
+    def preload(self) -> None:
+        """Initialize the locator without capturing a screen or running inference."""
+        with self._lock:
+            self._load()
+
     def _load(self) -> None:
         if self._model is not None:
             return
@@ -311,13 +319,32 @@ class HoloLocator:
             raise RuntimeError("local://holo requires CUDA with bfloat16 support")
         processor = AutoProcessor.from_pretrained(self.path, local_files_only=True, trust_remote_code=False)
         configure_image_pixels(processor, self.image_max_pixels)
+        placement = {}
+        if self.load_in_4bit:
+            from transformers import BitsAndBytesConfig
+
+            placement = {
+                "device_map": {"": 0},
+                "quantization_config": BitsAndBytesConfig(
+                    load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                    bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16,
+                ),
+            }
         model = Qwen3_5ForConditionalGeneration.from_pretrained(
             self.path, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True,
-            trust_remote_code=False, use_safetensors=True,
+            trust_remote_code=False, use_safetensors=True, **placement,
         )
         if self.adapter_dir is not None:
             model = _merge_holo_adapter(model, self.adapter_dir)
         model.eval().requires_grad_(False)
+        if self.load_in_4bit:
+            if not getattr(model, "is_loaded_in_4bit", False) or any(
+                p.device.type != "cuda" for p in model.parameters()
+            ):
+                raise RuntimeError("Holo NF4 did not load entirely on CUDA")
+            self._model, self._processor = model, processor
+            torch.cuda.empty_cache()
+            return
         # These tensor cache layouts are version-specific. Default to normal
         # generation on untested layouts.
         cache_arg = _cache_argument(transformers.__version__, torch.__version__)
@@ -354,8 +381,13 @@ class HoloLocator:
             self._load()
             import torch
 
-            with torch.inference_mode():
-                return self._predict(torch, image, target)
+            try:
+                with torch.inference_mode():
+                    return self._predict(torch, image, target)
+            finally:
+                if self.load_in_4bit:
+                    # Let the separate action model reuse temporary inference buffers.
+                    torch.cuda.empty_cache()
         finally:
             self._lock.release()
 

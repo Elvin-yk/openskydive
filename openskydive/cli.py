@@ -572,6 +572,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         label = "v4-1080 (merged)" if adapter.v4_export else runtime.adapter_id or "none"
         print(f"  omni adapter    : {label} ({'compact' if runtime.compact else 'json'})")
         print(f"  4-bit NF4       : {runtime.load_in_4bit}")
+        print(f"  wide decoder    : {runtime.wide_decoder}")
         print(f"  image budget    : {runtime.image_max_pixels} pixels")
         print(f"  kv cache        : {runtime.kv_mode} (max_turns={runtime.max_kv_turns}, tokens={runtime.max_kv_tokens})")
     elif settings.provider == "sglang":

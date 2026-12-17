@@ -17,6 +17,22 @@ Use a Python environment with OpenSkydive installed. Activate that environment, 
 | `start` | Real screen with saved settings and shortcut preferences. |
 | `start:remote`, `start:remote:vision` | Real screen with the HUD visible to capture. The latter enables vision-only input. **Screen sharing and model screenshots may expose task text and confirmation prompts.** |
 
+## Ordinary desktop startup
+
+Run `npm start` from the repository root or the `desktop` directory. This opens the real desktop with your saved settings. The model gateway runs separately. Under Observation and execution, turn off Vision only to configure control assistance and L0 shortcuts independently. Continuous sessions can use controls for verification. Native Windows clicks require turn-based inference and a policy that allows input.
+
+For local development, plain `npm start` can read an untracked `desktop/.env.local`. To make the same windows visible locally and over remote desktop, use these entries only if you trust everyone who can see the screen:
+
+```dotenv
+OPENSKYDIVE_HUD_ALLOW_CAPTURE=1
+OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE=1
+OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE=1
+```
+
+Screen capture can now include task text, approvals, annotations and visible settings. Sharing settings also requires sharing the HUD. Remove these three entries and fully quit and restart to restore protection. The file also accepts `OPENSKYDIVE_HOME` and `OPENSKYDIVE_PYTHON` (paths relative to `desktop` or absolute), and `OPENSKYDIVE_DAEMON_PORT`. Environment variables take precedence. An explicit `OPENSKYDIVE_HOME` or a named launch script skips these local preferences entirely.
+
+An optional `OPENSKYDIVE_HOLO_4BIT=1` in the same file enables NF4 for an already configured local Holo locator. Follow the [dual NF4 setup](../docs/V4_LOCAL.md#optional-dual-nf4-experiment) before enabling it. The real client waits for the locator to load before opening the HUD.
+
 ## Configure the connection in one place
 
 1. At the top of Settings, choose **A. Turn-based inference** or **B. Continuous sessions**. A offers Direct API and Step gateway. B offers Continuous stream and Realtime compatibility. In Continuous stream choose keyboard, native audio, streaming ASR at the gateway, or a separate streaming recognizer. Follow the [local setup](../QUICKSTART.md#b-local-audiovisual-streaming-on-one-gpu) for loopback addresses and the virtual test.

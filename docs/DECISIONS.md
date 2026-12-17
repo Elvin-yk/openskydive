@@ -277,6 +277,8 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 
 ## D038 — 2026-12-17 — Respect the checkpoint lineage and opt-in image budget
 
+Extended by [D057](#d057--2026-12-17--keep-detail-in-local-step-requests-and-bound-keyboard-play) for explicit loopback Step connections.
+
 **Local continuous evaluation only.** The new Omni v4 adapter targets a Thinker with Compact v2 already merged, uses Compact output and was trained at a 1080p-class pixel budget. The Holo 4B update targets a different visual model. A 1280-pixel transport cap lost detail regardless of the selected processor budget. The existing visual worker also ignored an explicitly supplied adapter.
 
 - Preserve existing defaults. For a local continuous session allow a maximum width of 1920 when the gateway operator selects at least 1920 × 1080 pixels. Keep the ordinary 1280 cap on remote connections and on the normal desktop Step path. Never enlarge the input. Respect any lower client or adapter cap. Continue to encode proposals in actions.v2 coordinates.
@@ -386,7 +388,7 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 
 ## D052 — 2026-12-17 — Opt in to remote visibility for the Holo client
 
-Partially superseded by D053 for explicitly shared settings.
+Partially superseded by D053 for explicitly shared settings and [D056](#d056--2026-12-17--remember-window-visibility-for-local-desktop-development) for ordinary desktop startup.
 
 **Accepted.** The real Holo launcher used the capture-protected HUD even on remote desktops. A remote tester may see neither the input nor the result of a Guide request. Resetting the orb position cannot override window capture protection.
 
@@ -395,6 +397,8 @@ Partially superseded by D053 for explicitly shared settings.
 - No setting is persisted. Quit the client and relaunch without `-Remote` to restore normal capture protection.
 
 ## D053 — 2026-12-17 — Allow remote settings adjustments for one launch
+
+Extended by [D056](#d056--2026-12-17--remember-window-visibility-for-local-desktop-development) for local development.
 
 **Accepted.** A tester using UU Remote can see the shared orb but cannot edit a capture-protected settings window. Sharing all windows by default would expose configuration details to other remote viewers.
 
@@ -417,6 +421,42 @@ Partially superseded by D055 for local read-only tasks.
 
 - Let an active read-only keyboard task observe through the configured loopback gateway when the orb or a project window has focus. Use the controller's task scope. Keep the same input checks for all actions. Preserve pause, visible configuration and settings, inspector and custom window restrictions. Retain stricter checks while listening, recording, serving previews or using an external gateway.
 - A loopback address identifies the first recipient only. Check the configured inference service before sharing private screens. Exercise both policies, genuine input tasks, configuration windows, remote destinations and a foreground change during capture. No new setting or protocol change is required. Restore D054's foreground check to roll back.
+
+## D056 — 2026-12-17 — Remember window visibility for local desktop development
+
+Extended by [D059](#d059--2026-12-17--allow-two-resident-nf4-models-on-one-gpu) for explicit local Holo loading preferences.
+
+**Accepted.** A remote tester could first see neither the orb nor annotations and then could see the orb but not Settings. Repeating a special launcher also forced vision-only mode again after every restart, disabling control assistance and keyboard shortcuts.
+
+- Allow ordinary `npm start` to read the existing window capture switches and local Python, configuration directory and daemon port from an ignored checkout-local file. Use the same windows on the monitor and over remote desktop. Respect explicit environment choices. Keep demo, virtual and named launchers independent. An installation without an opt-in retains OS capture protection.
+- Require HUD and Settings consent together for Settings visibility. The overlay switch covers both Electron and Windows native annotations. Capture can include task text, approvals, annotations and visible settings. Retain credential masking, foreground guards, input checks and the emergency stop. Reading the launch file cannot select a model or grant input permissions.
+- Persisting these choices avoids a different launch command per desktop. Unconditional sharing would expose other users' windows. Keep inference and observation preferences in the existing settings file. No schema migration is needed.
+- Test normal, explicit, protected and isolated launches, and save and reload the observation controls. To roll back, remove the local visibility entries and restart. Removing the entire file restores the previous Python and configuration lookup as well.
+
+## D057 — 2026-12-17 — Keep detail in local Step requests and bound keyboard play
+
+**Accepted.** Four actions during one open-ended keyboard game had generic click labels. A separate visual grounder needs a named target. A replay on a synthetic tile grid produced an unlabeled click at both 1280 and 1920 pixels. Explicitly requesting the arrow-key command format changed the proposal to a key. This measures the action type only.
+
+- For explicit desktop Step connections to a loopback gateway, offer the same 1920-pixel width ceiling as local continuous sessions. Require the gateway to advertise the larger width. Retain lower limits, remote and compatibility defaults, native display coordinates and one observation per proposal. Extra pixels increase inference time and GPU memory use. Keep the v4 single-frame limit from D050 given the stale-target evidence in D039.
+- Limit a plain request to play an already open 2048 board, or an explicit arrow-only instruction, to unmodified arrow keys. Ask the model to choose the next key from the current image. Reuse the client direction conflict check, the per-input safety checks and window binding. Never synthesize moves, treat dispatch as game progress or authorize a reset. A missing board or unusable proposal can leave the task incomplete. Other games, text entry and setup requests remain on their existing paths.
+- The optional local Omni launch can use the existing explicit SenseVoice backend. Keep the normal separate ASR deployment unchanged. When the client selects gateway transcription, only the speech endpoint receives audio. No microphone is opened by startup and no native audio capability is requested for a transcript.
+- Test high and low budgets, remote isolation, invalid actions, corrections, focus changes and final transcripts. Roll back by restoring D038's Step ceiling, removing the extra task restriction and restarting the service with transcription off. Existing settings and the wire protocol remain compatible.
+
+## D058 — 2026-12-17 — Bind a single named click to the user's target
+
+**Accepted.** A Compact policy often supplies only coordinates and a generic label. Windows control lookup previously matched the generated label, even when the user explicitly named one button. Pixel changes alone cannot prove that a click reached the requested control.
+
+- Reuse the existing conservative single-click parser. On an assisted Windows observation prefer that explicit name for a first single click. Apply the existing exact match, ambiguity, distance, enabled state and pre-dispatch identity checks. Do not promote a user label into verification when the snapshot does not match. Ask for confirmation for an otherwise allowed real click with an unresolved explicit target and no independently matched control. Preserve stricter decisions.
+- On assisted Windows observations, one named single-click instruction allows one dispatch. In two static form trials the policy proposed the same click again after a successful receipt. End that request at the first receipt, report the effect as unverified and stop on uncertainty. A model claiming completion before any click is insufficient. Preserve read-only requests, multi-step commands, corrections, editor workflows and ordinary visual follow-up outside this path. Keep control data local and disabled in pure vision.
+- Test wrong, generic, absent, distant, duplicated and changing targets in memory. Verification can require an extra confirmation on custom-drawn controls. Restore the prior label source and retry policy to roll back. No protocol change.
+
+## D059 — 2026-12-17 — Allow two resident NF4 models on one GPU
+
+**Local opt-in experiment.** A 12 GiB Windows GPU could hold the v4 Full Clean adapter and a merged Holo 4B locator in separate processes when both used NF4 for eligible linear layers. A short run on three synthetic 1080p forms left as little as 829 MiB free. This establishes feasibility for that workload only. The default wide Omni decoder and an unquantized Holo model exceed the same budget.
+
+- Respect an explicit wide decoder override in the Windows gateway launcher. Enable NF4 Holo only for an explicitly configured local locator. Load the exported checkpoint directly with bitsandbytes and eager generation. Reject a second adapter and incompatible graph options. Keep the ordinary BF16 loader and the existing controller, capture rules, task scope and permissions.
+- Preload the selected NF4 locator before the real client reports readiness. Do not open a microphone, capture a frame or connect to a new endpoint during model loading. Prefer existing verified Windows matches and L0. Only send a labeled visual query to the local locator when the normal refinement path needs it.
+- Check fresh startup, synthetic imagery, low memory and failure behavior. A shared GPU can slow down both models. Clear the grounder URL and NF4 preference together, quit the client and restore the wide Omni setting before restarting the original service to roll back.
 
 ## Decision template
 
