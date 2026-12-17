@@ -12,8 +12,6 @@
 
 *Floating orb on a clean Windows desktop: opens Chrome/2048, presses up/down/left/right, then plays 40 autonomous steps to score 104. [Full 3:04 MP4](assets/demo-orb-2048.mp4)*
 
-L0 opens the browser/URL and sends the four arrow keys; the local v4 RFT-v2 policy plays the 40-step self-play phase (37 accepted, 3 blocked). A narrow 2048 test — not general desktop autonomy. [Console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
-
 OpenSkydive is a desktop assistant that can run on a personal GPU or a server shared by a small team. Give it a goal by voice or text. The desktop client shows proposals, requests confirmation, and executes approved actions. This independent, open-source alternative to Skydive has no affiliation with OpenAI.
 
 **Development preview.** Windows has the most complete desktop support. macOS and Linux still have gaps in input, permissions, and takeover detection. Start with the virtual desktop. **A. Turn-based inference** supports existing vision APIs and a local 4B model behind a gateway. **B. Continuous sessions** are experimental.
