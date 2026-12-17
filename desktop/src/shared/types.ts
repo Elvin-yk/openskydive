@@ -59,12 +59,15 @@ export type EngineState =
   | "waiting_confirmation"
   | "waiting_user";
 
+export type ConfirmAlternative = "reobserve" | "point" | "clarify";
+
 export interface ConfirmRequest {
   request_id: string;
   step: number;
   describe: string;
   decision: string;
   category: string;
+  alternatives?: ConfirmAlternative[];
   reason: string;
   action: Record<string, unknown>;
 }
@@ -114,6 +117,7 @@ export interface ClientSettings {
   monitor?: "auto" | "off";
   gateway_monitor_origin?: string;
   grounding_anchor?: boolean;
+  share_controls?: boolean;
   windows_uia?: { status: string; count: number };
   windows_uia_actions?: boolean;
   max_steps?: number;

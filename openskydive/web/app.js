@@ -314,8 +314,12 @@ function eventHTML(ev) {
     case "message":
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon info">◆</div></div><div class="ev-body"><div class="ev-message">${esc(d.text)}</div></div></div>`;
     case "observation":
+      if (Number.isInteger(d.control_hint_count)) {
+        return `<div class="ev-system">Control hints included in this request · ${d.control_hint_count}</div>`;
+      }
       return "";
     case "reobserve":
+      if (d.reason === "control_retry") return '<div class="ev-system">No input sent. Checking the target on a fresh screen.</div>';
       return d.reason === "search_conflict"
         ? '<div class="ev-system">Skipped an uncertain action. Checking Windows Search again.</div>' : "";
     case "entry_verification":
@@ -332,6 +336,9 @@ function eventHTML(ev) {
     }
     case "confirm_result":
       if (d.superseded) return '<div class="ev-system">Approval request superseded by new guidance</div>';
+      if (d.alternative === "point") return '<div class="ev-system">Switched to marking the target only.</div>';
+      if (d.alternative === "clarify") return '<div class="ev-system">Waiting for a more specific control name.</div>';
+      if (d.alternative === "reobserve") return "";
       return `<div class="ev-system">${d.approved ? "✓ Approval granted" : "✕ Action denied"}${d.describe ? " — " + esc(d.describe) : ""}</div>`;
     case "action": {
       const a = d.action || {};
@@ -621,27 +628,63 @@ function showConfirm(d) {
   $("confirm-tiers").innerHTML = tiersHTML(d.tiers, "confirm");
   $("confirm-approve").disabled = false;
   $("confirm-deny").disabled = false;
+  const options = d.category === "unverified_target" && Array.isArray(d.alternatives) ? d.alternatives : [];
+  for (const button of $("confirm-alternatives").querySelectorAll("[data-alternative]")) {
+    button.classList.toggle("hidden", !options.includes(button.dataset.alternative));
+  }
+  $("confirm-alternatives").classList.toggle("hidden", !options.length);
   $("confirm-modal").classList.remove("hidden");
-  $("confirm-approve").focus();
+  $("confirm-deny").focus();
 }
 
 function hideConfirm() {
   $("confirm-modal").classList.add("hidden");
 }
 
-function resolveConfirm(approved) {
+function resolveConfirm(approved, alternative) {
   const pending = state.confirm;
   if (!pending) { hideConfirm(); return; }
   const reqId = pending.request_id;
+  if (alternative && (approved || !reqId || !pending.alternatives?.includes(alternative))) return;
+  if (!send({ type: "confirm", approved: !!approved, request_id: reqId, ...(alternative && { alternative }) })) return;
   state.confirm = null;
   hideConfirm();
-  send({ type: "confirm", approved: !!approved, request_id: reqId });
+  if (alternative === "clarify") $("task-input").focus();
 }
 
 // ─────────────────────────────────────────────────────── Settings modal
 let directChoices = {};
 let probeEpoch = 0;
 let formRevision = 0;
+let savedControlRoute = "";
+
+function controlRoute() {
+  const route = $("set-connection").value;
+  const fields = route === "direct"
+    ? ($("set-provider").value === "codex" ? ["provider", "model", "codex-fast"]
+      : ["provider", "model", "base-url", "tier-mode", "l2-url", "l2-model"])
+    : route === "legacy" ? ["gateway-url", "gateway-profile"] : ["gateway-url"];
+  return JSON.stringify([route, ...fields.map(field => {
+    const input = $("set-" + field);
+    return input.type === "checkbox" ? input.checked : input.value.trim();
+  })]);
+}
+
+function updateControlSharing() {
+  const route = $("set-connection").value;
+  const s = state.settings;
+  const supported = route === "continuous" || route === "gateway" ||
+    (route === "legacy" && s.connection.mode === "step") ||
+    (route === "direct" && !!$("set-provider").value && $("set-provider").value !== "mock");
+  const share = $("set-share-controls");
+  const available = s.windows_uia && s.windows_uia.status !== "unavailable" && typeof s.share_controls === "boolean";
+  share.disabled = !available || $("set-vision-only").checked || !supported || controlRoute() !== savedControlRoute;
+  if (share.disabled) share.checked = false;
+  $("share-controls-note").textContent = !supported ? "Use a direct model, step gateway or continuous session to share control hints."
+    : share.disabled ? "Save the new connection first, then enable sharing for that destination."
+    : "With each action request, up to 48 foreground control roles, names and centers go to the same destination as screenshots. " +
+      "Names may contain private data. Changing the connection clears consent. A gateway may use external models.";
+}
 
 function buildProviderOptions() {
   const sel = $("set-provider");
@@ -685,11 +728,14 @@ function updateConnection() {
     && $("set-anchor").checked && $("set-policy").value !== "guide";
   const visible = { gateway, direct: !gateway, model, openai, turn, continuous, legacy: route === "legacy",
     codex, modelId: codex || model, tiers: !gateway && !codex, monitor: !codex,
+    controlHints: !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
+      && typeof state.settings.share_controls === "boolean" && !$("set-vision-only").checked,
     uia, hdPoints: openai && $("set-output").value !== "pixel",
     whisper, transcriber, asr: transcriber || (turn && ["gateway", "stream"].includes(audio.value)) };
   for (const el of document.querySelectorAll("[data-route]")) {
     el.classList.toggle("hidden", !visible[el.dataset.route]);
   }
+  updateControlSharing();
   const d = directChoices[provider] || {};
   $("set-model").placeholder = codex ? ($("set-codex-fast").checked ? "gpt-6.3-astra" : "optional · CLI default") : d.model || "model ID";
   $("set-base-url").placeholder = d.base_url || "server URL";
@@ -822,7 +868,9 @@ function renderSettingsForm(fill = true) {
   $("set-anchor").disabled = $("set-vision-only").checked;
   $("set-temporal").checked = s.temporal_context === true;
   $("set-previous-frame").checked = route === "continuous" && s.temporal_context === true;
-
+  savedControlRoute = controlRoute();
+  $("set-share-controls").checked = s.share_controls === true;
+  updateConnection();
   renderMemories();
 }
 
@@ -916,6 +964,8 @@ async function saveSettings() {
       : route === "legacy" ? $("set-temporal").checked : route === "native",
   };
   if (state.settings.windows_uia) {
+    updateControlSharing();
+    if (typeof state.settings.share_controls === "boolean") patch.share_controls = $("set-share-controls").checked;
     patch.windows_uia_actions = !$("set-uia").closest("label").classList.contains("hidden") && $("set-uia").checked;
   }
   if (!patch.vision_only) {
@@ -1339,6 +1389,9 @@ function bindEvents() {
     updateConnection();
   });
   $("set-anchor").addEventListener("change", updateConnection);
+  for (const field of ["set-model", "set-l2-url", "set-l2-model", "set-tier-mode"]) {
+    $(field).addEventListener("input", updateControlSharing);
+  }
   $("set-output").addEventListener("change", updateConnection);
   $("set-policy").addEventListener("change", updateConnection);
   $("set-connection").addEventListener("change", () => {
@@ -1364,6 +1417,7 @@ function bindEvents() {
   });
   $("set-gateway-profile").addEventListener("change", () => {
     $("set-temporal").checked = ["realtime", "local-realtime"].includes($("set-gateway-profile").value);
+    updateControlSharing();
   });
   for (const key of ["api-key", "gateway-token"]) {
     $("clear-" + key).addEventListener("change", () => {
@@ -1394,6 +1448,9 @@ function bindEvents() {
 
   // Confirm modal
   $("confirm-approve").addEventListener("click", () => resolveConfirm(true));
+  for (const button of $("confirm-alternatives").querySelectorAll("[data-alternative]")) {
+    button.addEventListener("click", () => resolveConfirm(false, button.dataset.alternative));
+  }
   $("confirm-deny").addEventListener("click", () => resolveConfirm(false));
   $("confirm-close").addEventListener("click", () => resolveConfirm(false));
   $("confirm-modal").addEventListener("mousedown", (e) => { if (e.target === $("confirm-modal")) resolveConfirm(false); });

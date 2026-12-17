@@ -99,6 +99,41 @@ def _app(settings):
     return TestClient(TestServer(app)), engine
 
 
+def test_hint_consent_api_rejects_non_boolean_and_stale_edits_and_resets_on_route_change():
+    async def scenario():
+        settings = Settings(voice_input="off", grounding_anchor=False)
+        client, engine = _app(settings)
+        async with client:
+            for invalid in (1, "yes", "true", [], None):
+                response = await client.put("/api/settings", json={"share_controls": invalid})
+                assert response.status == 400 and not settings.controls_shared
+            async def save(revision, expected, **fields):
+                response = await client.put("/api/settings", json={
+                    "share_controls": True, "connection_revision": revision, **fields,
+                })
+                data = await response.json()
+                assert response.status == 200, data
+                assert data["share_controls"] is settings.controls_shared is expected
+                assert "control_consent" not in data
+                return data["connection_revision"]
+
+            revision = await save(0, True)
+            assert not settings.grounding_anchor
+            revision = await save(revision, False, gateway_url="localhost:8780", gateway_profile="step")
+            stale = await client.put("/api/settings", json={"share_controls": True, "connection_revision": 0})
+            assert stale.status == 409 and not settings.controls_shared
+            revision = await save(revision, True)
+            revision = await save(revision, True, stt_base_url="http://localhost:8178")
+            revision = await save(revision, False, gateway_profile="continuous")
+            revision = await save(revision, True)
+            revision = await save(revision, False, vision_only=True)
+            assert (await client.put("/api/settings", json={"vision_only": False})).status == 200
+            assert not settings.controls_shared
+            await engine.close()
+
+    asyncio.run(scenario())
+
+
 def test_active_task_keeps_inference_and_privacy_fields_fixed():
     async def scenario():
         settings = Settings(provider="mock", voice_input="off", policy="strict")

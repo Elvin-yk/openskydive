@@ -32,6 +32,7 @@ import aiohttp
 from PIL import Image
 
 from .actions import Action
+from .ui_elements import GENERIC_LABELS as _GENERIC_LABELS
 
 logger = logging.getLogger("openskydive.grounding")
 
@@ -41,19 +42,6 @@ _POINT_RE = re.compile(
     r"|\(\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\)",
     re.I,
 )
-_GENERIC_LABELS = {
-    "",
-    "ui element",
-    "button",
-    "element",
-    "target",
-    "icon",
-    "link",
-    "input",
-    "field",
-    "area",
-    "screen",
-}
 
 
 def normalize_target_name(raw: str) -> str:

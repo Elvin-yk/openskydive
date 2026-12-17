@@ -554,12 +554,21 @@ def test_sglang_coordinate_contract_across_formats(model, model_info, override, 
             )
             sess = await adapter.open(SessionConfig(session_id="grid", mode="realtime", task="Select target"))
             try:
-                for i in range(1, 3 if fmt == "compact" else 2):
-                    req = TurnRequest(session_id="grid", turn_id=f"t{i}", obs_seq=i, step=i, frame=_make_frame("grid", i))
+                for i in range(1, 5):
+                    hints = {"control_hints": [["Button", "Fresh label", 999, 999]],
+                             "control_feedback": "distance"} if i == 3 else {}
+                    req = TurnRequest(session_id="grid", turn_id=f"t{i}", obs_seq=i, step=i, frame=_make_frame("grid", i),
+                                      metadata=hints)
                     acts = [e.data["action"] async for e in sess.infer(req) if e.kind == "action"]
                     assert [(a["x"], a["y"]) for a in acts] == ([(749, 999)] if normalized else [(999, 999)])
                     turns = captured[-1]["messages"]
                     user = next(t["text"] for t in turns[-1]["content"] if t["type"] == "text")
+                    if hints:
+                        xy = "1000,1000" if normalized else "1279,799"
+                        assert f'"Fresh label",{xy}]' in user and "No input was sent" in user
+                        assert "Fresh label" not in str(turns[:-1])
+                    else:
+                        assert "Fresh label" not in str(turns) and "rejected proposal" not in str(turns)
                     if normalized:
                         assert "[0, 1000]" in user and "exact pixels" not in user
                         if fmt == "compact":

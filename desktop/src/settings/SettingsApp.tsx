@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  activeGateway, architectureFor, changeProfile, CONNECTION_PRESETS, connectionDraft,
-  draftVoice, settingsPatch, type ConnectionDraft,
+  activeGateway, architectureFor, canShareControls, changeProfile, CONNECTION_PRESETS, connectionDraft,
+  draftVoice, editConnection, settingsPatch, type ConnectionDraft,
 } from "../shared/connection";
 import type { ClientSettings, GatewayTestResult, ProviderTestResult } from "../shared/types";
 import { ApiFields, Destinations, GatewayFields, Toggle, VoiceFields, type Editor, type Protocols } from "./ConnectionForm";
@@ -11,21 +11,31 @@ const routes = ["step", "auto", "realtime", "local-realtime", "low-latency", "ba
 
 function WindowsControls({ saved, draft: d, update }: Editor) {
   const uia = saved.windows_uia;
-  if (!uia || !d.anchor || (d.profile !== null && !["step", "continuous"].includes(d.profile))) return null;
+  if (!uia) return null;
   if (uia.status === "unavailable") {
     return <p>Windows 控件接口不可用。请在客户端 Python 环境安装 comtypes 并重启。</p>;
   }
+  const supported = d.profile === null ? d.provider !== "mock"
+    : d.profile === "step" || d.profile === "continuous" ||
+      (d.profile === saved.gateway_profile && saved.connection?.mode === "step");
   return <>
-    <p>{uia.status === "idle" ? "下一轮将读取前台窗口的控件，控件树仅在本机使用。" :
-      `上次读取了 ${uia.count} 个控件（${uia.status}）。控件树仅在本机使用。`}</p>
-    {d.profile === "continuous" ? <p>持续推流只用控件核对目标。通过控件执行单击需选择按轮推理。</p>
+    {typeof saved.share_controls === "boolean" && (canShareControls(d, saved) ? <>
+      <Toggle label="向动作模型共享控件摘要" checked={d.shareControls}
+        change={shareControls => update({ shareControls })} />
+      <p>每次请求动作时，最多随截图发送 48 个前台控件的类型、名称和中心坐标。名称可能含隐私信息。切换连接后需重新开启。</p>
+    </> : supported ? <p>请先保存新连接，再为该连接开启控件摘要共享。</p>
+      : <p>控件摘要共享支持 API 直连、分步网关和持续推流。</p>)}
+    {(d.anchor || d.shareControls) && <p>{uia.status === "idle" ? "下一轮将读取前台窗口的控件。" :
+      `上次读取了 ${uia.count} 个控件（${uia.status}）。`}完整控件树和输入值仅在本机使用。</p>}
+    {d.anchor && (d.profile === null || d.profile === "step" || d.profile === "continuous") &&
+      (d.profile === "continuous" ? <p>持续推流通过鼠标单击。通过控件执行单击需选择按轮推理。</p>
       : d.policy === "guide" ? <p>只读指导仅标注位置。要配置控件单击，请先选择允许操作的执行策略。</p>
       : <>
         <Toggle label="允许通过 Windows 控件执行已核验的单击" checked={d.nativeControls}
           change={nativeControls => update({ nativeControls })} />
         <p>支持按钮、复选框和可选项。关闭时仍会校准鼠标位置。原生操作结果不确定时停止。</p>
         <p>单次输入时会检查编辑器焦点。支持的控件可在本机核对新插入的文字。关闭控件辅助可停用此读取。</p>
-      </>}
+      </>)}
   </>;
 }
 
@@ -47,7 +57,7 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
       </label>
       <Toggle label="纯视觉，只使用屏幕画面" checked={d.visionOnly} change={visionOnly => update({ visionOnly })} />
       {d.visionOnly ? <p>关闭「纯视觉」后，可以分别设置控件标签辅助定位和 L0 本地快捷指令。</p> : <>
-        <Toggle label="控件标签辅助定位" checked={d.anchor} change={anchor => update({ anchor })} />
+        <Toggle label="在本机用控件辅助定位和核验" checked={d.anchor} change={anchor => update({ anchor })} />
         <WindowsControls saved={saved} draft={d} update={update} />
         <Toggle label={shortcutLabel} checked={d.localFast} change={localFast => update({ localFast })} />
         <p>控件定位取决于平台和授权。快捷指令同样经过安全检查。</p>
@@ -118,7 +128,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
     }
     setDirty(true);
     setNotice(null);
-    setDraft(d => ({ ...d, ...fields }));
+    setDraft(d => editConnection(d, fields, saved));
   }
 
   function choose(profile: string | null) {

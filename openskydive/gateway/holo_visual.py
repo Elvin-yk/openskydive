@@ -12,6 +12,7 @@ import aiohttp
 from PIL import Image
 
 from ..client.scope import TaskScope
+from ..control_hints import control_context
 from ..holo_grounding import location_prompt, parse_location
 from ..protocol import INVALID_ACTION, MODEL_UNAVAILABLE, FramePacket, ProtocolError, encode_frame_message
 from .adapters import AdapterCapabilities, InferenceAdapter, SessionConfig, TurnRequest
@@ -231,11 +232,14 @@ class HoloSession(VisualSession[HoloFrame]):
         if not task.strip() or (read_only and not marker and not restricted("text_submitted")):
             return decision(_ASK)
         target = task
+        observation = control_context(req.metadata)
         if marker:
             if review or (prior and not req.user_messages):
                 return decision(_ASK)
         else:
             prompt = _POLICY + "\nTask: " + self.cfg.task
+            if observation:
+                prompt += "\n" + observation
             if self.cfg.instructions:
                 prompt += "\nUser preferences: " + self.cfg.instructions
             if self._corrections:
@@ -269,7 +273,8 @@ class HoloSession(VisualSession[HoloFrame]):
 
         if self._closed or self._turn != req.turn_id:
             return decision(_ASK)
-        point = parse_location(await predict(location_prompt(target)))
+        point_prompt = (observation + "\n" if observation else "") + location_prompt(target)
+        point = parse_location(await predict(point_prompt))
         if point is None:
             raise _invalid()
         x, y = point

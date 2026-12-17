@@ -30,6 +30,7 @@ class FakeModel:
         self.encoded = []
         self.tokens = []
         self.prompts = []
+        self.point_prompts = []
         self.intent = None
         self.started = threading.Event()
         self.resume = threading.Event()
@@ -53,8 +54,9 @@ class FakeModel:
         intent = self.intent or ("Left" if block.features[0] < 128 else "Right")
         return {"Left": 1, "Right": 2, "Ask": -1, "Done": -1, intent: 8}, 10
 
-    def point(self, block, target):
+    def point(self, block, target, *, observation=""):
         assert block.features == [self.tokens[-1]]
+        self.point_prompts.append((target, observation))
         return (450, 200), 24, 9
 
 
@@ -222,6 +224,23 @@ def test_stale_click_or_cancelled_inference_never_executes(operation):
         await session.close()
 
     asyncio.run(scenario())
+
+
+def test_only_the_current_qwen_action_and_locator_see_hints():
+    model = FakeModel()
+    model.intent = "Click"
+    cache = PromptCache()
+    block = model.encode(Image.new("RGB", (96, 60), "white"), cache)
+    cfg = SessionConfig("s", task="Click save")
+    hints = {"control_hints": [["Button", "Save document", 999, 0]], "control_feedback": "partial"}
+    for i, metadata in enumerate([hints, {}, {**hints, "vision_only": True}], 1):
+        req = turn(frame(i), metadata=metadata)
+        assert choose_action(model, block, cache, cfg, req, (), b"", frozenset()).action["type"] == "click"
+        task, observation = model.point_prompts[-1]
+        assert task == cfg.task
+        for prompt in (model.prompts[-1], observation):
+            assert ('"Save document",999,0]' in prompt) == (i == 1)
+            assert ("No input was sent" in prompt) == (i == 1)
 
 
 def test_policy_obeys_user_literal_and_navigation_limits():

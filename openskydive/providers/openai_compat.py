@@ -14,6 +14,7 @@ import aiohttp
 
 from ..actions import MODEL_SCREEN_MAX_WIDTH, model_screen_size
 from ..protocol import ProtocolError, action_norm1000_to_pixel
+from ..control_hints import control_context
 from .base import (
     VISION_RULE, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
     build_system_prompt, history_feedback, image_data_url,
@@ -544,6 +545,7 @@ class OpenAICompatProvider(Provider):
                 training=self.training_prompt,
                 compact_thought=self.compact_thought,
                 normalized=self._normalized_json or self._inclusive_json,
+                inclusive=self._inclusive_json,
             ),
         }
         images = self._images(ctx)
@@ -568,7 +570,12 @@ class OpenAICompatProvider(Provider):
                 )
             user_content = [*images, text_item]
         user_msg = {"role": "user", "content": user_content}
-        if aligned and self._use_stateful_apc():
+        if ctx.metadata.get("control_hints") or ctx.metadata.get("control_feedback"):
+            # Do not retain a previous observation's control table in an APC prefix.
+            self._apc_messages.clear()
+            self._apc_turns = 0
+            messages = [{"role": "system", "content": sys_prompt}, user_msg]
+        elif aligned and self._use_stateful_apc():
             if (
                 ctx.step <= 1
                 or ctx.task != self._apc_task
@@ -608,10 +615,10 @@ class OpenAICompatProvider(Provider):
         return payload
 
     def _prune_old_images(self) -> None:
-        """Strip image_url blocks from previous user messages to keep multi-turn tokens compact."""
+        """Keep only durable task text. Images and control data belong to one frame."""
         for msg in self._conv_messages:
             if msg.get("role") == "user" and isinstance(msg.get("content"), list):
-                msg["content"] = [part for part in msg["content"] if not (isinstance(part, dict) and part.get("type") == "image_url")]
+                msg["content"] = msg["content"][:1]
 
     def _build_tool_messages(self, ctx: PlanContext) -> list[dict[str, Any]]:
         context = (ctx.task, ctx.vision_only)
@@ -663,9 +670,11 @@ class OpenAICompatProvider(Provider):
             text_lines.append("New user instructions (highest priority):")
             text_lines.extend(f"- {c}" for c in ctx.corrections)
         img_blocks = self._images(ctx, tools=True)
+        obs = control_context(meta, inclusive=True)
         user_msg = {
             "role": "user",
-            "content": [{"type": "text", "text": "\n".join(text_lines)}, *img_blocks],
+            "content": [{"type": "text", "text": "\n".join(text_lines)},
+                        *([{"type": "text", "text": obs}] if obs else []), *img_blocks],
         }
         return [*self._conv_messages, user_msg]
 
@@ -856,7 +865,8 @@ class OpenAICompatProvider(Provider):
 
         # JSON, structured output, and the compact adapter use the same HTTP path.
         payload = self._payload(ctx, stream_options=self._without_stream_options != endpoint)
-        use_apc = (self.compact or self.training_prompt) and self._use_stateful_apc()
+        use_apc = ((self.compact or self.training_prompt) and self._use_stateful_apc()
+                   and not ctx.metadata.get("control_hints") and not ctx.metadata.get("control_feedback"))
         retry = False
         collected_apc: list[str] = []
         try:

@@ -32,6 +32,7 @@ import aiohttp
 from PIL import Image
 
 from ..actions import TYPE_ALIASES, _extract_json_object
+from ..control_hints import control_context
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -409,6 +410,8 @@ class _DeepSeekRealtimeSession(AdapterSession):
             lines.append(f"Active window: {meta['active_window']}")
         if meta.get("active_app"):
             lines.append(f"Active app: {meta['active_app']}")
+        if observation := control_context(req.metadata):
+            lines.append(observation)
 
         targets = meta.get("targets")
         if isinstance(targets, dict) and targets:

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, architectureFor, changeProfile, connectionDraft, connectionFields,
-  draftVoice, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
+  canShareControls, draftVoice, editConnection, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
 } from "../src/shared/connection.ts";
 import { DaemonClient } from "../src/shared/client.ts";
 import { VoiceAudioPipeline } from "../src/shared/audio.ts";
@@ -34,6 +34,62 @@ test("Windows native clicks require an assisted A draft and an explicit opt-in",
     assert.equal(settingsPatch({ ...enabled, ...edits }, initial).windows_uia_actions, false);
   }
   assert.ok(!("windows_uia_actions" in settingsPatch(enabled, saved)));
+});
+
+test("sharing is independent of local anchoring and bound to the saved action recipient", () => {
+  const initial = {
+    ...saved, windows_uia: { status: "idle", count: 0 }, vision_only: false, share_controls: false,
+    grounding_anchor: false, l2_base_url: "http://localhost:9001/v1", voice_input: "off",
+  };
+  for (const profile of [null, "step", "continuous"]) {
+    const config = { ...initial, gateway_profile: profile || "auto", gateway_url: profile ? LOCAL_GATEWAY : "",
+      connection: { mode: profile === "continuous" ? "realtime" : "step" } };
+    const draft = connectionDraft(config);
+    assert.equal(draft.shareControls, false);
+    const enabled = editConnection(draft, { shareControls: true }, config);
+    assert.equal(canShareControls(enabled, config), true);
+    const patch = settingsPatch(enabled, config);
+    assert.equal(patch.share_controls, true);
+    assert.equal(patch.grounding_anchor, false);
+    assert.equal(patch.windows_uia_actions, false);
+    const reloaded = { ...config, ...patch };
+    assert.equal(connectionDraft(reloaded).shareControls, true);
+    assert.equal(changeProfile(enabled, profile === null ? "step" : null).shareControls, false);
+    const changed = profile === null ? [{ provider: "codex" }, { model: "other" }, { baseUrl: "https://example.test" }, { tier: "L3" }]
+      : [{ [profile === "continuous" ? "live" : "gateway"]: { url: "ws://localhost:8877", token: "" } }];
+    for (const fields of [...changed, { visionOnly: true }]) {
+      const next = editConnection(enabled, fields, reloaded);
+      assert.equal(next.shareControls, false);
+      assert.equal(settingsPatch({ ...next, shareControls: true }, reloaded).share_controls, false);
+      const revert = Object.fromEntries(Object.keys(fields).map(key => [key, enabled[key]]));
+      assert.equal(editConnection(next, revert, reloaded).shareControls, false);
+    }
+    const inactive = profile === null ? { gateway: { url: "http://localhost:7777", token: "" } } : { model: "inactive" };
+    assert.equal(editConnection(enabled, { ...inactive, sttUrl: "http://localhost:7777" }, config).shareControls, true);
+    assert.equal(canShareControls(enabled, { ...config, windows_uia: { status: "unavailable" } }), false);
+    assert.ok(!("share_controls" in settingsPatch(enabled, { ...config, share_controls: undefined })));
+  }
+});
+
+test("HUD confirmation alternatives address one request and never authorize an input", () => {
+  const messages = [], timeline = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", { onTimeline: item => timeline.push(item.text) });
+  client.send = message => { messages.push(message); return true; };
+  for (const alternative of ["reobserve", "point", "clarify"]) {
+    assert.equal(client.resolveConfirmation(true, "a", false, alternative), false);
+    assert.equal(client.resolveConfirmation(false, "", false, alternative), false);
+    assert.equal(client.resolveConfirmation(false, "a", true, alternative), true);
+    assert.deepEqual(messages.pop(), { type: "confirm", request_id: "a", hud_click: true, approved: false, alternative });
+    assert.equal(messages.length, 0);
+  }
+  client.handleMessage({ type: "event", event: { type: "reobserve", data: { reason: "control_retry" } } });
+  assert.match(timeline[0], /重新查看/);
+  for (const data of [{}, { control_hint_count: 0 }, { control_hint_count: 17 }]) {
+    client.handleMessage({ type: "event", event: { type: "observation", data } });
+  }
+  assert.equal(timeline.length, 3);
+  assert.match(timeline[1], /没有可共享/);
+  assert.match(timeline[2], /17 条控件摘要/);
 });
 
 test("unverified results remain explicit in HUD and narration", () => {

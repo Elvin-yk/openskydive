@@ -66,6 +66,8 @@ Run `python -m benchmarks.windows_uia_smoke` with the client environment on an i
 
 Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests/test_snapshot_turns.py tests/test_real_runtime.py` for the offline cases. These include synthetic 4K images, direct and step transports, ambiguous names, policy review, stale targets and uncertain dispatch. Native pattern calls use test doubles. These checks do not measure model accuracy, mixed-DPI behavior or success in an external application. For authorized real trials, record the output mode, display size and scale, control status, original and refined points, and the independently observed result.
 
+Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py tests/test_continuous.py` for consent, isolation, coordinate conversion and continuous recovery. To test whether hints reduce wrong targets, compare the same non-sensitive foreground window, tasks, model, frame size and local verification settings in Guide with sharing off and on. Record `control_hint_count`, missing observations, independently checked marker hits, input tokens and latency. Do not retain control names in the report. Disable sharing if the gain does not justify the extra disclosure or cost.
+
 ## Earlier records and controls
 
 The [CLI smoke run](../benchmarks/2026-12-16-virtual-cli.json) used runtime revision `b19c86d` to run `Open Notes` once with a real 4B model. It retains the command, negotiation, actions, receipts, and token counts with session IDs removed. Only the virtual application receipt is available. Exclude this run from E2 success rates because it lacks an independent state assertion.

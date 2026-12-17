@@ -1,6 +1,7 @@
 import type {
   AutoOverlayEvent,
   ClientSettings,
+  ConfirmAlternative,
   ConfirmRequest,
   DaemonStatus,
   FrameMessage,
@@ -96,8 +97,12 @@ export class DaemonClient {
     this.send({ type: "resume" });
   }
 
-  resolveConfirmation(approved: boolean, requestId: string, hudClick = false): boolean {
-    return this.send({ type: "confirm", approved, request_id: requestId, ...(hudClick && { hud_click: true }) });
+  resolveConfirmation(approved: boolean, requestId: string, hudClick = false, alternative?: ConfirmAlternative): boolean {
+    if (alternative && (approved || !requestId)) return false;
+    return this.send({
+      type: "confirm", approved, request_id: requestId, ...(hudClick && { hud_click: true }),
+      ...(alternative && { alternative }),
+    });
   }
 
   setRecording(enabled: boolean): void {
@@ -450,6 +455,14 @@ export class DaemonClient {
       return;
     }
 
+    if (etype === "observation" && typeof data.control_hint_count === "number") {
+      this.handlers.onTimeline({
+        id: "hints-" + now, kind: "message", ts: now,
+        text: data.control_hint_count > 0 ? `本轮附带 ${data.control_hint_count} 条控件摘要` : "本轮没有可共享的控件摘要",
+      });
+      return;
+    }
+
     if (etype === "grounding" && data.source === "windows_uia") {
       this.handlers.onTimeline({
         id: `uia-${now}`, kind: "message", ts: now,
@@ -472,6 +485,14 @@ export class DaemonClient {
         text: data.reason === "invalid_envelope"
           ? "模型没有返回单个有效动作，已丢弃本次回复并重新观察。"
           : "模型建议与指令不符，已拦截并重新观察。",
+      });
+      return;
+    }
+
+    if (etype === "reobserve" && data.reason === "control_retry") {
+      this.handlers.onTimeline({
+        id: "control-" + now, kind: "message", ts: now,
+        text: "尚未点击。正在重新查看当前窗口，核对目标位置。",
       });
       return;
     }

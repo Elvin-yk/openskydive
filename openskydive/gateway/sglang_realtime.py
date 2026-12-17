@@ -57,6 +57,7 @@ from ..actions import Action, ActionError, ParsedPlan, parse_plans
 
 logger = logging.getLogger("openskydive.gateway.sglang")
 from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
+from ..control_hints import control_context
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -709,48 +710,6 @@ class SGLangRealtimeSession(AdapterSession):
                 latest = text
         return latest
 
-    @staticmethod
-    def _ui_element_lines(metadata: dict[str, Any] | None, frame: FramePacket) -> list[str]:
-        if not isinstance(metadata, dict):
-            return []
-        raw = metadata.get("ui_elements")
-        if not isinstance(raw, list) or not raw:
-            return []
-        sw = max(1, int(frame.screen_width))
-        sh = max(1, int(frame.screen_height))
-        lines: list[str] = []
-        seen: set[tuple[str, int, int]] = set()
-        for item in raw[:30]:
-            if not isinstance(item, dict):
-                continue
-            label = str(item.get("label") or item.get("name") or item.get("text") or "").strip()
-            if not label:
-                continue
-            box = item.get("box") or item.get("rect") or item.get("bounds")
-            cx = cy = None
-            if isinstance(box, (list, tuple)) and len(box) == 4:
-                try:
-                    x1, y1, x2, y2 = (int(v) for v in box)
-                    if x2 > x1 and y2 > y1:
-                        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-                except (TypeError, ValueError):
-                    cx = cy = None
-            if cx is None or cy is None:
-                try:
-                    cx, cy = int(item["x"]), int(item["y"])
-                except (KeyError, TypeError, ValueError):
-                    continue
-            nx = max(0, min(1000, int(round(cx * 1000.0 / sw))))
-            ny = max(0, min(1000, int(round(cy * 1000.0 / sh))))
-            key = (label.lower(), nx // 10, ny // 10)
-            if key in seen:
-                continue
-            seen.add(key)
-            lines.append(f"- {label[:60]} @ [{nx}, {ny}]")
-            if len(lines) >= 24:
-                break
-        return lines
-
     def _build_user_message(
         self,
         *,
@@ -766,7 +725,7 @@ class SGLangRealtimeSession(AdapterSession):
         screen_unchanged: bool = False,
         last_action_type: str = "",
         coord_space: str = "pixels",
-        ui_elements: list[str] | None = None,
+        observation: str = "",
         text_submitted: bool = False,
     ) -> dict[str, Any]:
         stop_condition = self._extract_stop_condition(self.cfg.task, user_messages)
@@ -791,6 +750,8 @@ class SGLangRealtimeSession(AdapterSession):
                 ut_lines.append(f"Active stopping condition (finish once satisfied): {stop_condition}")
             if active_window:
                 ut_lines.append(f"Active window: {active_window}")
+            if observation:
+                ut_lines.append(observation)
             if history_lines:
                 ut_lines.append("\n## Action History")
                 ut_lines.extend(f"- {h}" for h in history_lines[-6:])
@@ -841,12 +802,6 @@ class SGLangRealtimeSession(AdapterSession):
                 lines.append(f"Active window: {active_window}")
                 if "openskydive" in active_window.lower():
                     lines.append("Note: OpenSkydive HUD currently has focus; click the target app window or use open_app.")
-            if self.fmt == "json" and ui_elements:
-                lines.append(
-                    "Visible UI elements from the accessibility tree (normalized center [x, y] in [0, 1000]; "
-                    "prefer clicking the exact target element when listed):"
-                )
-                lines.extend(ui_elements)
             if screen_unchanged and history_lines:
                 if last_action_type in {"click", "double_click", "right_click", "move"}:
                     lines.append(
@@ -898,6 +853,8 @@ class SGLangRealtimeSession(AdapterSession):
                     f"Active stopping condition (CHECK SCREEN EVERY TURN — return 'done' immediately once satisfied): {stop_condition}"
                 )
 
+        if observation:
+            lines.append(observation)
         if repeat_warning:
             lines.append(repeat_warning)
 
@@ -1152,7 +1109,16 @@ class SGLangRealtimeSession(AdapterSession):
                 return
 
         # Decide whether this turn appends onto the live RadixAttention prefix or starts fresh/rebases.
-        use_stateful = self.kv_mode == "stateful"
+        observation = control_context(
+            req.metadata, pixels=None if coord_space == "norm1000" else (frame.width, frame.height),
+            inclusive=coord_space == "norm1000",
+        )
+        if observation:
+            # The table belongs to this image alone. Never append it to a Radix prefix.
+            self._messages = [self._messages[0]]
+            self._turns_in_radix = 0
+            self._text_turn_history.clear()
+        use_stateful = self.kv_mode == "stateful" and not observation
         rebased = False
         if use_stateful and self._turns_in_radix >= self.max_radix_turns:
             self._messages = [{"role": "system", "content": self._system_prompt}]
@@ -1196,9 +1162,6 @@ class SGLangRealtimeSession(AdapterSession):
         if repeat_warning or has_new_user_msg:
             self._text_turn_history.clear()
 
-        merged_meta = dict(self.cfg.metadata)
-        merged_meta.update(req.metadata if isinstance(req.metadata, dict) else {})
-        ui_element_lines = self._ui_element_lines(merged_meta, frame)
         user_msg = self._build_user_message(
             is_incremental=is_incremental,
             frame=frame,
@@ -1212,7 +1175,7 @@ class SGLangRealtimeSession(AdapterSession):
             screen_unchanged=screen_unchanged,
             last_action_type=last_action_type,
             coord_space=coord_space,
-            ui_elements=ui_element_lines,
+            observation=observation,
             text_submitted=req.metadata.get("text_submitted") is True,
         )
 
@@ -1531,7 +1494,7 @@ class SGLangRealtimeSession(AdapterSession):
             self._messages.append(committed_user)
             self._messages.append({"role": "assistant", "content": assistant_text})
             self._turns_in_radix += 1
-        elif assistant_text:
+        elif assistant_text and not observation:
             step_summary = f"[Step {req.step} screenshot observed"
             if active_window:
                 step_summary += f" | Active window: {active_window}"

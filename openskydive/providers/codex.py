@@ -166,7 +166,7 @@ class CodexProvider(Provider):
             if not self._thread:
                 await self._start_thread(ctx)
                 self._context = context
-            text = build_history_text(ctx, normalized=True)
+            text = build_history_text(ctx, normalized=True, inclusive=True)
             if not ctx.vision_only and ctx.metadata.get("active_window"):
                 text += "\nActive window: " + str(ctx.metadata["active_window"])
             ctx.request_frame_size = model_frame_size_for_context(ctx)
@@ -221,7 +221,10 @@ class CodexProvider(Provider):
         except (KeyError, TypeError, AttributeError) as exc:
             raise ProviderError("Unexpected Codex App Server response. Check your CLI version.") from exc
         finally:
-            if not completed:
+            if completed and (ctx.metadata.get("control_hints") or ctx.metadata.get("control_feedback")):
+                # Server-side threads cannot selectively forget the previous table.
+                await self._release()
+            elif not completed:
                 # Never retry a partially delivered plan, nor reuse a thread with
                 # unknown execution state. Losing the start reply invalidates stdio.
                 if turn_id:

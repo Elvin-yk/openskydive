@@ -1,6 +1,6 @@
 """A small, explicit action vocabulary for local visual policies.
 
-Only pixels and task context enter the model. The gateway returns proposals.
+Pixels, task context and optional foreground hints enter the model. The gateway returns proposals.
 The agent on the client still owns approval, interruption and execution.
 """
 
@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from ..control_hints import control_context
 from .adapters import SessionConfig, TurnRequest
 
 KEYS = ("Left", "Right", "Up", "Down", "Enter", "Tab", "Escape", "Space")
@@ -73,6 +74,9 @@ def choose_action(
 ) -> Decision:
     task = corrections[-1] if corrections else cfg.task
     prompt = "Task: " + cfg.task
+    observation = control_context(req.metadata)
+    if observation:
+        prompt += "\n" + observation
     if cfg.instructions:
         prompt += "\nUser preferences: " + cfg.instructions
     if corrections:
@@ -108,7 +112,8 @@ def choose_action(
         literal = _quoted(task)
         action = {"type": "type", "text": literal} if literal else _ask("Please quote the exact text to type.")
     elif word == "Click":
-        point, cost_in, cost_out = model.point(block, task)
+        point, cost_in, cost_out = (model.point(block, task, observation=observation)
+                                    if observation else model.point(block, task))
         tokens += cost_in
         output += cost_out
         if point is None:

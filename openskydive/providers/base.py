@@ -19,6 +19,7 @@ from ..actions import (
     parse_plans,
     rescale_action_to_screen,
 )
+from ..control_hints import control_context
 from ..json_stream import JsonObjectStream
 
 # Usage can arrive in a final event after the model has emitted a terminal action.
@@ -353,7 +354,10 @@ def build_history_text(
     training: bool = False,
     compact_thought: bool = False,
     normalized: bool = False,
+    inclusive: bool = False,
 ) -> str:
+    controls = control_context(ctx.metadata, pixels=None if normalized else model_frame_size_for_context(ctx),
+                               inclusive=inclusive)
     if compact or training:
         # Match training/omni_common.user_text(): task, screen size,
         # "- <step> -> ok: ..." history lines and instruction footer.
@@ -368,6 +372,8 @@ def build_history_text(
         else:
             lines_c.append(f"Task: {ctx.task}")
         lines_c.append(f"Screen size: {w}x{h} pixels.")
+        if controls:
+            lines_c.append(controls)
         recent_c = ctx.history[-10:]
         if recent_c:
             lines_c.append("Previous steps:")
@@ -401,6 +407,8 @@ def build_history_text(
         )
         return "\n".join(lines_c)
     lines = [f"Task: {ctx.task}", ""]
+    if controls:
+        lines.append(controls)
     recent = ctx.history[-18:]
     if recent:
         lines.append("Previous steps:")

@@ -20,6 +20,7 @@ from PIL import Image
 
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
+from openskydive.backends.windows_uia import WindowsControls
 from openskydive.client.gateway_client import GatewayClient, GatewayConnectionError
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, create_gateway_app
@@ -32,6 +33,7 @@ from openskydive.protocol import ProtocolError
 from openskydive.protocol.gateway_v1 import MAX_SPEECH_SAMPLES
 from openskydive.server import create_app
 from openskydive.store import Store
+from openskydive.ui_elements import Control, ControlSnapshot
 
 
 class ProbeRuntime:
@@ -44,6 +46,8 @@ class ProbeRuntime:
         self._lock = threading.Lock()
         self.frames = []
         self.goals = []
+        self.observations = []
+        self.guidance = []
         self.decoding = threading.Event()
         self.hold = threading.Event()
         self.hold_prefill = threading.Event()
@@ -81,6 +85,8 @@ class ProbeRuntime:
             prev = kwargs["prev_jpeg"] or b""
             assert live.bind(curr_jpeg, pcm, prev).cache == (curr_jpeg, pcm, prev)
             self.goals.append((task, pcm, curr_jpeg))
+            self.observations.append(kwargs.get("observation", ""))
+            self.guidance.append(kwargs.get("user_messages", []))
             self.decoding.set()
             deadline = time.monotonic() + 4
             while self.hold.is_set() and time.monotonic() < deadline:
@@ -807,6 +813,130 @@ def test_live_repeat_guard_uses_the_clicked_region_with_temporal_context_off(cha
             if not changed:
                 errors = [e["data"]["code"] for e in engine.store.get_events(sid) if e["type"] == "error"]
                 assert errors == ["repeated_click"]
+
+    asyncio.run(run())
+
+
+def _foreground_controls(engine):
+    rt = engine.runtime
+    rt.mode = "real"
+    rt.capture_foreground = lambda: ("Test application", False)
+    rt.foreground_window_title = lambda: "Test application"
+    rt.metadata = lambda: {"mode": "real"}
+    rt.capture = AsyncMock(return_value=Image.new("RGB", rt.size, "white"))
+    item = Control((90, 120), "Button", "Notes", (6, 16, 96, 86), True, "Invoke")
+    ready = ControlSnapshot((91, 18), rt.size, (item,))
+    controls = rt.controls = WindowsControls(lambda: ready.window, lambda x, y: 91)
+    controls.model_hints = AsyncMock(side_effect=[
+        [["Button", "Previous label", 40, 60]], [["Button", "Current label", 40, 60]],
+    ])
+    controls.verify = AsyncMock(return_value=True)
+    controls.activate = AsyncMock(side_effect=AssertionError("Continuous must use the pointer"))
+    rt.execute = AsyncMock(return_value=SimpleNamespace(ok=True, detail="Sent", cancelled=False))
+    return rt, controls, ready, item
+
+
+@pytest.mark.parametrize("case", ["refresh", "off", "vision", "cancel", "repeat"])
+def test_continuous_hints_belong_to_requested_frames_and_retries_only(case):
+    async def run():
+        async with deployment() as (url, probe, gateway), daemon(
+            url, "off", policy="balanced", max_steps=3, vision_only=case == "vision",
+            share_controls=case != "off", windows_uia_actions=True, takeover_guard=False, ui_settle=False,
+        ) as (engine, _, _):
+            rt, controls, ready, item = _foreground_controls(engine)
+            dup = replace(ready, items=(item, replace(item, runtime_id=(90, 121))))
+            controls.observe = AsyncMock(side_effect=[dup, dup if case == "repeat" else ready])
+            link = await engine.open_media(listening=False)
+            await wait_until(lambda: len(probe.frames) > 0)
+            controls.observe.assert_not_awaited()
+            assert not probe.observations
+            probe.hold.set()
+            if case == "vision":
+                probe.reply = {"action": {"type": "done"}}
+            task = asyncio.create_task(engine.run_task("Click Notes"))
+            await wait_until(probe.decoding.is_set)
+            server_session = gateway.sessions[link.client.session_id]
+            assert "control_hints" not in server_session.metadata
+            assert "control_hints" not in server_session.live.metadata
+            assert controls.observe.await_count == int(case != "vision")
+            if case == "cancel":
+                await engine.stop()
+            probe.hold.clear()
+            result = await asyncio.wait_for(task, 6)
+            controls.activate.assert_not_awaited()
+            if case == "cancel":
+                assert result["status"] == "stopped" and len(probe.goals) == 1
+                rt.execute.assert_not_awaited()
+            elif case == "vision":
+                assert probe.observations == [""]
+                assert result["status"] == "done"
+                controls.observe.assert_not_awaited()
+            else:
+                assert len(probe.observations) == 2, result["events"][-4:]
+                first, second = probe.observations
+                assert "Previous label" not in second
+                assert ("Previous label" in first) == (case != "off")
+                assert ("Current label" in second) == (case != "off")
+                assert "No input was sent" in second
+                if case == "repeat":
+                    assert result["status"] == "error"
+                    rt.execute.assert_not_awaited()
+                else:
+                    assert result["status"] == "done", result["events"][-3:]
+                    rt.execute.assert_awaited_once()
+                    assert rt.execute.await_args.args[0].x == item.center[0]
+            assert "Previous label" not in str(result["events"])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("choice", ["reobserve", "clarify", "point", "deny"])
+def test_continuous_target_confirmation_across_daemon_and_gateway(choice):
+    async def run():
+        async with deployment() as (url, probe, _), daemon(
+            url, "off", policy="balanced", max_steps=3, vision_only=False,
+            share_controls=True, windows_uia_actions=True, takeover_guard=False, ui_settle=False,
+        ) as (engine, ws, http):
+            rt, controls, ready, item = _foreground_controls(engine)
+            if choice == "clarify":
+                ready = replace(ready, items=(replace(item, name="Notebook"),))
+            controls.observe = AsyncMock(side_effect=[replace(ready, items=(), status="empty"), ready])
+            task = asyncio.create_task(engine.run_task("Click Notes"))
+            await wait_until(lambda: engine.status()["confirmation"])
+            payload = engine.status()["confirmation"]
+            rid = payload["request_id"]
+            assert payload["alternatives"] == ["reobserve", "point", "clarify"]
+            assert (await http.put("/api/settings", json={"share_controls": False})).status == 409
+            for invalid in ({"request_id": "old"}, {"approved": True}, {"alternative": ["point"]}):
+                resp = await http.post("/api/session/confirm", json={
+                    "request_id": rid, "approved": False, "alternative": "reobserve", **invalid,
+                })
+                assert not (await resp.json())["ok"]
+            assert engine.status()["confirmation"] == payload
+            request = {"type": "confirm", "request_id": rid, "approved": False}
+            if choice != "deny":
+                request["alternative"] = choice
+            if choice in {"reobserve", "point"}:
+                await ws.send_json(request)
+            else:
+                assert (await (await http.post("/api/session/confirm", json=request)).json())["ok"]
+            if choice == "clarify":
+                await wait_until(lambda: engine.state == "waiting_user")
+                await ws.send_json({"type": "message", "text": "Notebook", "revision": 0})
+            result = await asyncio.wait_for(task, 5)
+            controls.activate.assert_not_awaited()
+            assert not engine.resolve_confirmation(True, rid)
+            if choice == "deny":
+                assert result["status"] == "stopped" and len(probe.goals) == 1
+                rt.execute.assert_not_awaited()
+                return
+            assert result["status"] == "done", result["events"][-5:]
+            rt.execute.assert_awaited_once()
+            assert rt.execute.await_args.args[0].type == ("annotate" if choice == "point" else "click")
+            assert len(probe.goals) == 2
+            assert ("No input was sent" in probe.observations[1]) == (choice == "reobserve")
+            if choice in {"clarify", "point"}:
+                assert ("Notebook" if choice == "clarify" else "Do not click") in str(probe.guidance[1])
 
     asyncio.run(run())
 

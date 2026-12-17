@@ -4,6 +4,7 @@ import { resolveRecordedInput, voiceInput } from "../shared/connection";
 import { DaemonClient, type StreamingAudioHandle } from "../shared/client";
 import type {
   ClientSettings,
+  ConfirmAlternative,
   ConfirmRequest,
   DaemonStatus,
   OverlayEventMessage,
@@ -16,6 +17,11 @@ const DEFAULT_WS = "ws://127.0.0.1:9998/ws";
 const COLLAPSED_W = 92;
 const COLLAPSED_H = 92;
 const EXPANDED_W = 420;
+const TARGET_OPTIONS: { id: ConfirmAlternative; label: string }[] = [
+  { id: "reobserve", label: "重新观察" },
+  { id: "point", label: "只标注" },
+  { id: "clarify", label: "补充名称" },
+];
 const STATUS_TOAST_W = 300;
 const STATUS_TOAST_H = 148;
 
@@ -266,6 +272,18 @@ export function HudApp() {
       }
     });
   }, [withTargetFocus]);
+
+  const chooseTargetOption = (requestId: string, option: ConfirmAlternative, hudClick: boolean) => {
+    const choose = () => {
+      if (!clientRef.current?.resolveConfirmation(false, requestId, hudClick, option)) {
+        setDispatchError("选择未送达，请检查连接后重试。");
+      } else if (option === "clarify") {
+        inputRef.current?.focus();
+      }
+    };
+    if (option === "clarify") choose();
+    else void withTargetFocus(choose);
+  };
 
   const submitCommand = useCallback(
     (rawText?: string, source: "text" | "voice" = "text", utterance?: string) => {
@@ -766,7 +784,10 @@ export function HudApp() {
         },
         onConfirmRequest: (req) => {
           setConfirmReq(req);
-          if (req) setExpanded(true);
+          if (req) {
+            setShowHistory(false);
+            setExpanded(true);
+          }
         },
         onTimeline: (item) => {
           setHistory((prev) => [...prev.slice(-24), item]);
@@ -1060,7 +1081,7 @@ export function HudApp() {
 
       {/* Expanded Floating Input Bubble */}
       {(expanded || Boolean(confirmReq)) && (
-        <div ref={popoverRef} className="orb-popover">
+        <div ref={popoverRef} className={confirmReq ? "orb-popover with-confirmation" : "orb-popover"}>
           <div className="pop-header">
             <span className={`pop-dot ${orbMood}`} />
             <span className="pop-status" title={shareHud ? `${statusText}（任务和确认内容可能被录屏）` : statusText}>
@@ -1149,7 +1170,16 @@ export function HudApp() {
                 ? "请核对点击位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
               <div className="confirm-desc">{confirmReq.describe}</div>
               <div className="confirm-reason">{confirmReq.category === "unverified_target"
-                ? "没有匹配到你指定的控件。位置不确定时请拒绝，改用标注检查目标。" : confirmReq.reason}</div>
+                ? "无法核对你指定的控件。仅在确认位置正确时允许执行。" : confirmReq.reason}</div>
+              {confirmReq.category === "unverified_target" && !!confirmReq.alternatives?.length &&
+                <div className="confirm-btns alternatives">
+                  {TARGET_OPTIONS.filter(({ id }) => confirmReq.alternatives?.includes(id)).map(({ id, label }) =>
+                    <button key={id} type="button" className="cbtn deny"
+                      onClick={event => chooseTargetOption(confirmReq.request_id, id, event.isTrusted && event.detail > 0)}>
+                      {label}
+                    </button>
+                  )}
+                </div>}
               {settings?.takeover_guard && (
                 <div className="confirm-reason">
                   点击允许后请暂时不要移动鼠标。也可按 Ctrl+Shift+Space，确认“拒绝”按钮获得焦点后，按 Y 允许或 N 拒绝。

@@ -16,6 +16,7 @@ from typing import Any, AsyncIterator
 
 from ..actions import ParsedPlan
 from ..compact import SYSTEM_PROMPT_COMPACT
+from ..control_hints import control_context
 from ..omni_images import configure_image_pixels, omni_image_token_id
 from .base import PlanContext, Provider, ProviderError, Usage, model_frame_size_for_context
 
@@ -113,9 +114,11 @@ class GroundingHeadProvider(Provider):
         if image.size != (mw, mh):
             image = image.resize((mw, mh))
         task_text = (ctx.task or "").strip()
+        observation = control_context(ctx.metadata, pixels=(mw, mh))
         user = (
             f"Task: {task_text}\nScreen size: {mw}x{mh} pixels.\n"
-            "What is the next action? Reply with one compact command line only."
+            + (observation + "\n" if observation else "")
+            + "What is the next action? Reply with one compact command line only."
         )
         messages = [
             {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT_COMPACT}]},

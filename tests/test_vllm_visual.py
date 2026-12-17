@@ -71,6 +71,31 @@ async def engine(*answers, model=MODEL, provider="vllm"):
         yield adapter, calls
 
 
+@pytest.mark.parametrize("provider", ["sglang", "vllm"])
+@pytest.mark.parametrize("marker", [True, False])
+def test_holo_hints_only_appear_in_the_pinned_policy_and_location_requests(provider, marker):
+    async def scenario():
+        responses = ['{"x":999,"y":0}'] if marker else ["Click: Print", '{"x":999,"y":0}']
+        async with engine(*responses, *responses, provider=provider) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task="Mark Print" if marker else "Click Print"))
+            try:
+                hints = {"control_hints": [["Button", "Print page", 999, 0]], "control_feedback": "distance"}
+                for i, meta in enumerate([hints, {}], 1):
+                    events = await turn(session, frame(i), metadata=meta)
+                    assert events[0].data["action"]["type"] == ("annotate" if marker else "click")
+                    assert len(calls) == i * len(responses)
+                    for call in calls[-len(responses):]:
+                        message, = call["messages"]
+                        prompt = message["content"][1]["text"]
+                        assert message["role"] == "user"
+                        assert ('"Print page",999,0]' in prompt) == (i == 1)
+                        assert ("No input was sent" in prompt) == (i == 1)
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
 def test_explicit_visual_route_and_native_rejection():
     assert "vllm" not in DIRECT_PROVIDERS
     registry = build_default_registry(Settings(provider="vllm", l2_base_url="http://127.0.0.1:1111/v1"))

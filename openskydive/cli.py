@@ -649,6 +649,7 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     mode = "virtual" if args.demo or args.virtual else "real"
     try:
         _client_profile(args, settings)
+        settings.normalize()
         runtime = await _runtime_for(args, settings, mode)
     except Exception as exc:
         print(f"Cannot start runtime: {exc}", file=sys.stderr)

@@ -447,6 +447,8 @@ def create_app(
             return web.json_response({"error": "Codex Fast requires a boolean."}, status=400)
         if "windows_uia_actions" in patch and not isinstance(patch["windows_uia_actions"], bool):
             return web.json_response({"error": "Windows control activation requires a boolean."}, status=400)
+        if "share_controls" in patch and not isinstance(patch["share_controls"], bool):
+            return web.json_response({"error": "Sharing control hints requires a boolean."}, status=400)
         for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
             secret = patch.get(key)
             if not isinstance(secret, str) or not secret.strip() or set(secret.strip()) <= {"*", "•"}:
@@ -787,6 +789,7 @@ def create_app(
         ok = engine.resolve_confirmation(
             _parse_bool(body.get("approved"), False),
             str(request_id) if request_id is not None else None,
+            alternative=body.get("alternative", ""),
         )
         return web.json_response({"ok": ok})
 
@@ -1082,6 +1085,7 @@ def create_app(
                 _parse_bool(msg.get("approved"), False),
                 str(request_id) if request_id is not None else None,
                 hud_click=msg.get("hud_click") is True,
+                alternative=msg.get("alternative", ""),
             )
             if not ok:
                 client.enqueue({"type": "error", "message": "No pending confirmation."})

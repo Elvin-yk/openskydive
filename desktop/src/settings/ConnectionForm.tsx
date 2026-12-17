@@ -1,6 +1,6 @@
 import React from "react";
 import {
-  activeGateway, architectureFor, draftVoice, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, supportsSharedStt, voiceChoices,
+  activeGateway, architectureFor, canShareControls, draftVoice, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, supportsSharedStt, voiceChoices,
   type ConnectionDraft,
 } from "../shared/connection";
 import type { ClientSettings, VoiceInput, VoiceRoute } from "../shared/types";
@@ -230,6 +230,7 @@ export function Destinations({ draft: d, saved }: Editor) {
   const target = d.profile !== null ? (gw.url.trim() || "待填写网关地址")
     : codex ? "Codex CLI → OpenAI" : d.provider === "mock" ? "虚拟脚本" : d.baseUrl.trim() || "上次直连配置";
   const local = !codex && d.profile === null && d.provider !== "mock" && d.tier !== "L3" && saved.l2_base_url;
+  const screenTarget = local ? d.tier === "L1" ? local : local + " 或 " + target : target;
   const monitor = d.profile === null ? (d.provider === "mock" ? "" : target) : saved.gateway_monitor_origin;
   const audioTarget = voice === "off" ? "已关闭" : voice === "whisper" || voice === "stream" ? d.sttUrl.trim() || "待填写转写地址"
     : voice === "shared" ? "同一视觉 API" : voice === "clip" ? "整段录音 → 网关" : voice === "native" ? "原始音频 → 网关"
@@ -238,7 +239,9 @@ export function Destinations({ draft: d, saved }: Editor) {
     <section className="destinations" aria-live="polite">
       <h3>数据去向</h3>
       <dl>
-        <dt>截图与指令</dt><dd>{local ? d.tier === "L1" ? local : local + " 或 " + target : target}</dd>
+        <dt>截图与指令</dt><dd>{screenTarget}</dd>
+        {saved.windows_uia && typeof saved.share_controls === "boolean" &&
+          <><dt>控件摘要</dt><dd>{d.shareControls && canShareControls(d, saved) ? screenTarget : "不共享"}</dd></>}
         <dt>麦克风</dt><dd>{audioTarget}</dd>
         {!codex && saved.grounder_base_url && saved.grounder_model && <>
           <dt>定位截图</dt><dd>{saved.grounder_base_url}</dd>

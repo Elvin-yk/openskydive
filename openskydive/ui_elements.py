@@ -12,6 +12,11 @@ from .local_commands import editor_name
 
 WindowId = tuple[int, int]  # HWND and process ID
 Box = tuple[int, int, int, int]
+ACTIONABLE_ROLES = frozenset({"Button", "CheckBox", "RadioButton", "TabItem", "Hyperlink", "MenuItem", "SplitButton"})
+GENERIC_LABELS = frozenset({
+    "", "ui element", "button", "element", "target", "icon", "link", "input", "field", "area", "screen",
+    "按钮", "控件", "元素", "目标", "图标", "链接", "输入框",
+})
 
 
 @dataclass(frozen=True, repr=False)
@@ -47,9 +52,16 @@ class Control:
 class TargetConflict(ValueError):
     """A control contradicts the proposed target. Never try a blind click."""
 
+    def __init__(self, message: str, *, feedback: str = "") -> None:
+        super().__init__(message)
+        self.feedback = feedback
+
 
 class AmbiguousTarget(TargetConflict):
     """The surface exposes multiple controls with the requested name."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, feedback="ambiguous")
 
 
 def _name(text: str) -> str:
@@ -95,8 +107,8 @@ class ControlSnapshot:
             default=None,
         )
 
-    def bind(self, action: Action, *, taskbar_editor: str = "") -> tuple[Action, Control | None]:
-        """Only exact, unambiguous name matches can redirect an input."""
+    def bind(self, action: Action, *, taskbar_editor: str = "", allow_hit: bool = True) -> tuple[Action, Control | None]:
+        """A generic left click may bind inside one control, never jump to a neighbor."""
         if taskbar_editor and (not self.taskbar or self.status != "ready" or action.type != "click"
                                or action.x is None or action.y is None):
             raise TargetConflict("A named taskbar click requires a complete shell observation.")
@@ -107,6 +119,9 @@ class ControlSnapshot:
         if action.type == "annotate" and (action.shape not in {"circle", "text"} or action.to_x is not None):
             return action, None
         label = _name(action.label or action.text or "")
+        ordinary = allow_hit and not self.taskbar and action.type == "click"
+        if ordinary and label in GENERIC_LABELS:
+            label = ""
         if self.taskbar:
             label = _task_button_name(label, proposal=True)
             buttons = [c for c in self.items if c.role in {"Button", "ListItem"}]
@@ -125,11 +140,19 @@ class ControlSnapshot:
             short = re.sub(r"(?: (?:button|tab|link|checkbox|menu item)|按钮|选项卡|复选框)$", "", label).strip()
             matches = [c for c in self.items if short and _name(c.name) == short]
         if len(matches) > 1:
+            if self.taskbar:
+                raise TargetConflict("Multiple taskbar buttons match the requested name.")
             raise AmbiguousTarget("Multiple controls have that name. Specify the intended target.")
         hit = self.at(action.x, action.y)
         if not matches or self.status != "ready":
             if hit and not hit.enabled and action.type != "annotate":
                 raise TargetConflict("The control at the proposed point is disabled.")
+            if ordinary and self.status == "ready" and hit and hit.role in ACTIONABLE_ROLES:
+                if label:
+                    raise TargetConflict("The proposed label differs from the control at the point.", feedback="mismatch")
+                if sum(c.contains(action.x, action.y) or c.contains(*hit.center) for c in self.items) != 1:
+                    raise AmbiguousTarget("Multiple controls overlap the proposed point or center.")
+                return replace(action, x=hit.center[0], y=hit.center[1]), hit
             return action, None
         target = matches[0]
         if not target.enabled and action.type != "annotate":
@@ -138,7 +161,8 @@ class ControlSnapshot:
         if not taskbar_editor and action.type != "annotate" and not target.contains(action.x, action.y):
             # Bound corrections in screen-relative units, including high-DPI screens.
             if abs(action.x - x) > self.size[0] * .10 or abs(action.y - y) > self.size[1] * .10:
-                raise TargetConflict("The proposed point is too far from the named control.")
+                raise TargetConflict("The proposed point is too far from the named control.",
+                                     feedback="" if self.taskbar else "distance")
         return replace(action, x=x, y=y), target
 
 

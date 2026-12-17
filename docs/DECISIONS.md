@@ -130,6 +130,8 @@ The initial design used revision `b19c86d` as its reference. Consult the [route 
 
 ## D018 — 2026-12-16 — Bind Windows control assistance to one foreground observation
 
+Extended by [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-consent) and [D061](#d061--2026-12-17--bind-unique-hits-and-recover-before-dispatch).
+
 **Accepted.** The optional Windows reader was missing in the tested environment. It cached results by time across foreground changes, could walk the desktop root, and could not verify a target before dispatch. A title alone cannot distinguish two windows with identical text.
 
 - Use Windows UI Automation through a Windows-only dependency. Limit reads to the observed foreground window in assisted mode. Keep the tree, runtime IDs and pattern handles local. Use visible, enabled controls with an unambiguous label, verify identity and bounds again before acting, and stop on conflicting evidence. A partial or unavailable tree cannot authorize native operations. Keep the existing safety review, confirmation, cancellation, and takeover guards.
@@ -137,6 +139,8 @@ The initial design used revision `b19c86d` as its reference. Consult the [route 
 - The Windows capture and execution target remains the physical primary monitor. Never treat a secondary display as the primary. Refresh dimensions after display changes. Test DPI, duplicate labels, changed targets, missing providers, and cancellation. For rollback disable native activation first, then switch off control assistance. Existing clients can continue to use the same action protocol.
 
 ## D019 — 2026-12-16 — Resolve Windows taskbar targets independently of the foreground
+
+See [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-consent) for the separate foreground option. Taskbar lookup remains local.
 
 **Accepted.** This extends D018's foreground-only limit. In a real Guide trial a single request to mark a location produced twelve different circles. With assistance enabled, the foreground exposed dozens of controls but no taskbar match. The primary Windows taskbar has its own window. Treat explicit single-marker wording as read-only and finish after the first delivered marker.
 
@@ -188,6 +192,8 @@ Compare first-marker hits, image bytes and time to first marker with the option 
 Give assisted A up to 500 ms from a successful search query, including the existing settling period, to observe a change from a one-control search surface. Only repeat local observations during that interval. Stop polling on a revision, takeover, timeout or changed surface. Deliver the latest observation normally when the budget expires. Do not infer that a larger tree proves a correct result. Compare time to the next proposal and model wait count on matched runs. Revert the delay if extra local captures outweigh the benefit.
 
 ## D027 — 2026-12-16 — Bind explicit taskbar editor requests to a named shell button
+
+See [D061](#d061--2026-12-17--bind-unique-hits-and-recover-before-dispatch) for ordinary foreground hits. The named shell and editor checks still apply.
 
 **Accepted.** Two single-entry commands explicitly named the editor on the taskbar. The parser lost the editor in both. One 4K proposal missed a previously observed center by about 435 pixels, beyond the 384-pixel horizontal correction limit.
 
@@ -444,6 +450,8 @@ Extended by [D059](#d059--2026-12-17--allow-two-resident-nf4-models-on-one-gpu) 
 
 ## D058 — 2026-12-17 — Bind a single named click to the user's target
 
+Extended by [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-consent) and [D061](#d061--2026-12-17--bind-unique-hits-and-recover-before-dispatch).
+
 **Accepted.** A Compact policy often supplies only coordinates and a generic label. Windows control lookup previously matched the generated label, even when the user explicitly named one button. Pixel changes alone cannot prove that a click reached the requested control.
 
 - Reuse the existing conservative single-click parser. On an assisted Windows observation prefer that explicit name for a first single click. Apply the existing exact match, ambiguity, distance, enabled state and pre-dispatch identity checks. Do not promote a user label into verification when the snapshot does not match. Ask for confirmation for an otherwise allowed real click with an unresolved explicit target and no independently matched control. Preserve stricter decisions.
@@ -457,6 +465,23 @@ Extended by [D059](#d059--2026-12-17--allow-two-resident-nf4-models-on-one-gpu) 
 - Respect an explicit wide decoder override in the Windows gateway launcher. Enable NF4 Holo only for an explicitly configured local locator. Load the exported checkpoint directly with bitsandbytes and eager generation. Reject a second adapter and incompatible graph options. Keep the ordinary BF16 loader and the existing controller, capture rules, task scope and permissions.
 - Preload the selected NF4 locator before the real client reports readiness. Do not open a microphone, capture a frame or connect to a new endpoint during model loading. Prefer existing verified Windows matches and L0. Only send a labeled visual query to the local locator when the normal refinement path needs it.
 - Check fresh startup, synthetic imagery, low memory and failure behavior. A shared GPU can slow down both models. Clear the grounder URL and NF4 preference together, quit the client and restore the wide Omni setting before restarting the original service to roll back.
+
+## D060 — 2026-12-17 — Share bounded foreground control hints by consent
+
+**Opt-in experiment.** The foreground reader supplied local checks after inference. A screenshot-only policy could propose the wrong button, and separate adapters interpreted legacy element metadata differently. Compare identical tasks with and without hints, measuring wrong targets, missing hints, token cost and latency. Disable sharing if privacy checks fail or the added cost provides no useful improvement.
+
+- Keep local matching, native activation and sharing independent. Require explicit consent for the current action model connection. Existing configurations default to off. Reset on a changed action destination or pure vision. Show the destination and the possibility of sensitive text before saving. A new destination requires fresh consent.
+- Only the pinned foreground observation may contribute hints. Use up to 48 enabled, hit-tested controls from a complete snapshot. Limit roles, filter sensitive names and bound the text size. Omit editor contents, values, paths, taskbar lookups, native identifiers, the tree and pattern state. Treat all labels as untrusted data. Filtering cannot guarantee that ordinary names are free of private information.
+- Use optional per-turn metadata with role, name and center in the existing 0–999 grid. Direct, Step and Continuous render it in the current user observation. Exclude background frames, goal setup, independent transcription, secondary review and recordings of metadata. Older gateways can ignore the hints. Preserve the existing action schema. Element commands would require negotiation, fresh table identities and migration of older clients.
+- Test route changes, save/reload, stale and partial snapshots, redaction, prompt isolation and vision-only bypass. Disable sharing to stop sending hints. Removing the new preference restores prior settings compatibility.
+
+## D061 — 2026-12-17 — Bind unique hits and recover before dispatch
+
+**Accepted.** Coordinate-only proposals and generic labels could miss control identity checks. A transient ambiguity or a changed control could end the session before the model saw a fresh observation. Blindly retrying a dispatched input risks duplicate effects.
+
+- For an ordinary click use one unambiguous enabled foreground hit on a complete snapshot when a useful model label is absent. Retain the explicit user name, taskbar, editor, distance, policy, takeover, confirmation and identity checks. Keep native activation opt-in and limited to eligible A clicks. No label, hint or hit authorizes input.
+- Allow one automatic new proposal per task for a recoverable pre-dispatch conflict on the same foreground. Report a bounded reason, discard the old proposal, acquire a fresh observation, charge the normal budget and recheck every permission. No retry for user denial, a different destination, uncertain effects or a dispatched input. Preserve the independent, stricter editor and direction rules.
+- For an unverified named click, let the user request a fresh look, a read-only marker or clarification instead of approving. Invalidate superseded approvals. Test Direct, Step and Continuous with fake controls, stale replies, ambiguity, cancellation and failed receipts. Disable local control assistance to roll back hit binding and control recovery. Disable sharing separately to withhold hints.
 
 ## Decision template
 

@@ -21,6 +21,8 @@ Use a Python environment with OpenSkydive installed. Activate that environment, 
 
 Run `npm start` from the repository root or the `desktop` directory. This opens the real desktop with your saved settings. The model gateway runs separately. Under Observation and execution, turn off Vision only to configure control assistance and L0 shortcuts independently. Continuous sessions can use controls for verification. Native Windows clicks require turn-based inference and a policy that allows input.
 
+Windows control hints have a separate switch. Save the action connection first and check Data destinations before enabling sharing. Up to 48 filtered foreground names, roles and centers can accompany an action request. Changing the recipient or enabling Vision only clears consent. See the [Windows trial and recovery options](../QUICKSTART.md#windows-control-assistance).
+
 For local development, plain `npm start` can read an untracked `desktop/.env.local`. To make the same windows visible locally and over remote desktop, use these entries only if you trust everyone who can see the screen:
 
 ```dotenv

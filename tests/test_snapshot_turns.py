@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -76,6 +77,236 @@ def assisted(engine, runtime, *, native=False):
     controls.verify = AsyncMock(return_value=True)
     controls.activate = AsyncMock(return_value=ActionResult(True, "UIA Invoke dispatched. Effect unverified."))
     return controls
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("sharing,anchor,vision", [
+    (True, True, False), (False, True, False), (True, False, False), (False, False, False), (True, True, True),
+])
+def test_shared_control_observation_is_pinned_and_independent(transport, sharing, anchor, vision):
+    async def scenario():
+        plan = Script([{"type": "wait", "duration_ms": 1}], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            engine.settings.update({"grounding_anchor": anchor, "share_controls": sharing, "vision_only": vision})
+            rt.metadata = lambda: {"mode": "real", "ui_elements": ["private"], "controls": [123],
+                                   "control_hints": [["Button", "private", 3, 3]]}
+            snap = controls.observe.return_value
+            controls.observe.side_effect = [snap, replace(snap, items=())]
+            controls.model_hints = AsyncMock(side_effect=[[["Button", "Visible", 200, 320]], []])
+            assert "control_hints" not in engine._planner_metadata(initial=True)
+            result = await asyncio.wait_for(engine.run_task("Describe this screen"), 6)
+            assert result["status"] == "done", result["events"][-3:]
+            first, second = plan.requests
+            assert ("control_hints" in first.metadata) == (sharing and not vision)
+            assert "control_hints" not in second.metadata
+            observations = [e["data"] for e in result["events"] if e["type"] == "observation"]
+            counts = [o.get("control_hint_count") for o in observations]
+            assert counts == ([1, 0] if sharing and not vision else [None, None])
+            assert "private" not in str(first.metadata) and "controls" not in first.metadata
+            assert "Visible" not in str(result["events"])
+            assert controls.observe.await_count == (2 if not vision and (sharing or anchor) else 0)
+            assert controls.model_hints.await_count == (2 if sharing and not vision else 0)
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("label", [None, "ui element", "按钮"])
+def test_unlabeled_click_binds_one_hit_without_sending_the_local_name(transport, native, label):
+    async def scenario():
+        click = {"type": "click", "x": 93, "y": 103}
+        if label:
+            click["label"] = label
+        plan = Script([click], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt, native=native)
+            snap = controls.observe.return_value
+            item = replace(snap.items[0], name="Local only caption")
+            controls.observe.return_value = replace(snap, items=(item,))
+            result = await asyncio.wait_for(engine.run_task("Open the selected panel"), 6)
+            assert result["status"] == "done", result["events"][-3:]
+            assert controls.verify.await_args.args[1] == item
+            if native:
+                controls.activate.assert_awaited_once()
+                rt.execute.assert_not_awaited()
+            else:
+                controls.activate.assert_not_awaited()
+                assert (rt.execute.await_args.args[0].x, rt.execute.await_args.args[0].y) == item.center
+            assert "Local only caption" not in str(plan.requests[-1].metadata)
+            assert "Local only caption" not in str(plan.requests[-1].history)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["ambiguous", "partial", "distance", "changed", "again", "budget", "replaced"])
+def test_single_control_recovery_uses_a_fresh_request(transport, case):
+    async def scenario():
+        first = {**CLICK, "x": 600} if case == "distance" else CLICK
+        plan = Script([first, CLICK], [CLICK])
+        async with desktop(transport, plan, max_steps=1 if case == "budget" else 5) as (engine, rt):
+            controls = assisted(engine, rt, native=True)
+            snap = controls.observe.return_value
+            item = snap.items[0]
+            changed = replace(snap, items=(replace(item, runtime_id=(123, 99)),))
+            duplicate = replace(snap, items=(item, replace(item, runtime_id=(123, 15))))
+            first_snap = snap
+            if case in {"ambiguous", "again", "budget", "replaced"}:
+                first_snap = duplicate
+            if case == "partial":
+                first_snap = replace(snap, status="partial")
+            if case == "changed":
+                controls.verify.side_effect = [False, True]
+            controls.observe.side_effect = [first_snap, duplicate if case == "again" else changed]
+            engine.settings.update({"share_controls": True})
+            controls.model_hints = AsyncMock(side_effect=lambda s: [["Button", "Fresh" if s == changed else "Prior", 92, 87]])
+
+            async def receive(event):
+                if case == "replaced" and event["type"] == "reobserve":
+                    controls.foreground.return_value = (124, 12)
+
+            engine.broadcaster = receive
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), 6)
+            attempts = [e["data"] for e in result["events"] if e["type"] == "reobserve"]
+            assert len(attempts) == (0 if case == "budget" else 1)
+            if case in {"budget", "again", "replaced"}:
+                assert result["status"] == "error"
+                controls.activate.assert_not_awaited()
+                assert len(plan.requests) == (2 if case == "again" else 1)
+            else:
+                assert result["status"] == "done", result["events"][-3:]
+                original, new = plan.requests
+                assert new.metadata["control_feedback"] == case and new.step == 2
+                assert original.screen is not new.screen and "Prior" not in str(new.metadata)
+                assert new.metadata["control_hints"][0][1] == "Fresh"
+                assert new.history[-1]["kind"] == "denied" and not new.history[-1]["ok"]
+                assert "No input sent" in new.history[-1]["detail"]
+                controls.activate.assert_awaited_once()
+                assert controls.activate.await_args.args[1].runtime_id == (123, 99)
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("replaced_twice", [True, False])
+def test_control_changes_during_overlay_require_fresh_approval_and_consume_retry(transport, replaced_twice):
+    async def scenario():
+        plan = Script([CLICK], [CLICK])
+        async with desktop(transport, plan, policy="strict") as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.current = Mock(side_effect=[False, not replaced_twice])
+            approvals = []
+
+            async def approve(event):
+                if event["type"] == "confirm_request":
+                    rid = event["data"]["request_id"]
+                    if approvals:
+                        assert not engine.resolve_confirmation(True, approvals[0])
+                    approvals.append(rid)
+                    assert engine.resolve_confirmation(True, rid)
+
+            engine.broadcaster = approve
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), 6)
+            assert len(set(approvals)) == len(plan.requests) == 2
+            assert plan.requests[1].metadata["control_feedback"] == "changed"
+            assert result["status"] == ("error" if replaced_twice else "done")
+            assert rt.execute.await_count == int(not replaced_twice)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("choice", ["reobserve", "clarify", "point", "deny", "stop", "cancel", "mark"])
+def test_unverified_click_alternatives_never_approve_the_old_action(transport, choice):
+    async def scenario():
+        plan = Script([CLICK], [CLICK])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            snap = controls.observe.return_value
+            item = replace(snap.items[0], name="Revised" if choice == "clarify" else "Notes")
+            controls.observe.side_effect = [replace(snap, items=()), replace(snap, items=(item,))]
+            seen = []
+
+            async def answer(event):
+                data = event["data"]
+                if event["type"] == "confirm_request":
+                    seen.append(data["request_id"])
+                    assert len(seen) == 1
+                    assert data["alternatives"] == ["reobserve", "point", "clarify"]
+                    assert not engine.resolve_confirmation(False, "stale", alternative="point")
+                    assert not engine.resolve_confirmation(True, seen[0], alternative="reobserve")
+                    assert not engine.resolve_confirmation(False, seen[0], alternative="unknown")
+                    assert engine.resolve_confirmation(False, seen[0], alternative=(
+                        "" if choice == "deny" else "clarify" if choice in {"stop", "cancel", "mark"} else choice
+                    ))
+                    assert not engine.resolve_confirmation(True, seen[0])
+                if event["type"] == "ask":
+                    assert engine.state == "waiting_user"
+                    if choice == "stop":
+                        await engine.stop()
+                    else:
+                        assert await engine.send_message({"cancel": "取消", "mark": "只标注 Notes"}.get(choice, "Revised"))
+
+            engine.broadcaster = answer
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), 6)
+            assert len(seen) == 1
+            if choice in {"deny", "stop", "cancel"}:
+                assert result["status"] == "stopped" and len(plan.requests) == 1
+                rt.execute.assert_not_awaited()
+                return
+            assert result["status"] == "done", result["events"][-5:]
+            assert len(plan.requests) == 2
+            assert not any(e["data"].get("approved") for e in result["events"] if e["type"] == "confirm_result")
+            rt.execute.assert_awaited_once()
+            action = rt.execute.await_args.args[0]
+            if choice in {"point", "mark"}:
+                assert action.type == "annotate" and plan.requests[1].metadata.get("read_only")
+            else:
+                assert action.type == "click" and action.label == item.name
+            if choice == "reobserve":
+                assert plan.requests[1].metadata["control_feedback"] == "unverified"
+            if choice == "clarify":
+                assert [e["data"]["text"] for e in result["events"] if e["type"] == "user_message"] == ["Revised"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["missing", "partial", "different", "denied", "uncertain", "exception"])
+def test_coordinate_recovery_fails_closed_and_never_repeats_an_uncertain_dispatch(transport, case):
+    async def scenario():
+        click = {"type": "click", "x": 93, "y": 103}
+        plan = Script([click], [click], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            snap = controls.observe.return_value
+            if case in {"missing", "partial"}:
+                controls.observe.side_effect = [
+                    replace(snap, items=snap.items * 2),
+                    replace(snap, items=(), status="empty" if case == "missing" else "partial"),
+                ]
+            elif case == "different":
+                controls.verify.return_value = False
+                controls.observe.side_effect = [snap, replace(snap, items=(replace(snap.items[0], name="Other"),))]
+            elif case == "denied":
+                controls.observe.return_value = replace(snap, items=(replace(snap.items[0], enabled=False),))
+            elif case == "exception":
+                rt.execute.side_effect = OSError("No receipt")
+            else:
+                rt.execute.return_value = ActionResult(False, "No receipt")
+            result = await asyncio.wait_for(engine.run_task("Open the selected panel"), 6)
+            assert result["status"] == "error", result["events"][-3:]
+            assert len(plan.requests) == (2 if case in {"missing", "partial", "different"} else 1)
+            if case in {"uncertain", "exception"}:
+                rt.execute.assert_awaited_once()
+                assert any(e["data"].get("code") == "click_uncertain" for e in result["events"])
+            else:
+                rt.execute.assert_not_awaited()
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])

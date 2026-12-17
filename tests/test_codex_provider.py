@@ -249,6 +249,27 @@ def test_codex_restarts_on_correction_and_enforces_review_only(cli):
     assert variant["properties"]["type"]["enum"] == ["ask", "done"]
 
 
+def test_codex_drops_the_ephemeral_thread_after_hints_or_control_feedback(cli):
+    async def run():
+        provider = codex.CodexProvider()
+        ctx = _ctx()
+        try:
+            for meta in ({"control_hints": [["Button", "Save document", 999, 500]]},
+                         {"control_feedback": "partial"}, {}):
+                ctx.metadata = meta
+                await provider.plan(ctx)
+        finally:
+            await provider.aclose()
+
+    asyncio.run(run())
+    assert len(cli.params("initialize")) == 1
+    assert len(cli.params("thread/start")) == len(cli.params("thread/unsubscribe")) == 3
+    hints, feedback, plain = [turn["input"][-1]["text"] for turn in cli.params("turn/start")]
+    assert '"Save document",1000,' in hints and "Save document" not in feedback
+    assert "No input was sent" in feedback
+    assert "Save document" not in plain and "No input was sent" not in plain
+
+
 def test_codex_bounds_thread_history_and_refreshes_on_instruction_change(cli):
     async def run():
         provider = codex.CodexProvider()

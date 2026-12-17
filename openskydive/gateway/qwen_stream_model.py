@@ -210,10 +210,11 @@ class QwenStreamModel:
             scores = self.torch.nn.functional.linear(last.float(), self.projection)[0].tolist()
             return dict(zip(self.words, scores)), int(ids.shape[1])
 
-    def point(self, block: VisualBlock, target: str) -> tuple[tuple[int, int] | None, int, int]:
+    def point(self, block: VisualBlock, target: str, *, observation: str = "") -> tuple[tuple[int, int] | None, int, int]:
         """Run a fresh point prompt against the exact same visual embeddings."""
         with self.torch.inference_mode():
-            prefix, suffix = self._template("", location_prompt(target))
+            prompt = (observation + "\n" if observation else "") + location_prompt(target)
+            prefix, suffix = self._template("", prompt)
             ids, pos = self._layout(block, prefix, suffix + self.coordinate.parts[0])
             hidden = self.embedding(ids).cuda()
             hidden[0, len(prefix):len(prefix) + len(block.features)].copy_(block.features)

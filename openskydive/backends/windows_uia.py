@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from ..actions import Action
+from ..control_hints import foreground_hints
 from ..ui_elements import Control, ControlSnapshot, EditorFocus, TargetConflict, WindowId
 from .base import ActionResult
 from .windows_text import inspect_focus
@@ -264,20 +265,41 @@ class WindowsControls:
                 return snapshot
         return ControlSnapshot(window, size, status=self.status)
 
+    async def model_hints(self, snapshot: ControlSnapshot) -> list[list[Any]]:
+        """Resolve visible centers on the existing apartment within one deadline."""
+        if (snapshot.status != "ready" or snapshot.taskbar or not snapshot.items
+                or self.foreground() != snapshot.window or (self.taskbar and self.taskbar() == snapshot.window)):
+            return []
+
+        def read(client, valid):
+            def visible(item):
+                return (valid() and self.current(snapshot, item)
+                        and bool(client.resolve(item, snapshot.size)) and self.current(snapshot, item))
+
+            rows = foreground_hints(snapshot, visible)
+            return rows if valid() and self.foreground() == snapshot.window else []
+
+        result = await self._call(read, 0.55)
+        return result if result and self.foreground() == snapshot.window else []
+
     async def bind(self, snapshot: ControlSnapshot, action: Action, *,
-                   single_location: bool, taskbar_editor: str = "") -> tuple[ControlSnapshot, Action, Control | None]:
+                   single_location: bool, taskbar_editor: str = "",
+                   allow_hit: bool = True) -> tuple[ControlSnapshot, Action, Control | None]:
         """Check the primary shell only for a named point, never as a desktop root."""
         named_point = (
             (action.label or action.text) and action.x is not None and action.y is not None
             and (action.type == "click" or (action.type == "annotate" and action.shape in {"circle", "text"}
                                             and action.to_x is None and action.to_y is None))
         )
-        shell = self.taskbar() if self.taskbar and named_point else None
-        over_bar = bool(shell and self.top_window(action.x, action.y) == shell[0])
+        shell = self.taskbar() if self.taskbar and (named_point or action.type == "click") else None
+        over_bar = bool(shell and action.x is not None and action.y is not None
+                        and self.top_window(action.x, action.y) == shell[0])
         if taskbar_editor and (not over_bar or action.type != "click"):
             raise TargetConflict("Expected a named click on the visible primary taskbar.")
+        if over_bar and not named_point:
+            return snapshot, action, None
         if not over_bar:
-            refined, target = snapshot.bind(action)
+            refined, target = snapshot.bind(action, allow_hit=allow_hit and shell != snapshot.window)
             if target or not shell or not single_location or action.type != "annotate":
                 return snapshot, refined, target
 

@@ -23,6 +23,7 @@ from aiohttp import WSMsgType, web
 
 from .. import __version__
 from ..config import Settings, load_settings
+from ..control_hints import observation_metadata
 from ..protocol import (
     ACTIONS_SCHEMA_VERSION,
     AUDIO_CHANNELS,
@@ -579,7 +580,7 @@ class GatewayServer:
         instructions = str(data.get("instructions") or "")
         profile = str(data.get("profile") or "auto")
         requirements = data.get("requirements") if isinstance(data.get("requirements"), dict) else {}
-        metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        metadata = observation_metadata(data.get("metadata"))
         live = profile == "continuous"
         if live:
             if (requirements.get("continuous") != CONTINUOUS_EXTENSION or mode != "realtime"
@@ -673,7 +674,7 @@ class GatewayServer:
         elif kind == "goal.set":
             cfg.task = sess.task = media.activate(data, sess.last_frame_seq or 0)
             cfg.instructions = sess.instructions = str(data.get("instructions") or "")
-            cfg.metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+            cfg.metadata = observation_metadata(data.get("metadata"), vision_only=bool(sess.metadata.get("vision_only")))
         elif media.audio(data):
             await adapter.media_changed()
         sess.last_activity = time.monotonic()
@@ -716,7 +717,10 @@ class GatewayServer:
         sess.pending_messages.clear()
 
         memories = list(data.get("memories") or [])
-        metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        metadata = observation_metadata(
+            data.get("metadata"), turn=True,
+            vision_only=bool(sess.metadata.get("vision_only") or (sess.live and sess.live.metadata.get("vision_only"))),
+        )
 
         req = TurnRequest(
             session_id=sess.session_id,

@@ -51,6 +51,7 @@ from PIL import Image
 
 from ..actions import ActionError, ParsedPlan, parse_plans
 from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
+from ..control_hints import control_context
 from ..omni_export import COMPACT_V2_ADAPTER, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, export_metadata
 from ..omni_images import configure_image_pixels
 from ..protocol import (
@@ -707,6 +708,7 @@ class _LocalOmniRuntime:
         history_lines: list[str],
         user_messages: list[str],
         instructions: str,
+        observation: str = "",
     ) -> str:
         sw, sh = screen_size
         user_lines: list[str] = []
@@ -739,6 +741,8 @@ class _LocalOmniRuntime:
                 user_lines.append("New instructions from the user (highest priority):")
                 user_lines.extend(f"- {m}" for m in user_messages[-4:])
 
+        if observation:
+            user_lines.append(observation)
         if self.compact:
             user_lines.append("What is the next action? Reply with one compact command line only.")
         else:
@@ -862,6 +866,7 @@ class _LocalOmniRuntime:
         history_lines: list[str],
         user_messages: list[str],
         instructions: str,
+        observation: str = "",
         audio_pcm16: bytes | None = None,
         session_state: _SessionKVState | None = None,
         cancel_event: threading.Event | None = None,
@@ -890,7 +895,7 @@ class _LocalOmniRuntime:
             if session_state is not None and session_state.live is not None:
                 return self._generate_live(
                     session_state, task, screen_size, curr_jpeg, prev_jpeg or b"", audio_pcm16 or b"", history_lines,
-                    user_messages, instructions, cancel_event, on_line, t0,
+                    user_messages, instructions, cancel_event, on_line, t0, observation,
                 )
             if self.kv_mode == "stateless" or self._system_prefix_kv is None:
                 return self._generate_stateless(
@@ -901,6 +906,7 @@ class _LocalOmniRuntime:
                     history_lines=history_lines,
                     user_messages=user_messages,
                     instructions=instructions,
+                    observation=observation,
                     audio_list=audio_list,
                     session_state=session_state,
                     cancel_event=cancel_event,
@@ -908,7 +914,11 @@ class _LocalOmniRuntime:
                     t0=t0,
                 )
 
-            use_stateful = self.kv_mode == "stateful" and session_state is not None
+            # Per-frame names and recovery feedback must not enter a retained
+            # decoder prefix. The visual feature cache remains reusable.
+            if observation and session_state is not None:
+                session_state.reset_kv()
+            use_stateful = self.kv_mode == "stateful" and session_state is not None and not observation
             rebased = False
             if use_stateful and session_state is not None:
                 # Initialize or rebase when the sliding window cap is reached.
@@ -953,6 +963,7 @@ class _LocalOmniRuntime:
                 history_lines=history_lines,
                 user_messages=user_messages,
                 instructions=instructions,
+                observation=observation,
             )
 
             inp, vis_hits = self._prepare_multimodal(delta_text, image_bytes, audio_list, session_state)
@@ -1158,6 +1169,7 @@ class _LocalOmniRuntime:
         self, state: _SessionKVState, task: str, screen_size: tuple[int, int], jpeg: bytes, previous: bytes, pcm: bytes,
         history_lines: list[str], user_messages: list[str], instructions: str,
         cancel: threading.Event | None, on_line: Callable[[str], None] | None, t0: float,
+        observation: str = "",
     ) -> tuple[str, int, int, float]:
         live = state.live
         assert live is not None
@@ -1167,7 +1179,7 @@ class _LocalOmniRuntime:
             raise TurnCancelledError()
         prompt = self._build_turn_prompt(
             is_incremental=False, task=task, screen_size=screen_size, num_images=images, has_audio=bool(pcm),
-            history_lines=history_lines, user_messages=user_messages, instructions=instructions,
+            history_lines=history_lines, user_messages=user_messages, instructions=instructions, observation=observation,
         )
         suffix = prompt.removeprefix(self._media_prefix(images, bool(pcm)))
         ids = self._processor.tokenizer(suffix, return_tensors="pt", add_special_tokens=False)["input_ids"]
@@ -1210,6 +1222,7 @@ class _LocalOmniRuntime:
         cancel_event: threading.Event | None,
         on_line: Callable[[str], None] | None,
         t0: float,
+        observation: str = "",
     ) -> tuple[str, int, int, float]:
         from transformers.cache_utils import DynamicCache
 
@@ -1224,6 +1237,7 @@ class _LocalOmniRuntime:
             history_lines=history_lines,
             user_messages=user_messages,
             instructions=instructions,
+            observation=observation,
         )
         full_text = f"<|im_start|>system\n{self.system_prompt}<|im_end|>\n{user_delta}"
         inp, _ = self._prepare_multimodal(full_text, image_bytes, audio_list, session_state)
@@ -1355,6 +1369,7 @@ class _LocalOmniSession(AdapterSession):
                     history_lines=hist_lines,
                     user_messages=list(req.user_messages),
                     instructions=self.cfg.instructions,
+                    observation=control_context(req.metadata, pixels=(frame_w, frame_h)),
                     audio_pcm16=audio_snapshot,
                     session_state=self._state,
                     cancel_event=cancel_ev,

@@ -36,6 +36,26 @@ def test_only_an_unambiguous_visible_label_can_redirect_a_click():
         SCREEN.bind(replace(CLICK, x=3300))
 
 
+def test_generic_hit_uses_one_foreground_control_and_never_promotes_its_name():
+    click = Action("click", x=185, y=130)
+    action, target = SCREEN.bind(click)
+    assert target == SAVE and (action.x, action.y) == SAVE.center and not action.label
+    assert SCREEN.bind(click, allow_hit=False) == (click, None)
+    for kind in ("right_click", "double_click", "annotate"):
+        assert SCREEN.bind(replace(click, type=kind))[1] is None
+    assert replace(SCREEN, status="partial").bind(click)[1] is None
+    assert replace(SCREEN, taskbar=(23, 17)).bind(click)[1] is None
+    assert replace(SCREEN, items=(replace(SAVE, role="Edit"),)).bind(click)[1] is None
+    with pytest.raises(TargetConflict) as exc:
+        SCREEN.bind(replace(click, label="Discard"))
+    assert exc.value.feedback == "mismatch"
+    for box in ((182, 126, 199, 132), (206, 146, 218, 162)):
+        other = replace(SAVE, name="Other", runtime_id=(42, 111), box=box)
+        with pytest.raises(TargetConflict) as exc:
+            replace(SCREEN, items=(SAVE, other)).bind(click)
+        assert exc.value.feedback == "ambiguous"
+
+
 def test_reacquisition_requires_the_same_control_at_the_same_position():
     client = windows_uia._Client.__new__(windows_uia._Client)
     client.u = SimpleNamespace(tagPOINT=lambda x, y: (x, y))
@@ -110,8 +130,9 @@ def test_taskbar_does_not_authorize_ambiguous_distant_or_unrelated_clicks():
             (replace(bar, items=(replace(item, name="Editor - Work"),)), click),
         ):
             controls._call = AsyncMock(return_value=snapshot)
-            with pytest.raises(TargetConflict):
+            with pytest.raises(TargetConflict) as exc:
                 await controls.bind(SCREEN, proposal, single_location=False)
+            assert not exc.value.feedback
         controls.top_window.return_value = SCREEN.window[0]
         controls._call = AsyncMock(side_effect=AssertionError("Unexpected taskbar access"))
         assert (await controls.bind(SCREEN, click, single_location=False))[2] is None

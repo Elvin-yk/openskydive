@@ -116,6 +116,7 @@ export function connectionDraft(s: ClientSettings) {
     visionOnly: !!s.vision_only,
     previousFrame: profile === "continuous" && s.temporal_context === true,
     anchor: s.grounding_anchor !== false,
+    shareControls: s.share_controls === true && !s.vision_only,
     nativeControls: s.windows_uia_actions === true,
     localFast: s.local_fast_commands !== false,
     stream: s.stream_actions !== false,
@@ -133,6 +134,26 @@ export type ConnectionDraft = ReturnType<typeof connectionDraft>;
 
 export function activeGateway(draft: ConnectionDraft) {
   return architectureFor(draft.profile) === "B" ? draft.live : draft.gateway;
+}
+
+/** A draft may only enable sharing for the already saved action destination. */
+export function canShareControls(d: ConnectionDraft, saved: ClientSettings) {
+  if (!saved.windows_uia || saved.windows_uia.status === "unavailable" || d.visionOnly ||
+      typeof saved.share_controls !== "boolean" || d.profile !== profileOf(saved)) return false;
+  const prior = connectionDraft(saved);
+  if (d.profile !== null) {
+    return (d.profile === "continuous" || (d.profile !== "native-realtime" && saved.connection?.mode === "step")) &&
+      activeGateway(d).url.trim() === activeGateway(prior).url.trim();
+  }
+  if (!d.provider || d.provider === "mock" || d.provider !== prior.provider || d.model.trim() !== prior.model.trim()) return false;
+  if (d.provider === "codex") return d.codexFast === prior.codexFast;
+  return d.baseUrl.trim().replace(/\/+$/, "") === prior.baseUrl.trim().replace(/\/+$/, "") &&
+    (!saved.l2_base_url || d.tier === prior.tier);
+}
+
+export function editConnection(d: ConnectionDraft, fields: Partial<ConnectionDraft>, saved: ClientSettings) {
+  const next = { ...d, ...fields };
+  return next.shareControls && !canShareControls(next, saved) ? { ...next, shareControls: false } : next;
 }
 
 export function draftVoice(draft: ConnectionDraft, saved: ClientSettings): VoiceRoute {
@@ -156,6 +177,7 @@ export function changeProfile(draft: ConnectionDraft, profile: string | null): C
   const useDefault = !live.token && live.url === defaultUrl && architectureFor(profile) === "B";
   return {
     ...draft, profile, voice: keep ? voice : "off",
+    shareControls: profile === draft.profile && draft.shareControls,
     live: useDefault ? { url: profile === "continuous" ? LOCAL_CONTINUOUS : LOCAL_GATEWAY, token: "" } : live,
   };
 }
@@ -181,6 +203,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
   if (useGateway && gw.token.trim()) patch.gateway_token = gw.token.trim();
   if (d.profile === "continuous") patch.temporal_context = d.previousFrame;
   if (saved.windows_uia) {
+    if (typeof saved.share_controls === "boolean") patch.share_controls = d.shareControls && canShareControls(d, saved);
     patch.windows_uia_actions = !d.visionOnly && d.anchor && d.nativeControls && d.policy !== "guide"
       && (d.profile === null || d.profile === "step") && saved.windows_uia.status !== "unavailable";
   }

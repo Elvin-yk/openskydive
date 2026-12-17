@@ -361,7 +361,9 @@
             <label class="toggle"><input id="set-takeover" type="checkbox"><span>Mouse-takeover pause (real desktop)</span></label>
             <label class="toggle"><input id="set-vision-only" type="checkbox"><span>Vision only · use pixels without app launchers, shortcuts or control labels</span></label>
             <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 local commands for text and final transcripts</span></label>
-            <label class="toggle"><input id="set-anchor" type="checkbox"><span>Use available control labels to refine targets</span></label>
+            <label class="toggle"><input id="set-anchor" type="checkbox"><span>Use local controls to refine and verify targets</span></label>
+            <label class="toggle" data-route="controlHints"><input id="set-share-controls" type="checkbox" aria-describedby="share-controls-note"><span>Share control hints with the action model</span></label>
+            <p id="share-controls-note" data-route="controlHints" aria-live="polite"></p>
             <p data-route="uia">For a single entry in a supported Windows editor, control assistance checks focus and compares newly inserted text locally when available.</p>
             <label class="toggle" data-route="uia"><input id="set-uia" type="checkbox"><span>Allow verified Windows controls to handle single clicks</span></label>
             <label class="toggle" data-route="legacy"><input id="set-temporal" type="checkbox"><span>Stream frames during actions with a realtime gateway</span></label>
@@ -396,6 +398,11 @@
       <div id="confirm-action" class="confirm-action"></div>
       <p id="confirm-reason" class="confirm-reason"></p>
       <div id="confirm-tiers" class="tier-list"></div>
+      <div class="modal-actions hidden" id="confirm-alternatives">
+        <button data-alternative="reobserve" class="btn subtle">Look again</button>
+        <button data-alternative="point" class="btn subtle">Mark only</button>
+        <button data-alternative="clarify" class="btn subtle">Specify name</button>
+      </div>
       <div class="modal-actions">
         <button id="confirm-deny" class="btn subtle">Deny</button>
         <button id="confirm-approve" class="btn danger-solid">Approve &amp; run</button>

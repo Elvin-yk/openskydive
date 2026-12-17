@@ -7,6 +7,7 @@ file; the public representation never returns the key itself.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -251,6 +252,7 @@ class Settings:
     local_fast_commands: bool = True  # L0 zero-screenshot deterministic bypass (still safety-checked)
     local_macros: bool = False  # opt-in L0 compound real-desktop macros (open app + type text)
     grounding_anchor: bool = True  # local exact-label anchor calibration (annotate + opt-in click)
+    share_controls: bool = False  # bounded foreground hints for the selected action model only
     windows_uia_actions: bool = False  # opt-in native activation for a verified A click
     grounder_base_url: str = ""  # optional high-res visual grounder endpoint (e.g. Ollama qwen3-vl)
     grounder_model: str = ""  # e.g. qwen3-vl:2b-instruct
@@ -337,6 +339,37 @@ class Settings:
         self.ui_settle_timeout_ms = max(50, min(5000, _safe_int(self.ui_settle_timeout_ms or 400, 400)))
         self.ui_settle_interval_ms = max(10, min(500, _safe_int(self.ui_settle_interval_ms or 10, 10)))
         self.loop_guard = _safe_bool(self.loop_guard)
+        self._bind_control_consent()
+
+    def _control_recipient(self) -> str:
+        """Bind opt-in to the action recipients, including possible direct tier fallbacks."""
+        if self.gateway_url:
+            plan = resolve_connection(self)
+            if plan.mode != "step" and not plan.continuous:
+                return ""
+            route = ("gateway", self.gateway_url, self.gateway_profile, plan.mode)
+        else:
+            if self.provider == "mock":
+                return ""
+            tiers = () if self.direct_codex or self.tier_mode == "L3" or not self.l2_base_url else (
+                self.tier_mode, self.l2_base_url.rstrip("/"), self.l2_model,
+            )
+            route = ("direct", self.provider, self.effective_base_url, self.effective_model, *tiers)
+        return hashlib.sha256(json.dumps(route).encode()).hexdigest()
+
+    def _bind_control_consent(self) -> None:
+        destination = self._control_recipient()
+        self.share_controls = bool(
+            self.share_controls is True and not self.vision_only and destination
+            and getattr(self, "_control_destination", destination) == destination
+        )
+        self._control_destination = destination
+
+    @property
+    def controls_shared(self) -> bool:
+        """Check again at the observation boundary, including one-run overrides."""
+        return bool(self.share_controls is True and not self.vision_only and self._control_destination
+                    and self._control_destination == self._control_recipient())
 
     # ------------------------------------------------------------------ resolve
     @property
@@ -420,6 +453,7 @@ class Settings:
     def public_dict(self, *, gateway_mode: bool | None = None) -> dict[str, Any]:
         """Serializable view safe to send to the browser (all secrets masked)."""
         data = asdict(self)
+        data["share_controls"] = self.controls_shared
         data["api_key"] = ""
         data["l2_api_key"] = ""
         data["grounder_api_key"] = ""
@@ -470,7 +504,7 @@ class Settings:
         for key, value in patch.items():
             if key not in allowed or value is None:
                 continue
-            if key in {"windows_uia_actions", "openai_hd_points", "codex_fast"}:
+            if key in {"windows_uia_actions", "openai_hd_points", "codex_fast", "share_controls"}:
                 value = value is True
             current = getattr(self, key)
             if isinstance(current, bool):
@@ -512,9 +546,14 @@ class Settings:
         for name, old in old_aux.items():
             if old and old.rstrip("/") != getattr(self, name + "_base_url").rstrip("/"):
                 clear_unless_supplied(name + "_api_key", name + "_api_key_env")
+        self._bind_control_consent()
 
     def to_file_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["share_controls"] = self.controls_shared
+        if self.controls_shared:
+            data["control_consent"] = self._control_destination
+        return data
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -523,7 +562,10 @@ def load_settings(path: Path | None = None) -> Settings:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
+            share = raw.pop("share_controls", False)
             settings.update(raw)
+            if share is True and raw.get("control_consent") == settings._control_destination:
+                settings.update({"share_controls": True})
     except FileNotFoundError:
         pass
     except (OSError, ValueError):
