@@ -20,7 +20,7 @@ A provides turn-based inference. B is an independent experiment in continuous se
 
 These pages preserve earlier experiments and reproduction instructions. Their recommendations and priorities do not define current product defaults.
 
-- **Systems** — [Latency and tiers](LATENCY_AND_TIERS.md), [full duplex](FULL_DUPLEX.md), [SGLang baseline experiments](BASELINE_OPTIMIZATIONS.md), [Qwen vision streaming](QWEN_STREAM.md).
+- **Systems** — [Latency and tiers](LATENCY_AND_TIERS.md), [full duplex](FULL_DUPLEX.md), [SGLang baseline experiments](BASELINE_OPTIMIZATIONS.md), [Qwen vision streaming](QWEN_STREAM.md), [Holo 4B on local vLLM](VLLM.md).
 - **Offline training** — [Tools and scripts](../training/README.md), [Omni training](OMNI_TRAINING.md), [earlier training plan](TRAINING_PLAN.md), [v3 experiments](V3_EXPERIMENTS.md), [datasets and models](DATASETS_AND_MODELS.md), [synthetic UI data](SYNTHETIC_UI_DATASET.md).
 - **Examples and research** — [Virtual desktop tasks](../examples/tasks.md), [historical product research](REVERSE_ENGINEERING.md). Hypotheses about other products do not establish how they work.
 - **History** — To inspect the earlier architecture description in a checkout containing that revision, run `git show b19c86d:docs/ARCHITECTURE.md`. Keep a single current specification.

@@ -33,6 +33,8 @@ Pause on dialogs, ambiguity, permission changes, or evidence that contradicts th
 
 ## M4 — Responsiveness and cost
 
+[Holo 4B on local vLLM](VLLM.md) now supports Step and Continuous with independent ASR. Measure the delay on changed frames separately from static-image prefix hits. Check ambiguous short transcripts before enabling hands-free dispatch. Multi-user capacity and a rolling cross-frame cache remain open.
+
 Use the same replay to compare whole-utterance ASR, early targeting with incremental transcripts, and incremental native audiovisual inference. Measure time from sufficient information to a correct preview and a visible effect, plus interruption-to-stop latency. Track premature guesses, silence errors, corrections, and truncation separately. Only test mid-speech execution of complete subcommands on the virtual desktop. Vary one factor per run. When models differ, report system-level differences only.
 
 Repeat at concurrency 1, 2, and 4 on one GPU with fixed software, data, output constraints, and memory load. Record queue time, first proposal, dispatch, application change, and task success separately. See the [evaluation protocol](EVALUATION.md).

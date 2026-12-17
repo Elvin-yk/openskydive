@@ -409,7 +409,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     from .gateway.stt import GatewaySTT
 
     speech_only = getattr(args, "stt_only", False)
-    settings = Settings() if speech_only else load_settings()
+    # A local visual deployment must not inherit a saved cloud endpoint or keys.
+    settings = Settings() if speech_only or getattr(args, "provider", None) == "vllm" else load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
@@ -420,6 +421,20 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if getattr(args, "l2_compact_thought", False):
         settings.l2_compact_thought = True
     settings.normalize()
+    visual_vllm = settings.provider == "vllm" and not speech_only
+    if visual_vllm:
+        incompatible = (
+            "demo", "adapter", "compact", "no_4bit", "api_key", "api_key_env", "image_max_pixels",
+            "allowed_actions", "max_kv_turns", "swa_window", "l2_model", "l2_base_url", "l2_format",
+            "l2_compact_thought", "sglang_constrained", "sglang_format", "sglang_coord_space",
+            "sglang_max_tokens", "stt_base_url", "stt_api_key", "stt_model", "stt_device",
+        )
+        if (any(getattr(args, name, None) for name in incompatible)
+                or getattr(args, "kv_mode", None) not in {None, "prefix", "auto"}
+                or getattr(args, "stt_backend", None) not in {None, "off"}):
+            print("error: vllm uses a local merged Holo model, server-managed prefix caching "
+                  "and separate ASR. Check the gateway options.", file=sys.stderr)
+            return 2
     if getattr(args, "adapter", None) is not None:
         family = "QWEN" if settings.provider == "qwen-stream" else "OMNI"
         os.environ[f"OPENSKYDIVE_{family}_ADAPTER"] = args.adapter.strip()
@@ -440,7 +455,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         return 2
     if getattr(args, "image_max_pixels", None):
         os.environ["OPENSKYDIVE_OMNI_MAX_PIXELS"] = str(args.image_max_pixels)
-    if getattr(args, "kv_mode", None):
+    if getattr(args, "kv_mode", None) and not visual_vllm:
         os.environ["OPENSKYDIVE_OMNI_KV_MODE"] = args.kv_mode
         if args.kv_mode in {"auto", "stateful", "single"}:
             os.environ["OPENSKYDIVE_SGLANG_KV_MODE"] = args.kv_mode
@@ -469,12 +484,16 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         for adapter in registry.adapters:
             loader = getattr(adapter, "preload", None)
             if callable(loader):
-                print(f"Preloading adapter '{adapter.route}' onto GPU...", flush=True)
-                await asyncio.to_thread(loader)
+                print(f"Preparing adapter '{adapter.route}'...", flush=True)
+                try:
+                    await asyncio.to_thread(loader)
+                except ValueError as exc:
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 2
 
     raw_token = (getattr(args, "token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
     tokens = {raw_token} if raw_token else set()
-    stt_backend = "off" if getattr(args, "no_stt", False) else (
+    stt_backend = "off" if visual_vllm or getattr(args, "no_stt", False) else (
         getattr(args, "stt_backend", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_BACKEND") or "auto"
     )
     if speech_only:
@@ -488,8 +507,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         backend=stt_backend,
         model=(getattr(args, "stt_model", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_MODEL") or "small"),
         device=(getattr(args, "stt_device", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_DEVICE") or "cpu"),
-        base_url="" if speech_only else (getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
-        api_key="" if speech_only else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
+        base_url="" if speech_only or visual_vllm else (getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
+        api_key="" if speech_only or visual_vllm else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
     )
     if not stt.available and stt_backend not in {"auto", "off"}:
         print(f"error: STT backend '{stt_backend}' unavailable. Install openskydive[asr] or faster-whisper.", file=sys.stderr)
@@ -510,7 +529,9 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     else:
         print(f"OpenSkydive Gateway {__version__} listening on ws://{base}/ws")
         print(f"  backend route   : {settings.provider} ({settings.effective_model})")
-    if not speech_only and settings.provider == "qwen-stream":
+    if visual_vllm:
+        print(f"  visual stream   : {settings.effective_base_url}, image prefix warmup, separate ASR")
+    elif not speech_only and settings.provider == "qwen-stream":
         adapter = registry.adapters[0]
         print(f"  visual stream   : {adapter.pixels} pixels, cache={adapter.kv_mode}")
         print(f"  action set      : {', '.join(adapter.words)}")
@@ -679,7 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--kv-mode",
         choices=["auto", "stateful", "prefix", "single", "stateless"],
         default=None,
-        help="KV mode for local-omni, sglang or qwen-stream (auto, prefix, stateful, stateless)",
+        help="KV mode for local-omni, sglang or qwen-stream. Visual vllm uses server caching (auto or prefix).",
     )
     gw.add_argument("--max-kv-turns", type=int, default=None, help="Max visual turns in session KV/Radix before rebase (default 4)")
     gw.add_argument("--swa-window", type=int, default=None, help="Optional hybrid sliding-window attention size for local-omni")
@@ -713,7 +734,7 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--stt-api-key", default=None, help="Optional API key for --stt-base-url")
     gw.add_argument("--stt-only", action="store_true", help="Serve only local speech recognition (default: SenseVoice)")
     gw.add_argument("--no-stt", action="store_true", help="Disable gateway-side /gateway/v1/audio/transcriptions")
-    gw.add_argument("--preload", action="store_true", help="Load local model onto GPU at startup before accepting clients")
+    gw.add_argument("--preload", action="store_true", help="Prepare local models or probe the visual vLLM server before accepting clients")
     _add_common_provider_args(gw, gateway=True)
 
     daemon = sub.add_parser("daemon", help="Run the decoupled desktop client daemon for the Electron HUD shell")

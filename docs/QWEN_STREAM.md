@@ -46,6 +46,8 @@ queues and memory at your expected concurrency before sharing a single card.
 
 ## Evaluate the Holo 4B adapter
 
+This section covers the PyTorch comparison. For the merged checkpoint, constrained action selection and measured vLLM prefix reuse, follow [Holo on vLLM](VLLM.md).
+
 Use this optional worker as the only policy on port 17880. Stop the local Omni worker first. Leave the streaming recognizer running on 17881. The [Holo 4B adapter](https://huggingface.co/rui232/openskydive-holo-3.1-4b-lora-1080) was tuned for concise point localization. The worker still uses its own restricted action vocabulary and point decoder. Treat multi-step results as a test of that combination. Use Guide for preview and check the target yourself.
 
 ```shell

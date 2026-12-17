@@ -173,6 +173,15 @@ class TaskScope:
         query = action.text or ""
         return bool(target and (not query.isprintable() or not _same_phrase(target, query)))
 
+    def conflicts_with_launch_label(self, text: str, label: str) -> bool:
+        """Reject a conflicting proposed label. Agreement cannot verify a control."""
+        if self.literal or self.selection_only:
+            return False
+        target = _single_argument(_OPEN_NAME, text)
+        if not target or _same_phrase(target, label):
+            return False
+        return not (editor_name(target) and editor_name(target) == editor_name(label))
+
     def conflicts_with_selection(self, action: Action, point: str | None = None) -> bool:
         if not self.selection_only:
             return False

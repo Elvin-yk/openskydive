@@ -42,6 +42,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "DEEPSEEK_API_KEY",
         "label": "DeepSeek (simulated realtime)",
     },
+    "vllm": {
+        "model": "holo-3.1-4b",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "api_key_env": "",
+        "label": "Local Holo 3.1 4B on vLLM (visual gateway)",
+    },
     "qwen-stream": {
         "model": "",
         "base_url": "",

@@ -10,7 +10,7 @@
 | Speech | Keyboard and final transcripts share a text path. A step gateway can also receive a whole clip. | Select native PCM, streaming recognition on the policy gateway, a separate streaming recognizer, or keyboard only. |
 | Shortcuts | L0 handles matching text. Other instructions go to the model. | L0 requires text. It cannot infer commands from raw PCM. |
 | Frames | Observe on demand and again after acting. | Capture changes and heartbeats independently of the goal. Pin each proposal to one observation. |
-| Status | Direct and step support independent transcription. Step adds gateway ASR and whole-clip Omni. | Experimental on local Omni and visual-only qwen-stream. Incremental audio prefill is available on local Omni. |
+| Status | Direct and step support independent transcription. Step adds gateway ASR and whole-clip Omni. | Experimental on local Omni, qwen-stream and [Holo on vLLM](VLLM.md). Incremental audio prefill is available on local Omni. |
 
 ```mermaid
 flowchart TB
@@ -103,6 +103,7 @@ With the wide prefix path and a 1080p budget, two changes less than 700 ms apart
 | --- | --- | --- |
 | [Local Omni](../openskydive/gateway/omni_live.py) | Process the latest pending frame and refresh the current speech prefix at intervals of at least 8,000 new samples or at the endpoint. A progress event follows the completed model forward. | Bind exact ordered images and PCM by digest. Interleave the first updated image between decoder tokens on the same GPU, then space out further refreshes by at least 450 ms. Later images remain separate from the pinned proposal. |
 | [qwen-stream](../openskydive/gateway/qwen_stream.py) | Encode changed frames while waiting for text. Use keyboard or streaming ASR. | Keep the newest pending frame during a serialized GPU decision. Reject stale targets. |
+| [vLLM with Holo](../openskydive/gateway/vllm_visual.py) | Share the [bounded session](../openskydive/gateway/visual_session.py) with qwen-stream. Warm one image-first prefix at a time. Discard the output. | Bind the exact frame to the final text. Propose one constrained action and ground its target on the same pixels. A location request needs only grounding. Read cache counts from vLLM. |
 | Legacy Realtime | The compatibility connection requires a task. Initial audio can be buffered. | Provider-specific request and output streaming provide no evidence of incremental model input. |
 
 The Qwen2.5-Omni audio tower uses noncausal attention within windows. [Prefix mode](../openskydive/gateway/omni_speech.py) recomputes the input features on each extension. In a supported layout, it compares complete 200-frame windows of those features from the start. A change in loudness can invalidate earlier windows. Reuse audio embeddings up to the first mismatch and recompute the remaining tail. Both cold and cached inference use the same window boundaries for the encoder and the decoder. This keeps low-precision rounding independent of the packet schedule. Only the same ordered images permit reuse of the corresponding language KV, including the audio start marker. Crop the provisional tail and old end marker on a private copy. A goal change discards the entire speech cache.

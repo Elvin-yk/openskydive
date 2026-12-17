@@ -590,6 +590,12 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         )
         return registry
 
+    if settings.provider == "vllm":
+        from .vllm_visual import HoloVllmAdapter
+
+        registry.register(HoloVllmAdapter(settings.effective_base_url, settings.effective_model))
+        return registry
+
     if settings.provider == "qwen-stream":
         from .qwen_stream import QwenStreamAdapter
 

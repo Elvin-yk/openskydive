@@ -343,6 +343,15 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Report invalid and truncated proposals through the existing non-retryable `invalid_action` error without quoting model output. Keep service failures distinct. Do not guess coordinates, silently repair text or replay a turn. No settings, protocol or model migration is needed. The cost is that some long commands require a shorter request.
 - Test early termination, exact-limit replies, multiline commands and malformed actions offline. Check the real worker with the failed replays. Switch to the Step gateway or Guide when reviewing a regression. Do not re-enable truncated writes.
 
+## D047 — 2026-12-17 — Serve the Holo visual policy through local vLLM
+
+**Opt-in experiment.** The existing vLLM L2 client sends prompts per turn and can attach audio. The Holo 3.1 4B grounding adapter expects an image and a target label. It has no audio encoder. The existing local visual worker and the same ten virtual tasks provide a baseline. Test whether preparing the image on vLLM before the ASR final reduces time to a correct marker at 1080p.
+
+- Keep the current Step and Continuous client contracts. Run one explicitly selected visual gateway against a loopback vLLM service. Keep the separate recognizer as the only microphone destination. Reject native speech, unavailable models and incompatible settings. Do not forward saved provider credentials or select an alternative model on failure.
+- Share the visual session, observation checks and client controls. Warm only image-dependent prompt prefixes with bounded requests. Ignore speculative output. A decision uses a fresh pinned image and the final instruction. Report observed cache use separately from completed requests. Holo localization supplies coordinates only. It cannot authorize a click or certify task completion.
+- In the first speech replay a truncated launch name produced a click on an unrelated application. For a simple named launch, the Holo worker asks for clarification on a conflicting label before requesting a point. This can reject translated labels. Do not expand a fragment to the closest matching name. Keep other workers unchanged.
+- Merge the checked visual LoRA offline before serving to avoid dependence on dynamic adapter coverage for hybrid attention. Account for disk space, quantization error and extra compute from unused frames. Compare cold and warm requests and test cancellation, changed targets and loss of the engine. Keep this opt-in until it improves representative tasks with no stale dispatches. To roll back, stop this service and restore the previous gateway and its compatible input. No saved settings or protocol migration.
+
 ## Decision template
 
 ```text

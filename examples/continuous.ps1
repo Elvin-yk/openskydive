@@ -1,9 +1,9 @@
-# Windows loopback deployment for an offline Omni policy and a separate ASR service.
+# Windows loopback deployment for a visual policy and a separate ASR service.
 # Download the weights once before using Start. No desktop or microphone access.
 [CmdletBinding()]
 param(
     [ValidateSet("Status", "Start", "Stop")][string]$Action = "Status",
-    [ValidateSet("Both", "Omni", "Asr")][string]$Service = "Both",
+    [ValidateSet("Both", "Omni", "Asr", "Vllm")][string]$Service = "Both",
     [string]$Python = ".openskydive\b-venv\Scripts\python.exe",
     [string]$Model = ".openskydive\models\Qwen2.5-Omni-3B",
     [string]$Adapter = ".openskydive\models\openskydive-omni-3b-lora-v2",
@@ -15,6 +15,8 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $state = Join-Path $root ".openskydive\continuous"
 $ports = [ordered]@{ Asr = 17881; Omni = 17880 }
+# "Both" retains the original Omni + ASR pair. Never start two GPU policies.
+if ($Service -eq "Vllm") { $ports = [ordered]@{ Vllm = 17884 } }
 
 function Get-LocalHealth([int]$Port) {
     try {
@@ -47,6 +49,8 @@ function Start-LocalGateway([string]$Name, [int]$Port) {
         $params += @("--provider", "local-omni", "--model", ('"{0}"' -f $base),
             "--adapter", ('"{0}"' -f $lora), "--kv-mode", "prefix", "--image-max-pixels", $ImageMaxPixels, "--no-stt")
         if ($Compact) { $params += "--compact" }
+    } elseif ($Name -eq "Vllm") {
+        $params += @("--provider", "vllm", "--no-stt")
     } else {
         $params += @("--stt-only", "--stt-backend", "sensevoice")
     }
