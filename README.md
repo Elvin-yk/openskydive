@@ -20,7 +20,7 @@ L0 opens the browser/URL and sends the four arrow keys; the local v4 RFT-v2 poli
 
 ## About
 
-An open-source real-time computer-use agent for the desktop — currently the only open Skydive alternative that covers both the algorithms (omni-VLA, grounding, RL) and the engineering (real-time orb, gateway, safety, training stack).
+An open-source real-time computer-use agent for the desktop — the **first** and currently only open Skydive alternative that covers both the algorithms (omni-VLA, grounding, RL) and the engineering (real-time orb, gateway, safety, training stack).
 
 > [!NOTE]
 > **Developer preview.** The control loop, gateway, safety path and training stack work end to end. The local 3B policy and grounding models are research previews and still fail on many unseen real interfaces — see [Status](#status) and [Limitations](#limitations).
