@@ -62,6 +62,25 @@ def normalize_target_name(raw: str) -> str:
     return text.strip()
 
 
+def _quoted_targets(text: str) -> list[str]:
+    """Extract quoted UI labels without mixing delimiter types (e.g. user's "Save")."""
+    patterns = (
+        r'"([^"\r\n]{1,120})"',
+        "“([^”\r\n]{1,120})”",
+        "「([^」\r\n]{1,120})」",
+        "『([^』\r\n]{1,120})』",
+        "‘([^’\r\n]{1,120})’",
+        r"(?<![A-Za-z0-9])'([^'\r\n]{1,120})'(?![A-Za-z0-9])",
+    )
+    found: list[str] = []
+    for pattern in patterns:
+        for match in re.finditer(pattern, text):
+            value = match.group(1).strip()
+            if value and value not in found:
+                found.append(value)
+    return found
+
+
 def _single_click_target(task: str) -> str:
     """Accept only a short, explicit click request as a missing target label."""
     match = re.fullmatch(
@@ -71,6 +90,20 @@ def _single_click_target(task: str) -> str:
     if not match:
         return ""
     target = match[1].strip()
+    # GroundCUA-style instructions often describe the element in prose and put
+    # the actual visual label in quotes: Click the others labeled "Content".
+    # Quoted labels are authoritative and may legitimately contain words like
+    # "type", "when", "&" or "|" that would otherwise look like extra clauses.
+    quoted = _quoted_targets(target)
+    if quoted:
+        labels: list[str] = []
+        for q in quoted:
+            qn = normalize_target_name(q)
+            if qn in _GENERIC_LABELS or qn.isdigit():
+                continue
+            if q not in labels:
+                labels.append(q)
+        return labels[0] if len(labels) == 1 else ""
     if re.search(
         r"[\r\n,，;；。!?！？&|<>]|\.\s|\b(?:and|or|then|before|after|when|if|unless|until|except|"
         r"instead|without|don't|not|twice|click|drag|press|type)\b|然后|并|接着|之后|接下来|如果|不要|"
@@ -318,6 +351,7 @@ class GroundingRefiner:
         zoom_crop: bool = True,
         offload_embeddings: bool = False,
         prefill_graph: bool = False,
+        holo_max_pixels: int | None = None,
         timeout_s: float = 8.0,
     ) -> None:
         self.anchor_enabled = bool(anchor_enabled)
@@ -327,6 +361,10 @@ class GroundingRefiner:
         self.zoom_crop = bool(zoom_crop)
         self.offload_embeddings = bool(offload_embeddings)
         self.prefill_graph = bool(prefill_graph)
+        if holo_max_pixels is None:
+            import os
+            holo_max_pixels = int(os.environ.get("OPENSKYDIVE_HOLO_MAX_PIXELS", "2097152") or "2097152")
+        self.holo_max_pixels = max(65536, int(holo_max_pixels))
         self.timeout_s = max(1.0, float(timeout_s))
         self._session: aiohttp.ClientSession | None = None
         self._holo: Any = None
@@ -366,9 +404,15 @@ class GroundingRefiner:
             return RefinementResult(action=action)
         target = self._target_label_for(action)
         from_task = False
-        if not target and self.base_url == "local://holo" and action.type == "click" and first_click_task:
-            target = _single_click_target(first_click_task)
-            from_task = bool(target)
+        task_target = _single_click_target(first_click_task) if first_click_task else ""
+        if task_target and self.base_url == "local://holo" and action.type in {"click", "double_click", "right_click"}:
+            # Explicit "click <target>" instructions are more reliable than a
+            # small policy's generated label, which can drift on cluttered real desktops.
+            target = task_target
+            from_task = True
+        elif not target and self.base_url == "local://holo" and action.type == "click" and task_target:
+            target = task_target
+            from_task = True
         if not target:
             return RefinementResult(action=action)
 
@@ -473,7 +517,8 @@ class GroundingRefiner:
                     from .holo_grounding import HoloLocator
 
                     self._holo = HoloLocator(
-                        self.model, offload_embeddings=self.offload_embeddings, prefill_graph=self.prefill_graph,
+                        self.model, offload_embeddings=self.offload_embeddings,
+                        prefill_graph=self.prefill_graph, image_max_pixels=self.holo_max_pixels,
                     )
                 return await asyncio.wait_for(
                     asyncio.to_thread(self._holo.locate, img, target), timeout=self.timeout_s

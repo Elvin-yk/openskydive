@@ -654,7 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization for --provider local-omni")
     gw.add_argument("--compact", action="store_true", help="Force compact DSL output mode for --provider local-omni")
     gw.add_argument("--allowed-actions", help="Limit qwen-stream commands, e.g. Left,Right,Up,Down,Tab,Enter")
-    gw.add_argument("--image-max-pixels", type=int, default=None, help="Max vision encoder pixels (default 262144)")
+    gw.add_argument("--image-max-pixels", type=int, default=None, help="Max vision encoder pixels (default 2359296 = 1080P working frame)")
     gw.add_argument(
         "--kv-mode",
         choices=["auto", "stateful", "prefix", "single", "stateless"],

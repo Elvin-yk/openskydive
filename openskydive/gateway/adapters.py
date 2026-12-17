@@ -587,9 +587,10 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         load_4bit = os.environ.get("OPENSKYDIVE_OMNI_4BIT", "1") != "0"
         compact_env = os.environ.get("OPENSKYDIVE_OMNI_COMPACT", "").strip().lower()
         compact_flag = None if not compact_env else (compact_env in {"1", "true", "yes"})
-        max_px = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS", "262144") or "262144")
+        max_px = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS", "2359296") or "2359296")
         kv_mode = os.environ.get("OPENSKYDIVE_OMNI_KV_MODE", "auto").strip().lower() or "auto"
         max_kv_turns = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TURNS", "4") or "4")
+        max_kv_tokens = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TOKENS", "8192") or "8192")
         swa_window = int(os.environ.get("OPENSKYDIVE_OMNI_SWA_WINDOW", "0") or "0")
         registry.register(
             LocalOmniAdapter(
@@ -600,6 +601,7 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
                 compact=compact_flag,
                 kv_mode=kv_mode,
                 max_kv_turns=max_kv_turns,
+                max_kv_tokens=max_kv_tokens,
                 swa_window=swa_window,
                 route="local-omni-4bit" if load_4bit else "local-omni",
                 profiles=("auto", "local", "realtime", "low-latency"),

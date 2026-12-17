@@ -183,6 +183,35 @@ _OPEN_EN_RE = re.compile(r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.-]+)(?:
 _OPEN_ZH_RE = re.compile(
     r"^(?:打开|启动|点开|切换到|切到)\s*(?:(?:任务栏|桌面)(?:里|上|中)?(?:的)?)?\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40})$"
 )
+_SITE_ALIASES: dict[str, str] = {
+    "2048": "https://play2048.co",
+}
+_OPEN_SITE_PREFIX_RE = re.compile(
+    r"^(?:打开|访问|进入|去|玩|open|launch|visit|go\s+to|play)\s*(?:一下\s*)?(.+)$",
+    re.I,
+)
+_SITE_SUFFIX_RE = re.compile(
+    r"(?:\s*(?:的)?\s*(?:网站|网页|游戏|website|web\s*site|site|game))+$",
+    re.I,
+)
+
+
+def _website_target(phrase: str) -> str | None:
+    """Return a URL for explicit website/URL open commands, else None."""
+    m = _OPEN_SITE_PREFIX_RE.match(phrase)
+    if not m:
+        return None
+    raw = _SITE_SUFFIX_RE.sub("", m.group(1)).strip(" .!?。！？").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    if low in _SITE_ALIASES:
+        return _SITE_ALIASES[low]
+    if low.startswith(("http://", "https://")):
+        return raw
+    if re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:/\S*)?", low):
+        return "https://" + raw
+    return None
 _PRESS_KEY_RE = re.compile(
     r"^press\s+((?:(?:primary|cmd|ctrl|control|alt|option|shift|win|meta)\s*\+\s*){0,4}"
     r"(?:[a-z0-9,./=-]|space|enter|return|tab|esc|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f[1-9]|f1[0-2]))$",
@@ -195,7 +224,7 @@ _ARROW_ZH_DIRECT_RE = re.compile(
     r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:键)?$"
 )
 _ARROW_ZH_EMBEDDED_RE = re.compile(
-    r"(?:(?:方向键|按|敲|滑|移|往|向)\s*([上下左右]{2,12})"
+    r"(?:(?:方向键|按|敲|滑|移|往|向)\s*([上下左右]{1,12})"
     r"|(?:[，,、\s]|来个|继续|一直)([上下左右]{2,12}))(?:键)?$"
 )
 _ARROW_EN_SEQ_RE = re.compile(
@@ -434,6 +463,16 @@ class LocalCommandRouter:
 
         # 6) Direct app / folder launch (real desktop only — virtual demo uses its own mock apps).
         if runtime_mode == "real":
+            site_url = _website_target(phrase)
+            if site_url:
+                return [
+                    ParsedPlan(
+                        thought=f"L0 local website launch: {site_url}",
+                        message="",
+                        action=Action(type="open_app", text=site_url),
+                    ),
+                    ParsedPlan(action=Action(type="done", text=f"Opened {site_url}.")),
+                ]
             target_key = None
             m_open_en = _OPEN_EN_RE.match(low)
             if m_open_en:

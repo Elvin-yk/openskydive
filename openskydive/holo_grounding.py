@@ -238,10 +238,11 @@ class HoloLocator:
 
     def __init__(
         self, model_dir: str, *, use_graph: bool = True, offload_embeddings: bool = False,
-        prefill_graph: bool = False,
+        prefill_graph: bool = False, image_max_pixels: int = 2097152,
     ) -> None:
         self.path = Path(model_dir).expanduser()
         self.use_graph = use_graph
+        self.image_max_pixels = max(65536, int(image_max_pixels))
         self.offload_embeddings = offload_embeddings
         self.prefill_graph = prefill_graph
         self.last_prefill_graph = False
@@ -293,7 +294,7 @@ class HoloLocator:
         if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
             raise RuntimeError("local://holo requires CUDA with bfloat16 support")
         processor = AutoProcessor.from_pretrained(self.path, local_files_only=True, trust_remote_code=False)
-        configure_image_pixels(processor, 1048576)
+        configure_image_pixels(processor, self.image_max_pixels)
         model = Qwen3_5ForConditionalGeneration.from_pretrained(
             self.path, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True,
             trust_remote_code=False, use_safetensors=True,
