@@ -24,6 +24,8 @@ from typing import Any
 
 from ..providers.openai_compat import transcribe_openai_compat
 from .streaming_asr import (
+    DEFAULT_QWEN3_ASR_MODEL,
+    Qwen3ASRVadASR,
     SenseVoiceVadASR,
     SenseVoiceVadSession,
     SherpaStreamingASR,
@@ -37,6 +39,14 @@ logger = logging.getLogger("openskydive.gateway.stt")
 
 def faster_whisper_installed() -> bool:
     return importlib.util.find_spec("faster_whisper") is not None
+
+
+def qwen3_asr_installed() -> bool:
+    return (
+        importlib.util.find_spec("torch") is not None
+        and importlib.util.find_spec("transformers") is not None
+        and importlib.util.find_spec("transformers.models.qwen3_asr") is not None
+    )
 
 
 class GatewaySTT:
@@ -62,6 +72,7 @@ class GatewaySTT:
         self._whisper_model: Any = None
         self._sherpa_engine: SherpaStreamingASR | None = None
         self._sensevoice_engine: SenseVoiceVadASR | None = None
+        self._qwen3_asr_engine: Qwen3ASRVadASR | None = None
         self._sherpa_dir = (sherpa_dir or "").strip() or None
 
         req = (backend or "auto").strip().lower()
@@ -69,6 +80,10 @@ class GatewaySTT:
             self.mode = "off"
         elif req == "remote" or (req == "auto" and self.base_url):
             self.mode = "remote"
+        elif req in {"qwen3-asr", "qwen3_asr", "qwen-asr", "qwen_asr"} and qwen3_asr_installed():
+            self.mode = "qwen3-asr"
+            if self.model_name in {"", "small", "base", "whisper-1"}:
+                self.model_name = DEFAULT_QWEN3_ASR_MODEL
         elif req in {"sensevoice", "sherpa"} and sherpa_onnx_installed():
             self.mode = "sensevoice"
         elif req == "paraformer" and sherpa_onnx_installed():
@@ -84,16 +99,22 @@ class GatewaySTT:
 
     @property
     def available(self) -> bool:
-        return self.mode in {"sensevoice", "paraformer", "local", "remote"}
+        return self.mode in {"qwen3-asr", "sensevoice", "paraformer", "local", "remote"}
 
     @property
     def supports_streaming(self) -> bool:
+        if self.mode == "qwen3-asr":
+            return sherpa_onnx_installed()
         return self.mode in {"sensevoice", "paraformer"}
 
     @property
     def backend_name(self) -> str:
         if self.mode == "remote":
             return f"remote:{self.model_name}"
+        if self.mode == "qwen3-asr":
+            if self._qwen3_asr_engine is not None:
+                return self._qwen3_asr_engine.backend_name
+            return f"qwen3-asr:{self.model_name}({self.device})"
         if self.mode == "sensevoice":
             if self._sensevoice_engine is not None:
                 return self._sensevoice_engine.backend_name
@@ -103,6 +124,18 @@ class GatewaySTT:
         if self.mode == "local":
             return f"faster-whisper:{self.model_name}({self.device}/{self.compute_type})"
         return "off"
+
+    def _ensure_qwen3_asr_engine(self) -> Qwen3ASRVadASR:
+        if self._qwen3_asr_engine is not None:
+            return self._qwen3_asr_engine
+        with self._lock:
+            if self._qwen3_asr_engine is None:
+                self._qwen3_asr_engine = Qwen3ASRVadASR(
+                    model_path=self.model_name,
+                    device=self.device,
+                    models_dir=self._sherpa_dir,
+                )
+            return self._qwen3_asr_engine
 
     def _ensure_sensevoice_engine(self) -> SenseVoiceVadASR:
         if self._sensevoice_engine is not None:
@@ -121,7 +154,9 @@ class GatewaySTT:
             return self._sherpa_engine
 
     def create_stream_session(self) -> SenseVoiceVadSession | StreamingASRSession:
-        """Create a per-WebSocket streaming ASR session (Silero VAD + SenseVoice or Paraformer)."""
+        """Create a per-WebSocket streaming ASR session (Silero VAD + Qwen3-ASR, SenseVoice or Paraformer)."""
+        if self.mode == "qwen3-asr":
+            return self._ensure_qwen3_asr_engine().create_session()
         if self.mode == "sensevoice":
             return self._ensure_sensevoice_engine().create_session()
         if self.mode == "paraformer":
@@ -130,6 +165,8 @@ class GatewaySTT:
 
     def preload(self) -> bool:
         """Eagerly load local ASR weights so the first voice command is instant."""
+        if self.mode == "qwen3-asr":
+            return self._ensure_qwen3_asr_engine().preload()
         if self.mode == "sensevoice":
             return self._ensure_sensevoice_engine().preload()
         if self.mode == "paraformer":
@@ -259,6 +296,9 @@ class GatewaySTT:
                 model=(model or self.model_name or "whisper-1"),
                 language=language,
             )
+        if self.mode == "qwen3-asr":
+            engine = self._ensure_qwen3_asr_engine()
+            return await asyncio.to_thread(engine.transcribe_wav_sync, audio_bytes, language=language)
         if self.mode == "sensevoice":
             engine = self._ensure_sensevoice_engine()
             return await asyncio.to_thread(engine.transcribe_wav_sync, audio_bytes)

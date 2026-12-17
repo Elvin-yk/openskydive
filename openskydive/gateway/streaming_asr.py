@@ -20,7 +20,7 @@ import re
 import threading
 import time
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 import wave
 
 try:
@@ -43,6 +43,12 @@ DEFAULT_MODEL_SUBDIR = "streaming-paraformer-bilingual-zh-en"
 DEFAULT_SENSEVOICE_SUBDIR = "sense-voice-zh-en-ja-ko-yue-int8"
 
 _SENSEVOICE_TAG_RE = re.compile(r"<\|[^|>]+\|>")
+_QWEN3_ASR_PREFIX_RE = re.compile(r"^(?:language\s+[^<]+)?<asr_text>\s*", re.IGNORECASE)
+DEFAULT_QWEN3_ASR_MODEL = "/data/models/Qwen3-ASR-1.7B-hf"
+DEFAULT_QWEN3_ASR_CONTEXT = (
+    "浏览器, Chrome, Safari, Firefox, Edge, 哔哩哔哩, B站, 小红书, 知乎, 微博, 抖音, "
+    "淘宝, 京东, 微信, 飞书, 钉钉, GitHub, YouTube, Google, tab, 标签页, 关闭, 停止, 停下, 打开"
+)
 _FILLER_ONLY_SET = {
     "呃",
     "嗯",
@@ -211,8 +217,9 @@ _APP_PHONETIC_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 def _clean_transcript(text: str) -> str:
-    """Strip SenseVoice metadata tags, drop 1-letter noise hallucinations, and fix common app slips."""
-    cleaned = _SENSEVOICE_TAG_RE.sub("", text or "")
+    """Strip ASR metadata tags, drop 1-letter noise hallucinations, and fix common app slips."""
+    cleaned = _QWEN3_ASR_PREFIX_RE.sub("", text or "")
+    cleaned = _SENSEVOICE_TAG_RE.sub("", cleaned)
     cleaned = " ".join(cleaned.strip().split())
     stripped_punc = cleaned.strip("，,。.！!？?、~… \t\n").lower()
     if not stripped_punc or stripped_punc in _FILLER_ONLY_SET:
@@ -226,6 +233,21 @@ def _clean_transcript(text: str) -> str:
     for pat, repl in _APP_PHONETIC_FIXES:
         cleaned = pat.sub(repl, cleaned)
     return cleaned
+
+
+def ensure_silero_vad(base_dir: Path | None = None) -> Path:
+    """Ensure only silero_vad.onnx exists (without downloading SenseVoice or Paraformer)."""
+    root = (base_dir or default_sherpa_models_dir()).expanduser()
+    for candidate in (root / "silero_vad.onnx", root / DEFAULT_SENSEVOICE_SUBDIR / "silero_vad.onnx"):
+        if candidate.exists() and candidate.stat().st_size > 0:
+            return candidate
+    root.mkdir(parents=True, exist_ok=True)
+    vad_path = root / "silero_vad.onnx"
+    logger.info("Downloading silero_vad.onnx -> %s", vad_path)
+    urllib.request.urlretrieve(DEFAULT_SILERO_VAD_URL, str(vad_path))
+    if not vad_path.exists() or vad_path.stat().st_size == 0:
+        raise RuntimeError(f"Failed to download silero_vad.onnx to {vad_path}")
+    return vad_path
 
 
 def _find_sensevoice_files(base_dir: Path) -> tuple[Path, Path, Path] | None:
@@ -317,10 +339,13 @@ class SenseVoiceVadSession:
         partial_interval_ms: int = 150,
         min_partial_speech_ms: int = 240,
         semantic_endpoint: bool = True,
+        semantic_silence_ms: int = 120,
         clock: Any = None,
+        transcribe_fn: Callable[[np.ndarray], str] | None = None,
     ) -> None:
         _require_numpy()
         self._recognizer = recognizer
+        self._transcribe_fn = transcribe_fn
         self._vad = vad
         self._external_clock = clock if callable(clock) else None
         self._sample_clock_s = 0.0
@@ -341,6 +366,7 @@ class SenseVoiceVadSession:
         self._partial_interval_s = max(0.0, float(partial_interval_ms) / 1000.0)
         self._min_partial_speech_s = max(0.0, float(min_partial_speech_ms) / 1000.0)
         self._semantic_endpoint = bool(semantic_endpoint)
+        self._semantic_silence_s = max(0.08, float(semantic_silence_ms) / 1000.0)
         self._last_partial_text = ""
         self._last_partial_at = 0.0
 
@@ -359,15 +385,19 @@ class SenseVoiceVadSession:
             self._last_partial_at = 0.0
 
     def _transcribe_samples(self, samples: np.ndarray) -> str:
-        # Pad 250ms trailing silence so SenseVoice's conv/attention receptive field
-        # never truncates trailing unvoiced consonants (e.g. "-ox" in "Firefox").
+        # Pad 250ms trailing silence so conv/attention receptive fields
+        # never truncate trailing unvoiced consonants (e.g. "-ox" in "Firefox").
         padded = np.concatenate((samples, self._tail_pad))
+        if self._transcribe_fn is not None:
+            return _clean_transcript(self._transcribe_fn(padded))
         stream = self._recognizer.create_stream()
         stream.accept_waveform(SAMPLE_RATE, padded)
         self._recognizer.decode_stream(stream)
         return _clean_transcript(getattr(stream.result, "text", ""))
 
     def _transcribe_partial(self, samples: np.ndarray) -> str:
+        if self._transcribe_fn is not None:
+            return _clean_transcript(self._transcribe_fn(samples))
         stream = self._recognizer.create_stream()
         stream.accept_waveform(SAMPLE_RATE, samples)
         self._recognizer.decode_stream(stream)
@@ -503,7 +533,7 @@ class SenseVoiceVadSession:
                     events.append({"type": "partial", "text": partial})
                 if self._is_stop_word(partial) and silent_for >= 0.06:
                     events.extend(self._finalize_locked(reason="barge_in"))
-                elif self._is_semantic_endpoint(partial) and silent_for >= 0.12:
+                elif self._is_semantic_endpoint(partial) and silent_for >= self._semantic_silence_s:
                     events.extend(self._finalize_locked(reason="semantic"))
         return events
 
@@ -929,5 +959,302 @@ class SherpaStreamingASR:
                 "latency_ms": ms,
                 "text": "",
                 "error": f"Sherpa-ONNX STT failed: {type(exc).__name__}: {exc}",
+                "backend": self.backend_name,
+            }
+
+
+def _resolve_torch_asr_device(requested: str) -> str:
+    """Resolve an ASR device string (e.g. 'cuda:1', 'cuda', 'cpu') safely."""
+    req = (requested or "").strip().lower()
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return "cpu"
+    if not torch.cuda.is_available():
+        return "cpu"
+    count = int(torch.cuda.device_count())
+    if not req or req == "auto":
+        return "cuda:1" if count > 1 else "cuda:0"
+    if req == "cuda":
+        return "cuda:0"
+    if req.startswith("cuda:"):
+        try:
+            idx = int(req.split(":", 1)[1])
+        except ValueError:
+            idx = 0
+        if 0 <= idx < count:
+            return f"cuda:{idx}"
+        return "cuda:0"
+    return req
+
+
+class Qwen3ASRVadASR:
+    """GPU-accelerated LLM-based ASR using HuggingFace Qwen3-ASR + Silero VAD streaming.
+
+    Designed to sit on a dedicated secondary GPU (e.g. ``cuda:1`` alongside ``cuda:0``
+    running the white-box CUA VLM) with ~4 GiB VRAM and ~50-120 ms transcription latency,
+    supporting both real-time WebSocket partials/barge-in and batch HTTP WAV transcription.
+    """
+
+    def __init__(
+        self,
+        *,
+        model_path: str = DEFAULT_QWEN3_ASR_MODEL,
+        device: str = "cuda:1",
+        models_dir: str | Path | None = None,
+        vad_threshold: float = 0.42,
+        min_speech_duration: float = 0.18,
+        idle_silence_ms: int = 480,
+        active_silence_ms: int = 380,
+        partial_interval_ms: int = 240,
+        max_new_tokens: int = 96,
+        language: str | None = None,
+        context_prompt: str | None = None,
+    ) -> None:
+        def _env_int(name: str, default: int) -> int:
+            raw = (os.environ.get(name) or "").strip()
+            try:
+                return int(raw) if raw else default
+            except ValueError:
+                return default
+
+        self.model_path = (model_path or DEFAULT_QWEN3_ASR_MODEL).strip() or DEFAULT_QWEN3_ASR_MODEL
+        self.requested_device = (device or "cuda:1").strip() or "cuda:1"
+        self.device = _resolve_torch_asr_device(self.requested_device)
+        self.models_dir = Path(models_dir).expanduser() if models_dir else default_sherpa_models_dir()
+        self.vad_threshold = float(vad_threshold)
+        self.min_speech_duration = float(min_speech_duration)
+        self.idle_silence_ms = _env_int("OPENSKYDIVE_STT_IDLE_SILENCE_MS", int(idle_silence_ms))
+        self.active_silence_ms = _env_int("OPENSKYDIVE_STT_ACTIVE_SILENCE_MS", int(active_silence_ms))
+        self.partial_interval_ms = _env_int("OPENSKYDIVE_STT_PARTIAL_INTERVAL_MS", int(partial_interval_ms))
+        self.semantic_endpoint = (
+            os.environ.get("OPENSKYDIVE_STT_SEMANTIC_ENDPOINT", "1").strip().lower()
+            not in {"0", "false", "no", "off"}
+        )
+        self.max_new_tokens = max(16, int(max_new_tokens))
+
+        raw_lang = language if language is not None else (os.environ.get("OPENSKYDIVE_STT_LANGUAGE") or "")
+        norm_lang = raw_lang.strip()
+        self.language: str | None = None if (not norm_lang or norm_lang.lower() == "auto") else norm_lang
+
+        raw_ctx = context_prompt if context_prompt is not None else os.environ.get("OPENSKYDIVE_STT_CONTEXT")
+        if raw_ctx is None:
+            self.context_prompt: str | None = DEFAULT_QWEN3_ASR_CONTEXT
+        elif raw_ctx.strip().lower() in {"", "off", "none", "0", "false"}:
+            self.context_prompt = None
+        else:
+            self.context_prompt = raw_ctx.strip()
+
+        self._load_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
+        self._processor: Any = None
+        self._model: Any = None
+        self._vad_path: Path | None = None
+
+    @property
+    def backend_name(self) -> str:
+        tag = Path(self.model_path).name or self.model_path
+        lang_tag = self.language or "auto"
+        return f"qwen3-asr:{tag}+silero-vad({self.device},lang={lang_tag})"
+
+    def preload(self) -> bool:
+        self._ensure_loaded()
+        return True
+
+    def _ensure_loaded(self) -> tuple[Any, Any, Path | None]:
+        if self._model is not None and self._processor is not None:
+            return self._processor, self._model, self._vad_path
+        with self._load_lock:
+            if self._model is not None and self._processor is not None:
+                return self._processor, self._model, self._vad_path
+            import torch
+            from transformers import AutoProcessor, Qwen3ASRForConditionalGeneration
+
+            t0 = time.monotonic()
+            self.device = _resolve_torch_asr_device(self.requested_device)
+            is_local_dir = Path(self.model_path).is_dir()
+            dtype = torch.bfloat16 if self.device.startswith("cuda") else torch.float32
+            logger.info(
+                "Loading Qwen3-ASR (%s, device=%s, dtype=%s, lang=%s)...",
+                self.model_path,
+                self.device,
+                dtype,
+                self.language or "auto",
+            )
+            processor = AutoProcessor.from_pretrained(
+                self.model_path,
+                local_files_only=is_local_dir,
+            )
+            model = Qwen3ASRForConditionalGeneration.from_pretrained(
+                self.model_path,
+                dtype=dtype,
+                device_map={"": self.device},
+                local_files_only=is_local_dir,
+            ).eval()
+            vad_path: Path | None = None
+            if sherpa_onnx_installed():
+                try:
+                    vad_path = ensure_silero_vad(self.models_dir)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Failed to prepare silero_vad.onnx for Qwen3-ASR streaming: %s", exc)
+            self._processor = processor
+            self._model = model
+            self._vad_path = vad_path
+
+            # Warmup CUDA kernels with 0.5s silence so first live utterance is instant.
+            try:
+                _require_numpy()
+                self.transcribe_samples_sync(np.zeros(SAMPLE_RATE // 2, dtype=np.float32), max_new_tokens=8)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Qwen3-ASR warmup skipped: %s", exc)
+
+            logger.info(
+                "Loaded Qwen3-ASR (%s) on %s in %d ms",
+                Path(self.model_path).name,
+                self.device,
+                int((time.monotonic() - t0) * 1000),
+            )
+            return self._processor, self._model, self._vad_path
+
+    def transcribe_samples_sync(
+        self,
+        samples: np.ndarray,
+        *,
+        language: str | None = None,
+        max_new_tokens: int | None = None,
+    ) -> str:
+        """Run thread-safe Qwen3-ASR inference on a 16 kHz mono float32 waveform."""
+        _require_numpy()
+        if samples is None or samples.size == 0:
+            return ""
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        processor, model, _ = self._ensure_loaded()
+        import torch
+
+        eff_lang = language if language is not None else self.language
+        if eff_lang and eff_lang.strip().lower() == "auto":
+            eff_lang = None
+        req_kwargs: dict[str, Any] = {"audio": audio}
+        if eff_lang:
+            req_kwargs["language"] = eff_lang
+        if self.context_prompt:
+            req_kwargs["prompt"] = self.context_prompt
+
+        with self._infer_lock:
+            dev = torch.device(self.device)
+            ctx = torch.cuda.device(dev) if dev.type == "cuda" else None
+            if ctx is not None:
+                ctx.__enter__()
+            try:
+                if hasattr(processor, "apply_transcription_request"):
+                    inputs = processor.apply_transcription_request(**req_kwargs)
+                else:
+                    msgs = [{"role": "user", "content": [{"type": "audio", "audio": audio}]}]
+                    inputs = processor.apply_chat_template(
+                        msgs,
+                        add_generation_prompt=True,
+                        tokenize=True,
+                        return_dict=True,
+                        return_tensors="pt",
+                    )
+                model_dtype = next(model.parameters()).dtype
+                moved = {
+                    k: (v.to(dev, dtype=model_dtype) if torch.is_floating_point(v) else v.to(dev))
+                    for k, v in inputs.items()
+                }
+                in_len = int(moved["input_ids"].shape[1])
+                with torch.inference_mode():
+                    gen = model.generate(
+                        **moved,
+                        max_new_tokens=int(max_new_tokens or self.max_new_tokens),
+                        do_sample=False,
+                    )
+                if dev.type == "cuda":
+                    torch.cuda.synchronize(dev)
+                gen_tokens = gen[0, in_len:]
+                try:
+                    raw = processor.decode(gen_tokens, return_format="transcription_only")
+                except TypeError:
+                    raw = processor.batch_decode(gen[:, in_len:], skip_special_tokens=True)[0]
+                if isinstance(raw, list):
+                    raw = raw[0] if raw else ""
+                return _clean_transcript(str(raw or ""))
+            finally:
+                if ctx is not None:
+                    ctx.__exit__(None, None, None)
+
+    def create_session(self) -> SenseVoiceVadSession:
+        import sherpa_onnx
+
+        _, _, vad_path = self._ensure_loaded()
+        if vad_path is None:
+            vad_path = ensure_silero_vad(self.models_dir)
+        vad_cfg = sherpa_onnx.VadModelConfig()
+        vad_cfg.silero_vad.model = str(vad_path)
+        vad_cfg.silero_vad.threshold = self.vad_threshold
+        vad_cfg.silero_vad.min_silence_duration = 0.35
+        vad_cfg.silero_vad.min_speech_duration = self.min_speech_duration
+        vad_cfg.sample_rate = SAMPLE_RATE
+        vad_cfg.num_threads = 1
+        vad_cfg.provider = "cpu"
+        vad = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=30)
+        return SenseVoiceVadSession(
+            recognizer=None,
+            vad=vad,
+            pre_roll_ms=350,
+            idle_silence_ms=self.idle_silence_ms,
+            active_silence_ms=self.active_silence_ms,
+            partial_interval_ms=self.partial_interval_ms,
+            semantic_endpoint=self.semantic_endpoint,
+            semantic_silence_ms=260,
+            transcribe_fn=self.transcribe_samples_sync,
+        )
+
+    def transcribe_wav_sync(self, audio_bytes: bytes, *, language: str = "") -> dict[str, Any]:
+        """Batch transcription of a WAV/audio clip via Qwen3-ASR on GPU."""
+        t0 = time.monotonic()
+        try:
+            samples = wav_bytes_to_float32_16k(audio_bytes)
+            if (samples is None or samples.size == 0) and importlib.util.find_spec("soundfile") is not None:
+                import soundfile as sf
+
+                arr, sr = sf.read(io.BytesIO(audio_bytes), dtype="float32")
+                if arr.ndim > 1:
+                    arr = arr.mean(axis=1)
+                if sr != SAMPLE_RATE and len(arr) > 1:
+                    new_len = max(1, int(round(len(arr) * float(SAMPLE_RATE) / float(sr))))
+                    x_old = np.linspace(0.0, 1.0, num=len(arr), endpoint=False)
+                    x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
+                    arr = np.interp(x_new, x_old, arr).astype(np.float32)
+                samples = arr
+            if samples is None or samples.size == 0:
+                return {
+                    "ok": False,
+                    "status": 400,
+                    "latency_ms": 0,
+                    "text": "",
+                    "error": "Qwen3-ASR expects valid 16 kHz PCM WAV audio.",
+                    "backend": self.backend_name,
+                }
+            lang_override = (language or "").strip() or None
+            text = self.transcribe_samples_sync(samples, language=lang_override)
+            ms = int(round((time.monotonic() - t0) * 1000))
+            return {
+                "ok": True,
+                "status": 200,
+                "latency_ms": ms,
+                "text": text,
+                "language": lang_override or self.language or "auto",
+                "backend": self.backend_name,
+            }
+        except Exception as exc:  # noqa: BLE001
+            ms = int(round((time.monotonic() - t0) * 1000))
+            logger.warning("Qwen3-ASR transcription failed: %s", exc)
+            return {
+                "ok": False,
+                "status": 500,
+                "latency_ms": ms,
+                "text": "",
+                "error": f"Qwen3-ASR STT failed: {type(exc).__name__}: {exc}",
                 "backend": self.backend_name,
             }

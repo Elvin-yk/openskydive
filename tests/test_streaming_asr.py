@@ -226,3 +226,68 @@ def test_sensevoice_incomplete_prefix_guard_and_fast_bargein():
     assert sess._is_stop_word("哦，不对。") is True
     assert sess._is_stop_word("停下！") is True
     assert sess._is_stop_word("打开哔哩哔哩。") is False
+
+
+def test_qwen3_asr_prefix_cleaning_and_callable_vad_session():
+    import io
+    import wave
+    from types import SimpleNamespace
+    import numpy as np
+    from openskydive.gateway.streaming_asr import Qwen3ASRVadASR, SenseVoiceVadSession, _clean_transcript
+
+    # Qwen3-ASR raw output prefix stripping
+    assert _clean_transcript("language Chinese<asr_text>给我用浏览器打开小红书。") == "给我用浏览器打开小红书。"
+    assert _clean_transcript("language English<asr_text>Open Chrome and search GitHub.") == "Open Chrome and search GitHub."
+    assert _clean_transcript("<asr_text>停下") == "停下"
+
+    # Callable transcribe_fn drives SenseVoiceVadSession with zero sherpa-onnx recognizer needed
+    calls: list[int] = []
+    speaking = {"on": True}
+
+    dummy_vad = SimpleNamespace(
+        accept_waveform=lambda f: None,
+        is_speech_detected=lambda: speaking["on"],
+        empty=lambda: True,
+        pop=lambda: None,
+        reset=lambda: None,
+    )
+
+    def fake_qwen3(samples: np.ndarray) -> str:
+        calls.append(len(samples))
+        return "language Chinese<asr_text>打开小红书。"
+
+    sess = SenseVoiceVadSession(
+        recognizer=None,
+        vad=dummy_vad,
+        idle_silence_ms=320,
+        partial_interval_ms=100,
+        min_partial_speech_ms=100,
+        transcribe_fn=fake_qwen3,
+    )
+    # 400ms voiced PCM16 sine wave (exceeds 300ms + RMS gate)
+    t = np.arange(6400, dtype=np.float32) / 16000.0
+    pcm = (np.sin(2.0 * np.pi * 440.0 * t) * 12000.0).astype("<i2").tobytes()
+    evs1 = sess.feed_pcm16(pcm)
+    assert any(e["type"] == "vad" and e["speaking"] is True for e in evs1)
+    assert any(e["type"] == "partial" and e["text"] == "打开小红书。" for e in evs1)
+
+    # Silence triggers clean finalization
+    speaking["on"] = False
+    silence = (np.zeros(6400, dtype="<i2")).tobytes()
+    evs2 = sess.feed_pcm16(silence)
+    assert any(e["type"] == "final" and e["text"] == "打开小红书。" for e in evs2)
+    assert len(calls) >= 2
+
+    # Batch WAV path via Qwen3ASRVadASR.transcribe_wav_sync (mocked transcribe_samples_sync)
+    engine = Qwen3ASRVadASR(model_path="/tmp/fake-qwen3-asr", device="cpu", language="zh")
+    engine.transcribe_samples_sync = lambda arr, language=None, max_new_tokens=None: "打开哔哩哔哩。"  # type: ignore[method-assign]
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(pcm)
+    res = engine.transcribe_wav_sync(buf.getvalue())
+    assert res["ok"] is True
+    assert res["text"] == "打开哔哩哔哩。"
+    assert "qwen3-asr:fake-qwen3-asr" in res["backend"]

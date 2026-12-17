@@ -465,7 +465,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         base_url=(getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
         api_key=(getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
     )
-    if getattr(args, "preload", False) and stt.mode in {"sensevoice", "paraformer", "local"}:
+    if getattr(args, "preload", False) and stt.mode in {"qwen3-asr", "sensevoice", "paraformer", "local"}:
         print(f"Preloading gateway STT ({stt.backend_name})...", flush=True)
         await asyncio.to_thread(stt.preload)
     app = create_gateway_app(settings, registry=registry, auth_tokens=tokens, stt=stt)
@@ -683,12 +683,12 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--l2-compact-thought", action="store_true", help="Enable short 'think:' line in compact mode (Light CoT)")
     gw.add_argument(
         "--stt-backend",
-        choices=["auto", "sensevoice", "paraformer", "sherpa", "whisper", "remote", "off"],
+        choices=["auto", "qwen3-asr", "sensevoice", "paraformer", "sherpa", "whisper", "remote", "off"],
         default=None,
-        help="Gateway STT backend (default: auto = SenseVoice-Small + Silero VAD if sherpa-onnx is installed)",
+        help="Gateway STT backend (default: auto = SenseVoice-Small + Silero VAD if sherpa-onnx is installed; qwen3-asr runs Qwen3-ASR on GPU)",
     )
-    gw.add_argument("--stt-model", default=None, help="Gateway STT model (default: small for faster-whisper, or whisper-1 for remote)")
-    gw.add_argument("--stt-device", default=None, help="Local faster-whisper device: cpu (default, 0 VRAM) or cuda")
+    gw.add_argument("--stt-model", default=None, help="Gateway STT model (default: /data/models/Qwen3-ASR-1.7B-hf for qwen3-asr, small for faster-whisper, or whisper-1 for remote)")
+    gw.add_argument("--stt-device", default=None, help="Local STT device: cpu (default), cuda, cuda:0, cuda:1")
     gw.add_argument("--stt-base-url", default=None, help="Optional remote OpenAI-compatible STT base URL for the gateway")
     gw.add_argument("--stt-api-key", default=None, help="Optional API key for --stt-base-url")
     gw.add_argument("--no-stt", action="store_true", help="Disable gateway-side /gateway/v1/audio/transcriptions")
