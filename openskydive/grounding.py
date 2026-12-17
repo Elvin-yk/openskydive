@@ -22,6 +22,8 @@ import asyncio
 import base64
 import io
 import logging
+import math
+import os
 import re
 from dataclasses import dataclass, replace
 from typing import Any
@@ -338,6 +340,23 @@ def _grounding_prompt(target: str) -> str:
     )
 
 
+def _default_timeout_s(base_url: str) -> float:
+    if base_url != "local://holo":
+        return 8.0
+    # The first request also loads the 4B base and merges its LoRA on CPU.
+    default = 90.0 if os.getenv("OPENSKYDIVE_HOLO_ADAPTER", "").strip() else 8.0
+    value = os.getenv("OPENSKYDIVE_HOLO_TIMEOUT_S", "").strip()
+    if value:
+        try:
+            seconds = float(value)
+            if math.isfinite(seconds) and seconds > 0:
+                return seconds
+        except ValueError:
+            pass
+        logger.warning("Invalid OPENSKYDIVE_HOLO_TIMEOUT_S, using %gs", default)
+    return default
+
+
 class GroundingRefiner:
     """Precision coordinate refiner combining local anchors and an optional visual grounder."""
 
@@ -352,7 +371,7 @@ class GroundingRefiner:
         offload_embeddings: bool = False,
         prefill_graph: bool = False,
         holo_max_pixels: int | None = None,
-        timeout_s: float = 8.0,
+        timeout_s: float | None = None,
     ) -> None:
         self.anchor_enabled = bool(anchor_enabled)
         self.base_url = (base_url or "").strip().rstrip("/")
@@ -362,9 +381,10 @@ class GroundingRefiner:
         self.offload_embeddings = bool(offload_embeddings)
         self.prefill_graph = bool(prefill_graph)
         if holo_max_pixels is None:
-            import os
             holo_max_pixels = int(os.environ.get("OPENSKYDIVE_HOLO_MAX_PIXELS", "2097152") or "2097152")
         self.holo_max_pixels = max(65536, int(holo_max_pixels))
+        if timeout_s is None:
+            timeout_s = _default_timeout_s(self.base_url)
         self.timeout_s = max(1.0, float(timeout_s))
         self._session: aiohttp.ClientSession | None = None
         self._holo: Any = None
@@ -523,6 +543,13 @@ class GroundingRefiner:
                 return await asyncio.wait_for(
                     asyncio.to_thread(self._holo.locate, img, target), timeout=self.timeout_s
                 )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Local Holo refinement timed out after %gs, keeping the original coordinates. "
+                    "Increase OPENSKYDIVE_HOLO_TIMEOUT_S to allow for model loading and inference.",
+                    self.timeout_s,
+                )
+                return None
             except Exception as exc:  # Local inference cannot fall through to the HTTP backend.
                 logger.warning("Local Holo refinement unavailable (%s)", type(exc).__name__)
                 return None

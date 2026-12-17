@@ -487,12 +487,12 @@ async def _run_gateway(args: argparse.Namespace) -> int:
             f"max_kv={adapter.max_kv_tokens} gate={adapter.enable_activation_gate} inspect_gate={adapter.enable_dynamic_inspect}"
         )
     elif settings.provider == "local-omni":
-        print(f"  omni adapter    : {os.environ.get('OPENSKYDIVE_OMNI_ADAPTER', 'rui232/openskydive-omni-3b-lora-v2')}")
-        print(f"  4-bit NF4       : {os.environ.get('OPENSKYDIVE_OMNI_4BIT', '1') != '0'}")
-        print(
-            f"  kv cache        : {os.environ.get('OPENSKYDIVE_OMNI_KV_MODE', 'auto')} "
-            f"(max_turns={os.environ.get('OPENSKYDIVE_OMNI_MAX_KV_TURNS', '4')})"
-        )
+        adapter = registry.adapters[0]
+        runtime = adapter._runtime
+        label = "v4-1080 (merged)" if adapter.v4_export else runtime.adapter_id or "none"
+        print(f"  omni adapter    : {label} ({'compact' if runtime.compact else 'json'})")
+        print(f"  4-bit NF4       : {runtime.load_in_4bit}")
+        print(f"  kv cache        : {runtime.kv_mode} (max_turns={runtime.max_kv_turns})")
     elif settings.provider == "sglang":
         print(f"  sglang url      : {settings.effective_base_url}")
         print(

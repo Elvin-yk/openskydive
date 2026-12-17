@@ -1,0 +1,98 @@
+"""Test the optional local Holo LoRA without requiring torch or a GPU."""
+
+import asyncio
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from PIL import Image
+
+from openskydive.grounding import GroundingRefiner
+from openskydive.holo_grounding import HoloLocator, _merge_holo_adapter
+
+
+def test_holo_adapter_opt_in(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPENSKYDIVE_HOLO_ADAPTER", raising=False)
+    assert HoloLocator("base").adapter_dir is None
+    monkeypatch.setenv("OPENSKYDIVE_HOLO_ADAPTER", str(tmp_path))
+    assert HoloLocator("base").adapter_dir == tmp_path
+    assert HoloLocator("base", adapter_dir="").adapter_dir is None
+    other = tmp_path / "other"
+    assert HoloLocator("base", adapter_dir=other).adapter_dir == other
+
+
+def test_holo_adapter_rejects_pickle_only_directories(tmp_path):
+    (tmp_path / "adapter_config.json").touch()
+    (tmp_path / "adapter_model.bin").touch()
+    with pytest.raises(ValueError, match="safetensors"):
+        _merge_holo_adapter(None, tmp_path)
+
+
+@pytest.mark.parametrize("adapter_dir, default", [("", 8), ("  ", 8), ("adapter", 90)])
+def test_holo_timeout_defaults_and_overrides(monkeypatch, adapter_dir, default):
+    monkeypatch.setenv("OPENSKYDIVE_HOLO_ADAPTER", adapter_dir)
+    monkeypatch.delenv("OPENSKYDIVE_HOLO_TIMEOUT_S", raising=False)
+    assert GroundingRefiner(base_url="local://holo/").timeout_s == default
+    monkeypatch.setenv("OPENSKYDIVE_HOLO_TIMEOUT_S", "22.5")
+    assert GroundingRefiner(base_url="local://holo").timeout_s == 22.5
+    assert GroundingRefiner(base_url="local://holo", timeout_s=4).timeout_s == 4
+    assert GroundingRefiner(base_url="https://example.org").timeout_s == 8
+    assert GroundingRefiner().timeout_s == 8
+    monkeypatch.setenv("OPENSKYDIVE_HOLO_TIMEOUT_S", "nan")
+    assert GroundingRefiner(base_url="local://holo").timeout_s == default
+
+
+def test_holo_timeout_gives_recovery_hint(monkeypatch, caplog):
+    monkeypatch.setattr(HoloLocator, "locate", Mock(side_effect=asyncio.TimeoutError()))
+    refiner = GroundingRefiner(base_url="local://holo", model="mock", timeout_s=5)
+    assert asyncio.run(refiner._query_grounder(Image.new("RGB", (32, 32)), "Save")) is None
+    assert "timed out after 5s" in caplog.text
+    assert "OPENSKYDIVE_HOLO_TIMEOUT_S" in caplog.text
+
+
+@pytest.fixture
+def adapter(tmp_path, monkeypatch):
+    (tmp_path / "adapter_config.json").touch()
+    (tmp_path / "adapter_model.safetensors").touch()
+    base = SimpleNamespace(config=SimpleNamespace(text_config=SimpleNamespace(hidden_size=2560)))
+    wrapped = Mock()
+    config = SimpleNamespace(peft_type="LORA", base_model_name_or_path="Hcompany/Holo-3.1-4B")
+    state = {"x.lora_A.weight": 1, "x.lora_B.weight": 2}
+    peft = Mock()
+    peft.PeftConfig.from_pretrained.return_value = config
+    peft.get_peft_model.return_value = wrapped
+    peft.get_peft_model_state_dict.return_value = state.copy()
+    peft.set_peft_model_state_dict.return_value = SimpleNamespace(unexpected_keys=[], missing_keys=["x.weight"])
+    loader = Mock(return_value=state)
+    monkeypatch.setitem(sys.modules, "peft", peft)
+    monkeypatch.setitem(sys.modules, "safetensors.torch", SimpleNamespace(load_file=loader))
+    return SimpleNamespace(base=base, config=config, peft=peft, wrapped=wrapped, loader=loader, state=state)
+
+
+def test_holo_adapter_merges_only_checked_local_weights(adapter, tmp_path):
+    merged = _merge_holo_adapter(adapter.base, tmp_path)
+    adapter.peft.PeftConfig.from_pretrained.assert_called_once_with(str(tmp_path), local_files_only=True)
+    adapter.loader.assert_called_once_with(str(tmp_path / "adapter_model.safetensors"), device="cpu")
+    adapter.peft.set_peft_model_state_dict.assert_called_once_with(adapter.wrapped, adapter.state)
+    adapter.wrapped.merge_and_unload.assert_called_once_with(safe_merge=True)
+    assert merged is adapter.wrapped.merge_and_unload.return_value
+
+
+@pytest.mark.parametrize("fault", ["small", "quantized", "wrong_base", "missing", "extra", "unloaded"])
+def test_holo_adapter_never_merges_incompatible_or_partial_weights(adapter, tmp_path, fault):
+    if fault == "small":
+        adapter.base.config.text_config.hidden_size = 1024
+    elif fault == "quantized":
+        adapter.base.is_quantized = True
+    elif fault == "wrong_base":
+        adapter.config.base_model_name_or_path = "Qwen/Qwen2.5-Omni-3B"
+    elif fault == "missing":
+        adapter.state.pop("x.lora_A.weight")
+    elif fault == "extra":
+        adapter.state["other.weight"] = 3
+    else:
+        adapter.peft.set_peft_model_state_dict.return_value.missing_keys.append("x.lora_B.default.weight")
+    with pytest.raises(ValueError, match="LoRA"):
+        _merge_holo_adapter(adapter.base, tmp_path)
+    adapter.wrapped.merge_and_unload.assert_not_called()

@@ -167,6 +167,8 @@ npm --prefix desktop run start
 
 在设置中把网关地址填为 `127.0.0.1:9999`；`Ctrl+Shift+V` 开始或停止连续语音控制。
 
+**本地 Omni v4。** [运行公开的 1080p 动作模型](docs/V4_LOCAL.md)。导出预设会依次合并 compact-v2 和 v4，`local-omni` 网关自动识别导出目录，每轮读取一帧并流式返回动作。可选配 Holo 4B LoRA 校准点击坐标。
+
 **本地 worker。** `qwen-stream` 是实验性的纯屏幕 worker，可运行本地 Qwen3.5 或 Holo-3.1（在 CUDA PyTorch 环境中安装 `.[qwen-stream]`）：
 
 ```bash
