@@ -274,13 +274,15 @@ function handleEngineEvent(ev) {
   if (ev.type === "thought" && d.text) setNarration(d.text);
   if (ev.type === "action") {
     const a = d.action || {};
-    if (["click", "double_click", "right_click"].includes(a.type)) {
+    if (d.ok && ["click", "double_click", "right_click"].includes(a.type)) {
       state.ripples.push({ x: a.x, y: a.y, t0: performance.now(), dur: 520 });
       state.cursor = { x: a.x, y: a.y, t0: performance.now() };
-    } else if (["move", "drag"].includes(a.type)) {
+    } else if (d.ok && ["move", "drag"].includes(a.type)) {
       state.cursor = { x: a.to_x ?? a.x, y: a.to_y ?? a.y, t0: performance.now() };
     }
-    if (a.type === "type" && d.ok) setNarration(`Typed ${String(a.text || "").length} characters`);
+    if (d.focus_blocked) setNarration("Focus changed. No input was sent.");
+    else if (a.type === "key" && d.ok) setNarration(`Sent key · ${d.describe || a.keys}`);
+    else if (a.type === "type" && d.ok) setNarration(`Typed ${String(a.text || "").length} characters`);
     else setNarration(`${d.describe || a.type}${d.detail ? " — " + d.detail : ""}`);
   }
   if (ev.type === "memory" && d.action === "added") {
@@ -435,7 +437,7 @@ function renderStatus() {
         : "Record or send voice input (Ctrl/⌘+D)";
     }
     const pd = (settings.provider_defaults || {})[settings.provider] || {};
-    $("provider-label").textContent = pd.label || settings.provider;
+    $("provider-label").textContent = (pd.label || settings.provider) + (settings.codex_fast ? " · Fast requested" : "");
     $("model-label").textContent = st.model || settings.effective_model || settings.model || "—";
     const pol = settings.policy || "balanced";
     $("policy-desc").textContent = POLICIES[pol] || "";
@@ -662,7 +664,8 @@ function updateConnection() {
   const turn = route !== "native";
   const continuous = route === "continuous";
   const provider = $("set-provider").value;
-  const model = !gateway && !!provider && provider !== "mock";
+  const codex = !gateway && provider === "codex";
+  const model = !gateway && !!provider && provider !== "mock" && !codex;
   const openai = model && ["openai", "deepseek"].includes(provider);
   const audio = $("set-voice-input");
   for (const opt of audio.options) {
@@ -681,13 +684,14 @@ function updateConnection() {
     && (route === "direct" || route === "gateway") && !$("set-vision-only").checked
     && $("set-anchor").checked && $("set-policy").value !== "guide";
   const visible = { gateway, direct: !gateway, model, openai, turn, continuous, legacy: route === "legacy",
+    codex, modelId: codex || model, tiers: !gateway && !codex, monitor: !codex,
     uia, hdPoints: openai && $("set-output").value !== "pixel",
     whisper, transcriber, asr: transcriber || (turn && ["gateway", "stream"].includes(audio.value)) };
   for (const el of document.querySelectorAll("[data-route]")) {
     el.classList.toggle("hidden", !visible[el.dataset.route]);
   }
   const d = directChoices[provider] || {};
-  $("set-model").placeholder = d.model || "model ID";
+  $("set-model").placeholder = codex ? ($("set-codex-fast").checked ? "gpt-6.3-astra" : "optional · CLI default") : d.model || "model ID";
   $("set-base-url").placeholder = d.base_url || "server URL";
   const base = ($("set-base-url").value.trim() || d.base_url || "").replace(/\/+$/, "");
   $("set-api-key-env").placeholder = base === d.base_url ? d.api_key_env : "optional";
@@ -698,6 +702,9 @@ function updateConnection() {
   const status = $("api-key-status");
   if (!provider) {
     status.textContent = "Save to restore your previous direct settings, or select a new protocol.";
+  } else if (codex) {
+    status.textContent = "Experimental. Screenshots and instructions go to OpenAI through your Codex CLI login. " +
+      "Use codex login status to check the account. Voice requires separate transcription.";
   } else if (provider === "mock") {
     status.textContent = "Virtual demo only. No model or network required.";
   } else if (saved) {
@@ -724,6 +731,7 @@ function selectProtocol() {
   const s = state.settings;
   const restore = s.provider === $("set-provider").value;
   $("set-model").value = restore ? s.model || "" : "";
+  $("set-codex-fast").checked = restore && s.codex_fast === true;
   $("set-base-url").value = restore ? s.base_url || "" : "";
   $("set-api-key-env").value = restore ? s.api_key_env || "" : "";
   $("set-api-key").value = "";
@@ -732,6 +740,7 @@ function selectProtocol() {
 }
 
 async function testProvider() {
+  if ($("set-provider").value === "codex") return;
   const button = $("provider-test-btn");
   const status = $("api-key-status");
   const epoch = ++probeEpoch;
@@ -884,6 +893,7 @@ async function saveSettings() {
   const gateway = route !== "direct";
   const profile = { direct: "auto", gateway: "step", continuous: "continuous", native: "native-realtime" }[route] || $("set-gateway-profile").value;
   const sameLegacy = route === "legacy" && profile === state.settings.gateway_profile;
+  const codex = !gateway && $("set-provider").value === "codex";
   const gwUrl = gateway ? $("set-gateway-url").value.trim() : "";
   if (gateway && !gwUrl) return toast("Enter a gateway URL", "err");
   const patch = {
@@ -891,7 +901,7 @@ async function saveSettings() {
     gateway_url: gwUrl,
     gateway_profile: profile,
     policy: $("set-policy").value,
-    monitor: $("set-monitor").value,
+    ...(!codex && { monitor: $("set-monitor").value }),
     cursor_speed: Number($("set-speed").value),
     fps: Number($("set-fps").value),
     max_steps: Number($("set-max-steps").value),
@@ -925,14 +935,18 @@ async function saveSettings() {
     if (["whisper", "shared"].includes(voice)) patch.stt_model = $("set-stt-model").value.trim();
     if (["whisper", "shared", "gateway", "stream"].includes(voice)) patch.voice_auto_send = $("set-auto-send").checked;
   }
-  if (!gateway) {
+  if (!gateway && !codex) {
     patch.tier_mode = $("set-tier-mode").value;
     patch.tier_latency_budget_ms = Number($("set-tier-budget").value);
     patch.l2_base_url = $("set-l2-url").value.trim();
     patch.l2_model = $("set-l2-model").value.trim();
     patch.l2_format = $("set-l2-format").value;
   }
-  if (!gwUrl && $("set-provider").value) {
+  if (codex) {
+    patch.provider = "codex";
+    patch.model = $("set-model").value.trim();
+    patch.codex_fast = $("set-codex-fast").checked;
+  } else if (!gwUrl && $("set-provider").value) {
     patch.clear_api_key = $("clear-api-key").checked;
     patch.provider = $("set-provider").value;
     if (["openai", "deepseek"].includes(patch.provider)) {
@@ -1338,6 +1352,7 @@ function bindEvents() {
     updateConnection();
   });
   $("set-provider").addEventListener("change", selectProtocol);
+  $("set-codex-fast").addEventListener("change", updateConnection);
   $("provider-test-btn").addEventListener("click", testProvider);
   $("set-base-url").addEventListener("input", () => {
     $("set-api-key").value = $("set-api-key-env").value = "";

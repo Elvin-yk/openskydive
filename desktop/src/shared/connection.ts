@@ -63,7 +63,7 @@ export function voiceRoute(s: VoiceSettings): VoiceRoute {
     if ((selection === "whisper" || selection === "stream") && !s.stt_base_url?.trim()) return "unavailable";
     return selection;
   }
-  if (profile === "continuous") return "off";
+  if (profile === "continuous" || (profile === null && s.provider === "codex")) return "off";
   if (s.stt_base_url?.trim()) return "whisper";
   if (profile !== null) return s.has_stt_api_key ? "unavailable" : "gateway";
   return supportsSharedStt(s.provider) ? "shared" : "off";
@@ -96,7 +96,8 @@ export function connectionDraft(s: ClientSettings) {
   return {
     profile,
     provider: s.gateway_url ? "" : s.provider,
-    model: s.effective_model || s.model || "",
+    model: s.provider === "codex" ? s.model || "" : s.effective_model || s.model || "",
+    codexFast: s.provider === "codex" && s.codex_fast === true,
     baseUrl: s.effective_base_url || s.base_url || "",
     apiKey: "",
     output: s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel",
@@ -162,13 +163,14 @@ export function changeProfile(draft: ConnectionDraft, profile: string | null): C
 export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record<string, unknown> {
   const gw = activeGateway(d);
   const useGateway = d.profile !== null;
+  const codex = !useGateway && d.provider === "codex";
   if (useGateway && !gw.url.trim()) throw new Error("请填写网关地址。");
   const patch: Record<string, unknown> = {
     ...connectionFields(useGateway, gw.url, d.profile || "auto", saved),
     connection_revision: saved.connection_revision,
     voice_tts: d.tts,
     policy: d.policy,
-    monitor: d.monitor ? "auto" : "off",
+    ...(!codex && { monitor: d.monitor ? "auto" : "off" }),
     takeover_guard: d.takeover,
     focus_guard: d.focus,
     focus_guard_windows: d.protectedWindows.trim(),
@@ -195,10 +197,13 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
   patch.stream_actions = d.stream;
   if (d.profile === "native-realtime") return patch;
 
-  if (!useGateway && saved.l2_base_url && d.provider && d.provider !== "mock") patch.tier_mode = d.tier;
+  if (!useGateway && !codex && saved.l2_base_url && d.provider && d.provider !== "mock") patch.tier_mode = d.tier;
   if (!useGateway && d.provider) {
     patch.provider = d.provider;
-    if (d.provider !== "mock") {
+    if (codex) {
+      patch.codex_fast = d.codexFast;
+      patch.model = d.model.trim();
+    } else if (d.provider !== "mock") {
       if (!d.baseUrl.trim() || !d.model.trim()) throw new Error("请填写视觉 API 的地址和模型。");
       patch.base_url = d.baseUrl.trim();
       patch.model = d.model.trim();

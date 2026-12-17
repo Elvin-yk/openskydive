@@ -1,6 +1,6 @@
 # OpenSkydive
 
-OpenSkydive is a desktop assistant that can run on a personal GPU or a server shared by a small team. Give it a goal by voice or text. The desktop client shows proposals, requests confirmation, and executes approved actions. This independent project takes inspiration from Skydive and has no affiliation with OpenAI.
+OpenSkydive is a desktop assistant that can run on a personal GPU or a server shared by a small team. Give it a goal by voice or text. The desktop client shows proposals, requests confirmation, and executes approved actions. This independent, open-source alternative to Skydive has no affiliation with OpenAI.
 
 **Development preview.** Windows has the most complete desktop support. macOS and Linux still have gaps in input, permissions, and takeover detection. Start with the virtual desktop. **A. Turn-based inference** supports existing vision APIs and a local 4B model behind a gateway. **B. Continuous sessions** are experimental.
 
@@ -26,6 +26,7 @@ Open desktop settings, choose an inference architecture, and configure its prese
 | Preset | What you need | When to use it |
 | --- | --- | --- |
 | A · Direct API | An endpoint that accepts screenshots, a model, credentials if required, and an action format | Use an existing vision API, Ollama, or an OpenAI-compatible service. Optionally transcribe on the same endpoint or a separate Whisper-compatible service. |
+| A · Direct API with [Codex CLI](QUICKSTART.md#try-codex-cli) | Existing CLI login and an optional model override | Experimental. Screenshots and instructions go to OpenAI. Choose an independent speech service or leave the microphone off. |
 | A · Step gateway | An OpenSkydive gateway URL and optional token | Run on a consumer GPU or a shared server. Choose gateway ASR, independent transcription, or experimental whole-clip Omni input. |
 | B · Continuous stream | A gateway advertising `continuous.v1` | Stream changing frames during speech. Use native audio on local Omni, a separate streaming recognizer, streaming ASR at the gateway or keyboard only. See the [local setup](QUICKSTART.md#b-local-audiovisual-streaming-on-one-gpu). |
 | B · Realtime compatibility | A task-bound Realtime adapter | Keep an existing provider connection. Initial audio may be buffered. |
@@ -35,6 +36,10 @@ In B, enabling the HUD microphone also starts sending screen updates to the poli
 Review the data destinations and execution policy before saving. Choose keyboard-only input to keep the microphone off. The [configuration matrix](docs/ROUTES.md) explains speech recognition, inference, action formats, and permissions.
 
 The reference deployment uses A's step gateway with SGLang and Qwen3-VL-4B. The gateway translates constrained Compact commands to `actions.v2`. Direct and gateway requests share one client execution loop for read-only annotations, corrections, confirmation, and user takeover. A `done` event reports termination. General outcome verification, automatic planning, and cross-platform control readback are on the [roadmap](docs/ROADMAP.md).
+
+## Models and training
+
+The desktop client and inference gateway share an action protocol. The [v4 export guide](docs/V4_LOCAL.md) explains how to serve an Omni policy for screenshot-based actions and refine click targets with a local Holo model. The [training notes](docs/V4_1080P_RL.md) cover supervised fine-tuning, reinforcement learning experiments, and the differences between checkpoints. See the [recording notes](assets/README.md) for the limits of the upstream demonstrations.
 
 ## Before using a real desktop
 

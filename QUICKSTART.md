@@ -43,6 +43,16 @@ Check the first `state` event for `runtime=virtual`, `gateway_mode=false`, and `
 
 To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, normalized JSON (0–1000), and keyboard-only input. Save and check the target before submitting the task in the HUD.
 
+## Try Codex CLI
+
+This optional A direct provider uses your existing Codex CLI login. Check `codex login status` in the same terminal as the daemon. A real request sends screenshots and task context to OpenAI and can consume account usage. Start with an isolated, virtual desktop and a fresh OpenSkydive configuration.
+
+```bash
+python -m openskydive run "Point to the browser icon without clicking" --provider codex --virtual --vision-only --max-steps 4 --json
+```
+
+In desktop settings, choose **A → Direct API → Codex CLI**. Leave the model blank to use the CLI default. Keep Fast off unless you want priority service. The client does not probe an HTTP endpoint or supply an API key. [Check the speech options, account requirements and rollback](docs/ROUTES.md#direct-codex-cli-experimental) before using a real desktop.
+
 ## 1. Start the vision model
 
 The reference setup uses Linux or WSL2, a 12 GB NVIDIA GPU, an environment with SGLang installed, and a trusted local copy of Qwen3-VL-4B-Instruct-FP8. The Python project installation does not include model weights, CUDA, or SGLang. The [serving script](training/serve_l2_sglang.sh) enables `--trust-remote-code` and looks for `~/.venv-sglang/bin/python` first. Set `SGLANG_PYTHON` to select another interpreter.
@@ -203,6 +213,8 @@ python -m openskydive gateway --host 127.0.0.1 --port 17880 --provider local-omn
 ```
 
 ### Try the 1080p Compact policy
+
+Choose one packaging method. The steps below keep v4 separate at runtime. The [fully merged export](docs/V4_LOCAL.md) includes both adapters and requires no runtime adapter.
 
 The [Omni v4 adapter](https://huggingface.co/rui232/openskydive-omni-3b-v4-1080-lora) uses a different base and command format from the JSON example. Review the model's research license before use. For this option fetch the same Qwen base and ASR assets above. Skip the JSON adapter. First merge [Compact v2](https://huggingface.co/rui232/openskydive-omni-3b-compact-v2-lora) into a new FP16 Thinker on the CPU. The export uses about 9.4 GB of additional disk space. Keep the original weights intact.
 

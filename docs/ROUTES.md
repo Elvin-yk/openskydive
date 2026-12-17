@@ -15,6 +15,14 @@ In desktop **Settings → Inference architecture**, choose **A. Turn-based infer
 
 Both drivers expose visual isolation, a step limit, takeover protection and execution policy. L0 requires text. Vision-only mode disables L0 and control assistance. After a stop, reopen the microphone to accept new speech.
 
+### Direct Codex CLI (experimental)
+
+Choose A → Direct API → Codex CLI. The CLI must already be on PATH and signed in. OpenSkydive starts the [App Server](https://developers.openai.com/codex/app-server/) over private stdio after saving this connection or starting its daemon. Editing the draft does not launch a process. A task sends instructions, enabled memories, execution history and screenshots to OpenAI through the CLI login. Assisted requests can include the active window title. User and system configuration of the installed CLI is part of the trust boundary.
+
+Leave the model empty for the CLI default. Fast is off. Enabling it requests priority service and selects `gpt-6.3-astra` only if the model field is empty. The client checks the account's catalog and the server's reply. Unsupported settings fail without a second provider. Fast can increase usage. Select `off`, `whisper` or `stream` explicitly for voice. Codex cannot receive microphone audio. A dormant ASR URL with `auto` does not start transcription.
+
+The provider skips HTTP discovery, direct API keys, the L2 endpoint, external refinement and the model monitor. Client-side checks remain active. Leave this route by selecting a different protocol or gateway. Restore its credentials on save. Switching away clears the Fast preference.
+
 ### Input choices for A
 
 | Input | `voice_input` | Direct | Step gateway | First audio recipient |
@@ -28,7 +36,7 @@ Both drivers expose visual isolation, a step limit, takeover protection and exec
 
 **Configuration.** [Desktop presets](../desktop/src/shared/connection.ts) generate connection fields. The [daemon resolver](../openskydive/routing.py) derives the effective `connection`. The settings file omits the preset name, architecture name, and connection revision. Both sides run the same [connection cases](../tests/connection_cases.json).
 
-**Legacy `auto` input.** A configured transcription URL selects the independent service. A gateway with a separate STT key but no STT URL disables speech until the user chooses a destination. Other gateway connections use gateway ASR. Without a gateway, OpenAI-compatible providers default to shared transcription and other protocols disable speech. B leaves these preferences dormant. Check the actual destination when returning to A.
+**Legacy `auto` input.** Direct Codex leaves audio off. Otherwise a configured transcription URL selects the independent service. A gateway with a separate STT key but no STT URL disables speech until the user chooses a destination. Other gateway connections use gateway ASR. Without a gateway, OpenAI-compatible providers default to shared transcription and other protocols disable speech. B leaves these preferences dormant. Check the actual destination when returning to A.
 
 **CLI.** The `run`, `serve`, and `daemon` commands accept `--profile step`, `--profile continuous` and `--profile native-realtime` as per-run overrides. Both B profiles require a gateway. The step profile is incompatible with `--realtime`. Setting a gateway URL alone does not migrate an existing profile.
 
@@ -76,17 +84,18 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 | --- | --- | --- |
 | `sglang` | Baseline | [Vision adapter](../openskydive/gateway/sglang_realtime.py) with Qwen3-VL-4B. Start with step requests using images and text. Compare continuous frame delivery, JSON, and UI-TARS separately. |
 | `openai` | Compatible | The [HTTP adapter](../openskydive/providers/openai_compat.py) supports images and text, SSE, tools, pixel JSON, normalized JSON objects, and normalized JSON Schema. Text-only endpoints are candidates for future text planning. A model list cannot establish vision support. |
+| `codex` | Experimental | [Direct CLI adapter](../openskydive/providers/codex.py) for A. One structured response per observation, with inclusive 0–1000 coordinates. [Account, media and rollback](#direct-codex-cli-experimental). |
 | `anthropic` | Compatible | Keep the [Messages adapter](../openskydive/providers/anthropic.py) for vision planning. Register by capability and share the executor. |
 | `gemini` | Compatible | Keep the [vision adapter](../openskydive/providers/gemini.py). Gemini Live and OpenAI Realtime are separate native audio experiments. |
 | `deepseek` | Experimental | A's [direct Flash trial](../QUICKSTART.md#test-deepseek-flash-with-the-direct-api) uses the OpenAI-compatible adapter with screenshots and normalized JSON objects. Set `deepseek-flash` explicitly. The [legacy gateway adapter](../openskydive/gateway/deepseek_realtime.py) can retry as text after image rejection on legacy paths. Explicit step requests must report missing capabilities. Never locate targets or emit coordinates from text alone. |
-| `local-omni` | Experimental | [Local Transformers](../openskydive/gateway/local_omni.py) supports step clips and continuous visual and speech prefill. Use JSON v2 on the original Thinker or [Compact v4 on a merged Compact v2 Thinker](../QUICKSTART.md#try-the-1080p-compact-policy). |
+| `local-omni` | Experimental | [Local Transformers](../openskydive/gateway/local_omni.py) supports step clips and continuous visual and speech prefill. Use JSON v2 on the original Thinker or [Compact v4 on a merged Compact v2 Thinker](../QUICKSTART.md#try-the-1080p-compact-policy). A [fully merged export](V4_LOCAL.md) also supports single-frame v4 inference. |
 | `qwen-stream` | Experimental | [Local PyTorch vision streaming](QWEN_STREAM.md) supports continuous video with text from keyboard or streaming ASR. It never requests a raw audio channel. A local LoRA directory is optional. Treat [Holo 4B](QWEN_STREAM.md#evaluate-the-holo-4b-adapter) as a pointing experiment. |
 | `vllm` | Experimental | [Holo 3.1 4B](VLLM.md) on loopback vLLM serves Step or Continuous. Send one image per inference and type a command or choose separate ASR. No audio channel. |
 | `mock` | Test | The [scripted planner](../openskydive/providers/mock.py) tests the virtual desktop and protocol. Never use it as a silent fallback after model failure. |
 
 **vLLM.** Use `--provider vllm --base-url http://127.0.0.1:8000/v1` for the Holo visual worker. The older `l2_base_url` setting selects [LocalVllmRealtimeAdapter](../openskydive/gateway/local_realtime.py) or the direct tiered provider for compatible models. Those routes can attach audio clips. Keep the two deployments separate.
 
-**Entry points.** New `Settings` default to `provider=openai`. With no `gateway_url`, [the factory](../openskydive/providers/factory.py) builds a direct TieredProvider. A gateway connection uses [GatewayClient](../openskydive/client/) and [AdapterRegistry](../openskydive/gateway/adapters.py). Some provider registration paths return early, so filling in multiple settings does not activate them all. Explicit direct CLI options can override a saved gateway.
+**Entry points.** New `Settings` default to `provider=openai`. With no `gateway_url`, [the factory](../openskydive/providers/factory.py) builds a direct TieredProvider except for the isolated Codex CLI connection. A gateway connection uses [GatewayClient](../openskydive/client/) and [AdapterRegistry](../openskydive/gateway/adapters.py). Some provider registration paths return early, so filling in multiple settings does not activate them all. Explicit direct CLI options can override a saved gateway.
 
 **Failure handling.** Explicit `step` pins the first compatible adapter. Legacy `auto` may use `sglang-fallback` [before the first action if no audio has been delivered and the error is retryable](../openskydive/gateway/server.py). It needs a separate endpoint and its own key. Low confidence, incorrect targets, and task completion require explicit handoff or verification in the controller. The legacy L1/L2/L3 tiers and monitor do not provide an independent planner.
 
@@ -124,7 +133,7 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 
 | Direct OpenAI-compatible output | Model coordinates | Response contract |
 | --- | --- | --- |
-| Tool calling | Integers 0–1000 | Tool arguments and JSON content returned under the tool prompt share one coordinate system. If the service rejects tools, a new pixel JSON request can be sent to the same endpoint. |
+| Tool calling | Integers 0–1000 | One complete tool call is required. Tool arguments and JSON content returned under the tool prompt share one coordinate system. If the service rejects tools, a new pixel JSON request can be sent to the same endpoint. |
 | `openai_json_format=normalized` | Integers 0–1000 | One complete action in a JSON object. Requires `json_object` support. |
 | `openai_json_format=norm1000` | Integers 0–999 | One complete action validated against the selected JSON Schema. Requires `json_schema` support. |
 | `openai_json_format=pixel` | Pixels of the supplied image | Existing pixel JSON clients keep their original units. |

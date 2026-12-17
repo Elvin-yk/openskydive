@@ -108,7 +108,11 @@ def test_quickstart_uses_the_real_parser_and_isolates_model_trials(capsys):
     live, = [trial for trial in trials if trial.profile == "continuous"]
     assert live.gateway_url == f"{omni.host}:{omni.port}"
     assert step.profile == "step" and step.gateway_url == f"{gateway.host}:{gateway.port}"
-    direct, = [trial for trial in trials if not trial.gateway_url]
+    direct_trials = {trial.provider: trial for trial in trials if not trial.gateway_url}
+    assert set(direct_trials) == {"deepseek", "codex"}
+    direct, codex = direct_trials["deepseek"], direct_trials["codex"]
+    assert not codex.model and not codex.codex_fast
+    assert not codex.base_url and not codex.api_key and not codex.api_key_env
     assert (direct.provider, direct.model) == ("deepseek", "deepseek-flash")
     assert direct.base_url == "https://api.deepseek.com/chat/completions"
     assert direct.api_key_env == "DEEPSEEK_API_KEY" and not direct.api_key and not direct.profile

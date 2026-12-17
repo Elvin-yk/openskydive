@@ -8,7 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
 from openskydive.backends.virtual import VirtualRuntime
-from openskydive.cli import _apply_overrides, build_parser
+from openskydive.cli import _apply_overrides, _runtime_for, build_parser
 from openskydive.config import Settings, direct_providers, load_settings, save_settings
 from openskydive.gateway.adapters import build_default_registry
 from openskydive.providers.base import PlanContext
@@ -19,6 +19,21 @@ from openskydive.store import Store
 
 def _app(settings, tmp_path):
     return create_app(settings, runtime=VirtualRuntime(), store=Store(tmp_path / "db"), persist_settings=False)
+
+
+@pytest.fixture
+def codex_lifecycle(monkeypatch):
+    events = []
+
+    async def warm(server):
+        events.append("start")
+
+    async def close(server):
+        events.append("close")
+
+    monkeypatch.setattr("openskydive.agent.CodexAppServer.start", warm)
+    monkeypatch.setattr("openskydive.agent.CodexAppServer.aclose", close)
+    return events
 
 
 def test_cli_direct_override_clears_previous_route_and_keys(monkeypatch):
@@ -39,6 +54,129 @@ def test_cli_direct_override_clears_previous_route_and_keys(monkeypatch):
     with pytest.raises(SystemExit):
         parser.parse_args(["run", "test", "--provider", "sglang"])
     assert {"mock", "sglang", "local-omni"}.isdisjoint(direct_providers())
+
+
+def test_codex_is_opt_in_and_uses_its_own_login(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "cloud")
+    assert Settings().provider == "openai"
+    assert direct_providers()["codex"]["label"] == "Codex CLI (ChatGPT)"
+    s = Settings(provider="openai", model="prior", api_key="old", gateway_url="localhost:8780", gateway_token="gw")
+    args = build_parser().parse_args(["run", "test", "--virtual", "--provider", "codex"])
+    _apply_overrides(s, args)
+    assert s.provider == "codex" and not s.gateway_url and not s.gateway_token
+    assert not any((s.effective_model, s.effective_base_url, s.effective_api_key, s.effective_stt_base_url))
+    s.update({"model": "optional", "api_key": "stale", "base_url": "https://example.invalid", "api_key_env": "OPENAI_API_KEY"})
+    assert s.effective_model == "optional" and not any((s.base_url, s.api_key, s.api_key_env))
+    with pytest.raises(ValueError, match="direct provider"):
+        build_default_registry(s)
+    s.update({"provider": "openai"})
+    assert s.effective_api_key == "cloud" and s.effective_model != "optional"
+
+
+@pytest.mark.parametrize("command", [["run", "test"], ["serve"], ["daemon"]])
+def test_codex_fast_cli_is_optional_and_overrides_saved_setting(command):
+    parser = build_parser()
+    settings = Settings(provider="codex")
+    assert not settings.codex_fast and not settings.effective_model
+    args = parser.parse_args([*command, "--provider", "codex", "--codex-fast"])
+    _apply_overrides(settings, args)
+    assert settings.codex_fast and settings.effective_model == "gpt-6.3-astra"
+    _apply_overrides(settings, parser.parse_args(command))
+    assert settings.codex_fast
+    _apply_overrides(settings, parser.parse_args([*command, "--no-codex-fast"]))
+    assert not settings.codex_fast and not settings.effective_model
+
+
+def test_codex_fast_stays_on_direct_codex_only(tmp_path):
+    settings = Settings(provider="codex", codex_fast=True, model="explicit")
+    assert settings.effective_model == "explicit"
+    saved = load_settings(save_settings(settings, tmp_path / "config.json"))
+    assert saved.codex_fast and saved.effective_model == "explicit"
+    saved.update({"gateway_url": "localhost:8780"})
+    assert not saved.codex_fast
+    saved.update({"gateway_url": ""})
+    assert not saved.codex_fast
+    settings.update({"provider": "openai", "model": "other"})
+    assert not settings.codex_fast and settings.effective_model == "other"
+    args = build_parser().parse_args(["run", "test", "--virtual", "--codex-fast"])
+    _apply_overrides(settings, args)
+    with pytest.raises(ValueError, match="direct Codex"):
+        asyncio.run(_runtime_for(args, settings, "virtual"))
+    settings.update({"provider": "codex"})
+    assert not settings.codex_fast and not settings.effective_model
+
+
+def test_codex_fast_uses_route_lock_while_running(tmp_path, monkeypatch, codex_lifecycle):
+    async def scenario():
+        settings = Settings(provider="codex")
+        async with TestClient(TestServer(_app(settings, tmp_path))) as client:
+            with monkeypatch.context() as active:
+                active.setattr("openskydive.server.AgentEngine.active", property(lambda self: True))
+                response = await client.put("/api/settings", json={"codex_fast": True})
+                assert response.status == 409 and settings.codex_fast is False
+            response = await client.put("/api/settings", json={"codex_fast": True})
+            saved = await response.json()
+            assert saved["codex_fast"] and saved["effective_model"] == "gpt-6.3-astra" and not saved["model"]
+            assert codex_lifecycle == ["start"]
+        assert codex_lifecycle == ["start", "close"]
+
+    asyncio.run(scenario())
+
+
+def test_codex_avoids_http_model_probe_and_voice_upload(tmp_path, monkeypatch, codex_lifecycle):
+    async def unexpected_request(**kwargs):
+        pytest.fail("Codex must not submit audio or HTTP model probes")
+
+    monkeypatch.setattr("openskydive.providers.catalog.probe_provider", unexpected_request)
+    monkeypatch.setattr("openskydive.providers.openai_compat.transcribe_openai_compat", unexpected_request)
+
+    async def scenario():
+        settings = Settings(provider="gemini", api_key="old", model="previous", stt_base_url="https://example.invalid")
+        async with TestClient(TestServer(_app(settings, tmp_path))) as client:
+            assert "codex" in await (await client.get("/api/providers")).json()
+            assert codex_lifecycle == []
+            result = await (await client.put("/api/settings", json={"provider": "codex"})).json()
+            assert result["provider"] == "codex" and not result["has_api_key"] and not result["effective_model"]
+            for path, params in (("/api/provider/test", {"json": {}}), ("/api/audio/transcribe", {"data": b"test"})):
+                response = await client.post(path, **params)
+                assert response.status == 400 and "Codex" in (await response.json())["error"]
+            assert codex_lifecycle == ["start"]
+            await client.put("/api/settings", json={"gateway_url": "localhost:8780"})
+            assert codex_lifecycle == ["start", "close"]
+
+    asyncio.run(scenario())
+
+
+def test_codex_sends_audio_only_to_explicit_transcription_service(tmp_path, codex_lifecycle):
+    async def scenario():
+        uploads = []
+
+        async def transcribe(request):
+            form = await request.post()
+            uploads.append((request.headers.get("Authorization"), form["model"], form["file"].file.read()))
+            if len(uploads) == 1:
+                return web.json_response({"text": "read the title"})
+            return web.json_response({"error": "unavailable"}, status=503)
+
+        service = web.Application()
+        service.router.add_post("/v1/audio/transcriptions", transcribe)
+        async with TestServer(service) as asr:
+            settings = Settings(provider="openai", api_key="old-policy-key")
+            settings.update({"provider": "codex", "voice_input": "whisper", "stt_base_url": str(asr.make_url("/v1")),
+                             "stt_model": "local-asr", "stt_api_key": "asr-only"})
+            path = tmp_path / "settings.json"
+            save_settings(settings, path)
+            saved = load_settings(path)
+            assert saved.direct_codex and saved.voice_input == "whisper" and not saved.effective_api_key
+            async with TestClient(TestServer(_app(saved, tmp_path))) as client:
+                response = await client.post("/api/audio/transcribe", data=b"test")
+                assert response.status == 200 and (await response.json())["text"] == "read the title"
+                response = await client.post("/api/audio/transcribe", data=b"next")
+                assert response.status == 503 and not (await response.json())["ok"]
+                assert uploads == [("Bearer asr-only", "local-asr", data) for data in (b"test", b"next")]
+                assert codex_lifecycle == ["start"]
+
+    asyncio.run(scenario())
 
 
 def test_custom_http_credentials_do_not_enable_vendor_realtime():

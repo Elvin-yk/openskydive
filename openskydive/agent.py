@@ -48,6 +48,7 @@ from .protocol import (
 from .providers.base import (
     USAGE_DRAIN_TIMEOUT_S, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream,
 )
+from .providers.codex_server import CodexAppServer
 from .providers.factory import create_provider
 from .routing import resolve_connection
 from .safety import GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict
@@ -123,6 +124,7 @@ class AgentEngine:
         self.store = store
         self.broadcaster = broadcaster
         self._provider_override = provider
+        self._codex_server: CodexAppServer | None = None
         self._monitor_override = monitor_provider
         self._gateway_override = gateway_client
         self._recordings_dir = recordings_dir
@@ -207,7 +209,7 @@ class AgentEngine:
             "runtime": self.runtime.mode,
             "vision_only": self.settings.vision_only,
             "screen": list(self.runtime.size),
-            "provider": "gateway" if gateway_mode else (self._provider.name if self._provider else self.settings.provider),
+            "provider": "gateway" if gateway_mode else (self._provider.name if self.active and self._provider else self.settings.provider),
             "model": (self._gateway.route if self._gateway else self.settings.gateway_profile) if gateway_mode else self.settings.effective_model,
             "gateway_mode": gateway_mode,
             "connection": resolve_connection(self.settings, gateway=gateway_mode).public(),
@@ -401,13 +403,35 @@ class AgentEngine:
             "events": self.store.get_events(self.session.id),
         }
 
+    def _codex_process(self) -> CodexAppServer:
+        if self._codex_server is None:
+            self._codex_server = CodexAppServer()
+        return self._codex_server
+
+    async def _close_codex(self) -> None:
+        if self._codex_server is not None:
+            server, self._codex_server = self._codex_server, None
+            await server.aclose()
+
+    async def prepare_codex(self) -> None:
+        """Warm only a committed direct connection. A missing CLI must not lock the settings page."""
+        if not self.settings.direct_codex or self._provider_override is not None:
+            await self._close_codex()
+            return
+        try:
+            await self._codex_process().start()
+        except ProviderError as exc:
+            logger.warning("Codex CLI unavailable: %s", exc)
+
     def _make_provider(self) -> Provider:
         if self._provider_override is not None:
             return self._provider_override
+        if self.settings.direct_codex:
+            return create_provider(self.settings, codex_server=self._codex_process())
         return create_provider(self.settings)
 
     def _make_monitor_provider(self) -> Provider | None:
-        if self.settings.monitor != "auto":
+        if self.settings.direct_codex or self.settings.monitor != "auto":
             return None
         if self._monitor_override is not None:
             return self._monitor_override
@@ -443,8 +467,14 @@ class AgentEngine:
         if self._confirm_future is not None and not self._confirm_future.done():
             self._confirm_future.set_result(False)
         self._ask_event.set()
-        if self._stream_task is not None and not self._stream_task.done():
-            self._stream_task.cancel()
+        self._cancel_stream()
+
+    def _cancel_stream(self) -> None:
+        # Claim cancellation before yielding. A second cancel can interrupt
+        # turn/interrupt, thread release or the provider's response cleanup.
+        stream, self._stream_task = self._stream_task, None
+        if stream is not None and not stream.done():
+            stream.cancel()
 
     def _interrupted(self, session: SessionInfo) -> bool:
         if self._turn is not None:
@@ -719,6 +749,7 @@ class AgentEngine:
                 await self._provider.aclose()
             except Exception:  # noqa: BLE001
                 pass
+        await self._close_codex()
         if self._grounder is not None:
             try:
                 await self._grounder.aclose()
@@ -784,6 +815,9 @@ class AgentEngine:
                 and not (scope.read_only or scope.review_only))
 
     def _get_grounder(self) -> GroundingRefiner:
+        if self.settings.direct_codex:
+            # A previously configured visual refiner is a separate screenshot destination.
+            return GroundingRefiner(anchor_enabled=self.settings.grounding_anchor and not self.settings.vision_only)
         if (
             self._grounder is None
             or self._grounder.anchor_enabled != (self.settings.grounding_anchor and not self.settings.vision_only)
@@ -1191,11 +1225,11 @@ class AgentEngine:
         if client_settings_visible(window):
             return None
         controls = getattr(self.runtime, "controls", None)
-        window_id = controls.foreground() if controls else None
+        window_id = self._foreground_id()
         if (session.new_document_title and not session.scope.review_only
                 and (window != session.new_document_title or window_id != session.editor_window)):
             return None
-        if controls:
+        if window_id is not None:
             # A settle frame predates the window identity checked above.
             self._pending_frame = None
         if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
@@ -1250,7 +1284,8 @@ class AgentEngine:
     async def _run_turn(self, session: SessionInfo, turn: Turn, link: GatewayTurns | None) -> str:
         ctx = turn.context
         if turn.window_id is not None and (
-            not all(turn.window_id) or turn.window_id != self.runtime.controls.foreground()
+            not turn.window_id or (isinstance(turn.window_id, tuple) and not all(turn.window_id))
+            or turn.window_id != self._foreground_id()
             or ctx.screen_size != self.runtime.size
             or ctx.screen.size != ctx.screen_size or (turn.controls and turn.controls.status == "changed")
         ):
@@ -1352,7 +1387,6 @@ class AgentEngine:
         idle_timeout_s: float = 90.0,
     ) -> str:
         baseline = self._cursor_baseline
-        got_first_event = False
         outcome = "continue"
         first_step = session.step
         pending_stop_turn = False
@@ -1366,7 +1400,7 @@ class AgentEngine:
             if session.corrections:
                 return "guidance"
 
-            watch_mouse = not got_first_event and baseline is not None
+            watch_mouse = self._watch_mouse()
             if watch_mouse:
                 pos = self._detect_mouse_takeover(baseline)
                 if pos is not None:
@@ -1442,9 +1476,6 @@ class AgentEngine:
                 if pump_allowed is not None:
                     pump_allowed.set()
                 continue
-
-            if etype in {"thought", "message", "action"}:
-                got_first_event = True
 
             if etype == "thought":
                 text = str(ev.get("text") or "")
@@ -1529,10 +1560,7 @@ class AgentEngine:
                 norm_action = ev.get("action")
                 assert self._turn is not None
                 pixel_action = action_norm1000_to_pixel(norm_action, *self._turn.context.screen_size)
-                if (
-                    baseline is not None
-                    and pixel_action.type in {"click", "double_click", "right_click", "move", "drag", "scroll"}
-                ):
+                if self._watch_mouse():
                     takeover_pos = self._detect_mouse_takeover(baseline)
                     if takeover_pos is not None:
                         if pump_allowed is not None:
@@ -1693,6 +1721,18 @@ class AgentEngine:
             collector = asyncio.create_task(collect(), name="openskydive-stream")
             self._stream_task = collector
             try:
+                while not collector.done() and self._watch_mouse():
+                    if self._interrupted(session):
+                        break
+                    pos = self._detect_mouse_takeover(self._cursor_baseline)
+                    if pos is not None:
+                        self._cancel_stream()
+                        try:
+                            await self._wait_for_mouse_idle(session, pos)
+                        finally:
+                            await asyncio.gather(collector, return_exceptions=True)
+                        return "replan"
+                    await asyncio.wait({collector}, timeout=0.05)
                 await collector
             except asyncio.CancelledError:
                 if self._interrupted(session):
@@ -1754,20 +1794,18 @@ class AgentEngine:
         scanner = JsonObjectStream()
         preview = ""
         parse_errors: list[str] = []
-        got_any_chunk = False
         had_valid = False
-        baseline = self._cursor_baseline
         try:
             while True:
                 if self._interrupted(session):
                     return "replan"
-                # Mouse-takeover pause while waiting for the first model tokens.
-                if not got_any_chunk and baseline is not None:
-                    pos = self._detect_mouse_takeover(baseline)
+                # A partial response can stall just as long as the first token.
+                if self._watch_mouse():
+                    pos = self._detect_mouse_takeover(self._cursor_baseline)
                     if pos is not None:
                         # A response to the pre-takeover screenshot is stale,
                         # even if tokens arrive while the user is moving.
-                        producer.cancel()
+                        self._cancel_stream()
                         await self._wait_for_mouse_idle(session, pos)
                         return "replan"
                     try:
@@ -1801,7 +1839,6 @@ class AgentEngine:
                         )
                     return "continue"
                 # kind == "chunk"
-                got_any_chunk = True
                 chunk = str(payload)
                 if len(preview) < 160:
                     preview += chunk[: 160 - len(preview)]
@@ -1810,17 +1847,15 @@ class AgentEngine:
                         had_valid = True
                         outcome = await self._handle_plan(session, ctx, p)
                         if outcome == "takeover":
-                            producer.cancel()
-                            pos_now = self._safe_cursor_pos() or baseline or (0, 0)
+                            self._cancel_stream()
+                            pos_now = self._safe_cursor_pos() or self._cursor_baseline or (0, 0)
                             await self._wait_for_mouse_idle(session, pos_now)
                             return "replan"
                         if outcome != "continue":
                             return "replan" if outcome == "safety_denied" else outcome
         finally:
             if self._stream_task is producer:
-                self._stream_task = None
-            if not producer.done():
-                producer.cancel()
+                self._cancel_stream()
             try:
                 await producer
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
@@ -2522,7 +2557,7 @@ class AgentEngine:
             if self._interrupted(session):
                 return "replan"
         if turn and turn.window_id is not None and (action.type in GUIDE_BLOCKED_INPUTS or action.type == "annotate"):
-            if turn.window_id != controls.foreground():
+            if turn.window_id != self._foreground_id():
                 change_reason = "foreground_changed"
             elif turn.context.screen_size != self.runtime.size:
                 change_reason = "display_changed"
@@ -2554,7 +2589,7 @@ class AgentEngine:
             if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
             if (change_reason or turn.context.screen_size != self.runtime.size
-                    or (turn.window_id is not None and turn.window_id != controls.foreground())
+                    or (turn.window_id is not None and turn.window_id != self._foreground_id())
                     or (target is not None and not controls.current(snapshot, target))
                     or (turn.window and turn.window != self._safe_foreground_window_title())):
                 await self._emit("reobserve", {"reason": "target_changed", "obs_seq": turn.obs_seq})
@@ -2724,7 +2759,8 @@ class AgentEngine:
             gateway_turn_id=gateway_turn_id,
             gateway_action_id=gateway_action_id,
             ok=result.ok and not preview_only,
-            denied=preview_only,
+            denied=preview_only or bool(focus_blocked_detail),
+            blocked=bool(focus_blocked_detail),
             detail="Only a preview was displayed. No input sent." if preview_only else result.detail,
             latency_ms=latency_ms,
         )
@@ -2754,6 +2790,7 @@ class AgentEngine:
                 "ok": result.ok,
                 "detail": result.detail,
                 "latency_ms": latency_ms,
+                **({"focus_blocked": True, "blocked": True} if focus_blocked_detail else {}),
                 "coordinates": ctx.coordinate_source if ctx else ("gateway_0_999" if gateway_action_id else "local"),
                 "model_frame": ctx.request_frame_size if ctx else None,
                 "uia_pattern": target.pattern if native else None,
@@ -3056,11 +3093,21 @@ class AgentEngine:
         except Exception:  # noqa: BLE001
             return 0
 
+    def _foreground_id(self) -> WindowId | int | None:
+        """Prefer the HWND and process pair. A backend can also supply an opaque handle."""
+        controls = getattr(self.runtime, "controls", None)
+        if controls:
+            return controls.foreground()
+        return self.runtime.foreground_window_id()
+
     def _safe_foreground_window_title(self) -> str:
         try:
             return str(self.runtime.foreground_window_title() or "")
         except Exception:  # noqa: BLE001
             return ""
+
+    def _watch_mouse(self) -> bool:
+        return self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is not None
 
     def _detect_mouse_takeover(
         self,

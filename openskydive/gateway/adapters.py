@@ -386,7 +386,8 @@ class _RealtimeAdapterSession(AdapterSession):
     def __init__(self, cfg: SessionConfig, rt_session: Any) -> None:
         self.cfg = cfg
         self.rt = rt_session
-        self._latest_frame: FramePacket | None = None
+        self._frame_lock = asyncio.Lock()
+        self._pushed: FramePacket | None = None
         self._connected = False
         self._connect_lock = asyncio.Lock()
         self._cancelled_turns: deque[str] = deque(maxlen=128)
@@ -397,12 +398,15 @@ class _RealtimeAdapterSession(AdapterSession):
         async with self._connect_lock:
             if not self._connected:
                 await self.rt.connect()
+                self._pushed = None
                 self._connected = True
 
     async def push_frame(self, frame: FramePacket) -> None:
-        self._latest_frame = frame
         await self._ensure_connected()
-        await self.rt.send_frame(frame.data)
+        async with self._frame_lock:
+            self._pushed = None
+            await self.rt.send_frame(frame.data)
+            self._pushed = frame
 
     async def push_audio(self, pcm16: bytes) -> None:
         await self._ensure_connected()
@@ -410,10 +414,15 @@ class _RealtimeAdapterSession(AdapterSession):
 
     async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
         await self._ensure_connected()
-        self._latest_frame = req.frame
-        await self.rt.send_frame(req.frame.data)
         prompt = req.user_messages[-1] if req.user_messages else self.cfg.task
-        await self.rt.send_text(prompt)
+        # The gateway normally forwards the observation before turn.request.
+        # Consume that push once. New/fallback sessions still need the image.
+        async with self._frame_lock:
+            pushed, self._pushed = self._pushed, None
+            if (pushed is None or pushed.session_id != req.frame.session_id
+                    or pushed.frame_seq != req.frame.frame_seq or pushed.data != req.frame.data):
+                await self.rt.send_frame(req.frame.data)
+            await self.rt.send_text(prompt)
 
         scanner = JsonObjectStream()
         action_count = 0
@@ -467,6 +476,7 @@ class _RealtimeAdapterSession(AdapterSession):
             self._cancelled_turns.append(turn_id)
 
     async def close(self) -> None:
+        self._pushed = None
         try:
             await self.rt.close()
         except Exception:  # noqa: BLE001
@@ -575,6 +585,8 @@ class AdapterRegistry:
 
 def build_default_registry(settings: Settings, *, include_mock_fallback: bool = False) -> AdapterRegistry:
     """Create an :class:`AdapterRegistry` from server-side provider settings."""
+    if settings.provider == "codex":
+        raise ValueError("Codex CLI is a direct provider only. Choose a different gateway provider.")
     registry = AdapterRegistry()
 
     if settings.provider == "mock":
@@ -609,30 +621,32 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         return registry
 
     if settings.provider == "local-omni":
-        from .local_omni import DEFAULT_OMNI_ADAPTER, LocalOmniAdapter
+        from .local_omni import LocalOmniAdapter
 
-        adapter_id = os.environ.get("OPENSKYDIVE_OMNI_ADAPTER", DEFAULT_OMNI_ADAPTER)
+        adapter_id = os.environ.get("OPENSKYDIVE_OMNI_ADAPTER")
         load_4bit = os.environ.get("OPENSKYDIVE_OMNI_4BIT", "1") != "0"
         compact_env = os.environ.get("OPENSKYDIVE_OMNI_COMPACT", "").strip().lower()
         compact_flag = None if not compact_env else (compact_env in {"1", "true", "yes"})
-        max_px = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS", "262144") or "262144")
+        max_px = os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS")
         kv_mode = os.environ.get("OPENSKYDIVE_OMNI_KV_MODE", "auto").strip().lower() or "auto"
         max_kv_turns = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TURNS", "4") or "4")
+        max_kv_tokens = os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TOKENS")
         swa_window = int(os.environ.get("OPENSKYDIVE_OMNI_SWA_WINDOW", "0") or "0")
         registry.register(
             LocalOmniAdapter(
                 model_id=settings.effective_model,
-                adapter_id=adapter_id,
                 load_in_4bit=load_4bit,
                 wide_decoder=os.environ.get("OPENSKYDIVE_OMNI_WIDE_DECODER") == "1",
-                image_max_pixels=max_px,
+                image_max_pixels=int(max_px) if max_px else None,
                 compact=compact_flag,
                 kv_mode=kv_mode,
                 max_kv_turns=max_kv_turns,
+                max_kv_tokens=int(max_kv_tokens) if max_kv_tokens else None,
                 swa_window=swa_window,
                 route="local-omni-4bit" if load_4bit else "local-omni",
                 profiles=("auto", "local", "realtime", "low-latency"),
                 priority=10,
+                **({"adapter_id": adapter_id} if adapter_id is not None else {}),
             )
         )
         return registry

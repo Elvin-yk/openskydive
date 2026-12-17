@@ -81,6 +81,10 @@ class Runtime(ABC):
         """Return the exact sequence of one verified shell click, if available."""
         return None
 
+    def foreground_window_id(self) -> int | None:
+        """Opaque local input target for detecting focus changes during inference."""
+        return None
+
     def foreground_window_title(self) -> str:
         """Title of the currently focused OS window, if observable."""
         return str(self.metadata().get("active_window") or "")

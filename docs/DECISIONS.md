@@ -352,6 +352,30 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - In the first speech replay a truncated launch name produced a click on an unrelated application. For a simple named launch, the Holo worker asks for clarification on a conflicting label before requesting a point. This can reject translated labels. Do not expand a fragment to the closest matching name. Keep other workers unchanged.
 - Merge the checked visual LoRA offline before serving to avoid dependence on dynamic adapter coverage for hybrid attention. Account for disk space, quantization error and extra compute from unused frames. Compare cold and warm requests and test cancellation, changed targets and loss of the engine. Keep this opt-in until it improves representative tasks with no stale dispatches. To roll back, stop this service and restore the previous gateway and its compatible input. No saved settings or protocol migration.
 
+## D048 — 2026-12-17 — Integrate the upstream desktop changes through the shared controller
+
+**Accepted with changes.** The [upstream update](https://github.com/wr-web/openskydive/compare/b19c86d...8d673ee) adds direct Codex, streamed tool steps, policy updates, visual fixes, training tools and new model exports. The previous local revision is `e806fd8`. Its controller already reobserves after input and binds each proposal to a task revision. A streamed prefix can be followed by a malformed or conflicting suffix.
+
+- Keep D007, D010–D012, D018, D030–D031 and D046. Validate one complete proposal before input. Reject conflicting, partial or duplicate envelopes. Continue to lock active permissions and destinations. Retain the narrowly verified HUD approval gesture. Report blocked input explicitly. This costs some latency compared with dispatching a streamed prefix.
+- Route an explicit HTTP(S) target or a recognizable domain through the existing L0 launcher with the usual policy and focus checks. Do not infer a third-party website from a number or the title of an upstream demonstration. Unmatched or multi-part commands stay on the configured planning path.
+- Apply the realtime duplicate-frame fix only to a matching successful push. Keep continuous media negotiation, cancellation and task identity independent. Preserve the 1280 default transport cap and D038's explicit local high-resolution path. Check 4K downscaling, stale focus, corrections and interrupted output with deterministic fixtures.
+- Preserve the English product guides and scope external demos and training data as upstream evidence under D004. Record the reviewed changes and tests in the merge. No saved settings migration is required. Roll back the integration by reverting the merge against its first parent.
+
+## D049 — 2026-12-17 — Add Codex as an opt-in A direct planner
+
+**Experimental.** A user with an existing Codex login can choose that connection instead of configuring an HTTP provider. Use the standard direct controller and the current action contract. Keep Fast off by default because it requests priority service and can change usage. Never assume the selected account supports a model or service tier.
+
+- Give the user a visible destination before connecting. No HTTP credentials, automatic L2, external grounder, monitor, embedded gateway or model discovery through Codex. Only independent ASR can supply speech. Reject native audio and incompatible settings. Do not contact a service while editing a draft.
+- Use private stdio, an ephemeral thread per task and a restricted read-only environment. Deny tool and approval requests. Require a successful final response and validate normalized coordinates. Interrupt and release the old turn on correction, stop and transport failure. Avoid replay or alternative routes. Reusing a process can save startup cost but makes cleanup and thread isolation essential.
+- Compare the route with existing direct adapters using simulated exchanges. Keep it opt-in until account compatibility and real desktop safety are verified with permission. Revert by selecting another provider and re-entering its credentials before switching to an older client.
+
+## D050 — 2026-12-17 — Recognize merged v4 exports without changing existing model defaults
+
+**Experimental.** Upstream exports the public supervised Compact v2 and v4 adapters in sequence. Loading the default JSON adapter on that export changes both the weights and expected output. Keep the existing D038 two-stage deployment and D047 visual service available.
+
+- Recognize an explicitly selected v4 export, use its Compact decoder and bind only the current frame. Validate the adapter lineage before loading. Apply the larger image and KV budgets to that model family only, respecting explicit limits. A changed export can require more memory. Restore the earlier model, adapter and budgets to roll back.
+- Offer optional local Holo 4B refinement through the existing observation module. Validate the local LoRA before CPU merge. This is independent of vLLM and does not grant execution permission. Check malformed weights, disabled modules, local-only loading and target names. Keep all training dependencies optional. No new training base or hosted default is selected.
+
 ## Decision template
 
 ```text

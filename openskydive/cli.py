@@ -21,7 +21,7 @@ from .store import Store
 
 def _add_common_provider_args(p: argparse.ArgumentParser, *, gateway: bool = False) -> None:
     choices = tuple(PROVIDER_DEFAULTS) if gateway else DIRECT_PROVIDERS
-    p.add_argument("--provider", choices=choices, help="Model provider (local model adapters require a gateway)")
+    p.add_argument("--provider", choices=choices, help="Model provider (Codex CLI is direct only, local GPU models require a gateway)")
     p.add_argument("--model", help="Model name (overrides saved settings for this run)")
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
     p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
@@ -31,7 +31,7 @@ def _add_common_provider_args(p: argparse.ArgumentParser, *, gateway: bool = Fal
 
 
 def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
-    options = ("provider", "model", "base_url", "api_key", "api_key_env", "policy", "fps", "l2_base_url")
+    options = ("provider", "model", "base_url", "api_key", "api_key_env", "policy", "fps", "l2_base_url", "codex_fast")
     patch = {k: getattr(args, k) for k in options if getattr(args, k, None) is not None}
     # An explicit direct endpoint wins over a previously saved gateway.
     if any(k in patch for k in ("provider", "base_url")) and not getattr(args, "gateway_url", None):
@@ -49,6 +49,14 @@ def _add_browser_args(p: argparse.ArgumentParser) -> None:
 
 
 async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
+    if getattr(args, "codex_fast", False) and (args.demo or not settings.codex_fast):
+        raise ValueError("--codex-fast requires the direct Codex CLI provider.")
+    if getattr(args, "provider", None) == "codex" and (args.demo or settings.gateway_url):
+        raise ValueError("Codex CLI is direct only. Omit --demo and --gateway-url.")
+    if settings.direct_codex and any(getattr(args, k, None) for k in (
+        "base_url", "api_key", "api_key_env", "l2_base_url", "l2_model", "realtime",
+    )):
+        raise ValueError("Codex CLI uses its own login. Omit HTTP, tier and realtime overrides.")
     if not settings.gateway_url and settings.provider not in DIRECT_PROVIDERS:
         raise ValueError(f"{settings.provider} requires 'openskydive gateway' and a client --gateway-url")
     if getattr(args, "virtual", False):
@@ -120,6 +128,10 @@ def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
 
 def _add_control_args(p: argparse.ArgumentParser) -> None:
     _add_browser_args(p)
+    p.add_argument(
+        "--codex-fast", action=argparse.BooleanOptionalAction, default=None,
+        help="Request priority service with direct Codex CLI. This may increase usage.",
+    )
     p.add_argument("--virtual", action="store_true", help="Run the selected model on the isolated simulated desktop")
     p.add_argument("--vision-only", action="store_true", help="Plan from pixels without shortcuts, UI labels or open_app")
 
@@ -349,11 +361,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"  provider        : {settings.provider} ({settings.defaults.get('label', '')})")
     print(f"  model           : {settings.effective_model}")
     print(f"  base url        : {settings.effective_base_url or '(none)'}")
-    env = settings.effective_api_key_env
-    key_ok = bool(settings.effective_api_key)
-    print(f"  api key         : {'configured' if key_ok else 'MISSING'}" + (f" (from env {env})" if env and os.environ.get(env) else ""))
-    if not key_ok and settings.provider != "mock":
-        print(f"  hint            : export {env or 'OPENAI_API_KEY'}=... or paste a key in the web console Settings")
+    if settings.direct_codex:
+        print("  account         : check with `codex login status`")
+        print(f"  request Fast    : {settings.codex_fast}")
+    else:
+        env = settings.effective_api_key_env
+        key_ok = bool(settings.effective_api_key)
+        print(f"  api key         : {'configured' if key_ok else 'MISSING'}" + (f" (from env {env})" if env and os.environ.get(env) else ""))
+        if not key_ok and settings.provider != "mock":
+            print(f"  hint            : export {env or 'OPENAI_API_KEY'}=... or paste a key in the web console Settings")
     print("\nSafety:")
     print(f"  policy          : {settings.policy}")
     print(f"  reasoning monitor: {settings.monitor}")
@@ -421,6 +437,9 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if getattr(args, "l2_compact_thought", False):
         settings.l2_compact_thought = True
     settings.normalize()
+    if settings.provider == "codex":
+        print("Codex CLI is direct only. Omit the gateway or select another provider.", file=sys.stderr)
+        return 2
     visual_vllm = settings.provider == "vllm" and not speech_only
     if visual_vllm:
         incompatible = (
@@ -536,12 +555,13 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         print(f"  visual stream   : {adapter.pixels} pixels, cache={adapter.kv_mode}")
         print(f"  action set      : {', '.join(adapter.words)}")
     elif settings.provider == "local-omni":
-        print(f"  omni adapter    : {os.environ.get('OPENSKYDIVE_OMNI_ADAPTER', 'rui232/openskydive-omni-3b-lora-v2')}")
-        print(f"  4-bit NF4       : {os.environ.get('OPENSKYDIVE_OMNI_4BIT', '1') != '0'}")
-        print(
-            f"  kv cache        : {os.environ.get('OPENSKYDIVE_OMNI_KV_MODE', 'auto')} "
-            f"(max_turns={os.environ.get('OPENSKYDIVE_OMNI_MAX_KV_TURNS', '4')})"
-        )
+        adapter = registry.adapters[0]
+        runtime = adapter._runtime
+        label = "v4-1080 (merged)" if adapter.v4_export else runtime.adapter_id or "none"
+        print(f"  omni adapter    : {label} ({'compact' if runtime.compact else 'json'})")
+        print(f"  4-bit NF4       : {runtime.load_in_4bit}")
+        print(f"  image budget    : {runtime.image_max_pixels} pixels")
+        print(f"  kv cache        : {runtime.kv_mode} (max_turns={runtime.max_kv_turns}, tokens={runtime.max_kv_tokens})")
     elif settings.provider == "sglang":
         print(f"  sglang url      : {settings.effective_base_url}")
         print(
@@ -588,7 +608,11 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     settings.normalize()
 
     embedded = bool(getattr(args, "embedded_gateway", False))
-    gw_url = (getattr(args, "gateway_url", "") or os.environ.get("OPENSKYDIVE_GATEWAY_URL") or "").strip()
+    if embedded and settings.provider == "codex":
+        print("Codex CLI is direct only. Omit --embedded-gateway.", file=sys.stderr)
+        return 2
+    env_gateway = "" if args.provider == "codex" else os.environ.get("OPENSKYDIVE_GATEWAY_URL")
+    gw_url = (getattr(args, "gateway_url", "") or env_gateway or "").strip()
     if not gw_url and embedded:
         gw_url = f"ws://{_connectable_host(args.host)}:{args.port}/gateway/v1/ws"
     if gw_url:
@@ -597,7 +621,7 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         # In --demo without explicit gateway flags, do not inherit a stale persisted gateway_url.
         settings.gateway_url = ""
     gw_token = (getattr(args, "gateway_token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
-    if gw_token:
+    if gw_token and settings.gateway_url:
         settings.gateway_token = gw_token
     if getattr(args, "record", False):
         settings.record_trajectory = True
@@ -695,7 +719,7 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization for --provider local-omni")
     gw.add_argument("--compact", action="store_true", help="Force compact DSL output mode for --provider local-omni")
     gw.add_argument("--allowed-actions", help="Limit qwen-stream commands, e.g. Left,Right,Up,Down,Tab,Enter")
-    gw.add_argument("--image-max-pixels", type=int, default=None, help="Max vision encoder pixels (default 262144)")
+    gw.add_argument("--image-max-pixels", type=int, default=None, help="Max encoder pixels (262144, or 2359296 for Omni v4)")
     gw.add_argument(
         "--kv-mode",
         choices=["auto", "stateful", "prefix", "single", "stateless"],

@@ -114,6 +114,15 @@ def test_vision_frame_geometric_and_size_validation():
     assert pkt.frame_seq == 1
     assert pkt.screen_width == 1920 and pkt.screen_height == 1080
 
+    # An explicit HD transport keeps native geometry on a 4K screen.
+    img_4k = Image.new("RGB", (3840, 2160), color=(20, 30, 40))
+    msg_4k, _ = encode_frame_message(
+        img_4k, session_id="s_4k", frame_seq=1, max_width=1920, screen_size=(3840, 2160)
+    )
+    assert (msg_4k["width"], msg_4k["height"]) == (1920, 1080)
+    pkt_4k = validate_frame_message(msg_4k, expected_session_id="s_4k")
+    assert (pkt_4k.screen_width, pkt_4k.screen_height) == (3840, 2160)
+
     # Aspect ratio mismatch (> 1%) must raise invalid_frame.
     bad = dict(msg, height=900)
     with pytest.raises(ProtocolError) as exc:

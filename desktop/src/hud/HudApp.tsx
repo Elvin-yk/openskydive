@@ -778,6 +778,8 @@ export function HudApp() {
             setExpanded(true);
           } else if (item.kind === "done") {
             showBriefToast(item.text.slice(0, 64), 4200);
+          } else if (item.kind === "action" && item.ok === false) {
+            showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
             showBriefToast(`错误：${item.text.slice(0, 48)}`, 4500);
           }
@@ -955,10 +957,11 @@ export function HudApp() {
 
   const engineState = status?.state || "idle";
   const isGatewayMode = Boolean(status?.gateway_mode || settings?.gateway_url);
+  const useCodex = !isGatewayMode && settings?.provider === "codex";
   const needsApiSetup =
     connected &&
     settings !== null &&
-    !isGatewayMode &&
+    !isGatewayMode && !useCodex &&
     !settings.has_api_key &&
     !isLocalUrl(settings.base_url || settings.effective_base_url || "");
 
@@ -1006,12 +1009,13 @@ export function HudApp() {
               ? `执行中 · 第 ${status.step || 1} 步`
               : isGatewayMode
                 ? gatewayHostLabel
-                : settings?.effective_model || settings?.model || "就绪";
+                : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : "就绪");
   const statusText = [
     status?.active && stateLabel,
     shareHud && "共享可见",
     connected && status && surface,
     connected && status && planner,
+    useCodex && settings?.codex_fast && "已请求 Fast",
     !status?.active && stateLabel,
   ].filter(Boolean).join(" · ");
 
@@ -1169,7 +1173,7 @@ export function HudApp() {
 
           {dispatchError && <div className="notice-line error" role="alert">{dispatchError}</div>}
           {!showHistory && latestNotice && !dispatchError && (
-            <div className={`notice-line ${latestNotice.kind}`}>
+            <div className={`notice-line ${latestNotice.ok === false ? "error" : latestNotice.kind}`}>
               <span className="notice-text">{latestNotice.text}</span>
             </div>
           )}

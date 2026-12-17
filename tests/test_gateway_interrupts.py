@@ -120,6 +120,37 @@ def test_gateway_guidance_wakes_stalled_step_and_falls_back_to_request():
     asyncio.run(scenario())
 
 
+def test_gateway_takeover_after_progress_interrupts_a_stalled_turn():
+    async def scenario():
+        class Stalled(Provider):
+            async def stream_raw(self, ctx):
+                yield json.dumps({"message": "Waiting", "action": {"type": "noop"}})
+                await asyncio.Event().wait()
+
+        async with step_engine(Stalled(), takeover_guard=True) as (engine, client):
+            # Keep all observations and actions virtual, expose only cursor tracking.
+            engine.runtime.mode = "real"
+            engine.runtime.cursor_pos = lambda: (10, 10)
+            client.cancel_turn = AsyncMock(wraps=client.cancel_turn)
+            paused = asyncio.Event()
+
+            async def on_event(event):
+                if event["type"] == "message":
+                    engine.runtime.cursor_pos = lambda: (400, 400)
+                if event["type"] == "state" and event["data"].get("reason") == "mouse_takeover":
+                    paused.set()
+
+            engine.broadcaster = on_event
+            engine.start_task("Observe the window")
+            await asyncio.wait_for(paused.wait(), 4)
+            assert any(c.kwargs.get("reason") == "mouse_takeover" for c in client.cancel_turn.await_args_list)
+            await engine.stop()
+            assert engine.session.status == "stopped"
+            engine.runtime.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 def test_gateway_step_limit_applies_inside_batch():
     async def scenario():
         async with step_engine(Batch(), max_steps=1) as (engine, _):

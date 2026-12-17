@@ -76,7 +76,7 @@ class Turn:
     obs_seq: int = 0
     turn_id: str = ""
     sent_input: bool = False
-    window_id: WindowId | None = None
+    window_id: WindowId | int | None = None
     controls: ControlSnapshot | None = None
     editor_focus: EditorFocus | None = None
 

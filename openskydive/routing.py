@@ -66,7 +66,9 @@ def resolve_connection(settings: Settings, *, gateway: bool | None = None) -> Co
     voice = settings.voice_input
     problem = ""
     if voice == "auto":
-        if settings.stt_base_url:
+        if not use_gateway and settings.provider == "codex":
+            voice = "off"
+        elif settings.stt_base_url:
             voice = "whisper"
         elif use_gateway and settings.stt_api_key:
             problem = "An independent transcription key needs an explicit transcription URL in gateway mode."

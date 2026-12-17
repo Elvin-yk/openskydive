@@ -24,6 +24,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "OPENAI_API_KEY",
         "label": "OpenAI-compatible",
     },
+    "codex": {
+        "model": "",
+        "base_url": "",
+        "api_key_env": "",
+        "label": "Codex CLI (ChatGPT)",
+    },
     "anthropic": {
         "model": "claude-sonnet-4-5",
         "base_url": "https://api.anthropic.com",
@@ -75,7 +81,7 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
 }
 
 # Local model adapters are constructed on the gateway, never in the client.
-DIRECT_PROVIDERS = ("openai", "anthropic", "gemini", "deepseek", "mock")
+DIRECT_PROVIDERS = ("openai", "codex", "anthropic", "gemini", "deepseek", "mock")
 
 
 def direct_providers(*, virtual: bool = False) -> dict[str, dict[str, str]]:
@@ -206,6 +212,7 @@ class Settings:
     focus_guard: bool = True  # block typing/keys into OpenSkydive's own console window
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
+    codex_fast: bool = False  # Explicit opt-in to priority service.
     openai_json_format: str = "pixel"  # pixel, normalized (0..1000 JSON), or norm1000 (0..999 schema)
     openai_hd_points: bool = False  # larger current frame only for single-target, normalized markers
     voice_lang: str = ""
@@ -264,6 +271,8 @@ class Settings:
     def normalize(self) -> None:
         if not isinstance(self.provider, str) or self.provider not in PROVIDER_DEFAULTS:
             self.provider = "openai"
+        if self.provider == "codex":
+            self.base_url = self.api_key = self.api_key_env = ""
         if not isinstance(self.policy, str) or self.policy not in POLICIES:
             self.policy = "balanced"
         self.fps = max(1, min(30, _safe_int(self.fps or 4, 4)))
@@ -293,6 +302,7 @@ class Settings:
         self.temporal_context = _safe_bool(self.temporal_context)
         self.budget_tokens = max(0, _safe_int(self.budget_tokens or 0, 0))
         self.gateway_url = normalize_gateway_url(str(self.gateway_url or ""))
+        self.codex_fast = self.direct_codex and self.codex_fast is True
         self.gateway_token = str(self.gateway_token or "").strip()
         self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
         self.auto_overlay = _safe_bool(self.auto_overlay)
@@ -334,7 +344,13 @@ class Settings:
         return PROVIDER_DEFAULTS[self.provider]
 
     @property
+    def direct_codex(self) -> bool:
+        return self.provider == "codex" and not self.gateway_url
+
+    @property
     def effective_model(self) -> str:
+        if self.direct_codex and self.codex_fast:
+            return self.model.strip() or "gpt-6.3-astra"
         return (self.model or self.defaults["model"]).strip()
 
     @property
@@ -388,6 +404,8 @@ class Settings:
 
     @property
     def effective_stt_api_key(self) -> str:
+        if not self.effective_stt_base_url:
+            return ""
         if self.voice_input == "shared":
             return self.effective_api_key
         if self.voice_input in {"whisper", "stream"} or self.stt_api_key.strip():
@@ -452,7 +470,7 @@ class Settings:
         for key, value in patch.items():
             if key not in allowed or value is None:
                 continue
-            if key in {"windows_uia_actions", "openai_hd_points"}:
+            if key in {"windows_uia_actions", "openai_hd_points", "codex_fast"}:
                 value = value is True
             current = getattr(self, key)
             if isinstance(current, bool):
@@ -482,6 +500,8 @@ class Settings:
                     setattr(self, name, "")
 
         if self.provider != old_provider:
+            if self.direct_codex and "voice_input" not in supplied and self.voice_input not in {"whisper", "stream"}:
+                self.voice_input = "off"
             clear_unless_supplied("model", "base_url")
         if self.provider != old_provider or self.effective_base_url != old_url:
             clear_unless_supplied("api_key", "api_key_env")

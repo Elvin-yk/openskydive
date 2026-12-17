@@ -45,6 +45,9 @@ omni = [
   "bitsandbytes>=0.46; sys_platform != 'darwin'",
 ]
 
+# Compatibility with the upstream export command. Keep the original runtime extra available.
+local-omni = ["openskydive[omni]", "peft>=0.21", "librosa>=0.11"]
+
 [project.urls]
 Homepage = "https://github.com/wr-web/openskydive"
 Repository = "https://github.com/wr-web/openskydive"

@@ -27,7 +27,7 @@ from openskydive.gateway import (
     TurnRequest,
 )
 from openskydive.gateway.adapters import RealtimeProviderAdapter, StepProviderAdapter
-from openskydive.protocol import encode_frame_message, validate_frame_message
+from openskydive.protocol import action_norm1000_to_pixel, encode_frame_message, validate_frame_message
 from openskydive.providers.base import (
     PlanContext,
     Provider,
@@ -263,6 +263,57 @@ def test_local_omni_adapter_4k_frame_uses_encoded_frame_coordinates():
         actions = [ev.data["action"] for ev in events if ev.kind == "action"]
         assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 500
         assert captured["screen_size"] == (1280, 720)
+        await sess.close()
+
+    asyncio.run(scenario())
+
+
+def test_local_omni_1080p_working_frame_preserves_4k_geometry():
+    """1080P working frames + norm1000 stay resolution-independent on a 4K screen."""
+    adapter = LocalOmniAdapter(
+        compact=True, kv_mode="stateful", image_max_pixels=2_359_296, max_kv_tokens=8192,
+    )
+    width = adapter.capabilities().max_frame_width
+    assert width == 1920
+    assert adapter._runtime.image_max_pixels == 2359296
+    assert adapter._runtime.max_kv_tokens >= 8192
+
+    # 1080P and 16:10 desktop frames pass through without upscaling.
+    img_1080 = Image.new("RGB", (1920, 1080), (18, 24, 32))
+    msg_1080, _ = encode_frame_message(
+        img_1080, session_id="s_1080", frame_seq=1, max_width=width, screen_size=(1920, 1080)
+    )
+    assert (msg_1080["width"], msg_1080["height"]) == (1920, 1080)
+    img_1610 = Image.new("RGB", (1920, 1200), (18, 24, 32))
+    msg_1610, _ = encode_frame_message(
+        img_1610, session_id="s_1610", frame_seq=1, max_width=width, screen_size=(1920, 1200)
+    )
+    assert (msg_1610["width"], msg_1610["height"]) == (1920, 1200)
+
+    async def scenario():
+        img = Image.new("RGB", (3840, 2160), (18, 24, 32))
+        msg, _ = encode_frame_message(
+            img, session_id="s_omni1080", frame_seq=1, max_width=width, screen_size=(3840, 2160)
+        )
+        assert (msg["width"], msg["height"]) == (1920, 1080)
+        assert (msg["screen_width"], msg["screen_height"]) == (3840, 2160)
+        frame = validate_frame_message(msg, expected_session_id="s_omni1080")
+        captured = {}
+
+        def fake_generate(**kwargs):
+            captured.update(kwargs)
+            return ("click 960 540 Save button", 100, 8, 120.0)
+
+        adapter._runtime.generate = fake_generate  # type: ignore[method-assign]
+        sess = await adapter.open(SessionConfig(session_id="s_omni1080", mode="realtime", task="Click Save"))
+        await sess.push_frame(frame)
+        req = TurnRequest(session_id="s_omni1080", turn_id="t_1080", obs_seq=1, step=1, frame=frame)
+        events = [ev async for ev in sess.infer(req)]
+        actions = [ev.data["action"] for ev in events if ev.kind == "action"]
+        assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 500
+        assert captured["screen_size"] == (1920, 1080)
+        native = action_norm1000_to_pixel(actions[0], 3840, 2160)
+        assert abs(native.x - 1920) <= 2 and abs(native.y - 1080) <= 2
         await sess.close()
 
     asyncio.run(scenario())

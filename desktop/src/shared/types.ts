@@ -122,6 +122,7 @@ export interface ClientSettings {
   base_url: string;
   effective_base_url: string;
   has_api_key: boolean;
+  codex_fast?: boolean;
   openai_tool_calling?: boolean;
   openai_json_format?: "pixel" | "normalized" | "norm1000";
   openai_hd_points?: boolean;

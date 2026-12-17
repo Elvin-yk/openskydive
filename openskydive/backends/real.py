@@ -748,6 +748,11 @@ class RealRuntime(Runtime):
             return None
         return seq if hook.active and hook.seq == seq else None
 
+    def foreground_window_id(self) -> int | None:
+        if IS_WIN:
+            return int(_user32.GetForegroundWindow() or 0)
+        return None
+
     def foreground_window_title(self) -> str:
         if IS_WIN:
             try:

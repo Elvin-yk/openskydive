@@ -332,6 +332,137 @@ def test_mouse_takeover_pauses_and_stop_cleans_up():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("movement", ["stalled", "stalled_buffer", "same_chunk", "safety", "buffered", "agent_only"])
+def test_mouse_takeover_between_steps_discards_stale_key(movement):
+    class Desktop(VirtualRuntime):
+        mode = "real"
+        pos = (0, 0)
+
+        def cursor_pos(self):
+            return self.pos
+
+        async def execute(self, action, **kwargs):
+            if action.type == "move":
+                self.pos = (action.x, action.y)
+            return await super().execute(action, **kwargs)
+
+    async def scenario():
+        runtime = Desktop()
+        resumed = asyncio.Event()
+        cleaned = asyncio.Event()
+
+        class TwoSteps(Provider):
+            async def stream_raw(self, ctx):
+                if not ctx.history:
+                    # A stale second action in the same chunk is never dispatched.
+                    yield '{"actions":[{"type":"move","x":120,"y":120},{"type":"key","keys":"left"}]}'
+                    return
+                if resumed.is_set() or len(ctx.history) > 1:
+                    if movement.startswith("stalled"):
+                        assert cleaned.is_set()
+                    yield '{"type":"done","text":"Fresh screen"}'
+                    return
+                if movement.startswith("stalled"):
+                    yield '{"type":"key",'
+                    await asyncio.sleep(0)
+                    runtime.pos = (400, 400)
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        # The next request must wait even if Resume arrives during cleanup.
+                        await asyncio.wait_for(resumed.wait(), 2)
+                        cleaned.set()
+                yield '{"type":"key","keys":"left"}'
+
+        settings = Settings(provider="mock", stream_actions=movement not in {"buffered", "stalled_buffer"},
+                            step_delay_ms=0, ui_settle=False, takeover_guard=True)
+        engine, _, store, events, control = make_engine(settings=settings, runtime=runtime, provider=TwoSteps())
+
+        async def on_event(event):
+            data = event["data"]
+            if event["type"] == "action" and data["action"]["type"] == "move":
+                if movement in {"same_chunk", "buffered"}:
+                    runtime.pos = (400, 400)
+            if event["type"] == "safety" and data["step"] == 2 and movement == "safety":
+                runtime.pos = (400, 400)
+            if event["type"] == "state" and data.get("reason") == "mouse_takeover":
+                await engine.resume()
+            if event["type"] == "state" and data.get("reason") == "user_resumed":
+                resumed.set()
+
+        control["on_event"] = on_event
+        try:
+            result = await asyncio.wait_for(engine.run_task("Follow the pointer"), 4)
+            assert result["status"] == "done"
+            paused = [e for e in events if e["type"] == "state" and e["data"].get("reason") == "mouse_takeover"]
+            assert len(paused) == (0 if movement == "agent_only" else 1)
+            observations = [e for e in events if e["type"] == "observation"]
+            assert len(observations) == (2 if movement in {"same_chunk", "buffered"} else 3)
+            keys = [e for e in events if e["type"] == "action" and e["data"]["action"]["type"] == "key"]
+            assert len(keys) == (1 if movement == "agent_only" else 0)
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("move_after_approval", [False, True])
+def test_approval_click_is_not_takeover_but_subsequent_motion_is(move_after_approval):
+    class Keys(Provider):
+        async def stream_raw(self, ctx):
+            if len(ctx.history) < 2:
+                yield json.dumps({"type": "key", "keys": ("down", "left")[len(ctx.history)]})
+            else:
+                yield '{"type":"done"}'
+
+    class Desktop(VirtualRuntime):
+        mode = "real"
+        sequence = 1
+
+        def cursor_pos(self):
+            return (100, 100)
+
+        def physical_mouse_seq(self):
+            return self.sequence
+
+        def pointer_press_count(self):
+            return self.sequence
+
+        def approval_click_seq(self, before):
+            return self.sequence if self.sequence == before + 1 else None
+
+    async def scenario():
+        settings = Settings(provider="mock", policy="strict", step_delay_ms=0, ui_settle=False)
+        engine, runtime, store, events, control = make_engine(
+            settings=settings, runtime=Desktop(), provider=Keys(),
+        )
+
+        async def on_event(event):
+            if event["type"] == "confirm_request":
+                runtime.sequence += 1  # physical click on the approval button
+                assert engine.resolve_confirmation(True, event["data"]["request_id"], hud_click=True)
+                if runtime.sequence == 3 and move_after_approval:
+                    runtime.sequence += 1
+            if event["type"] == "state" and event["data"]["state"] == "paused":
+                await engine.stop()
+
+        control["on_event"] = on_event
+        try:
+            result = await asyncio.wait_for(engine.run_task("Use the arrow keys"), 4)
+            assert [e["data"]["category"] for e in events if e["type"] == "confirm_request"] == ["strict", "strict"]
+            assert [e["data"]["action"]["keys"] for e in events
+                    if e["type"] == "action" and e["data"]["action"]["type"] == "key"] == (
+                        ["down"] if move_after_approval else ["down", "left"]
+                    )
+            assert result["status"] == ("stopped" if move_after_approval else "done")
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("interrupt_at", ["safety", "confirm_result"])
 def test_stop_before_dispatch_prevents_input(streaming, interrupt_at):

@@ -214,7 +214,7 @@
           </label>
           <div class="field span-2" id="gateway-status" data-route="gateway" role="status"></div>
           <label class="field" data-route="direct">
-            <span>API protocol</span>
+            <span>Direct provider</span>
             <select id="set-provider"></select>
           </label>
           <label class="field" data-route="openai">
@@ -230,7 +230,11 @@
               <input type="checkbox" id="set-hd-points">
               <span>HD single markers on real desktops. Images up to 1920 pixels wide may cost more.</span>
             </label>
-          <label class="field" data-route="model">
+          <label class="toggle" data-route="codex">
+            <input type="checkbox" id="set-codex-fast">
+            <span>Request Fast priority service. This can increase usage.</span>
+          </label>
+          <label class="field" data-route="modelId">
             <span>Vision model ID</span>
             <input id="set-model" type="text" list="model-list" placeholder="provider default" autocomplete="off">
             <datalist id="model-list"></datalist>
@@ -290,7 +294,7 @@
               <option value="guide">Guide (read-only annotations)</option>
             </select>
           </label>
-          <label class="field">
+          <label class="field" data-route="monitor">
             <span>Reasoning monitor (tier 2)</span>
             <select id="set-monitor">
               <option value="auto">Auto — escalate flagged actions</option>
@@ -314,7 +318,7 @@
             <span>Max steps</span>
             <input id="set-max-steps" type="number" min="1" max="200" step="1">
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tiers">
             <span>Latency tier mode</span>
             <select id="set-tier-mode">
               <option value="auto">Auto — L1 gate + L2 local + L3 escalate</option>
@@ -323,20 +327,20 @@
               <option value="L3">L3 — external large model only</option>
             </select>
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tiers">
             <span>L2 latency budget (ms)</span>
             <input id="set-tier-budget" type="number" min="50" max="60000" step="50">
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tiers">
             <span>L2 base URL (local OpenAI-compatible)</span>
             <small id="l2-duplicate" hidden>Auto skips the saved duplicate L2 endpoint and model without a separate key.</small>
             <input id="set-l2-url" type="text" placeholder="http://127.0.0.1:8000/v1">
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tiers">
             <span>L2 model</span>
             <input id="set-l2-model" type="text" placeholder="local-omni">
           </label>
-          <label class="field" data-route="direct">
+          <label class="field" data-route="tiers">
             <span>L2 action format</span>
             <select id="set-l2-format">
               <option value="compact">Compact DSL (fastest)</option>

@@ -67,6 +67,25 @@ const saved = {
   policy: "strict", voice_input: "whisper", connection_revision: 7, vision_only: true,
 };
 
+test("Codex saves only a model override, priority and an explicit speech route", () => {
+  const prior = { ...saved, provider: "codex", codex_fast: true, model: "", effective_model: "gpt-6.3-astra",
+    voice_input: "auto", l2_base_url: "http://localhost:8888/v1" };
+  const draft = { ...connectionDraft(prior), apiKey: "unused", sttKey: "unused" };
+  const patch = settingsPatch(draft, prior);
+  assert.equal(patch.model, "");
+  assert.equal(patch.codex_fast, true);
+  for (const field of ["base_url", "api_key", "tier_mode", "monitor", "stt_api_key", "openai_tool_calling"]) {
+    assert.equal(field in patch, false, field);
+  }
+  assert.equal(voiceRoute(patch), "off");
+  const reloaded = connectionDraft({ ...prior, ...patch });
+  assert.equal(reloaded.model, "");
+  assert.equal(reloaded.codexFast, true);
+  assert.equal(settingsPatch({ ...reloaded, codexFast: false }, prior).codex_fast, false);
+  assert.equal("codex_fast" in settingsPatch(changeProfile(draft, "step"), prior), false);
+  assert.equal(settingsPatch({ ...draft, voice: "whisper", sttKey: "speech" }, prior).stt_api_key, "speech");
+});
+
 test("switching recipes keeps drafts separate and never submits inactive credentials", () => {
   const direct = { ...connectionDraft(saved), apiKey: "direct-key", sttKey: "stt-key" };
   const step = { ...changeProfile(direct, "step"), gateway: { url: "ws://localhost:8701", token: "step-key" } };

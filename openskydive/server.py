@@ -443,6 +443,8 @@ def create_app(
             return web.json_response({"error": "Settings changed. Reopen settings before saving."}, status=409)
         if "provider" in patch and str(patch["provider"]) not in choices:
             return web.json_response({"error": "Choose a supported direct provider or use a gateway."}, status=400)
+        if "codex_fast" in patch and not isinstance(patch["codex_fast"], bool):
+            return web.json_response({"error": "Codex Fast requires a boolean."}, status=400)
         if "windows_uia_actions" in patch and not isinstance(patch["windows_uia_actions"], bool):
             return web.json_response({"error": "Windows control activation requires a boolean."}, status=400)
         for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
@@ -490,10 +492,13 @@ def create_app(
             if media_owner:
                 await stop_input("connection_changed")
             engine.discard_pending_audio()
+        was_codex = settings.direct_codex
         settings.update(patch)
         if changed:
             for stream in tuple(speech_streams):
                 await stream.close(message=b"connection changed")
+        if was_codex != settings.direct_codex:
+            await engine.prepare_codex()
         data = public_settings()
         await hub.publish({"type": "settings", "data": data})
         await hub.publish(
@@ -574,6 +579,11 @@ def create_app(
         assert body is not None
         default = settings.provider if settings.provider in choices and not engine.using_gateway else "openai"
         name = str(body.get("provider") or ("openai" if default == "mock" else default))
+        if name == "codex":
+            return web.json_response(
+                {"ok": False, "error": "Codex CLI uses its own login and has no HTTP model list.", "models": []},
+                status=400,
+            )
         if name not in choices or name == "mock":
             return web.json_response({"ok": False, "error": "Unknown API protocol.", "models": []}, status=400)
         # Test the proposed destination, not a saved key on an arbitrary URL.
@@ -665,6 +675,11 @@ def create_app(
 
         revision, generation = connection_revision, voice_generation
         route = resolve_connection(settings, gateway=engine.using_gateway)
+        if settings.direct_codex and route.voice != "whisper":
+            return web.json_response(
+                {"ok": False, "error": "Codex CLI has no audio upload. Select independent file transcription."},
+                status=400,
+            )
         if route.continuous or route.voice not in {"gateway", "whisper", "shared"}:
             return web.json_response({"ok": False, "error": route.problem or "Transcription is disabled."}, status=409)
 
@@ -1177,6 +1192,8 @@ def create_app(
                     logger.debug("frame publish failed", exc_info=True)
 
     async def on_startup(app: web.Application) -> None:
+        if settings.direct_codex:
+            await engine.prepare_codex()
         ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
         if runtime.mode == "real":
             loop = asyncio.get_running_loop()
@@ -1337,7 +1354,8 @@ def create_app(
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ws/audio", ws_audio_handler)
     if embed_gateway:
-        gw_registry = build_default_registry(settings)
+        # A later client connection change must not change the embedded service.
+        gw_registry = build_default_registry(replace(settings))
         mount_gateway(app, GatewayServer(gw_registry, auth_tokens=gateway_auth_tokens))
     if WEB_DIR.exists():
         app.router.add_static("/static", str(WEB_DIR), name="static")

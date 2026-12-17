@@ -61,6 +61,12 @@ Choose the model, engine, hosting location, speech recognizer, input protocol, a
 4. For an explicit single-target annotation, display one marker or ask for clarification. Empty completion is an error. Location questions can still receive text answers. For selection-only tasks, block recognized deletion and external-send risks. After dispatching a recognized single text entry, allow only review, clarification, or termination. See [safety limits](SAFETY.md).
 5. Keep overall `verification=unknown` separate from the local `text_verification` result for a single Windows insertion. The test process can check final state independently. General application verification, automatic handoff and cross-platform control readback remain open.
 
+### Direct response boundaries
+
+The HTTP tool adapter buffers a bounded function call until the response completes. The [Codex CLI adapter](ROUTES.md#direct-codex-cli-experimental) uses the same validator for its final structured message and waits for a successful turn. Both require one action. Extra calls, duplicate fields and malformed suffixes fail before input. Only the client can supply an execution receipt. A new turn uses the actual receipt or identifies its absence.
+
+A direct Codex task owns an ephemeral thread in a reusable process. Changes to instructions, corrections or allowed actions start a new thread. Interruption cancels the producer once and waits for cleanup before reuse. A broken startup exchange retires the process. The CLI receives no desktop tools or approval authority. The controller rechecks the original foreground identity before dispatch, including when the backend only exposes an opaque handle.
+
 ### Long turns and literal directions
 
 The local Omni decoder releases a Compact line only at a line break or a model stop. A token limit can split a coordinate or an entry. An unfinished tail, an invalid reply or a failed conversion stops the turn with a non-retryable `invalid_action`. Previously delivered actions may have taken effect. Check the result before retrying. The adapter never returns the malformed text in this diagnostic.
@@ -111,6 +117,8 @@ The Qwen2.5-Omni audio tower uses noncausal attention within windows. [Prefix mo
 Unknown layouts and stateful mode recompute the full growing utterance. Identical PCM can reuse speech embeddings after the image changes. Identical images can reuse visual KV after speech changes. Discard obsolete work by generation. With verified Thinker inputs, the media prefix can go directly into the language layers once all placeholders are filled. It updates KV without projecting unused vocabulary scores. The optional wide decoder can replay one token at a time in a private CUDA scratch buffer of 2048 positions, or 4096 for a 1080p budget. It verifies three steps against eager decoding at startup. Its contents are cleared after use. Long contexts and unsupported devices use eager execution with the same weights.
 
 `media.progress` reports completed prefill, vision and binding work separately from action events. For growing audio it distinguishes `encoder_tokens_reused` from `decoder_tokens_reused`. Exact PCM or full-prefix hits have separate flags. It never authorizes input. The [evaluation protocol](EVALUATION.md) separates media receipt, model usage, preview, dispatch and verified effect. Mid-speech proposal generation, arbitrary references to older frames, causal audio KV extension and simultaneous speech synthesis remain open research. No model output, partial transcript or silence can grant approval.
+
+A [fully merged v4 model](V4_LOCAL.md) reads one current frame plus text history. The gateway can advertise a 1920-pixel working width. Only an eligible local continuous client uses that higher limit by default. Other gateway clients retain their 1280-pixel transport limit. The encoder budget and KV capacity do not change the wire coordinate system. The legacy realtime adapter reuses only a successful push of the same observation.
 
 ## 4. Planning and handoff
 

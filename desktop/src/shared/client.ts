@@ -511,10 +511,19 @@ export class DaemonClient {
 
     if (etype === "action") {
       this.handlers.onStatusPatch({ step: Number(data.step || 0) });
+      const description = String(data.describe || "action");
+      const action = data.action as { type?: string } | undefined;
+      const text = data.focus_blocked
+        ? `焦点不符，未执行 ${description}`
+        : data.ok === false
+          ? `未完成 ${description} · ${data.detail || "操作失败"}`
+          : action?.type === "key" && data.ok
+            ? `按键已发送 · ${description}`
+            : description;
       this.handlers.onTimeline({
         id: `a-${now}-${Math.random()}`,
         kind: "action",
-        text: String(data.describe || "action"),
+        text,
         detail: String(data.detail || ""),
         ok: Boolean(data.ok),
         ts: now,

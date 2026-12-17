@@ -19,6 +19,7 @@ import re
 import sys
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from .actions import Action, ParsedPlan
 
@@ -195,6 +196,41 @@ _OPEN_EN_RE = re.compile(r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.-]+)(?:
 _OPEN_ZH_RE = re.compile(
     r"^(?:打开|启动|点开|切换到|切到)\s*(?:(?:任务栏|桌面)(?:里|上|中)?(?:的)?)?\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40})$"
 )
+_OPEN_SITE_RE = re.compile(
+    r"^(?:(?:open|launch|visit|go\s+to)\s+|(?:打开|访问|进入|去)\s*(?:一下\s*)?)(\S+)$", re.I,
+)
+_HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.I)
+
+
+def _website_target(command: str) -> str | None:
+    """Accept a single explicit web target without rewriting paths, queries or fragments."""
+    match = _OPEN_SITE_RE.fullmatch(_PREFIX_STRIP_RE.sub("", command).strip())
+    if not match:
+        return None
+    raw = match[1].rstrip("。！？")
+    if len(raw) > 490 or re.search(r"""[\x00-\x20\x7f\\<>"'，；]""", raw):
+        return None
+    explicit = raw.lower().startswith(("https://", "http://"))
+    if not explicit:
+        raw = raw.removesuffix("网站").removesuffix("网页").rstrip(".")
+    url = raw if explicit else "https://" + raw
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if not host or "@" in parts.netloc or parts.netloc.endswith(":") or parts.port == 0:
+            return None
+    except ValueError:
+        return None
+    if not _HOST_RE.fullmatch(host):
+        return url if explicit and host in {"localhost", "127.0.0.1", "::1"} else None
+    # An unqualified filename or application should not trigger web navigation.
+    if not explicit and host.rsplit(".", 1)[1] not in {
+        "com", "org", "net", "io", "dev", "ai", "co", "edu", "gov", "cn", "uk", "me", "app",
+    }:
+        return None
+    return url
+
+
 _PRESS_KEY_RE = re.compile(
     r"^press\s+((?:(?:primary|cmd|ctrl|control|alt|option|shift|win|meta)\s*\+\s*){0,4}"
     r"(?:[a-z0-9,./=-]|space|enter|return|tab|esc|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f[1-9]|f1[0-2]))$",
@@ -207,7 +243,7 @@ _ARROW_ZH_DIRECT_RE = re.compile(
     r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:键)?$"
 )
 _ARROW_ZH_EMBEDDED_RE = re.compile(
-    r"(?:(?:方向键|按|敲|滑|移|往|向)\s*([上下左右]{2,12})"
+    r"(?:(?:方向键|按|敲|滑|移|往|向)\s*([上下左右]{1,12})"
     r"|(?:[，,、\s]|来个|继续|一直)([上下左右]{2,12}))(?:键)?$"
 )
 _ARROW_EN_SEQ_RE = re.compile(
@@ -517,6 +553,11 @@ class LocalCommandRouter:
                 clause_seq = m_arr_emb.group(2)
                 # In Chinese, an unqualified left-right pair can also mean "approximately".
                 matched_seq = explicit_seq or (clause_seq if clause_seq and clause_seq != "左右" else "")
+                # A single direction inside a sentence needs an explicit key instruction.
+                if len(matched_seq) == 1 and not re.search(
+                    r"(?:^|[，,。\s]|我说|请|继续)(?:按|敲)?方向键\s*[上下左右]键?$", phrase,
+                ):
+                    return None
                 if matched_seq:
                     arrow_keys = [_ARROW_ZH_MAP[ch] for ch in matched_seq]
             else:
@@ -550,6 +591,16 @@ class LocalCommandRouter:
 
         # 6) Direct app / folder launch (real desktop only — virtual demo uses its own mock apps).
         if runtime_mode == "real":
+            site_url = _website_target(stripped)
+            if site_url:
+                return [
+                    ParsedPlan(
+                        thought="L0 explicit web address",
+                        message="",
+                        action=Action(type="open_app", text=site_url),
+                    ),
+                    ParsedPlan(action=Action(type="done", text="Sent the link to the default browser.")),
+                ]
             target_key = None
             m_open_en = _OPEN_EN_RE.match(low)
             if m_open_en:

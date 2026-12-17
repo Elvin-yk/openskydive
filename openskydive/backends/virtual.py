@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -53,6 +54,13 @@ DANGER = (244, 63, 94)
 AMBER = (251, 191, 36)
 
 _FONT_PATHS = {
+    "han": [
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simsun.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    ],
     "regular": [
         "C:/Windows/Fonts/segoeui.ttf",
         "C:/Windows/Fonts/arial.ttf",
@@ -84,10 +92,20 @@ def font(size: int, weight: str = "regular") -> ImageFont.FreeTypeFont | ImageFo
             return ImageFont.truetype(path, size=size)
         except OSError:
             continue
+    if weight == "han":
+        return font(size)
     try:
         return ImageFont.load_default(size=size)
     except TypeError:  # very old Pillow
         return ImageFont.load_default()
+
+
+def _text_font(text: str, size: int, weight: str = "regular"):
+    # Pillow does not perform OS font fallback. Pick the face before measuring
+    # or wrapping so different Chinese inputs are distinguishable in screenshots.
+    if re.search(r"[\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff01-\uff60]", text):
+        weight = "han"
+    return font(size, weight)
 
 
 def wrap_text(draw: ImageDraw.ImageDraw, text: str, fnt, max_width: float) -> list[str]:
@@ -579,7 +597,7 @@ class VirtualDesktop:
         d.text((ex, WIN_Y + 66), "Skydive notes", font=font(26, "bold"), fill=TEXT)
         d.text((ex, WIN_Y + 104), "Today · OpenSkydive demo", font=font(12), fill=DIM)
         d.line((sx1 + 24, WIN_Y + 128, WIN_R - 24, WIN_Y + 128), fill=BORDER, width=1)
-        body_f = font(17)
+        body_f = _text_font(self.notes_text, 17)
         max_w = WIN_R - 24 - ex
         lines = wrap_text(d, self.notes_text, body_f, max_w) if self.notes_text else []
         y = WIN_Y + 148
@@ -617,7 +635,8 @@ class VirtualDesktop:
             ix0, iy0 = rect[0] + 14, rect[1] + 10
             d.rounded_rectangle((ix0, iy0, ix0 + 26, iy0 + 28), radius=6, fill=(59, 130, 246))
             d.text((ix0 + 13, iy0 + 14), "F", font=font(13, "bold"), fill=(15, 23, 42), anchor="mm")
-            d.text((ix0 + 40, rect[1] + 24), name, font=font(15, "bold" if sel else "regular"), fill=TEXT, anchor="lm")
+            name_font = _text_font(name, 15, "bold" if sel else "regular")
+            d.text((ix0 + 40, rect[1] + 24), name, font=name_font, fill=TEXT, anchor="lm")
             d.text((WIN_R - 36, rect[1] + 24), sizes.get(name, "1 KB"), font=font(13), fill=MUTED, anchor="rm")
 
     def _draw_messages(self, d: ImageDraw.ImageDraw) -> None:
@@ -640,6 +659,7 @@ class VirtualDesktop:
         y += bh + 20
         # outgoing bubbles
         for text in self.messages[-5:]:
+            msg_f = _text_font(text, 15)
             lines = wrap_text(d, text, msg_f, 400)
             bw = max(int(d.textlength(l, font=msg_f)) for l in lines) + 28
             bh = len(lines) * 22 + 20
@@ -656,7 +676,7 @@ class VirtualDesktop:
         comp = self.compose_rect()
         focused = self.focus == "messages:compose"
         d.rounded_rectangle(comp, radius=12, fill=INK, outline=ACCENT if focused else BORDER, width=2 if focused else 1)
-        draft_f = font(15)
+        draft_f = _text_font(self.draft, 15)
         if self.draft:
             shown = self.draft.replace("\n", " ")
             shown = truncate(d, shown, draft_f, comp[2] - comp[0] - 28)
@@ -812,7 +832,7 @@ class VirtualDesktop:
                     hy = ey + 26 * math.sin(ang + delta)
                     d.line((ex, ey, hx, hy), fill=color, width=lw)
             if label:
-                lf = font(16, "bold")
+                lf = _text_font(label, 16, "bold")
                 lx = x
                 ly = y - 96 if shape == "circle" else y - 34
                 tw = d.textlength(label, font=lf)

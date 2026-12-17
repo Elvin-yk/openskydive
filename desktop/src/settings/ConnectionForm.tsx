@@ -63,7 +63,8 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
     update({
       provider, apiKey: "",
       baseUrl: endpoint?.url || prior?.effective_base_url || spec?.base_url || "",
-      model: endpoint?.model || prior?.effective_model || spec?.model || "",
+      model: provider === "codex" ? prior?.model || "" : endpoint?.model || prior?.effective_model || spec?.model || "",
+      codexFast: provider === "codex" && prior?.codex_fast === true,
       voice: !supportsSharedStt(provider) && d.voice === "shared" ? "off" : d.voice,
       tier: prior && !endpoint ? prior.tier_mode || "auto" : "L3",
     });
@@ -79,7 +80,16 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
         </select>
       </label>
       {!d.provider ? <p>网关模式隐藏了上次的直连地址。选择接口协议即可在这里重新配置。</p>
-        : d.provider === "mock" ? <p>仅在虚拟桌面运行脚本演示，无需密钥。</p> : <>
+        : d.provider === "codex" ? <>
+          <p>实验功能。使用本机 Codex CLI 的登录账号，截图和指令会发往 OpenAI。可用 codex login status 检查登录状态。</p>
+          <label className="field">
+            模型 ID（可选）
+            <input value={d.model} spellCheck={false} onChange={e => update({ model: e.target.value })}
+              placeholder={d.codexFast ? "gpt-6.3-astra" : "使用 Codex 默认模型"} />
+          </label>
+          <Toggle label="请求 Fast 优先服务" checked={d.codexFast} change={codexFast => update({ codexFast })} />
+          <p>Fast 可能增加用量。账号或模型不支持时会停止请求。语音需单独选择转写服务。</p>
+        </> : d.provider === "mock" ? <p>仅在虚拟桌面运行脚本演示，无需密钥。</p> : <>
           {d.provider === "openai" && <div className="shortcuts">
             {endpoints.map(item => <button key={item.name} type="button" onClick={() => select("openai", item)}>
               {item.name}
@@ -216,9 +226,10 @@ export function VoiceFields({ draft: d, saved, update }: Editor) {
 export function Destinations({ draft: d, saved }: Editor) {
   const voice = draftVoice(d, saved);
   const gw = activeGateway(d);
+  const codex = d.profile === null && d.provider === "codex";
   const target = d.profile !== null ? (gw.url.trim() || "待填写网关地址")
-    : d.provider === "mock" ? "虚拟脚本" : d.baseUrl.trim() || "上次直连配置";
-  const local = d.profile === null && d.provider !== "mock" && d.tier !== "L3" && saved.l2_base_url;
+    : codex ? "Codex CLI → OpenAI" : d.provider === "mock" ? "虚拟脚本" : d.baseUrl.trim() || "上次直连配置";
+  const local = !codex && d.profile === null && d.provider !== "mock" && d.tier !== "L3" && saved.l2_base_url;
   const monitor = d.profile === null ? (d.provider === "mock" ? "" : target) : saved.gateway_monitor_origin;
   const audioTarget = voice === "off" ? "已关闭" : voice === "whisper" || voice === "stream" ? d.sttUrl.trim() || "待填写转写地址"
     : voice === "shared" ? "同一视觉 API" : voice === "clip" ? "整段录音 → 网关" : voice === "native" ? "原始音频 → 网关"
@@ -229,7 +240,7 @@ export function Destinations({ draft: d, saved }: Editor) {
       <dl>
         <dt>截图与指令</dt><dd>{local ? d.tier === "L1" ? local : local + " 或 " + target : target}</dd>
         <dt>麦克风</dt><dd>{audioTarget}</dd>
-        {saved.grounder_base_url && saved.grounder_model && <>
+        {!codex && saved.grounder_base_url && saved.grounder_model && <>
           <dt>定位截图</dt><dd>{saved.grounder_base_url}</dd>
         </>}
         {d.monitor && monitor && (d.profile !== null || local) && <>

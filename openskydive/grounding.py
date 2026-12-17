@@ -22,6 +22,8 @@ import asyncio
 import base64
 import io
 import logging
+import math
+import os
 import re
 from dataclasses import dataclass, replace
 from typing import Any
@@ -62,8 +64,14 @@ def normalize_target_name(raw: str) -> str:
     return text.strip()
 
 
+_QUOTED_LABEL = re.compile(
+    r'''"[^"\r\n]{1,120}"|“[^”\r\n]{1,120}”|「[^」\r\n]{1,120}」|『[^』\r\n]{1,120}』'''
+    r"""|‘[^’\r\n]{1,120}’|(?<![A-Za-z0-9])'[^'\r\n]{1,120}'(?![A-Za-z0-9])"""
+)
+
+
 def _single_click_target(task: str) -> str:
-    """Accept only a short, explicit click request as a missing target label."""
+    """Extract one named target from a short, unconditional click request."""
     match = re.fullmatch(
         r"(?:(?:please\s+)?click\s+(?:on\s+)?|(?:请)?(?:点击|单击|点一下)\s*)(.{1,192}?)\s*[.。]?",
         task.strip(), re.IGNORECASE,
@@ -71,15 +79,25 @@ def _single_click_target(task: str) -> str:
     if not match:
         return ""
     target = match[1].strip()
+    # Quoted menu names can contain punctuation or words such as "type".
+    # Check the surrounding instruction independently for conflicting clauses.
+    quotes = list(_QUOTED_LABEL.finditer(target))
+    if len(quotes) > 1:
+        return ""
+    instruction = _QUOTED_LABEL.sub(" target ", target)
+    if re.search(r"""["“”「」『』‘’]|(?<![A-Za-z])'""", instruction):
+        return ""
     if re.search(
         r"[\r\n,，;；。!?！？&|<>]|\.\s|\b(?:and|or|then|before|after|when|if|unless|until|except|"
         r"instead|without|don't|not|twice|click|drag|press|type)\b|然后|并|接着|之后|接下来|如果|不要|"
         r"再|双击|右键|点击|单击|拖动|两次|或者|否则|\d+\s*(?:[x×]|\s)\s*\d+",
-        target, re.IGNORECASE,
+        instruction, re.IGNORECASE,
     ):
         return ""
+    if quotes:
+        target = quotes[0][0][1:-1].strip()
     name = normalize_target_name(target)
-    if name in _GENERIC_LABELS or name in {"here", "there", "it", "这里", "那里", "按钮", "图标", "它"}:
+    if not name or name in _GENERIC_LABELS or name in {"here", "there", "it", "这里", "那里", "按钮", "图标", "它"}:
         return ""
     return "" if name.isdigit() else target
 
@@ -305,6 +323,23 @@ def _grounding_prompt(target: str) -> str:
     )
 
 
+def _default_timeout_s(base_url: str) -> float:
+    if base_url != "local://holo":
+        return 8.0
+    # The first request also loads the 4B base and merges its LoRA on CPU.
+    default = 90.0 if os.getenv("OPENSKYDIVE_HOLO_ADAPTER", "").strip() else 8.0
+    value = os.getenv("OPENSKYDIVE_HOLO_TIMEOUT_S", "").strip()
+    if value:
+        try:
+            seconds = float(value)
+            if math.isfinite(seconds) and seconds > 0:
+                return seconds
+        except ValueError:
+            pass
+        logger.warning("Invalid OPENSKYDIVE_HOLO_TIMEOUT_S, using %gs", default)
+    return default
+
+
 class GroundingRefiner:
     """Precision coordinate refiner combining local anchors and an optional visual grounder."""
 
@@ -318,7 +353,8 @@ class GroundingRefiner:
         zoom_crop: bool = True,
         offload_embeddings: bool = False,
         prefill_graph: bool = False,
-        timeout_s: float = 8.0,
+        holo_max_pixels: int | None = None,
+        timeout_s: float | None = None,
     ) -> None:
         self.anchor_enabled = bool(anchor_enabled)
         self.base_url = (base_url or "").strip().rstrip("/")
@@ -327,6 +363,12 @@ class GroundingRefiner:
         self.zoom_crop = bool(zoom_crop)
         self.offload_embeddings = bool(offload_embeddings)
         self.prefill_graph = bool(prefill_graph)
+        if holo_max_pixels is None:
+            value = os.getenv("OPENSKYDIVE_HOLO_MAX_PIXELS") if self.base_url == "local://holo" else None
+            holo_max_pixels = int(value or 1_048_576)
+        self.holo_max_pixels = max(65536, int(holo_max_pixels))
+        if timeout_s is None:
+            timeout_s = _default_timeout_s(self.base_url)
         self.timeout_s = max(1.0, float(timeout_s))
         self._session: aiohttp.ClientSession | None = None
         self._holo: Any = None
@@ -366,9 +408,14 @@ class GroundingRefiner:
             return RefinementResult(action=action)
         target = self._target_label_for(action)
         from_task = False
-        if not target and self.base_url == "local://holo" and action.type == "click" and first_click_task:
-            target = _single_click_target(first_click_task)
-            from_task = bool(target)
+        task_target = _single_click_target(first_click_task) if (
+            first_click_task and self.base_url == "local://holo" and action.type == "click"
+        ) else ""
+        if task_target:
+            # Explicit "click <target>" instructions are more reliable than a
+            # small policy's generated label, which can drift on cluttered real desktops.
+            target = task_target
+            from_task = True
         if not target:
             return RefinementResult(action=action)
 
@@ -473,11 +520,19 @@ class GroundingRefiner:
                     from .holo_grounding import HoloLocator
 
                     self._holo = HoloLocator(
-                        self.model, offload_embeddings=self.offload_embeddings, prefill_graph=self.prefill_graph,
+                        self.model, offload_embeddings=self.offload_embeddings,
+                        prefill_graph=self.prefill_graph, image_max_pixels=self.holo_max_pixels,
                     )
                 return await asyncio.wait_for(
                     asyncio.to_thread(self._holo.locate, img, target), timeout=self.timeout_s
                 )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Local Holo refinement timed out after %gs, keeping the original coordinates. "
+                    "Increase OPENSKYDIVE_HOLO_TIMEOUT_S to allow for model loading and inference.",
+                    self.timeout_s,
+                )
+                return None
             except Exception as exc:  # Local inference cannot fall through to the HTTP backend.
                 logger.warning("Local Holo refinement unavailable (%s)", type(exc).__name__)
                 return None

@@ -59,8 +59,10 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
             <input type="number" min="1" max="200" value={d.maxSteps} onChange={e => update({ maxSteps: e.target.value })} />
           </label>
           <Toggle label="流式解析完整动作" checked={d.stream} change={stream => update({ stream })} />
-          <Toggle label="允许额外的模型安全复核" checked={d.monitor} change={monitor => update({ monitor })} />
-          {d.monitor && <p>仅在配置了可用的复核模型时发送任务和动作摘要。本地规则始终生效。</p>}
+          {(d.profile !== null || d.provider !== "codex") && <>
+            <Toggle label="允许额外的模型安全复核" checked={d.monitor} change={monitor => update({ monitor })} />
+            {d.monitor && <p>仅在配置了可用的复核模型时发送任务和动作摘要。本地规则始终生效。</p>}
+          </>}
           <Toggle label="保护前台窗口焦点" checked={d.focus} change={focus => update({ focus })} />
           {d.focus && <label className="field">
             额外保护窗口关键词
@@ -161,7 +163,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
   }
 
   async function probe() {
-    if (busy) return;
+    if (busy || (direct && draft.provider === "codex")) return;
     const gw = activeGateway(draft);
     if (!(direct ? draft.baseUrl : gw.url).trim()) {
       setTest({ ok: false, text: "请先填写服务地址。" });
@@ -265,7 +267,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
                   </label>
                   {legacy && <p>保留旧版传输行为。选择分步网关可切换到标准 A 路径。</p>}
                 </details>}
-                {(!direct || (draft.provider && draft.provider !== "mock")) && (
+                {(!direct || (draft.provider && !["mock", "codex"].includes(draft.provider))) && (
                   <div className="test">
                     <button type="button" className="btn" onClick={probe}>
                       {busy === "test" ? "检测中…" : direct ? "测试连接并获取模型" : "测试网关连接"}

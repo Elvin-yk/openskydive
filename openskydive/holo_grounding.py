@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -128,6 +129,17 @@ def _cache_argument(transformers_version: str, torch_version: str) -> str | None
     return {"5.17.0": "past_key_values", "5.24.1": "cache"}.get(transformers_version)
 
 
+def _merge_holo_adapter(model: Any, directory: Path) -> Any:
+    """Merge the local Holo 4B LoRA on CPU before capturing any CUDA graphs."""
+    from .gateway.lora import load_checked_lora, local_lora
+
+    weights = local_lora(str(directory))
+    if getattr(model, "is_quantized", False) or model.config.text_config.hidden_size != 2560:
+        raise ValueError("Holo 4B LoRA requires an unquantized Holo-3.1-4B base")
+    wrapped = load_checked_lora(model, str(directory), weights, expected_base="Hcompany/Holo-3.1-4B")
+    return wrapped.merge_and_unload(safe_merge=True)
+
+
 class _Graph:
     """Replay a single language token on the GPU, resetting all state per image."""
 
@@ -234,14 +246,19 @@ class _Graph:
 
 
 class HoloLocator:
-    """Load one local safetensors checkpoint on demand. Each request yields at most one point."""
+    """Load local weights on demand. Pass adapter_dir="" to ignore OPENSKYDIVE_HOLO_ADAPTER."""
 
     def __init__(
         self, model_dir: str, *, use_graph: bool = True, offload_embeddings: bool = False,
-        prefill_graph: bool = False,
+        prefill_graph: bool = False, image_max_pixels: int = 1_048_576,
+        adapter_dir: str | Path | None = None,
     ) -> None:
         self.path = Path(model_dir).expanduser()
+        if adapter_dir is None:
+            adapter_dir = os.environ.get("OPENSKYDIVE_HOLO_ADAPTER", "").strip()
+        self.adapter_dir = Path(adapter_dir).expanduser() if adapter_dir else None
         self.use_graph = use_graph
+        self.image_max_pixels = max(65536, int(image_max_pixels))
         self.offload_embeddings = offload_embeddings
         self.prefill_graph = prefill_graph
         self.last_prefill_graph = False
@@ -293,11 +310,14 @@ class HoloLocator:
         if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
             raise RuntimeError("local://holo requires CUDA with bfloat16 support")
         processor = AutoProcessor.from_pretrained(self.path, local_files_only=True, trust_remote_code=False)
-        configure_image_pixels(processor, 1048576)
+        configure_image_pixels(processor, self.image_max_pixels)
         model = Qwen3_5ForConditionalGeneration.from_pretrained(
             self.path, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True,
             trust_remote_code=False, use_safetensors=True,
-        ).eval().requires_grad_(False)
+        )
+        if self.adapter_dir is not None:
+            model = _merge_holo_adapter(model, self.adapter_dir)
+        model.eval().requires_grad_(False)
         # These tensor cache layouts are version-specific. Default to normal
         # generation on untested layouts.
         cache_arg = _cache_argument(transformers.__version__, torch.__version__)

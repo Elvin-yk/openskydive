@@ -22,6 +22,7 @@ def validate_weights(expected: dict, actual: dict) -> None:
 
 def load_checked_lora(
     model: Any, adapter_id: str, weights_path: Path, *,
+    expected_base: str = "",
     align: Callable[[dict, set[str]], tuple[dict, int]] | None = None,
 ) -> Any:
     """Reject incomplete weights before merging or exposing the model to a client."""
@@ -30,12 +31,15 @@ def load_checked_lora(
     config = PeftConfig.from_pretrained(adapter_id, local_files_only=Path(adapter_id).is_dir())
     if config.peft_type != "LORA":
         raise ValueError("This gateway requires a LoRA adapter")
+    if expected_base and config.base_model_name_or_path != expected_base:
+        raise ValueError(f"Expected a LoRA adapter for {expected_base}")
+    config.inference_mode = True
     wrapped = get_peft_model(model, config)
     expected = get_peft_model_state_dict(wrapped)
     if weights_path.suffix == ".safetensors":
         from safetensors.torch import load_file
 
-        weights = load_file(str(weights_path))
+        weights = load_file(str(weights_path), device="cpu")
     else:
         import torch
 

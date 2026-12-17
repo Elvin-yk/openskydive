@@ -16,7 +16,6 @@ from ..actions import (
     MODEL_SCREEN_MAX_WIDTH,
     ParsedPlan,
     model_screen_size,
-    parse_plan,
     parse_plans,
     rescale_action_to_screen,
 )
@@ -463,8 +462,11 @@ class Provider(ABC):
         chunks: list[str] = []
         async for chunk in self.stream_raw(ctx):
             chunks.append(chunk)
-        model_size = model_frame_size_for_context(ctx)
-        plan = parse_plan("".join(chunks), *model_size)
+        model_size = ctx.response_frame_size or model_frame_size_for_context(ctx)
+        plans = parse_plans("".join(chunks), *model_size)
+        if len(plans) != 1:
+            raise ProviderError("Expected one action for this observation.")
+        plan = plans[0]
         if tuple(model_size) != (int(ctx.screen_size[0]), int(ctx.screen_size[1])):
             plan = ParsedPlan(
                 action=rescale_action_to_screen(plan.action, model_size, ctx.screen_size),

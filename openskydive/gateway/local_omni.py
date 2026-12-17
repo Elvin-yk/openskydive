@@ -6,6 +6,7 @@ VRAM in 4-bit) with a trained OpenSkydive LoRA adapter:
 
 * ``rui232/openskydive-omni-3b-lora-v2`` (JSON output, default)
 * ``rui232/openskydive-omni-3b-compact-lora`` (Compact DSL output, ``compact=True``)
+* ``v4-1080`` exports (merged Compact policy, one current frame, prefix KV)
 
 Key inference-layer capabilities:
 * **Shared System Prefix KV Cache**: System prompt KV is prefilled once at load
@@ -42,12 +43,14 @@ from pathlib import Path
 import sys
 import threading
 import time
+from types import EllipsisType
 from typing import Any, AsyncIterator, Callable
 
 from PIL import Image
 
 from ..actions import ActionError, ParsedPlan, parse_plans
 from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
+from ..omni_export import COMPACT_V2_ADAPTER, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, export_metadata
 from ..omni_images import configure_image_pixels
 from ..protocol import (
     COORDINATE_SPACE,
@@ -152,14 +155,15 @@ def _apply_hybrid_swa(config: Any, window: int, global_every: int = 6) -> dict[s
     }
 
 
-def _load_peft_adapter(model: Any, adapter_id: str) -> Any:
+def _load_peft_adapter(model: Any, adapter_id: str, *, strict: bool = False) -> Any:
     """Load a PEFT LoRA adapter with automatic Qwen2.5-Omni key-layout alignment."""
     from .lora import load_checked_lora
 
     adapter_dir = Path(adapter_id)
     weights_path: Path | None = None
+    filenames = ("adapter_model.safetensors",) if strict else ("adapter_model.safetensors", "adapter_model.bin")
     if adapter_dir.is_dir():
-        for fname in ("adapter_model.safetensors", "adapter_model.bin"):
+        for fname in filenames:
             cand = adapter_dir / fname
             if cand.exists():
                 weights_path = cand
@@ -168,7 +172,7 @@ def _load_peft_adapter(model: Any, adapter_id: str) -> Any:
         try:
             from huggingface_hub import hf_hub_download
 
-            for fname in ("adapter_model.safetensors", "adapter_model.bin"):
+            for fname in filenames:
                 try:
                     weights_path = Path(hf_hub_download(repo_id=adapter_id, filename=fname))
                     break
@@ -177,6 +181,8 @@ def _load_peft_adapter(model: Any, adapter_id: str) -> Any:
         except Exception:  # noqa: BLE001
             weights_path = None
 
+    if strict and (weights_path is None or weights_path.suffix != ".safetensors"):
+        raise ValueError("The v4 adapter requires safetensors")
     if weights_path is None:
         raise ValueError("Cannot load the requested Omni LoRA weights")
     return load_checked_lora(model, adapter_id, weights_path, align=_remap_omni_lora_state_dict)
@@ -364,6 +370,7 @@ class _LocalOmniRuntime:
     ) -> None:
         self.model_id = resolve_local_omni_path(model_id)
         cleaned_adapter = (adapter_id or "").strip()
+        self.strict_adapter = Path(cleaned_adapter).name == Path(V4_OMNI_ADAPTER).name
         self.adapter_id = resolve_local_omni_path(cleaned_adapter) if cleaned_adapter else None
         self.load_in_4bit = bool(load_in_4bit)
         self.wide_decoder = wide_decoder
@@ -484,7 +491,7 @@ class _LocalOmniRuntime:
                 )
 
             if self.adapter_id:
-                model = _load_peft_adapter(model, self.adapter_id)
+                model = _load_peft_adapter(model, self.adapter_id, strict=self.strict_adapter)
                 if self.wide_decoder and self.load_in_4bit and use_cuda:
                     _merge_decoder(model, torch)
                 # Merge the BF16/FP16 stack once to avoid per-token PEFT overhead.
@@ -1253,11 +1260,14 @@ def _invalid_reply() -> AdapterEvent:
 class _LocalOmniSession(AdapterSession):
     """Per-session stateful wrapper holding KV cache, vision cache, audio buffer, and cancel events."""
 
-    def __init__(self, cfg: SessionConfig, runtime: _LocalOmniRuntime) -> None:
+    def __init__(self, cfg: SessionConfig, runtime: _LocalOmniRuntime, *, single_frame: bool = False) -> None:
         self.cfg = cfg
         self.runtime = runtime
+        self.single_frame = single_frame
         self._state = _SessionKVState()
         if cfg.media:
+            if single_frame:
+                cfg.media.temporal = False
             self._state.live = LiveOmniInput(cfg.media, runtime, self._state)
         self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._active_cancels: dict[str, threading.Event] = {}
@@ -1326,7 +1336,8 @@ class _LocalOmniSession(AdapterSession):
                     task=self.cfg.task,
                     screen_size=(frame_w, frame_h),
                     curr_jpeg=req.frame.data,
-                    prev_jpeg=req.prev_frame.data if (req.include_prev and req.prev_frame is not None) else None,
+                    prev_jpeg=(req.prev_frame.data if not self.single_frame and req.include_prev
+                               and req.prev_frame is not None else None),
                     history_lines=hist_lines,
                     user_messages=list(req.user_messages),
                     instructions=self.cfg.instructions,
@@ -1491,16 +1502,16 @@ class LocalOmniAdapter(InferenceAdapter):
         self,
         *,
         model_id: str = DEFAULT_OMNI_BASE_MODEL,
-        adapter_id: str | None = DEFAULT_OMNI_ADAPTER,
+        adapter_id: str | None | EllipsisType = ...,
         load_in_4bit: bool = True,
         dtype_name: str = "bf16",
         device: str = "cuda",
-        image_max_pixels: int = 262144,
+        image_max_pixels: int | None = None,
         max_new_tokens: int = 160,
         compact: bool | None = None,
         kv_mode: str = "auto",
         max_kv_turns: int = 4,
-        max_kv_tokens: int = 4096,
+        max_kv_tokens: int | None = None,
         swa_window: int = 0,
         swa_global_every: int = 6,
         route: str = "local-omni-3b-4bit",
@@ -1508,6 +1519,30 @@ class LocalOmniAdapter(InferenceAdapter):
         priority: int = 10,
         wide_decoder: bool = False,
     ) -> None:
+        # An omitted adapter uses the legacy JSON default. Explicit None or
+        # an empty string still requests the base weights without any adapter.
+        info = export_metadata(resolve_local_omni_path(model_id))
+        self.v4_export = info.get("preset") == V4_PRESET
+        if adapter_id is ...:
+            adapter_id = None if self.v4_export else DEFAULT_OMNI_ADAPTER
+        v4_adapter = Path(adapter_id or "").name == Path(V4_OMNI_ADAPTER).name
+        v4 = self.v4_export or v4_adapter
+        if self.v4_export:
+            if adapter_id:
+                raise ValueError("The v4-1080 export already includes both LoRAs. Omit --adapter.")
+        elif v4_adapter:
+            parent = Path(str(info.get("adapter") or "")).name
+            if (Path(model_id).name == Path(DEFAULT_OMNI_BASE_MODEL).name
+                    or (parent and parent != Path(COMPACT_V2_ADAPTER).name)):
+                raise ValueError("V4 needs compact-v2 first. Export the two adapters with --preset v4-1080.")
+        if v4:
+            compact = True
+            if kv_mode == "auto":
+                kv_mode = "prefix"
+        if image_max_pixels is None:
+            image_max_pixels = V4_MAX_PIXELS if v4 else 262_144
+        if max_kv_tokens is None:
+            max_kv_tokens = 8192 if v4 else 4096
         auto_compact = "compact" in (adapter_id or "").lower() if compact is None else bool(compact)
         self.route = route
         self.profiles = profiles
@@ -1531,7 +1566,7 @@ class LocalOmniAdapter(InferenceAdapter):
         self._caps = AdapterCapabilities(
             vision=True,
             streaming_actions=True,
-            temporal_frames=2,
+            temporal_frames=1 if v4 else 2,
             audio=True,
             live_vision=self._runtime.kv_mode != "stateless",
             incremental_audio=self._runtime.kv_mode != "stateless",
@@ -1549,4 +1584,4 @@ class LocalOmniAdapter(InferenceAdapter):
         return self._caps
 
     async def open(self, cfg: SessionConfig) -> AdapterSession:
-        return _LocalOmniSession(cfg, self._runtime)
+        return _LocalOmniSession(cfg, self._runtime, single_frame=self._caps.temporal_frames == 1)

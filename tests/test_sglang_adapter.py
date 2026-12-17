@@ -361,7 +361,11 @@ def test_sglang_4k_image_pixel_coordinate_normalization():
             )
             sess = await adapter.open(SessionConfig(session_id="s_4k", mode="realtime", task="Click center"))
             img = Image.new("RGB", (3840, 2160), color=(40, 50, 60))
-            msg, _ = encode_frame_message(img, session_id="s_4k", frame_seq=1, screen_size=(3840, 2160))
+            # Negotiate the adapter's 720p limit even when the protocol defaults to 1080p.
+            msg, _ = encode_frame_message(
+                img, session_id="s_4k", frame_seq=1, screen_size=(3840, 2160),
+                max_width=adapter.capabilities().max_frame_width,
+            )
             frame = validate_frame_message(msg, expected_session_id="s_4k")
             assert (frame.width, frame.height) == (1280, 720)
             assert (frame.screen_width, frame.screen_height) == (3840, 2160)
