@@ -15,13 +15,13 @@ English | [简体中文](README.zh-CN.md)
 
 ## Demo
 
-![OpenSkydive 2048 end-to-end recording: an isolated Chrome window on the left plays 2048 while the gateway streams one key command per step on the right](assets/demo-2048.gif)
+![OpenSkydive floating orb on a clean Windows desktop: it opens Chrome and 2048, sends four arrow commands, then plays 40 autonomous steps to score 104](assets/demo-orb-2048.gif)
 
-*A real screen recording. Left: the 3B compact policy plays 2048 in an isolated Chrome window. Right: the gateway logs one model-issued key command per step.*
+*A real screen recording (shortened GIF preview; [full 3:04 MP4](assets/demo-orb-2048.mp4)). Local desktop icons were hidden and Chrome was closed before recording, leaving only the wallpaper, taskbar and the floating orb at the bottom right. Through the orb's text input we ask it to open the browser and 2048, leave the address bar (`press escape`), press up/down/left/right, then say “接下来你自己玩，用方向键一直玩到游戏结束，尽量拿高分，别老按同一个方向，不要提前结束” (now play by yourself until the game ends).*
 
-**What it does and does not show.** The policy model is the only decision maker: each step it receives a frame and returns one of four commands (`key left`, `key right`, `key up`, `key down`), which the client validates and executes while the next frame streams in. The setup is narrowed: Playwright opens headed Chrome on `play2048.co`; non-origin requests, popups and external links are blocked; scrollbars are hidden, the page is zoomed to 1.35× and prompts are dismissed. With no cursor or icon grounding, the policy runs 60 steps with a fairly periodic up/left/down/right sequence. It proves the **real-time loop, gateway and key streaming** work end to end — not general desktop ability.
+**What it does and does not show.** Opening the browser, opening the URL and the four arrow commands use OpenSkydive's deterministic L0 fast path; the 40-step self-play phase is decided step by step by the locally served **v4 RFT-v2 Qwen2.5-Omni-3B** policy (gateway route `local-omni-4bit`, 2,359,296-pixel observations) with Holo-3.1-4B LoRA configured as the grounding refiner. The run reaches **score 104** and stops at `max_steps=40` (37 accepted actions, 3 blocked by the loop guard) rather than completing the game. The task is still narrow — one 2048 page with arrow keys only, no icon or menu navigation in the autonomous phase — so this demonstrates the floating orb, Windows input/focus handoff, L0/L2 routing and the real-time observe→act loop end to end, not general desktop autonomy.
 
-[Full-quality MP4](assets/demo-2048.mp4) · [Actual browser console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
+[Full-quality MP4](assets/demo-orb-2048.mp4) · [Previous isolated-browser 2048 loop test](assets/demo-2048.mp4) · [Actual browser console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
 
 ## Status
 
@@ -31,7 +31,7 @@ English | [简体中文](README.zh-CN.md)
 | **Local 3B policy** | Compact v2 matches **18/24** virtual next-action records at **220 ms p50** via vLLM, but only **2/32** unseen VideoCUA actions; closed-loop rollout is **4/8**. Not yet a general desktop agent. |
 | **Grounding** | GroundingHead 524K 4-head ensemble: **58/120 (48.3%)** bbox, **50/120 (41.7%)** center≤24 on strat120. Holo-3.1-4B zero-shot: **93/120 (77.5%)** bbox at **775 ms p50**. |
 | **Platforms & UI** | Windows is first-class; macOS and Linux real-desktop paths are best-effort. Electron orb plus a built-in browser console. |
-| **2048 demo** | 60 model-driven key steps in a narrowed four-command setup. It proves the real-time loop, not general computer use. |
+| **2048 demo** | Floating orb on a clean Windows desktop: L0 opens the browser, URL and arrow commands; the v4 RFT-v2 local policy then plays 40 steps (37 accepted) to score 104. Narrow single-page test; not general computer use. |
 
 ## Quick start
 
@@ -294,7 +294,7 @@ npm --prefix desktop run build:web
 ## Limitations
 
 - **Model accuracy.** Grounding Head ensemble: 48.3% bbox on strat120; local L2: 18/24 virtual but 2/32 unseen VideoCUA, 4/8 rollout. Verify on your own screens before unattended use and prefer a frontier model or gateway for long or high-stakes tasks.
-- **Demo scope.** The 2048 recording uses four commands, a fixed page, hidden scrollbars/prompts and origin blocking. It is a loop test, not a benchmark of general computer use.
+- **Demo scope.** The clean-desktop orb recording hides desktop icons and closes Chrome before recording; opening the browser/URL/arrow commands use L0, and the 40 autonomous steps use the local v4 RFT-v2 policy on a single 2048 page with arrow keys, ending at `max_steps=40` (score 104, not a completed game). It is a loop test, not a benchmark of general computer use.
 - **OS depth.** Windows is first-class; macOS/Linux real-desktop paths are best-effort. Windows UIA accessibility-tree actions are not yet integrated.
 - **Media & completion.** Streaming uses WebSocket JPEG + 16 kHz PCM16 audio; WebRTC H.264/Opus is planned for WAN. Delivering an input does not guarantee the goal — measure the final screen, extra actions and stop behavior separately.
 
