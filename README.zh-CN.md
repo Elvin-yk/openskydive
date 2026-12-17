@@ -2,26 +2,30 @@
 
 [English](README.md) | 简体中文
 
-**开源、可检查的实时桌面电脑操作智能体。** 把屏幕流式发给视觉模型，用语音或文字下达任务，让模型操作电脑；每个动作先在本地校验，敏感步骤等待你批准。
-
-> [!NOTE]
-> **开发预览。** 控制回路、网关、安全链路和训练栈已端到端跑通；本地 3B 策略和定位模型仍是研究预览，在大量未见过的真实界面上仍会失败——见[状态](#状态)和[局限](#局限)。
-
 [![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg?branch=main&style=flat-square)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-52C41A?style=flat-square&logo=apache&logoColor=white)](LICENSE) [![Python](https://img.shields.io/badge/python-3.10%2B-1677FF?style=flat-square&logo=python&logoColor=white)](pyproject.toml) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Omni%203B%20LoRA%20v2-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Grounding%20Head%20524K-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k) [![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat-square&logo=github&color=1677FF)](https://github.com/wr-web/openskydive/stargazers)
 
-> 独立开源项目，受 OpenAI Skydive 启发；与 OpenAI 无关联，未获其认可或赞助。
-
-[演示](#演示) · [状态](#状态) · [快速开始](#快速开始) · [运行悬浮球](#运行悬浮球) · [本地 GPU](#本地-gpu) · [工作原理](#工作原理) · [模型与训练](#模型与训练) · [命令行](#命令行) · [文档](#文档)
+[演示](#演示) · [关于](#关于) · [状态](#状态) · [快速开始](#快速开始) · [运行悬浮球](#运行悬浮球) · [本地 GPU](#本地-gpu) · [工作原理](#工作原理) · [模型与训练](#模型与训练) · [命令行](#命令行) · [文档](#文档)
 
 ## 演示
 
-![OpenSkydive 2048 端到端录屏：左侧隔离 Chrome 窗口在玩 2048，右侧网关逐步输出按键命令](assets/demo-2048.gif)
+![OpenSkydive 2048 回路测试：隔离 Chrome 窗口在玩 2048，网关逐步输出按键命令](assets/demo-2048.gif)
 
-*真实录屏。左侧：3B compact 策略在隔离的 Chrome 窗口中玩 2048；右侧：网关逐条记录模型发出的按键命令。*
+*较早的隔离浏览器 2048 回路测试：3B 策略在收窄设置中发送 60 步方向键。[完整 MP4](assets/demo-2048.mp4)*
 
-**这个演示说明了什么、没说明什么。** 策略模型是唯一的决策者：每一步接收一帧画面，只返回四个命令之一（`key left`、`key right`、`key up`、`key down`），客户端校验并执行，同时继续接收下一帧。条件被刻意收窄：Playwright 直接用有头 Chrome 打开 `play2048.co`；屏蔽非该域名的请求、弹窗和外部链接；隐藏滚动条、页面放大到 1.35 倍并自动关闭提示。在没有鼠标或图标定位的情况下，策略连续执行 60 步，但序列仍偏向周期性的上/左/下/右循环。它证明**实时回路、网关和按键流式执行**能端到端跑通，不代表通用桌面能力。
+![OpenSkydive 悬浮球在干净 Windows 桌面上端到端玩 2048：打开浏览器和 2048，输入四个方向键，再自主玩 40 步拿到 104 分](assets/demo-orb-2048.gif)
 
-[完整画质 MP4](assets/demo-2048.mp4) · [真实浏览器控制台截图](assets/screenshot-demo.png) · [审批弹窗截图](assets/screenshot-approval.png)
+*干净 Windows 桌面上的悬浮球：打开 Chrome/2048，输入四个方向键，再自主玩 40 步拿到 104 分。[完整 3:04 MP4](assets/demo-orb-2048.mp4)*
+
+L0 负责打开浏览器/URL 和四条方向键；本地 v4 RFT-v2 策略驱动 40 步自主阶段（37 步有效、3 步拦截）。这是单一 2048 页面窄任务测试，不代表通用桌面自主能力。[控制台截图](assets/screenshot-demo.png) · [审批弹窗截图](assets/screenshot-approval.png)
+
+## 关于
+
+开源、可检查的实时桌面电脑操作智能体。把屏幕流式发给视觉模型，用语音或文字下达任务，让模型操作电脑；每个动作先在本地校验，敏感步骤等待你批准。
+
+> [!NOTE]
+> **开发预览。** 控制回路、网关、安全链路和训练栈已端到端跑通；本地 3B 策略和定位模型仍是研究预览，在大量未见过的真实界面上仍会失败——见[状态](#状态)和[局限](#局限)。
+>
+> 独立开源项目，受 OpenAI Skydive 启发；与 OpenAI 无关联，未获其认可或赞助。
 
 ## 状态
 
@@ -31,7 +35,7 @@
 | **本地 3B 策略** | Compact v2 通过 vLLM 在虚拟下一步动作评测中 **18/24** 命中、**p50 220 ms**，但未见过的 VideoCUA 动作仅 **2/32**；闭环 rollout **4/8**。还不是通用桌面智能体。 |
 | **定位** | GroundingHead 524K 四头集成在 strat120 上 **58/120 (48.3%)** bbox、**50/120 (41.7%)** center≤24；Holo-3.1-4B 零样本 **93/120 (77.5%)** bbox，**p50 775 ms**。 |
 | **平台与界面** | Windows 为一等支持；macOS / Linux 真实桌面为尽力支持。提供 Electron 悬浮球和内置浏览器控制台。 |
-| **2048 演示** | 在收窄为四个按键命令的条件下由模型逐步执行 60 步，只证明实时回路可用，不代表通用电脑操作能力。 |
+| **2048 演示** | 干净 Windows 桌面上的悬浮球：L0 负责打开浏览器、URL 和方向键；随后 v4 RFT-v2 本地策略自主玩 40 步（37 步有效），得分 104。仍是单页面窄任务测试，不代表通用电脑操作能力。 |
 
 ## 快速开始
 
@@ -293,7 +297,7 @@ npm --prefix desktop run build:web
 ## 局限
 
 - **模型准确率。** Grounding Head 集成在 strat120 上 bbox 为 48.3%；本地 L2 虚拟 18/24，但未见过的 VideoCUA 只有 2/32、闭环 rollout 4/8。无人值守前请在自己的屏幕上验证；长程或高风险任务优先用前沿模型或网关。
-- **演示范围。** 2048 录屏使用四命令动作空间、固定页面、隐藏滚动条/提示和域名屏蔽，是回路测试，不是通用电脑操作基准。
+- **演示范围。** 干净桌面悬浮球录屏在录制前隐藏了桌面图标并关闭 Chrome；打开浏览器/URL 和四条方向键走 L0，40 步自主阶段由本地 v4 RFT-v2 策略在单一 2048 页面上用方向键完成，运行到 `max_steps=40` 结束（得分 104，并未通关）。这是回路测试，不是通用电脑操作基准。
 - **系统深度。** Windows 为一等支持；macOS/Linux 真实桌面为尽力支持。尚未集成 Windows UIA 无障碍树动作。
 - **传输与完成判定。** 流式传输使用 WebSocket JPEG + 16 kHz PCM16 音频，面向本机/局域网；广域网计划使用 WebRTC H.264/Opus。输入送达不代表目标完成，请分别衡量最终画面、多余动作和停止行为。
 

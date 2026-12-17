@@ -2,26 +2,30 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**An open, inspectable real-time computer-use agent for your desktop.** Stream your screen, speak or type a task, and let a vision model operate the computer — while every proposed action is checked locally and sensitive steps wait for your approval.
-
-> [!NOTE]
-> **Developer preview.** The control loop, gateway, safety path and training stack work end to end. The local 3B policy and grounding models are research previews and still fail on many unseen real interfaces — see [Status](#status) and [Limitations](#limitations).
-
 [![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg?branch=main&style=flat-square)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-52C41A?style=flat-square&logo=apache&logoColor=white)](LICENSE) [![Python](https://img.shields.io/badge/python-3.10%2B-1677FF?style=flat-square&logo=python&logoColor=white)](pyproject.toml) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Omni%203B%20LoRA%20v2-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-omni-3b-lora-v2) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Grounding%20Head%20524K-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-grounding-head-v5-524k) [![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat-square&logo=github&color=1677FF)](https://github.com/wr-web/openskydive/stargazers)
 
-> Independent open-source project inspired by OpenAI's Skydive. Not affiliated with, endorsed by, or sponsored by OpenAI.
-
-[Demo](#demo) · [Status](#status) · [Quick start](#quick-start) · [Run the orb](#run-the-orb) · [Local GPU](#local-gpu) · [How it works](#how-it-works) · [Models & training](#models--training) · [CLI](#cli) · [Docs](#docs)
+[Demo](#demo) · [About](#about) · [Status](#status) · [Quick start](#quick-start) · [Run the orb](#run-the-orb) · [Local GPU](#local-gpu) · [How it works](#how-it-works) · [Models & training](#models--training) · [CLI](#cli) · [Docs](#docs)
 
 ## Demo
 
-![OpenSkydive 2048 end-to-end recording: an isolated Chrome window on the left plays 2048 while the gateway streams one key command per step on the right](assets/demo-2048.gif)
+![OpenSkydive 2048 loop test: an isolated Chrome window plays 2048 while the gateway streams one key command per step](assets/demo-2048.gif)
 
-*A real screen recording. Left: the 3B compact policy plays 2048 in an isolated Chrome window. Right: the gateway logs one model-issued key command per step.*
+*Earlier isolated-browser 2048 loop test: the 3B policy sends 60 arrow-key steps in a narrowed setup. [Full MP4](assets/demo-2048.mp4)*
 
-**What it does and does not show.** The policy model is the only decision maker: each step it receives a frame and returns one of four commands (`key left`, `key right`, `key up`, `key down`), which the client validates and executes while the next frame streams in. The setup is narrowed: Playwright opens headed Chrome on `play2048.co`; non-origin requests, popups and external links are blocked; scrollbars are hidden, the page is zoomed to 1.35× and prompts are dismissed. With no cursor or icon grounding, the policy runs 60 steps with a fairly periodic up/left/down/right sequence. It proves the **real-time loop, gateway and key streaming** work end to end — not general desktop ability.
+![OpenSkydive floating orb on a clean Windows desktop: it opens Chrome and 2048, sends four arrow commands, then plays 40 autonomous steps to score 104](assets/demo-orb-2048.gif)
 
-[Full-quality MP4](assets/demo-2048.mp4) · [Actual browser console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
+*Floating orb on a clean Windows desktop: opens Chrome/2048, presses up/down/left/right, then plays 40 autonomous steps to score 104. [Full 3:04 MP4](assets/demo-orb-2048.mp4)*
+
+L0 opens the browser/URL and sends the four arrow keys; the local v4 RFT-v2 policy plays the 40-step self-play phase (37 accepted, 3 blocked). A narrow 2048 test — not general desktop autonomy. [Console UI](assets/screenshot-demo.png) · [Approval modal](assets/screenshot-approval.png)
+
+## About
+
+An open, inspectable real-time computer-use agent for your desktop. Stream your screen, speak or type a task, and let a vision model operate the computer — while every proposed action is checked locally and sensitive steps wait for your approval.
+
+> [!NOTE]
+> **Developer preview.** The control loop, gateway, safety path and training stack work end to end. The local 3B policy and grounding models are research previews and still fail on many unseen real interfaces — see [Status](#status) and [Limitations](#limitations).
+>
+> Independent open-source project inspired by OpenAI's Skydive. Not affiliated with, endorsed by, or sponsored by OpenAI.
 
 ## Status
 
@@ -31,7 +35,7 @@ English | [简体中文](README.zh-CN.md)
 | **Local 3B policy** | Compact v2 matches **18/24** virtual next-action records at **220 ms p50** via vLLM, but only **2/32** unseen VideoCUA actions; closed-loop rollout is **4/8**. Not yet a general desktop agent. |
 | **Grounding** | GroundingHead 524K 4-head ensemble: **58/120 (48.3%)** bbox, **50/120 (41.7%)** center≤24 on strat120. Holo-3.1-4B zero-shot: **93/120 (77.5%)** bbox at **775 ms p50**. |
 | **Platforms & UI** | Windows is first-class; macOS and Linux real-desktop paths are best-effort. Electron orb plus a built-in browser console. |
-| **2048 demo** | 60 model-driven key steps in a narrowed four-command setup. It proves the real-time loop, not general computer use. |
+| **2048 demo** | Floating orb on a clean Windows desktop: L0 opens the browser, URL and arrow commands; the v4 RFT-v2 local policy then plays 40 steps (37 accepted) to score 104. Narrow single-page test; not general computer use. |
 
 ## Quick start
 
@@ -294,7 +298,7 @@ npm --prefix desktop run build:web
 ## Limitations
 
 - **Model accuracy.** Grounding Head ensemble: 48.3% bbox on strat120; local L2: 18/24 virtual but 2/32 unseen VideoCUA, 4/8 rollout. Verify on your own screens before unattended use and prefer a frontier model or gateway for long or high-stakes tasks.
-- **Demo scope.** The 2048 recording uses four commands, a fixed page, hidden scrollbars/prompts and origin blocking. It is a loop test, not a benchmark of general computer use.
+- **Demo scope.** The clean-desktop orb recording hides desktop icons and closes Chrome before recording; opening the browser/URL/arrow commands use L0, and the 40 autonomous steps use the local v4 RFT-v2 policy on a single 2048 page with arrow keys, ending at `max_steps=40` (score 104, not a completed game). It is a loop test, not a benchmark of general computer use.
 - **OS depth.** Windows is first-class; macOS/Linux real-desktop paths are best-effort. Windows UIA accessibility-tree actions are not yet integrated.
 - **Media & completion.** Streaming uses WebSocket JPEG + 16 kHz PCM16 audio; WebRTC H.264/Opus is planned for WAN. Delivering an input does not guarantee the goal — measure the final screen, extra actions and stop behavior separately.
 
