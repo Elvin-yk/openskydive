@@ -88,6 +88,7 @@ export class DaemonClient {
   }
 
   stop(reason = "user"): void {
+    this.handlers.onOverlay({ kind: "clear" });
     this.send({ type: "stop", reason });
   }
 
@@ -352,6 +353,7 @@ export class DaemonClient {
 
     ws.onclose = () => {
       if (this.ws !== ws) return;
+      this.handlers.onOverlay({ kind: "clear" });
       this.handlers.onConnectionChange(false);
       if (!this.destroyed) {
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), 1400);
@@ -431,8 +433,13 @@ export class DaemonClient {
       if (typeof data.session_id === "string") patch.session_id = data.session_id;
       if (typeof data.task === "string") patch.task = data.task;
       this.handlers.onStatusPatch(patch);
+      // Guide can finish only milliseconds after an annotation. Preserve its
+      // lifetime across successful completion and periodic idle snapshots.
       if (st === "idle") {
         this.handlers.onConfirmRequest(null);
+        if (data.status && data.status !== "done") this.handlers.onOverlay({ kind: "clear" });
+      } else if (st === "running" && patch.session_id && patch.task) {
+        this.handlers.onOverlay({ kind: "clear" });
       }
       this.handlers.onOverlay({ kind: "state", state: st });
       return;
@@ -591,10 +598,23 @@ export class DaemonClient {
     }
 
     if (etype === "error") {
+      const code = String(data.code || "");
+      let protection = "";
+      if (code === "protected_document") {
+        protection = "请先切走 OpenSkydive 配置文件，再重试。";
+      } else if (code === "protected_screen") {
+        switch (data.reason) {
+          case "client_window": protection = "请收起 OpenSkydive 窗口，切到目标窗口后重试。"; break;
+          case "client_caption": protection = "请切出 OpenSkydive 控制台或设置页，再重试。"; break;
+          default: protection = "前台窗口受保护，请切到目标窗口后重试。";
+        }
+      }
+      this.handlers.onOverlay({ kind: "clear" });
       this.handlers.onTimeline({
         id: `e-${now}-${Math.random()}`,
         kind: "error",
-        text: String(data.message || "Error"),
+        code,
+        text: protection || String(data.message || "Error"),
         detail: String(data.hint || ""),
         ts: now,
       });

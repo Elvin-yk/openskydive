@@ -753,6 +753,14 @@ class RealRuntime(Runtime):
             return int(_user32.GetForegroundWindow() or 0)
         return None
 
+    def capture_foreground(self) -> tuple[str, bool | None]:
+        shell_pid = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
+        if not IS_WIN or not shell_pid.isdecimal() or not int(shell_pid):
+            return super().capture_foreground()
+        # Read the caption and owner from the same HWND even during a focus change.
+        hwnd, pid = self._foreground_identity()
+        return self._window_title_win(hwnd), str(pid) == shell_pid if pid else None
+
     def foreground_window_title(self) -> str:
         if IS_WIN:
             try:

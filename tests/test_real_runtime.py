@@ -34,6 +34,18 @@ def make_runtime():
     return real.RealRuntime.__new__(real.RealRuntime)
 
 
+@pytest.mark.parametrize("pid,owned", [(91, True), (17, False), (0, None)])
+def test_capture_uses_the_owner_and_title_of_one_window(monkeypatch, pid, owned):
+    rt = make_runtime()
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    rt._foreground_identity = lambda: (37, pid)
+    rt._window_title_win = lambda hwnd: f"openskydive {hwnd}"
+    rt.foreground_window_title = lambda: "fallback"
+    assert rt.capture_foreground() == ("openskydive 37", owned)
+    monkeypatch.delenv("OPENSKYDIVE_SHELL_PID")
+    assert rt.capture_foreground() == ("fallback", None)
+
+
 @pytest.mark.parametrize("case", ["ok", "later_motion", "held", "additional_press", "other_app", "no_shell", "inactive"])
 def test_only_one_physical_shell_click_can_belong_to_the_approval(monkeypatch, case):
     rt = make_runtime()

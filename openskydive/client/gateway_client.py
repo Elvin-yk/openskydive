@@ -66,9 +66,15 @@ class GatewayClient:
     @classmethod
     def continuous(cls, gateway_url: str, *, token: str = "") -> GatewayClient:
         """A high pixel budget may lift the transport cap only on loopback."""
-        host = urlsplit(normalize_gateway_url(gateway_url)).hostname
-        width = 1920 if host in {"localhost", "127.0.0.1", "::1"} else DEFAULT_MAX_WIDTH
-        return cls(gateway_url, token=token, max_width=width)
+        client = cls(gateway_url, token=token)
+        if client.loopback:
+            client.max_width = 1920
+        return client
+
+    @property
+    def loopback(self) -> bool:
+        """Identify the immediate destination of this client's frames."""
+        return urlsplit(self.gateway_url).hostname in {"localhost", "127.0.0.1", "::1"}
 
     def __init__(
         self,

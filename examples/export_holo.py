@@ -1,4 +1,4 @@
-"""Merge the local 4B Holo grounding adapter for vLLM on the CPU, once."""
+"""Merge the local 4B Holo grounding adapter on the CPU for vLLM or SGLang."""
 
 from __future__ import annotations
 

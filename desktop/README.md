@@ -25,7 +25,7 @@ Use a Python environment with OpenSkydive installed. Activate that environment, 
 
 In Continuous stream, enabling the microphone also authorizes screen updates between tasks. Stop the microphone to close the session. Independent ASR receives audio only. Its final text and the screen stream go to the policy gateway. A partial transcript can trigger a stop. It cannot authorize another action. Native speech bypasses transcription and requires confirmation for every real input.
 
-Remote visibility affects HUD capture only. The settings window has separate capture protection that depends on the operating system.
+The remote npm scripts share the HUD only. The [Holo launcher’s remote mode](../docs/VLLM.md#remote-desktop-visibility) also shares Electron annotations so Guide markers can appear on the remote screen. Settings keep their OS capture protection unless you add `-ShareSettings` to `-Remote`. This exposes visible configuration fields for the current launch.
 
 | Shortcut | Action |
 | --- | --- |

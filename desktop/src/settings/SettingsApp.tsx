@@ -310,6 +310,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
 }
 
 export function SettingsApp() {
+  const [shared, setShared] = useState(false);
   const [initial, setInitial] = useState<{ http: string; settings: ClientSettings; protocols: Protocols } | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -319,6 +320,7 @@ export function SettingsApp() {
     async function load() {
       try {
         const cfg = await window.skydiveShell?.getConfig();
+        if (!signal.aborted) setShared(Boolean(cfg?.shareSettings));
         const http = (cfg?.daemonHttp || DEFAULT_HTTP).replace(/\/$/, "");
         const [settings, protocols] = await Promise.all(["settings", "providers"].map(async resource => {
           const res = await fetch(`${http}/api/${resource}`, { signal });
@@ -338,6 +340,7 @@ export function SettingsApp() {
     <div className="settings-shell">
       <header>
         <span className="orb" /><strong>OpenSkydive</strong><span>设置</span>
+        {shared && <span title="远控和录屏可以看到此窗口中的配置">共享可见</span>}
         {window.skydiveShell && <button type="button" className="link" onClick={() => window.skydiveShell?.openInspector()}>Web 调试台 ↗</button>}
         <div className="window-controls">
           <button type="button" title="最小化" onClick={() => window.skydiveShell?.minimizeSettings()}>—</button>

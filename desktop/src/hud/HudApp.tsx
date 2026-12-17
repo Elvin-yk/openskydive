@@ -121,6 +121,7 @@ export function HudApp() {
   const inputController = useRef(new AbortController());
   const streamAsrRef = useRef<StreamingAudioHandle | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const pendingTypedTask = useRef("");
   const rejectRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -292,6 +293,7 @@ export function HudApp() {
           return;
         }
         if (guide) showBriefToast("已发送补充指令", 1800);
+        if (!guide) pendingTypedTask.current = rawText === undefined && source === "text" ? text : "";
         if (rawText === undefined) setInput((value) => value.trim() === text ? "" : value);
       });
     },
@@ -708,6 +710,7 @@ export function HudApp() {
         onConnectionChange: (ok) => {
           setConnected(ok);
           if (!ok) {
+            pendingTypedTask.current = "";
             invalidateCapture();
             if (handingOff.current) {
               setExpanded(true);
@@ -756,6 +759,9 @@ export function HudApp() {
           );
         },
         onStatusPatch: (patch) => {
+          if (patch.state === "idle" || (patch.task && patch.task !== pendingTypedTask.current)) {
+            pendingTypedTask.current = "";
+          }
           setStatus((prev) => (prev ? { ...prev, ...patch } : prev));
         },
         onConfirmRequest: (req) => {
@@ -781,6 +787,14 @@ export function HudApp() {
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
+            if (item.code === "protected_document" || item.code === "protected_screen") {
+              const retry = pendingTypedTask.current;
+              if (retry) setInput((value) => value || retry);
+              setShowHistory(false);
+              setExpanded(true);
+              setDispatchError(item.text);
+              return;
+            }
             showBriefToast(`错误：${item.text.slice(0, 48)}`, 4500);
           }
         },

@@ -89,6 +89,10 @@ class Runtime(ABC):
         """Title of the currently focused OS window, if observable."""
         return str(self.metadata().get("active_window") or "")
 
+    def capture_foreground(self) -> tuple[str, bool | None]:
+        """Return the local title and whether the launching desktop client owns the window."""
+        return self.foreground_window_title(), None
+
     def metadata(self) -> dict:
         """Extra state handed to the planner (virtual desktop state, targets...)."""
         return {}

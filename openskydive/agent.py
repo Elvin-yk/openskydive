@@ -28,7 +28,7 @@ from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_p
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.directions import Directions
-from .client.documents import client_settings_visible, extra_protected, untitled_document
+from .client.documents import capture_block_reason, client_settings_visible, extra_protected, untitled_document
 from .client.continuous import ContinuousTurns
 from .client.scope import TaskScope
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
@@ -586,14 +586,23 @@ class AgentEngine:
             self.settings.gateway_url, token=self.settings.gateway_token,
         )
 
-    def _suspend_capture(self) -> bool:
+    def _capture_block(self, *, preview: bool = False) -> str:
         if self.state in {"paused", "waiting_confirmation", "waiting_user"}:
-            return True
+            return "paused"
         if self.runtime.mode != "real":
-            return False
-        title = self._safe_foreground_window_title()
-        return (client_settings_visible(title) or "openskydive" in title.casefold()
-                or extra_protected(title, self.settings.focus_guard_windows))
+            return ""
+        title, owned = self.runtime.capture_foreground()
+        task = self.session
+        local_read_only = (
+            not preview and self.active and task is not None and task.source == "text" and task.scope.read_only
+            and self._gateway is not None and self._gateway.loopback
+            and not (self._continuous and self._continuous.listening)
+            and self._recorder is None and not self.settings.record_trajectory
+        )
+        return capture_block_reason(title, owned, self.settings.focus_guard_windows, local_read_only=local_read_only)
+
+    def _suspend_capture(self) -> bool:
+        return bool(self._capture_block())
 
     async def open_media(self, *, listening: bool = True) -> ContinuousTurns:
         """Called on explicit microphone activation or when starting a keyboard task."""
@@ -949,8 +958,8 @@ class AgentEngine:
                 session.status = "stopped"
                 return
             if (resolve_connection(self.settings, gateway=self.using_gateway).continuous
-                    and self._suspend_capture()):
-                session.status = await self._protected_stop()
+                    and (reason := self._capture_block())):
+                session.status = await self._protected_stop(reason)
                 return
             if self.settings_in_front():
                 session.status = await self._start_on_settings(session)
@@ -1214,6 +1223,12 @@ class AgentEngine:
     def settings_in_front(self) -> bool:
         """Share the local foreground check with the preview server."""
         return self.runtime.mode == "real" and client_settings_visible(self._safe_foreground_window_title())
+
+    def preview_blocked(self) -> bool:
+        """Apply the active route's capture guard to the preview and background monitor."""
+        if resolve_connection(self.settings, gateway=self.using_gateway).continuous:
+            return bool(self._capture_block(preview=True))
+        return self.settings_in_front()
 
     async def _observe_turn(self, session: SessionInfo) -> Turn | None:
         revision = session.revision
@@ -2885,7 +2900,7 @@ class AgentEngine:
                 return "done"
         if ((preview_only and (self.settings.policy != "guide" or live))
                 or (session.spoken and session.scope.read_only and action.type == "annotate")
-                or (session.scope.single_location and action.type == "annotate")):
+                or ((session.scope.single_location or session.scope.location_question) and action.type == "annotate")):
             # A requested single preview is a deliverable. Its accuracy has
             # not been verified. Do not let the model redraw it indefinitely.
             if not result.ok:
@@ -2901,10 +2916,12 @@ class AgentEngine:
                 return "replan"
         return "continue"
 
-    async def _protected_stop(self) -> str:
+    async def _protected_stop(self, reason: str = "settings") -> str:
         await self._emit("error", {
-            "code": "protected_document",
-            "message": "OpenSkydive settings are protected. Focus a blank document before retrying.",
+            "code": "protected_document" if reason == "settings" else "protected_screen",
+            "reason": reason,
+            "message": "OpenSkydive settings are protected. Focus another window before retrying."
+                       if reason == "settings" else "Capture is paused. Focus the target window before retrying.",
         })
         return "error"
 
@@ -2937,6 +2954,8 @@ class AgentEngine:
     async def _protected_document(self, session: SessionInfo) -> str:
         """Withhold the entire observation. Only an approved new-document command can resume it."""
         self._prev_frame = self._pending_frame = self._pre_action_frame = None
+        if isinstance(self._gateway_turns, ContinuousTurns):
+            return await self._protected_stop(self._capture_block() or "foreground_changed")
         controls = getattr(self.runtime, "controls", None)
         window, editor = session.editor_window, session.scope.editor
         title = self._safe_foreground_window_title()

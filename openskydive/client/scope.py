@@ -18,13 +18,17 @@ _MARK = (
     r"标记(?![^。！？\n]{0,40}(?:为|成|已读|未读|星标|完成))|标一下|"
     r"\bmark\b(?![^\n]{0,60}\b(?:as|read|unread|complete|done|spam)\b)"
 )
+_WHERE_ZH = r"(?:在哪(?:里|儿|个位置)?|在什么位置)(?:呢|呀|啊)?[？?。！!\s]*$"
+_WHERE_EN = r"where (?:is|are)|where's"
+_LOCATION_QUESTION = re.compile(rf"{_WHERE_ZH}|\b(?:{_WHERE_EN})\b", re.I)
+_TEXT_ONLY = re.compile(r"只(?:用|要|需)?(?:文字|口头|描述|告诉我)|\b(?:text only|verbally|in words)\b", re.I)
 _READ_ONLY = re.compile(
     r"^(?:(?:请|麻烦|帮我|只需|只要|只|你能|能不能|给我|在屏幕上)\s*)*"
     rf"(?:(?:把|将).{{1,100}}?)?(?:{_MARK}|标注|标出|圈出|圈一下|指出|指给我看|指一下|告诉我.{{0,100}}在哪|高亮|只读)"
-    r"|(?:在哪里|在哪儿|在哪个位置|在什么位置)[？?。！!\s]*$"
+    rf"|{_WHERE_ZH}"
     r"|(?:不要|不许|不必|别|禁止)(?:直接|实际|帮我)?(?:点击|点按|操作|动鼠标|输入|修改|执行)"
     r"|^(?:(?:please|just|only|can you|could you)\s+)*"
-    rf"(?:{_MARK}|annotate|highlight|point (?:out|to)|circle|show me where|where (?:is|are)|where's|read[ -]only)\b"
+    rf"(?:{_MARK}|annotate|highlight|point (?:out|to)|circle|show me where|{_WHERE_EN}|read[ -]only)\b"
     r"|\b(?:do not|don't|never|without)\s+(?:actually\s+)?(?:click|type|move|interact|operate|edit)\w*\b",
     re.IGNORECASE,
 )
@@ -104,6 +108,7 @@ class TaskScope:
     review_only: bool = False
     editor: str = ""
     taskbar_editor: bool = False
+    location_question: bool = False
 
     def restrict(self, user_text: str) -> TaskScope:
         if self.review_only:
@@ -113,8 +118,15 @@ class TaskScope:
             return TaskScope(read_only=True, review_only=True)
         request = _read_only_correction(user_text) or user_text.strip()
         if _READ_ONLY.search(request):
-            return TaskScope(read_only=True, single_location=bool(_LOCATE.search(request) and not _MULTIPLE.search(request)))
-        if self.single_location and _MULTIPLE.search(user_text):
+            if _CANCEL_MARK.search(request) or _TEXT_ONLY.search(request):
+                return TaskScope(read_only=True, review_only=True)
+            single = not _MULTIPLE.search(request)
+            marker = single and bool(_LOCATE.search(request))
+            # A verbal answer is valid for a question. Point-only models can
+            # instead return one marker without permission to click.
+            question = single and not marker and bool(_LOCATION_QUESTION.search(request))
+            return TaskScope(read_only=True, single_location=marker, location_question=question)
+        if (self.single_location or self.location_question) and _MULTIPLE.search(user_text):
             return TaskScope(read_only=True)
         if self.read_only:
             return self

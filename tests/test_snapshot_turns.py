@@ -640,6 +640,16 @@ def test_marking_locations_preserves_multiple_targets_and_distinguishes_state_ch
     assert TaskScope().restrict("标记 Notes 位置").restrict("取消标记").review_only
 
 
+def test_location_question_allows_one_marker_or_a_verbal_answer_without_granting_input():
+    for text in ("找一下任务栏的 sublime text 在哪", "搜索框在哪儿？", "Where is the clock?"):
+        scope = TaskScope().restrict(text)
+        assert scope.read_only and scope.location_question and not scope.single_location
+        assert scope.metadata() == {"read_only": True, "requires_annotation": False}
+        assert scope.restrict("取消标注").review_only
+        assert not scope.restrict("还有保存和关闭两个按钮").location_question
+    assert not TaskScope().restrict("在哪个文件夹里创建一个文档").location_question
+
+
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 def test_single_guide_marker_resolves_shell_button_without_more_model_turns(transport):
     async def scenario():

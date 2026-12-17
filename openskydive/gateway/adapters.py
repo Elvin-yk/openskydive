@@ -583,7 +583,13 @@ class AdapterRegistry:
         return [a for a in candidates if norm_profile in a.profiles or a.route == norm_profile]
 
 
-def build_default_registry(settings: Settings, *, include_mock_fallback: bool = False) -> AdapterRegistry:
+def resolve_sglang_format(override: str | None = None) -> str:
+    return (override or os.environ.get("OPENSKYDIVE_SGLANG_FORMAT") or "compact").strip().lower()
+
+
+def build_default_registry(
+    settings: Settings, *, include_mock_fallback: bool = False, sglang_format: str | None = None,
+) -> AdapterRegistry:
     """Create an :class:`AdapterRegistry` from server-side provider settings."""
     if settings.provider == "codex":
         raise ValueError("Codex CLI is a direct provider only. Choose a different gateway provider.")
@@ -603,7 +609,7 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         return registry
 
     if settings.provider == "vllm":
-        from .vllm_visual import HoloVllmAdapter
+        from .holo_visual import HoloVllmAdapter
 
         registry.register(HoloVllmAdapter(settings.effective_base_url, settings.effective_model))
         return registry
@@ -652,9 +658,15 @@ def build_default_registry(settings: Settings, *, include_mock_fallback: bool = 
         return registry
 
     if settings.provider == "sglang":
+        fmt = resolve_sglang_format(sglang_format)
+        if fmt == "holo":
+            from .holo_visual import HoloSGLangAdapter
+
+            registry.register(HoloSGLangAdapter(settings.effective_base_url, settings.model or "holo-3.1-4b"))
+            return registry
+
         from .sglang_realtime import DEFAULT_SGLANG_BASE_URL, DEFAULT_SGLANG_MODEL, SGLangRealtimeAdapter
 
-        fmt = (os.environ.get("OPENSKYDIVE_SGLANG_FORMAT", "compact") or "compact").strip().lower()
         kv_mode = (os.environ.get("OPENSKYDIVE_SGLANG_KV_MODE", "auto") or "auto").strip().lower()
         max_turns = int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TURNS", "4") or "4")
         raw_constrained = os.environ.get("OPENSKYDIVE_SGLANG_CONSTRAINED")

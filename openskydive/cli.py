@@ -422,11 +422,22 @@ def _connectable_host(host: str) -> str:
 async def _run_gateway(args: argparse.Namespace) -> int:
     from aiohttp import web
     from .gateway import AdapterRegistry, build_default_registry, create_gateway_app
+    from .gateway.adapters import resolve_sglang_format
     from .gateway.stt import GatewaySTT
 
     speech_only = getattr(args, "stt_only", False)
+    provider = getattr(args, "provider", None)
+    requested_format = getattr(args, "sglang_format", None)
+    if requested_format == "holo" and provider != "sglang":
+        print("error: --sglang-format holo requires --provider sglang", file=sys.stderr)
+        return 2
+    sglang_format = resolve_sglang_format(requested_format)
+
+    def uses_holo(name: str | None) -> bool:
+        return name == "vllm" or (name == "sglang" and sglang_format == "holo")
+
     # A local visual deployment must not inherit a saved cloud endpoint or keys.
-    settings = Settings() if speech_only or getattr(args, "provider", None) == "vllm" else load_settings()
+    settings = Settings() if speech_only or uses_holo(provider) else load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
@@ -440,18 +451,21 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if settings.provider == "codex":
         print("Codex CLI is direct only. Omit the gateway or select another provider.", file=sys.stderr)
         return 2
-    visual_vllm = settings.provider == "vllm" and not speech_only
-    if visual_vllm:
+    visual_holo = not speech_only and uses_holo(settings.provider)
+    if visual_holo:
+        if not settings.model:
+            settings.model = "holo-3.1-4b"
         incompatible = (
             "demo", "adapter", "compact", "no_4bit", "api_key", "api_key_env", "image_max_pixels",
             "allowed_actions", "max_kv_turns", "swa_window", "l2_model", "l2_base_url", "l2_format",
-            "l2_compact_thought", "sglang_constrained", "sglang_format", "sglang_coord_space",
+            "l2_compact_thought", "sglang_constrained", "sglang_coord_space",
             "sglang_max_tokens", "stt_base_url", "stt_api_key", "stt_model", "stt_device",
         )
         if (any(getattr(args, name, None) for name in incompatible)
+                or (settings.provider == "vllm" and requested_format)
                 or getattr(args, "kv_mode", None) not in {None, "prefix", "auto"}
                 or getattr(args, "stt_backend", None) not in {None, "off"}):
-            print("error: vllm uses a local merged Holo model, server-managed prefix caching "
+            print(f"error: {settings.provider} uses a local merged Holo model, server-managed prefix caching "
                   "and separate ASR. Check the gateway options.", file=sys.stderr)
             return 2
     if getattr(args, "adapter", None) is not None:
@@ -474,7 +488,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         return 2
     if getattr(args, "image_max_pixels", None):
         os.environ["OPENSKYDIVE_OMNI_MAX_PIXELS"] = str(args.image_max_pixels)
-    if getattr(args, "kv_mode", None) and not visual_vllm:
+    if getattr(args, "kv_mode", None) and not visual_holo:
         os.environ["OPENSKYDIVE_OMNI_KV_MODE"] = args.kv_mode
         if args.kv_mode in {"auto", "stateful", "single"}:
             os.environ["OPENSKYDIVE_SGLANG_KV_MODE"] = args.kv_mode
@@ -485,8 +499,6 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_SGLANG_MAX_TURNS"] = str(args.max_kv_turns)
     if getattr(args, "swa_window", None):
         os.environ["OPENSKYDIVE_OMNI_SWA_WINDOW"] = str(args.swa_window)
-    if getattr(args, "sglang_format", None):
-        os.environ["OPENSKYDIVE_SGLANG_FORMAT"] = args.sglang_format
     if getattr(args, "sglang_constrained", False):
         os.environ["OPENSKYDIVE_SGLANG_CONSTRAINED"] = "1"
     if getattr(args, "sglang_coord_space", None):
@@ -495,7 +507,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_SGLANG_MAX_TOKENS"] = str(args.sglang_max_tokens)
 
     try:
-        registry = AdapterRegistry() if speech_only else build_default_registry(settings)
+        registry = AdapterRegistry() if speech_only else build_default_registry(settings, sglang_format=sglang_format)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -512,7 +524,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
 
     raw_token = (getattr(args, "token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
     tokens = {raw_token} if raw_token else set()
-    stt_backend = "off" if visual_vllm or getattr(args, "no_stt", False) else (
+    stt_backend = "off" if visual_holo or getattr(args, "no_stt", False) else (
         getattr(args, "stt_backend", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_BACKEND") or "auto"
     )
     if speech_only:
@@ -526,8 +538,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         backend=stt_backend,
         model=(getattr(args, "stt_model", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_MODEL") or "small"),
         device=(getattr(args, "stt_device", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_DEVICE") or "cpu"),
-        base_url="" if speech_only or visual_vllm else (getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
-        api_key="" if speech_only or visual_vllm else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
+        base_url="" if speech_only or visual_holo else (getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
+        api_key="" if speech_only or visual_holo else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
     )
     if not stt.available and stt_backend not in {"auto", "off"}:
         print(f"error: STT backend '{stt_backend}' unavailable. Install openskydive[asr] or faster-whisper.", file=sys.stderr)
@@ -548,7 +560,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     else:
         print(f"OpenSkydive Gateway {__version__} listening on ws://{base}/ws")
         print(f"  backend route   : {settings.provider} ({settings.effective_model})")
-    if visual_vllm:
+    if visual_holo:
         print(f"  visual stream   : {settings.effective_base_url}, image prefix warmup, separate ASR")
     elif not speech_only and settings.provider == "qwen-stream":
         adapter = registry.adapters[0]
@@ -565,7 +577,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     elif settings.provider == "sglang":
         print(f"  sglang url      : {settings.effective_base_url}")
         print(
-            f"  sglang mode     : format={os.environ.get('OPENSKYDIVE_SGLANG_FORMAT', 'compact')}, "
+            f"  sglang mode     : format={sglang_format}, "
             f"kv={os.environ.get('OPENSKYDIVE_SGLANG_KV_MODE', 'auto')} "
             f"(max_turns={os.environ.get('OPENSKYDIVE_SGLANG_MAX_TURNS', '4')}), "
             f"constrained={os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}, "
@@ -724,11 +736,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--kv-mode",
         choices=["auto", "stateful", "prefix", "single", "stateless"],
         default=None,
-        help="KV mode for local-omni, sglang or qwen-stream. Visual vllm uses server caching (auto or prefix).",
+        help="KV mode for local-omni, sglang or qwen-stream. Holo uses server caching (auto or prefix).",
     )
     gw.add_argument("--max-kv-turns", type=int, default=None, help="Max visual turns in session KV/Radix before rebase (default 4)")
     gw.add_argument("--swa-window", type=int, default=None, help="Optional hybrid sliding-window attention size for local-omni")
-    gw.add_argument("--sglang-format", choices=["compact", "json", "ui-tars"], default=None, help="Output format for --provider sglang (default: compact)")
+    gw.add_argument("--sglang-format", choices=["compact", "json", "ui-tars", "holo"], default=None,
+                    help="SGLang output format (default: compact). Select holo for a merged local Holo visual policy.")
     gw.add_argument("--sglang-constrained", action="store_true", help="Enable XGrammar regex/json_schema constrained decoding for --provider sglang")
     gw.add_argument(
         "--sglang-coord-space",
@@ -758,7 +771,7 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--stt-api-key", default=None, help="Optional API key for --stt-base-url")
     gw.add_argument("--stt-only", action="store_true", help="Serve only local speech recognition (default: SenseVoice)")
     gw.add_argument("--no-stt", action="store_true", help="Disable gateway-side /gateway/v1/audio/transcriptions")
-    gw.add_argument("--preload", action="store_true", help="Prepare local models or probe the visual vLLM server before accepting clients")
+    gw.add_argument("--preload", action="store_true", help="Prepare local models or probe the Holo server before accepting clients")
     _add_common_provider_args(gw, gateway=True)
 
     daemon = sub.add_parser("daemon", help="Run the decoupled desktop client daemon for the Electron HUD shell")

@@ -45,7 +45,7 @@ def completion(text, *, reason="stop", model=MODEL, cached=576, images=1000):
 
 
 @asynccontextmanager
-async def engine(*answers, model=MODEL):
+async def engine(*answers, model=MODEL, provider="vllm"):
     calls = []
     replies = iter(answers)
 
@@ -65,9 +65,9 @@ async def engine(*answers, model=MODEL):
     app.router.add_get("/v1/models", models)
     app.router.add_post("/v1/chat/completions", generate)
     async with TestServer(app) as server:
-        settings = Settings(provider="vllm", base_url=str(server.make_url("/v1")),
+        settings = Settings(provider=provider, base_url=str(server.make_url("/v1")),
                             api_key="unused", l2_base_url="https://unused.invalid/v1")
-        adapter, = build_default_registry(settings).adapters
+        adapter, = build_default_registry(settings, sglang_format="holo" if provider == "sglang" else None).adapters
         yield adapter, calls
 
 
@@ -87,13 +87,31 @@ def test_explicit_visual_route_and_native_rejection():
             HoloVllmAdapter(url, MODEL)
 
 
+def test_holo_sglang_is_explicit_visual_only_and_never_uses_a_fallback(monkeypatch):
+    settings = Settings(provider="sglang")
+    monkeypatch.setenv("OPENSKYDIVE_SGLANG_FORMAT", "compact")
+    assert not build_default_registry(settings).resolve(mode="realtime", profile="continuous")
+    monkeypatch.setenv("OPENSKYDIVE_SGLANG_FALLBACK_BASE_URL", "https://unused.invalid/v1")
+    registry = build_default_registry(settings, sglang_format="holo", include_mock_fallback=True)
+    adapter, = registry.adapters
+    assert adapter.route == "sglang-holo" and adapter.model == MODEL
+    assert adapter.url == "http://127.0.0.1:30000/v1"
+    assert registry.resolve(mode="realtime", profile="continuous") == [adapter]
+    assert not registry.resolve(mode="realtime", profile="continuous", requirements={"audio": True})
+    assert not registry.resolve(mode="step", profile="step", requirements={"audio": True})
+    settings.base_url = "https://unused.invalid/v1"
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        build_default_registry(settings, sglang_format="holo")
+
+
+@pytest.mark.parametrize("backend", [["vllm"], ["sglang", "--sglang-format", "holo"]])
 @pytest.mark.parametrize("options", [
     ["--compact"], ["--adapter", "lora"], ["--kv-mode", "stateful"], ["--stt-backend", "remote"],
     ["--api-key", "private"], ["--l2-base-url", "http://127.0.0.1:9000/v1"],
 ])
-def test_mixed_options_fail_before_opening_a_listener(options, monkeypatch):
+def test_mixed_options_fail_before_opening_a_listener(backend, options, monkeypatch):
     monkeypatch.setattr("openskydive.cli.load_settings", lambda: pytest.fail("loaded dormant credentials"))
-    args = build_parser().parse_args(["gateway", "--provider", "vllm", *options])
+    args = build_parser().parse_args(["gateway", "--provider", *backend, *options])
     assert asyncio.run(_run_gateway(args)) == 2
 
 
@@ -109,15 +127,18 @@ def test_missing_served_model_fails_before_media():
     asyncio.run(scenario())
 
 
-def test_same_image_warmup_is_discarded_and_salt_is_private_to_each_session():
+@pytest.mark.parametrize("provider", ["vllm", "sglang"])
+def test_same_image_warmup_is_discarded_and_salt_is_private_to_each_session(provider):
     async def scenario():
         progress = asyncio.Queue()
         cfg = SessionConfig("s", mode="realtime", media=ContinuousInput(False, progress.put))
         async with engine(completion("Click", reason="length"), completion('{"x":4,"y":7}', reason="length"), "Click: Print",
-                          '{"x":0,"y":999}', completion("Done", cached=None), "Ask") as (adapter, calls):
+                          '{"x":0,"y":999}', completion("Done", cached=None), "Ask", provider=provider) as (adapter, calls):
             await asyncio.to_thread(adapter.preload)
             probe = calls.pop()
-            assert probe["max_tokens"] == 1 and "structured_outputs" in probe
+            constraint = "regex" if provider == "sglang" else "structured_outputs"
+            assert probe["max_tokens"] == 1 and constraint in probe
+            assert ({"regex", "structured_outputs"} & probe.keys()) == {constraint}
             session = await adapter.open(cfg)
             try:
                 await session.push_frame(frame())
@@ -138,7 +159,8 @@ def test_same_image_warmup_is_discarded_and_salt_is_private_to_each_session():
                 assert prompts[1][1]["text"].startswith(prompts[0][1]["text"])
                 assert "Print" not in prompts[0][1]["text"]
                 assert prompts[2][1]["text"] == location_prompt("Print")
-                assert "structured_outputs" in calls[1] and all(call["model"] == MODEL for call in calls)
+                assert constraint in calls[1] and all(call["model"] == MODEL for call in calls)
+                assert constraint not in calls[2]
                 await session.clear_goal()
                 cfg.task = "Check status"
                 await turn(session, frame(3))
@@ -228,6 +250,29 @@ def test_ambiguous_launch_does_not_ground_an_unrelated_item():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("provider", ["sglang", "vllm"])
+@pytest.mark.parametrize("task,expected", [
+    ("找一下任务栏的 sublime text 在哪", "annotate"),
+    ("搜索框在哪里呢？", "annotate"),
+    ("Where is the clock?", "annotate"),
+    ("收件箱和发件箱在哪", "ask"),
+    ("只用文字告诉我保存按钮在哪", "ask"),
+    ("取消标注，保存按钮在哪", "ask"),
+])
+def test_holo_location_questions_are_read_only(provider, task, expected):
+    async def scenario():
+        async with engine('{"x":100,"y":966}', provider=provider) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task=task))
+            try:
+                events = await turn(session, frame())
+                assert events[0].data["action"]["type"] == expected
+                assert len(calls) == int(expected == "annotate")
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
 def test_only_the_user_can_supply_text_and_read_only_is_sticky():
     async def scenario():
         async with engine("Type", "Type", "Type", '{"x":9,"y":33}') as (adapter, calls):
@@ -253,8 +298,9 @@ def test_only_the_user_can_supply_text_and_read_only_is_sticky():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("provider", ["vllm", "sglang"])
 @pytest.mark.parametrize("operation", ["cancel", "replace", "changed", "shutdown"])
-def test_no_stale_or_late_proposal(operation):
+def test_no_stale_or_late_proposal(operation, provider):
     async def scenario():
         started, release = asyncio.Event(), asyncio.Event()
 
@@ -263,7 +309,7 @@ def test_no_stale_or_late_proposal(operation):
             await release.wait()
             return completion('{"x":10,"y":20}')
 
-        async with engine(slow) as (adapter, calls):
+        async with engine(slow, provider=provider) as (adapter, calls):
             session = await adapter.open(SessionConfig("s", mode="realtime", task="Point out the Print icon"))
             try:
                 if operation == "shutdown":

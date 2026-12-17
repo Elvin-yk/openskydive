@@ -869,7 +869,7 @@ def create_app(
         return web.json_response({"ok": True, "cleared": n})
 
     def preview_blocked() -> bool:
-        if not engine.settings_in_front():
+        if not engine.preview_blocked():
             return False
         ctx.latest_frame = None
         ctx.latest_frame_ts = 0

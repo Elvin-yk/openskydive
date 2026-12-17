@@ -476,6 +476,116 @@ def test_short_decode_prefetches_new_pixels_without_replacing_requested_observat
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("title,owned,reason", [
+    ("openskydive", False, ""),
+    ("OpenSkydive source code - Example Browser", False, ""),
+    ("OpenSkydive", None, ""),
+    ("OpenSkydive HUD", True, ""),
+    ("OpenSkydive 设置", True, "client_caption"),
+    ("OpenSkydive 设置", False, "client_caption"),
+    ("OpenSkydive — real-time computer-use console - Browser", False, "client_caption"),
+    (r"C:\Test\.openskydive\config.json - Editor", False, "settings"),
+    ("config.json - openskydive - Editor", False, "settings"),
+    ("Confidential - openskydive", False, "protected_title"),
+])
+def test_keyboard_location_query_checks_client_ownership_before_capture(title, owned, reason):
+    async def run():
+        async with deployment(native=False) as (url, probe, _), daemon(
+            url, "off", focus_guard_windows="Confidential", takeover_guard=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.mode = "real"
+            runtime.capture_foreground = lambda: (title, owned)
+            runtime.foreground_window_title = lambda: title
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "white"))
+            probe.reply = {"action": {"type": "annotate", "shape": "circle", "x": 310, "y": 976}}
+            task = "找一下任务栏的 sublime text 在哪"
+            result = await asyncio.wait_for(engine.run_task(task), 4)
+            if reason:
+                assert result["status"] == "error"
+                error, = [e["data"] for e in result["events"] if e["type"] == "error"]
+                assert error["reason"] == reason
+                assert error["code"] == ("protected_document" if reason == "settings" else "protected_screen")
+                assert not probe.frames and not probe.goals
+                runtime.capture.assert_not_awaited()
+                runtime.execute.assert_not_awaited()
+            else:
+                assert result["status"] == "done"
+                assert len(probe.goals) == 1 and probe.goals[0][:2] == (task, b"")
+                assert [call.args[0].type for call in runtime.execute.await_args_list] == ["annotate"]
+                assert any(e["data"].get("reason") == "preview_only" for e in result["events"])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("policy", ["guide", "balanced"])
+def test_loopback_read_only_command_works_with_focused_hud_but_never_clicks(policy):
+    async def run():
+        async with deployment(native=False) as (url, probe, _), daemon(
+            url, "stream", stt_base_url=url, policy=policy, takeover_guard=False,
+        ) as (engine, _, http):
+            runtime = engine.runtime
+            runtime.mode = "real"
+            runtime.capture_foreground = lambda: ("OpenSkydive HUD", True)
+            runtime.foreground_window_title = lambda: "OpenSkydive HUD"
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "white"))
+            probe.hold.set()
+            task = asyncio.create_task(engine.run_task("找一下任务栏的 chrome 在哪"))
+            await wait_until(probe.decoding.is_set)
+            assert not engine._suspend_capture()
+            assert (await http.get("/api/frame.jpg")).status == 403
+            probe.hold.clear()
+            result = await asyncio.wait_for(task, 4)
+            assert result["status"] == "done" and len(probe.goals) == 1
+            # The model proposed a click. The client must downgrade it to a marker.
+            assert [call.args[0].type for call in runtime.execute.await_args_list] == ["annotate"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["control", "external", "voice"])
+def test_read_only_hud_exception_does_not_grant_other_access(case):
+    async def run():
+        async with deployment(native=False) as (url, probe, _), daemon(
+            url, "off", policy="balanced", takeover_guard=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.mode = "real"
+            runtime.capture_foreground = lambda: ("OpenSkydive HUD", True)
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "white"))
+            if case == "external":
+                engine.settings.gateway_url = "wss://example.invalid/gateway/v1/ws"
+            command = "Click Chrome" if case == "control" else "Where is Chrome?"
+            result = await asyncio.wait_for(engine.run_task(command, source="voice" if case == "voice" else "text"), 3)
+            assert any(e["data"].get("reason") == "client_window" for e in result["events"])
+            assert not probe.goals and not probe.frames
+            runtime.capture.assert_not_awaited()
+            runtime.execute.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_continuous_capture_discards_frame_when_settings_take_focus():
+    async def run():
+        async with deployment(native=False) as (url, probe, _), daemon(
+            url, "off", takeover_guard=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.mode = "real"
+            runtime.capture_foreground = lambda: ("openskydive", False)
+
+            async def changed():
+                runtime.capture_foreground = lambda: ("OpenSkydive 设置", True)
+                return Image.new("RGB", runtime.size, "white")
+
+            runtime.capture = changed
+            result = await asyncio.wait_for(engine.run_task("Show me where the clock is"), 4)
+            assert result["status"] == "error" and not probe.frames and not probe.goals
+            runtime.execute.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_daemon_native_audio_barge_in_and_disconnect():
     async def run():
         async with deployment() as (url, probe, gw), daemon(url) as (engine, ws, http):

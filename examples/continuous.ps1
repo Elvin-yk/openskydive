@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet("Status", "Start", "Stop")][string]$Action = "Status",
-    [ValidateSet("Both", "Omni", "Asr", "Vllm")][string]$Service = "Both",
+    [ValidateSet("Both", "Omni", "Asr", "Vllm", "Sglang")][string]$Service = "Both",
     [string]$Python = ".openskydive\b-venv\Scripts\python.exe",
     [string]$Model = ".openskydive\models\Qwen2.5-Omni-3B",
     [string]$Adapter = ".openskydive\models\openskydive-omni-3b-lora-v2",
@@ -17,6 +17,7 @@ $state = Join-Path $root ".openskydive\continuous"
 $ports = [ordered]@{ Asr = 17881; Omni = 17880 }
 # "Both" retains the original Omni + ASR pair. Never start two GPU policies.
 if ($Service -eq "Vllm") { $ports = [ordered]@{ Vllm = 17884 } }
+if ($Service -eq "Sglang") { $ports = [ordered]@{ Sglang = 17886 } }
 
 function Get-LocalHealth([int]$Port) {
     try {
@@ -51,6 +52,9 @@ function Start-LocalGateway([string]$Name, [int]$Port) {
         if ($Compact) { $params += "--compact" }
     } elseif ($Name -eq "Vllm") {
         $params += @("--provider", "vllm", "--no-stt")
+    } elseif ($Name -eq "Sglang") {
+        $params += @("--provider", "sglang", "--sglang-format", "holo", "--model", "holo-3.1-4b",
+            "--base-url", "http://127.0.0.1:30000/v1", "--no-stt")
     } else {
         $params += @("--stt-only", "--stt-backend", "sensevoice")
     }

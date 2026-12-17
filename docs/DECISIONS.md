@@ -376,6 +376,48 @@ Give assisted A up to 500 ms from a successful search query, including the exist
 - Recognize an explicitly selected v4 export, use its Compact decoder and bind only the current frame. Validate the adapter lineage before loading. Apply the larger image and KV budgets to that model family only, respecting explicit limits. A changed export can require more memory. Restore the earlier model, adapter and budgets to roll back.
 - Offer optional local Holo 4B refinement through the existing observation module. Validate the local LoRA before CPU merge. This is independent of vLLM and does not grant execution permission. Check malformed weights, disabled modules, local-only loading and target names. Keep all training dependencies optional. No new training base or hosted default is selected.
 
+## D051 — 2026-12-17 — Run the Holo visual policy on local SGLang
+
+**Experimental.** The existing SGLang Compact, JSON and UI-TARS adapters lack the live image path required by B. The merged Holo 3.1 4B checkpoint uses a separate point prompt. The local SGLang API accepts a top-level regex for constrained selection, while vLLM takes structured outputs.
+
+- Select Holo explicitly on the existing SGLang gateway. Reuse D047's visual session, action limits and controller. Preserve the existing engine defaults and ordinary SGLang formats. Do not advertise native audio or fall back to a different engine.
+- Use a local merged checkpoint on loopback and send speech only to an independently selected recognizer. Test early visual processing, binding, interruption and shutdown with synthetic inputs. Prefix reuse and performance depend on the server. Compare with D047 before recommending a default change.
+- Keep a separate desktop configuration for the trial. Stop the experimental gateway and engine before restarting the previous one. No saved configurations need migration.
+
+## D052 — 2026-12-17 — Opt in to remote visibility for the Holo client
+
+Partially superseded by D053 for explicitly shared settings.
+
+**Accepted.** The real Holo launcher used the capture-protected HUD even on remote desktops. A remote tester may see neither the input nor the result of a Guide request. Resetting the orb position cannot override window capture protection.
+
+- For a real desktop only, allow an explicit `-Remote` launch to select the existing remote vision HUD and share Electron annotations. Keep settings protection, application permissions and model routes unchanged. Show a warning because capture can include tasks, transcripts and approval prompts.
+- Check that the real, remote and virtual launch paths stay separate. Verify the Windows capture flags and service configuration without taking a screenshot. Receiver-side visibility depends on the remote desktop software.
+- No setting is persisted. Quit the client and relaunch without `-Remote` to restore normal capture protection.
+
+## D053 — 2026-12-17 — Allow remote settings adjustments for one launch
+
+**Accepted.** A tester using UU Remote can see the shared orb but cannot edit a capture-protected settings window. Sharing all windows by default would expose configuration details to other remote viewers.
+
+- Require both `-Remote` and `-ShareSettings` on the real Holo launcher. Open settings with a visible sharing notice. Recording software, remote viewers and screen captures can see any visible fields. Keep credential masking and foreground safeguards. Hide settings before the HUD hands focus back to the desktop without saving edits.
+- Keep inference routes, microphone activation and execution permissions unchanged. Verify protected and shared launches, blocked input and annotation lifetime. No migration is needed. Omit `-ShareSettings` on the next launch to restore settings protection, or omit both switches for protected local use.
+
+## D054 — 2026-12-17 — Disambiguate foreground windows and location questions
+
+Partially superseded by D055 for local read-only tasks.
+
+**Accepted.** Three typed Guide requests stopped before observation. The continuous capture guard treated any title containing the project name as settings. Ordinary Explorer and browser windows matched. A second issue appeared when replaying the task text. Holo only attempted grounding for explicit marker commands and could ask for clarification on a single location question.
+
+- Use the launching Electron process identity on Windows and recognize the client UI, web console, configuration documents and user-protected titles locally. Keep the conservative name check when process identity is unavailable. Preserve input guards. Report the category of a block without recording the title. Disabling capture protection for Guide would expose sensitive frames.
+- Classify short Chinese location questions as read-only. Let Holo answer a single location question with one proposed marker. Other adapters can still answer verbally. Never convert a question into a click. Withheld or multiple markers remain excluded from this shortcut.
+- Test the real-mode guard on memory frames, including changes of foreground, and check both Holo engines. No settings or wire changes are required. To roll back, restore the conservative title match and require explicit marker commands for Holo.
+
+## D055 — 2026-12-17 — Separate local observation from input focus
+
+**Accepted.** The same typed location question stopped twice in Guide and once in Balanced. A client foreground check rejected all three before observation. Upstream `8d673ee` guards real input and uses OS window capture protection. This branch added the continuous preflight in `b130584`. A delay cannot establish whether input is needed.
+
+- Let an active read-only keyboard task observe through the configured loopback gateway when the orb or a project window has focus. Use the controller's task scope. Keep the same input checks for all actions. Preserve pause, visible configuration and settings, inspector and custom window restrictions. Retain stricter checks while listening, recording, serving previews or using an external gateway.
+- A loopback address identifies the first recipient only. Check the configured inference service before sharing private screens. Exercise both policies, genuine input tasks, configuration windows, remote destinations and a foreground change during capture. No new setting or protocol change is required. Restore D054's foreground check to roll back.
+
 ## Decision template
 
 ```text

@@ -3,6 +3,7 @@ export interface ShellConfig {
   daemonWs: string;
   runMode: string;
   shareHud?: boolean;
+  shareSettings?: boolean;
   platform: string;
   alwaysOnTop?: boolean;
 }
@@ -229,6 +230,7 @@ export interface FrameMessage {
 
 export interface TimelineItem {
   id: string;
+  code?: string;
   kind: "thought" | "message" | "action" | "safety" | "error" | "done" | "ask" | "recording";
   text: string;
   detail?: string;

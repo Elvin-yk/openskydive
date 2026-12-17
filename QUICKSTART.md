@@ -184,7 +184,7 @@ An empty or partial tree cannot establish a unique match. Custom-drawn controls 
 
 ## B. Local audiovisual streaming on one GPU
 
-For **Holo 3.1 4B on WSL2**, use the [local vLLM setup](docs/VLLM.md). Choose **B → Continuous stream** with the visual gateway at `127.0.0.1:17884` and **Separate streaming ASR** at `http://127.0.0.1:17881`. The same visual gateway accepts **A → Step**. Skip the Omni instructions below when using Holo.
+For **Holo 3.1 4B on WSL2**, choose [SGLang](docs/VLLM.md#sglang-with-separate-asr-on-windows) on gateway port `17886` or [vLLM](docs/VLLM.md#start-vllm-on-windows-and-wsl2) on `17884`. Select **B → Continuous stream** and **Separate streaming ASR** at `http://127.0.0.1:17881`. Both gateways also accept **A → Step**. Skip the Omni instructions below when using Holo.
 
 Start in the virtual desktop. This opt-in experiment accepts a live video stream and either native audio or **one** streaming recognizer. A connection test sends no recording. Enabling the HUD microphone also enables continuous screen transmission to the selected policy gateway until you stop it. A typed task only needs screen access during the task. Keep Guide mode enabled while checking results. A model can point at the wrong control or report success without changing anything.
 
