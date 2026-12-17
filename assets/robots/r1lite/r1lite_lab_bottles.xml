@@ -1,0 +1,187 @@
+<mujoco model="mysky_r1lite_lab_bottles">
+  <compiler angle="radian" autolimits="true"/>
+
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" noslip_iterations="3" cone="elliptic" impratio="5"/>
+
+  <visual>
+    <global offwidth="1280" offheight="800" fovy="46"/>
+    <quality shadowsize="4096" offsamples="4"/>
+    <headlight ambient="0.22 0.22 0.23" diffuse="0.14 0.14 0.15" specular="0.04 0.04 0.04"/>
+    <rgba haze="0.72 0.74 0.78 1"/>
+    <map znear="0.02" zfar="25" shadowclip="3.0"/>
+  </visual>
+
+  <default>
+    <joint damping="1.6" armature="0.04" frictionloss="0.1"/>
+    <geom condim="4" friction="1.4 0.015 0.005" solref="0.006 1" solimp="0.95 0.99 0.001"/>
+    <default class="r1_vis">
+      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"/>
+    </default>
+    <default class="bottle_vis">
+      <geom contype="0" conaffinity="0" group="1" density="0"/>
+    </default>
+  </default>
+
+  <asset>
+    <texture name="lab_sky" type="skybox" builtin="gradient" rgb1="0.86 0.88 0.90" rgb2="0.62 0.65 0.70" width="512" height="512"/>
+    <texture name="lab_floor_tex" type="2d" file="textures/lab_floor.png"/>
+    <material name="lab_floor_mat" texture="lab_floor_tex" texrepeat="6 6" texuniform="true" reflectance="0.05" specular="0.10" shininess="0.16"/>
+
+    <texture name="plaid_top_tex" type="2d" file="textures/plaid_tablecloth.png"/>
+    <material name="plaid_top_mat" texture="plaid_top_tex" texrepeat="3 4" texuniform="false" reflectance="0.02" specular="0.06" shininess="0.08"/>
+
+    <texture name="plaid_skirt_tex" type="2d" file="textures/tablecloth_skirt.png"/>
+    <material name="plaid_skirt_mat" texture="plaid_skirt_tex" texrepeat="3 1" texuniform="false" reflectance="0.01" specular="0.04" shininess="0.06"/>
+
+    <texture name="wood_wall_tex" type="2d" file="textures/wood_partition.png"/>
+    <material name="wood_wall_mat" texture="wood_wall_tex" texrepeat="2 2" texuniform="true" reflectance="0.03" specular="0.08" shininess="0.12"/>
+
+    <material name="alu_frame_mat" rgba="0.62 0.65 0.68 1" specular="0.35" shininess="0.45"/>
+    <material name="table_steel_mat" rgba="0.13 0.14 0.16 1" specular="0.16" shininess="0.24"/>
+    <material name="floor_tape_mat" rgba="0.90 0.72 0.14 1" specular="0.08" shininess="0.10"/>
+
+    <!-- Trash bin materials -->
+    <material name="bin_body_mat" rgba="0.24 0.27 0.31 1" specular="0.14" shininess="0.20"/>
+    <material name="bin_rim_mat" rgba="0.18 0.56 0.42 1" specular="0.18" shininess="0.25"/>
+    <material name="bin_inner_mat" rgba="0.12 0.14 0.16 1" specular="0.05" shininess="0.08"/>
+    <material name="bin_stripe_mat" rgba="0.88 0.92 0.90 1" specular="0.08" shininess="0.12"/>
+
+    <!-- Mineral water bottle (Nongfu-style clear + red cap + red/blue label) -->
+    <material name="water_plastic" rgba="0.82 0.90 0.96 0.48" specular="0.45" shininess="0.65"/>
+    <material name="water_cap_red" rgba="0.84 0.11 0.10 1" specular="0.24" shininess="0.32"/>
+    <material name="water_label_red" rgba="0.78 0.12 0.12 0.98" specular="0.14" shininess="0.20"/>
+    <material name="water_label_blue" rgba="0.14 0.48 0.70 0.98" specular="0.14" shininess="0.20"/>
+
+    <!-- Lime drink bottle (Xiaoning-style yellow-green liquid + green/white label + white cap) -->
+    <material name="lime_liquid" rgba="0.68 0.80 0.16 0.86" specular="0.40" shininess="0.58"/>
+    <material name="lime_cap_white" rgba="0.90 0.92 0.90 1" specular="0.18" shininess="0.26"/>
+    <material name="lime_label_green" rgba="0.16 0.58 0.24 0.98" specular="0.14" shininess="0.20"/>
+    <material name="lime_label_white" rgba="0.90 0.94 0.89 0.98" specular="0.12" shininess="0.18"/>
+
+    <!-- Subtle right-table keep zone indicator on tablecloth (optional visual hint) -->
+    <material name="right_keep_mat" rgba="0.98 0.98 0.98 0.22" specular="0.02" shininess="0.05"/>
+  </asset>
+
+  <!-- Modular Galaxea R1 Lite robot asset -->
+  <include file="r1lite_robot.xml"/>
+
+  <worldbody>
+    <!-- Balanced overhead lab ceiling lights (no clipping on light plaid tablecloth) -->
+    <light name="ceiling_main" pos="0.45 -0.15 2.55" dir="0.06 0.04 -1" diffuse="0.42 0.41 0.40" specular="0.14 0.14 0.14" castshadow="true" directional="true"/>
+    <light name="ceiling_fill" pos="-0.40 0.55 2.25" dir="0.25 -0.16 -1" diffuse="0.18 0.18 0.19" specular="0.04 0.04 0.04" castshadow="false" directional="true"/>
+
+    <!-- Cameras: all unobstructed inside the 3-sided partition booth -->
+    <!-- Front-inside view from back wall (mirror_view=True keeps left trash bin on screen-left, zero torso occlusion) -->
+    <camera name="mirror_cam" pos="1.20 0.06 1.56" xyaxes="0 1 0 -0.49 0 0.872" fovy="58"/>
+    <!-- Rear over-shoulder view matching the phone video angle (elevated slightly so both bottles & bin are crystal clear) -->
+    <camera name="behind_cam" pos="-0.56 0.04 1.82" xyaxes="0 -1 0 0.65 0 0.760" fovy="54"/>
+    <!-- 3/4 rear-right elevated view showing full R1 Lite + plaid table + bottles + wood enclosure + left trash bin -->
+    <camera name="overview_cam" pos="-0.56 -0.70 1.82" xyaxes="0.56 -0.828 0 0.50 0.34 0.796" fovy="56"/>
+    <!-- Overhead tabletop + trash bin view -->
+    <camera name="top_cam" pos="0.54 0.12 1.66" xyaxes="0 -1 0 1 0 0" fovy="52"/>
+
+    <!-- Grey marbled laboratory floor -->
+    <geom name="lab_floor" type="plane" pos="0.3 0 0" size="5.0 5.0 0.05" material="lab_floor_mat" condim="4" friction="1.0 0.01 0.005"/>
+
+    <!-- Yellow floor tape along partition inner base -->
+    <geom name="tape_left" type="box" pos="0.30 0.855 0.0005" size="0.95 0.012 0.0005" material="floor_tape_mat" contype="0" conaffinity="0"/>
+    <geom name="tape_right" type="box" pos="0.30 -0.855 0.0005" size="0.95 0.012 0.0005" material="floor_tape_mat" contype="0" conaffinity="0"/>
+    <geom name="tape_back" type="box" pos="1.235 0.0 0.0005" size="0.012 0.86 0.0005" material="floor_tape_mat" contype="0" conaffinity="0"/>
+
+    <!-- 3-Sided Modular Wood-Grain Partition Enclosure ("围栏") -->
+    <body name="lab_enclosure" pos="0 0 0">
+      <!-- Back wall (x = 1.26, y in [-0.88, +0.88]) -->
+      <geom name="wall_back_panel" type="box" pos="1.26 0.0 0.90" size="0.018 0.88 0.88" material="wood_wall_mat"/>
+      <geom name="wall_back_rail_top" type="box" pos="1.26 0.0 1.79" size="0.022 0.89 0.016" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_back_rail_mid" type="box" pos="1.24 0.0 1.24" size="0.006 0.88 0.012" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_back_post_mid" type="box" pos="1.24 0.0 0.90" size="0.014 0.016 0.89" material="alu_frame_mat" contype="0" conaffinity="0"/>
+
+      <!-- Left wall (y = +0.88, x in [-0.72, 1.26]) -->
+      <geom name="wall_left_panel" type="box" pos="0.27 0.88 0.90" size="0.99 0.018 0.88" material="wood_wall_mat"/>
+      <geom name="wall_left_rail_top" type="box" pos="0.27 0.88 1.79" size="1.00 0.022 0.016" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_left_rail_mid" type="box" pos="0.27 0.86 1.24" size="0.99 0.006 0.012" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_left_post_1" type="box" pos="1.25 0.87 0.90" size="0.020 0.020 0.89" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_left_post_2" type="box" pos="0.26 0.86 0.90" size="0.016 0.014 0.89" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_left_post_3" type="box" pos="-0.71 0.87 0.90" size="0.020 0.020 0.89" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_left_foot_1" type="cylinder" pos="0.26 0.85 0.025" size="0.022 0.025" material="table_steel_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_left_foot_2" type="cylinder" pos="-0.70 0.85 0.025" size="0.022 0.025" material="table_steel_mat" contype="0" conaffinity="0"/>
+
+      <!-- Right wall (y = -0.88, x in [-0.72, 1.26]) -->
+      <geom name="wall_right_panel" type="box" pos="0.27 -0.88 0.90" size="0.99 0.018 0.88" material="wood_wall_mat"/>
+      <geom name="wall_right_rail_top" type="box" pos="0.27 -0.88 1.79" size="1.00 0.022 0.016" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_right_rail_mid" type="box" pos="0.27 -0.86 1.24" size="0.99 0.006 0.012" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_right_post_1" type="box" pos="1.25 -0.87 0.90" size="0.020 0.020 0.89" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_right_post_2" type="box" pos="0.26 -0.86 0.90" size="0.016 0.014 0.89" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_right_post_3" type="box" pos="-0.71 -0.87 0.90" size="0.020 0.020 0.89" material="alu_frame_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_right_foot_1" type="cylinder" pos="0.26 -0.85 0.025" size="0.022 0.025" material="table_steel_mat" contype="0" conaffinity="0"/>
+      <geom name="wall_right_foot_2" type="cylinder" pos="-0.70 -0.85 0.025" size="0.022 0.025" material="table_steel_mat" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- Lab Table with Green-White Plaid Tablecloth & Yellow Hem (top surface z = 0.780m) -->
+    <!-- Spans x in [0.36, 1.04], y in [-0.52, +0.42] (leaves natural left space for the trash bin at y=+0.58) -->
+    <body name="workbench" pos="0.70 -0.05 0.0">
+      <geom name="table_top" type="box" pos="0 0 0.765" size="0.34 0.47 0.015" material="plaid_top_mat" condim="4" friction="1.4 0.02 0.008"/>
+      <!-- Overhanging plaid + yellow-hem tablecloth skirts -->
+      <geom name="skirt_front" type="box" pos="-0.341 0 0.722" size="0.002 0.472 0.058" material="plaid_skirt_mat" contype="0" conaffinity="0"/>
+      <geom name="skirt_back"  type="box" pos="0.341 0 0.722"  size="0.002 0.472 0.058" material="plaid_skirt_mat" contype="0" conaffinity="0"/>
+      <geom name="skirt_left"  type="box" pos="0 0.471 0.722"  size="0.342 0.002 0.058" material="plaid_skirt_mat" contype="0" conaffinity="0"/>
+      <geom name="skirt_right" type="box" pos="0 -0.471 0.722" size="0.342 0.002 0.058" material="plaid_skirt_mat" contype="0" conaffinity="0"/>
+
+      <!-- Black square-steel U-frame table legs (matching video frame_01/09) -->
+      <geom name="leg_fl" type="box" pos="-0.30 0.43 0.375"  size="0.022 0.022 0.375" material="table_steel_mat"/>
+      <geom name="leg_bl" type="box" pos="0.30 0.43 0.375"   size="0.022 0.022 0.375" material="table_steel_mat"/>
+      <geom name="leg_bar_l" type="box" pos="0 0.43 0.045"   size="0.30 0.022 0.022" material="table_steel_mat"/>
+      <geom name="leg_fr" type="box" pos="-0.30 -0.43 0.375" size="0.022 0.022 0.375" material="table_steel_mat"/>
+      <geom name="leg_br" type="box" pos="0.30 -0.43 0.375"  size="0.022 0.022 0.375" material="table_steel_mat"/>
+      <geom name="leg_bar_r" type="box" pos="0 -0.43 0.045"  size="0.30 0.022 0.022" material="table_steel_mat"/>
+      <geom name="leg_beam"  type="box" pos="0 0 0.70"       size="0.025 0.42 0.025" material="table_steel_mat" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- Open-Top Lab Trash Bin positioned right next to the LEFT side of the table (x=0.47, y=+0.58) -->
+    <!-- Hollow 4-wall + floor container (height 0.58m, inner 0.22m x 0.22m) so dropped bottles physically land inside -->
+    <body name="trash_bin" pos="0.47 0.58 0.0">
+      <geom name="bin_floor"   type="box" pos="0 0 0.015"     size="0.12 0.12 0.015" material="bin_inner_mat"/>
+      <geom name="bin_wall_px" type="box" pos="0.114 0 0.29"  size="0.010 0.124 0.29" material="bin_body_mat"/>
+      <geom name="bin_wall_nx" type="box" pos="-0.114 0 0.29" size="0.010 0.124 0.29" material="bin_body_mat"/>
+      <geom name="bin_wall_py" type="box" pos="0 0.114 0.29"  size="0.104 0.010 0.29" material="bin_body_mat"/>
+      <geom name="bin_wall_ny" type="box" pos="0 -0.114 0.29" size="0.104 0.010 0.29" material="bin_body_mat"/>
+      <!-- Green accent collar rim around the open mouth (z = 0.585m) -->
+      <geom name="bin_rim_px"  type="box" pos="0.118 0 0.585"  size="0.014 0.132 0.014" material="bin_rim_mat" contype="0" conaffinity="0"/>
+      <geom name="bin_rim_nx"  type="box" pos="-0.118 0 0.585" size="0.014 0.132 0.014" material="bin_rim_mat" contype="0" conaffinity="0"/>
+      <geom name="bin_rim_py"  type="box" pos="0 0.118 0.585"  size="0.104 0.014 0.014" material="bin_rim_mat" contype="0" conaffinity="0"/>
+      <geom name="bin_rim_ny"  type="box" pos="0 -0.118 0.585" size="0.104 0.014 0.014" material="bin_rim_mat" contype="0" conaffinity="0"/>
+      <!-- Subtle recycle band on front & back of bin -->
+      <geom name="bin_band_nx" type="box" pos="-0.125 0 0.36" size="0.002 0.075 0.045" material="bin_stripe_mat" contype="0" conaffinity="0"/>
+      <geom name="bin_band_px" type="box" pos="0.125 0 0.36"  size="0.002 0.075 0.045" material="bin_stripe_mat" contype="0" conaffinity="0"/>
+      <site name="left_zone_center" pos="0 0 0.59" size="0.005" rgba="0 0 0 0"/>
+    </body>
+
+    <!-- Right-side table placement zone reference site -->
+    <site name="right_tray_center" pos="0.50 -0.28 0.782" size="0.005" rgba="0 0 0 0"/>
+
+    <!-- Bottle 1 (cube_red): Red-cap Clear Mineral Water Bottle (农夫山泉红盖水瓶, lying on plaid table as in video) -->
+    <!-- Solid flat-sided physics core (5.0 x 5.0 x 14.0 cm) prevents unintended rolling & ensures crisp parallel-jaw grasp -->
+    <body name="cube_red" pos="0.525 0.115 0.806" quat="0.7002 -0.0987 0.7002 0.0987">
+      <freejoint name="cube_red_joint"/>
+      <geom name="cube_red_geom" type="box" size="0.025 0.025 0.068" mass="0.085" rgba="0 0 0 0" friction="2.2 0.03 0.01" condim="4" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 -0.018" size="0.0265 0.056" material="water_plastic"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 -0.004" size="0.0272 0.024" material="water_label_red"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 0.002"  size="0.0275 0.010" material="water_label_blue"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 0.046"  size="0.021 0.012"  material="water_plastic"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 0.062"  size="0.0145 0.009" material="water_plastic"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 0.075"  size="0.0155 0.008" material="water_cap_red"/>
+    </body>
+
+    <!-- Bottle 2 (cube_green): Yellow-Green Lime Drink Bottle (小青柠饮料瓶, lying on plaid table as in video) -->
+    <body name="cube_green" pos="0.555 -0.105 0.806" quat="0.4451 0.5495 0.4451 -0.5495">
+      <freejoint name="cube_green_joint"/>
+      <geom name="cube_green_geom" type="box" size="0.025 0.025 0.065" mass="0.085" rgba="0 0 0 0" friction="2.2 0.03 0.01" condim="4" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 -0.016" size="0.026 0.053" material="lime_liquid"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 -0.005" size="0.0268 0.024" material="lime_label_white"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 -0.005" size="0.0270 0.010" material="lime_label_green"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 0.043"  size="0.020 0.011" material="lime_liquid"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 0.058"  size="0.014 0.008" material="lime_liquid"/>
+      <geom class="bottle_vis" type="cylinder" pos="0 0 0.070"  size="0.015 0.008" material="lime_cap_white"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -710,6 +710,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     version = sub.add_parser("version", help="Print version")
     version.set_defaults(command="version")
+
+    r1lite = sub.add_parser("r1lite", help="Run the White-Box Qwen3.5 HybridCache × Galaxea R1 Lite console")
+    r1lite.add_argument("--model", default="/data/models/Qwen3.5-4B", help="Local Qwen3.5 checkpoint directory")
+    r1lite.add_argument("--mock", action="store_true", help="Use mock planner (no GPU)")
+    r1lite.add_argument("--host", default="127.0.0.1")
+    r1lite.add_argument("--port", type=int, default=8768)
+    r1lite.add_argument("--camera", default="behind_cam")
+    r1lite.add_argument("--web-fps", type=float, default=30.0)
+    r1lite.add_argument("--jpeg-quality", type=int, default=80)
+    r1lite.add_argument("--cruise-pixels", type=int, default=262144)
+    r1lite.add_argument("--inspect-pixels", type=int, default=1048576)
+    r1lite.add_argument("--max-kv-tokens", type=int, default=16384)
+    r1lite.add_argument("--stt-lang", default="zh")
+    r1lite.add_argument("--active-silence-ms", type=int, default=480)
+    r1lite.add_argument("--preload", action="store_true")
+    r1lite.add_argument("--auto-start", action="store_true")
     return parser
 
 
@@ -748,6 +764,15 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "daemon":
         try:
             return asyncio.run(_run_daemon(args))
+        except KeyboardInterrupt:
+            return 130
+    if cmd == "r1lite":
+        from .r1lite.env import DEFAULT_R1LITE_LAB_XML
+        from .r1lite.__main__ import run_r1lite_server
+
+        args.xml = str(DEFAULT_R1LITE_LAB_XML)
+        try:
+            return asyncio.run(run_r1lite_server(args))
         except KeyboardInterrupt:
             return 130
     if cmd in {"serve", "demo"}:

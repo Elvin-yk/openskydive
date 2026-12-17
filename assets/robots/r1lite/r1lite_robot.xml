@@ -1,0 +1,269 @@
+<mujoco model="galaxea_r1_lite">
+  <asset>
+    <!-- Real Galaxea R1 Lite hardware palette: champagne-titanium shell + matte charcoal frame -->
+    <material name="r1_base_dark" rgba="0.54 0.50 0.45 1" specular="0.45" shininess="0.55" reflectance="0.06"/>
+    <material name="r1_torso_dark" rgba="0.14 0.15 0.17 1" specular="0.18" shininess="0.24"/>
+    <material name="r1_shell_white" rgba="0.58 0.54 0.49 1" specular="0.44" shininess="0.52" reflectance="0.06"/>
+    <material name="r1_arm_silver" rgba="0.30 0.31 0.33 1" specular="0.34" shininess="0.42"/>
+    <material name="r1_wheel_fork" rgba="0.72 0.38 0.10 1" specular="0.18" shininess="0.25"/>
+    <material name="r1_rubber" rgba="0.11 0.11 0.12 1" specular="0.06" shininess="0.08"/>
+    <material name="r1_camera" rgba="0.09 0.10 0.12 1" specular="0.35" shininess="0.45"/>
+
+    <mesh name="r1_base_link" file="meshes/base_link.STL"/>
+    <mesh name="r1_steer_motor_link1" file="meshes/steer_motor_link1.STL"/>
+    <mesh name="r1_wheel_motor_link1" file="meshes/wheel_motor_link1.STL"/>
+    <mesh name="r1_steer_motor_link2" file="meshes/steer_motor_link2.STL"/>
+    <mesh name="r1_wheel_motor_link2" file="meshes/wheel_motor_link2.STL"/>
+    <mesh name="r1_steer_motor_link3" file="meshes/steer_motor_link3.STL"/>
+    <mesh name="r1_wheel_motor_link3" file="meshes/wheel_motor_link3.STL"/>
+    <mesh name="r1_torso_link1" file="meshes/torso_link1.STL"/>
+    <mesh name="r1_torso_link2" file="meshes/torso_link2.STL"/>
+    <mesh name="r1_torso_link3" file="meshes/torso_link3.STL"/>
+    <mesh name="r1_camera_head_left_link" file="meshes/camera_head_left_link.STL"/>
+    <mesh name="r1_camera_head_right_link" file="meshes/camera_head_right_link.STL"/>
+
+    <mesh name="r1_left_arm_base_link" file="meshes/left_arm_base_link.STL"/>
+    <mesh name="r1_left_arm_link1" file="meshes/left_arm_link1.STL"/>
+    <mesh name="r1_left_arm_link2" file="meshes/left_arm_link2.STL"/>
+    <mesh name="r1_left_arm_link3" file="meshes/left_arm_link3.STL"/>
+    <mesh name="r1_left_arm_link4" file="meshes/left_arm_link4.STL"/>
+    <mesh name="r1_left_arm_link5" file="meshes/left_arm_link5.STL"/>
+    <mesh name="r1_left_arm_link6" file="meshes/left_arm_link6.STL"/>
+    <mesh name="r1_left_gripper_link" file="meshes/left_gripper_link.STL"/>
+    <mesh name="r1_left_D405_link" file="meshes/left_D405_link.STL"/>
+    <mesh name="r1_left_gripper_finger_link1" file="meshes/left_gripper_finger_link1.STL"/>
+    <mesh name="r1_left_gripper_finger_link2" file="meshes/left_gripper_finger_link2.STL"/>
+
+    <mesh name="r1_right_arm_base_link" file="meshes/right_arm_base_link.STL"/>
+    <mesh name="r1_right_arm_link1" file="meshes/right_arm_link1.STL"/>
+    <mesh name="r1_right_arm_link2" file="meshes/right_arm_link2.STL"/>
+    <mesh name="r1_right_arm_link3" file="meshes/right_arm_link3.STL"/>
+    <mesh name="r1_right_arm_link4" file="meshes/right_arm_link4.STL"/>
+    <mesh name="r1_right_arm_link5" file="meshes/right_arm_link5.STL"/>
+    <mesh name="r1_right_arm_link6" file="meshes/right_arm_link6.STL"/>
+    <mesh name="r1_right_gripper_link" file="meshes/right_gripper_link.STL"/>
+    <mesh name="r1_right_D405_link" file="meshes/right_D405_link.STL"/>
+    <mesh name="r1_right_gripper_finger_link1" file="meshes/right_gripper_finger_link1.STL"/>
+    <mesh name="r1_right_gripper_finger_link2" file="meshes/right_gripper_finger_link2.STL"/>
+  </asset>
+
+  <worldbody>
+    <!-- Official Galaxea R1 Lite Dual-Arm Humanoid Base + 3-DOF Torso + Dual 6-DOF A1X Arms -->
+    <body name="r1lite_base" pos="0 0 0" quat="1 0 0 0">
+      <geom class="r1_vis" mesh="r1_base_link" material="r1_base_dark"/>
+      <!-- 3 Swerve wheel assemblies (visual, grounded on z=0) -->
+      <body name="steer_motor_link1" pos="0.29183 -0.0014897 0.18165">
+        <geom class="r1_vis" mesh="r1_steer_motor_link1" material="r1_wheel_fork"/>
+        <geom class="r1_vis" pos="0 0 -0.11165" mesh="r1_wheel_motor_link1" material="r1_rubber"/>
+      </body>
+      <body name="steer_motor_link2" pos="-0.16817 0.23851 0.18165">
+        <geom class="r1_vis" mesh="r1_steer_motor_link2" material="r1_wheel_fork"/>
+        <geom class="r1_vis" pos="0 0 -0.11165" mesh="r1_wheel_motor_link2" material="r1_rubber"/>
+      </body>
+      <body name="steer_motor_link3" pos="-0.16817 -0.24149 0.18165">
+        <geom class="r1_vis" mesh="r1_steer_motor_link3" material="r1_wheel_fork"/>
+        <geom class="r1_vis" pos="0 0 -0.11165" mesh="r1_wheel_motor_link3" material="r1_rubber"/>
+      </body>
+
+      <!-- 3-DOF Pitch Torso -->
+      <body name="torso_link1" pos="0.091831 0.00036033 0.14865">
+        <inertial pos="0.00321197 0.0116567 0.100698" quat="0.71191 0.0193475 0.00946826 0.70194" mass="4.807" diaginertia="0.00326931 0.00310964 0.000349845"/>
+        <joint name="torso_joint1" type="hinge" axis="0 1 0" range="-1.55335 0.244346" damping="12.0" armature="0.2"/>
+        <geom class="r1_vis" mesh="r1_torso_link1" material="r1_torso_dark"/>
+
+        <body name="torso_link2" pos="0 -0.00185 0.35">
+          <inertial pos="0.00627301 0.00536088 0.184119" quat="0.706973 -0.00360949 -0.0036291 0.707222" mass="2.779" diaginertia="0.032517 0.0309571 0.00184951"/>
+          <joint name="torso_joint2" type="hinge" axis="0 1 0" range="-2.68781 2.68781" damping="12.0" armature="0.2"/>
+          <geom class="r1_vis" mesh="r1_torso_link2" material="r1_torso_dark"/>
+
+          <body name="torso_link3" pos="9.6485e-05 0 0.35">
+            <inertial pos="-0.0301742 0.00159041 0.0861354" quat="0.687648 0.719703 0.0670525 -0.0683503" mass="7.15896" diaginertia="0.247246 0.187247 0.0697486"/>
+            <joint name="torso_joint3" type="hinge" axis="0 -1 0" range="-1.55335 1.55335" damping="12.0" armature="0.2"/>
+            <geom class="r1_vis" mesh="r1_torso_link3" material="r1_shell_white"/>
+
+            <!-- Head Stereo Cameras -->
+            <frame pos="0.054947 0.03149 0.63214" quat="0.353301 -0.612476 0.612554 -0.353312">
+              <geom class="r1_vis" mesh="r1_camera_head_left_link" material="r1_camera"/>
+            </frame>
+            <frame pos="0.054943 -0.03351 0.63214" quat="0.353301 -0.612476 0.612554 -0.353312">
+              <geom class="r1_vis" mesh="r1_camera_head_right_link" material="r1_camera"/>
+            </frame>
+            <!-- Egocentric head camera looking down toward the tabletop -->
+            <camera name="head_cam" pos="0.115 0.0 0.620" xyaxes="0 -1 0 0.86 0 0.510" fovy="60"/>
+
+            <!-- LEFT 6-DOF A1X ARM -->
+            <frame pos="0 0.335 0.12306">
+              <geom class="r1_vis" mesh="r1_left_arm_base_link" material="r1_torso_dark"/>
+              <body name="left_arm_link1" pos="0 0 0.08605">
+                <inertial pos="3.42079e-07 -0.00198629 0.0468866" quat="0.707103 -0.000485366 -0.00061526 0.70711" mass="0.839" diaginertia="0.000269809 0.000224145 0.000218727"/>
+                <joint name="left_arm_joint1" type="hinge" axis="0 0 1" range="-2.86235 2.86235"/>
+                <geom class="r1_vis" mesh="r1_left_arm_link1" material="r1_arm_silver"/>
+
+                <body name="left_arm_link2" pos="0 0.03075 0.04925">
+                  <inertial pos="-0.122675 -0.0295384 0.0036503" quat="0.00844531 0.708266 0.0150147 0.705736" mass="1.09" diaginertia="0.00278019 0.00274654 0.000388008"/>
+                  <joint name="left_arm_joint2" type="hinge" axis="0 1 0" range="0.0174533 3.12415"/>
+                  <geom class="r1_vis" mesh="r1_left_arm_link2" material="r1_shell_white"/>
+
+                  <body name="left_arm_link3" pos="-0.3 0.00025004 0">
+                    <inertial pos="0.0566625 -0.0291316 0.0568019" quat="0.6282 0.37327 0.426082 0.533375" mass="0.739" diaginertia="0.000673173 0.000598929 0.00020721"/>
+                    <joint name="left_arm_joint3" type="hinge" axis="0 1 0" range="-3.29865 -0.0174533"/>
+                    <geom class="r1_vis" mesh="r1_left_arm_link3" material="r1_arm_silver"/>
+
+                    <body name="left_arm_link4" pos="0.1747 0.00049739 0.075485">
+                      <inertial pos="0.069984 -0.0287505 0.0541968" quat="0.359527 0.606925 0.362734 0.608938" mass="0.419" diaginertia="6.83544e-05 6.65029e-05 6.62006e-05"/>
+                      <joint name="left_arm_joint4" type="hinge" axis="0 1 0" range="-1.55335 1.55335"/>
+                      <geom class="r1_vis" mesh="r1_left_arm_link4" material="r1_torso_dark"/>
+
+                      <body name="left_arm_link5" pos="0.08 -0.031498 0.0405">
+                        <inertial pos="-0.000803199 -2.29029e-07 -0.0402656" quat="1 -2.27182e-05 -4.70621e-09 -2.41906e-07" mass="0.054" diaginertia="5.80421e-05 5.76398e-05 5.68558e-05"/>
+                        <joint name="left_arm_joint5" type="hinge" axis="0 0 1" range="-1.55335 1.55335"/>
+                        <geom class="r1_vis" mesh="r1_left_arm_link5" material="r1_arm_silver"/>
+
+                        <body name="left_arm_link6" pos="0.022503 0 -0.0405">
+                          <inertial pos="0.0482064 -4.54287e-06 0.00659579" quat="0.999779 0.000279382 -0.0209984 -0.000313561" mass="0.703092" diaginertia="0.00049008 0.000469631 0.00024021"/>
+                          <joint name="left_arm_joint6" type="hinge" axis="1 0 0" range="-2.86235 2.86235"/>
+                          <geom class="r1_vis" mesh="r1_left_arm_link6" material="r1_torso_dark"/>
+
+                          <frame pos="0.08165 0 0">
+                            <geom class="r1_vis" mesh="r1_left_gripper_link" material="r1_base_dark"/>
+                            <site name="left_tcp_site" pos="0 0 0" size="0.004" rgba="1 0 0 0"/>
+                            <site name="left_grasp_site" pos="0.0652 0 0" size="0.004" rgba="0 1 0 0"/>
+                            <camera name="left_wrist_cam" pos="-0.015 0.0 0.075" xyaxes="0 -1 0 -0.25 0 0.968" fovy="62"/>
+
+                            <body name="left_gripper_finger_link1" pos="0.03689 0.013453 0.00012059">
+                              <inertial pos="-0.0195896 -0.0151137 0.00542254" quat="0.0737604 0.710766 -0.00936884 0.699488" mass="0.035" diaginertia="6.49151e-06 5.75205e-06 2.35775e-06"/>
+                              <joint name="left_gripper_finger_joint1" type="slide" axis="0 1 0" range="0 0.05" damping="2.5" armature="0.02"/>
+                              <geom class="r1_vis" mesh="r1_left_gripper_finger_link1" material="r1_torso_dark"/>
+                              <geom name="left_tip_pad1" type="box" pos="0.0283 -0.00825 0.0" size="0.0132 0.00525 0.0073" rgba="0 1 0 0" friction="2.5 0.03 0.01" condim="4" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+                            </body>
+
+                            <body name="left_gripper_finger_link2" pos="0.03689 -0.013453 -0.00012059">
+                              <inertial pos="-0.0195896 0.0151137 -0.00542254" quat="-0.00936875 0.699488 0.0737603 0.710766" mass="0.035" diaginertia="6.49151e-06 5.75205e-06 2.35775e-06"/>
+                              <joint name="left_gripper_finger_joint2" type="slide" axis="0 1 0" range="-0.05 0" damping="2.5" armature="0.02"/>
+                              <geom class="r1_vis" mesh="r1_left_gripper_finger_link2" material="r1_torso_dark"/>
+                              <geom name="left_tip_pad2" type="box" pos="0.0283 0.00825 0.0" size="0.0132 0.00525 0.0073" rgba="0 1 0 0" friction="2.5 0.03 0.01" condim="4" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+                            </body>
+
+                            <frame pos="-0.019206 0.009 0.074757" quat="0.299133 -0.640716 0.640719 -0.299134">
+                              <geom class="r1_vis" mesh="r1_left_D405_link" material="r1_camera"/>
+                            </frame>
+                          </frame>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </frame>
+
+            <!-- RIGHT 6-DOF A1X ARM -->
+            <frame pos="0 -0.335 0.12306">
+              <geom class="r1_vis" mesh="r1_right_arm_base_link" material="r1_torso_dark"/>
+              <body name="right_arm_link1" pos="0 0 0.08605">
+                <inertial pos="3.42079e-07 -0.00198629 0.0468866" quat="0.707103 -0.000485366 -0.00061526 0.70711" mass="0.839" diaginertia="0.000269809 0.000224145 0.000218727"/>
+                <joint name="right_arm_joint1" type="hinge" axis="0 0 1" range="-2.86235 2.86235"/>
+                <geom class="r1_vis" mesh="r1_right_arm_link1" material="r1_arm_silver"/>
+
+                <body name="right_arm_link2" pos="0 0.03075 0.04925">
+                  <inertial pos="-0.122675 -0.0295384 0.0036503" quat="0.00844531 0.708266 0.0150147 0.705736" mass="1.09" diaginertia="0.00278019 0.00274654 0.000388008"/>
+                  <joint name="right_arm_joint2" type="hinge" axis="0 1 0" range="0.0174533 3.12415"/>
+                  <geom class="r1_vis" mesh="r1_right_arm_link2" material="r1_shell_white"/>
+
+                  <body name="right_arm_link3" pos="-0.3 0.00025004 0">
+                    <inertial pos="0.0566625 -0.0291316 0.0568019" quat="0.6282 0.37327 0.426082 0.533375" mass="0.739" diaginertia="0.000673173 0.000598929 0.00020721"/>
+                    <joint name="right_arm_joint3" type="hinge" axis="0 1 0" range="-3.29865 -0.0174533"/>
+                    <geom class="r1_vis" mesh="r1_right_arm_link3" material="r1_arm_silver"/>
+
+                    <body name="right_arm_link4" pos="0.1747 0.00049739 0.075485">
+                      <inertial pos="0.069984 -0.0287505 0.0541968" quat="0.359527 0.606925 0.362734 0.608938" mass="0.419" diaginertia="6.83544e-05 6.65029e-05 6.62006e-05"/>
+                      <joint name="right_arm_joint4" type="hinge" axis="0 1 0" range="-1.55335 1.55335"/>
+                      <geom class="r1_vis" mesh="r1_right_arm_link4" material="r1_torso_dark"/>
+
+                      <body name="right_arm_link5" pos="0.08 -0.031498 0.0405">
+                        <inertial pos="-0.000803199 -2.29029e-07 -0.0402656" quat="1 -2.27182e-05 -4.70621e-09 -2.41906e-07" mass="0.054" diaginertia="5.80421e-05 5.76398e-05 5.68558e-05"/>
+                        <joint name="right_arm_joint5" type="hinge" axis="0 0 1" range="-1.55335 1.55335"/>
+                        <geom class="r1_vis" mesh="r1_right_arm_link5" material="r1_arm_silver"/>
+
+                        <body name="right_arm_link6" pos="0.022503 0 -0.0405">
+                          <inertial pos="0.0482064 -4.54287e-06 0.00659579" quat="0.999779 0.000279382 -0.0209984 -0.000313561" mass="0.703092" diaginertia="0.00049008 0.000469631 0.00024021"/>
+                          <joint name="right_arm_joint6" type="hinge" axis="1 0 0" range="-2.86235 2.86235"/>
+                          <geom class="r1_vis" mesh="r1_right_arm_link6" material="r1_torso_dark"/>
+
+                          <frame pos="0.08165 0 0">
+                            <geom class="r1_vis" mesh="r1_right_gripper_link" material="r1_base_dark"/>
+                            <site name="right_tcp_site" pos="0 0 0" size="0.004" rgba="1 0 0 0"/>
+                            <site name="right_grasp_site" pos="0.0652 0 0" size="0.004" rgba="0 1 0 0"/>
+                            <camera name="right_wrist_cam" pos="-0.015 0.0 0.075" xyaxes="0 -1 0 -0.25 0 0.968" fovy="62"/>
+
+                            <body name="right_gripper_finger_link1" pos="0.03689 0.013453 0.00012059">
+                              <inertial pos="-0.0195896 -0.0151137 0.00542254" quat="0.0737604 0.710766 -0.00936884 0.699488" mass="0.035" diaginertia="6.49151e-06 5.75205e-06 2.35775e-06"/>
+                              <joint name="right_gripper_finger_joint1" type="slide" axis="0 1 0" range="0 0.05" damping="2.5" armature="0.02"/>
+                              <geom class="r1_vis" mesh="r1_right_gripper_finger_link1" material="r1_torso_dark"/>
+                              <geom name="right_tip_pad1" type="box" pos="0.0283 -0.00825 0.0" size="0.0132 0.00525 0.0073" rgba="0 1 0 0" friction="2.5 0.03 0.01" condim="4" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+                            </body>
+
+                            <body name="right_gripper_finger_link2" pos="0.03689 -0.013453 -0.00012059">
+                              <inertial pos="-0.0195896 0.0151137 -0.00542254" quat="-0.00936875 0.699488 0.0737603 0.710766" mass="0.035" diaginertia="6.49151e-06 5.75205e-06 2.35775e-06"/>
+                              <joint name="right_gripper_finger_joint2" type="slide" axis="0 1 0" range="-0.05 0" damping="2.5" armature="0.02"/>
+                              <geom class="r1_vis" mesh="r1_right_gripper_finger_link2" material="r1_torso_dark"/>
+                              <geom name="right_tip_pad2" type="box" pos="0.0283 0.00825 0.0" size="0.0132 0.00525 0.0073" rgba="0 1 0 0" friction="2.5 0.03 0.01" condim="4" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+                            </body>
+
+                            <frame pos="-0.019206 0.009 0.074757" quat="0.299133 -0.640716 0.640719 -0.299134">
+                              <geom class="r1_vis" mesh="r1_right_D405_link" material="r1_camera"/>
+                            </frame>
+                          </frame>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </frame>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint name="left_gripper_sync" joint1="left_gripper_finger_joint1" joint2="left_gripper_finger_joint2" polycoef="0 -1 0 0 0"/>
+    <joint name="right_gripper_sync" joint1="right_gripper_finger_joint1" joint2="right_gripper_finger_joint2" polycoef="0 -1 0 0 0"/>
+  </equality>
+
+  <contact>
+    <exclude body1="left_arm_link6" body2="left_gripper_finger_link1"/>
+    <exclude body1="left_arm_link6" body2="left_gripper_finger_link2"/>
+    <exclude body1="left_gripper_finger_link1" body2="left_gripper_finger_link2"/>
+    <exclude body1="right_arm_link6" body2="right_gripper_finger_link1"/>
+    <exclude body1="right_arm_link6" body2="right_gripper_finger_link2"/>
+    <exclude body1="right_gripper_finger_link1" body2="right_gripper_finger_link2"/>
+  </contact>
+
+  <actuator>
+    <!-- 3-DOF Torso -->
+    <position name="act_torso1" joint="torso_joint1" kp="1400" kv="140" ctrlrange="-1.55335 0.244346" forcerange="-200 200"/>
+    <position name="act_torso2" joint="torso_joint2" kp="1400" kv="140" ctrlrange="-2.68781 2.68781" forcerange="-200 200"/>
+    <position name="act_torso3" joint="torso_joint3" kp="1400" kv="140" ctrlrange="-1.55335 1.55335" forcerange="-200 200"/>
+
+    <!-- Left 6-DOF Arm + Gripper -->
+    <position name="act_left_j1" joint="left_arm_joint1" kp="420" kv="44" ctrlrange="-2.86235 2.86235" forcerange="-60 60"/>
+    <position name="act_left_j2" joint="left_arm_joint2" kp="520" kv="54" ctrlrange="0.0174533 3.12415" forcerange="-80 80"/>
+    <position name="act_left_j3" joint="left_arm_joint3" kp="420" kv="44" ctrlrange="-3.29865 -0.0174533" forcerange="-60 60"/>
+    <position name="act_left_j4" joint="left_arm_joint4" kp="280" kv="28" ctrlrange="-1.55335 1.55335" forcerange="-35 35"/>
+    <position name="act_left_j5" joint="left_arm_joint5" kp="220" kv="22" ctrlrange="-1.55335 1.55335" forcerange="-30 30"/>
+    <position name="act_left_j6" joint="left_arm_joint6" kp="180" kv="18" ctrlrange="-2.86235 2.86235" forcerange="-25 25"/>
+    <position name="act_left_grip1" joint="left_gripper_finger_joint1" kp="600" kv="32" ctrlrange="0 0.05" forcerange="-45 45"/>
+    <position name="act_left_grip2" joint="left_gripper_finger_joint2" kp="600" kv="32" ctrlrange="-0.05 0" forcerange="-45 45"/>
+
+    <!-- Right 6-DOF Arm + Gripper -->
+    <position name="act_right_j1" joint="right_arm_joint1" kp="420" kv="44" ctrlrange="-2.86235 2.86235" forcerange="-60 60"/>
+    <position name="act_right_j2" joint="right_arm_joint2" kp="520" kv="54" ctrlrange="0.0174533 3.12415" forcerange="-80 80"/>
+    <position name="act_right_j3" joint="right_arm_joint3" kp="420" kv="44" ctrlrange="-3.29865 -0.0174533" forcerange="-60 60"/>
+    <position name="act_right_j4" joint="right_arm_joint4" kp="280" kv="28" ctrlrange="-1.55335 1.55335" forcerange="-35 35"/>
+    <position name="act_right_j5" joint="right_arm_joint5" kp="220" kv="22" ctrlrange="-1.55335 1.55335" forcerange="-30 30"/>
+    <position name="act_right_j6" joint="right_arm_joint6" kp="180" kv="18" ctrlrange="-2.86235 2.86235" forcerange="-25 25"/>
+    <position name="act_right_grip1" joint="right_gripper_finger_joint1" kp="600" kv="32" ctrlrange="0 0.05" forcerange="-45 45"/>
+    <position name="act_right_grip2" joint="right_gripper_finger_joint2" kp="600" kv="32" ctrlrange="-0.05 0" forcerange="-45 45"/>
+  </actuator>
+</mujoco>

@@ -38,6 +38,7 @@ dev = ["pytest>=8", "numpy>=1.23"]
 browser = ["playwright>=1.53,<2"]
 qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors"]
 asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
+r1lite = ["mujoco>=3.2", "pyopengl>=3.1", "numpy>=1.23"]
 
 [project.urls]
 Homepage = "https://github.com/wr-web/openskydive"
