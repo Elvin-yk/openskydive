@@ -6,6 +6,7 @@ VRAM in 4-bit) with a trained OpenSkydive LoRA adapter:
 
 * ``rui232/openskydive-omni-3b-lora-v2`` (JSON output, default)
 * ``rui232/openskydive-omni-3b-compact-lora`` (Compact DSL output, ``compact=True``)
+* Merged ``v4-1080`` Thinker exports (single-frame compact DSL, prefix KV)
 
 Key inference-layer capabilities:
 * **Shared System Prefix KV Cache**: System prompt KV is prefilled once at load
@@ -36,6 +37,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 import hashlib
 import io
+import json
 import logging
 import os
 from pathlib import Path
@@ -70,6 +72,7 @@ logger = logging.getLogger("openskydive.gateway.local_omni")
 
 DEFAULT_OMNI_BASE_MODEL = "Qwen/Qwen2.5-Omni-3B"
 DEFAULT_OMNI_ADAPTER = "rui232/openskydive-omni-3b-lora-v2"
+V4_OMNI_ADAPTER = "rui232/openskydive-omni-3b-v4-1080-lora"
 VALID_KV_MODES = ("auto", "stateful", "prefix", "stateless")
 
 
@@ -148,7 +151,7 @@ def _apply_hybrid_swa(config: Any, window: int, global_every: int = 6) -> dict[s
     }
 
 
-def _load_peft_adapter(model: Any, adapter_id: str) -> Any:
+def _load_peft_adapter(model: Any, adapter_id: str, *, strict: bool = False) -> Any:
     """Load a PEFT LoRA adapter with automatic Qwen2.5-Omni key-layout alignment."""
     from peft import (
         PeftConfig,
@@ -179,6 +182,8 @@ def _load_peft_adapter(model: Any, adapter_id: str) -> Any:
         except Exception:  # noqa: BLE001
             weights_path = None
 
+    if strict and (weights_path is None or weights_path.suffix != ".safetensors"):
+        raise ValueError(f"Expected safetensors for {adapter_id}")
     if weights_path is None:
         return PeftModel.from_pretrained(model, adapter_id)
 
@@ -196,9 +201,17 @@ def _load_peft_adapter(model: Any, adapter_id: str) -> Any:
         state_dict = torch.load(str(weights_path), map_location="cpu", weights_only=True)
 
     remapped_sd, remapped_count = _remap_omni_lora_state_dict(state_dict, expected_keys)
+    if strict and (not expected_keys or set(remapped_sd) != expected_keys):
+        raise ValueError(
+            f"LoRA tensor mismatch for {adapter_id}: "
+            f"{len(expected_keys - remapped_sd.keys())} missing, "
+            f"{len(remapped_sd.keys() - expected_keys)} unexpected"
+        )
     res = set_peft_model_state_dict(peft_model, remapped_sd)
     missing_lora = [k for k in getattr(res, "missing_keys", []) if "lora_" in k]
     unexpected = list(getattr(res, "unexpected_keys", []))
+    if strict and (missing_lora or unexpected):
+        raise ValueError(f"Incomplete PEFT load for {adapter_id}: {len(missing_lora)} missing, {len(unexpected)} unexpected")
     matched = len(expected_keys) - len(missing_lora)
     logger.info(
         "Loaded LoRA adapter %s (%d/%d adapter tensors matched, remapped=%d, unexpected=%d)",
@@ -1047,9 +1060,10 @@ class _LocalOmniRuntime:
 class _LocalOmniSession(AdapterSession):
     """Per-session stateful wrapper holding KV cache, vision cache, audio buffer, and cancel events."""
 
-    def __init__(self, cfg: SessionConfig, runtime: _LocalOmniRuntime) -> None:
+    def __init__(self, cfg: SessionConfig, runtime: _LocalOmniRuntime, *, single_frame: bool = False) -> None:
         self.cfg = cfg
         self.runtime = runtime
+        self.single_frame = single_frame
         self._state = _SessionKVState()
         self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._active_cancels: dict[str, threading.Event] = {}
@@ -1099,7 +1113,10 @@ class _LocalOmniSession(AdapterSession):
                     task=self.cfg.task,
                     screen_size=(frame_w, frame_h),
                     curr_jpeg=req.frame.data,
-                    prev_jpeg=req.prev_frame.data if (req.include_prev and req.prev_frame is not None) else None,
+                    prev_jpeg=(
+                        req.prev_frame.data
+                        if not self.single_frame and req.include_prev and req.prev_frame is not None else None
+                    ),
                     history_lines=hist_lines,
                     user_messages=list(req.user_messages),
                     instructions=self.cfg.instructions,
@@ -1251,6 +1268,16 @@ class _LocalOmniSession(AdapterSession):
         self._state.release()
 
 
+def _is_v4_export(model_id: str) -> bool:
+    meta = Path(resolve_local_omni_path(model_id)) / "export_meta.json"
+    if not meta.is_file():
+        return False
+    info = json.loads(meta.read_text(encoding="utf-8-sig"))
+    if not isinstance(info, dict):
+        raise ValueError(f"Invalid model export metadata in {meta}")
+    return info.get("preset") == "v4-1080"
+
+
 class LocalOmniAdapter(InferenceAdapter):
     """Serves a stateful local 4-bit quantized Qwen2.5-Omni Thinker + LoRA over openskydive.gateway.v1."""
 
@@ -1274,6 +1301,21 @@ class LocalOmniAdapter(InferenceAdapter):
         profiles: tuple[str, ...] = ("auto", "local", "realtime", "low-latency"),
         priority: int = 10,
     ) -> None:
+        # V4 exports already contain both LoRAs. Applying the legacy JSON
+        # adapter again changes the weights and the output language.
+        self.v4_export = _is_v4_export(model_id)
+        if self.v4_export:
+            if adapter_id and adapter_id != DEFAULT_OMNI_ADAPTER:
+                raise ValueError("The v4-1080 export already includes both LoRAs. Omit --adapter.")
+            adapter_id = None
+        elif adapter_id == V4_OMNI_ADAPTER:
+            if model_id == DEFAULT_OMNI_BASE_MODEL:
+                raise ValueError("V4 needs compact-v2 first. Use training/export_merged_l2.py --preset v4-1080.")
+        v4 = self.v4_export or adapter_id == V4_OMNI_ADAPTER
+        if v4:
+            compact = True
+            if kv_mode == "auto":
+                kv_mode = "prefix"
         auto_compact = "compact" in (adapter_id or "").lower() if compact is None else bool(compact)
         self.route = route
         self.profiles = profiles
@@ -1296,7 +1338,7 @@ class LocalOmniAdapter(InferenceAdapter):
         self._caps = AdapterCapabilities(
             vision=True,
             streaming_actions=True,
-            temporal_frames=2,
+            temporal_frames=1 if v4 else 2,
             audio=True,
             coordinate_space=COORDINATE_SPACE,
             max_fps=4,
@@ -1312,4 +1354,4 @@ class LocalOmniAdapter(InferenceAdapter):
         return self._caps
 
     async def open(self, cfg: SessionConfig) -> AdapterSession:
-        return _LocalOmniSession(cfg, self._runtime)
+        return _LocalOmniSession(cfg, self._runtime, single_frame=self._caps.temporal_frames == 1)

@@ -37,6 +37,10 @@ dependencies = [
 dev = ["pytest>=8", "numpy>=1.23"]
 browser = ["playwright>=1.53,<2"]
 qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors"]
+local-omni = [
+  "torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors",
+  "peft>=0.21", "accelerate", "bitsandbytes", "librosa>=0.11",
+]
 asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
 
 [project.urls]

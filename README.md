@@ -168,6 +168,8 @@ npm --prefix desktop run start
 
 Set **Gateway URL** to `127.0.0.1:9999` in settings; `Ctrl+Shift+V` toggles continuous voice control.
 
+**Local Omni v4.** [Run the public v4 1080p policy](docs/V4_LOCAL.md) with `local-omni`. The export preset merges compact-v2 and v4 in order. The gateway detects the exported model, reads one frame per turn and streams compact actions. Optional Holo 4B LoRA support refines labeled clicks.
+
 **Local workers.** `qwen-stream` is an experimental screen-only worker for local Qwen3.5 or Holo-3.1 checkpoints (install `.[qwen-stream]` with a CUDA PyTorch build):
 
 ```bash
