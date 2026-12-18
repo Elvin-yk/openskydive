@@ -68,7 +68,15 @@ DEFAULT_DUPLEX_BASE_URL = "http://127.0.0.1:8810/v1"
 DEFAULT_DUPLEX_MODEL = "MiniCPM-o-4_5"
 PCM16_1S_BYTES = 16000 * 2
 _BOX_PATTERN = re.compile(r"<\|box_start\|>([\s\S]*?)<\|box_end\|>")
+_BOX_NUM = r"-?\d+(?:\.\d+)?"
+_BOX_BODY_PATTERN = re.compile(
+    rf"^\s*(?P<open>[\[\(]?)\s*(?P<x1>{_BOX_NUM})\s*,\s*(?P<y1>{_BOX_NUM})\s*,"
+    rf"\s*(?P<x2>{_BOX_NUM})\s*,\s*(?P<y2>{_BOX_NUM})\s*(?P<close>[\]\)]?)\s*$"
+)
+_BOX_BRACKET_PAIRS = {"": "", "[": "]", "(": ")"}
 _CLOSED_FENCE_PATTERN = re.compile(r"^```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$")
+_BOUNDARY_CONTROL_PREFIX = re.compile(r"^(?:\s*<\|(?:respond|silent)\|>)+")
+_BOUNDARY_CONTROL_SUFFIX = re.compile(r"(?:<\|(?:respond|silent)\|>\s*)+$")
 _SPECIAL_TAG_PATTERN = re.compile(
     r"<\|(?:respond|silent|box_start|box_end|object_ref_start|object_ref_end)\|>|</?(?:ref-object|bbox)>"
 )
@@ -302,12 +310,21 @@ def clean_duplex_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _strip_envelope_controls(raw_text: str) -> str:
+    """Strip AURA_2 respond/silent framing tokens only at the outer envelope boundaries."""
+    s = (raw_text or "").strip()
+    s = _BOUNDARY_CONTROL_PREFIX.sub("", s)
+    s = _BOUNDARY_CONTROL_SUFFIX.sub("", s)
+    return s.strip()
+
+
 def _parse_complete_json_envelope(raw_text: str) -> dict[str, Any] | None:
     """Parse one complete JSON object envelope (optionally wrapped in a closed markdown fence).
 
-    Never extracts an inner object from an unclosed fence, truncated array, or unfinished parent.
+    Never strips interior markup from JSON payloads and never extracts an inner object from
+    an unclosed fence, truncated array, or unfinished parent.
     """
-    candidate = _SPECIAL_TAG_PATTERN.sub("", raw_text or "").strip()
+    candidate = _strip_envelope_controls(raw_text)
     if not candidate:
         return None
     if candidate.startswith("```"):
@@ -324,21 +341,17 @@ def _parse_complete_json_envelope(raw_text: str) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) and bool(obj) else None
 
 
-def _has_complete_json_object(raw_text: str) -> bool:
-    """Return True once ``raw_text`` contains a complete, valid top-level JSON object envelope."""
-    return _parse_complete_json_envelope(raw_text) is not None
-
-
 def extract_aura_boxes(text: str) -> list[tuple[int, int, int, int]]:
-    """Extract normalized 0..1000 bounding boxes emitted by AURA_2."""
+    """Extract strictly formatted normalized 0..1000 bounding boxes emitted by AURA_2."""
     boxes: list[tuple[int, int, int, int]] = []
     for match in _BOX_PATTERN.finditer(text or ""):
-        nums = re.findall(r"-?\d+(?:\.\d+)?", match.group(1))
-        if len(nums) == 4:
-            vals = [float(n) for n in nums]
-            if all(math.isfinite(v) and 0.0 <= v <= 1000.0 for v in vals):
-                x1, y1, x2, y2 = (int(round(v)) for v in vals)
-                boxes.append((x1, y1, x2, y2))
+        body = _BOX_BODY_PATTERN.fullmatch(match.group(1))
+        if body is None or _BOX_BRACKET_PAIRS.get(body.group("open")) != body.group("close"):
+            continue
+        vals = [float(body.group(k)) for k in ("x1", "y1", "x2", "y2")]
+        if all(math.isfinite(v) and 0.0 <= v <= 1000.0 for v in vals):
+            x1, y1, x2, y2 = (int(round(v)) for v in vals)
+            boxes.append((x1, y1, x2, y2))
     return boxes
 
 
@@ -352,7 +365,7 @@ def parse_duplex_action_response(
 
     Supports:
     1. One complete JSON object envelope (``{"thought", "message", "action"|"actions"}`` or bare action object),
-       optionally wrapped in a closed markdown fence.
+       optionally wrapped in a closed markdown fence, with control tokens consumed only at outer boundaries.
     2. Standalone AURA_2 native ``<|box_start|>x1,y1,x2,y2<|box_end|>`` grounding boxes converted to center clicks.
     3. Clean conversational/observation prose converted to a safe ``done`` action when
        ``allow_text_fallback=True`` (disabled in silent CUA mode and for malformed JSON/fence envelopes).
@@ -361,9 +374,9 @@ def parse_duplex_action_response(
     if not text:
         return []
 
-    stripped = _SPECIAL_TAG_PATTERN.sub("", text).strip()
+    stripped = _strip_envelope_controls(text)
 
-    # 1. Strict top-level JSON envelope parsing (never extract a child object from a truncated parent).
+    # 1. Strict top-level JSON envelope parsing (never strip interior markup or extract a child object).
     if stripped.startswith(("{", "[", "```")):
         obj = _parse_complete_json_envelope(text)
         if obj is None:
@@ -393,10 +406,13 @@ def parse_duplex_action_response(
         return plans[:max_actions] if max_actions is not None else plans
 
     # 2. Standalone AURA_2 native grounding box (<|box_start|>x1,y1,x2,y2<|box_end|>).
-    if _BOX_PATTERN.search(text):
+    if "<|box_start|>" in text or "<|box_end|>" in text:
+        remainder = _BOX_PATTERN.sub("", text)
+        if "<|box_start|>" in remainder or "<|box_end|>" in remainder:
+            raise ProtocolError(INVALID_ACTION, f"Unclosed or mismatched AURA_2 grounding box: {stripped[:120]!r}")
         all_matches = list(_BOX_PATTERN.finditer(text))
         boxes = extract_aura_boxes(text)
-        if len(boxes) != len(all_matches):
+        if not all_matches or len(boxes) != len(all_matches):
             raise ProtocolError(INVALID_ACTION, f"Invalid AURA_2 grounding box: {stripped[:120]!r}")
         x1, y1, x2, y2 = boxes[0]
         cx = _strict_norm_int((x1 + x2) / 2.0, "x", allow_inclusive_edge=True)
@@ -515,20 +531,45 @@ class _DuplexOmniSession(AdapterSession):
             raise TimeoutError("AURA_2 turn exceeded bounded deadline")
         return rem
 
-    async def _close_ws(self, *, cancel_response: bool = False) -> None:
+    async def _close_ws(
+        self,
+        *,
+        cancel_response: bool = False,
+        deadline: float | None = None,
+    ) -> None:
         ws = self._ws
         self._ws = None
         self._streamed_ws_units = 0
-        if ws is not None and not ws.closed:
-            if cancel_response and self.backend == "aura":
+        if ws is None or ws.closed:
+            return
+
+        if cancel_response and self.backend == "aura":
+            cancel_timeout = 0.25 if deadline is None else min(0.25, deadline - time.monotonic())
+            if cancel_timeout > 0.02:
                 try:
-                    await asyncio.wait_for(ws.send_json({"type": "response.cancel"}), timeout=0.5)
+                    await asyncio.wait_for(ws.send_json({"type": "response.cancel"}), timeout=cancel_timeout)
                 except Exception:  # noqa: BLE001
                     pass
+
+        # Bound the close handshake within the remaining turn budget so a peer that stops
+        # reading can never push delivery past turn_deadline; abort the transport immediately
+        # when the budget is exhausted.
+        close_timeout = 0.25 if deadline is None else min(0.15, (deadline - time.monotonic()) - 0.05)
+        if close_timeout > 0.02:
             try:
-                await asyncio.wait_for(ws.close(), timeout=1.0)
+                await asyncio.wait_for(ws.close(), timeout=close_timeout)
+                return
             except Exception:  # noqa: BLE001
                 pass
+
+        try:
+            conn = getattr(ws, "_conn", None)
+            if conn is not None:
+                conn.close()
+            else:
+                await asyncio.wait_for(ws.close(), timeout=0.05)
+        except Exception:  # noqa: BLE001
+            pass
 
     async def _ensure_ws(
         self,
@@ -547,7 +588,7 @@ class _DuplexOmniSession(AdapterSession):
         """
         if self._ws is not None and not self._ws.closed:
             if self.backend == "aura":
-                await self._close_ws()
+                await self._close_ws(deadline=deadline)
             else:
                 return self._ws
 
@@ -573,7 +614,7 @@ class _DuplexOmniSession(AdapterSession):
             )
         except BaseException:
             # Never leave a failed or rejected WebSocket open/poisoned in ``self._ws``.
-            await self._close_ws()
+            await self._close_ws(deadline=deadline)
             raise
         return ws
 
@@ -902,7 +943,7 @@ class _DuplexOmniSession(AdapterSession):
                         deadline=turn_deadline,
                     )
                     if req.turn_id in self._cancelled_turns:
-                        await self._close_ws(cancel_response=True)
+                        await self._close_ws(cancel_response=True, deadline=turn_deadline)
                         raise asyncio.CancelledError()
                     is_speech = bool(pcm16 and len(pcm16) >= 320 and _pcm16_rms(pcm16) > 0.002)
                     audio_b64 = (
@@ -932,28 +973,22 @@ class _DuplexOmniSession(AdapterSession):
                     early_stopped = False
                     while True:
                         if req.turn_id in self._cancelled_turns:
-                            await self._close_ws(cancel_response=True)
+                            await self._close_ws(cancel_response=True, deadline=turn_deadline)
                             raise asyncio.CancelledError()
                         rem = turn_deadline - time.monotonic()
                         if rem <= 0.0:
-                            if texts:
-                                early_stopped = True
-                                break
                             raise TimeoutError("AURA_2 turn exceeded bounded deadline")
                         wait_s = min(0.5 if texts else 6.0, rem)
                         try:
                             msg = await asyncio.wait_for(ws.receive(), timeout=wait_s)
                         except asyncio.TimeoutError:
-                            if texts:
-                                early_stopped = True
-                                break
                             if time.monotonic() >= turn_deadline:
                                 raise TimeoutError("AURA_2 turn exceeded bounded deadline") from None
                             early_stopped = True
                             break
                         if msg.type != aiohttp.WSMsgType.TEXT:
                             if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                                await self._close_ws()
+                                await self._close_ws(deadline=turn_deadline)
                                 break
                             continue
                         ev = json.loads(msg.data)
@@ -961,7 +996,6 @@ class _DuplexOmniSession(AdapterSession):
                         if tp == "conversation.item.input_audio_transcription.completed":
                             asr_text = str(ev.get("transcript") or "").strip()
                         elif tp in ("response.listen", "response.model_listen"):
-                            early_stopped = True
                             break
                         elif tp in (
                             "response.output_text.delta",
@@ -972,34 +1006,24 @@ class _DuplexOmniSession(AdapterSession):
                             delta = ev.get("delta", "")
                             if delta:
                                 texts.append(delta)
-                                if ("}" in delta or "`" in delta) and _has_complete_json_object("".join(texts)):
-                                    early_stopped = True
-                                    break
-                        elif tp in (
-                            "response.output_text.done",
-                            "response.text.done",
-                            "response.audio_transcript.done",
-                            "response.output_audio_transcript.done",
-                            "response.output_audio.delta",
-                            "response.audio.delta",
-                            "response.content_part.added",
-                        ) and texts:
+                        elif tp in ("response.output_audio.delta", "response.audio.delta") and texts:
                             early_stopped = True
                             break
                         elif tp in ("response.done", "response.completed"):
                             break
                         elif tp == "error":
-                            await self._close_ws()
+                            await self._close_ws(deadline=turn_deadline)
                             raise RuntimeError(f"AURA_2 duplex error: {ev.get('error')}")
-                    # Always release the per-turn AURA_2 session slot immediately so rapid
-                    # turns never accumulate stale slots or stale video history.
-                    await self._close_ws(cancel_response=early_stopped)
+                    # Release the per-turn AURA_2 session slot within the remaining turn budget.
+                    await self._close_ws(cancel_response=early_stopped, deadline=turn_deadline)
+                    if time.monotonic() >= turn_deadline:
+                        raise TimeoutError("AURA_2 turn exceeded bounded deadline")
                     return "".join(texts).strip(), asr_text
             except asyncio.CancelledError:
-                await self._close_ws(cancel_response=True)
+                await self._close_ws(cancel_response=True, deadline=turn_deadline)
                 raise
             except Exception as exc:  # noqa: BLE001
-                await self._close_ws(cancel_response=True)
+                await self._close_ws(cancel_response=True, deadline=turn_deadline)
                 rem_after = turn_deadline - time.monotonic()
                 if attempt < len(backoffs) and rem_after > 0.2 and self._is_retryable_duplex_error(exc):
                     delay = min(backoffs[attempt], rem_after - 0.1)

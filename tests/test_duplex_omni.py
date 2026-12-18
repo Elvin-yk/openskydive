@@ -226,11 +226,31 @@ def test_parse_duplex_action_response_and_strict_bounds():
         '{"action":{"type":"drag","x":10,"y":20,"to_x":100,"to_y":200,"path":[[2345,20],[100,200]]}}',
         '{"action":{"type":"drag","x":10,"y":20,"to_x":100,"to_y":200,"path":[[10,20]]}}',
         '{"action":{"type":"click","x":10,"y":20,"label":123}}',
+        # Interior markup/control tags inside JSON must NEVER be stripped to synthesize valid syntax.
+        '{"type":"click","x":1<bbox>2,"y":30}',
+        '{"action":{"type":"click","x":318,"y":602}}{"action":{"type":"wait","duration_ms":500}}',
+        # Malformed or unclosed native grounding boxes must be strictly rejected.
         '<|box_start|>200,100,1400,300<|box_end|>',
+        '<|box_start|>10,20,xyz30,40<|box_end|>',
+        '<|box_start|>1e3,20,30<|box_end|>',
+        '<|box_start|>10,20,30,40<|box_end|> <|box_start|>89,99',
+        '<|box_start|>10,20,30,40<|box_end|> <|box_end|>',
     ):
         with pytest.raises(ProtocolError) as exc:
             parse_duplex_action_response(bad, allow_text_fallback=False)
         assert exc.value.code == INVALID_ACTION, bad
+
+    # Interior control token inside action type name must remain intact and fail as unsupported_action.
+    with pytest.raises(ProtocolError) as exc_bad_type:
+        parse_duplex_action_response('{"type":"cl<|respond|>ick","x":12,"y":30}', allow_text_fallback=False)
+    assert exc_bad_type.value.code != ""
+
+    # Literal markup inside JSON string payloads must be preserved byte-for-byte.
+    literal_type = parse_duplex_action_response(
+        '<|respond|>{"type":"type","text":"Keep <bbox>here</bbox>."}',
+        allow_text_fallback=False,
+    )
+    assert literal_type == [("", "", {"type": "type", "text": "Keep <bbox>here</bbox>."})]
 
     # Valid closed markdown fence, supported aliases, and valid drag path are preserved cleanly.
     fenced = parse_duplex_action_response(
@@ -465,7 +485,7 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                     assert [e["action"] for e in evs2 if e["type"] == "action"] == [{"type": "click", "x": 841, "y": 185}]
                     assert state["ws_commits"] == 2
 
-    asyncio.run(_run())
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
 
 
 def test_mode_b_dual_brain_combines_foreground_commentary_and_precision_executor():
@@ -521,7 +541,7 @@ def test_mode_b_dual_brain_combines_foreground_commentary_and_precision_executor
                     assert len(state["chat_requests"]) == 1
                     assert len(state["executor_requests"]) == 1
 
-    asyncio.run(_run())
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
 
 
 def test_aura_retries_transport_capacity_and_reports_invalid_model_output_honestly():
@@ -656,7 +676,7 @@ def test_aura_retries_transport_capacity_and_reports_invalid_model_output_honest
                     assert [e for e in evs2 if e["type"] == "message"] == []
                     assert state["commits"] == 3
 
-    asyncio.run(_run())
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
 
 
 def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
@@ -814,7 +834,7 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
                     assert "Switch to Xiaohongshu instead" not in eb4["aura_user_text"]
                     assert state["ws_appends"][-1]["is_speech"] is True
 
-    asyncio.run(_run())
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
 
 
 def test_stale_turn_cancel_ignored_and_quiet_audio_guarded():
@@ -916,7 +936,7 @@ def test_stale_turn_cancel_ignored_and_quiet_audio_guarded():
                     assert [e["action"] for e in qevs if e["type"] == "action"] == [{"type": "noop"}]
                     assert state["ws_commits"] == commits_before
 
-    asyncio.run(_run())
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
 
 
 def test_aura_strict_envelope_correction_persistence_repeat_order_and_ack_deadline():
@@ -928,15 +948,19 @@ def test_aura_strict_envelope_correction_persistence_repeat_order_and_ack_deadli
         # 4) Scroll 0.25 -> must fail INVALID_ACTION (never become -3)
         # 5) Drag with out-of-range path[0].x=2345 -> must fail INVALID_ACTION (never strip path)
         # 6..8) A -> B -> A user messages across valid turns -> must preserve chronological order A | B | A
+        # 9) Identical two-object output split across TWO deltas -> MUST fail INVALID_ACTION (no mid-stream early-stop!)
+        # 10) Literal markup inside type.text -> preserved byte-for-byte
         scripted = [
-            {"transcript": "打开哔哩哔哩", "delta": '{"action":{"type":"click","x":1635,"y":50}}'},
-            {"transcript": "打开哔哩哔哩", "delta": '{"action":{"type":"click","x":500,"y":500}}'},
-            {"delta": '[{"type":"click","x":10,"y":15}'},
-            {"delta": '{"action":{"type":"scroll","amount":0.25}}'},
-            {"delta": '{"action":{"type":"drag","x":10,"y":20,"to_x":100,"to_y":200,"path":[[2345,20],[100,200]]}}'},
-            {"delta": '{"action":{"type":"open_app","text":"Mail"}}'},
-            {"delta": '{"action":{"type":"open_app","text":"Notes"}}'},
-            {"delta": '{"action":{"type":"open_app","text":"Mail"}}'},
+            {"transcript": "打开哔哩哔哩", "deltas": ['{"action":{"type":"click","x":1635,"y":50}}']},
+            {"transcript": "打开哔哩哔哩", "deltas": ['{"action":{"type":"click","x":500,"y":500}}']},
+            {"deltas": ['[{"type":"click","x":10,"y":15}']},
+            {"deltas": ['{"action":{"type":"scroll","amount":0.25}}']},
+            {"deltas": ['{"action":{"type":"drag","x":10,"y":20,"to_x":100,"to_y":200,"path":[[2345,20],[100,200]]}}']},
+            {"deltas": ['{"action":{"type":"open_app","text":"Mail"}}']},
+            {"deltas": ['{"action":{"type":"open_app","text":"Notes"}}']},
+            {"deltas": ['{"action":{"type":"open_app","text":"Mail"}}']},
+            {"deltas": ['{"action":{"type":"click","x":318,"y":602}}', '{"action":{"type":"wait","duration_ms":500}}']},
+            {"deltas": ['<|respond|>{"type":"type","text":"Keep <bbox>here</bbox>."}']},
         ]
         state: dict[str, Any] = {"updates": [], "appends": [], "commits": 0, "bad_ack_appends": 0, "bad_ack_commits": 0, "slow_commits": 0}
 
@@ -981,6 +1005,26 @@ def test_aura_strict_envelope_correction_persistence_repeat_order_and_ack_deadli
                         state["slow_commits"] += 1
                 return ws
 
+            if mode == "slow_close":
+                # Send complete response at 4.7s on a 5.0s budget, then stall reading for 1.35s so
+                # close handshake would overshoot 5.0s unless _close_ws respects turn_deadline.
+                async for msg in ws:
+                    if msg.type != WSMsgType.TEXT:
+                        continue
+                    ev = json.loads(msg.data)
+                    tp = ev.get("type", "")
+                    if tp == "session.update":
+                        await ws.send_json({"type": "session.updated", "session": {"id": "slow-close", "modalities": ["text"]}})
+                    elif tp == "input_audio_buffer.commit":
+                        await asyncio.sleep(4.65)
+                        await ws.send_json(
+                            {"type": "response.output_audio_transcript.delta", "delta": '{"action":{"type":"click","x":318,"y":602}}'}
+                        )
+                        await ws.send_json({"type": "response.done"})
+                        await asyncio.sleep(1.35)
+                        break
+                return ws
+
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
                     continue
@@ -999,7 +1043,8 @@ def test_aura_strict_envelope_correction_persistence_repeat_order_and_ack_deadli
                         await ws.send_json(
                             {"type": "conversation.item.input_audio_transcription.completed", "transcript": item["transcript"]}
                         )
-                    await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": item["delta"]})
+                    for d in item["deltas"]:
+                        await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": d})
                     await ws.send_json({"type": "response.done"})
             return ws
 
@@ -1104,6 +1149,19 @@ def test_aura_strict_envelope_correction_persistence_repeat_order_and_ack_deadli
                     last_prompt = state["updates"][-1]["session"]["extra_body"]["aura_user_text"]
                     assert "User messages: Open the second app instead. | Open Mail. | Open Notes. | Open Mail." in last_prompt
 
+                    # Step 9: two-object output split across two deltas MUST fail INVALID_ACTION (no early-stop on delta 1)
+                    evs_split = await _run_turn(10, 9, "t9")
+                    assert evs_split[-1]["type"] == "turn.failed", evs_split
+                    assert evs_split[-1]["error"]["code"] == INVALID_ACTION
+                    assert [e for e in evs_split if e["type"] == "action"] == []
+
+                    # Step 10: literal <bbox> markup inside JSON string payload MUST be preserved verbatim
+                    evs_lit = await _run_turn(11, 10, "t10")
+                    assert evs_lit[-1]["type"] == "turn.completed", evs_lit
+                    assert [e["action"] for e in evs_lit if e["type"] == "action"] == [
+                        {"type": "type", "text": "Keep <bbox>here</bbox>."}
+                    ]
+
             # 2) E5 bad-ack check: unsolicited session.updated missing modalities must NEVER admit append/commit
             reg_bad = AdapterRegistry()
             reg_bad.register(
@@ -1173,4 +1231,43 @@ def test_aura_strict_envelope_correction_persistence_repeat_order_and_ack_deadli
                     assert sevs[-1]["type"] == "turn.failed" and sevs[-1]["error"]["code"] == MODEL_UNAVAILABLE
                     assert state["slow_commits"] == 0
 
-    asyncio.run(_run())
+            # 4) E5 slow-close check: peer stalling reads for 1.35s after response.done at 4.65s
+            #    must STILL finish strictly within the 5.0s turn budget without late proposals!
+            reg_sc = AdapterRegistry()
+            reg_sc.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    ws_url=f"ws://127.0.0.1:{up.port}/v1/realtime?duplex=1&model=AURA_2&mode=slow_close",
+                    backend="aura",
+                    duplex_mode="single",
+                    turn_timeout_s=5.0,
+                    mute_messages=True,
+                )
+            )
+            gw_sc_app = create_gateway_app(registry=reg_sc)
+            async with TestServer(gw_sc_app) as gw_c, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw_c.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    await ws.send_json({"type": "session.create", "request_id": "sc1", "mode": "step", "profile": "auto", "task": "Test"})
+                    sid_c = (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["session_id"]
+                    fmsg, _ = encode_frame_message(Image.new("RGB", (320, 180)), session_id=sid_c, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg)
+                    t_sc = asyncio.get_running_loop().time()
+                    await ws.send_json({"type": "turn.request", "session_id": sid_c, "turn_id": "tsc", "obs_seq": 1, "step": 1})
+                    cevs = []
+                    while True:
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=6.0)
+                        cevs.append(ev)
+                        if ev["type"] in ("turn.completed", "turn.failed"):
+                            break
+                    dt_sc = asyncio.get_running_loop().time() - t_sc
+                    assert dt_sc < 5.05, f"Slow peer close pushed turn past 5s budget: {dt_sc:.3f}s"
+                    assert cevs[-1]["type"] == "turn.completed"
+                    assert [e["action"] for e in cevs if e["type"] == "action"] == [{"type": "click", "x": 318, "y": 602}]
+
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
