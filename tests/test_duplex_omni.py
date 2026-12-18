@@ -27,6 +27,7 @@ from openskydive.protocol import (
     GATEWAY_PROTOCOL_VERSION,
     GATEWAY_SUBPROTOCOL,
     INVALID_ACTION,
+    MODEL_UNAVAILABLE,
     ProtocolError,
     encode_frame_message,
 )
@@ -37,7 +38,6 @@ def _make_fake_upstream(
     *,
     chat_reply: str = '{"thought":"found button","message":"点击确认","action":{"type":"click","x":500,"y":500}}',
     ws_deltas: list[str] | None = None,
-    ws_silent_first: bool = False,
     executor_reply: str = '{"thought":"precise click","message":"执行精准点击","action":{"type":"click","x":842,"y":98,"label":"CANCEL"}}',
     emit_unsolicited_init: bool = False,
 ) -> tuple[web.Application, dict[str, Any]]:
@@ -50,7 +50,6 @@ def _make_fake_upstream(
         "ws_updates": [],
     }
     deltas = ws_deltas if ws_deltas is not None else ['{"message":"点击按钮","action":{"type":"click","x":500.0,"y":500.0}}']
-    silent_triggered = {"done": False}
 
     async def health(_req: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})
@@ -136,21 +135,16 @@ def _make_fake_upstream(
                         await ws.send_json({"type": "response.done"})
             elif tp == "input_audio_buffer.commit":
                 state["ws_commits"] += 1
-                if ws_silent_first and not silent_triggered["done"]:
-                    silent_triggered["done"] = True
-                    await ws.send_json({"type": "response.listen"})
-                    await ws.send_json({"type": "response.done"})
-                else:
-                    if ev.get("is_speech") or (state["ws_appends"] and state["ws_appends"][-1].get("is_speech")):
-                        await ws.send_json(
-                            {
-                                "type": "conversation.item.input_audio_transcription.completed",
-                                "transcript": "打开哔哩哔哩",
-                            }
-                        )
-                    for d in deltas:
-                        await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": d})
-                    await ws.send_json({"type": "response.done"})
+                if ev.get("is_speech") or (state["ws_appends"] and state["ws_appends"][-1].get("is_speech")):
+                    await ws.send_json(
+                        {
+                            "type": "conversation.item.input_audio_transcription.completed",
+                            "transcript": "打开哔哩哔哩",
+                        }
+                    )
+                for d in deltas:
+                    await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": d})
+                await ws.send_json({"type": "response.done"})
         return ws
 
     app = web.Application()
@@ -269,7 +263,6 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
         upstream_app, state = _make_fake_upstream(
             chat_reply='{"thought":"center button","message":"点击确认按钮","action":{"type":"click","x":500,"y":500,"label":"CONFIRM"}}',
             ws_deltas=['{"message":"点击取消按钮","action":{"type":"click","x":841.0,"y":185.0}}'],
-            ws_silent_first=True,
         )
         async with TestServer(upstream_app) as up:
             up_base = f"http://127.0.0.1:{up.port}/v1"
@@ -377,7 +370,7 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                     actions2 = [e["action"] for e in events2 if e["type"] == "action"]
                     assert actions2 == [{"type": "click", "x": 841, "y": 185}]
 
-            # 2) Mode A AURA_2 test (verifies silent retry + float coordinate rounding)
+            # 2) Mode A AURA_2 test (verifies force_respond + float coordinate rounding + fresh WS per turn)
             reg_aura = AdapterRegistry()
             reg_aura.register(
                 DuplexOmniAdapter(
@@ -412,7 +405,8 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                         if ev["type"] == "turn.completed":
                             break
                     assert [e["action"] for e in evs if e["type"] == "action"] == [{"type": "click", "x": 841, "y": 185}]
-                    assert state["ws_commits"] == 2  # initial silent + forced retry
+                    assert state["ws_commits"] == 1
+                    assert state["ws_updates"][-1]["session"]["extra_body"]["aura_force_respond"] is True
 
                     # Step 2 on the same AURA_2 gateway session must reconnect cleanly instead of
                     # issuing a rejected second session.update on the initialized duplex WS.
@@ -426,6 +420,7 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                         if ev["type"] == "turn.completed":
                             break
                     assert [e["action"] for e in evs2 if e["type"] == "action"] == [{"type": "click", "x": 841, "y": 185}]
+                    assert state["ws_commits"] == 2
 
     asyncio.run(_run())
 
@@ -485,13 +480,13 @@ def test_mode_b_dual_brain_combines_foreground_commentary_and_precision_executor
     asyncio.run(_run())
 
 
-def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
+def test_aura_retries_transport_capacity_and_reports_invalid_model_output_honestly():
     async def _run() -> None:
         # Mock AURA_2 upstream that:
-        # - fails first 2 session.update calls with resource_exhausted (limit=8),
-        # - on commit #1 returns out-of-range x=1200 (triggers fast self-repair retry),
-        # - on commit #2 (self-repair) still returns bad x=1200 -> adapter must emit safe noop (not fatal error),
-        # - on commit #3 (next user demand) returns valid click(500, 500) cleanly!
+        # - fails first 2 session.update calls with transient transport resource_exhausted (limit=8),
+        # - on commit #1 returns out-of-range x=1200 -> adapter must NOT prompt-retry or swallow
+        #   as noop; it must report turn.failed(INVALID_ACTION) honestly on the single commit,
+        # - on commit #2 (next turn) returns valid click(500, 500) cleanly!
         state = {"updates": 0, "commits": 0, "cancels": 0}
 
         async def health(_req: web.Request) -> web.Response:
@@ -525,11 +520,14 @@ def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
                     state["cancels"] += 1
                 elif tp == "input_audio_buffer.commit":
                     state["commits"] += 1
-                    if state["commits"] <= 2:
+                    if state["commits"] == 1:
                         reply = '{"action":{"type":"click","x":1200,"y":500}}'
+                        await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": reply})
+                    elif state["commits"] == 2:
+                        await ws.send_json({"type": "response.listen"})
                     else:
-                        reply = '{"message":"好的，马上点击确认","action":{"type":"click","x":500.0,"y":500.0}}'
-                    await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": reply})
+                        reply = '{"message":"clicking confirm","action":{"type":"click","x":500.0,"y":500.0}}'
+                        await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": reply})
                     await ws.send_json({"type": "response.done"})
             return ws
 
@@ -563,35 +561,51 @@ def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
                     sid = created["session_id"]
                     img = Image.new("RGB", (640, 360), color=(20, 30, 40))
 
-                    # Turn 1: hits limit=8 twice (auto-recovers!), then bad coords twice -> safe noop (NO turn.failed, silent!)
+                    # Turn 1: transport retries limit=8 twice, then out-of-range x=1200 surfaces honestly as INVALID_ACTION (no self-repair retry, no fake noop)
                     fmsg1, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
                     await ws.send_json(fmsg1)
                     await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tr1", "obs_seq": 1, "step": 1})
                     evs1 = []
                     while True:
-                        ev = await ws.receive_json()
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                         evs1.append(ev)
                         if ev["type"] in ("turn.completed", "turn.failed"):
                             break
-                    assert evs1[-1]["type"] == "turn.completed"
-                    assert [e["action"] for e in evs1 if e["type"] == "action"] == [{"type": "noop"}]
-                    assert [e for e in evs1 if e["type"] == "message"] == []
-                    assert state["updates"] >= 4  # 2 capacity_exhausted retries + initial + self-repair
+                    assert evs1[-1]["type"] == "turn.failed", evs1
+                    assert evs1[-1]["error"]["code"] == INVALID_ACTION
+                    assert [e for e in evs1 if e["type"] == "action"] == []
+                    assert state["updates"] == 3  # 2 capacity_exhausted retries + 1 succeeded
+                    assert state["commits"] == 1  # NO hidden prompt self-repair retry
 
-                    # Turn 2: new user demand arrives -> error counter resets and succeeds silently!
-                    await ws.send_json({"type": "user.message", "session_id": sid, "text": "点击确认按钮"})
-                    fmsg2, _ = encode_frame_message(img, session_id=sid, frame_seq=2, screen_size=(1280, 720))
+                    # Turn 2: silent/empty upstream reply also surfaces honestly (no prompt reminder retry)
+                    fmsg_s, _ = encode_frame_message(img, session_id=sid, frame_seq=2, screen_size=(1280, 720))
+                    await ws.send_json(fmsg_s)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tr_silent", "obs_seq": 2, "step": 2})
+                    evs_s = []
+                    while True:
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                        evs_s.append(ev)
+                        if ev["type"] in ("turn.completed", "turn.failed"):
+                            break
+                    assert evs_s[-1]["type"] == "turn.failed", evs_s
+                    assert evs_s[-1]["error"]["code"] == MODEL_UNAVAILABLE
+                    assert state["commits"] == 2  # NO hidden silent prompt retry
+
+                    # Turn 3: subsequent turn on the same session succeeds cleanly and silently
+                    await ws.send_json({"type": "user.message", "session_id": sid, "text": "Click confirm"})
+                    fmsg2, _ = encode_frame_message(img, session_id=sid, frame_seq=3, screen_size=(1280, 720))
                     await ws.send_json(fmsg2)
-                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tr2", "obs_seq": 2, "step": 2})
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tr2", "obs_seq": 3, "step": 3})
                     evs2 = []
                     while True:
-                        ev = await ws.receive_json()
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                         evs2.append(ev)
                         if ev["type"] in ("turn.completed", "turn.failed"):
                             break
                     assert evs2[-1]["type"] == "turn.completed"
                     assert [e["action"] for e in evs2 if e["type"] == "action"] == [{"type": "click", "x": 500, "y": 500}]
                     assert [e for e in evs2 if e["type"] == "message"] == []
+                    assert state["commits"] == 3
 
     asyncio.run(_run())
 
@@ -600,7 +614,6 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
     async def _run() -> None:
         upstream_app, state = _make_fake_upstream(
             ws_deltas=['{"action":{"type":"click","x":500,"y":221}}'],
-            ws_silent_first=False,
             emit_unsolicited_init=True,
         )
         async with TestServer(upstream_app) as up:
@@ -759,7 +772,6 @@ def test_stale_turn_cancel_ignored_and_quiet_audio_guarded():
     async def _run() -> None:
         upstream_app, state = _make_fake_upstream(
             ws_deltas=['{"action":{"type":"click","x":500,"y":221}}'],
-            ws_silent_first=False,
             emit_unsolicited_init=True,
         )
         async with TestServer(upstream_app) as up:
