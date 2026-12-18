@@ -1571,3 +1571,162 @@ def test_aura_first_delta_uses_full_turn_budget():
                     assert [e["action"] for e in evs if e["type"] == "action"] == [{"type": "click", "x": 318, "y": 602}]
 
     asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
+
+
+def test_aura_rejects_null_response_and_malformed_text_deltas_without_caching():
+    async def _run() -> None:
+        click_delta = '{"action":{"type":"click","x":318,"y":602}}'
+        # Each case runs on a fresh continuous session with speech on Step 1 followed by
+        # a valid Step 2 so we verify BOTH action rejection AND ASR cache non-pollution.
+        scenarios: list[tuple[str, dict[str, Any] | None, bool, dict[str, Any] | None]] = [
+            ("done_null_response", {"type": "response.done", "response": None}, False, None),
+            ("completed_null_response", {"type": "response.completed", "response": None}, False, None),
+            ("done_status_details_incomplete", {"type": "response.done", "response": {"status_details": {"type": "incomplete"}}}, False, None),
+            ("delta_numeric", {"delta": 4}, False, None),
+            ("delta_object", {"delta": {"text": "4"}}, False, None),
+            ("delta_null", {"delta": None}, False, None),
+            ("delta_missing", {}, False, None),
+            ("delta_valid_string", {"delta": "4"}, True, {"type": "click", "x": 142, "y": 30}),
+            ("delta_empty_string", {"delta": ""}, True, {"type": "click", "x": 12, "y": 30}),
+        ]
+        state: dict[str, Any] = {"updates": [], "appends": [], "commits": 0}
+        current: dict[str, Any] = {"name": "", "step": 0}
+
+        async def health(_req: web.Request) -> web.Response:
+            return web.json_response({"status": "ok"})
+
+        async def realtime_ws(req: web.Request) -> web.WebSocketResponse:
+            ws = web.WebSocketResponse()
+            await ws.prepare(req)
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                ev = json.loads(msg.data)
+                tp = ev.get("type", "")
+                if tp == "session.update":
+                    state["updates"].append(ev)
+                    await ws.send_json({"type": "session.updated", "session": {"id": "malformed", "modalities": ["text"]}})
+                elif tp == "input_audio_buffer.append":
+                    state["appends"].append(ev)
+                elif tp == "input_audio_buffer.commit":
+                    state["commits"] += 1
+                    name = current["name"]
+                    step = current["step"]
+                    payload = current["payload"]
+                    if step == 1:
+                        await ws.send_json(
+                            {
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "transcript": "Original speech.",
+                            }
+                        )
+                        await ws.send_json(
+                            {"type": "response.created", "response": {"id": f"resp-{name}", "status": "in_progress"}}
+                        )
+                        if name.startswith("delta_"):
+                            await ws.send_json({"type": "response.output_text.delta", "delta": '{"type":"click","x":1'})
+                            await ws.send_json({"type": "response.output_text.delta", **payload})
+                            await ws.send_json({"type": "response.output_text.delta", "delta": '2,"y":30}'})
+                            await ws.send_json({"type": "response.done", "response": {"status": "completed"}})
+                        else:
+                            await ws.send_json({"type": "response.output_text.delta", "delta": click_delta})
+                            await ws.send_json(payload)
+                    else:
+                        await ws.send_json({"type": "response.output_text.delta", "delta": click_delta})
+                        await ws.send_json({"type": "response.done", "response": {"status": "completed"}})
+            return ws
+
+        up_app = web.Application()
+        up_app.router.add_get("/health", health)
+        up_app.router.add_get("/v1/realtime", realtime_ws)
+
+        async with TestServer(up_app) as up:
+            reg = AdapterRegistry()
+            reg.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    backend="aura",
+                    duplex_mode="single",
+                    turn_timeout_s=5.0,
+                    mute_messages=True,
+                )
+            )
+            gw_app = create_gateway_app(registry=reg)
+            img = Image.new("RGB", (320, 180), color=(20, 30, 40))
+            pcm_half_s = b"\x00\x10" * 8000
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                for idx, (name, payload, should_succeed, expected_action) in enumerate(scenarios, start=1):
+                    async with client.ws_connect(
+                        f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                        protocols=(GATEWAY_SUBPROTOCOL,),
+                    ) as ws:
+                        await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                        await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                        await ws.send_json(
+                            {
+                                "type": "session.create",
+                                "request_id": f"rm{idx}",
+                                "mode": "realtime",
+                                "profile": "continuous",
+                                "task": "",
+                                "requirements": {"continuous": CONTINUOUS_EXTENSION, "vision": True, "audio": True},
+                            }
+                        )
+                        sid = (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["session_id"]
+
+                        f0, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                        await ws.send_json(f0)
+                        await ws.send_json({"type": "media.begin", "session_id": sid, "request_id": "m1", "utterance": 1, "capture_ms": 100})
+                        assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                        await ws.send_json(
+                            {
+                                "type": "media.append",
+                                "session_id": sid,
+                                "utterance": 1,
+                                "offset": 0,
+                                "pcm": base64.b64encode(pcm_half_s).decode("ascii"),
+                            }
+                        )
+                        await ws.send_json({"type": "media.end", "session_id": sid, "request_id": "m2", "utterance": 1, "offset": 8000})
+                        assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                        await ws.send_json({"type": "goal.set", "session_id": sid, "request_id": "g1", "revision": 1, "utterance": 1})
+                        assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+
+                        async def _run_step(seq: int, step: int, tid: str) -> list[dict[str, Any]]:
+                            current.update({"name": name, "step": step, "payload": payload})
+                            fmsg, _ = encode_frame_message(img, session_id=sid, frame_seq=seq, screen_size=(1280, 720))
+                            await ws.send_json(fmsg)
+                            await ws.send_json(
+                                {"type": "turn.request", "session_id": sid, "turn_id": tid, "obs_seq": seq, "step": step, "revision": 1}
+                            )
+                            out: list[dict[str, Any]] = []
+                            while True:
+                                ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                                out.append(ev)
+                                if ev["type"] in ("turn.completed", "turn.failed"):
+                                    return out
+
+                        evs1 = await _run_step(2, 1, f"t{idx}-1")
+                        if should_succeed:
+                            assert evs1[-1]["type"] == "turn.completed", (name, evs1)
+                            assert [e["action"] for e in evs1 if e["type"] == "action"] == [expected_action], (name, evs1)
+                        else:
+                            assert evs1[-1]["type"] == "turn.failed", (name, evs1)
+                            assert evs1[-1]["error"]["code"] == MODEL_UNAVAILABLE, (name, evs1)
+                            assert [e for e in evs1 if e["type"] == "action"] == [], (name, evs1)
+
+                        # Step 2 on the same binding: failed Step 1 MUST NOT have cached ASR (must resend full speech!).
+                        evs2 = await _run_step(3, 2, f"t{idx}-2")
+                        assert evs2[-1]["type"] == "turn.completed", (name, evs2)
+                        last_prompt = state["updates"][-1]["session"]["extra_body"]["aura_user_text"]
+                        last_append = state["appends"][-1]
+                        if should_succeed:
+                            assert "Task: Original speech." in last_prompt, (name, last_prompt)
+                            assert last_append["is_speech"] is False, (name, last_append)
+                        else:
+                            assert "Original speech." not in last_prompt, (name, last_prompt)
+                            assert last_append["is_speech"] is True, (name, last_append)
+                            assert len(base64.b64decode(last_append["audio"])) == len(pcm_half_s), name
+
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))

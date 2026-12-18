@@ -438,23 +438,39 @@ def _silent_pcm16_b64(ms: int = 120) -> str:
 
 
 def _unsuccessful_response_status(ev: dict[str, Any]) -> str | None:
-    """Return a non-completed status label when a terminal response event failed, cancelled, or truncated."""
-    statuses: list[Any] = []
-    if "response" in ev and ev["response"] is not None:
+    """Return a failure reason when a terminal response event is malformed or not completed."""
+    containers: list[dict[str, Any]] = [ev]
+    if "response" in ev:
         resp = ev["response"]
         if not isinstance(resp, dict):
             return "invalid_response"
-        if "status" in resp:
-            statuses.append(resp["status"])
-    if "status" in ev:
-        statuses.append(ev["status"])
-    for raw_status in statuses:
-        if not isinstance(raw_status, str) or raw_status.strip().lower() != "completed":
-            return (
-                raw_status.strip().lower()
-                if isinstance(raw_status, str) and raw_status.strip()
-                else repr(raw_status)
-            )
+        containers.append(resp)
+
+    for obj in containers:
+        if "error" in obj and obj["error"] is not None:
+            return "error"
+        if "status" in obj:
+            raw_status = obj["status"]
+            if not isinstance(raw_status, str) or raw_status.strip().lower() != "completed":
+                return (
+                    raw_status.strip().lower()
+                    if isinstance(raw_status, str) and raw_status.strip()
+                    else repr(raw_status)
+                )
+        if "status_details" in obj and obj["status_details"] is not None:
+            details = obj["status_details"]
+            if not isinstance(details, dict):
+                return "invalid_status_details"
+            if "error" in details and details["error"] is not None:
+                return "error"
+            if "type" in details:
+                raw_detail_type = details["type"]
+                if not isinstance(raw_detail_type, str) or raw_detail_type.strip().lower() != "completed":
+                    return (
+                        raw_detail_type.strip().lower()
+                        if isinstance(raw_detail_type, str) and raw_detail_type.strip()
+                        else repr(raw_detail_type)
+                    )
     return None
 
 
@@ -685,12 +701,18 @@ class _DuplexOmniSession(AdapterSession):
             msg = await asyncio.wait_for(ws.receive(), timeout=rem)
             if msg.type == aiohttp.WSMsgType.TEXT:
                 ev = json.loads(msg.data)
+                if not isinstance(ev, dict):
+                    raise RuntimeError("vLLM-Omni duplex emitted non-object event during session.update")
                 tp = ev.get("type", "")
                 if tp == "session.updated":
                     if self.backend == "aura":
                         ev_sess = ev.get("session") if isinstance(ev.get("session"), dict) else {}
                         ev_mods = ev_sess.get("modalities")
-                        if not (isinstance(ev_mods, list) and set(ev_mods) == {"text"}):
+                        if not (
+                            isinstance(ev_mods, list)
+                            and all(isinstance(m, str) for m in ev_mods)
+                            and set(ev_mods) == {"text"}
+                        ):
                             # Require an explicit text-only modality acknowledgment on AURA_2;
                             # skip unsolicited connect or incomplete session.updated events.
                             continue
@@ -1019,9 +1041,16 @@ class _DuplexOmniSession(AdapterSession):
                                 raise RuntimeError("AURA_2 duplex response ended before completion (peer closed)")
                             continue
                         ev = json.loads(msg.data)
-                        tp = ev.get("type", "")
+                        if not isinstance(ev, dict):
+                            raise RuntimeError("AURA_2 duplex emitted non-object event")
+                        tp = ev.get("type")
+                        if not isinstance(tp, str) or not tp:
+                            raise RuntimeError("AURA_2 duplex emitted event with invalid type")
                         if tp == "conversation.item.input_audio_transcription.completed":
-                            asr_text = str(ev.get("transcript") or "").strip()
+                            raw_transcript = ev.get("transcript")
+                            if raw_transcript is not None and not isinstance(raw_transcript, str):
+                                raise RuntimeError("AURA_2 duplex emitted non-string transcript")
+                            asr_text = (raw_transcript or "").strip()
                         elif tp in ("response.listen", "response.model_listen"):
                             if texts:
                                 raise RuntimeError("AURA_2 duplex returned to listen after partial text")
@@ -1032,10 +1061,16 @@ class _DuplexOmniSession(AdapterSession):
                             "response.audio_transcript.delta",
                             "response.output_audio_transcript.delta",
                         ):
-                            delta = ev.get("delta", "")
-                            if isinstance(delta, str) and delta:
-                                texts.append(delta)
-                        elif tp in ("response.output_audio.delta", "response.audio.delta"):
+                            if "delta" not in ev or not isinstance(ev["delta"], str):
+                                raise RuntimeError(f"AURA_2 duplex emitted malformed text delta on {tp!r}")
+                            if ev["delta"]:
+                                texts.append(ev["delta"])
+                        elif tp in (
+                            "response.output_audio.delta",
+                            "response.audio.delta",
+                            "response.output_audio.done",
+                            "response.audio.done",
+                        ):
                             raise RuntimeError("AURA_2 duplex emitted unexpected audio on text-only session")
                         elif tp in ("response.done", "response.completed"):
                             bad_status = _unsuccessful_response_status(ev)
