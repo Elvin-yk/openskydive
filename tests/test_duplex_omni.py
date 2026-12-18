@@ -56,6 +56,7 @@ def _make_fake_upstream(
     ws_deltas: list[str] | None = None,
     ws_silent_first: bool = False,
     executor_reply: str = '{"thought":"precise click","message":"执行精准点击","action":{"type":"click","x":842,"y":98,"label":"CANCEL"}}',
+    emit_unsolicited_init: bool = False,
 ) -> tuple[web.Application, dict[str, Any]]:
     """Build an in-memory mock upstream mimicking vLLM-Omni (/v1/realtime?duplex=1 + /v1/chat/completions) and executor."""
     state: dict[str, Any] = {
@@ -108,6 +109,9 @@ def _make_fake_upstream(
         model_name = req.query.get("model", "")
         is_aura = "aura" in model_name.lower()
         updates_on_conn = 0
+        if emit_unsolicited_init:
+            await ws.send_json({"type": "session.created", "session": {"id": "mock-duplex", "modalities": ["text", "audio"]}})
+            await ws.send_json({"type": "session.updated", "session": {"id": "mock-duplex", "modalities": ["text", "audio"]}})
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue
@@ -132,7 +136,12 @@ def _make_fake_upstream(
                         }
                     )
                     continue
-                await ws.send_json({"type": "session.updated", "session": {"id": "mock-duplex"}})
+                await ws.send_json(
+                    {
+                        "type": "session.updated",
+                        "session": {"id": "mock-duplex", "modalities": list(sess.get("modalities") or ["text", "audio"])},
+                    }
+                )
             elif tp == "input_audio_buffer.append":
                 state["ws_appends"].append(ev)
                 # For MiniCPM TDM units, emit reply once trailing silence unit arrives after speech.
@@ -575,5 +584,130 @@ def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
                     assert evs2[-1]["type"] == "turn.completed"
                     assert [e["action"] for e in evs2 if e["type"] == "action"] == [{"type": "click", "x": 500, "y": 500}]
                     assert [e for e in evs2 if e["type"] == "message"] == []
+
+    asyncio.run(_run())
+
+
+def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
+    async def _run() -> None:
+        upstream_app, state = _make_fake_upstream(
+            ws_deltas=['{"action":{"type":"click","x":500,"y":221}}'],
+            ws_silent_first=False,
+            emit_unsolicited_init=True,
+        )
+        async with TestServer(upstream_app) as up:
+            reg = AdapterRegistry()
+            reg.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    backend="aura",
+                    duplex_mode="single",
+                    mute_messages=True,
+                )
+            )
+            gw_app = create_gateway_app(registry=reg)
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await ws.receive_json()
+
+                    # Open continuous.v1 native-audio session ("持续对话")
+                    await ws.send_json(
+                        {
+                            "type": "session.create",
+                            "request_id": "rc1",
+                            "mode": "realtime",
+                            "profile": "continuous",
+                            "task": "",
+                            "requirements": {"continuous": CONTINUOUS_EXTENSION, "vision": True, "audio": True},
+                        }
+                    )
+                    created = await ws.receive_json()
+                    assert created["type"] == "session.created"
+                    sid = created["session_id"]
+
+                    img1 = Image.new("RGB", (640, 360), color=(20, 30, 40))
+                    img2 = Image.new("RGB", (640, 360), color=(40, 50, 60))
+                    f1, _ = encode_frame_message(img1, session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(f1)
+
+                    # Utterance 1: send real non-zero PCM16 audio + goal.set
+                    await ws.send_json({"type": "media.begin", "session_id": sid, "request_id": "mb1", "utterance": 1, "capture_ms": 100})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+                    pcm_half_s = b"\x00\x10" * 8000
+                    await ws.send_json(
+                        {
+                            "type": "media.append",
+                            "session_id": sid,
+                            "utterance": 1,
+                            "offset": 0,
+                            "pcm": base64.b64encode(pcm_half_s).decode("ascii"),
+                        }
+                    )
+                    await ws.send_json({"type": "media.end", "session_id": sid, "request_id": "me1", "utterance": 1, "offset": 8000})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+                    await ws.send_json({"type": "goal.set", "session_id": sid, "request_id": "gs1", "revision": 1, "utterance": 1})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+
+                    # Step 1 -> sends is_speech=True, 1 frame, aura_force_respond=True, disable_tts=True, temp=0.0
+                    f2, _ = encode_frame_message(img2, session_id=sid, frame_seq=2, screen_size=(1280, 720))
+                    await ws.send_json(f2)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tc1", "obs_seq": 2, "step": 1, "revision": 1})
+                    while (await ws.receive_json())["type"] != "turn.completed":
+                        pass
+
+                    upd1 = state["ws_updates"][-1]["session"]
+                    eb1 = upd1["extra_body"]
+                    assert eb1["aura_force_respond"] is True
+                    assert eb1["disable_tts"] is True
+                    assert eb1["aura_temperature"] == 0.0
+                    assert "Step: 1" in eb1["aura_user_text"]
+                    assert state["ws_appends"][-1]["is_speech"] is True
+                    assert len(state["ws_appends"][-1]["video_frames"]) == 1
+
+                    # Step 2 (same revision=1, utterance=1) -> MUST reuse Stage-0 ASR ("打开哔哩哔哩") in aura_user_text
+                    # and set is_speech=False instead of re-sending the old audio clip!
+                    f3, _ = encode_frame_message(img1, session_id=sid, frame_seq=3, screen_size=(1280, 720))
+                    await ws.send_json(f3)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tc2", "obs_seq": 3, "step": 2, "revision": 1, "include_prev": True})
+                    while (await ws.receive_json())["type"] != "turn.completed":
+                        pass
+
+                    upd2 = state["ws_updates"][-1]["session"]
+                    eb2 = upd2["extra_body"]
+                    assert upd2["instructions"] == upd1["instructions"]  # static system prompt for prefix caching
+                    assert "打开哔哩哔哩" in eb2["aura_user_text"]
+                    assert "Step: 2" in eb2["aura_user_text"]
+                    assert state["ws_appends"][-1]["is_speech"] is False
+                    assert len(state["ws_appends"][-1]["video_frames"]) == 1  # always single latest frame for AURA_2
+
+                    # goal.clear -> new utterance 2 MUST clear cached ASR and send is_speech=True again
+                    await ws.send_json({"type": "goal.clear", "session_id": sid, "request_id": "gc1", "revision": 1})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+                    await ws.send_json({"type": "media.begin", "session_id": sid, "request_id": "mb2", "utterance": 2, "capture_ms": 200})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+                    await ws.send_json(
+                        {
+                            "type": "media.append",
+                            "session_id": sid,
+                            "utterance": 2,
+                            "offset": 0,
+                            "pcm": base64.b64encode(pcm_half_s).decode("ascii"),
+                        }
+                    )
+                    await ws.send_json({"type": "media.end", "session_id": sid, "request_id": "me2", "utterance": 2, "offset": 8000})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+                    await ws.send_json({"type": "goal.set", "session_id": sid, "request_id": "gs2", "revision": 2, "utterance": 2})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+                    f4, _ = encode_frame_message(img2, session_id=sid, frame_seq=4, screen_size=(1280, 720))
+                    await ws.send_json(f4)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tc3", "obs_seq": 4, "step": 1, "revision": 2})
+                    while (await ws.receive_json())["type"] != "turn.completed":
+                        pass
+                    assert state["ws_appends"][-1]["is_speech"] is True
 
     asyncio.run(_run())

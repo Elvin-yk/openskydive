@@ -99,8 +99,10 @@ Allowed canonical action types (openskydive.actions.v2):
 Rules:
 - Output strictly valid JSON only (no markdown code fences, no prose outside JSON).
 - Keep "message" concise and natural in the user's language (1 short sentence).
-- IMPORTANT: When the user asks to open/launch an application or visit a website (e.g., open Chrome, Safari, Finder, bilibili, xiaohongshu, Google, etc.) and that target is NOT already open on screen, ALWAYS emit {"type":"open_app","text":"<App Name or https://...>"} instead of clicking random screen elements.
-- If the user interrupts or cancels ("停/不对/取消"), immediately adapt or emit {"type":"wait","duration_ms":500}.
+- Websites & apps: When asked to open a website (e.g. bilibili/哔哩哔哩 -> "https://www.bilibili.com", xiaohongshu/小红书 -> "https://www.xiaohongshu.com") or an app (e.g. "Google Chrome", "Safari", "Finder") not already visible, emit {"type":"open_app","text":"<App Name or https://...>"} directly.
+- Closing tabs/browser: Prefer {"type":"key","keys":"cmd+shift+w"} (close all tabs) or {"type":"key","keys":"cmd+q"} (close browser) on macOS, or click the visible close icon.
+- Self-correction in one utterance ("打开A，哦不对，打开B"): ignore the cancelled target and execute ONLY the final corrected target B.
+- Pure cancel / pause ("停/不对/哦不对/取消/等一下") with no new target: emit {"type":"wait","duration_ms":500}.
 - If the user asks a pure visual question about the screen or the requested goal is already visibly completed, emit {"type":"done","text":"<concise answer or summary>"}."""
 
 DUPLEX_FOREGROUND_PROMPT = """\
@@ -415,6 +417,8 @@ class _DuplexOmniSession(AdapterSession):
         self._streamed_ws_units = 0
         self._last_duplex_asr = ""
         self._last_duplex_reply = ""
+        self._decoded_utterance_key: tuple[int, int] | None = None
+        self._decoded_utterance_task = ""
 
         self._cancelled_turns: deque[str] = deque(maxlen=64)
         self._active_turn_id: str | None = None
@@ -473,15 +477,22 @@ class _DuplexOmniSession(AdapterSession):
             except Exception:  # noqa: BLE001
                 pass
 
-    async def _ensure_ws(self, instructions: str) -> aiohttp.ClientWebSocketResponse:
-        """Open (or reuse) a persistent ``/v1/realtime?duplex=1`` WebSocket session.
+    async def _ensure_ws(
+        self,
+        instructions: str,
+        *,
+        user_text: str = "",
+        force_respond: bool = False,
+        temperature: float | None = None,
+    ) -> aiohttp.ClientWebSocketResponse:
+        """Open (or reuse) a ``/v1/realtime?duplex=1`` WebSocket session.
 
         vLLM-Omni forbids changing ``instructions`` on an already-initialized duplex context
-        (``instructions_update_unsupported``), so when AURA_2 needs updated per-turn instructions
-        we cleanly open a fresh loopback WebSocket instead of sending a second ``session.update``.
+        (``instructions_update_unsupported``), so when ``instructions`` changes we cleanly open
+        a fresh loopback WebSocket instead of sending a second ``session.update``.
         """
         if self._ws is not None and not self._ws.closed:
-            if self.backend == "aura" and instructions != self._ws_instructions:
+            if self.backend == "aura":
                 await self._close_ws()
             else:
                 return self._ws
@@ -494,23 +505,42 @@ class _DuplexOmniSession(AdapterSession):
         )
         self._ws = ws
         try:
-            await self._send_session_update(ws, instructions)
+            await self._send_session_update(
+                ws,
+                instructions,
+                user_text=user_text,
+                force_respond=force_respond,
+                temperature=temperature,
+            )
         except BaseException:
             # Never leave a failed or rejected WebSocket open/poisoned in ``self._ws``.
             await self._close_ws()
             raise
         return ws
 
-    async def _send_session_update(self, ws: aiohttp.ClientWebSocketResponse, instructions: str) -> None:
+    async def _send_session_update(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        instructions: str,
+        *,
+        user_text: str = "",
+        force_respond: bool = False,
+        temperature: float | None = None,
+    ) -> None:
         if self.backend == "aura":
+            extra_body: dict[str, Any] = {
+                "auto_response": True,
+                "aura_system_prompt": instructions,
+                "disable_tts": True,
+                "aura_force_respond": bool(force_respond),
+                "aura_user_text": user_text,
+            }
+            if temperature is not None:
+                extra_body["aura_temperature"] = float(temperature)
             session_cfg: dict[str, Any] = {
                 "modalities": ["text"],
                 "instructions": instructions,
-                "extra_body": {
-                    "auto_response": True,
-                    "aura_system_prompt": instructions,
-                    "disable_tts": True,
-                },
+                "extra_body": extra_body,
             }
         else:
             # MiniCPM-o 4.5 vLLM-Omni duplex rejects changing ``instructions`` after
@@ -527,6 +557,12 @@ class _DuplexOmniSession(AdapterSession):
                 ev = json.loads(msg.data)
                 tp = ev.get("type", "")
                 if tp == "session.updated":
+                    ev_sess = ev.get("session") if isinstance(ev.get("session"), dict) else {}
+                    ev_mods = ev_sess.get("modalities")
+                    if self.backend == "aura" and isinstance(ev_mods, list) and "audio" in ev_mods:
+                        # Skip vLLM-Omni's unsolicited initial session.updated emitted on connect
+                        # before our session.update(modalities=['text']) is acknowledged.
+                        continue
                     self._ws_instructions = instructions
                     return
                 if tp == "error":
@@ -619,45 +655,49 @@ class _DuplexOmniSession(AdapterSession):
         self._streamed_media_samples = 0
         self._last_duplex_asr = ""
         self._last_duplex_reply = ""
+        self._decoded_utterance_key = None
+        self._decoded_utterance_task = ""
         self._consecutive_errors = 0
         await self._close_ws(cancel_response=True)
         if self._executor_session is not None:
             await self._executor_session.clear_goal()
 
-    def _build_turn_prompt(self, req: TurnRequest, *, extra_context: str = "", for_commentary: bool = False) -> str:
+    def _build_turn_prompt(
+        self,
+        req: TurnRequest,
+        *,
+        task_override: str = "",
+        extra_context: str = "",
+        for_commentary: bool = False,
+    ) -> str:
         frame = req.frame
         meta = dict(self.cfg.metadata)
         meta.update(req.metadata)
+        task_text = (self.cfg.task or task_override or "").strip()
         lines = [
-            f"Task: {self.cfg.task or '(respond to user voice / screen state)'}",
-            f"Step: {req.step} | Mode: {self.cfg.mode} | Screen: {frame.screen_width}x{frame.screen_height}",
-            f"Stream: obs_seq={req.obs_seq}, frames={self._frames_received}, fps={self._measured_fps()}, delta={self._last_delta_pct}%",
+            f"Task: {task_text or '(execute user voice command / screen state)'}",
+            f"Step: {req.step} | Screen: {frame.screen_width}x{frame.screen_height}",
         ]
-        if meta.get("active_window"):
-            lines.append(f"Active window: {meta['active_window']}")
-        if meta.get("active_app"):
-            lines.append(f"Active app: {meta['active_app']}")
+        if meta.get("active_app") or meta.get("active_window"):
+            app_bits = [str(b) for b in (meta.get("active_app"), meta.get("active_window")) if b]
+            lines.append("Active: " + " — ".join(app_bits))
         if extra_context:
-            lines.append(f"Foreground duplex observation: {extra_context}")
+            lines.append(f"Foreground observation: {extra_context}")
         if req.history:
-            lines.append("Recent steps:")
-            for item in req.history[-8:]:
-                st = item.get("step", "?")
-                ok = "ok" if item.get("ok") else "FAILED/DENIED"
-                desc = item.get("describe") or item.get("action", {}).get("type", "?")
-                lines.append(f"- #{st} {desc} -> {ok}: {item.get('detail', '')}")
+            steps_txt = "; ".join(
+                f"#{item.get('step', '?')} {item.get('describe') or item.get('action', {}).get('type', '?')}->"
+                f"{'ok' if item.get('ok') else 'FAIL'}"
+                for item in req.history[-5:]
+            )
+            lines.append(f"Recent: {steps_txt}")
         if req.user_messages:
-            lines.append("URGENT live user interruption / guidance (highest priority):")
-            for msg in req.user_messages:
-                lines.append(f"- {msg}")
+            lines.append("URGENT live user guidance (highest priority): " + " | ".join(req.user_messages))
         if req.memories:
-            lines.append("Saved user memories:")
-            for mem in req.memories[-6:]:
-                lines.append(f"- {mem}")
+            lines.append("Memories: " + " | ".join(req.memories[-4:]))
         if for_commentary:
             lines.append("Reply in ONE concise natural spoken sentence (no JSON, no coordinates).")
         else:
-            lines.append("Output ONE valid norm1000 JSON object now.")
+            lines.append("Output ONE valid norm1000 JSON action object now.")
         return "\n".join(lines)
 
     async def _call_minicpm_chat(
@@ -789,16 +829,26 @@ class _DuplexOmniSession(AdapterSession):
         req: TurnRequest,
         *,
         system_prompt: str,
+        user_text: str = "",
         pcm16: bytes | None = None,
         retry_if_silent: bool = True,
     ) -> tuple[str, str]:
-        """Run one full-duplex turn over persistent AURA_2 ``/v1/realtime?duplex=1`` WebSocket."""
-        frames: list[str] = []
-        if req.include_prev and req.prev_frame is not None:
-            frames.append(req.prev_frame.to_base64())
-        frames.append(req.frame.to_base64())
+        """Run one full-duplex turn over AURA_2 ``/v1/realtime?duplex=1`` WebSocket.
 
-        async def _commit_once(prompt_text: str, raw_pcm: bytes | None) -> tuple[str, str, bool]:
+        Uses the single latest frame (empirically tighter grounding and lower latency than
+        temporal blending with ``prev_frame``), keeps ``system_prompt`` static for Stage-1
+        prefix caching, places dynamic task/step context in ``aura_user_text``, and sets
+        ``aura_force_respond=True`` + greedy decoding on active CUA turns.
+        """
+        frames = [req.frame.to_base64()]
+
+        async def _commit_once(
+            sys_text: str,
+            turn_user_text: str,
+            raw_pcm: bytes | None,
+            *,
+            force_respond: bool,
+        ) -> tuple[str, str, bool]:
             backoffs = (0.35, 0.7, 1.2, 1.8, 2.5)
             last_exc: Exception | None = None
             for attempt in range(len(backoffs) + 1):
@@ -806,7 +856,12 @@ class _DuplexOmniSession(AdapterSession):
                     raise asyncio.CancelledError()
                 try:
                     async with self._ws_lock:
-                        ws = await self._ensure_ws(prompt_text)
+                        ws = await self._ensure_ws(
+                            sys_text,
+                            user_text=turn_user_text,
+                            force_respond=force_respond,
+                            temperature=0.0 if force_respond else None,
+                        )
                         is_speech = bool(raw_pcm and len(raw_pcm) >= 320 and _pcm16_rms(raw_pcm) > 0.002)
                         audio_b64 = (
                             base64.b64encode(raw_pcm).decode("ascii")
@@ -834,9 +889,7 @@ class _DuplexOmniSession(AdapterSession):
                                 await self._close_ws(cancel_response=True)
                                 raise asyncio.CancelledError()
                             rem = max(0.1, deadline - time.monotonic())
-                            # When VLLM_AURA_SENTENCE_TTS=0, Stage-2/3 TTS never emits audio or
-                            # response.done for silent/non-JSON turns; cap idle wait cleanly.
-                            wait_s = min(0.6 if texts else 6.0, rem)
+                            wait_s = min(0.5 if texts else 6.0, rem)
                             try:
                                 msg = await asyncio.wait_for(ws.receive(), timeout=wait_s)
                             except asyncio.TimeoutError:
@@ -880,8 +933,6 @@ class _DuplexOmniSession(AdapterSession):
                                 "response.audio.delta",
                                 "response.content_part.added",
                             ) and texts:
-                                # AURA_2 finishes streaming transcript text (~0.4s) before generating
-                                # multi-second TTS audio; cancel TTS and return immediately.
                                 early_stopped = True
                                 break
                             elif tp in ("response.done", "response.completed"):
@@ -890,7 +941,7 @@ class _DuplexOmniSession(AdapterSession):
                                 await self._close_ws()
                                 raise RuntimeError(f"AURA_2 duplex error: {ev.get('error')}")
                         # Always release the per-turn AURA_2 session slot immediately so rapid
-                        # turns never accumulate stale slots against server capacity limits.
+                        # turns never accumulate stale slots or stale video history.
                         await self._close_ws(cancel_response=early_stopped)
                         return "".join(texts).strip(), asr_text, silent
                 except asyncio.CancelledError:
@@ -914,22 +965,25 @@ class _DuplexOmniSession(AdapterSession):
             assert last_exc is not None
             raise last_exc
 
-        initial_prompt = system_prompt
-        if retry_if_silent:
-            initial_prompt = (
-                system_prompt
-                + "\nCRITICAL: An active user command is waiting right now. NEVER output <|silent|>. "
-                "Output <|respond|> followed immediately by ONE valid JSON action object."
-            )
-        text, asr_text, silent = await _commit_once(initial_prompt, pcm16)
+        text, asr_text, silent = await _commit_once(
+            system_prompt,
+            user_text,
+            pcm16,
+            force_respond=retry_if_silent,
+        )
         if not text and silent and retry_if_silent:
-            # Safety fallback if AURA_2 still chooses silence on an active user turn.
+            # Safety fallback if connected to an older unpatched AURA_2 server.
             await self._close_ws()
-            forced = (
-                initial_prompt
-                + "\nREMINDER: You MUST reply right now with <|respond|> and ONE valid JSON action object."
+            forced_user = (
+                (user_text + "\n" if user_text else "")
+                + "REMINDER: Output ONE valid norm1000 JSON action object now."
             )
-            text, asr2, _ = await _commit_once(forced, pcm16)
+            text, asr2, _ = await _commit_once(
+                system_prompt,
+                forced_user,
+                pcm16,
+                force_respond=True,
+            )
             if asr2 and not asr_text:
                 asr_text = asr2
         return text, asr_text
@@ -956,8 +1010,13 @@ class _DuplexOmniSession(AdapterSession):
         if self.cfg.instructions.strip():
             sys_prompt += f"\nCustom instructions: {self.cfg.instructions.strip()}"
         if self.backend == "aura":
-            full_prompt = sys_prompt + "\n" + self._build_turn_prompt(req, for_commentary=True)
-            text, asr = await self._call_aura_duplex(req, system_prompt=full_prompt, pcm16=native_pcm, retry_if_silent=False)
+            text, asr = await self._call_aura_duplex(
+                req,
+                system_prompt=sys_prompt,
+                user_text=self._build_turn_prompt(req, for_commentary=True),
+                pcm16=native_pcm,
+                retry_if_silent=False,
+            )
             return clean_duplex_text(text), asr
         if native_pcm:
             text = await self._call_minicpm_duplex_audio(req, system_prompt=sys_prompt, pcm16=native_pcm)
@@ -974,11 +1033,32 @@ class _DuplexOmniSession(AdapterSession):
         self._active_turn_id = req.turn_id
         t0 = time.perf_counter()
         native_pcm = self._extract_native_pcm()
+        media = self.cfg.media
+        utterance_key: tuple[int, int] | None = (
+            (media.revision, media.utterance)
+            if (media is not None and media.native and media.complete)
+            else None
+        )
+        # In continuous voice mode, once Step 1 decodes the utterance via Stage-0 ASR,
+        # reuse the decoded task text on Step 2+ of the same (revision, utterance)
+        # instead of re-sending the original voice clip as a fresh spoken turn.
+        cached_task = (
+            self._decoded_utterance_task
+            if (
+                self.backend == "aura"
+                and utterance_key is not None
+                and self._decoded_utterance_key == utterance_key
+                and self._decoded_utterance_task
+                and not (self.cfg.task or "").strip()
+            )
+            else ""
+        )
         use_native_audio = bool(
             native_pcm
+            and not cached_task
             and (
                 self.cfg.requires_clip
-                or (self.cfg.media is not None and self.cfg.media.complete)
+                or (media is not None and media.complete)
                 or not (self.cfg.task or "").strip()
             )
         )
@@ -1015,16 +1095,16 @@ class _DuplexOmniSession(AdapterSession):
                 )
             if self.cfg.instructions.strip():
                 sys_prompt += f"\n\nCustom instructions:\n{self.cfg.instructions.strip()}"
-            user_text = self._build_turn_prompt(req)
+            user_text = self._build_turn_prompt(req, task_override=cached_task)
             usage_payload: dict[str, int] | None = None
             asr_text = ""
 
             async def _invoke_mode_a(turn_user_text: str) -> tuple[str, str, dict[str, int] | None]:
                 if self.backend == "aura":
-                    full_sys = sys_prompt + "\n\n" + turn_user_text
                     r_text, r_asr = await self._call_aura_duplex(
                         req,
-                        system_prompt=full_sys,
+                        system_prompt=sys_prompt,
+                        user_text=turn_user_text,
                         pcm16=native_pcm if use_native_audio else None,
                         retry_if_silent=True,
                     )
@@ -1082,6 +1162,9 @@ class _DuplexOmniSession(AdapterSession):
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self._last_duplex_asr = asr_text
             self._last_duplex_reply = raw_text
+            if utterance_key is not None and asr_text and not (self.cfg.task or "").strip():
+                self._decoded_utterance_key = utterance_key
+                self._decoded_utterance_task = asr_text
 
             if parse_exc is not None or not plans:
                 self._consecutive_errors += 1
@@ -1354,7 +1437,7 @@ class DuplexOmniAdapter(InferenceAdapter):
             )
 
         self.route = f"duplex-omni-{self.duplex_mode}-{self.backend}"
-        self.profiles = ("auto", "realtime", "low-latency", "native-realtime", "duplex-omni", "balanced")
+        self.profiles = ("auto", "realtime", "local-realtime", "low-latency", "native-realtime", "duplex-omni", "balanced")
         self.priority = priority
         self._caps = AdapterCapabilities(
             vision=True,
