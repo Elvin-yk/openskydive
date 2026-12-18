@@ -466,3 +466,111 @@ def test_mode_b_dual_brain_combines_foreground_commentary_and_precision_executor
                     assert len(state["executor_requests"]) == 1
 
     asyncio.run(_run())
+
+
+def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
+    async def _run() -> None:
+        # Mock AURA_2 upstream that:
+        # - fails first 2 session.update calls with resource_exhausted (limit=8),
+        # - on commit #1 returns out-of-range x=1200 (triggers fast self-repair retry),
+        # - on commit #2 (self-repair) still returns bad x=1200 -> adapter must emit safe noop (not fatal error),
+        # - on commit #3 (next user demand) returns valid click(500, 500) cleanly!
+        state = {"updates": 0, "commits": 0, "cancels": 0}
+
+        async def health(_req: web.Request) -> web.Response:
+            return web.json_response({"status": "ok"})
+
+        async def realtime_ws(req: web.Request) -> web.WebSocketResponse:
+            ws = web.WebSocketResponse()
+            await ws.prepare(req)
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                ev = json.loads(msg.data)
+                tp = ev.get("type", "")
+                if tp == "session.update":
+                    state["updates"] += 1
+                    if state["updates"] <= 2:
+                        await ws.send_json(
+                            {
+                                "type": "error",
+                                "error": {
+                                    "type": "rate_limit_error",
+                                    "code": "resource_exhausted",
+                                    "message": "duplex_session_capacity_exhausted: limit=8",
+                                    "retryable": True,
+                                },
+                            }
+                        )
+                        continue
+                    await ws.send_json({"type": "session.updated", "session": {"id": "mock-aura"}})
+                elif tp == "response.cancel":
+                    state["cancels"] += 1
+                elif tp == "input_audio_buffer.commit":
+                    state["commits"] += 1
+                    if state["commits"] <= 2:
+                        reply = '{"action":{"type":"click","x":1200,"y":500}}'
+                    else:
+                        reply = '{"message":"好的，马上点击确认","action":{"type":"click","x":500.0,"y":500.0}}'
+                    await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": reply})
+                    await ws.send_json({"type": "response.done"})
+            return ws
+
+        up_app = web.Application()
+        up_app.router.add_get("/health", health)
+        up_app.router.add_get("/v1/realtime", realtime_ws)
+
+        async with TestServer(up_app) as up:
+            reg = AdapterRegistry()
+            reg.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    backend="aura",
+                    duplex_mode="single",
+                )
+            )
+            gw_app = create_gateway_app(registry=reg)
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await ws.receive_json()
+                    await ws.send_json(
+                        {"type": "session.create", "request_id": "rr1", "mode": "realtime", "profile": "realtime", "task": "Click CONFIRM"}
+                    )
+                    created = await ws.receive_json()
+                    sid = created["session_id"]
+                    img = Image.new("RGB", (640, 360), color=(20, 30, 40))
+
+                    # Turn 1: hits limit=8 twice (auto-recovers!), then bad coords twice -> safe noop (NO turn.failed!)
+                    fmsg1, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg1)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tr1", "obs_seq": 1, "step": 1})
+                    evs1 = []
+                    while True:
+                        ev = await ws.receive_json()
+                        evs1.append(ev)
+                        if ev["type"] in ("turn.completed", "turn.failed"):
+                            break
+                    assert evs1[-1]["type"] == "turn.completed"
+                    assert [e["action"] for e in evs1 if e["type"] == "action"] == [{"type": "noop"}]
+                    assert state["updates"] >= 4  # 2 capacity_exhausted retries + initial + self-repair
+
+                    # Turn 2: new user demand arrives -> error counter resets and succeeds cleanly!
+                    await ws.send_json({"type": "user.message", "session_id": sid, "text": "点击确认按钮"})
+                    fmsg2, _ = encode_frame_message(img, session_id=sid, frame_seq=2, screen_size=(1280, 720))
+                    await ws.send_json(fmsg2)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tr2", "obs_seq": 2, "step": 2})
+                    evs2 = []
+                    while True:
+                        ev = await ws.receive_json()
+                        evs2.append(ev)
+                        if ev["type"] in ("turn.completed", "turn.failed"):
+                            break
+                    assert evs2[-1]["type"] == "turn.completed"
+                    assert [e["action"] for e in evs2 if e["type"] == "action"] == [{"type": "click", "x": 500, "y": 500}]
+
+    asyncio.run(_run())

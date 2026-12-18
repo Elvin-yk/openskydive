@@ -417,6 +417,37 @@ class _DuplexOmniSession(AdapterSession):
         self._cancelled_turns: deque[str] = deque(maxlen=64)
         self._active_turn_id: str | None = None
         self._active_fg_task: asyncio.Task[Any] | None = None
+        self._consecutive_errors = 0
+
+    @staticmethod
+    def _is_retryable_duplex_error(exc: BaseException) -> bool:
+        """Identify transient vLLM-Omni duplex errors that should be retried quickly."""
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError, aiohttp.WSServerHandshakeError, aiohttp.ClientPayloadError)):
+            return True
+        if isinstance(exc, aiohttp.ClientConnectorError):
+            return False
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in (
+                "resource_exhausted",
+                "duplex_session_capacity_exhausted",
+                "rate_limit_error",
+                "retryable': true",
+                'retryable": true',
+                "websocket closed",
+                "session_closed",
+                "connection reset",
+                "server disconnected",
+            )
+        )
+
+    async def _interruptible_sleep(self, turn_id: str, seconds: float) -> None:
+        deadline = time.monotonic() + max(0.05, seconds)
+        while time.monotonic() < deadline:
+            if turn_id in self._cancelled_turns:
+                raise asyncio.CancelledError()
+            await asyncio.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
 
     async def _ensure_http(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
@@ -424,12 +455,17 @@ class _DuplexOmniSession(AdapterSession):
             self._http = aiohttp.ClientSession(timeout=timeout)
         return self._http
 
-    async def _close_ws(self) -> None:
+    async def _close_ws(self, *, cancel_response: bool = False) -> None:
         ws = self._ws
         self._ws = None
         self._ws_instructions = ""
         self._streamed_ws_units = 0
         if ws is not None and not ws.closed:
+            if cancel_response and self.backend == "aura":
+                try:
+                    await ws.send_json({"type": "response.cancel"})
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 await ws.close()
             except Exception:  # noqa: BLE001
@@ -455,7 +491,12 @@ class _DuplexOmniSession(AdapterSession):
             heartbeat=20.0,
         )
         self._ws = ws
-        await self._send_session_update(ws, instructions)
+        try:
+            await self._send_session_update(ws, instructions)
+        except BaseException:
+            # Never leave a failed or rejected WebSocket open/poisoned in ``self._ws``.
+            await self._close_ws()
+            raise
         return ws
 
     async def _send_session_update(self, ws: aiohttp.ClientWebSocketResponse, instructions: str) -> None:
@@ -576,7 +617,8 @@ class _DuplexOmniSession(AdapterSession):
         self._streamed_media_samples = 0
         self._last_duplex_asr = ""
         self._last_duplex_reply = ""
-        await self._close_ws()
+        self._consecutive_errors = 0
+        await self._close_ws(cancel_response=True)
         if self._executor_session is not None:
             await self._executor_session.clear_goal()
 
@@ -755,75 +797,106 @@ class _DuplexOmniSession(AdapterSession):
         frames.append(req.frame.to_base64())
 
         async def _commit_once(prompt_text: str, raw_pcm: bytes | None) -> tuple[str, str, bool]:
-            async with self._ws_lock:
-                ws = await self._ensure_ws(prompt_text)
-                is_speech = bool(raw_pcm and len(raw_pcm) >= 320 and _pcm16_rms(raw_pcm) > 0.002)
-                audio_b64 = base64.b64encode(raw_pcm).decode("ascii") if is_speech and raw_pcm else _silent_pcm16_b64(120)
-                await ws.send_json(
-                    {
-                        "type": "input_audio_buffer.append",
-                        "audio": audio_b64,
-                        "format": "pcm16",
-                        "sample_rate_hz": 16000,
-                        "is_speech": is_speech,
-                        "video_frames": frames,
-                    }
-                )
-                await ws.send_json({"type": "input_audio_buffer.commit", "create_response": True})
-                texts: list[str] = []
-                asr_text = ""
-                silent = False
-                early_stopped = False
-                deadline = time.monotonic() + self._turn_timeout_s
-                while time.monotonic() < deadline:
-                    if req.turn_id in self._cancelled_turns:
-                        await self._close_ws()
-                        raise asyncio.CancelledError()
-                    msg = await asyncio.wait_for(ws.receive(), timeout=max(0.5, deadline - time.monotonic()))
-                    if msg.type != aiohttp.WSMsgType.TEXT:
-                        if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                            await self._close_ws()
-                            break
-                        continue
-                    ev = json.loads(msg.data)
-                    tp = ev.get("type", "")
-                    if tp == "conversation.item.input_audio_transcription.completed":
-                        asr_text = str(ev.get("transcript") or "").strip()
-                    elif tp in ("response.listen", "response.model_listen"):
-                        silent = True
-                    elif tp in (
-                        "response.output_text.delta",
-                        "response.text.delta",
-                        "response.audio_transcript.delta",
-                        "response.output_audio_transcript.delta",
-                    ):
-                        delta = ev.get("delta", "")
-                        if delta:
-                            texts.append(delta)
-                            if "}" in delta and _has_complete_json_object("".join(texts)):
+            backoffs = (0.35, 0.7, 1.2, 1.8, 2.5)
+            last_exc: Exception | None = None
+            for attempt in range(len(backoffs) + 1):
+                if req.turn_id in self._cancelled_turns:
+                    raise asyncio.CancelledError()
+                try:
+                    async with self._ws_lock:
+                        ws = await self._ensure_ws(prompt_text)
+                        is_speech = bool(raw_pcm and len(raw_pcm) >= 320 and _pcm16_rms(raw_pcm) > 0.002)
+                        audio_b64 = (
+                            base64.b64encode(raw_pcm).decode("ascii")
+                            if is_speech and raw_pcm
+                            else _silent_pcm16_b64(120)
+                        )
+                        await ws.send_json(
+                            {
+                                "type": "input_audio_buffer.append",
+                                "audio": audio_b64,
+                                "format": "pcm16",
+                                "sample_rate_hz": 16000,
+                                "is_speech": is_speech,
+                                "video_frames": frames,
+                            }
+                        )
+                        await ws.send_json({"type": "input_audio_buffer.commit", "create_response": True})
+                        texts: list[str] = []
+                        asr_text = ""
+                        silent = False
+                        early_stopped = False
+                        deadline = time.monotonic() + self._turn_timeout_s
+                        while time.monotonic() < deadline:
+                            if req.turn_id in self._cancelled_turns:
+                                await self._close_ws(cancel_response=True)
+                                raise asyncio.CancelledError()
+                            msg = await asyncio.wait_for(ws.receive(), timeout=max(0.5, deadline - time.monotonic()))
+                            if msg.type != aiohttp.WSMsgType.TEXT:
+                                if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                    await self._close_ws()
+                                    break
+                                continue
+                            ev = json.loads(msg.data)
+                            tp = ev.get("type", "")
+                            if tp == "conversation.item.input_audio_transcription.completed":
+                                asr_text = str(ev.get("transcript") or "").strip()
+                            elif tp in ("response.listen", "response.model_listen"):
+                                silent = True
+                            elif tp in (
+                                "response.output_text.delta",
+                                "response.text.delta",
+                                "response.audio_transcript.delta",
+                                "response.output_audio_transcript.delta",
+                            ):
+                                delta = ev.get("delta", "")
+                                if delta:
+                                    texts.append(delta)
+                                    if "}" in delta and _has_complete_json_object("".join(texts)):
+                                        early_stopped = True
+                                        break
+                            elif tp in (
+                                "response.output_text.done",
+                                "response.text.done",
+                                "response.audio_transcript.done",
+                                "response.output_audio_transcript.done",
+                                "response.output_audio.delta",
+                                "response.audio.delta",
+                                "response.content_part.added",
+                            ) and texts:
+                                # AURA_2 finishes streaming transcript text (~0.4s) before generating
+                                # multi-second TTS audio; cancel TTS and return immediately.
                                 early_stopped = True
                                 break
-                    elif tp in (
-                        "response.output_text.done",
-                        "response.text.done",
-                        "response.audio_transcript.done",
-                        "response.output_audio_transcript.done",
-                        "response.output_audio.delta",
-                        "response.audio.delta",
-                        "response.content_part.added",
-                    ) and texts:
-                        # AURA_2 finishes streaming transcript text (~0.4s) before generating
-                        # multi-second TTS audio; return immediately once text is complete.
-                        early_stopped = True
-                        break
-                    elif tp in ("response.done", "response.completed"):
-                        break
-                    elif tp == "error":
-                        await self._close_ws()
-                        raise RuntimeError(f"AURA_2 duplex error: {ev.get('error')}")
-                if early_stopped:
-                    await self._close_ws()
-                return "".join(texts).strip(), asr_text, silent
+                            elif tp in ("response.done", "response.completed"):
+                                break
+                            elif tp == "error":
+                                await self._close_ws()
+                                raise RuntimeError(f"AURA_2 duplex error: {ev.get('error')}")
+                        # Always release the per-turn AURA_2 session slot immediately so rapid
+                        # turns never accumulate stale slots against server capacity limits.
+                        await self._close_ws(cancel_response=early_stopped)
+                        return "".join(texts).strip(), asr_text, silent
+                except asyncio.CancelledError:
+                    await self._close_ws(cancel_response=True)
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    await self._close_ws(cancel_response=True)
+                    last_exc = exc
+                    if attempt < len(backoffs) and self._is_retryable_duplex_error(exc):
+                        delay = backoffs[attempt]
+                        logger.warning(
+                            "AURA_2 transient error on attempt %d/%d (%s); retrying in %.2fs",
+                            attempt + 1,
+                            len(backoffs) + 1,
+                            exc,
+                            delay,
+                        )
+                        await self._interruptible_sleep(req.turn_id, delay)
+                        continue
+                    raise
+            assert last_exc is not None
+            raise last_exc
 
         initial_prompt = system_prompt
         if retry_if_silent:
@@ -905,10 +978,15 @@ class _DuplexOmniSession(AdapterSession):
             )
             return
 
+        if req.user_messages:
+            # New live user guidance starts a fresh recovery budget so prior hiccups never poison it.
+            self._consecutive_errors = 0
+
         try:
             if self.duplex_mode == "dual":
                 async for ev in self._infer_dual(req, native_pcm=native_pcm if use_native_audio else None, t0=t0):
                     yield ev
+                self._consecutive_errors = 0
                 return
 
             # ----------------- Mode A: Single full-duplex Omni model -----------------
@@ -919,51 +997,102 @@ class _DuplexOmniSession(AdapterSession):
             usage_payload: dict[str, int] | None = None
             asr_text = ""
 
-            if self.backend == "aura":
-                full_sys = sys_prompt + "\n\n" + user_text
-                raw_text, asr_text = await self._call_aura_duplex(
-                    req,
-                    system_prompt=full_sys,
-                    pcm16=native_pcm if use_native_audio else None,
-                    retry_if_silent=True,
-                )
-            elif use_native_audio and native_pcm is not None:
-                raw_text = await self._call_minicpm_duplex_audio(
-                    req,
-                    system_prompt=sys_prompt + "\n\n" + user_text,
-                    pcm16=native_pcm,
-                )
-            else:
-                raw_text, usage_payload = await self._call_minicpm_chat(
+            async def _invoke_mode_a(turn_user_text: str) -> tuple[str, str, dict[str, int] | None]:
+                if self.backend == "aura":
+                    full_sys = sys_prompt + "\n\n" + turn_user_text
+                    r_text, r_asr = await self._call_aura_duplex(
+                        req,
+                        system_prompt=full_sys,
+                        pcm16=native_pcm if use_native_audio else None,
+                        retry_if_silent=True,
+                    )
+                    return r_text, r_asr, None
+                if use_native_audio and native_pcm is not None:
+                    r_text = await self._call_minicpm_duplex_audio(
+                        req,
+                        system_prompt=sys_prompt + "\n\n" + turn_user_text,
+                        pcm16=native_pcm,
+                    )
+                    return r_text, "", None
+                r_text, r_usage = await self._call_minicpm_chat(
                     req,
                     system_prompt=sys_prompt,
-                    user_text=user_text,
+                    user_text=turn_user_text,
                 )
+                return r_text, "", r_usage
+
+            raw_text, asr_text, usage_payload = await _invoke_mode_a(user_text)
 
             if req.turn_id in self._cancelled_turns:
                 raise asyncio.CancelledError()
+
+            plans: list[tuple[str, str, dict[str, Any]]] = []
+            parse_exc: ProtocolError | None = None
+            try:
+                plans = parse_duplex_action_response(raw_text)
+            except ProtocolError as exc:
+                parse_exc = exc
+
+            # If a single turn yields an empty reply or out-of-range coordinates, run one fast
+            # self-repair attempt before deciding whether to gracefully noop to the next frame.
+            if (parse_exc is not None or not plans) and req.turn_id not in self._cancelled_turns:
+                repair_reason = str(parse_exc) if parse_exc is not None else "empty response"
+                logger.warning("Duplex Omni (%s) turn %s needs self-repair (%s); retrying once", self.backend, req.turn_id, repair_reason)
+                repair_prompt = (
+                    user_text
+                    + f"\nPrevious output was invalid ({repair_reason}). "
+                    "Retry once: output ONE valid norm1000 JSON object with integer coordinates 0..999 (or type='noop')."
+                )
+                raw_text2, asr2, usage2 = await _invoke_mode_a(repair_prompt)
+                if raw_text2:
+                    raw_text = raw_text2
+                if asr2 and not asr_text:
+                    asr_text = asr2
+                if usage2:
+                    usage_payload = usage2
+                parse_exc = None
+                try:
+                    plans = parse_duplex_action_response(raw_text)
+                except ProtocolError as exc:
+                    parse_exc = exc
+                    plans = []
 
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self._last_duplex_asr = asr_text
             self._last_duplex_reply = raw_text
 
-            try:
-                plans = parse_duplex_action_response(raw_text)
-            except ProtocolError as exc:
-                yield AdapterEvent("error", exc.to_error_dict())
-                return
-
-            if not plans:
+            if parse_exc is not None or not plans:
+                self._consecutive_errors += 1
+                err_detail = str(parse_exc) if parse_exc is not None else f"Duplex Omni ({self.backend}) returned empty response."
+                if self._consecutive_errors < 3:
+                    logger.warning(
+                        "Duplex Omni (%s) recoverable turn hiccup (%d/3): %s -> emitting noop to continue cleanly",
+                        self.backend,
+                        self._consecutive_errors,
+                        err_detail,
+                    )
+                    thought = f"[{self.backend}/single {dt_ms:.0f}ms] recoverable hiccup ({err_detail}); retrying on next frame"
+                    msg = "这一帧没识别稳，马上看下一帧重试。"
+                    noop_action = validate_norm1000_action({"type": "noop"})
+                    yield AdapterEvent("thought", {"text": thought})
+                    yield AdapterEvent("message", {"text": msg})
+                    yield AdapterEvent("action", {"action": noop_action, "thought": thought, "message": msg})
+                    yield AdapterEvent("turn_completed", {"finish_reason": "noop", "action_count": 1})
+                    return
+                if parse_exc is not None:
+                    yield AdapterEvent("error", parse_exc.to_error_dict())
+                    return
                 yield AdapterEvent(
                     "error",
                     {
                         "code": MODEL_UNAVAILABLE,
-                        "message": f"Duplex Omni ({self.backend}) returned empty response.",
+                        "message": err_detail,
                         "retryable": True,
                     },
                 )
                 return
 
+            self._consecutive_errors = 0
             action_count = 0
             finish_reason = "actions"
             for thought, message, norm_action in plans:
@@ -994,6 +1123,26 @@ class _DuplexOmniSession(AdapterSession):
         except Exception as exc:  # noqa: BLE001
             if req.turn_id in self._cancelled_turns:
                 raise asyncio.CancelledError() from exc
+            await self._close_ws(cancel_response=True)
+            self._consecutive_errors += 1
+            if not isinstance(exc, aiohttp.ClientConnectorError) and self._consecutive_errors < 3:
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                logger.warning(
+                    "Duplex Omni transient failure (%s/%s, %d/3): %s: %s -> recovering with noop",
+                    self.backend,
+                    self.duplex_mode,
+                    self._consecutive_errors,
+                    type(exc).__name__,
+                    exc,
+                )
+                thought = f"[{self.backend}/{self.duplex_mode} {dt_ms:.0f}ms] transient error ({type(exc).__name__}: {exc}); retrying next frame"
+                msg = "模型刚才短暂繁忙，马上重新看屏幕继续。"
+                noop_action = validate_norm1000_action({"type": "noop"})
+                yield AdapterEvent("thought", {"text": thought})
+                yield AdapterEvent("message", {"text": msg})
+                yield AdapterEvent("action", {"action": noop_action, "thought": thought, "message": msg})
+                yield AdapterEvent("turn_completed", {"finish_reason": "noop", "action_count": 1})
+                return
             logger.exception("Duplex Omni turn failed (%s/%s)", self.backend, self.duplex_mode)
             yield AdapterEvent(
                 "error",
