@@ -27,27 +27,10 @@ from openskydive.protocol import (
     GATEWAY_PROTOCOL_VERSION,
     GATEWAY_SUBPROTOCOL,
     INVALID_ACTION,
-    FramePacket,
     ProtocolError,
     encode_frame_message,
 )
 from openskydive.protocol.gateway_v1 import CONTINUOUS_EXTENSION
-
-
-def _sample_frame(seq: int = 1) -> FramePacket:
-    img = Image.new("RGB", (640, 360), color=(30, 40, 60))
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=80)
-    return FramePacket(
-        frame_seq=seq,
-        ts_ms=1000 + seq * 100,
-        mime="image/jpeg",
-        width=640,
-        height=360,
-        screen_width=1280,
-        screen_height=720,
-        data=buf.getvalue(),
-    )
 
 
 def _make_fake_upstream(
@@ -188,6 +171,31 @@ def test_parse_duplex_action_response_and_strict_bounds():
     assert len(plans) == 1
     assert plans[0][1] == "点击取消"
     assert plans[0][2] == {"type": "click", "x": 841, "y": 185}
+
+    # Fractional values outside [0, 999] must be rejected BEFORE rounding.
+    for bad in (-0.4, 999.4, -1, 1000):
+        with pytest.raises(ProtocolError) as exc_info:
+            parse_duplex_action_response(f'{{"action":{{"type":"click","x":{bad},"y":500}}}}')
+        assert exc_info.value.code == INVALID_ACTION
+
+    # Truncated JSON must NEVER become a false "done" action (neither in silent nor normal mode).
+    for allow_fallback in (False, True):
+        with pytest.raises(ProtocolError) as exc_info:
+            parse_duplex_action_response(
+                '{"action":{"type":"click","x":17',
+                allow_text_fallback=allow_fallback,
+            )
+        assert exc_info.value.code == INVALID_ACTION
+
+    # Silent CUA mode rejects plain prose fallback and caps multi-action objects cleanly.
+    with pytest.raises(ProtocolError):
+        parse_duplex_action_response("Looking at the screen now.", allow_text_fallback=False)
+    capped = parse_duplex_action_response(
+        '{"actions":[{"type":"click","x":10,"y":20},{"type":"click","x":30,"y":40}]}',
+        allow_text_fallback=False,
+        max_actions=1,
+    )
+    assert len(capped) == 1 and capped[0][2] == {"type": "click", "x": 10, "y": 20}
 
     # AURA_2 native <|box_start|> grounding box converts to center click.
     box_plans = parse_duplex_action_response("检测到红色告警 <|box_start|>200,100,400,300<|box_end|>")
@@ -615,7 +623,7 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
                     await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
                     await ws.receive_json()
 
-                    # Open continuous.v1 native-audio session ("持续对话")
+                    # Open continuous.v1 native-audio session
                     await ws.send_json(
                         {
                             "type": "session.create",
@@ -626,9 +634,19 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
                             "requirements": {"continuous": CONTINUOUS_EXTENSION, "vision": True, "audio": True},
                         }
                     )
-                    created = await ws.receive_json()
+                    created = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     assert created["type"] == "session.created"
+                    assert created["capabilities"]["temporal_frames"] == 1
                     sid = created["session_id"]
+
+                    async def _collect_turn() -> list[dict[str, Any]]:
+                        out: list[dict[str, Any]] = []
+                        while True:
+                            ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                            assert ev["type"] != "error", ev
+                            out.append(ev)
+                            if ev["type"] == "turn.completed":
+                                return out
 
                     img1 = Image.new("RGB", (640, 360), color=(20, 30, 40))
                     img2 = Image.new("RGB", (640, 360), color=(40, 50, 60))
@@ -637,7 +655,7 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
 
                     # Utterance 1: send real non-zero PCM16 audio + goal.set
                     await ws.send_json({"type": "media.begin", "session_id": sid, "request_id": "mb1", "utterance": 1, "capture_ms": 100})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
                     pcm_half_s = b"\x00\x10" * 8000
                     await ws.send_json(
                         {
@@ -649,16 +667,17 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
                         }
                     )
                     await ws.send_json({"type": "media.end", "session_id": sid, "request_id": "me1", "utterance": 1, "offset": 8000})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
                     await ws.send_json({"type": "goal.set", "session_id": sid, "request_id": "gs1", "revision": 1, "utterance": 1})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
 
                     # Step 1 -> sends is_speech=True, 1 frame, aura_force_respond=True, disable_tts=True, temp=0.0
                     f2, _ = encode_frame_message(img2, session_id=sid, frame_seq=2, screen_size=(1280, 720))
                     await ws.send_json(f2)
                     await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tc1", "obs_seq": 2, "step": 1, "revision": 1})
-                    while (await ws.receive_json())["type"] != "turn.completed":
-                        pass
+                    evs1 = await _collect_turn()
+                    assert [e["action"] for e in evs1 if e["type"] == "action"] == [{"type": "click", "x": 500, "y": 221}]
+                    assert [e for e in evs1 if e["type"] == "message"] == []
 
                     upd1 = state["ws_updates"][-1]["session"]
                     eb1 = upd1["extra_body"]
@@ -666,30 +685,52 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
                     assert eb1["disable_tts"] is True
                     assert eb1["aura_temperature"] == 0.0
                     assert "Step: 1" in eb1["aura_user_text"]
+                    assert "1280x720" not in eb1["aura_user_text"]  # never leak screen pixel dims
                     assert state["ws_appends"][-1]["is_speech"] is True
                     assert len(state["ws_appends"][-1]["video_frames"]) == 1
 
-                    # Step 2 (same revision=1, utterance=1) -> MUST reuse Stage-0 ASR ("打开哔哩哔哩") in aura_user_text
-                    # and set is_speech=False instead of re-sending the old audio clip!
+                    # Step 2 (same revision=1, utterance=1) with one-time correction -> reuses Stage-0 ASR
+                    # and persists the live correction across subsequent unsteered Step 3!
                     f3, _ = encode_frame_message(img1, session_id=sid, frame_seq=3, screen_size=(1280, 720))
                     await ws.send_json(f3)
-                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tc2", "obs_seq": 3, "step": 2, "revision": 1, "include_prev": True})
-                    while (await ws.receive_json())["type"] != "turn.completed":
-                        pass
+                    await ws.send_json(
+                        {
+                            "type": "turn.request",
+                            "session_id": sid,
+                            "turn_id": "tc2",
+                            "obs_seq": 3,
+                            "step": 2,
+                            "revision": 1,
+                            "include_prev": True,
+                            "user_messages": ["Switch to Xiaohongshu instead"],
+                        }
+                    )
+                    evs2 = await _collect_turn()
+                    assert [e for e in evs2 if e["type"] == "message"] == []
 
                     upd2 = state["ws_updates"][-1]["session"]
                     eb2 = upd2["extra_body"]
                     assert upd2["instructions"] == upd1["instructions"]  # static system prompt for prefix caching
                     assert "打开哔哩哔哩" in eb2["aura_user_text"]
+                    assert "Switch to Xiaohongshu instead" in eb2["aura_user_text"]
                     assert "Step: 2" in eb2["aura_user_text"]
                     assert state["ws_appends"][-1]["is_speech"] is False
-                    assert len(state["ws_appends"][-1]["video_frames"]) == 1  # always single latest frame for AURA_2
+                    assert len(state["ws_appends"][-1]["video_frames"]) == 1
 
-                    # goal.clear -> new utterance 2 MUST clear cached ASR and send is_speech=True again
+                    # Step 3 (unsteered!) MUST still carry the active correction instead of reverting to Bilibili
+                    f3b, _ = encode_frame_message(img2, session_id=sid, frame_seq=4, screen_size=(1280, 720))
+                    await ws.send_json(f3b)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tc2b", "obs_seq": 4, "step": 3, "revision": 1})
+                    await _collect_turn()
+                    eb3 = state["ws_updates"][-1]["session"]["extra_body"]
+                    assert "Switch to Xiaohongshu instead" in eb3["aura_user_text"]
+                    assert state["ws_appends"][-1]["is_speech"] is False
+
+                    # goal.clear -> new utterance 2 MUST clear cached ASR + sticky guidance and send is_speech=True
                     await ws.send_json({"type": "goal.clear", "session_id": sid, "request_id": "gc1", "revision": 1})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
                     await ws.send_json({"type": "media.begin", "session_id": sid, "request_id": "mb2", "utterance": 2, "capture_ms": 200})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
                     await ws.send_json(
                         {
                             "type": "media.append",
@@ -700,14 +741,118 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
                         }
                     )
                     await ws.send_json({"type": "media.end", "session_id": sid, "request_id": "me2", "utterance": 2, "offset": 8000})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
                     await ws.send_json({"type": "goal.set", "session_id": sid, "request_id": "gs2", "revision": 2, "utterance": 2})
-                    assert (await ws.receive_json())["type"] == "media.ack"
-                    f4, _ = encode_frame_message(img2, session_id=sid, frame_seq=4, screen_size=(1280, 720))
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                    f4, _ = encode_frame_message(img1, session_id=sid, frame_seq=5, screen_size=(1280, 720))
                     await ws.send_json(f4)
-                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tc3", "obs_seq": 4, "step": 1, "revision": 2})
-                    while (await ws.receive_json())["type"] != "turn.completed":
-                        pass
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tc3", "obs_seq": 5, "step": 1, "revision": 2})
+                    await _collect_turn()
+                    eb4 = state["ws_updates"][-1]["session"]["extra_body"]
+                    assert "Switch to Xiaohongshu instead" not in eb4["aura_user_text"]
                     assert state["ws_appends"][-1]["is_speech"] is True
+
+    asyncio.run(_run())
+
+
+def test_stale_turn_cancel_ignored_and_quiet_audio_guarded():
+    async def _run() -> None:
+        upstream_app, state = _make_fake_upstream(
+            ws_deltas=['{"action":{"type":"click","x":500,"y":221}}'],
+            ws_silent_first=False,
+            emit_unsolicited_init=True,
+        )
+        async with TestServer(upstream_app) as up:
+            reg = AdapterRegistry()
+            reg.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    backend="aura",
+                    duplex_mode="single",
+                    mute_messages=True,
+                )
+            )
+            gw_app = create_gateway_app(registry=reg)
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+
+                    # 1. local-realtime: stale turn.cancel for old turn_id must NOT cancel newer active turn
+                    await ws.send_json(
+                        {
+                            "type": "session.create",
+                            "request_id": "rl1",
+                            "mode": "realtime",
+                            "profile": "local-realtime",
+                            "task": "Click search box",
+                            "requirements": {"vision": True},
+                        }
+                    )
+                    created = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    sid = created["session_id"]
+                    img = Image.new("RGB", (640, 360), color=(30, 40, 50))
+                    f1, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(f1)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "t_new", "obs_seq": 1, "step": 1})
+                    # Immediately send stale cancel for an older turn ID
+                    await ws.send_json({"type": "turn.cancel", "session_id": sid, "turn_id": "t_old", "reason": "stale"})
+                    evs = []
+                    while True:
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                        evs.append(ev)
+                        if ev["type"] in ("turn.completed", "turn.cancelled", "error"):
+                            break
+                    assert evs[-1]["type"] == "turn.completed", evs
+                    assert [e["action"] for e in evs if e["type"] == "action"] == [{"type": "click", "x": 500, "y": 221}]
+
+                    # 2. Continuous session with quiet nonzero PCM below RMS gate must emit safe noop without calling upstream
+                    commits_before = state["ws_commits"]
+                    await ws.send_json(
+                        {
+                            "type": "session.create",
+                            "request_id": "qc1",
+                            "mode": "realtime",
+                            "profile": "continuous",
+                            "task": "",
+                            "requirements": {"continuous": CONTINUOUS_EXTENSION, "vision": True, "audio": True},
+                        }
+                    )
+                    c2 = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    sid2 = c2["session_id"]
+                    f2, _ = encode_frame_message(img, session_id=sid2, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(f2)
+                    await ws.send_json({"type": "media.begin", "session_id": sid2, "request_id": "qmb", "utterance": 1, "capture_ms": 100})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                    quiet_pcm = b"\x01\x00" * 8000  # nonzero but RMS ~3e-5 << 0.002
+                    await ws.send_json(
+                        {
+                            "type": "media.append",
+                            "session_id": sid2,
+                            "utterance": 1,
+                            "offset": 0,
+                            "pcm": base64.b64encode(quiet_pcm).decode("ascii"),
+                        }
+                    )
+                    await ws.send_json({"type": "media.end", "session_id": sid2, "request_id": "qme", "utterance": 1, "offset": 8000})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                    await ws.send_json({"type": "goal.set", "session_id": sid2, "request_id": "qgs", "revision": 1, "utterance": 1})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                    f3, _ = encode_frame_message(img, session_id=sid2, frame_seq=2, screen_size=(1280, 720))
+                    await ws.send_json(f3)
+                    await ws.send_json({"type": "turn.request", "session_id": sid2, "turn_id": "qt1", "obs_seq": 2, "step": 1, "revision": 1})
+                    qevs = []
+                    while True:
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                        qevs.append(ev)
+                        if ev["type"] in ("turn.completed", "error"):
+                            break
+                    assert qevs[-1]["type"] == "turn.completed"
+                    assert [e["action"] for e in qevs if e["type"] == "action"] == [{"type": "noop"}]
+                    assert state["ws_commits"] == commits_before
 
     asyncio.run(_run())

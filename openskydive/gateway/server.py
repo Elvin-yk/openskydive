@@ -971,9 +971,12 @@ class GatewayServer:
             )
 
     async def _handle_turn_cancel(self, sess: GatewaySessionState, data: dict[str, Any]) -> None:
-        turn_id = str(data.get("turn_id") or sess.active_turn_id or "")
-        if sess.live and turn_id != sess.active_turn_id:
+        requested_id = str(data.get("turn_id") or "")
+        if sess.live and requested_id != sess.active_turn_id:
             return
+        if requested_id and sess.active_turn_id and requested_id != sess.active_turn_id:
+            return
+        turn_id = requested_id or str(sess.active_turn_id or "")
         reason = str(data.get("reason") or "user")
         await self._cancel_active_turn(sess, turn_id, reason)
 
