@@ -1271,3 +1271,303 @@ def test_aura_strict_envelope_correction_persistence_repeat_order_and_ack_deadli
                     assert [e["action"] for e in cevs if e["type"] == "action"] == [{"type": "click", "x": 318, "y": 602}]
 
     asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
+
+
+def test_aura_requires_completed_terminal_response_boundary():
+    async def _run() -> None:
+        click_delta = '{"action":{"type":"click","x":318,"y":602}}'
+        wait_delta = '{"action":{"type":"wait","duration_ms":13}}'
+        cases = [
+            "incomplete_nested",
+            "failed_nested",
+            "cancelled_nested",
+            "cancelled_top",
+            "event_failed",
+            "peer_close",
+            "listen_after_delta",
+            "unexpected_audio",
+            "gap_850_two_objects",
+            "slow_error_850",
+            "slow_done_850",
+            "statusless_done",
+            "direct_completed",
+            "no_terminal_after_text_done",
+            "verify_not_cached_after_timeout",
+        ]
+        state: dict[str, Any] = {"updates": [], "appends": [], "commits": 0, "cancels": []}
+
+        async def health(_req: web.Request) -> web.Response:
+            return web.json_response({"status": "ok"})
+
+        async def realtime_ws(req: web.Request) -> web.WebSocketResponse:
+            ws = web.WebSocketResponse()
+            await ws.prepare(req)
+            case_name = ""
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                ev = json.loads(msg.data)
+                tp = ev.get("type", "")
+                if tp == "session.update":
+                    state["updates"].append(ev)
+                    await ws.send_json({"type": "session.updated", "session": {"id": "boundary", "modalities": ["text"]}})
+                elif tp == "input_audio_buffer.append":
+                    state["appends"].append(ev)
+                elif tp == "response.cancel":
+                    state["cancels"].append(case_name)
+                elif tp == "input_audio_buffer.commit":
+                    idx = state["commits"]
+                    state["commits"] += 1
+                    case_name = cases[idx]
+                    if case_name in ("incomplete_nested", "no_terminal_after_text_done"):
+                        await ws.send_json(
+                            {
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "transcript": "Original speech.",
+                            }
+                        )
+                    await ws.send_json(
+                        {"type": "response.created", "response": {"id": f"resp-{case_name}", "status": "in_progress"}}
+                    )
+                    await ws.send_json({"type": "response.output_text.delta", "delta": click_delta})
+                    if case_name == "incomplete_nested":
+                        await ws.send_json({"type": "response.output_text.done", "text": click_delta})
+                        await ws.send_json(
+                            {
+                                "type": "response.done",
+                                "response": {
+                                    "id": f"resp-{case_name}",
+                                    "status": "incomplete",
+                                    "status_details": {"type": "incomplete", "reason": "max_output_tokens"},
+                                },
+                            }
+                        )
+                    elif case_name == "failed_nested":
+                        await ws.send_json({"type": "response.done", "response": {"status": "failed"}})
+                    elif case_name == "cancelled_nested":
+                        await ws.send_json({"type": "response.done", "response": {"status": "cancelled"}})
+                    elif case_name == "cancelled_top":
+                        await ws.send_json({"type": "response.done", "status": "cancelled"})
+                    elif case_name == "event_failed":
+                        await ws.send_json({"type": "response.failed"})
+                    elif case_name == "peer_close":
+                        await ws.close()
+                        break
+                    elif case_name == "listen_after_delta":
+                        await ws.send_json({"type": "response.listen", "model_listen": True})
+                    elif case_name == "unexpected_audio":
+                        await ws.send_json({"type": "response.output_audio.delta", "delta": "AAA="})
+                    elif case_name == "gap_850_two_objects":
+                        await asyncio.sleep(0.85)
+                        await ws.send_json({"type": "response.output_text.delta", "delta": wait_delta})
+                        await ws.send_json({"type": "response.done", "response": {"status": "completed"}})
+                    elif case_name == "slow_error_850":
+                        await asyncio.sleep(0.85)
+                        await ws.send_json({"type": "error", "error": {"code": "model_failed"}})
+                    elif case_name == "slow_done_850":
+                        await asyncio.sleep(0.85)
+                        await ws.send_json({"type": "response.done", "response": {"status": "completed"}})
+                    elif case_name == "statusless_done":
+                        await ws.send_json({"type": "response.done"})
+                    elif case_name == "direct_completed":
+                        await ws.send_json({"type": "response.completed", "status": "completed"})
+                    elif case_name == "no_terminal_after_text_done":
+                        await ws.send_json({"type": "response.output_text.done", "text": click_delta})
+                    elif case_name == "verify_not_cached_after_timeout":
+                        await ws.send_json({"type": "response.done", "response": {"status": "completed"}})
+            return ws
+
+        up_app = web.Application()
+        up_app.router.add_get("/health", health)
+        up_app.router.add_get("/v1/realtime", realtime_ws)
+
+        async with TestServer(up_app) as up:
+            reg = AdapterRegistry()
+            reg.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    backend="aura",
+                    duplex_mode="single",
+                    turn_timeout_s=5.0,
+                    mute_messages=True,
+                )
+            )
+            gw_app = create_gateway_app(registry=reg)
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    await ws.send_json(
+                        {
+                            "type": "session.create",
+                            "request_id": "rb1",
+                            "mode": "realtime",
+                            "profile": "continuous",
+                            "task": "",
+                            "requirements": {"continuous": CONTINUOUS_EXTENSION, "vision": True, "audio": True},
+                        }
+                    )
+                    sid = (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["session_id"]
+                    img = Image.new("RGB", (320, 180), color=(20, 30, 40))
+
+                    f0, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(f0)
+                    await ws.send_json({"type": "media.begin", "session_id": sid, "request_id": "m1", "utterance": 1, "capture_ms": 100})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                    pcm_half_s = b"\x00\x10" * 8000
+                    await ws.send_json(
+                        {
+                            "type": "media.append",
+                            "session_id": sid,
+                            "utterance": 1,
+                            "offset": 0,
+                            "pcm": base64.b64encode(pcm_half_s).decode("ascii"),
+                        }
+                    )
+                    await ws.send_json({"type": "media.end", "session_id": sid, "request_id": "m2", "utterance": 1, "offset": 8000})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                    await ws.send_json({"type": "goal.set", "session_id": sid, "request_id": "g1", "revision": 1, "utterance": 1})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+
+                    async def _run_case(seq: int, step: int, tid: str, *, wait_timeout: float = 8.0) -> list[dict[str, Any]]:
+                        fmsg, _ = encode_frame_message(img, session_id=sid, frame_seq=seq, screen_size=(1280, 720))
+                        await ws.send_json(fmsg)
+                        await ws.send_json(
+                            {"type": "turn.request", "session_id": sid, "turn_id": tid, "obs_seq": seq, "step": step, "revision": 1}
+                        )
+                        out: list[dict[str, Any]] = []
+                        while True:
+                            ev = await asyncio.wait_for(ws.receive_json(), timeout=wait_timeout)
+                            out.append(ev)
+                            if ev["type"] in ("turn.completed", "turn.failed"):
+                                return out
+
+                    # 1) incomplete_nested: MUST fail MODEL_UNAVAILABLE with 0 actions and MUST NOT cache ASR!
+                    evs_inc = await _run_case(2, 1, "b1")
+                    assert evs_inc[-1]["type"] == "turn.failed" and evs_inc[-1]["error"]["code"] == MODEL_UNAVAILABLE
+                    assert [e for e in evs_inc if e["type"] == "action"] == []
+
+                    # 2) failed_nested (also proves step 1 did NOT cache "Original speech."!)
+                    evs_fail = await _run_case(3, 2, "b2")
+                    assert evs_fail[-1]["type"] == "turn.failed" and evs_fail[-1]["error"]["code"] == MODEL_UNAVAILABLE
+                    assert [e for e in evs_fail if e["type"] == "action"] == []
+                    assert "Original speech." not in state["updates"][-1]["session"]["extra_body"]["aura_user_text"]
+                    assert state["appends"][-1]["is_speech"] is True
+
+                    # 3..8) cancelled_nested, cancelled_top, event_failed, peer_close, listen_after_delta, unexpected_audio
+                    for idx, (seq, step, tid) in enumerate(
+                        ((4, 3, "b3"), (5, 4, "b4"), (6, 5, "b5"), (7, 6, "b6"), (8, 7, "b7"), (9, 8, "b8")),
+                        start=2,
+                    ):
+                        evs = await _run_case(seq, step, tid)
+                        assert evs[-1]["type"] == "turn.failed", (cases[idx], evs)
+                        assert evs[-1]["error"]["code"] == MODEL_UNAVAILABLE, (cases[idx], evs)
+                        assert [e for e in evs if e["type"] == "action"] == [], (cases[idx], evs)
+
+                    # 9) gap_850_two_objects: MUST wait past 500 ms and reject combined payload as INVALID_ACTION!
+                    evs_gap = await _run_case(10, 9, "b9")
+                    assert evs_gap[-1]["type"] == "turn.failed" and evs_gap[-1]["error"]["code"] == INVALID_ACTION
+                    assert [e for e in evs_gap if e["type"] == "action"] == []
+
+                    # 10) slow_error_850: MUST wait past 500 ms and surface delayed error with 0 actions!
+                    evs_serr = await _run_case(11, 10, "b10")
+                    assert evs_serr[-1]["type"] == "turn.failed" and evs_serr[-1]["error"]["code"] == MODEL_UNAVAILABLE
+                    assert [e for e in evs_serr if e["type"] == "action"] == []
+
+                    # 11) slow_done_850: MUST wait cleanly (no response.cancel) and publish click!
+                    evs_sdone = await _run_case(12, 11, "b11")
+                    assert evs_sdone[-1]["type"] == "turn.completed"
+                    assert [e["action"] for e in evs_sdone if e["type"] == "action"] == [{"type": "click", "x": 318, "y": 602}]
+                    assert "slow_done_850" not in state["cancels"]
+
+                    # 12..13) statusless response.done and response.completed positive controls
+                    for seq, step, tid in ((13, 12, "b12"), (14, 13, "b13")):
+                        evs_ok = await _run_case(seq, step, tid)
+                        assert evs_ok[-1]["type"] == "turn.completed", evs_ok
+                        assert [e["action"] for e in evs_ok if e["type"] == "action"] == [{"type": "click", "x": 318, "y": 602}]
+
+                    # 14) no_terminal_after_text_done: MUST time out at ~5s with 0 actions (no 500ms premature click!)
+                    t_nt = asyncio.get_running_loop().time()
+                    evs_nt = await _run_case(15, 14, "b14", wait_timeout=8.0)
+                    dt_nt = asyncio.get_running_loop().time() - t_nt
+                    assert evs_nt[-1]["type"] == "turn.failed" and evs_nt[-1]["error"]["code"] == MODEL_UNAVAILABLE
+                    assert [e for e in evs_nt if e["type"] == "action"] == []
+                    assert 4.8 <= dt_nt <= 5.5, f"Expected full 5s turn budget before timeout, got {dt_nt:.3f}s"
+
+                    # 15) verify_not_cached_after_timeout: proves step 14 timeout did NOT cache "Original speech."!
+                    evs_after_nt = await _run_case(16, 15, "b15")
+                    assert evs_after_nt[-1]["type"] == "turn.completed"
+                    assert "Original speech." not in state["updates"][-1]["session"]["extra_body"]["aura_user_text"]
+                    assert state["appends"][-1]["is_speech"] is True
+                    assert state["commits"] == len(cases)
+
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))
+
+
+def test_aura_first_delta_uses_full_turn_budget():
+    async def _run() -> None:
+        click_delta = '{"action":{"type":"click","x":318,"y":602}}'
+
+        async def health(_req: web.Request) -> web.Response:
+            return web.json_response({"status": "ok"})
+
+        async def realtime_ws(req: web.Request) -> web.WebSocketResponse:
+            ws = web.WebSocketResponse()
+            await ws.prepare(req)
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                ev = json.loads(msg.data)
+                tp = ev.get("type", "")
+                if tp == "session.update":
+                    await ws.send_json({"type": "session.updated", "session": {"id": "slow-first", "modalities": ["text"]}})
+                elif tp == "input_audio_buffer.commit":
+                    # Delay first text delta past legacy 6.0 s idle cutoff but inside the 8.0 s turn budget.
+                    await asyncio.sleep(6.2)
+                    await ws.send_json({"type": "response.output_text.delta", "delta": click_delta})
+                    await ws.send_json({"type": "response.done", "response": {"status": "completed"}})
+            return ws
+
+        up_app = web.Application()
+        up_app.router.add_get("/health", health)
+        up_app.router.add_get("/v1/realtime", realtime_ws)
+
+        async with TestServer(up_app) as up:
+            reg = AdapterRegistry()
+            reg.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    backend="aura",
+                    duplex_mode="single",
+                    turn_timeout_s=8.0,
+                    mute_messages=True,
+                )
+            )
+            gw_app = create_gateway_app(registry=reg)
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    await ws.send_json({"type": "session.create", "request_id": "sf1", "mode": "step", "profile": "auto", "task": "Click"})
+                    sid = (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["session_id"]
+                    fmsg, _ = encode_frame_message(Image.new("RGB", (320, 180)), session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tsf", "obs_seq": 1, "step": 1})
+                    evs: list[dict[str, Any]] = []
+                    while True:
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=10.0)
+                        evs.append(ev)
+                        if ev["type"] in ("turn.completed", "turn.failed"):
+                            break
+                    assert evs[-1]["type"] == "turn.completed", evs
+                    assert [e["action"] for e in evs if e["type"] == "action"] == [{"type": "click", "x": 318, "y": 602}]
+
+    asyncio.run(asyncio.wait_for(_run(), timeout=30.0))

@@ -318,13 +318,13 @@ def _strip_envelope_controls(raw_text: str) -> str:
     return s.strip()
 
 
-def _parse_complete_json_envelope(raw_text: str) -> dict[str, Any] | None:
+def _parse_complete_json_envelope(candidate: str) -> dict[str, Any] | None:
     """Parse one complete JSON object envelope (optionally wrapped in a closed markdown fence).
 
-    Never strips interior markup from JSON payloads and never extracts an inner object from
-    an unclosed fence, truncated array, or unfinished parent.
+    Expects outer boundary control framing tokens to already be stripped. Never strips interior
+    markup from JSON payloads and never extracts an inner object from an unclosed fence,
+    truncated array, or unfinished parent.
     """
-    candidate = _strip_envelope_controls(raw_text)
     if not candidate:
         return None
     if candidate.startswith("```"):
@@ -378,7 +378,7 @@ def parse_duplex_action_response(
 
     # 1. Strict top-level JSON envelope parsing (never strip interior markup or extract a child object).
     if stripped.startswith(("{", "[", "```")):
-        obj = _parse_complete_json_envelope(text)
+        obj = _parse_complete_json_envelope(stripped)
         if obj is None:
             raise ProtocolError(INVALID_ACTION, f"Incomplete or invalid JSON action response: {stripped[:120]!r}")
         thought = str(obj.get("thought") or "").strip()
@@ -435,6 +435,27 @@ def parse_duplex_action_response(
 def _silent_pcm16_b64(ms: int = 120) -> str:
     n_bytes = max(2, int(16000 * ms / 1000) * 2)
     return base64.b64encode(bytes(n_bytes)).decode("ascii")
+
+
+def _unsuccessful_response_status(ev: dict[str, Any]) -> str | None:
+    """Return a non-completed status label when a terminal response event failed, cancelled, or truncated."""
+    statuses: list[Any] = []
+    if "response" in ev and ev["response"] is not None:
+        resp = ev["response"]
+        if not isinstance(resp, dict):
+            return "invalid_response"
+        if "status" in resp:
+            statuses.append(resp["status"])
+    if "status" in ev:
+        statuses.append(ev["status"])
+    for raw_status in statuses:
+        if not isinstance(raw_status, str) or raw_status.strip().lower() != "completed":
+            return (
+                raw_status.strip().lower()
+                if isinstance(raw_status, str) and raw_status.strip()
+                else repr(raw_status)
+            )
+    return None
 
 
 class _DuplexOmniSession(AdapterSession):
@@ -676,7 +697,12 @@ class _DuplexOmniSession(AdapterSession):
                     return
                 if tp == "error":
                     raise RuntimeError(f"vLLM-Omni session.update error: {ev.get('error')}")
-            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+            elif msg.type in (
+                aiohttp.WSMsgType.CLOSE,
+                aiohttp.WSMsgType.CLOSING,
+                aiohttp.WSMsgType.CLOSED,
+                aiohttp.WSMsgType.ERROR,
+            ):
                 raise RuntimeError("vLLM-Omni duplex WebSocket closed during session.update")
 
     async def _ensure_executor_session(self) -> AdapterSession:
@@ -970,32 +996,35 @@ class _DuplexOmniSession(AdapterSession):
                     )
                     texts: list[str] = []
                     asr_text = ""
-                    early_stopped = False
                     while True:
                         if req.turn_id in self._cancelled_turns:
                             await self._close_ws(cancel_response=True, deadline=turn_deadline)
                             raise asyncio.CancelledError()
-                        rem = turn_deadline - time.monotonic()
-                        if rem <= 0.0:
-                            raise TimeoutError("AURA_2 turn exceeded bounded deadline")
-                        wait_s = min(0.5 if texts else 6.0, rem)
+                        rem = self._remaining_timeout(turn_deadline, self._turn_timeout_s)
                         try:
-                            msg = await asyncio.wait_for(ws.receive(), timeout=wait_s)
+                            msg = await asyncio.wait_for(ws.receive(), timeout=rem)
                         except asyncio.TimeoutError:
-                            if time.monotonic() >= turn_deadline:
-                                raise TimeoutError("AURA_2 turn exceeded bounded deadline") from None
-                            early_stopped = True
-                            break
+                            if req.turn_id in self._cancelled_turns:
+                                raise asyncio.CancelledError() from None
+                            raise TimeoutError("AURA_2 turn exceeded bounded deadline") from None
                         if msg.type != aiohttp.WSMsgType.TEXT:
-                            if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                                await self._close_ws(deadline=turn_deadline)
-                                break
+                            if req.turn_id in self._cancelled_turns:
+                                raise asyncio.CancelledError()
+                            if msg.type in (
+                                aiohttp.WSMsgType.CLOSE,
+                                aiohttp.WSMsgType.CLOSING,
+                                aiohttp.WSMsgType.CLOSED,
+                                aiohttp.WSMsgType.ERROR,
+                            ):
+                                raise RuntimeError("AURA_2 duplex response ended before completion (peer closed)")
                             continue
                         ev = json.loads(msg.data)
                         tp = ev.get("type", "")
                         if tp == "conversation.item.input_audio_transcription.completed":
                             asr_text = str(ev.get("transcript") or "").strip()
                         elif tp in ("response.listen", "response.model_listen"):
+                            if texts:
+                                raise RuntimeError("AURA_2 duplex returned to listen after partial text")
                             break
                         elif tp in (
                             "response.output_text.delta",
@@ -1004,18 +1033,24 @@ class _DuplexOmniSession(AdapterSession):
                             "response.output_audio_transcript.delta",
                         ):
                             delta = ev.get("delta", "")
-                            if delta:
+                            if isinstance(delta, str) and delta:
                                 texts.append(delta)
-                        elif tp in ("response.output_audio.delta", "response.audio.delta") and texts:
-                            early_stopped = True
-                            break
+                        elif tp in ("response.output_audio.delta", "response.audio.delta"):
+                            raise RuntimeError("AURA_2 duplex emitted unexpected audio on text-only session")
                         elif tp in ("response.done", "response.completed"):
+                            bad_status = _unsuccessful_response_status(ev)
+                            if bad_status is not None:
+                                await self._close_ws(cancel_response=False, deadline=turn_deadline)
+                                raise RuntimeError(f"AURA_2 duplex response ended with status={bad_status!r}")
                             break
+                        elif tp in ("response.failed", "response.cancelled", "response.incomplete"):
+                            await self._close_ws(cancel_response=False, deadline=turn_deadline)
+                            raise RuntimeError(f"AURA_2 duplex response ended with event={tp!r}")
                         elif tp == "error":
-                            await self._close_ws(deadline=turn_deadline)
+                            await self._close_ws(cancel_response=False, deadline=turn_deadline)
                             raise RuntimeError(f"AURA_2 duplex error: {ev.get('error')}")
                     # Release the per-turn AURA_2 session slot within the remaining turn budget.
-                    await self._close_ws(cancel_response=early_stopped, deadline=turn_deadline)
+                    await self._close_ws(cancel_response=False, deadline=turn_deadline)
                     if time.monotonic() >= turn_deadline:
                         raise TimeoutError("AURA_2 turn exceeded bounded deadline")
                     return "".join(texts).strip(), asr_text
@@ -1275,7 +1310,7 @@ class _DuplexOmniSession(AdapterSession):
         except Exception as exc:  # noqa: BLE001
             if req.turn_id in self._cancelled_turns:
                 raise asyncio.CancelledError() from exc
-            await self._close_ws(cancel_response=True)
+            await self._close_ws(cancel_response=True, deadline=turn_deadline)
             logger.exception("Duplex Omni turn failed (%s/%s)", self.backend, self.duplex_mode)
             yield AdapterEvent(
                 "error",
