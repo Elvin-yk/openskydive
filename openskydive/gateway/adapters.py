@@ -692,6 +692,35 @@ def build_default_registry(
         )
         return registry
 
+    if settings.provider == "duplex-omni":
+        from .duplex_omni import DEFAULT_DUPLEX_BASE_URL, DEFAULT_DUPLEX_MODEL, DuplexOmniAdapter
+
+        duplex_mode = (os.environ.get("OPENSKYDIVE_DUPLEX_MODE") or "single").strip().lower()
+        duplex_backend = (os.environ.get("OPENSKYDIVE_DUPLEX_BACKEND") or "auto").strip().lower()
+        duplex_ws_url = (os.environ.get("OPENSKYDIVE_DUPLEX_WS_URL") or "").strip()
+        exec_base = (os.environ.get("OPENSKYDIVE_DUPLEX_EXECUTOR_BASE_URL") or "").strip()
+        exec_model = (os.environ.get("OPENSKYDIVE_DUPLEX_EXECUTOR_MODEL") or "").strip()
+        exec_key = (os.environ.get("OPENSKYDIVE_DUPLEX_EXECUTOR_API_KEY") or "").strip()
+        fg_timeout = float(os.environ.get("OPENSKYDIVE_DUPLEX_FG_TIMEOUT_S", "1.2") or "1.2")
+
+        registry.register(
+            DuplexOmniAdapter(
+                model=settings.effective_model or DEFAULT_DUPLEX_MODEL,
+                base_url=settings.effective_base_url or DEFAULT_DUPLEX_BASE_URL,
+                ws_url=duplex_ws_url,
+                api_key=settings.effective_api_key or "",
+                backend=duplex_backend,
+                duplex_mode=duplex_mode,
+                executor_base_url=exec_base,
+                executor_model=exec_model,
+                executor_api_key=exec_key,
+                max_fps=max(1, min(10, int(settings.fps or 4))),
+                foreground_timeout_s=fg_timeout,
+                priority=12,
+            )
+        )
+        return registry
+
     if settings.provider == "sglang":
         fmt = resolve_sglang_format(sglang_format)
         if fmt == "holo":

@@ -72,6 +72,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "",
         "label": "Local Qwen2.5-Omni 4-bit (GPU)",
     },
+    "duplex-omni": {
+        "model": "MiniCPM-o-4_5",
+        "base_url": "http://127.0.0.1:8810/v1",
+        "api_key_env": "",
+        "label": "vLLM-Omni Full-Duplex (MiniCPM-o 4.5 / AURA_2, Single or Dual-Brain)",
+    },
     "sglang": {
         "model": "local-omni",
         "base_url": "http://127.0.0.1:30000/v1",

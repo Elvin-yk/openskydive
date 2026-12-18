@@ -436,8 +436,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     def uses_holo(name: str | None) -> bool:
         return name == "vllm" or (name == "sglang" and sglang_format == "holo")
 
-    # A local visual deployment must not inherit a saved cloud endpoint or keys.
-    settings = Settings() if speech_only or uses_holo(provider) else load_settings()
+    # A local visual or duplex deployment must not inherit a saved cloud endpoint or keys.
+    settings = Settings() if speech_only or uses_holo(provider) or provider == "duplex-omni" else load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
@@ -505,6 +505,18 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_SGLANG_COORD_SPACE"] = args.sglang_coord_space
     if getattr(args, "sglang_max_tokens", None):
         os.environ["OPENSKYDIVE_SGLANG_MAX_TOKENS"] = str(args.sglang_max_tokens)
+    if getattr(args, "duplex_mode", None):
+        os.environ["OPENSKYDIVE_DUPLEX_MODE"] = args.duplex_mode.strip().lower()
+    if getattr(args, "duplex_backend", None):
+        os.environ["OPENSKYDIVE_DUPLEX_BACKEND"] = args.duplex_backend.strip().lower()
+    if getattr(args, "duplex_ws_url", None):
+        os.environ["OPENSKYDIVE_DUPLEX_WS_URL"] = args.duplex_ws_url.strip()
+    if getattr(args, "executor_base_url", None):
+        os.environ["OPENSKYDIVE_DUPLEX_EXECUTOR_BASE_URL"] = args.executor_base_url.strip()
+    if getattr(args, "executor_model", None):
+        os.environ["OPENSKYDIVE_DUPLEX_EXECUTOR_MODEL"] = args.executor_model.strip()
+    if getattr(args, "executor_api_key", None):
+        os.environ["OPENSKYDIVE_DUPLEX_EXECUTOR_API_KEY"] = args.executor_api_key.strip()
 
     try:
         registry = AdapterRegistry() if speech_only else build_default_registry(settings, sglang_format=sglang_format)
@@ -765,6 +777,38 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--l2-model", default=None, help="Model name served by --l2-base-url (default: local-omni)")
     gw.add_argument("--l2-format", choices=["compact", "json"], default=None, help="Output format for local vLLM L2 (default: compact)")
     gw.add_argument("--l2-compact-thought", action="store_true", help="Enable short 'think:' line in compact mode (Light CoT)")
+    gw.add_argument(
+        "--duplex-mode",
+        choices=["single", "dual"],
+        default=None,
+        help="Full-duplex Omni mode for --provider duplex-omni: single (Mode A) or dual (Mode B with precision executor)",
+    )
+    gw.add_argument(
+        "--duplex-backend",
+        choices=["auto", "minicpm", "aura"],
+        default=None,
+        help="Full-duplex vLLM-Omni backend family for --provider duplex-omni (default: auto from model/port)",
+    )
+    gw.add_argument(
+        "--duplex-ws-url",
+        default=None,
+        help="Optional explicit ws(s)://.../v1/realtime?duplex=1 URL for --provider duplex-omni",
+    )
+    gw.add_argument(
+        "--executor-base-url",
+        default=None,
+        help="Precision GUI executor OpenAI-compatible base URL for --duplex-mode dual (Mode B)",
+    )
+    gw.add_argument(
+        "--executor-model",
+        default=None,
+        help="Precision GUI executor model name for --duplex-mode dual (Mode B)",
+    )
+    gw.add_argument(
+        "--executor-api-key",
+        default=None,
+        help="Optional API key for --executor-base-url (defaults to 'local' for private hosts)",
+    )
     gw.add_argument(
         "--stt-backend",
         choices=["auto", "qwen3-asr", "sensevoice", "paraformer", "sherpa", "whisper", "remote", "off"],

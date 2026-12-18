@@ -1,0 +1,437 @@
+"""Offline regression and integration tests for DuplexOmniAdapter (Mode A single & Mode B dual)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+from typing import Any
+
+import aiohttp
+import pytest
+from aiohttp import WSMsgType, web
+from aiohttp.test_utils import TestServer
+from PIL import Image
+
+from openskydive.cli import build_parser
+from openskydive.config import Settings
+from openskydive.gateway import AdapterRegistry, DuplexOmniAdapter, build_default_registry, create_gateway_app
+from openskydive.gateway.duplex_omni import (
+    PCM16_1S_BYTES,
+    derive_duplex_ws_url,
+    infer_duplex_backend,
+    parse_duplex_action_response,
+)
+from openskydive.protocol import (
+    GATEWAY_PROTOCOL_VERSION,
+    GATEWAY_SUBPROTOCOL,
+    INVALID_ACTION,
+    FramePacket,
+    ProtocolError,
+    encode_frame_message,
+)
+from openskydive.protocol.gateway_v1 import CONTINUOUS_EXTENSION
+
+
+def _sample_frame(seq: int = 1) -> FramePacket:
+    img = Image.new("RGB", (640, 360), color=(30, 40, 60))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=80)
+    return FramePacket(
+        frame_seq=seq,
+        ts_ms=1000 + seq * 100,
+        mime="image/jpeg",
+        width=640,
+        height=360,
+        screen_width=1280,
+        screen_height=720,
+        data=buf.getvalue(),
+    )
+
+
+def _make_fake_upstream(
+    *,
+    chat_reply: str = '{"thought":"found button","message":"点击确认","action":{"type":"click","x":500,"y":500}}',
+    ws_deltas: list[str] | None = None,
+    ws_silent_first: bool = False,
+    executor_reply: str = '{"thought":"precise click","message":"执行精准点击","action":{"type":"click","x":842,"y":98,"label":"CANCEL"}}',
+) -> tuple[web.Application, dict[str, Any]]:
+    """Build an in-memory mock upstream mimicking vLLM-Omni (/v1/realtime?duplex=1 + /v1/chat/completions) and executor."""
+    state: dict[str, Any] = {
+        "chat_requests": [],
+        "executor_requests": [],
+        "ws_appends": [],
+        "ws_commits": 0,
+        "ws_updates": [],
+    }
+    deltas = ws_deltas if ws_deltas is not None else ['{"message":"点击按钮","action":{"type":"click","x":500.0,"y":500.0}}']
+    silent_triggered = {"done": False}
+
+    async def health(_req: web.Request) -> web.Response:
+        return web.json_response({"status": "ok"})
+
+    async def models(_req: web.Request) -> web.Response:
+        return web.json_response({"data": [{"id": "DeepSeek-V4.1-Flash-1214"}]})
+
+    async def chat_completions(req: web.Request) -> web.Response:
+        body = await req.json()
+        if req.path.startswith("/exec/"):
+            state["executor_requests"].append(body)
+            if body.get("stream"):
+                resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+                await resp.prepare(req)
+                chunk = {
+                    "choices": [{"delta": {"content": executor_reply}}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 24, "total_tokens": 144},
+                }
+                await resp.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                await resp.write_eof()
+                return resp
+            return web.json_response(
+                {
+                    "choices": [{"message": {"role": "assistant", "content": executor_reply}}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 24, "total_tokens": 144},
+                }
+            )
+        state["chat_requests"].append(body)
+        return web.json_response(
+            {
+                "choices": [{"message": {"role": "assistant", "content": chat_reply}}],
+                "usage": {"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100},
+            }
+        )
+
+    async def realtime_ws(req: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(req)
+        model_name = req.query.get("model", "")
+        is_aura = "aura" in model_name.lower()
+        async for msg in ws:
+            if msg.type != WSMsgType.TEXT:
+                continue
+            ev = json.loads(msg.data)
+            tp = ev.get("type", "")
+            if tp == "session.update":
+                state["ws_updates"].append(ev)
+                await ws.send_json({"type": "session.updated", "session": {"id": "mock-duplex"}})
+            elif tp == "input_audio_buffer.append":
+                state["ws_appends"].append(ev)
+                # For MiniCPM TDM units, emit reply once trailing silence unit arrives after speech.
+                if not is_aura and len(state["ws_appends"]) >= 2:
+                    raw_pcm = base64.b64decode(ev.get("audio", ""))
+                    if raw_pcm and not any(raw_pcm):
+                        for d in deltas:
+                            await ws.send_json({"type": "response.output_text.delta", "delta": d})
+                        await ws.send_json({"type": "response.done"})
+            elif tp == "input_audio_buffer.commit":
+                state["ws_commits"] += 1
+                if ws_silent_first and not silent_triggered["done"]:
+                    silent_triggered["done"] = True
+                    await ws.send_json({"type": "response.listen"})
+                    await ws.send_json({"type": "response.done"})
+                else:
+                    if ev.get("is_speech") or (state["ws_appends"] and state["ws_appends"][-1].get("is_speech")):
+                        await ws.send_json(
+                            {
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "transcript": "打开哔哩哔哩",
+                            }
+                        )
+                    for d in deltas:
+                        await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": d})
+                    await ws.send_json({"type": "response.done"})
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/health", health)
+    app.router.add_get("/v1/models", models)
+    app.router.add_get("/exec/v1/models", models)
+    app.router.add_post("/v1/chat/completions", chat_completions)
+    app.router.add_post("/exec/v1/chat/completions", chat_completions)
+    app.router.add_get("/v1/realtime", realtime_ws)
+    return app, state
+
+
+def test_parse_duplex_action_response_and_strict_bounds():
+    # Float coordinates from AURA_2 (e.g. 500.0, 185.0) round cleanly to norm1000 ints.
+    plans = parse_duplex_action_response(
+        '<|respond|>{"message":"点击取消","action":{"type":"click","x":841.0,"y":185.0}}'
+    )
+    assert len(plans) == 1
+    assert plans[0][1] == "点击取消"
+    assert plans[0][2] == {"type": "click", "x": 841, "y": 185}
+
+    # AURA_2 native <|box_start|> grounding box converts to center click.
+    box_plans = parse_duplex_action_response("检测到红色告警 <|box_start|>200,100,400,300<|box_end|>")
+    assert len(box_plans) == 1
+    assert box_plans[0][2]["type"] == "click"
+    assert box_plans[0][2]["x"] == 300 and box_plans[0][2]["y"] == 200
+
+    # Conversational prose reply safely maps to done rather than crashing.
+    prose_plans = parse_duplex_action_response("屏幕上显示系统运行正常。")
+    assert len(prose_plans) == 1
+    assert prose_plans[0][2] == {"type": "done", "text": "屏幕上显示系统运行正常。"}
+
+    # Out-of-range coordinates must be strictly rejected (never silently clamped).
+    for bad in (
+        '{"action":{"type":"click","x":1000,"y":500}}',
+        '{"action":{"type":"click","x":-1,"y":500}}',
+        '{"action":{"type":"click","x":true,"y":500}}',
+    ):
+        with pytest.raises(ProtocolError) as exc:
+            parse_duplex_action_response(bad)
+        assert exc.value.code == INVALID_ACTION
+
+
+def test_cli_and_registry_for_mode_a_and_mode_b(monkeypatch):
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "gateway",
+            "--provider",
+            "duplex-omni",
+            "--duplex-mode",
+            "dual",
+            "--duplex-backend",
+            "aura",
+            "--model",
+            "AURA_2",
+            "--base-url",
+            "http://127.0.0.1:8820/v1",
+            "--executor-base-url",
+            "http://127.0.0.1:18000/v1",
+            "--executor-model",
+            "DeepSeek-V4.1-Flash-1214",
+        ]
+    )
+    assert args.provider == "duplex-omni"
+    assert args.duplex_mode == "dual"
+    assert args.duplex_backend == "aura"
+    assert infer_duplex_backend("auto", "AURA_2", "http://127.0.0.1:8820/v1") == "aura"
+    assert infer_duplex_backend("auto", "MiniCPM-o-4_5", "http://127.0.0.1:8810/v1") == "minicpm"
+    assert derive_duplex_ws_url("http://127.0.0.1:8820/v1", "AURA_2") == "ws://127.0.0.1:8820/v1/realtime?duplex=1&model=AURA_2"
+
+    # Mode B without executor config must fail loudly (no silent fallback).
+    monkeypatch.setenv("OPENSKYDIVE_DUPLEX_MODE", "dual")
+    monkeypatch.delenv("OPENSKYDIVE_DUPLEX_EXECUTOR_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENSKYDIVE_DUPLEX_EXECUTOR_MODEL", raising=False)
+    s = Settings(provider="duplex-omni", model="MiniCPM-o-4_5", base_url="http://127.0.0.1:8810/v1")
+    with pytest.raises(ValueError, match="executor"):
+        build_default_registry(s)
+
+    # Mode A registers cleanly with live_vision + incremental_audio.
+    monkeypatch.setenv("OPENSKYDIVE_DUPLEX_MODE", "single")
+    reg = build_default_registry(s)
+    assert len(reg.adapters) == 1
+    assert reg.adapters[0].route == "duplex-omni-single-minicpm"
+    caps = reg.adapters[0].capabilities()
+    assert caps.live_vision and caps.incremental_audio and caps.audio
+
+
+def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
+    async def _run() -> None:
+        upstream_app, state = _make_fake_upstream(
+            chat_reply='{"thought":"center button","message":"点击确认按钮","action":{"type":"click","x":500,"y":500,"label":"CONFIRM"}}',
+            ws_deltas=['{"message":"点击取消按钮","action":{"type":"click","x":841.0,"y":185.0}}'],
+            ws_silent_first=True,
+        )
+        async with TestServer(upstream_app) as up:
+            up_base = f"http://127.0.0.1:{up.port}/v1"
+
+            # 1) Mode A MiniCPM-o 4.5 step + continuous incremental audio test
+            reg_mini = AdapterRegistry()
+            reg_mini.register(
+                DuplexOmniAdapter(
+                    model="MiniCPM-o-4_5",
+                    base_url=up_base,
+                    backend="minicpm",
+                    duplex_mode="single",
+                )
+            )
+            gw_app = create_gateway_app(registry=reg_mini)
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    welcome = await ws.receive_json()
+                    assert welcome["type"] == "welcome"
+
+                    # Step turn -> hits MiniCPM text-only /v1/chat/completions
+                    await ws.send_json(
+                        {
+                            "type": "session.create",
+                            "request_id": "r1",
+                            "mode": "step",
+                            "profile": "auto",
+                            "task": "Click CONFIRM",
+                        }
+                    )
+                    created = await ws.receive_json()
+                    assert created["type"] == "session.created"
+                    assert created["route"] == "duplex-omni-single-minicpm"
+                    sid = created["session_id"]
+
+                    img = Image.new("RGB", (640, 360), color=(20, 30, 40))
+                    fmsg, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "t1", "obs_seq": 1, "step": 1})
+
+                    events = []
+                    while True:
+                        ev = await ws.receive_json()
+                        events.append(ev)
+                        if ev["type"] == "turn.completed":
+                            break
+                    actions = [e["action"] for e in events if e["type"] == "action"]
+                    assert actions == [{"type": "click", "x": 500, "y": 500, "label": "CONFIRM"}]
+                    assert len(state["chat_requests"]) == 1
+                    assert state["chat_requests"][0]["modalities"] == ["text"]
+
+                    # Continuous session with incremental 1s native PCM audio streaming BEFORE media.end
+                    await ws.send_json(
+                        {
+                            "type": "session.create",
+                            "request_id": "r2",
+                            "mode": "realtime",
+                            "profile": "continuous",
+                            "task": "",
+                            "requirements": {"continuous": CONTINUOUS_EXTENSION, "vision": True, "audio": True},
+                        }
+                    )
+                    c2 = await ws.receive_json()
+                    assert c2["type"] == "session.created"
+                    sid2 = c2["session_id"]
+                    fmsg2, _ = encode_frame_message(img, session_id=sid2, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg2)
+                    await ws.send_json({"type": "media.begin", "session_id": sid2, "request_id": "m1", "utterance": 1, "capture_ms": 100})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+
+                    # Send 1.0s non-zero PCM16 audio chunk -> triggers incremental duplex WS push + media.progress
+                    tone_1s = (b"\x00\x10" * 16000)
+                    await ws.send_json(
+                        {
+                            "type": "media.append",
+                            "session_id": sid2,
+                            "utterance": 1,
+                            "offset": 0,
+                            "pcm": base64.b64encode(tone_1s).decode("ascii"),
+                        }
+                    )
+                    prog = await ws.receive_json()
+                    assert prog["type"] == "media.progress"
+                    assert prog["prefilled_samples"] == 16000
+                    assert len(state["ws_appends"]) >= 1
+
+                    await ws.send_json({"type": "media.end", "session_id": sid2, "request_id": "m2", "utterance": 1, "offset": 16000})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+                    await ws.send_json({"type": "goal.set", "session_id": sid2, "request_id": "g1", "revision": 1, "utterance": 1})
+                    assert (await ws.receive_json())["type"] == "media.ack"
+                    fmsg3, _ = encode_frame_message(img, session_id=sid2, frame_seq=2, screen_size=(1280, 720))
+                    await ws.send_json(fmsg3)
+                    await ws.send_json({"type": "turn.request", "session_id": sid2, "turn_id": "t2", "obs_seq": 2, "step": 1, "revision": 1})
+
+                    events2 = []
+                    while True:
+                        ev = await ws.receive_json()
+                        events2.append(ev)
+                        if ev["type"] == "turn.completed":
+                            break
+                    actions2 = [e["action"] for e in events2 if e["type"] == "action"]
+                    assert actions2 == [{"type": "click", "x": 841, "y": 185}]
+
+            # 2) Mode A AURA_2 test (verifies silent retry + float coordinate rounding)
+            reg_aura = AdapterRegistry()
+            reg_aura.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=up_base,
+                    backend="aura",
+                    duplex_mode="single",
+                )
+            )
+            gw_aura_app = create_gateway_app(registry=reg_aura)
+            async with TestServer(gw_aura_app) as gw_a, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw_a.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await ws.receive_json()
+                    await ws.send_json(
+                        {"type": "session.create", "request_id": "ra", "mode": "step", "profile": "auto", "task": "Click CANCEL"}
+                    )
+                    ca = await ws.receive_json()
+                    assert ca["route"] == "duplex-omni-single-aura"
+                    sida = ca["session_id"]
+                    img = Image.new("RGB", (640, 360), color=(20, 30, 40))
+                    fmsg, _ = encode_frame_message(img, session_id=sida, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg)
+                    await ws.send_json({"type": "turn.request", "session_id": sida, "turn_id": "ta1", "obs_seq": 1, "step": 1})
+                    evs = []
+                    while True:
+                        ev = await ws.receive_json()
+                        evs.append(ev)
+                        if ev["type"] == "turn.completed":
+                            break
+                    assert [e["action"] for e in evs if e["type"] == "action"] == [{"type": "click", "x": 841, "y": 185}]
+                    assert state["ws_commits"] == 2  # initial silent + forced retry
+
+    asyncio.run(_run())
+
+
+def test_mode_b_dual_brain_combines_foreground_commentary_and_precision_executor():
+    async def _run() -> None:
+        upstream_app, state = _make_fake_upstream(
+            chat_reply="看到右上角有红色取消按钮，马上点击。",
+            executor_reply='{"thought":"hit CANCEL","message":"点击取消","action":{"type":"click","x":842,"y":98,"label":"CANCEL"}}',
+        )
+        async with TestServer(upstream_app) as up:
+            up_base = f"http://127.0.0.1:{up.port}/v1"
+            exec_base = f"http://127.0.0.1:{up.port}/exec/v1"
+            reg = AdapterRegistry()
+            reg.register(
+                DuplexOmniAdapter(
+                    model="MiniCPM-o-4_5",
+                    base_url=up_base,
+                    backend="minicpm",
+                    duplex_mode="dual",
+                    executor_base_url=exec_base,
+                    executor_model="DeepSeek-V4.1-Flash-1214",
+                    executor_api_key="local",
+                )
+            )
+            gw_app = create_gateway_app(registry=reg)
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await ws.receive_json()
+                    await ws.send_json(
+                        {"type": "session.create", "request_id": "rb", "mode": "realtime", "profile": "auto", "task": "Click CANCEL"}
+                    )
+                    cb = await ws.receive_json()
+                    assert cb["route"] == "duplex-omni-dual-minicpm"
+                    sid = cb["session_id"]
+                    img = Image.new("RGB", (640, 360), color=(20, 30, 40))
+                    fmsg, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg)
+                    await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tb1", "obs_seq": 1, "step": 1})
+                    evs = []
+                    while True:
+                        ev = await ws.receive_json()
+                        evs.append(ev)
+                        if ev["type"] == "turn.completed":
+                            break
+                    messages = [e["text"] for e in evs if e["type"] == "message"]
+                    actions = [e["action"] for e in evs if e["type"] == "action"]
+                    assert any("看到右上角有红色取消按钮" in m for m in messages)
+                    assert actions == [{"type": "click", "x": 842, "y": 98, "label": "CANCEL"}]
+                    assert len(state["chat_requests"]) == 1
+                    assert len(state["executor_requests"]) == 1
+
+    asyncio.run(_run())
