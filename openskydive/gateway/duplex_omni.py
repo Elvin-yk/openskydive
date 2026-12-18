@@ -38,7 +38,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import aiohttp
 
-from ..actions import TYPE_ALIASES, ActionError, _extract_json_object
+from ..actions import TYPE_ALIASES
 from ..protocol import (
     COORDINATE_SPACE,
     INVALID_ACTION,
@@ -68,6 +68,7 @@ DEFAULT_DUPLEX_BASE_URL = "http://127.0.0.1:8810/v1"
 DEFAULT_DUPLEX_MODEL = "MiniCPM-o-4_5"
 PCM16_1S_BYTES = 16000 * 2
 _BOX_PATTERN = re.compile(r"<\|box_start\|>([\s\S]*?)<\|box_end\|>")
+_CLOSED_FENCE_PATTERN = re.compile(r"^```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$")
 _SPECIAL_TAG_PATTERN = re.compile(
     r"<\|(?:respond|silent|box_start|box_end|object_ref_start|object_ref_end)\|>|</?(?:ref-object|bbox)>"
 )
@@ -88,7 +89,7 @@ Allowed canonical action types (openskydive.actions.v2):
 - {"type":"scroll","amount":int(-50..50 non-zero),"x":0..999,"y":0..999}
 - {"type":"type","text":"..."}
 - {"type":"key","keys":"ctrl+s"}
-- {"type":"wait","duration_ms":0..15000}
+- {"type":"wait","duration_ms":0..30000}
 - {"type":"ask","text":"short question for user"}
 - {"type":"done","text":"short completion summary"}
 - {"type":"noop","text":"brief observation"}
@@ -166,13 +167,37 @@ def _strict_norm_int(value: Any, field_name: str, *, allow_inclusive_edge: bool 
     return min(int(round(fval)), 999)
 
 
+def _strict_exact_int(value: Any, field_name: str) -> int:
+    """Convert an exact int or integer-valued finite float without rounding or clamping."""
+    if isinstance(value, bool):
+        raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be an integer, got bool")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be an integer, got {value!r}")
+    raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be an integer, got {type(value).__name__}")
+
+
+def _extract_optional_label(raw: dict[str, Any]) -> str | None:
+    if "label" not in raw or raw["label"] is None:
+        return None
+    label = raw["label"]
+    if not isinstance(label, str):
+        raise ProtocolError(INVALID_ACTION, "Field 'label' must be a string")
+    stripped = label.strip()
+    return stripped if stripped else None
+
+
 def _normalize_raw_action(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize minor model-side dialect quirks and enforce strict ``actions.v2`` validation."""
+    """Normalize supported aliases and enforce strict ``actions.v2`` validation without mutating semantics."""
     if not isinstance(raw, dict):
         raise ProtocolError(INVALID_ACTION, "Action must be a JSON object")
-    atype = str(raw.get("type") or raw.get("action") or "").strip().lower()
-    if not atype:
+    raw_type = raw["type"] if "type" in raw else raw.get("action")
+    if not isinstance(raw_type, str) or not raw_type.strip():
         raise ProtocolError(INVALID_ACTION, "Missing action type")
+    atype = raw_type.strip().lower()
     atype = TYPE_ALIASES.get(atype, atype)
     if atype in {"open", "launch", "open_url", "navigate"}:
         atype = "open_app"
@@ -180,50 +205,81 @@ def _normalize_raw_action(raw: dict[str, Any]) -> dict[str, Any]:
         atype = "key"
 
     norm: dict[str, Any] = {"type": atype}
-    if atype in {"click", "double_click", "right_click", "move"}:
+    if atype in {"click", "double_click", "right_click"}:
         norm["x"] = _strict_norm_int(raw.get("x"), "x")
         norm["y"] = _strict_norm_int(raw.get("y"), "y")
-        if isinstance(raw.get("label"), str) and raw["label"].strip():
-            norm["label"] = raw["label"].strip()[:120]
+        label = _extract_optional_label(raw)
+        if label is not None:
+            norm["label"] = label
+    elif atype == "move":
+        norm["x"] = _strict_norm_int(raw.get("x"), "x")
+        norm["y"] = _strict_norm_int(raw.get("y"), "y")
     elif atype == "drag":
         norm["x"] = _strict_norm_int(raw.get("x"), "x")
         norm["y"] = _strict_norm_int(raw.get("y"), "y")
-        norm["to_x"] = _strict_norm_int(raw.get("to_x", raw.get("end_x")), "to_x")
-        norm["to_y"] = _strict_norm_int(raw.get("to_y", raw.get("end_y")), "to_y")
-        if isinstance(raw.get("label"), str) and raw["label"].strip():
-            norm["label"] = raw["label"].strip()[:120]
+        to_x_raw = raw["to_x"] if "to_x" in raw else raw.get("end_x")
+        to_y_raw = raw["to_y"] if "to_y" in raw else raw.get("end_y")
+        norm["to_x"] = _strict_norm_int(to_x_raw, "to_x")
+        norm["to_y"] = _strict_norm_int(to_y_raw, "to_y")
+        label = _extract_optional_label(raw)
+        if label is not None:
+            norm["label"] = label
+        if "path" in raw and raw["path"] is not None:
+            path = raw["path"]
+            if not isinstance(path, list) or len(path) < 2 or len(path) > 64:
+                raise ProtocolError(INVALID_ACTION, "drag.path must be a list of 2..64 [x, y] points")
+            norm_path: list[list[int]] = []
+            for idx, pt in enumerate(path):
+                if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                    raise ProtocolError(INVALID_ACTION, f"drag.path[{idx}] must be [x, y]")
+                norm_path.append(
+                    [_strict_norm_int(pt[0], f"path[{idx}].x"), _strict_norm_int(pt[1], f"path[{idx}].y")]
+                )
+            norm["path"] = norm_path
     elif atype == "scroll":
-        amt_raw = raw.get("amount", raw.get("dy", raw.get("delta", -3)))
-        if isinstance(amt_raw, bool) or not isinstance(amt_raw, (int, float)) or not math.isfinite(float(amt_raw)):
-            raise ProtocolError(INVALID_ACTION, f"Invalid scroll amount {amt_raw!r}")
-        amt = int(round(float(amt_raw)))
-        if amt == 0:
-            amt = -3
-        amt = max(-50, min(50, amt))
-        norm["amount"] = amt
+        if "amount" in raw:
+            amt_raw = raw["amount"]
+        elif "dy" in raw:
+            amt_raw = raw["dy"]
+        elif "delta" in raw:
+            amt_raw = raw["delta"]
+        else:
+            raise ProtocolError(INVALID_ACTION, "scroll requires 'amount'")
+        norm["amount"] = _strict_exact_int(amt_raw, "amount")
         if "x" in raw and raw["x"] is not None:
             norm["x"] = _strict_norm_int(raw["x"], "x")
         if "y" in raw and raw["y"] is not None:
             norm["y"] = _strict_norm_int(raw["y"], "y")
     elif atype == "type":
-        norm["text"] = str(raw.get("text") or "")
+        if not isinstance(raw.get("text"), str):
+            raise ProtocolError(INVALID_ACTION, "type.text must be a string")
+        norm["text"] = raw["text"]
     elif atype == "key":
-        keys = str(raw.get("keys") or raw.get("key") or "").strip()
-        norm["keys"] = canonicalize_key_chord(keys)
+        raw_keys = raw["keys"] if "keys" in raw else raw.get("key")
+        if not isinstance(raw_keys, str) or not raw_keys.strip():
+            raise ProtocolError(INVALID_ACTION, "key action requires a non-empty 'keys' string")
+        norm["keys"] = canonicalize_key_chord(raw_keys.strip())
     elif atype == "open_app":
-        target = str(raw.get("text") or raw.get("url") or raw.get("app") or "").strip()
-        norm["text"] = target
+        raw_target = raw["text"] if "text" in raw else (raw["url"] if "url" in raw else raw.get("app"))
+        if not isinstance(raw_target, str) or not raw_target.strip():
+            raise ProtocolError(INVALID_ACTION, "open_app.text must be a non-empty string")
+        norm["text"] = raw_target.strip()
     elif atype == "wait":
-        dur = raw.get("duration_ms", 500)
-        if isinstance(dur, bool) or not isinstance(dur, (int, float)) or not math.isfinite(float(dur)):
-            raise ProtocolError(INVALID_ACTION, f"Invalid wait duration_ms {dur!r}")
-        norm["duration_ms"] = max(0, min(30000, int(round(float(dur)))))
+        if "duration_ms" not in raw:
+            raise ProtocolError(INVALID_ACTION, "wait requires 'duration_ms'")
+        norm["duration_ms"] = _strict_exact_int(raw["duration_ms"], "duration_ms")
     elif atype in {"done", "ask", "noop"}:
-        norm["text"] = str(raw.get("text") or raw.get("message") or "").strip()
+        raw_text = raw["text"] if "text" in raw else raw.get("message")
+        if raw_text is not None:
+            if not isinstance(raw_text, str):
+                raise ProtocolError(INVALID_ACTION, f"{atype}.text must be a string")
+            norm["text"] = raw_text.strip()
     elif atype == "annotate":
-        for k in ("shape", "text", "ttl_ms", "color"):
+        for k in ("shape", "text", "color"):
             if k in raw and raw[k] is not None:
                 norm[k] = raw[k]
+        if "ttl_ms" in raw and raw["ttl_ms"] is not None:
+            norm["ttl_ms"] = _strict_exact_int(raw["ttl_ms"], "ttl_ms")
         if "x" in raw and raw["x"] is not None:
             norm["x"] = _strict_norm_int(raw["x"], "x")
         if "y" in raw and raw["y"] is not None:
@@ -246,42 +302,31 @@ def clean_duplex_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def _has_complete_json_object(raw_text: str) -> bool:
-    """Return True once the outermost JSON object in ``raw_text`` is balanced and valid."""
-    cleaned = clean_duplex_text(raw_text)
-    start = cleaned.find("{")
-    if start < 0:
-        return False
-    depth = 0
-    in_str = False
-    escaped = False
-    end = -1
-    for idx in range(start, len(cleaned)):
-        ch = cleaned[idx]
-        if in_str:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                end = idx
-                break
-    if end < 0:
-        return False
+def _parse_complete_json_envelope(raw_text: str) -> dict[str, Any] | None:
+    """Parse one complete JSON object envelope (optionally wrapped in a closed markdown fence).
+
+    Never extracts an inner object from an unclosed fence, truncated array, or unfinished parent.
+    """
+    candidate = _SPECIAL_TAG_PATTERN.sub("", raw_text or "").strip()
+    if not candidate:
+        return None
+    if candidate.startswith("```"):
+        match = _CLOSED_FENCE_PATTERN.fullmatch(candidate)
+        if match is None:
+            return None
+        candidate = match.group(1).strip()
+    if not (candidate.startswith("{") and candidate.endswith("}")):
+        return None
     try:
-        obj = json.loads(cleaned[start : end + 1])
+        obj = json.loads(candidate)
     except ValueError:
-        return False
-    return isinstance(obj, dict) and bool(obj)
+        return None
+    return obj if isinstance(obj, dict) and bool(obj) else None
+
+
+def _has_complete_json_object(raw_text: str) -> bool:
+    """Return True once ``raw_text`` contains a complete, valid top-level JSON object envelope."""
+    return _parse_complete_json_envelope(raw_text) is not None
 
 
 def extract_aura_boxes(text: str) -> list[tuple[int, int, int, int]]:
@@ -306,42 +351,53 @@ def parse_duplex_action_response(
     """Parse full-duplex model text into ``(thought, message, validated_norm1000_action)`` plans.
 
     Supports:
-    1. Canonical JSON envelopes (``{"thought", "message", "action"|"actions"}`` or bare action object).
-    2. AURA_2 native ``<|box_start|>x1,y1,x2,y2<|box_end|>`` grounding boxes converted to center clicks.
+    1. One complete JSON object envelope (``{"thought", "message", "action"|"actions"}`` or bare action object),
+       optionally wrapped in a closed markdown fence.
+    2. Standalone AURA_2 native ``<|box_start|>x1,y1,x2,y2<|box_end|>`` grounding boxes converted to center clicks.
     3. Clean conversational/observation prose converted to a safe ``done`` action when
-       ``allow_text_fallback=True`` (disabled in silent CUA mode and for truncated JSON fragments).
+       ``allow_text_fallback=True`` (disabled in silent CUA mode and for malformed JSON/fence envelopes).
     """
     text = (raw_text or "").strip()
     if not text:
         return []
 
-    # 1. Try JSON extraction (handles markdown fences or leading control tokens cleanly).
     stripped = _SPECIAL_TAG_PATTERN.sub("", text).strip()
-    try:
-        obj = _extract_json_object(stripped)
-    except ActionError:
-        obj = None
-    if isinstance(obj, dict):
+
+    # 1. Strict top-level JSON envelope parsing (never extract a child object from a truncated parent).
+    if stripped.startswith(("{", "[", "```")):
+        obj = _parse_complete_json_envelope(text)
+        if obj is None:
+            raise ProtocolError(INVALID_ACTION, f"Incomplete or invalid JSON action response: {stripped[:120]!r}")
         thought = str(obj.get("thought") or "").strip()
         message = str(obj.get("message") or "").strip()
-        raw_actions: list[dict[str, Any]] = []
-        if isinstance(obj.get("actions"), list):
-            raw_actions = [a for a in obj["actions"] if isinstance(a, dict)]
-        elif isinstance(obj.get("action"), dict):
-            raw_actions = [obj["action"]]
+        raw_actions: list[dict[str, Any]]
+        if "actions" in obj:
+            acts = obj["actions"]
+            if not isinstance(acts, list) or not acts or not all(isinstance(a, dict) for a in acts):
+                raise ProtocolError(INVALID_ACTION, "Field 'actions' must be a non-empty list of action objects")
+            raw_actions = acts
+        elif "action" in obj:
+            act_obj = obj["action"]
+            if not isinstance(act_obj, dict):
+                raise ProtocolError(INVALID_ACTION, "Field 'action' must be a JSON object")
+            raw_actions = [act_obj]
         elif "type" in obj:
             raw_actions = [obj]
+        else:
+            raise ProtocolError(INVALID_ACTION, "JSON action envelope missing 'action', 'actions', or 'type'")
 
         plans: list[tuple[str, str, dict[str, Any]]] = []
         for idx, raw_act in enumerate(raw_actions):
             validated = _normalize_raw_action(raw_act)
             plans.append((thought if idx == 0 else "", message if idx == 0 else "", validated))
-        if plans:
-            return plans[:max_actions] if max_actions is not None else plans
+        return plans[:max_actions] if max_actions is not None else plans
 
-    # 2. Try AURA_2 native grounding box (<|box_start|>x1,y1,x2,y2<|box_end|>).
-    boxes = extract_aura_boxes(text)
-    if boxes:
+    # 2. Standalone AURA_2 native grounding box (<|box_start|>x1,y1,x2,y2<|box_end|>).
+    if _BOX_PATTERN.search(text):
+        all_matches = list(_BOX_PATTERN.finditer(text))
+        boxes = extract_aura_boxes(text)
+        if len(boxes) != len(all_matches):
+            raise ProtocolError(INVALID_ACTION, f"Invalid AURA_2 grounding box: {stripped[:120]!r}")
         x1, y1, x2, y2 = boxes[0]
         cx = _strict_norm_int((x1 + x2) / 2.0, "x", allow_inclusive_edge=True)
         cy = _strict_norm_int((y1 + y2) / 2.0, "y", allow_inclusive_edge=True)
@@ -349,8 +405,8 @@ def parse_duplex_action_response(
         act = validate_norm1000_action({"type": "click", "x": cx, "y": cy, "label": (msg or "visual target")[:80]})
         return [("AURA_2 native grounding box", msg, act)]
 
-    # 3. Never turn truncated/malformed JSON fragments or silent-mode prose into a fake ``done``.
-    if not allow_text_fallback or stripped.startswith(("{", "[", "```")):
+    # 3. Never turn silent-mode prose into a fake ``done``.
+    if not allow_text_fallback:
         raise ProtocolError(INVALID_ACTION, f"Incomplete or invalid JSON action response: {stripped[:120]!r}")
 
     spoken = clean_duplex_text(text)
@@ -405,6 +461,7 @@ class _DuplexOmniSession(AdapterSession):
         self._audio_buf = bytearray()
         self._streamed_media_samples = 0
         self._streamed_ws_units = 0
+        self._active_goal_key: tuple[int, int] | None = None
         self._decoded_utterance_key: tuple[int, int] | None = None
         self._decoded_utterance_task = ""
         self._sticky_guidance: list[str] = []
@@ -449,6 +506,15 @@ class _DuplexOmniSession(AdapterSession):
             self._http = aiohttp.ClientSession(timeout=timeout)
         return self._http
 
+    @staticmethod
+    def _remaining_timeout(deadline: float | None, default_s: float) -> float:
+        if deadline is None:
+            return default_s
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            raise TimeoutError("AURA_2 turn exceeded bounded deadline")
+        return rem
+
     async def _close_ws(self, *, cancel_response: bool = False) -> None:
         ws = self._ws
         self._ws = None
@@ -456,11 +522,11 @@ class _DuplexOmniSession(AdapterSession):
         if ws is not None and not ws.closed:
             if cancel_response and self.backend == "aura":
                 try:
-                    await ws.send_json({"type": "response.cancel"})
+                    await asyncio.wait_for(ws.send_json({"type": "response.cancel"}), timeout=0.5)
                 except Exception:  # noqa: BLE001
                     pass
             try:
-                await ws.close()
+                await asyncio.wait_for(ws.close(), timeout=1.0)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -471,6 +537,7 @@ class _DuplexOmniSession(AdapterSession):
         user_text: str = "",
         force_respond: bool = False,
         temperature: float | None = None,
+        deadline: float | None = None,
     ) -> aiohttp.ClientWebSocketResponse:
         """Open (or reuse) a ``/v1/realtime?duplex=1`` WebSocket session.
 
@@ -485,10 +552,14 @@ class _DuplexOmniSession(AdapterSession):
                 return self._ws
 
         http = await self._ensure_http()
-        ws = await http.ws_connect(
-            self.ws_url,
-            max_msg_size=64 * 1024 * 1024,
-            heartbeat=20.0,
+        connect_timeout = self._remaining_timeout(deadline, 10.0)
+        ws = await asyncio.wait_for(
+            http.ws_connect(
+                self.ws_url,
+                max_msg_size=64 * 1024 * 1024,
+                heartbeat=20.0,
+            ),
+            timeout=connect_timeout,
         )
         self._ws = ws
         try:
@@ -498,6 +569,7 @@ class _DuplexOmniSession(AdapterSession):
                 user_text=user_text,
                 force_respond=force_respond,
                 temperature=temperature,
+                deadline=deadline,
             )
         except BaseException:
             # Never leave a failed or rejected WebSocket open/poisoned in ``self._ws``.
@@ -513,6 +585,7 @@ class _DuplexOmniSession(AdapterSession):
         user_text: str = "",
         force_respond: bool = False,
         temperature: float | None = None,
+        deadline: float | None = None,
     ) -> None:
         if self.backend == "aura":
             extra_body: dict[str, Any] = {
@@ -536,27 +609,34 @@ class _DuplexOmniSession(AdapterSession):
                 "modalities": ["text"],
                 "extra_body": {"auto_response": True},
             }
-        await ws.send_json({"type": "session.update", "session": session_cfg})
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            msg = await asyncio.wait_for(ws.receive(), timeout=max(0.5, deadline - time.monotonic()))
+        update_deadline = time.monotonic() + 15.0
+        if deadline is not None:
+            update_deadline = min(update_deadline, deadline)
+        await asyncio.wait_for(
+            ws.send_json({"type": "session.update", "session": session_cfg}),
+            timeout=self._remaining_timeout(update_deadline, 15.0),
+        )
+        while True:
+            rem = update_deadline - time.monotonic()
+            if rem <= 0.0:
+                raise TimeoutError("Timed out waiting for session.updated from vLLM-Omni duplex server")
+            msg = await asyncio.wait_for(ws.receive(), timeout=rem)
             if msg.type == aiohttp.WSMsgType.TEXT:
                 ev = json.loads(msg.data)
                 tp = ev.get("type", "")
                 if tp == "session.updated":
-                    ev_sess = ev.get("session") if isinstance(ev.get("session"), dict) else {}
-                    if self.backend == "aura" and "modalities" in ev_sess:
+                    if self.backend == "aura":
+                        ev_sess = ev.get("session") if isinstance(ev.get("session"), dict) else {}
                         ev_mods = ev_sess.get("modalities")
                         if not (isinstance(ev_mods, list) and set(ev_mods) == {"text"}):
-                            # Skip vLLM-Omni's unsolicited initial session.updated emitted on connect
-                            # before our session.update(modalities=['text']) is acknowledged.
+                            # Require an explicit text-only modality acknowledgment on AURA_2;
+                            # skip unsolicited connect or incomplete session.updated events.
                             continue
                     return
                 if tp == "error":
                     raise RuntimeError(f"vLLM-Omni session.update error: {ev.get('error')}")
             elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                 raise RuntimeError("vLLM-Omni duplex WebSocket closed during session.update")
-        raise TimeoutError("Timed out waiting for session.updated from vLLM-Omni duplex server")
 
     async def _ensure_executor_session(self) -> AdapterSession:
         if self._executor_adapter is None:
@@ -623,6 +703,7 @@ class _DuplexOmniSession(AdapterSession):
     async def clear_goal(self) -> None:
         self._audio_buf.clear()
         self._streamed_media_samples = 0
+        self._active_goal_key = None
         self._decoded_utterance_key = None
         self._decoded_utterance_task = ""
         self._sticky_guidance.clear()
@@ -805,35 +886,32 @@ class _DuplexOmniSession(AdapterSession):
         """
         frames = [req.frame.to_base64()]
         turn_deadline = deadline if deadline is not None else (time.monotonic() + self._turn_timeout_s)
-
-        async def _commit_once(
-            sys_text: str,
-            turn_user_text: str,
-            raw_pcm: bytes | None,
-            *,
-            force_respond: bool,
-        ) -> tuple[str, str, bool]:
-            backoffs = (0.35, 0.7, 1.2, 1.8, 2.5)
-            for attempt in range(len(backoffs) + 1):
-                if req.turn_id in self._cancelled_turns:
-                    raise asyncio.CancelledError()
-                if time.monotonic() >= turn_deadline:
-                    raise TimeoutError("AURA_2 turn exceeded bounded deadline")
-                try:
-                    async with self._ws_lock:
-                        ws = await self._ensure_ws(
-                            sys_text,
-                            user_text=turn_user_text,
-                            force_respond=force_respond,
-                            temperature=0.0 if force_respond else None,
-                        )
-                        is_speech = bool(raw_pcm and len(raw_pcm) >= 320 and _pcm16_rms(raw_pcm) > 0.002)
-                        audio_b64 = (
-                            base64.b64encode(raw_pcm).decode("ascii")
-                            if is_speech and raw_pcm
-                            else _silent_pcm16_b64(120)
-                        )
-                        await ws.send_json(
+        backoffs = (0.35, 0.7, 1.2, 1.8, 2.5)
+        for attempt in range(len(backoffs) + 1):
+            if req.turn_id in self._cancelled_turns:
+                raise asyncio.CancelledError()
+            if time.monotonic() >= turn_deadline:
+                raise TimeoutError("AURA_2 turn exceeded bounded deadline")
+            try:
+                async with self._ws_lock:
+                    ws = await self._ensure_ws(
+                        system_prompt,
+                        user_text=user_text,
+                        force_respond=force_respond,
+                        temperature=0.0 if force_respond else None,
+                        deadline=turn_deadline,
+                    )
+                    if req.turn_id in self._cancelled_turns:
+                        await self._close_ws(cancel_response=True)
+                        raise asyncio.CancelledError()
+                    is_speech = bool(pcm16 and len(pcm16) >= 320 and _pcm16_rms(pcm16) > 0.002)
+                    audio_b64 = (
+                        base64.b64encode(pcm16).decode("ascii")
+                        if is_speech and pcm16
+                        else _silent_pcm16_b64(120)
+                    )
+                    await asyncio.wait_for(
+                        ws.send_json(
                             {
                                 "type": "input_audio_buffer.append",
                                 "audio": audio_b64,
@@ -842,99 +920,99 @@ class _DuplexOmniSession(AdapterSession):
                                 "is_speech": is_speech,
                                 "video_frames": frames,
                             }
-                        )
-                        await ws.send_json({"type": "input_audio_buffer.commit", "create_response": True})
-                        texts: list[str] = []
-                        asr_text = ""
-                        silent = False
-                        early_stopped = False
-                        while time.monotonic() < turn_deadline:
-                            if req.turn_id in self._cancelled_turns:
-                                await self._close_ws(cancel_response=True)
-                                raise asyncio.CancelledError()
-                            rem = max(0.1, turn_deadline - time.monotonic())
-                            wait_s = min(0.5 if texts else 6.0, rem)
-                            try:
-                                msg = await asyncio.wait_for(ws.receive(), timeout=wait_s)
-                            except asyncio.TimeoutError:
-                                if texts:
+                        ),
+                        timeout=self._remaining_timeout(turn_deadline, 5.0),
+                    )
+                    await asyncio.wait_for(
+                        ws.send_json({"type": "input_audio_buffer.commit", "create_response": True}),
+                        timeout=self._remaining_timeout(turn_deadline, 5.0),
+                    )
+                    texts: list[str] = []
+                    asr_text = ""
+                    early_stopped = False
+                    while True:
+                        if req.turn_id in self._cancelled_turns:
+                            await self._close_ws(cancel_response=True)
+                            raise asyncio.CancelledError()
+                        rem = turn_deadline - time.monotonic()
+                        if rem <= 0.0:
+                            if texts:
+                                early_stopped = True
+                                break
+                            raise TimeoutError("AURA_2 turn exceeded bounded deadline")
+                        wait_s = min(0.5 if texts else 6.0, rem)
+                        try:
+                            msg = await asyncio.wait_for(ws.receive(), timeout=wait_s)
+                        except asyncio.TimeoutError:
+                            if texts:
+                                early_stopped = True
+                                break
+                            if time.monotonic() >= turn_deadline:
+                                raise TimeoutError("AURA_2 turn exceeded bounded deadline") from None
+                            early_stopped = True
+                            break
+                        if msg.type != aiohttp.WSMsgType.TEXT:
+                            if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                await self._close_ws()
+                                break
+                            continue
+                        ev = json.loads(msg.data)
+                        tp = ev.get("type", "")
+                        if tp == "conversation.item.input_audio_transcription.completed":
+                            asr_text = str(ev.get("transcript") or "").strip()
+                        elif tp in ("response.listen", "response.model_listen"):
+                            early_stopped = True
+                            break
+                        elif tp in (
+                            "response.output_text.delta",
+                            "response.text.delta",
+                            "response.audio_transcript.delta",
+                            "response.output_audio_transcript.delta",
+                        ):
+                            delta = ev.get("delta", "")
+                            if delta:
+                                texts.append(delta)
+                                if ("}" in delta or "`" in delta) and _has_complete_json_object("".join(texts)):
                                     early_stopped = True
                                     break
-                                silent = True
-                                early_stopped = True
-                                break
-                            if msg.type != aiohttp.WSMsgType.TEXT:
-                                if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                                    await self._close_ws()
-                                    break
-                                continue
-                            ev = json.loads(msg.data)
-                            tp = ev.get("type", "")
-                            if tp == "conversation.item.input_audio_transcription.completed":
-                                asr_text = str(ev.get("transcript") or "").strip()
-                            elif tp in ("response.listen", "response.model_listen"):
-                                silent = True
-                                early_stopped = True
-                                break
-                            elif tp in (
-                                "response.output_text.delta",
-                                "response.text.delta",
-                                "response.audio_transcript.delta",
-                                "response.output_audio_transcript.delta",
-                            ):
-                                delta = ev.get("delta", "")
-                                if delta:
-                                    texts.append(delta)
-                                    if "}" in delta and _has_complete_json_object("".join(texts)):
-                                        early_stopped = True
-                                        break
-                            elif tp in (
-                                "response.output_text.done",
-                                "response.text.done",
-                                "response.audio_transcript.done",
-                                "response.output_audio_transcript.done",
-                                "response.output_audio.delta",
-                                "response.audio.delta",
-                                "response.content_part.added",
-                            ) and texts:
-                                early_stopped = True
-                                break
-                            elif tp in ("response.done", "response.completed"):
-                                break
-                            elif tp == "error":
-                                await self._close_ws()
-                                raise RuntimeError(f"AURA_2 duplex error: {ev.get('error')}")
-                        # Always release the per-turn AURA_2 session slot immediately so rapid
-                        # turns never accumulate stale slots or stale video history.
-                        await self._close_ws(cancel_response=early_stopped)
-                        return "".join(texts).strip(), asr_text, silent
-                except asyncio.CancelledError:
-                    await self._close_ws(cancel_response=True)
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    await self._close_ws(cancel_response=True)
-                    rem_after = turn_deadline - time.monotonic()
-                    if attempt < len(backoffs) and rem_after > 0.2 and self._is_retryable_duplex_error(exc):
-                        delay = min(backoffs[attempt], rem_after - 0.1)
-                        logger.warning(
-                            "AURA_2 transient error on attempt %d/%d (%s); retrying in %.2fs",
-                            attempt + 1,
-                            len(backoffs) + 1,
-                            exc,
-                            delay,
-                        )
-                        await self._interruptible_sleep(req.turn_id, delay)
-                        continue
-                    raise
-            raise RuntimeError("AURA_2 duplex commit exhausted retries")
-
-        text, asr_text, _ = await _commit_once(
-            system_prompt,
-            user_text,
-            pcm16,
-            force_respond=force_respond,
-        )
-        return text, asr_text
+                        elif tp in (
+                            "response.output_text.done",
+                            "response.text.done",
+                            "response.audio_transcript.done",
+                            "response.output_audio_transcript.done",
+                            "response.output_audio.delta",
+                            "response.audio.delta",
+                            "response.content_part.added",
+                        ) and texts:
+                            early_stopped = True
+                            break
+                        elif tp in ("response.done", "response.completed"):
+                            break
+                        elif tp == "error":
+                            await self._close_ws()
+                            raise RuntimeError(f"AURA_2 duplex error: {ev.get('error')}")
+                    # Always release the per-turn AURA_2 session slot immediately so rapid
+                    # turns never accumulate stale slots or stale video history.
+                    await self._close_ws(cancel_response=early_stopped)
+                    return "".join(texts).strip(), asr_text
+            except asyncio.CancelledError:
+                await self._close_ws(cancel_response=True)
+                raise
+            except Exception as exc:  # noqa: BLE001
+                await self._close_ws(cancel_response=True)
+                rem_after = turn_deadline - time.monotonic()
+                if attempt < len(backoffs) and rem_after > 0.2 and self._is_retryable_duplex_error(exc):
+                    delay = min(backoffs[attempt], rem_after - 0.1)
+                    logger.warning(
+                        "AURA_2 transient error on attempt %d/%d (%s); retrying in %.2fs",
+                        attempt + 1,
+                        len(backoffs) + 1,
+                        exc,
+                        delay,
+                    )
+                    await self._interruptible_sleep(req.turn_id, delay)
+                    continue
+                raise
 
     def _extract_native_pcm(self) -> bytes | None:
         """Consume pending raw PCM16 audio for native-audio turns."""
@@ -981,80 +1059,90 @@ class _DuplexOmniSession(AdapterSession):
         self._active_turn_id = req.turn_id
         t0 = time.perf_counter()
         turn_deadline = time.monotonic() + self._turn_timeout_s
-        media = self.cfg.media
-        utterance_key: tuple[int, int] | None = (
-            (media.revision, media.utterance)
-            if (media is not None and media.native and media.complete)
-            else None
-        )
-        if utterance_key is not None and utterance_key != self._decoded_utterance_key:
-            self._decoded_utterance_key = None
-            self._decoded_utterance_task = ""
-            self._sticky_guidance.clear()
-        if req.user_messages:
-            # Persist live user messages for the active goal revision (until clear_goal or a new utterance).
-            for msg in req.user_messages:
-                s = str(msg).strip()
-                if s and s not in self._sticky_guidance:
-                    self._sticky_guidance.append(s)
-            if len(self._sticky_guidance) > 4:
-                self._sticky_guidance = self._sticky_guidance[-4:]
+        try:
+            media = self.cfg.media
+            goal_key: tuple[int, int] | None = (
+                (media.revision, media.utterance if (media.native and media.complete) else 0)
+                if (media is not None and media.active)
+                else None
+            )
+            utterance_key: tuple[int, int] | None = (
+                (media.revision, media.utterance)
+                if (media is not None and media.native and media.complete)
+                else None
+            )
+            if goal_key is not None and goal_key != self._active_goal_key:
+                self._active_goal_key = goal_key
+                self._decoded_utterance_key = None
+                self._decoded_utterance_task = ""
+                self._sticky_guidance.clear()
+            if req.user_messages:
+                # Persist live user messages in chronological order (including deliberate repeats)
+                # for the active goal binding until clear_goal or a new goal binding.
+                for msg in req.user_messages:
+                    s = str(msg).strip()
+                    if s:
+                        self._sticky_guidance.append(s)
+                if len(self._sticky_guidance) > 4:
+                    self._sticky_guidance = self._sticky_guidance[-4:]
 
-        # In continuous voice mode, once Step 1 decodes the utterance via Stage-0 ASR,
-        # reuse the decoded task text on Step 2+ of the same (revision, utterance)
-        # instead of re-sending the original voice clip as a fresh spoken turn.
-        cached_task = (
-            self._decoded_utterance_task
+            # In continuous voice mode, once a turn produces a valid plan and Stage-0 ASR text,
+            # reuse the decoded task text on subsequent steps of the same (revision, utterance)
+            # instead of re-sending the original voice clip as a fresh spoken turn.
+            cached_task = (
+                self._decoded_utterance_task
+                if (
+                    self.backend == "aura"
+                    and utterance_key is not None
+                    and self._decoded_utterance_key == utterance_key
+                    and self._decoded_utterance_task
+                    and not (self.cfg.task or "").strip()
+                )
+                else ""
+            )
+            native_pcm = None if cached_task else self._extract_native_pcm()
+            use_native_audio = bool(
+                native_pcm
+                and not cached_task
+                and (
+                    self.cfg.requires_clip
+                    or (media is not None and media.complete)
+                    or not (self.cfg.task or "").strip()
+                )
+            )
+
+            if self.cfg.requires_clip and not cached_task and not native_pcm:
+                yield AdapterEvent(
+                    "error",
+                    {
+                        "code": MODEL_UNAVAILABLE,
+                        "message": "Voice clip required for this session, but no audio clip was received.",
+                        "retryable": False,
+                    },
+                )
+                return
+
+            # Guard speech-only turns with quiet nonzero PCM below the RMS speech gate so we never
+            # force a hallucinated action when no intelligible instruction is present.
             if (
                 self.backend == "aura"
-                and utterance_key is not None
-                and self._decoded_utterance_key == utterance_key
-                and self._decoded_utterance_task
+                and use_native_audio
+                and native_pcm is not None
                 and not (self.cfg.task or "").strip()
-            )
-            else ""
-        )
-        native_pcm = None if cached_task else self._extract_native_pcm()
-        use_native_audio = bool(
-            native_pcm
-            and not cached_task
-            and (
-                self.cfg.requires_clip
-                or (media is not None and media.complete)
-                or not (self.cfg.task or "").strip()
-            )
-        )
+                and not self._sticky_guidance
+                and (len(native_pcm) < 320 or _pcm16_rms(native_pcm) <= 0.002)
+            ):
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                thought = (
+                    f"[{self.backend}/{self.duplex_mode} {dt_ms:.0f}ms] "
+                    "audio below speech RMS threshold; waiting for clearer speech"
+                )
+                noop_action = validate_norm1000_action({"type": "noop"})
+                yield AdapterEvent("thought", {"text": thought})
+                yield AdapterEvent("action", {"action": noop_action, "thought": thought, "message": ""})
+                yield AdapterEvent("turn_completed", {"finish_reason": "noop", "action_count": 1})
+                return
 
-        if self.cfg.requires_clip and not cached_task and not native_pcm:
-            yield AdapterEvent(
-                "error",
-                {
-                    "code": MODEL_UNAVAILABLE,
-                    "message": "Voice clip required for this session, but no audio clip was received.",
-                    "retryable": False,
-                },
-            )
-            return
-
-        # Guard speech-only turns with quiet nonzero PCM below the RMS speech gate so we never
-        # force a hallucinated action when no intelligible instruction is present.
-        if (
-            self.backend == "aura"
-            and use_native_audio
-            and native_pcm is not None
-            and not (self.cfg.task or "").strip()
-            and not self._sticky_guidance
-            and (len(native_pcm) < 320 or _pcm16_rms(native_pcm) <= 0.002)
-        ):
-            dt_ms = (time.perf_counter() - t0) * 1000.0
-            thought = f"[{self.backend}/{self.duplex_mode} {dt_ms:.0f}ms] audio below speech RMS threshold; waiting for clearer speech"
-            noop_action = validate_norm1000_action({"type": "noop"})
-            yield AdapterEvent("thought", {"text": thought})
-            yield AdapterEvent("action", {"action": noop_action, "thought": thought, "message": ""})
-            yield AdapterEvent("turn_completed", {"finish_reason": "noop", "action_count": 1})
-            return
-
-        try:
             if self.duplex_mode == "dual":
                 async for ev in self._infer_dual(req, native_pcm=native_pcm if use_native_audio else None, t0=t0):
                     yield ev

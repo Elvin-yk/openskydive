@@ -207,10 +207,49 @@ def test_parse_duplex_action_response_and_strict_bounds():
         '{"action":{"type":"click","x":1000,"y":500}}',
         '{"action":{"type":"click","x":-1,"y":500}}',
         '{"action":{"type":"click","x":true,"y":500}}',
+        # Incomplete / malformed wrappers must NEVER extract an inner child object.
+        '[{"type":"click","x":10,"y":15}',
+        '```json\n[{"type":"click","x":42,"y":49}',
+        '```json\n{"action":{"type":"click","x":42,"y":49}}',
+        '{"action":{"type":"click","x":10,"y":15}',
+        '{"actions":[{"type":"click","x":10,"y":15},"bad"]}',
+        '{"actions":[]}',
+        # Scroll / wait / drag must NEVER synthesize magnitudes, flip sign, clamp, or strip invalid paths.
+        '{"action":{"type":"scroll"}}',
+        '{"action":{"type":"scroll","amount":0}}',
+        '{"action":{"type":"scroll","amount":0.25}}',
+        '{"action":{"type":"scroll","amount":5000}}',
+        '{"action":{"type":"wait"}}',
+        '{"action":{"type":"wait","duration_ms":-9}}',
+        '{"action":{"type":"wait","duration_ms":50000}}',
+        '{"action":{"type":"wait","duration_ms":12.5}}',
+        '{"action":{"type":"drag","x":10,"y":20,"to_x":100,"to_y":200,"path":[[2345,20],[100,200]]}}',
+        '{"action":{"type":"drag","x":10,"y":20,"to_x":100,"to_y":200,"path":[[10,20]]}}',
+        '{"action":{"type":"click","x":10,"y":20,"label":123}}',
+        '<|box_start|>200,100,1400,300<|box_end|>',
     ):
         with pytest.raises(ProtocolError) as exc:
-            parse_duplex_action_response(bad)
-        assert exc.value.code == INVALID_ACTION
+            parse_duplex_action_response(bad, allow_text_fallback=False)
+        assert exc.value.code == INVALID_ACTION, bad
+
+    # Valid closed markdown fence, supported aliases, and valid drag path are preserved cleanly.
+    fenced = parse_duplex_action_response(
+        '```json\n{"action":{"type":"scroll","dy":4.0,"x":500,"y":500}}\n```',
+        allow_text_fallback=False,
+    )
+    assert fenced == [("", "", {"type": "scroll", "amount": 4, "x": 500, "y": 500})]
+    drag_ok = parse_duplex_action_response(
+        '{"action":{"type":"drag","x":10,"y":20,"end_x":300,"end_y":400,"path":[[10,20],[150.0,200.0],[300,400]]}}',
+        allow_text_fallback=False,
+    )
+    assert drag_ok == [
+        ("", "", {"type": "drag", "x": 10, "y": 20, "to_x": 300, "to_y": 400, "path": [[10, 20], [150, 200], [300, 400]]})
+    ]
+    wait_ok = parse_duplex_action_response(
+        '{"action":{"type":"wait","duration_ms":30000}}',
+        allow_text_fallback=False,
+    )
+    assert wait_ok == [("", "", {"type": "wait", "duration_ms": 30000})]
 
 
 def test_cli_and_registry_for_mode_a_and_mode_b(monkeypatch):
@@ -284,7 +323,7 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                     protocols=(GATEWAY_SUBPROTOCOL,),
                 ) as ws:
                     await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
-                    welcome = await ws.receive_json()
+                    welcome = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     assert welcome["type"] == "welcome"
 
                     # Step turn -> hits MiniCPM text-only /v1/chat/completions
@@ -297,7 +336,7 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                             "task": "Click CONFIRM",
                         }
                     )
-                    created = await ws.receive_json()
+                    created = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     assert created["type"] == "session.created"
                     assert created["route"] == "duplex-omni-single-minicpm"
                     sid = created["session_id"]
@@ -309,10 +348,11 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
 
                     events = []
                     while True:
-                        ev = await ws.receive_json()
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                         events.append(ev)
-                        if ev["type"] == "turn.completed":
+                        if ev["type"] in ("turn.completed", "turn.failed"):
                             break
+                    assert events[-1]["type"] == "turn.completed", events
                     actions = [e["action"] for e in events if e["type"] == "action"]
                     assert actions == [{"type": "click", "x": 500, "y": 500, "label": "CONFIRM"}]
                     assert len(state["chat_requests"]) == 1
@@ -329,13 +369,13 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                             "requirements": {"continuous": CONTINUOUS_EXTENSION, "vision": True, "audio": True},
                         }
                     )
-                    c2 = await ws.receive_json()
+                    c2 = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     assert c2["type"] == "session.created"
                     sid2 = c2["session_id"]
                     fmsg2, _ = encode_frame_message(img, session_id=sid2, frame_seq=1, screen_size=(1280, 720))
                     await ws.send_json(fmsg2)
                     await ws.send_json({"type": "media.begin", "session_id": sid2, "request_id": "m1", "utterance": 1, "capture_ms": 100})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
 
                     # Send 1.0s non-zero PCM16 audio chunk -> triggers incremental duplex WS push + media.progress
                     tone_1s = (b"\x00\x10" * 16000)
@@ -348,25 +388,26 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                             "pcm": base64.b64encode(tone_1s).decode("ascii"),
                         }
                     )
-                    prog = await ws.receive_json()
+                    prog = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     assert prog["type"] == "media.progress"
                     assert prog["prefilled_samples"] == 16000
                     assert len(state["ws_appends"]) >= 1
 
                     await ws.send_json({"type": "media.end", "session_id": sid2, "request_id": "m2", "utterance": 1, "offset": 16000})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
                     await ws.send_json({"type": "goal.set", "session_id": sid2, "request_id": "g1", "revision": 1, "utterance": 1})
-                    assert (await ws.receive_json())["type"] == "media.ack"
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
                     fmsg3, _ = encode_frame_message(img, session_id=sid2, frame_seq=2, screen_size=(1280, 720))
                     await ws.send_json(fmsg3)
                     await ws.send_json({"type": "turn.request", "session_id": sid2, "turn_id": "t2", "obs_seq": 2, "step": 1, "revision": 1})
 
                     events2 = []
                     while True:
-                        ev = await ws.receive_json()
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                         events2.append(ev)
-                        if ev["type"] == "turn.completed":
+                        if ev["type"] in ("turn.completed", "turn.failed"):
                             break
+                    assert events2[-1]["type"] == "turn.completed", events2
                     actions2 = [e["action"] for e in events2 if e["type"] == "action"]
                     assert actions2 == [{"type": "click", "x": 841, "y": 185}]
 
@@ -387,11 +428,11 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                     protocols=(GATEWAY_SUBPROTOCOL,),
                 ) as ws:
                     await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
-                    await ws.receive_json()
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     await ws.send_json(
                         {"type": "session.create", "request_id": "ra", "mode": "step", "profile": "auto", "task": "Click CANCEL"}
                     )
-                    ca = await ws.receive_json()
+                    ca = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     assert ca["route"] == "duplex-omni-single-aura"
                     sida = ca["session_id"]
                     img = Image.new("RGB", (640, 360), color=(20, 30, 40))
@@ -400,10 +441,11 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                     await ws.send_json({"type": "turn.request", "session_id": sida, "turn_id": "ta1", "obs_seq": 1, "step": 1})
                     evs = []
                     while True:
-                        ev = await ws.receive_json()
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                         evs.append(ev)
-                        if ev["type"] == "turn.completed":
+                        if ev["type"] in ("turn.completed", "turn.failed"):
                             break
+                    assert evs[-1]["type"] == "turn.completed", evs
                     assert [e["action"] for e in evs if e["type"] == "action"] == [{"type": "click", "x": 841, "y": 185}]
                     assert state["ws_commits"] == 1
                     assert state["ws_updates"][-1]["session"]["extra_body"]["aura_force_respond"] is True
@@ -415,10 +457,11 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                     await ws.send_json({"type": "turn.request", "session_id": sida, "turn_id": "ta2", "obs_seq": 2, "step": 2})
                     evs2 = []
                     while True:
-                        ev = await ws.receive_json()
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                         evs2.append(ev)
-                        if ev["type"] == "turn.completed":
+                        if ev["type"] in ("turn.completed", "turn.failed"):
                             break
+                    assert evs2[-1]["type"] == "turn.completed", evs2
                     assert [e["action"] for e in evs2 if e["type"] == "action"] == [{"type": "click", "x": 841, "y": 185}]
                     assert state["ws_commits"] == 2
 
@@ -453,11 +496,11 @@ def test_mode_b_dual_brain_combines_foreground_commentary_and_precision_executor
                     protocols=(GATEWAY_SUBPROTOCOL,),
                 ) as ws:
                     await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
-                    await ws.receive_json()
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     await ws.send_json(
                         {"type": "session.create", "request_id": "rb", "mode": "realtime", "profile": "auto", "task": "Click CANCEL"}
                     )
-                    cb = await ws.receive_json()
+                    cb = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     assert cb["route"] == "duplex-omni-dual-minicpm"
                     sid = cb["session_id"]
                     img = Image.new("RGB", (640, 360), color=(20, 30, 40))
@@ -466,10 +509,11 @@ def test_mode_b_dual_brain_combines_foreground_commentary_and_precision_executor
                     await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tb1", "obs_seq": 1, "step": 1})
                     evs = []
                     while True:
-                        ev = await ws.receive_json()
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                         evs.append(ev)
-                        if ev["type"] == "turn.completed":
+                        if ev["type"] in ("turn.completed", "turn.failed"):
                             break
+                    assert evs[-1]["type"] == "turn.completed", evs
                     messages = [e["text"] for e in evs if e["type"] == "message"]
                     actions = [e["action"] for e in evs if e["type"] == "action"]
                     assert any("看到右上角有红色取消按钮" in m for m in messages)
@@ -515,7 +559,12 @@ def test_aura_retries_transport_capacity_and_reports_invalid_model_output_honest
                             }
                         )
                         continue
-                    await ws.send_json({"type": "session.updated", "session": {"id": "mock-aura"}})
+                    await ws.send_json(
+                        {
+                            "type": "session.updated",
+                            "session": {"id": "mock-aura", "modalities": list((ev.get("session") or {}).get("modalities") or ["text"])},
+                        }
+                    )
                 elif tp == "response.cancel":
                     state["cancels"] += 1
                 elif tp == "input_audio_buffer.commit":
@@ -553,11 +602,11 @@ def test_aura_retries_transport_capacity_and_reports_invalid_model_output_honest
                     protocols=(GATEWAY_SUBPROTOCOL,),
                 ) as ws:
                     await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
-                    await ws.receive_json()
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     await ws.send_json(
                         {"type": "session.create", "request_id": "rr1", "mode": "realtime", "profile": "realtime", "task": "Click CONFIRM"}
                     )
-                    created = await ws.receive_json()
+                    created = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                     sid = created["session_id"]
                     img = Image.new("RGB", (640, 360), color=(20, 30, 40))
 
@@ -634,7 +683,7 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
                     protocols=(GATEWAY_SUBPROTOCOL,),
                 ) as ws:
                     await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
-                    await ws.receive_json()
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
 
                     # Open continuous.v1 native-audio session
                     await ws.send_json(
@@ -658,7 +707,7 @@ def test_aura_v6_force_respond_single_frame_and_continuous_utterance_caching():
                             ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
                             assert ev["type"] != "error", ev
                             out.append(ev)
-                            if ev["type"] == "turn.completed":
+                            if ev["type"] in ("turn.completed", "turn.failed"):
                                 return out
 
                     img1 = Image.new("RGB", (640, 360), color=(20, 30, 40))
@@ -866,5 +915,262 @@ def test_stale_turn_cancel_ignored_and_quiet_audio_guarded():
                     assert qevs[-1]["type"] == "turn.completed"
                     assert [e["action"] for e in qevs if e["type"] == "action"] == [{"type": "noop"}]
                     assert state["ws_commits"] == commits_before
+
+    asyncio.run(_run())
+
+
+def test_aura_strict_envelope_correction_persistence_repeat_order_and_ack_deadline():
+    async def _run() -> None:
+        # Scripted upstream replies for GatewayServer E4/E5 regression coverage:
+        # 1) Invalid x=1635 with Step-1 correction -> fails INVALID_ACTION, must NOT lose correction on Step 2
+        # 2) Valid click on Step 2 -> must retain correction AND replay full PCM (is_speech=True)
+        # 3) Truncated array '[{"type":"click","x":10,"y":15}' -> must fail INVALID_ACTION (no click emitted)
+        # 4) Scroll 0.25 -> must fail INVALID_ACTION (never become -3)
+        # 5) Drag with out-of-range path[0].x=2345 -> must fail INVALID_ACTION (never strip path)
+        # 6..8) A -> B -> A user messages across valid turns -> must preserve chronological order A | B | A
+        scripted = [
+            {"transcript": "打开哔哩哔哩", "delta": '{"action":{"type":"click","x":1635,"y":50}}'},
+            {"transcript": "打开哔哩哔哩", "delta": '{"action":{"type":"click","x":500,"y":500}}'},
+            {"delta": '[{"type":"click","x":10,"y":15}'},
+            {"delta": '{"action":{"type":"scroll","amount":0.25}}'},
+            {"delta": '{"action":{"type":"drag","x":10,"y":20,"to_x":100,"to_y":200,"path":[[2345,20],[100,200]]}}'},
+            {"delta": '{"action":{"type":"open_app","text":"Mail"}}'},
+            {"delta": '{"action":{"type":"open_app","text":"Notes"}}'},
+            {"delta": '{"action":{"type":"open_app","text":"Mail"}}'},
+        ]
+        state: dict[str, Any] = {"updates": [], "appends": [], "commits": 0, "bad_ack_appends": 0, "bad_ack_commits": 0, "slow_commits": 0}
+
+        async def health(_req: web.Request) -> web.Response:
+            return web.json_response({"status": "ok"})
+
+        async def realtime_ws(req: web.Request) -> web.WebSocketResponse:
+            ws = web.WebSocketResponse()
+            await ws.prepare(req)
+            mode = req.query.get("mode", "scripted")
+            if mode == "bad_ack":
+                # Emit an unsolicited session.updated MISSING modalities, then reject after 0.15s.
+                await ws.send_json({"type": "session.updated", "session": {"id": "no-mods"}})
+                async for msg in ws:
+                    if msg.type != WSMsgType.TEXT:
+                        continue
+                    ev = json.loads(msg.data)
+                    tp = ev.get("type", "")
+                    if tp == "session.update":
+                        await asyncio.sleep(0.15)
+                        await ws.send_json(
+                            {"type": "error", "error": {"type": "invalid_request_error", "code": "rejected", "message": "denied"}}
+                        )
+                    elif tp == "input_audio_buffer.append":
+                        state["bad_ack_appends"] += 1
+                    elif tp == "input_audio_buffer.commit":
+                        state["bad_ack_commits"] += 1
+                return ws
+
+            if mode == "slow_ack":
+                # Delay positive session.updated past the 5.0s adapter turn deadline -> must NEVER commit.
+                async for msg in ws:
+                    if msg.type != WSMsgType.TEXT:
+                        continue
+                    ev = json.loads(msg.data)
+                    tp = ev.get("type", "")
+                    if tp == "session.update":
+                        await asyncio.sleep(5.4)
+                        if not ws.closed:
+                            await ws.send_json({"type": "session.updated", "session": {"id": "slow", "modalities": ["text"]}})
+                    elif tp == "input_audio_buffer.commit":
+                        state["slow_commits"] += 1
+                return ws
+
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                ev = json.loads(msg.data)
+                tp = ev.get("type", "")
+                if tp == "session.update":
+                    state["updates"].append(ev)
+                    await ws.send_json({"type": "session.updated", "session": {"id": "mock", "modalities": ["text"]}})
+                elif tp == "input_audio_buffer.append":
+                    state["appends"].append(ev)
+                elif tp == "input_audio_buffer.commit":
+                    idx = state["commits"]
+                    state["commits"] += 1
+                    item = scripted[min(idx, len(scripted) - 1)]
+                    if item.get("transcript"):
+                        await ws.send_json(
+                            {"type": "conversation.item.input_audio_transcription.completed", "transcript": item["transcript"]}
+                        )
+                    await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": item["delta"]})
+                    await ws.send_json({"type": "response.done"})
+            return ws
+
+        up_app = web.Application()
+        up_app.router.add_get("/health", health)
+        up_app.router.add_get("/v1/realtime", realtime_ws)
+
+        async with TestServer(up_app) as up:
+            # 1) Scripted GatewayServer checks (E4 + P0 #2)
+            reg = AdapterRegistry()
+            reg.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    backend="aura",
+                    duplex_mode="single",
+                    mute_messages=True,
+                )
+            )
+            gw_app = create_gateway_app(registry=reg)
+            async with TestServer(gw_app) as gw, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    await ws.send_json(
+                        {
+                            "type": "session.create",
+                            "request_id": "sc1",
+                            "mode": "realtime",
+                            "profile": "continuous",
+                            "task": "",
+                            "requirements": {"continuous": CONTINUOUS_EXTENSION, "vision": True, "audio": True},
+                        }
+                    )
+                    created = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    sid = created["session_id"]
+                    img = Image.new("RGB", (640, 360), color=(20, 30, 40))
+
+                    async def _run_turn(seq: int, step: int, tid: str, *, user_messages: list[str] | None = None) -> list[dict[str, Any]]:
+                        fmsg, _ = encode_frame_message(img, session_id=sid, frame_seq=seq, screen_size=(1280, 720))
+                        await ws.send_json(fmsg)
+                        req_msg: dict[str, Any] = {
+                            "type": "turn.request",
+                            "session_id": sid,
+                            "turn_id": tid,
+                            "obs_seq": seq,
+                            "step": step,
+                            "revision": 1,
+                        }
+                        if user_messages:
+                            req_msg["user_messages"] = user_messages
+                        await ws.send_json(req_msg)
+                        out: list[dict[str, Any]] = []
+                        while True:
+                            ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                            out.append(ev)
+                            if ev["type"] in ("turn.completed", "turn.failed"):
+                                return out
+
+                    f0, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(f0)
+                    await ws.send_json({"type": "media.begin", "session_id": sid, "request_id": "m1", "utterance": 1, "capture_ms": 100})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                    pcm_half_s = b"\x00\x10" * 8000
+                    await ws.send_json(
+                        {"type": "media.append", "session_id": sid, "utterance": 1, "offset": 0, "pcm": base64.b64encode(pcm_half_s).decode("ascii")}
+                    )
+                    await ws.send_json({"type": "media.end", "session_id": sid, "request_id": "m2", "utterance": 1, "offset": 8000})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+                    await ws.send_json({"type": "goal.set", "session_id": sid, "request_id": "g1", "revision": 1, "utterance": 1})
+                    assert (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["type"] == "media.ack"
+
+                    # Step 1: correction sent, upstream returns x=1635 -> INVALID_ACTION, ASR cache NOT populated
+                    evs1 = await _run_turn(2, 1, "t1", user_messages=["Open the second app instead."])
+                    assert evs1[-1]["type"] == "turn.failed" and evs1[-1]["error"]["code"] == INVALID_ACTION
+                    assert [e for e in evs1 if e["type"] == "action"] == []
+
+                    # Step 2 (same goal): MUST retain correction AND replay full PCM (is_speech=True)
+                    evs2 = await _run_turn(3, 2, "t2")
+                    assert evs2[-1]["type"] == "turn.completed"
+                    assert "Open the second app instead." in state["updates"][-1]["session"]["extra_body"]["aura_user_text"]
+                    assert state["appends"][-1]["is_speech"] is True
+
+                    # Steps 3..5: truncated array, scroll 0.25, invalid drag path -> ALL fail INVALID_ACTION with 0 actions
+                    for seq, step, tid in ((4, 3, "t3"), (5, 4, "t4"), (6, 5, "t5")):
+                        evs_bad = await _run_turn(seq, step, tid)
+                        assert evs_bad[-1]["type"] == "turn.failed", evs_bad
+                        assert evs_bad[-1]["error"]["code"] == INVALID_ACTION, evs_bad
+                        assert [e for e in evs_bad if e["type"] == "action"] == [], evs_bad
+
+                    # Steps 6..8: A -> B -> A preserves repeat order cleanly (capped at 4)
+                    for seq, step, tid, msg_txt in (
+                        (7, 6, "t6", "Open Mail."),
+                        (8, 7, "t7", "Open Notes."),
+                        (9, 8, "t8", "Open Mail."),
+                    ):
+                        evs_ok = await _run_turn(seq, step, tid, user_messages=[msg_txt])
+                        assert evs_ok[-1]["type"] == "turn.completed", evs_ok
+                    last_prompt = state["updates"][-1]["session"]["extra_body"]["aura_user_text"]
+                    assert "User messages: Open the second app instead. | Open Mail. | Open Notes. | Open Mail." in last_prompt
+
+            # 2) E5 bad-ack check: unsolicited session.updated missing modalities must NEVER admit append/commit
+            reg_bad = AdapterRegistry()
+            reg_bad.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    ws_url=f"ws://127.0.0.1:{up.port}/v1/realtime?duplex=1&model=AURA_2&mode=bad_ack",
+                    backend="aura",
+                    duplex_mode="single",
+                    mute_messages=True,
+                )
+            )
+            gw_bad_app = create_gateway_app(registry=reg_bad)
+            async with TestServer(gw_bad_app) as gw_b, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw_b.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    await ws.send_json({"type": "session.create", "request_id": "b1", "mode": "step", "profile": "auto", "task": "Test"})
+                    sid_b = (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["session_id"]
+                    fmsg, _ = encode_frame_message(Image.new("RGB", (320, 180)), session_id=sid_b, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg)
+                    await ws.send_json({"type": "turn.request", "session_id": sid_b, "turn_id": "tb", "obs_seq": 1, "step": 1})
+                    bevs = []
+                    while True:
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                        bevs.append(ev)
+                        if ev["type"] in ("turn.completed", "turn.failed"):
+                            break
+                    assert bevs[-1]["type"] == "turn.failed" and bevs[-1]["error"]["code"] == MODEL_UNAVAILABLE
+                    assert state["bad_ack_appends"] == 0 and state["bad_ack_commits"] == 0
+
+            # 3) E5 deadline check: delayed positive ack beyond 5.0s turn budget must NEVER send commit
+            reg_slow = AdapterRegistry()
+            reg_slow.register(
+                DuplexOmniAdapter(
+                    model="AURA_2",
+                    base_url=f"http://127.0.0.1:{up.port}/v1",
+                    ws_url=f"ws://127.0.0.1:{up.port}/v1/realtime?duplex=1&model=AURA_2&mode=slow_ack",
+                    backend="aura",
+                    duplex_mode="single",
+                    turn_timeout_s=5.0,
+                    mute_messages=True,
+                )
+            )
+            gw_slow_app = create_gateway_app(registry=reg_slow)
+            async with TestServer(gw_slow_app) as gw_s, aiohttp.ClientSession() as client:
+                async with client.ws_connect(
+                    f"http://127.0.0.1:{gw_s.port}/gateway/v1/ws",
+                    protocols=(GATEWAY_SUBPROTOCOL,),
+                ) as ws:
+                    await ws.send_json({"v": GATEWAY_PROTOCOL_VERSION, "type": "hello"})
+                    await asyncio.wait_for(ws.receive_json(), timeout=5.0)
+                    await ws.send_json({"type": "session.create", "request_id": "s1", "mode": "step", "profile": "auto", "task": "Test"})
+                    sid_s = (await asyncio.wait_for(ws.receive_json(), timeout=5.0))["session_id"]
+                    fmsg, _ = encode_frame_message(Image.new("RGB", (320, 180)), session_id=sid_s, frame_seq=1, screen_size=(1280, 720))
+                    await ws.send_json(fmsg)
+                    await ws.send_json({"type": "turn.request", "session_id": sid_s, "turn_id": "ts", "obs_seq": 1, "step": 1})
+                    sevs = []
+                    while True:
+                        ev = await asyncio.wait_for(ws.receive_json(), timeout=8.0)
+                        sevs.append(ev)
+                        if ev["type"] in ("turn.completed", "turn.failed"):
+                            break
+                    assert sevs[-1]["type"] == "turn.failed" and sevs[-1]["error"]["code"] == MODEL_UNAVAILABLE
+                    assert state["slow_commits"] == 0
 
     asyncio.run(_run())
