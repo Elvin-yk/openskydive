@@ -251,6 +251,44 @@ def clean_duplex_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _has_complete_json_object(raw_text: str) -> bool:
+    """Return True once the outermost JSON object in ``raw_text`` is balanced and valid."""
+    cleaned = clean_duplex_text(raw_text)
+    start = cleaned.find("{")
+    if start < 0:
+        return False
+    depth = 0
+    in_str = False
+    escaped = False
+    end = -1
+    for idx in range(start, len(cleaned)):
+        ch = cleaned[idx]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end = idx
+                break
+    if end < 0:
+        return False
+    try:
+        obj = json.loads(cleaned[start : end + 1])
+    except ValueError:
+        return False
+    return isinstance(obj, dict) and bool(obj)
+
+
 def extract_aura_boxes(text: str) -> list[tuple[int, int, int, int]]:
     """Extract normalized 0..1000 bounding boxes emitted by AURA_2."""
     boxes: list[tuple[int, int, int, int]] = []
@@ -398,11 +436,17 @@ class _DuplexOmniSession(AdapterSession):
                 pass
 
     async def _ensure_ws(self, instructions: str) -> aiohttp.ClientWebSocketResponse:
-        """Open (or reuse) a persistent ``/v1/realtime?duplex=1`` WebSocket session."""
+        """Open (or reuse) a persistent ``/v1/realtime?duplex=1`` WebSocket session.
+
+        vLLM-Omni forbids changing ``instructions`` on an already-initialized duplex context
+        (``instructions_update_unsupported``), so when AURA_2 needs updated per-turn instructions
+        we cleanly open a fresh loopback WebSocket instead of sending a second ``session.update``.
+        """
         if self._ws is not None and not self._ws.closed:
             if self.backend == "aura" and instructions != self._ws_instructions:
-                await self._send_session_update(self._ws, instructions)
-            return self._ws
+                await self._close_ws()
+            else:
+                return self._ws
 
         http = await self._ensure_http()
         ws = await http.ws_connect(
@@ -415,16 +459,22 @@ class _DuplexOmniSession(AdapterSession):
         return ws
 
     async def _send_session_update(self, ws: aiohttp.ClientWebSocketResponse, instructions: str) -> None:
-        session_cfg: dict[str, Any] = {
-            "modalities": ["text"],
-            "instructions": instructions,
-            "extra_body": {"auto_response": True},
-        }
         if self.backend == "aura":
-            session_cfg["extra_body"] = {
-                "auto_response": True,
-                "aura_system_prompt": instructions,
-                "disable_tts": True,
+            session_cfg: dict[str, Any] = {
+                "modalities": ["text"],
+                "instructions": instructions,
+                "extra_body": {
+                    "auto_response": True,
+                    "aura_system_prompt": instructions,
+                    "disable_tts": True,
+                },
+            }
+        else:
+            # MiniCPM-o 4.5 vLLM-Omni duplex rejects changing ``instructions`` after
+            # WebSocket session creation (``instructions_update_unsupported``).
+            session_cfg = {
+                "modalities": ["text"],
+                "extra_body": {"auto_response": True},
             }
         await ws.send_json({"type": "session.update", "session": session_cfg})
         deadline = time.monotonic() + 15.0
@@ -723,6 +773,7 @@ class _DuplexOmniSession(AdapterSession):
                 texts: list[str] = []
                 asr_text = ""
                 silent = False
+                early_stopped = False
                 deadline = time.monotonic() + self._turn_timeout_s
                 while time.monotonic() < deadline:
                     if req.turn_id in self._cancelled_turns:
@@ -749,21 +800,45 @@ class _DuplexOmniSession(AdapterSession):
                         delta = ev.get("delta", "")
                         if delta:
                             texts.append(delta)
+                            if "}" in delta and _has_complete_json_object("".join(texts)):
+                                early_stopped = True
+                                break
+                    elif tp in (
+                        "response.output_text.done",
+                        "response.text.done",
+                        "response.audio_transcript.done",
+                        "response.output_audio_transcript.done",
+                        "response.output_audio.delta",
+                        "response.audio.delta",
+                        "response.content_part.added",
+                    ) and texts:
+                        # AURA_2 finishes streaming transcript text (~0.4s) before generating
+                        # multi-second TTS audio; return immediately once text is complete.
+                        early_stopped = True
+                        break
                     elif tp in ("response.done", "response.completed"):
                         break
                     elif tp == "error":
                         await self._close_ws()
                         raise RuntimeError(f"AURA_2 duplex error: {ev.get('error')}")
+                if early_stopped:
+                    await self._close_ws()
                 return "".join(texts).strip(), asr_text, silent
 
-        text, asr_text, silent = await _commit_once(system_prompt, pcm16)
+        initial_prompt = system_prompt
+        if retry_if_silent:
+            initial_prompt = (
+                system_prompt
+                + "\nCRITICAL: An active user command is waiting right now. NEVER output <|silent|>. "
+                "Output <|respond|> followed immediately by ONE valid JSON action object."
+            )
+        text, asr_text, silent = await _commit_once(initial_prompt, pcm16)
         if not text and silent and retry_if_silent:
-            # On an explicit active user turn, retry once on a fresh session reminding AURA_2 to respond.
+            # Safety fallback if AURA_2 still chooses silence on an active user turn.
             await self._close_ws()
             forced = (
-                system_prompt
-                + "\nCRITICAL: An active user task is waiting right now. Do NOT output <|silent|>. "
-                "Output <|respond|> followed immediately by the valid JSON action object."
+                initial_prompt
+                + "\nREMINDER: You MUST reply right now with <|respond|> and ONE valid JSON action object."
             )
             text, asr2, _ = await _commit_once(forced, pcm16)
             if asr2 and not asr_text:

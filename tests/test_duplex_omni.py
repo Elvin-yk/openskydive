@@ -107,13 +107,31 @@ def _make_fake_upstream(
         await ws.prepare(req)
         model_name = req.query.get("model", "")
         is_aura = "aura" in model_name.lower()
+        updates_on_conn = 0
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue
             ev = json.loads(msg.data)
             tp = ev.get("type", "")
             if tp == "session.update":
+                updates_on_conn += 1
                 state["ws_updates"].append(ev)
+                sess = ev.get("session") or {}
+                # Enforce real vLLM-Omni constraints:
+                # 1) MiniCPM-o duplex rejects ``instructions`` in session.update.
+                # 2) AURA_2 rejects changing instructions on an already-initialized WS.
+                if (not is_aura and sess.get("instructions")) or (is_aura and updates_on_conn > 1):
+                    await ws.send_json(
+                        {
+                            "type": "error",
+                            "error": {
+                                "type": "invalid_request_error",
+                                "code": "instructions_update_unsupported",
+                                "message": "instructions cannot be changed after the session is created",
+                            },
+                        }
+                    )
+                    continue
                 await ws.send_json({"type": "session.updated", "session": {"id": "mock-duplex"}})
             elif tp == "input_audio_buffer.append":
                 state["ws_appends"].append(ev)
@@ -378,6 +396,19 @@ def test_mode_a_single_minicpm_and_aura_via_gateway_ws():
                             break
                     assert [e["action"] for e in evs if e["type"] == "action"] == [{"type": "click", "x": 841, "y": 185}]
                     assert state["ws_commits"] == 2  # initial silent + forced retry
+
+                    # Step 2 on the same AURA_2 gateway session must reconnect cleanly instead of
+                    # issuing a rejected second session.update on the initialized duplex WS.
+                    fmsg2, _ = encode_frame_message(img, session_id=sida, frame_seq=2, screen_size=(1280, 720))
+                    await ws.send_json(fmsg2)
+                    await ws.send_json({"type": "turn.request", "session_id": sida, "turn_id": "ta2", "obs_seq": 2, "step": 2})
+                    evs2 = []
+                    while True:
+                        ev = await ws.receive_json()
+                        evs2.append(ev)
+                        if ev["type"] == "turn.completed":
+                            break
+                    assert [e["action"] for e in evs2 if e["type"] == "action"] == [{"type": "click", "x": 841, "y": 185}]
 
     asyncio.run(_run())
 
