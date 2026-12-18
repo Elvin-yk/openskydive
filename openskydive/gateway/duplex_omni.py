@@ -378,6 +378,7 @@ class _DuplexOmniSession(AdapterSession):
         executor_adapter: DeepSeekRealtimeSimAdapter | None = None,
         foreground_timeout_s: float = 1.2,
         turn_timeout_s: float = 25.0,
+        mute_messages: bool = False,
     ) -> None:
         self.cfg = cfg
         self.backend = backend
@@ -391,6 +392,7 @@ class _DuplexOmniSession(AdapterSession):
         self._executor_session: AdapterSession | None = None
         self._foreground_timeout_s = max(0.3, float(foreground_timeout_s))
         self._turn_timeout_s = max(5.0, float(turn_timeout_s))
+        self._mute_messages = bool(mute_messages)
 
         self._http: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -831,7 +833,19 @@ class _DuplexOmniSession(AdapterSession):
                             if req.turn_id in self._cancelled_turns:
                                 await self._close_ws(cancel_response=True)
                                 raise asyncio.CancelledError()
-                            msg = await asyncio.wait_for(ws.receive(), timeout=max(0.5, deadline - time.monotonic()))
+                            rem = max(0.1, deadline - time.monotonic())
+                            # When VLLM_AURA_SENTENCE_TTS=0, Stage-2/3 TTS never emits audio or
+                            # response.done for silent/non-JSON turns; cap idle wait cleanly.
+                            wait_s = min(0.6 if texts else 6.0, rem)
+                            try:
+                                msg = await asyncio.wait_for(ws.receive(), timeout=wait_s)
+                            except asyncio.TimeoutError:
+                                if texts:
+                                    early_stopped = True
+                                    break
+                                silent = True
+                                early_stopped = True
+                                break
                             if msg.type != aiohttp.WSMsgType.TEXT:
                                 if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                                     await self._close_ws()
@@ -843,6 +857,8 @@ class _DuplexOmniSession(AdapterSession):
                                 asr_text = str(ev.get("transcript") or "").strip()
                             elif tp in ("response.listen", "response.model_listen"):
                                 silent = True
+                                early_stopped = True
+                                break
                             elif tp in (
                                 "response.output_text.delta",
                                 "response.text.delta",
@@ -991,6 +1007,12 @@ class _DuplexOmniSession(AdapterSession):
 
             # ----------------- Mode A: Single full-duplex Omni model -----------------
             sys_prompt = DUPLEX_SINGLE_SYSTEM_PROMPT
+            if self._mute_messages:
+                sys_prompt += (
+                    "\n\nSILENT CUA MODE (TTS disabled): Omit the 'message' and 'thought' fields. "
+                    "Output ONLY ONE compact JSON object with the action, e.g. "
+                    "{\"action\":{\"type\":\"click\",\"x\":500,\"y\":500}}."
+                )
             if self.cfg.instructions.strip():
                 sys_prompt += f"\n\nCustom instructions:\n{self.cfg.instructions.strip()}"
             user_text = self._build_turn_prompt(req)
@@ -1072,10 +1094,11 @@ class _DuplexOmniSession(AdapterSession):
                         err_detail,
                     )
                     thought = f"[{self.backend}/single {dt_ms:.0f}ms] recoverable hiccup ({err_detail}); retrying on next frame"
-                    msg = "这一帧没识别稳，马上看下一帧重试。"
+                    msg = "" if self._mute_messages else "这一帧没识别稳，马上看下一帧重试。"
                     noop_action = validate_norm1000_action({"type": "noop"})
                     yield AdapterEvent("thought", {"text": thought})
-                    yield AdapterEvent("message", {"text": msg})
+                    if msg:
+                        yield AdapterEvent("message", {"text": msg})
                     yield AdapterEvent("action", {"action": noop_action, "thought": thought, "message": msg})
                     yield AdapterEvent("turn_completed", {"finish_reason": "noop", "action_count": 1})
                     return
@@ -1100,12 +1123,13 @@ class _DuplexOmniSession(AdapterSession):
                 if asr_text:
                     prefix += f" ASR={asr_text!r}"
                 full_thought = f"{prefix} {thought}".strip()
+                spoken = "" if self._mute_messages else message
                 yield AdapterEvent("thought", {"text": full_thought})
-                if message:
-                    yield AdapterEvent("message", {"text": message})
+                if spoken:
+                    yield AdapterEvent("message", {"text": spoken})
                 yield AdapterEvent(
                     "action",
-                    {"action": norm_action, "thought": full_thought, "message": message},
+                    {"action": norm_action, "thought": full_thought, "message": spoken},
                 )
                 action_count += 1
                 atype = norm_action["type"]
@@ -1136,10 +1160,11 @@ class _DuplexOmniSession(AdapterSession):
                     exc,
                 )
                 thought = f"[{self.backend}/{self.duplex_mode} {dt_ms:.0f}ms] transient error ({type(exc).__name__}: {exc}); retrying next frame"
-                msg = "模型刚才短暂繁忙，马上重新看屏幕继续。"
+                msg = "" if self._mute_messages else "模型刚才短暂繁忙，马上重新看屏幕继续。"
                 noop_action = validate_norm1000_action({"type": "noop"})
                 yield AdapterEvent("thought", {"text": thought})
-                yield AdapterEvent("message", {"text": msg})
+                if msg:
+                    yield AdapterEvent("message", {"text": msg})
                 yield AdapterEvent("action", {"action": noop_action, "thought": thought, "message": msg})
                 yield AdapterEvent("turn_completed", {"finish_reason": "noop", "action_count": 1})
                 return
@@ -1227,7 +1252,7 @@ class _DuplexOmniSession(AdapterSession):
 
         total_ms = (time.perf_counter() - t0) * 1000.0
         tag = f"[{self.backend}+executor/dual fg={fg_ms:.0f}ms total={total_ms:.0f}ms]"
-        if fg_commentary:
+        if fg_commentary and not self._mute_messages:
             yield AdapterEvent("message", {"text": fg_commentary})
             emitted_message = True
 
@@ -1236,12 +1261,14 @@ class _DuplexOmniSession(AdapterSession):
                 text = f"{tag} {ev.data.get('text', '')}".strip()
                 yield AdapterEvent("thought", {"text": text})
             elif ev.kind == "message":
-                if not emitted_message and ev.data.get("text"):
+                if not self._mute_messages and not emitted_message and ev.data.get("text"):
                     yield ev
                     emitted_message = True
             elif ev.kind == "action":
                 data = dict(ev.data)
-                if fg_commentary and not data.get("message"):
+                if self._mute_messages:
+                    data["message"] = ""
+                elif fg_commentary and not data.get("message"):
                     data["message"] = fg_commentary
                 data["thought"] = f"{tag} {data.get('thought', '')}".strip()
                 yield AdapterEvent("action", data)
@@ -1288,6 +1315,7 @@ class DuplexOmniAdapter(InferenceAdapter):
         max_fps: int = 4,
         foreground_timeout_s: float = 1.2,
         turn_timeout_s: float = 25.0,
+        mute_messages: bool = False,
         priority: int = 12,
     ) -> None:
         norm_mode = (duplex_mode or "single").strip().lower()
@@ -1302,6 +1330,7 @@ class DuplexOmniAdapter(InferenceAdapter):
         self._api_key = (api_key or "").strip()
         self._foreground_timeout_s = float(foreground_timeout_s)
         self._turn_timeout_s = float(turn_timeout_s)
+        self._mute_messages = bool(mute_messages)
 
         self._executor_adapter: DeepSeekRealtimeSimAdapter | None = None
         if self.duplex_mode == "dual":
@@ -1385,4 +1414,5 @@ class DuplexOmniAdapter(InferenceAdapter):
             executor_adapter=self._executor_adapter,
             foreground_timeout_s=self._foreground_timeout_s,
             turn_timeout_s=self._turn_timeout_s,
+            mute_messages=self._mute_messages,
         )

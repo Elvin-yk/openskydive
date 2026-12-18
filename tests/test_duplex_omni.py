@@ -528,6 +528,7 @@ def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
                     base_url=f"http://127.0.0.1:{up.port}/v1",
                     backend="aura",
                     duplex_mode="single",
+                    mute_messages=True,
                 )
             )
             gw_app = create_gateway_app(registry=reg)
@@ -545,7 +546,7 @@ def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
                     sid = created["session_id"]
                     img = Image.new("RGB", (640, 360), color=(20, 30, 40))
 
-                    # Turn 1: hits limit=8 twice (auto-recovers!), then bad coords twice -> safe noop (NO turn.failed!)
+                    # Turn 1: hits limit=8 twice (auto-recovers!), then bad coords twice -> safe noop (NO turn.failed, silent!)
                     fmsg1, _ = encode_frame_message(img, session_id=sid, frame_seq=1, screen_size=(1280, 720))
                     await ws.send_json(fmsg1)
                     await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "tr1", "obs_seq": 1, "step": 1})
@@ -557,9 +558,10 @@ def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
                             break
                     assert evs1[-1]["type"] == "turn.completed"
                     assert [e["action"] for e in evs1 if e["type"] == "action"] == [{"type": "noop"}]
+                    assert [e for e in evs1 if e["type"] == "message"] == []
                     assert state["updates"] >= 4  # 2 capacity_exhausted retries + initial + self-repair
 
-                    # Turn 2: new user demand arrives -> error counter resets and succeeds cleanly!
+                    # Turn 2: new user demand arrives -> error counter resets and succeeds silently!
                     await ws.send_json({"type": "user.message", "session_id": sid, "text": "点击确认按钮"})
                     fmsg2, _ = encode_frame_message(img, session_id=sid, frame_seq=2, screen_size=(1280, 720))
                     await ws.send_json(fmsg2)
@@ -572,5 +574,6 @@ def test_aura_recovers_from_capacity_exhausted_and_bad_turn_without_crashing():
                             break
                     assert evs2[-1]["type"] == "turn.completed"
                     assert [e["action"] for e in evs2 if e["type"] == "action"] == [{"type": "click", "x": 500, "y": 500}]
+                    assert [e for e in evs2 if e["type"] == "message"] == []
 
     asyncio.run(_run())

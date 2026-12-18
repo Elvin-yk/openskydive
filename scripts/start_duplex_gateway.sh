@@ -45,6 +45,12 @@ COMMON_STT_ARGS=(
   --stt-device "$STT_DEVICE"
   --preload
 )
+DUPLEX_EXTRA_ARGS=()
+case "${OPENSKYDIVE_DUPLEX_MUTE_MESSAGES:-0}" in
+  1|true|TRUE|yes|YES|on|ON)
+    DUPLEX_EXTRA_ARGS+=(--duplex-mute-messages)
+    ;;
+esac
 
 case "$PRESET" in
   single-minicpm)
@@ -54,6 +60,7 @@ case "$PRESET" in
       --duplex-backend minicpm \
       --model MiniCPM-o-4_5 \
       --base-url "$MINICPM_URL" \
+      "${DUPLEX_EXTRA_ARGS[@]}" \
       "${COMMON_STT_ARGS[@]}"
     ;;
   single-aura)
@@ -63,6 +70,7 @@ case "$PRESET" in
       --duplex-backend aura \
       --model AURA_2 \
       --base-url "$AURA_URL" \
+      "${DUPLEX_EXTRA_ARGS[@]}" \
       "${COMMON_STT_ARGS[@]}"
     ;;
   dual-minicpm)
@@ -74,6 +82,7 @@ case "$PRESET" in
       --base-url "$MINICPM_URL" \
       --executor-base-url "$EXECUTOR_URL" \
       --executor-model "$EXECUTOR_MODEL" \
+      "${DUPLEX_EXTRA_ARGS[@]}" \
       "${COMMON_STT_ARGS[@]}"
     ;;
   dual-aura)
@@ -85,6 +94,7 @@ case "$PRESET" in
       --base-url "$AURA_URL" \
       --executor-base-url "$EXECUTOR_URL" \
       --executor-model "$EXECUTOR_MODEL" \
+      "${DUPLEX_EXTRA_ARGS[@]}" \
       "${COMMON_STT_ARGS[@]}"
     ;;
   deepseek)

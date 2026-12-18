@@ -517,6 +517,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         os.environ["OPENSKYDIVE_DUPLEX_EXECUTOR_MODEL"] = args.executor_model.strip()
     if getattr(args, "executor_api_key", None):
         os.environ["OPENSKYDIVE_DUPLEX_EXECUTOR_API_KEY"] = args.executor_api_key.strip()
+    if getattr(args, "duplex_mute_messages", False):
+        os.environ["OPENSKYDIVE_DUPLEX_MUTE_MESSAGES"] = "1"
 
     try:
         registry = AdapterRegistry() if speech_only else build_default_registry(settings, sglang_format=sglang_format)
@@ -808,6 +810,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--executor-api-key",
         default=None,
         help="Optional API key for --executor-base-url (defaults to 'local' for private hosts)",
+    )
+    gw.add_argument(
+        "--duplex-mute-messages",
+        action="store_true",
+        help="Suppress spoken gateway message events in --provider duplex-omni for silent CUA operation",
     )
     gw.add_argument(
         "--stt-backend",

@@ -702,6 +702,8 @@ def build_default_registry(
         exec_model = (os.environ.get("OPENSKYDIVE_DUPLEX_EXECUTOR_MODEL") or "").strip()
         exec_key = (os.environ.get("OPENSKYDIVE_DUPLEX_EXECUTOR_API_KEY") or "").strip()
         fg_timeout = float(os.environ.get("OPENSKYDIVE_DUPLEX_FG_TIMEOUT_S", "1.2") or "1.2")
+        mute_raw = (os.environ.get("OPENSKYDIVE_DUPLEX_MUTE_MESSAGES") or "").strip().lower()
+        mute_messages = mute_raw in {"1", "true", "yes", "on"}
 
         registry.register(
             DuplexOmniAdapter(
@@ -716,6 +718,7 @@ def build_default_registry(
                 executor_api_key=exec_key,
                 max_fps=max(1, min(10, int(settings.fps or 4))),
                 foreground_timeout_s=fg_timeout,
+                mute_messages=mute_messages,
                 priority=12,
             )
         )
