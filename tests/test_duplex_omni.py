@@ -1632,7 +1632,10 @@ def test_aura_rejects_null_response_and_malformed_text_deltas_without_caching():
                             await ws.send_json({"type": "response.output_text.delta", "delta": click_delta})
                             await ws.send_json(payload)
                     else:
-                        await ws.send_json({"type": "response.output_text.delta", "delta": click_delta})
+                        await ws.send_json({"type": "response.output_audio_transcript.delta", "delta": click_delta})
+                        # Mirror real vllm-omni muted text-only sequence (zero audio deltas, trailing audio.done marker).
+                        await ws.send_json({"type": "response.output_audio.done"})
+                        await ws.send_json({"type": "response.output_audio_transcript.done", "transcript": click_delta})
                         await ws.send_json({"type": "response.done", "response": {"status": "completed"}})
             return ws
 

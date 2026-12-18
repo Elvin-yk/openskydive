@@ -1065,12 +1065,7 @@ class _DuplexOmniSession(AdapterSession):
                                 raise RuntimeError(f"AURA_2 duplex emitted malformed text delta on {tp!r}")
                             if ev["delta"]:
                                 texts.append(ev["delta"])
-                        elif tp in (
-                            "response.output_audio.delta",
-                            "response.audio.delta",
-                            "response.output_audio.done",
-                            "response.audio.done",
-                        ):
+                        elif tp in ("response.output_audio.delta", "response.audio.delta"):
                             raise RuntimeError("AURA_2 duplex emitted unexpected audio on text-only session")
                         elif tp in ("response.done", "response.completed"):
                             bad_status = _unsuccessful_response_status(ev)
