@@ -1,7 +1,7 @@
 """Opt-in local trajectory recorder for dataset feedback (off by default).
 
 When explicitly enabled by the user, writes each executed step as canonical
-``openskydive.actions.v2`` (norm1000) records alongside the captured JPEG frame
+``openskydive.actions.v3`` (norm1000) records alongside the captured JPEG frame
 under ``~/.openskydive/recordings/<session_id>/``.
 """
 
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import default_home
-from ..protocol import ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE
+from ..protocol import ACTIONS_V3_SCHEMA_VERSION as ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 

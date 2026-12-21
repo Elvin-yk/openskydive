@@ -97,9 +97,19 @@ def _rm_commands(text: str) -> list[tuple[bool, bool, list[str]]]:
 
 KEY_RISK = re.compile(r"^(alt\+f4|(?:ctrl|control)\+alt\+(?:delete|del)|win\+l|cmd\+q|super\+l|win\+r)$", re.I)
 
-NEVER_ASK = {"move", "scroll", "wait", "annotate", "done", "ask", "noop"}
-POINTER_ACTIONS = {"click", "double_click", "right_click", "drag"}
-GUIDE_BLOCKED_INPUTS = {"click", "double_click", "right_click", "move", "drag", "type", "key", "scroll", "open_app"}
+NEVER_ASK = {
+    "move", "scroll", "wait", "annotate", "ink", "ink_move", "ink_down", "ink_up",
+    "stroke", "hold", "append", "fill", "canvas", "canvas_list", "clear", "release",
+    "inspect", "review", "confirm", "confirm_cancel", "stop", "hangup",
+    "task_activate", "task_dismiss", "task_finish", "done", "ask", "noop",
+}
+POINTER_ACTIONS = {
+    "click", "double_click", "right_click", "middle_click", "mouse_down", "drag",
+}
+GUIDE_BLOCKED_INPUTS = {
+    "click", "double_click", "right_click", "middle_click", "mouse_down", "mouse_up",
+    "key_down", "key_up", "move", "drag", "type", "key", "scroll", "open_app",
+}
 
 
 def downgrade_for_guide(action: Action, *, screen_size: tuple[int, int] = (1280, 800)) -> Action:
@@ -123,7 +133,7 @@ def downgrade_for_guide(action: Action, *, screen_size: tuple[int, int] = (1280,
             to_y=action.to_y,
             text=action.label or action.describe(),
         )
-    if action.x is not None and action.y is not None and t in {"click", "double_click", "right_click", "move"}:
+    if action.x is not None and action.y is not None and t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "move"}:
         return Action(
             type="annotate",
             shape="circle",
@@ -212,7 +222,7 @@ class SafetyPolicy:
 
         if (
             active_window
-            and t in {"click", "double_click", "right_click", "drag", "type", "key"}
+            and t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "drag", "type", "key", "key_down"}
             and SENSITIVE_APP_PATTERN.search(active_window)
             and self.policy != "permissive"
         ):
@@ -264,7 +274,7 @@ class SafetyPolicy:
                 return Verdict("confirm", "strict", "Strict policy: every typed action needs confirmation.")
             return Verdict("allow")
 
-        if t == "key":
+        if t in {"key", "key_down"}:
             combo = (action.keys or "").replace(" ", "").lower()
             if KEY_RISK.match(combo):
                 if self.policy == "permissive":
@@ -273,6 +283,9 @@ class SafetyPolicy:
             if self.policy == "strict":
                 return Verdict("confirm", "strict", "Strict policy: every key press needs confirmation.")
             return Verdict("allow")
+
+        if t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "drag"} and self.policy == "strict":
+            return Verdict("confirm", "strict", "Strict policy: every desktop input needs confirmation.")
 
         return Verdict("allow")
 

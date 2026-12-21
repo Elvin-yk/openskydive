@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from .. import __version__
-from .actions_v2 import ACTIONS_SCHEMA_VERSION, CANONICAL_ACTION_TYPES, COORDINATE_SPACE
+from .actions_v3 import ACTIONS_SCHEMA_VERSION, CANONICAL_ACTION_TYPES, COORDINATE_SPACE
 from .vision_v1 import (
     AUDIO_CHANNELS,
     AUDIO_CODEC_PCM16,
@@ -42,7 +42,10 @@ def build_hello(
     plat = client_platform or platform.system().lower() or "unknown"
     caps: dict[str, Any] = {
         "coordinate_space": COORDINATE_SPACE,
+        "action_schema": ACTIONS_SCHEMA_VERSION,
         "actions": list(CANONICAL_ACTION_TYPES),
+        "max_actions": 3,
+        "confidence": True,
         "video": {"formats": ["image/jpeg", "image/webp"], "max_width": max_width},
     }
     if audio:
@@ -87,6 +90,9 @@ def build_welcome(
         "capabilities": {
             "coordinate_space": COORDINATE_SPACE,
             "action_schema": ACTIONS_SCHEMA_VERSION,
+            "actions": list(CANONICAL_ACTION_TYPES),
+            "max_actions": 3,
+            "confidence": True,
             "modes": modes or ["step", "realtime"],
             "temporal_frames": temporal_frames,
             "streaming_actions": streaming_actions,

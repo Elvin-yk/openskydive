@@ -12,7 +12,7 @@ from contextlib import suppress
 from typing import Any, AsyncIterator, Generic, Protocol, TypeVar
 
 from ..protocol import (
-    MODEL_UNAVAILABLE, STALE_OBSERVATION, FramePacket, ProtocolError, norm1000_to_pixel, validate_norm1000_action,
+    MODEL_UNAVAILABLE, STALE_OBSERVATION, FramePacket, ProtocolError, norm1000_to_pixel, validate_v3_action,
 )
 from .adapters import AdapterEvent, AdapterSession, SessionConfig, TurnRequest
 from .qwen_policy import Decision
@@ -156,7 +156,7 @@ class VisualSession(AdapterSession, Generic[Block]):
             result = await self.decide(block, req)
             if self._turn != req.turn_id or self._closed:
                 return
-            action = validate_norm1000_action(result.action)
+            action = validate_v3_action(result.action)
             if self._latest and self._latest[1].frame_seq > req.obs_seq:
                 key, recent = self._latest
                 different_size = (recent.screen_width, recent.screen_height) != (

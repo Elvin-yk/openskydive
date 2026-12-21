@@ -259,7 +259,7 @@ class TaskScope:
     def conflicts_with_selection(self, action: Action, point: str | None = None) -> bool:
         if not self.selection_only:
             return False
-        if action.type == "key":
+        if action.type in {"key", "key_down"}:
             keys = (action.keys or "").replace(" ", "").lower()
             return bool(KEY_RISK.match(keys) or set(keys.split("+")) & {"backspace", "delete", "del"}
                         or keys in {"ctrl+x", "cmd+x", "ctrl+v", "cmd+v"})

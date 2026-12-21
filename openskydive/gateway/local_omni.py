@@ -50,7 +50,8 @@ from typing import Any, AsyncIterator, Callable
 from PIL import Image
 
 from ..actions import ActionError, ParsedPlan, parse_plans
-from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
+from ..compact import SYSTEM_PROMPT_COMPACT
+from ..compact_v2 import parse_compact_commands_v2 as parse_compact_commands
 from ..control_hints import control_context
 from ..omni_export import COMPACT_V2_ADAPTER, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, export_metadata
 from ..omni_images import configure_image_pixels
@@ -61,7 +62,7 @@ from ..protocol import (
     TERMINAL_ACTION_TYPES,
     FramePacket,
     ProtocolError,
-    action_pixel_to_norm1000,
+    action_pixel_to_v3,
 )
 from .adapters import (
     AdapterCapabilities,
@@ -1413,7 +1414,7 @@ class _LocalOmniSession(AdapterSession):
                         continue
                     for a in acts:
                         try:
-                            norm_action = action_pixel_to_norm1000(a, frame_w, frame_h)
+                            norm_action = action_pixel_to_v3(a, frame_w, frame_h)
                         except ProtocolError:
                             yield _invalid_reply()
                             return
@@ -1479,7 +1480,7 @@ class _LocalOmniSession(AdapterSession):
 
             for plan in plans:
                 try:
-                    norm_action = action_pixel_to_norm1000(plan.action, frame_w, frame_h)
+                    norm_action = action_pixel_to_v3(plan.action, frame_w, frame_h)
                 except ProtocolError:
                     yield _invalid_reply()
                     return

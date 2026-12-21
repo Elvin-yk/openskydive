@@ -44,7 +44,7 @@ from ..protocol import (
     ProtocolError,
     canonicalize_key_chord,
     pixel_to_norm1000,
-    validate_norm1000_action,
+    validate_v3_action,
 )
 from .adapters import (
     AdapterCapabilities,
@@ -285,7 +285,7 @@ def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
     if raw_type == "annotate" and cleaned.get("ttl_ms") is not None:
         cleaned["ttl_ms"] = _strict_int_no_clamp(cleaned["ttl_ms"], "ttl_ms")
 
-    return validate_norm1000_action(cleaned)
+    return validate_v3_action(cleaned)
 
 
 def _extract_norm_plans(obj_text: str) -> list[tuple[str, str, dict[str, Any]]]:

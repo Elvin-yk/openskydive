@@ -21,6 +21,7 @@ from PIL import Image
 
 from .base import ActionResult, Runtime
 from ..actions import Action
+from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 
 
 def origin(url: str) -> tuple[str, str, int]:
@@ -114,9 +115,19 @@ class BrowserRuntime(Runtime):
     """A temporary page, confined to the explicitly selected web origin."""
 
     mode = "browser"
+    SUPPORTED_ACTIONS = frozenset({
+        "click", "double_click", "right_click", "middle_click", "move", "drag",
+        "mouse_down", "mouse_up", "release", "scroll", "type", "key", "key_down",
+        "key_up", "wait", "inspect", "review", "confirm", "confirm_cancel", "stop",
+        "hangup", "task_activate", "task_dismiss", "task_finish", "ask", "done", "noop",
+    })
 
     def __init__(self, url: str, size: tuple[int, int] = (1280, 800)) -> None:
         self._origin = origin(url)
+        self._cursor = (0, 0)
+        self._held_mouse: list[str] = []
+        self._held_keys: list[str] = []
+        self._task_states: dict[int, dict[str, Any]] = {}
         self._url = url
         self._size = viewport(f"{size[0]}x{size[1]}")
         self.frames = LatestFrame()
@@ -260,45 +271,202 @@ class BrowserRuntime(Runtime):
             raise ValueError("Point outside browser viewport")
         return x, y
 
+    async def _move_pointer(self, x: int, y: int, *, button: str = "left", speed: float | None = None) -> None:
+        page = self._page
+        start = self._cursor
+        self._cursor = (x, y)
+        if speed:
+            dist = ((x - start[0]) ** 2 + (y - start[1]) ** 2) ** 0.5
+            duration = min(1.0, max(0.01, dist / float(max(1.0, speed))))
+            steps = max(2, min(30, int(duration / 0.015)))
+            await page.mouse.move(x, y, steps=steps)
+            await asyncio.sleep(duration)
+        else:
+            await page.mouse.move(x, y)
+
+    async def _control_action(self, action: Action) -> ActionResult | None:
+        t = action.type
+        if t == "inspect":
+            return ActionResult(True, "Fresh inspection requested.")
+        if t in {"confirm", "review"}:
+            return ActionResult(False, f"{t} requires client-side approval; it cannot approve itself.",
+                                code="confirmation_required")
+        if t == "confirm_cancel":
+            return ActionResult(True, "Cancelled any pending confirmation.")
+        if t in {"stop", "hangup"}:
+            await self._release_holds()
+            return ActionResult(True, f"{t} requested.")
+        if t in {"task_activate", "task_dismiss", "task_finish"}:
+            tid = int(action.task_id or 0)
+            if tid <= 0:
+                return ActionResult(False, "task_id must be positive.", code="invalid_action")
+            if t == "task_activate":
+                self._task_states.setdefault(tid, {})["state"] = "active"
+            elif t == "task_dismiss":
+                self._task_states[tid] = {"state": "dismissed"}
+            else:
+                self._task_states.setdefault(tid, {})["state"] = "finished"
+                if action.text is not None:
+                    self._task_states[tid]["summary"] = action.text
+            return ActionResult(True, f"{t.replace('_', ' ')} {tid}.")
+        if t == "release":
+            await self._release_holds()
+            return ActionResult(True, "Released held inputs.")
+        return None
+
+    async def _release_holds(self) -> None:
+        page = self._page
+        if page is None:
+            return
+        for button in reversed(self._held_mouse):
+            with contextlib.suppress(Exception):
+                await page.mouse.up(button=button)
+        self._held_mouse.clear()
+        for key in reversed(self._held_keys):
+            with contextlib.suppress(Exception):
+                await page.keyboard.up(key)
+        self._held_keys.clear()
+
     async def execute(self, action: Action, *, cursor_speed: int = 0, annotate_ttl_ms: int = 4000) -> ActionResult:
         self._check()
         page = self._page
         t = action.type
         started = time.perf_counter()
         try:
+            if t == "wait":
+                if action.until_monotonic is not None:
+                    remaining = float(action.until_monotonic) - time.monotonic()
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
+                    return ActionResult(True, f"Waited until monotonic {action.until_monotonic:.3f}.")
+                await asyncio.sleep(max(0, int(action.duration_ms or 0)) / 1000.0)
+                return ActionResult(True, f"Waited {int(action.duration_ms or 0)} ms.")
+            controlled = await self._control_action(action)
+            if controlled is not None:
+                return controlled
             if t == "key":
-                await page.keyboard.press(browser_key(action.keys or ""))
+                combo = browser_key(action.keys or "")
+                if action.hold_ms and action.hold_ms > 0:
+                    tokens = combo.split("+")
+                    for tok in tokens:
+                        await page.keyboard.down(tok)
+                        self._held_keys.append(tok)
+                    try:
+                        await asyncio.sleep(min(30.0, action.hold_ms / 1000.0))
+                    finally:
+                        for tok in reversed(tokens):
+                            if tok in self._held_keys:
+                                self._held_keys.remove(tok)
+                            await page.keyboard.up(tok)
+                else:
+                    await page.keyboard.press(combo)
+            elif t == "key_down":
+                combo = browser_key(action.keys or "")
+                for tok in combo.split("+"):
+                    await page.keyboard.down(tok)
+                    self._held_keys.append(tok)
+            elif t == "key_up":
+                if action.keys:
+                    combo = browser_key(action.keys)
+                    for tok in reversed(combo.split("+")):
+                        want = tok
+                        match = next((i for i in range(len(self._held_keys) - 1, -1, -1)
+                                      if self._held_keys[i].lower() == want.lower()), None)
+                        if match is not None:
+                            self._held_keys.pop(match)
+                        await page.keyboard.up(tok)
+                else:
+                    for tok in reversed(self._held_keys):
+                        await page.keyboard.up(tok)
+                    self._held_keys.clear()
             elif t == "type":
-                await page.keyboard.insert_text(action.text or "")
-            elif t in {"click", "double_click", "right_click"}:
+                text = action.text or ""
+                if action.mode == "keystrokes":
+                    delay = max(0.0, float(action.interval_ms or 0)) / 1000.0
+                    for ch in text:
+                        await page.keyboard.insert_text(ch)
+                        if delay:
+                            await asyncio.sleep(delay)
+                else:
+                    await page.keyboard.insert_text(text)
+            elif t in {"click", "double_click", "right_click", "middle_click"}:
                 point = self._point(action.x, action.y)
-                await page.mouse.click(*point, button="right" if t == "right_click" else "left",
-                                       click_count=2 if t == "double_click" else 1)
+                self._cursor = point
+                if t == "click":
+                    button = action.button or "left"
+                    count = int(action.click_count or 1)
+                elif t == "right_click":
+                    button, count = "right", 1
+                elif t == "middle_click":
+                    button, count = "middle", 1
+                else:
+                    button, count = "left", 2
+                await page.mouse.click(*point, button=button, click_count=count)
+            elif t in {"mouse_down", "mouse_up"}:
+                button = action.button or "left"
+                if t == "mouse_down":
+                    if action.x is not None or action.y is not None:
+                        point = self._point(action.x, action.y)
+                        await self._move_pointer(*point)
+                    await page.mouse.down(button=button)
+                    self._held_mouse.append(button)
+                else:
+                    await page.mouse.up(button=button)
+                    if button in self._held_mouse:
+                        self._held_mouse.remove(button)
             elif t == "scroll":
                 fingers = action.fingers if action.fingers is not None else 2
                 if fingers not in (1, 2):
-                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.")
+                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.",
+                                        code="unsupported_action")
                 if action.x is not None or action.y is not None:
-                    await page.mouse.move(*self._point(action.x, action.y))
-                amount = max(-20, min(20, action.amount or 0)) * 100
-                if (action.axis or "vertical") == "horizontal":
-                    await page.mouse.wheel(amount, 0)
+                    point = self._point(action.x, action.y)
+                    await self._move_pointer(*point)
+                if action.dx is not None or action.dy is not None:
+                    if action.amount is not None or action.axis is not None or action.fingers is not None:
+                        return ActionResult(False, "Pixel scroll cannot mix notch fields.", code="invalid_action")
+                    await page.mouse.wheel(int(action.dx or 0), int(action.dy or 0))
                 else:
-                    await page.mouse.wheel(0, amount)
-            elif t in {"move", "drag"}:
-                end = self._point(action.to_x, action.to_y) if t == "drag" else None
-                await page.mouse.move(*self._point(action.x, action.y))
-                if end is not None:
-                    await page.mouse.down()
-                    try:
+                    amount = max(-20, min(20, action.amount or 0)) * 100
+                    if (action.axis or "vertical") == "horizontal":
+                        await page.mouse.wheel(amount, 0)
+                    else:
+                        await page.mouse.wheel(0, amount)
+            elif t == "move":
+                if action.x is not None and action.y is not None:
+                    point = self._point(action.x, action.y)
+                elif action.dx is not None and action.dy is not None:
+                    x = self._cursor[0] + int(action.dx)
+                    y = self._cursor[1] + int(action.dy)
+                    point = self._point(x, y)
+                else:
+                    return ActionResult(False, "Missing move coordinates.")
+                await self._move_pointer(*point, speed=action.speed)
+            elif t == "drag":
+                start = self._point(action.x, action.y)
+                end = self._point(action.to_x, action.to_y)
+                button = action.button or "left"
+                await self._move_pointer(*start)
+                await page.mouse.down(button=button)
+                try:
+                    points = action.path or [start, end]
+                    for pt in points[1:]:
+                        await page.mouse.move(*self._point(pt[0], pt[1]), steps=6)
+                        self._cursor = (int(pt[0]), int(pt[1]))
+                    if points[-1] != list(end):
                         await page.mouse.move(*end, steps=6)
-                    finally:
-                        await page.mouse.up()
+                        self._cursor = end
+                finally:
+                    await page.mouse.up(button=button)
+            elif t == "release":
+                await self._release_holds()
             elif t == "annotate":
                 self._point(action.x, action.y)
                 return ActionResult(True, "Marked in the console only")
+            elif t in {"ask", "done", "noop"}:
+                return ActionResult(True, f"Recorded {t}.")
             else:
-                return ActionResult(False, "Action unavailable in the isolated browser")
+                return ActionResult(False, "Action unavailable in the isolated browser.", code="unsupported_action")
         except ValueError as exc:
             return ActionResult(False, str(exc))
 

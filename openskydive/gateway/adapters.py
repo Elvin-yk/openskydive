@@ -11,7 +11,7 @@ import asyncio
 import os
 from abc import ABC, abstractmethod
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Callable
 
 from ..actions import Action, ActionError, model_screen_size, parse_plans
@@ -26,13 +26,14 @@ from ..protocol import (
     TERMINAL_ACTION_TYPES,
     FramePacket,
     ProtocolError,
-    action_pixel_to_norm1000,
+    action_pixel_to_v3,
     canonicalize_key_chord,
-    validate_norm1000_action,
+    validate_v3_action,
 )
 from ..providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
+from ..protocol.client_v2 import default_client_capabilities, negotiate_profile, parse_response_v2
 from .continuous import ContinuousInput
 
 
@@ -48,6 +49,9 @@ class AdapterCapabilities:
     modes: tuple[str, ...] = ("step",)
     live_vision: bool = False
     incremental_audio: bool = False
+    action_schema: str = "openskydive.actions.v3"
+    max_actions: int = 3
+    confidence: bool = True
 
 
 @dataclass
@@ -148,12 +152,12 @@ def _map_provider_error(exc: Exception) -> ProtocolError:
 
 def model_action_to_wire(action: Action, width: int, height: int, *, normalized: bool) -> dict[str, Any]:
     """Preserve normalized values exactly, including when the screen has fewer than 1001 pixels."""
-    if not normalized:
-        return action_pixel_to_norm1000(action, width, height)
-    raw = action.to_dict()
     if action.type == "key":
-        raw["keys"] = canonicalize_key_chord(action.keys or "")
-    return validate_norm1000_action(raw)
+        action = replace(action, keys=canonicalize_key_chord(action.keys or ""))
+    if not normalized:
+        return action_pixel_to_v3(action, width, height)
+    raw = action.to_dict()
+    return validate_v3_action(raw)
 
 
 class _StepAdapterSession(AdapterSession):
@@ -172,6 +176,13 @@ class _StepAdapterSession(AdapterSession):
         self._corrections: deque[str] = deque(maxlen=6)
         self._cancelled_turns: deque[str] = deque(maxlen=128)
         self._latest_frame: FramePacket | None = None
+        self._v2_profile: dict[str, Any] | None = None
+        raw_profile = (cfg.metadata or {}).get("model_profile")
+        if raw_profile is not None:
+            caps = (cfg.metadata or {}).get("client_capabilities")
+            if caps is None:
+                caps = default_client_capabilities()
+            self._v2_profile = negotiate_profile(raw_profile, caps)
 
     async def push_frame(self, frame: FramePacket) -> None:
         self._latest_frame = frame
@@ -226,6 +237,58 @@ class _StepAdapterSession(AdapterSession):
             prev_screen=prev_img,
         )
 
+        model_w, model_h = model_screen_size(screen_img.size)
+        if self._v2_profile is not None and self._v2_profile["format"] != "json":
+            raw_parts: list[str] = []
+            try:
+                async with open_provider_stream(self.provider, ctx) as stream:
+                    async for chunk in stream:
+                        if req.turn_id in self._cancelled_turns:
+                            raise asyncio.CancelledError()
+                        raw_parts.append(str(chunk))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                perr = _map_provider_error(exc)
+                yield AdapterEvent("error", perr.to_error_dict())
+                return
+            usage = getattr(self.provider, "last_usage", Usage()) or Usage()
+            self.provider.last_usage = Usage()
+            total = usage.total_tokens or (usage.input_tokens + usage.output_tokens)
+            if usage.input_tokens or usage.output_tokens or total:
+                yield AdapterEvent("usage", {
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "total_tokens": total,
+                })
+            frame = ctx.response_frame_size or (model_w, model_h)
+            try:
+                parsed = parse_response_v2("".join(raw_parts), self._v2_profile, frame=frame)
+            except ProtocolError as exc:
+                yield AdapterEvent("error", exc.to_error_dict())
+                return
+            if parsed.thought:
+                yield AdapterEvent("thought", {"text": parsed.thought})
+            if parsed.message:
+                yield AdapterEvent("message", {"text": parsed.message})
+            finish_reason = "actions"
+            for idx, canonical in enumerate(parsed.actions):
+                data: dict[str, Any] = {
+                    "action": canonical,
+                    "thought": parsed.thought,
+                    "message": parsed.message,
+                }
+                if idx == 0 and parsed.confidence is not None:
+                    data["confidence"] = parsed.confidence
+                yield AdapterEvent("action", data)
+                atype = canonical["type"]
+                if atype in TERMINAL_ACTION_TYPES:
+                    finish_reason = atype
+            yield AdapterEvent("turn_completed", {
+                "finish_reason": finish_reason, "action_count": len(parsed.actions),
+            })
+            return
+
         scanner = JsonObjectStream()
         preview = ""
         action_count = 0
@@ -233,16 +296,44 @@ class _StepAdapterSession(AdapterSession):
         terminated = False
         parse_errors: list[str] = []
 
-        model_w, model_h = model_screen_size(screen_img.size)
-
         def emit_from_objects(objects: list[str]) -> list[AdapterEvent]:
             nonlocal action_count, finish_reason, terminated
             out: list[AdapterEvent] = []
             for obj_text in objects:
                 if terminated:
                     break
+                dimensions = ctx.response_frame_size or (model_w, model_h)
+                if self._v2_profile is not None:
+                    try:
+                        parsed = parse_response_v2(obj_text, self._v2_profile, frame=dimensions)
+                    except ProtocolError as exc:
+                        parse_errors.append(exc.message)
+                        continue
+                    if parsed.thought:
+                        out.append(AdapterEvent("thought", {"text": parsed.thought}))
+                    if parsed.message:
+                        out.append(AdapterEvent("message", {"text": parsed.message}))
+                    for idx, canonical in enumerate(parsed.actions):
+                        if terminated:
+                            break
+                        data: dict[str, Any] = {
+                            "action": canonical,
+                            "thought": parsed.thought,
+                            "message": parsed.message,
+                        }
+                        if idx == 0 and parsed.confidence is not None:
+                            data["confidence"] = parsed.confidence
+                        out.append(AdapterEvent("action", data))
+                        action_count += 1
+                        atype = canonical["type"]
+                        if atype in TERMINAL_ACTION_TYPES:
+                            finish_reason = atype
+                            terminated = True
+                            break
+                        if atype == "noop" and action_count == 1:
+                            finish_reason = "noop"
+                    continue
                 try:
-                    dimensions = ctx.response_frame_size or (model_w, model_h)
                     normalized = ctx.response_is_norm1000 or self._model_coord_space == COORDINATE_SPACE
                     plans = parse_plans(obj_text, *dimensions, strict_coordinates=normalized)
                 except ActionError as exc:
@@ -260,16 +351,14 @@ class _StepAdapterSession(AdapterSession):
                         out.append(AdapterEvent("thought", {"text": plan.thought}))
                     if plan.message:
                         out.append(AdapterEvent("message", {"text": plan.message}))
-                    out.append(
-                        AdapterEvent(
-                            "action",
-                            {
-                                "action": norm_action,
-                                "thought": plan.thought,
-                                "message": plan.message,
-                            },
-                        )
-                    )
+                    event_data = {
+                        "action": norm_action,
+                        "thought": plan.thought,
+                        "message": plan.message,
+                    }
+                    if plan.confidence is not None:
+                        event_data["confidence"] = plan.confidence
+                    out.append(AdapterEvent("action", event_data))
                     action_count += 1
                     atype = norm_action["type"]
                     if atype in TERMINAL_ACTION_TYPES:
@@ -446,7 +535,7 @@ class _RealtimeAdapterSession(AdapterSession):
                         continue
                     for plan in plans:
                         try:
-                            norm = action_pixel_to_norm1000(plan.action, req.frame.width, req.frame.height)
+                            norm = action_pixel_to_v3(plan.action, req.frame.width, req.frame.height)
                         except ProtocolError:
                             continue
                         if plan.thought:

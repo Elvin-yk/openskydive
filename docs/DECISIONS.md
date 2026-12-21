@@ -710,6 +710,45 @@ to include all of these rather than a subset.
   inventory uniqueness and token round-trips, rejection of mixed modes/unknown fields/
   bad ranges, and the full existing test suite.
 
+
+## D078 — 2026-12-22 — Realize every v2 action in the client and calibrate confidence per output length
+
+**Accepted.** The client runtime (`RealRuntime`, `VirtualRuntime`, and the
+bounded `BrowserRuntime` subset) now executes every action type in
+`openskydive.actions.v3`: pointer buttons/count, relative moves and speed,
+drag paths/buttons, mouse/key holds and `release`, pixel and notch scroll with
+axis/fingers, literal/keystroke typing, monotonic waits, all v2 annotate shapes
+and styles, atomic and low-level stateful ink (`ink`, `ink_move`, `ink_down`,
+`ink_up`, `stroke`, `hold`, `append`, `fill`), canvases, `clear`, control
+handshakes (`inspect`, `review`, `confirm`, `confirm_cancel`, `stop`, `hangup`),
+and task-queue operations. `OverlayEngine` owns the client overlay scene and
+state machine; `ScreenOverlay` renders it; `VirtualDesktop` composites it.
+Capabilities advertise only realizable action subsets and unsupported fields
+fail closed with `unsupported_action`. `protocol/client_v2.py` implements
+profile negotiation and strict JSON/compact/action-token parsing. Gateway
+adapters emit `actions.v3` and accept a negotiated `model_output.v2` profile.
+
+Confidence remains exactly one response-level scalar per inference. Calibration
+and L1→L2 thresholds are independent per output length (`len(actions)`);
+`openskydive/confidence.py` fits per-length isotonic tables and exposes
+`decide_route`. A shared threshold is rejected because joint chunk success is
+multiplicative (`0.95^3 = 0.857375`). Rollback: restore v1 action dispatch and
+ignore per-length calibration tables; wire protocol stays v2.
+
+## D079 — 2026-12-22 — Build TLive-Omni-9B MTP layers after post-training via freeze/copy/fine-tune
+
+**Accepted.** The official TLive-Omni-9B config declares
+`mtp_num_hidden_layers = 1`, but its 1,285 weight-index keys contain no
+`mtp`/`nextn` parameters; no pretrained MTP layer is reusable. After base
+post-training: freeze the base; initialize MTP1 from the post-trained final
+decoder layer (plus MTP projection/norm/shared embedding & output head) and
+fine-tune only MTP1; freeze it and clone MTP2, fine-tune only MTP2; repeat for
+MTP3 (default 3-layer MiMo parity; stop after two if configured). MTP loss
+weight 0.3 early → 0.1 late (MiMo 10.3T-token switch scaled to our budget).
+Once built, MTP layers stay fixed through teacher/MOPD/RL phases. Schedule and
+helpers: `training/mtp_stages.py`; full 300h plan:
+[OMNI_V2_TRAINING_PLAN.md](OMNI_V2_TRAINING_PLAN.md).
+
 ## Decision template
 
 ```text

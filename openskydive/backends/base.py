@@ -16,6 +16,7 @@ class ActionResult:
     ok: bool = True
     detail: str = ""
     cancelled: bool = False
+    code: str = ""
 
 
 def encode_jpeg(image: Image.Image, quality: int = 74) -> bytes:
@@ -31,6 +32,54 @@ class Runtime(ABC):
     """A controllable desktop: capture an image, perform actions, describe hits."""
 
     mode: str = "real"
+
+    # Canonical action types this runtime can actually validate and execute.
+    # Subclasses override this; clients must only advertise what they realize.
+    SUPPORTED_ACTIONS: frozenset[str] = frozenset({
+        "open_app", "click", "double_click", "right_click", "move", "drag",
+        "scroll", "type", "key", "wait", "annotate", "ask", "done", "noop",
+    })
+    SUPPORTED_FORMATS: tuple[str, ...] = ("json", "compact", "action_tokens")
+    MAX_ACTIONS: int = 3
+
+    def supported_actions(self) -> list[str]:
+        """Return the canonical action types this client can realize."""
+        from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
+        supported = set(self.SUPPORTED_ACTIONS)
+        return [name for name in CANONICAL_ACTION_TYPES if name in supported]
+
+    def client_capabilities(
+        self,
+        *,
+        supported_action_types: list[str] | None = None,
+        accepted_formats: list[str] | None = None,
+        max_actions: int | None = None,
+        accept_confidence: bool = True,
+        allow_grid100: bool = False,
+        allow_legacy_aliases: bool = False,
+        clamp_policy: str = "reject",
+        closed_loop_reobserve: bool = True,
+    ) -> dict:
+        """Client compatibility protocol v2 capability advertisement."""
+        return {
+            "protocol": "openskydive.client_compat.v2",
+            "accepted_formats": list(accepted_formats or self.SUPPORTED_FORMATS),
+            "accepted_coord_spaces": ["norm1000", "unit_float", "pixel"],
+            "supported_action_types": list(
+                supported_action_types if supported_action_types is not None else self.supported_actions()
+            ),
+            "allow_grid100": bool(allow_grid100),
+            "allow_legacy_aliases": bool(allow_legacy_aliases),
+            "clamp_policy": clamp_policy,
+            "max_actions": int(self.MAX_ACTIONS if max_actions is None else max_actions),
+            "accept_confidence": bool(accept_confidence),
+            "closed_loop_reobserve": bool(closed_loop_reobserve),
+            "max_frame_width": 4096,
+            "max_frame_height": 4096,
+        }
+
+    def supports_action(self, action_type: str) -> bool:
+        return action_type in self.SUPPORTED_ACTIONS
 
     @property
     @abstractmethod

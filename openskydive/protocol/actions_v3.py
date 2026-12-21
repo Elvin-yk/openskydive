@@ -29,6 +29,7 @@ from .actions_v2 import (
     NORM_MAX,
     NORM_MIN,
     pixel_to_norm1000 as _v2_pixel_to_norm1000,
+    canonicalize_key_chord,
     norm1000_to_pixel,
     validate_canonical_key_chord,
 )
@@ -707,7 +708,10 @@ def validate_v3_action(raw: Any) -> dict[str, Any]:
         text = raw.get("text")
         if not isinstance(text, str) or not text.strip():
             _fail("open_app.text must be a non-empty string")
-        out["text"] = text.strip()[:500]
+        text = text.strip()
+        if len(text) > 500:
+            _fail("open_app.text exceeds 500 characters")
+        out["text"] = text
         return out
 
     if atype == "move":
@@ -1107,7 +1111,9 @@ def action_pixel_to_v3(action: Action, width: int, height: int) -> dict[str, Any
     for key, value in data.items():
         if key == "type" or value is None:
             continue
-        if key in {"x", "to_x"}:
+        if key == "keys" and data["type"] in {"key", "key_down", "key_up"}:
+            raw[key] = canonicalize_key_chord(value)
+        elif key in {"x", "to_x"}:
             raw[key] = _px_to_norm(value, width)
         elif key in {"y", "to_y"}:
             raw[key] = _px_to_norm(value, height)

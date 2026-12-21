@@ -477,10 +477,15 @@ ask / done / noop: text
   chunk framing and declare `max_actions >= 3`. Chunks are flat and length must not
   exceed negotiated `max_actions`.
 - **Confidence extension:** one scalar per inference/response, not one per action or
-  token. Head-based models read one scalar at the end of the full response/chunk
-  hidden state; standalone text serialization uses `<|conf|>` once at the very end,
-  followed by numeric tokens in `0..100` and terminated by `<|text_end|>`. Confidence
-  tokens never replace or alter action fields.
+  token. It estimates the probability that the **complete response** (the single action
+  or the whole MTP sequence) succeeds; for a chunk of `n` actions this is a joint success
+  probability, not a per-step probability. Head-based models read one scalar at the end
+  of the full response/chunk hidden state; standalone text serialization uses `<|conf|>`
+  once at the very end, followed by numeric tokens in `0..100` and terminated by
+  `<|text_end|>`. Confidence tokens never replace or alter action fields. Clients calibrate
+  and threshold confidence **independently per output length** (`len(actions)`); a single
+  shared threshold is invalid because joint success falls as `p^n` (e.g. `0.95^3 = 0.857375`).
+  See [client-compat-v2 §4.4](client-compat-v2.md#44-confidence-calibration-by-output-length-client-policy).
 - MTP/MOPD teacher-student scoring requires both sides to use the same tokenizer, same
   chunk framing, and same action boundary layout. The v1 2,025-token inventory is
   frozen for v1 models; v2 models must use the 2,052-token inventory.

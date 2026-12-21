@@ -25,7 +25,7 @@ from .. import __version__
 from ..config import Settings, load_settings
 from ..control_hints import observation_metadata
 from ..protocol import (
-    ACTIONS_SCHEMA_VERSION,
+    ACTIONS_V3_SCHEMA_VERSION,
     AUDIO_CHANNELS,
     AUDIO_CODEC_PCM16,
     AUDIO_SAMPLE_RATE,
@@ -51,7 +51,7 @@ from ..protocol import (
     build_welcome,
     now_ms,
     validate_frame_message,
-    validate_norm1000_action,
+    validate_v3_action,
 )
 from .adapters import (
     AdapterRegistry,
@@ -564,6 +564,10 @@ class GatewayServer:
             "audio": bool(caps.audio and requirements.get("audio", False)),
             "max_fps": caps.max_fps,
             "max_frame_width": caps.max_frame_width,
+            "coordinate_space": caps.coordinate_space,
+            "action_schema": ACTIONS_V3_SCHEMA_VERSION,
+            "max_actions": int(getattr(caps, "max_actions", 3)),
+            "confidence": bool(getattr(caps, "confidence", True)),
         }
 
     async def _handle_session_create(
@@ -646,7 +650,7 @@ class GatewayServer:
                 "request_id": request_id,
                 "mode": mode,
                 "coordinate_space": COORDINATE_SPACE,
-                "action_schema": ACTIONS_SCHEMA_VERSION,
+                "action_schema": ACTIONS_V3_SCHEMA_VERSION,
                 "capabilities": negotiated_caps,
                 "route": primary.route,
             },
@@ -781,7 +785,7 @@ class GatewayServer:
                         if sess.live and emitted_actions:
                             # Later proposals need a fresh post-action observation.
                             continue
-                        validated_action = validate_norm1000_action(ev.data.get("action"))
+                        validated_action = validate_v3_action(ev.data.get("action"))
                         action_id = f"a_{uuid.uuid4().hex[:12]}"
                         payload = {
                             "type": "action",
@@ -794,6 +798,8 @@ class GatewayServer:
                             "message": ev.data.get("message", ""),
                             "action": validated_action,
                         }
+                        if ev.data.get("confidence") is not None:
+                            payload["confidence"] = ev.data["confidence"]
                         emitted_actions += 1
                         if sess.live and sess.live.media:
                             sess.live.media.pending = (req.turn_id, action_id, req.frame)

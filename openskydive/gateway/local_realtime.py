@@ -49,8 +49,8 @@ from ..protocol import (
     TERMINAL_ACTION_TYPES,
     FramePacket,
     ProtocolError,
-    action_pixel_to_norm1000,
-    validate_norm1000_action,
+    action_pixel_to_v3,
+    validate_v3_action,
 )
 from ..providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, ProviderError, open_provider_stream
 from ..providers.compact_adapter import CompactAdapterProvider
@@ -300,7 +300,7 @@ class LocalVllmRealtimeSession(AdapterSession):
                             if terminated:
                                 break
                             try:
-                                norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
+                                norm = validate_v3_action(action_pixel_to_v3(plan.action, w, h))
                             except ProtocolError as exc:
                                 parse_errors.append(str(exc))
                                 continue

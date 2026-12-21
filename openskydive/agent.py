@@ -44,8 +44,8 @@ from .protocol import (
     INVALID_ACTION,
     UNSUPPORTED_CAPABILITY,
     ProtocolError,
-    action_norm1000_to_pixel,
-    action_pixel_to_norm1000,
+    action_pixel_to_v3,
+    action_v3_to_pixel,
     now_ms,
 )
 from .providers.base import (
@@ -1793,7 +1793,7 @@ class AgentEngine:
                     return "continue"
                 norm_action = ev.get("action")
                 assert self._turn is not None
-                pixel_action = action_norm1000_to_pixel(norm_action, *self._turn.context.screen_size)
+                pixel_action = action_v3_to_pixel(norm_action, *self._turn.context.screen_size)
                 if self._watch_mouse():
                     takeover_pos = self._detect_mouse_takeover(baseline)
                     if takeover_pos is not None:
@@ -1802,10 +1802,18 @@ class AgentEngine:
                         await gateway.cancel_turn(turn_id, reason="mouse_takeover")
                         await self._wait_for_mouse_idle(session, takeover_pos)
                         return "replan"
+                raw_conf = ev.get("confidence")
+                confidence = (
+                    float(raw_conf)
+                    if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool)
+                    and 0.0 <= float(raw_conf) <= 100.0
+                    else None
+                )
                 plan = ParsedPlan(
                     action=pixel_action,
                     thought=str(ev.get("thought") or ""),
                     message=str(ev.get("message") or ""),
+                    confidence=confidence,
                 )
                 res_outcome = await self._handle_plan(
                     session,
@@ -2122,6 +2130,7 @@ class AgentEngine:
                         action=rescale_action_to_screen(plan.action, model_size, native_size),
                         thought=plan.thought,
                         message=plan.message,
+                        confidence=plan.confidence,
                     )
                     for plan in plans
                 ]
@@ -2248,15 +2257,29 @@ class AgentEngine:
     def _action_guard_key(action: Action) -> tuple[Any, ...]:
         t = action.type
         if t == "type":
-            return (t, action.text or "")
-        if t == "key":
-            return (t, (action.keys or "").replace(" ", "").lower())
-        if t in {"click", "double_click", "right_click", "move"}:
-            return (t, action.x, action.y)
+            return (t, action.text or "", action.mode, action.interval_ms)
+        if t in {"key", "key_down", "key_up"}:
+            return (t, (action.keys or "").replace(" ", "").lower(), action.hold_ms)
+        if t in {"click", "double_click", "right_click", "middle_click"}:
+            return (t, action.x, action.y, action.button, action.click_count)
+        if t == "move":
+            return (t, action.x, action.y, action.dx, action.dy, action.speed)
         if t == "drag":
-            return (t, action.x, action.y, action.to_x, action.to_y)
+            return (
+                t, action.x, action.y, action.to_x, action.to_y,
+                tuple(tuple(p) for p in (action.path or [])), action.button, action.speed,
+            )
         if t == "scroll":
-            return (t, action.x, action.y, action.amount, action.axis, action.fingers)
+            return (t, action.x, action.y, action.amount, action.axis, action.fingers, action.dx, action.dy)
+        if t in {"mouse_down", "mouse_up"}:
+            return (t, action.x, action.y, action.button)
+        if t in {"ink", "ink_move", "ink_down", "ink_up", "stroke", "hold", "append", "fill", "canvas"}:
+            return (
+                t, action.tool, action.op, action.x, action.y,
+                tuple(tuple(p) for p in (action.points or [])),
+                action.color, action.width, action.fill, action.drawing_id, action.canvas_id,
+                action.duration_ms, action.speed, action.title,
+            )
         return (t, action.describe())
 
     def _repeated_live_click(self, turn: Turn | None, action: Action) -> bool:
@@ -2303,6 +2326,137 @@ class AgentEngine:
                 return False
         return cur_key == prev_key
 
+    async def _handle_control_action(
+        self,
+        session: SessionInfo,
+        plan: ParsedPlan,
+        action: Action,
+        canonical_action: dict[str, Any] | None,
+        step_no: int,
+        *,
+        gateway_turn_id: str | None,
+        gateway_action_id: str | None,
+    ) -> str:
+        """Client-addressed v2 control requests. Never self-approving."""
+        t = action.type
+        if t in {"stop", "hangup"}:
+            self.stop_reason = t
+            try:
+                await self.runtime.execute(Action(type="release"), cursor_speed=0, annotate_ttl_ms=0)
+            except Exception:  # noqa: BLE001
+                pass
+            detail = f"{t} requested by model."
+            session.history.append({
+                "step": step_no, "action": action.to_dict(), "describe": action.describe(),
+                "ok": True, "detail": detail,
+            })
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                ok=True, detail=detail,
+            )
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": True, "detail": detail,
+                "thought": plan.thought, "message": plan.message,
+            })
+            return "stopped"
+        if t == "confirm_cancel":
+            pending = getattr(self, "_confirm_future", None)
+            if pending is not None and not pending.done():
+                self.resolve_confirmation(False)
+            detail = "Cancelled pending confirmation."
+            session.history.append({
+                "step": step_no, "action": action.to_dict(), "describe": action.describe(),
+                "ok": True, "detail": detail,
+            })
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                ok=True, detail=detail,
+            )
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": True, "detail": detail,
+                "thought": plan.thought, "message": plan.message,
+            })
+            return "continue"
+        if t == "inspect":
+            detail = "Fresh inspection requested."
+            session.history.append({
+                "step": step_no, "action": action.to_dict(), "describe": action.describe(),
+                "ok": True, "detail": detail,
+            })
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                ok=True, detail=detail,
+            )
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": True, "detail": detail,
+                "thought": plan.thought, "message": plan.message,
+            })
+            await self._emit("reobserve", {"reason": "model_inspect", "step": step_no})
+            return "replan"
+        if t in {"confirm", "review"}:
+            reason = (
+                f"Model requested confirmation: {action.label or action.describe()}"
+                if t == "confirm" else "Model requested a client safety review."
+            )
+            verdict = Verdict("confirm", "model_request", reason)
+            answer = await self._ask_confirmation(session, step_no, action, verdict, plan, [])
+            if answer is None:
+                await self._report_gateway_result(
+                    gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                    ok=False, detail="Session stopped while awaiting confirmation.", denied=True,
+                )
+                return "stopped"
+            approved = answer is True
+            detail = (
+                f"{t} request {'approved' if approved else 'denied'} by the user."
+            )
+            session.history.append({
+                "step": step_no, "action": action.to_dict(), "describe": action.describe(),
+                "ok": approved, "detail": detail,
+            })
+            await self._emit(
+                "confirm_result",
+                {
+                    "step": step_no, "request_id": self._last_confirm_id, "approved": approved,
+                    "superseded": self._interrupted(session), "action": action.to_dict(),
+                    "describe": action.describe(),
+                },
+            )
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                ok=approved, detail=detail, denied=not approved,
+            )
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": approved, "detail": detail,
+                "thought": plan.thought, "message": plan.message,
+            })
+            return "replan"
+        # task_* operations are client-side queue state, not desktop input.
+        try:
+            result = await self.runtime.execute(
+                action, cursor_speed=self.settings.cursor_speed, annotate_ttl_ms=self.settings.annotate_ttl_ms,
+            )
+        except Exception as exc:  # noqa: BLE001
+            result = ActionResult(False, f"{type(exc).__name__}: {exc}")
+        session.history.append({
+            "step": step_no, "action": action.to_dict(), "describe": action.describe(),
+            "ok": result.ok, "detail": result.detail,
+        })
+        await self._report_gateway_result(
+            gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+            ok=result.ok, detail=result.detail, denied=not result.ok,
+        )
+        await self._emit("action", {
+            "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+            "describe": action.describe(), "ok": result.ok, "detail": result.detail,
+            "thought": plan.thought, "message": plan.message,
+        })
+        return "continue" if result.ok else "replan"
+
     async def _handle_plan(
         self,
         session: SessionInfo,
@@ -2344,6 +2498,7 @@ class AgentEngine:
             session.first_proposal = plan.action.type
             await self._emit("model_proposal", {
                 "planner": session.planner, "kind": session.first_proposal, "step": session.step + 1,
+                **({"confidence": plan.confidence} if plan.confidence is not None else {}),
             })
             if self._interrupted(session):
                 return "replan"
@@ -2367,15 +2522,19 @@ class AgentEngine:
         # Never substitute a pixel action for a failed wire conversion in overlays or recordings.
         if canonical_action is None:
             try:
-                canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
+                canonical_action = action_pixel_to_v3(action, *self.runtime.size)
             except ProtocolError as exc:
-                return await refuse(exc.code, "The proposal cannot be represented in actions.v2.")
+                return await refuse(exc.code, "The proposal cannot be represented in actions.v3.")
 
+        safe_control = {
+            "ask", "done", "noop", "stop", "hangup", "release", "inspect", "confirm_cancel",
+            "clear", "canvas_list",
+        }
         if pending_control and action.type not in {pending_control.kind, "ask"}:
             return await refuse("control_changed" if pending_control.cause else "control_conflict",
                                 "The new proposal did not resolve the rejected target. No input sent.",
                                 cause=pending_control.cause or pending_control.reason)
-        if session.scope.review_only and action.type not in {"ask", "done"}:
+        if session.scope.review_only and action.type not in {"ask", "done"} | safe_control:
             if not session.scope.literal:
                 return await refuse("annotation_cancelled", "The user withdrew the annotation request.")
             return await refuse("input_already_sent", "The requested text was already sent. Check the result before retrying.")
@@ -2628,7 +2787,7 @@ class AgentEngine:
                 return "replan"
             if target is not None:
                 try:
-                    canonical_action = action_pixel_to_norm1000(action, *snapshot.size)
+                    canonical_action = action_pixel_to_v3(action, *snapshot.size)
                 except ProtocolError as exc:
                     canonical_action = None
                     return await refuse(exc.code, "The control target is outside the observed screen.")
@@ -2747,6 +2906,15 @@ class AgentEngine:
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message})
             return "continue"
 
+        if action.type in {
+            "stop", "hangup", "confirm", "review", "confirm_cancel", "inspect",
+            "task_activate", "task_dismiss", "task_finish",
+        }:
+            return await self._handle_control_action(
+                session, plan, action, canonical_action, step_no,
+                gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+            )
+
         # ---- Precision grounding refinement (anchor + optional zoom grounder)
         grounder = self._get_grounder()
         local_holo = grounder.base_url == "local://holo"
@@ -2799,7 +2967,7 @@ class AgentEngine:
             elif ref.refined:
                 action = ref.action
                 try:
-                    canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
+                    canonical_action = action_pixel_to_v3(action, *self.runtime.size)
                 except ProtocolError as exc:
                     canonical_action = None
                     return await refuse(exc.code, "The refined target is outside the observed screen.")
@@ -3099,10 +3267,10 @@ class AgentEngine:
         elif (
             self.settings.focus_guard
             and self.runtime.mode == "real"
-            and action.type in {"type", "key"}
+            and action.type in {"type", "key", "key_down"}
         ):
             is_system_nav_key = False
-            if action.type == "key":
+            if action.type in {"key", "key_down"}:
                 tokens = [
                     tok.strip().lower()
                     for tok in (action.keys or "").replace(" ", "+").split("+")
@@ -3140,7 +3308,10 @@ class AgentEngine:
         if focus_blocked_detail is not None:
             result = ActionResult(ok=False, detail=focus_blocked_detail)
         elif action.type == "wait":
-            wait_ms = action.duration_ms if action.duration_ms is not None else 500
+            if action.until_monotonic is not None:
+                wait_ms = max(0, int(round((float(action.until_monotonic) - time.monotonic()) * 1000)))
+            else:
+                wait_ms = action.duration_ms if action.duration_ms is not None else 500
             cancelled = await self.runtime.sleep_interruptible(wait_ms, lambda: self._interrupted(session))
             result = ActionResult(ok=not cancelled, detail="Waited." if not cancelled else "Interrupted while waiting.", cancelled=cancelled)
         else:
@@ -3296,6 +3467,10 @@ class AgentEngine:
             annotation["ttl_ms"] = ttl
             annotation["norm"] = {k: canonical_action[k] for k in ("x", "y", "to_x", "to_y") if k in canonical_action}
             await self._emit("annotation", {"step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0})
+        if action.type in {"annotate", "ink", "ink_move", "ink_down", "ink_up", "stroke", "hold", "append", "fill", "canvas", "canvas_list", "clear"} and result.ok:
+            await self._emit("overlay_action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+            })
         if native and not result.ok:
             await self._emit("error", {"code": "native_input_uncertain", "message": result.detail})
             return "error"

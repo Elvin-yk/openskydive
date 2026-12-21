@@ -93,24 +93,44 @@ v1 models, clients, and 2,025-token checkpoints.
 
 ## OpenSkydive implementation alignment status (2026-12-22)
 
-See [D076](../DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) for the inclusive norm1000 rollout and [D077](../DECISIONS.md#d077--2026-12-22--add-capability-complete-action-protocol-v2) for v2.
-
-- **Protocol v2 is defined and reference-validated.** `actions_v3.py`, `action_codec_v2.py`,
-  `compact_v2.py`, and `actions.py` round-trip and strictly validate all 40 action types;
-  `docs/protocols/model-output-v2.md` + `client-compat-v2.md` + schemas are normative.
-- **Runtime gateway remains on v1 for now.** `openskydive/protocol/gateway_v1.py` still
-  advertises `actions.v2` and the 14 v1 action types; gateway/provider prompts and
-  execution backends have not yet been migrated to the new action types (ink, canvas,
-  task queue, monotonic wait, confirm/review/inspect, middle click, hold/release, speed,
-  pixel scroll). Those actions are defined at the protocol/reference layer and are
-  **fail-closed** until a client advertises and implements them; do not advertise an
-  action type the local backend cannot realize.
-- v1 alignment notes remain valid for the 14 core types: `actions_v2.py`, `action_codec.py`,
-  `compact.py`, providers, gateway prompts/schemas, control hints, and Holo point
-  validation use the canonical 0..1000 grid and MTP/confidence fields.
-- `training/omni_common.py` and dataset-pipeline files describe the legacy pixel JSON
-  profile (`openskydive.action.v1`); regenerate canonical targets (v3 where new actions
-  are present) during the next dataset build.
+- **Protocol v2 is defined, reference-validated, and implemented in the client
+  runtime.** `actions_v3.py`, `action_codec_v2.py`, `compact_v2.py`,
+  `protocol/client_v2.py`, and `actions.py` round-trip and strictly validate all
+  40 action types; `docs/protocols/model-output-v2.md` + `client-compat-v2.md` +
+  schemas are normative.
+- **Client/runtime execution covers all 40 action types.** `Runtime` subclasses
+  advertise their realizable action subset via `SUPPORTED_ACTIONS` /
+  `client_capabilities()`; `RealRuntime` and `VirtualRuntime` realize all 40
+  (input holds/release, key holds, velocity and relative moves, pixel/notch
+  scroll with axis/fingers, typed modes, monotonic waits, v2 annotate
+  shapes/styles, atomic + low-level stateful ink, canvases, overlay clear,
+  inspect/review/confirm handshakes, stop/hangup, task queue operations).
+  `BrowserRuntime` advertises only the subset its Playwright backend can
+  realize. Unsupported fields/gestures fail closed with `unsupported_action`.
+- **Overlay/ink/canvas engine:** `openskydive/backends/overlay_engine.py` owns
+  the renderer-agnostic scene and state machine (atomic and low-level ink,
+  selection/fill/eraser/bg, 10 annotate shapes, canvases, TTL, dismiss);
+  `ScreenOverlay` renders it in the Tk click-through window and `VirtualDesktop`
+  composites it into captures.
+- **Gateway/model-output path:** gateway welcome/session events advertise
+  `openskydive.actions.v3`, gateway adapters canonicalize provider output to v3,
+  and a negotiated `openskydive.model_output.v2` profile (`client_v2`) can be
+  supplied via session metadata (`model_profile` + optional
+  `client_capabilities`) to parse JSON/compact/action_tokens with strict v2
+  envelope, coordinate-space, action-type and single-confidence validation.
+- **Confidence calibration:** `openskydive/confidence.py` implements independent
+  isotonic calibration and thresholds per output length (`len(actions)`); client
+  policy is documented in client-compat-v2 §4.4. Wire format remains one scalar
+  `confidence` per inference.
+- **MTP training recipe:** TLive-Omni-9B contains no reusable pretrained MTP
+  weights; the staged freeze → copy → fine-tune schedule and weight schedule are
+  implemented in `training/mtp_stages.py` and documented in
+  [OMNI_V2_TRAINING_PLAN.md](../OMNI_V2_TRAINING_PLAN.md).
+- **Training data hygiene:** clean VideoCUA/v6 and MOPD splits plus OSWorld-G
+  clean train pool were rebuilt with verified zero eval overlap (audits in the
+  work tree); `training/omni_common.py` still describes the legacy pixel JSON
+  target profile and must be regenerated to canonical v3 (including 3-action
+  chunks and response-level confidence) in the next dataset build.
 
 ## Change control
 

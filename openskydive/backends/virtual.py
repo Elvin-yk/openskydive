@@ -20,7 +20,9 @@ from typing import Any
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from ..actions import Action
+from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime
+from .overlay_engine import OverlayEngine, OverlayError
 
 W, H = 1280, 800
 TASKBAR_H = 56
@@ -238,6 +240,7 @@ class VirtualDesktop:
 
     def __post_init__(self) -> None:
         self._photo = None
+        self.overlay = OverlayEngine((W, H))
 
     # ------------------------------------------------------------------ layout
     @staticmethod
@@ -493,6 +496,10 @@ class VirtualDesktop:
 
     def add_annotation(self, action: Action, ttl_ms: int, default_ttl: int) -> ActionResult:
         ttl = action.ttl_ms or default_ttl
+        try:
+            result = self.overlay.apply(action, ttl_ms=ttl)
+        except OverlayError as exc:
+            return ActionResult(False, str(exc), code="invalid_action")
         self.annotations.append(
             {
                 "shape": action.shape,
@@ -502,18 +509,40 @@ class VirtualDesktop:
                 "to_y": action.to_y,
                 "text": action.text,
                 "label": action.label,
-                "expires_at": time.time() + ttl / 1000.0,
+                "expires_at": time.monotonic() + ttl / 1000.0,
                 "app": self.active_app,
             }
         )
-        return ActionResult(True, f"Added {action.shape} annotation.")
+        return ActionResult(True, result.detail or f"Added {action.shape} annotation.")
+
+    def apply_overlay(self, action: Action, ttl_ms: int = 4000) -> ActionResult:
+        try:
+            result = self.overlay.apply(action, ttl_ms=action.ttl_ms or ttl_ms)
+        except OverlayError as exc:
+            return ActionResult(False, str(exc), code="invalid_action")
+        if action.type == "clear":
+            self.annotations.clear()
+        elif action.type == "annotate":
+            self.annotations.append({
+                "shape": action.shape,
+                "x": action.x,
+                "y": action.y,
+                "to_x": action.to_x,
+                "to_y": action.to_y,
+                "text": action.text,
+                "label": action.label,
+                "expires_at": time.monotonic() + (action.ttl_ms or ttl_ms) / 1000.0,
+                "app": self.active_app,
+            })
+        return ActionResult(True, result.detail or f"Applied {action.type}.")
 
     def clear_annotations(self) -> None:
+        self.overlay.clear()
         self.annotations.clear()
 
     # ---------------------------------------------------------------- rendering
     def render(self) -> Image.Image:
-        now = time.time()
+        now = time.monotonic()
         self.annotations = [a for a in self.annotations if a.get("expires_at", 0) > now]
         img = _wallpaper().copy()
         d = ImageDraw.Draw(img)
@@ -521,9 +550,7 @@ class VirtualDesktop:
         if self.active_app:
             self._draw_window(img, d)
         self._draw_taskbar(img, d)
-        # Annotations are rendered by the console overlay (and the desktop overlay
-        # in real mode) so they animate/fade in one place without being baked in.
-        return img
+        return self.overlay.render_pil(now=now, background=img).convert("RGB")
 
     def _draw_desktop_icons(self, d: ImageDraw.ImageDraw) -> None:
         for i, app in enumerate(APPS):
@@ -846,10 +873,15 @@ class VirtualRuntime(Runtime):
     """Runtime adapter around :class:`VirtualDesktop`."""
 
     mode = "virtual"
+    SUPPORTED_ACTIONS = frozenset(CANONICAL_ACTION_TYPES)
 
     def __init__(self, desktop: VirtualDesktop | None = None) -> None:
         self.desktop = desktop or VirtualDesktop()
         self._lock = asyncio.Lock()
+        self._cursor = (W // 2, H // 2)
+        self._held_keys: list[str] = []
+        self._held_mouse: list[str] = []
+        self._task_states: dict[int, dict[str, Any]] = {}
 
     @property
     def size(self) -> tuple[int, int]:
@@ -870,32 +902,118 @@ class VirtualRuntime(Runtime):
                 if app:
                     return d.click(*d.layout_targets()[f"icon:{app}"])
                 return ActionResult(False, f"App '{action.text}' is not installed on the virtual demo desktop.")
-            if t in {"click", "double_click"}:
+            if t in {"click", "double_click", "right_click", "middle_click"}:
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing coordinates.")
-                return d.click(action.x, action.y)
-            if t == "right_click":
-                return ActionResult(True, "Right-click noted (no context menu in demo).")
+                self._cursor = (int(action.x), int(action.y))
+                if t == "click":
+                    count = int(action.click_count or 1)
+                    result = d.click(action.x, action.y)
+                    for _ in range(1, max(1, count)):
+                        if not result.ok:
+                            break
+                        result = d.click(action.x, action.y)
+                    return result
+                if t == "double_click":
+                    return d.click(action.x, action.y)
+                if t == "right_click":
+                    return ActionResult(True, "Right-click noted (no context menu in demo).")
+                return ActionResult(True, "Middle-click noted (no context menu in demo).")
             if t == "move":
-                return ActionResult(True, f"Moved cursor to ({action.x}, {action.y}).")
+                if action.x is not None and action.y is not None:
+                    self._cursor = (int(action.x), int(action.y))
+                elif action.dx is not None and action.dy is not None:
+                    self._cursor = (
+                        max(0, min(W - 1, self._cursor[0] + int(action.dx))),
+                        max(0, min(H - 1, self._cursor[1] + int(action.dy))),
+                    )
+                else:
+                    return ActionResult(False, "Missing move coordinates.")
+                return ActionResult(True, f"Moved cursor to ({self._cursor[0]}, {self._cursor[1]}).")
             if t == "drag":
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
                     return ActionResult(False, "Missing drag coordinates.")
                 start = d.click(action.x, action.y)
+                self._cursor = (int(action.to_x), int(action.to_y))
                 if start.ok:
                     return ActionResult(True, f"Dragged from ({action.x}, {action.y}) to ({action.to_x}, {action.to_y}).")
                 return start
+            if t in {"mouse_down", "mouse_up", "release"}:
+                if t == "release":
+                    d.apply_overlay(action, annotate_ttl_ms)
+                    self._held_keys.clear()
+                    self._held_mouse.clear()
+                    return ActionResult(True, "Released held inputs.")
+                if t == "mouse_up":
+                    if action.button and action.button in self._held_mouse:
+                        self._held_mouse.remove(action.button)
+                    return ActionResult(True, "Mouse up.")
+                if action.x is not None and action.y is not None:
+                    self._cursor = (int(action.x), int(action.y))
+                button = action.button or "left"
+                if button in self._held_mouse:
+                    return ActionResult(False, f"Mouse button '{button}' is already held.", code="invalid_action")
+                self._held_mouse.append(button)
+                return ActionResult(True, f"Mouse down {button}.")
             if t == "type":
                 return d.type_text(action.text or "")
             if t == "key":
+                if action.hold_ms:
+                    return ActionResult(True, f"Pressed {action.keys} for {action.hold_ms} ms.")
                 return d.press_key(action.keys or "")
+            if t == "key_down":
+                self._held_keys.append(action.keys or "")
+                return ActionResult(True, f"Holding {action.keys}.")
+            if t == "key_up":
+                if action.keys:
+                    if action.keys in self._held_keys:
+                        self._held_keys.remove(action.keys)
+                else:
+                    self._held_keys.clear()
+                return ActionResult(True, f"Released {action.keys or 'all held keys'}.")
             if t == "scroll":
                 return ActionResult(True, "Scrolled (no-op in demo apps).")
             if t == "annotate":
                 return d.add_annotation(action, action.ttl_ms or annotate_ttl_ms, annotate_ttl_ms)
+            if t in {"ink", "ink_move", "ink_down", "ink_up", "stroke", "hold", "append", "fill", "canvas", "canvas_list", "clear"}:
+                return d.apply_overlay(action, annotate_ttl_ms)
             if t == "wait":
                 return ActionResult(True, "Waited.")
-            return ActionResult(False, f"Unsupported action: {t}")
+            if t == "inspect":
+                return ActionResult(True, "Fresh inspection requested.")
+            if t in {"confirm", "review"}:
+                return ActionResult(False, f"{t} requires client-side approval; it cannot approve itself.",
+                                    code="confirmation_required")
+            if t == "confirm_cancel":
+                return ActionResult(True, "Cancelled any pending confirmation.")
+            if t in {"stop", "hangup"}:
+                self._held_keys.clear()
+                self._held_mouse.clear()
+                return ActionResult(True, f"{t} requested.")
+            if t in {"task_activate", "task_dismiss", "task_finish"}:
+                tid = int(action.task_id or 0)
+                if tid <= 0:
+                    return ActionResult(False, "task_id must be positive.", code="invalid_action")
+                if t == "task_activate":
+                    self._task_states.setdefault(tid, {})["state"] = "active"
+                elif t == "task_dismiss":
+                    self._task_states[tid] = {"state": "dismissed"}
+                else:
+                    self._task_states.setdefault(tid, {})["state"] = "finished"
+                    if action.text is not None:
+                        self._task_states[tid]["summary"] = action.text
+                return ActionResult(True, f"{t.replace('_', ' ')} {tid}.")
+            if t == "release":
+                try:
+                    d.apply_overlay(action, annotate_ttl_ms)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._held_keys.clear()
+                self._held_mouse.clear()
+                return ActionResult(True, "Released held inputs.")
+            if t in {"ask", "done", "noop"}:
+                return ActionResult(True, f"Recorded {t}.")
+            return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
     def describe_point(self, x: int, y: int) -> str | None:
         return self.desktop.describe_point(x, y)

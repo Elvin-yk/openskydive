@@ -282,7 +282,31 @@ not use the coordinate-space conversion table.
 - **open_app / ask / done / noop:** as v1.
 - **confidence:** single finite `[0,100]` per response; advisory only.
 
-### 4.4 Legacy aliases and profiles
+### 4.4 Confidence calibration by output length (client policy)
+
+The wire protocol still carries exactly **one** response-level scalar `confidence`
+in `[0, 100]` per inference (`action` or `actions`); the value estimates the joint
+probability that the complete response succeeds. Calibration and L1→L2 routing
+thresholds MUST be maintained independently for each output length
+`n_actions = len(actions)` (1..`max_actions`, default 3), never with one shared raw
+threshold across lengths:
+
+- For `n` actions, ideal joint success is `p^n` when each step succeeds with
+  probability `p` (e.g. `0.95^3 = 0.857375`). A single threshold tuned for one
+  action therefore over-escalates 3-action chunks to L2.
+- Fit a separate reliability table per length (for example isotonic/PAVA
+  regression over held-out closed-loop success labels), and evaluate Brier/ECE per
+  length. Until a length has labels, use the fallback `calibrate(c, n) =
+  calibrate_single(c)^n` (or `(c/100)^n` with no table).
+- Choose a per-length threshold `t_n` for the same target joint success; the
+  fallback raw thresholds for target `0.90` are about `90`, `94.87`, `96.55` for
+  lengths 1, 2, 3 respectively. Ascertain thresholds on held-out calibration data;
+  the blind test never contributes to fitting.
+- Confidence remains advisory; calibration never bypasses validation, safety, or
+  permission checks. Reference implementation: `openskydive/confidence.py`
+  (`LengthCalibrator`, `decide_route`), which serializes per-length tables to JSON.
+
+### 4.5 Legacy aliases and profiles
 
 - `openskydive.model_output.v1` / `openskydive.actions.v2` remain frozen and accepted
   under an explicit v1 negotiation (14 action types, 2,025-token inventory). A v2

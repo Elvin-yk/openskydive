@@ -27,6 +27,7 @@ from typing import Any, Callable
 from PIL import Image, ImageGrab
 
 from ..actions import Action
+from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime
 from .overlay import ScreenOverlay
 
@@ -442,12 +443,24 @@ class _PhysicalMouseHook:
 class RealRuntime(Runtime):
     mode = "real"
     supports_takeover_abort = True
+    SUPPORTED_ACTIONS = frozenset(CANONICAL_ACTION_TYPES)
+    OVERLAY_ACTIONS = frozenset({
+        "annotate", "ink", "ink_move", "ink_down", "ink_up", "stroke", "hold",
+        "append", "fill", "canvas", "canvas_list", "clear",
+    })
+    CONTROL_ACTIONS = frozenset({
+        "inspect", "review", "confirm", "confirm_cancel", "stop", "hangup",
+        "task_activate", "task_dismiss", "task_finish", "ask", "done", "noop",
+    })
 
     def __init__(self) -> None:
         _enable_dpi_awareness()
         self._thread_local = threading.local()
         self._overlay: ScreenOverlay | None = None
         self._overlay_lock = threading.Lock()
+        self._held_vks: list[int] = []
+        self._held_mouse: list[str] = []
+        self._task_states: dict[int, dict[str, Any]] = {}
         self._size = self._detect_size()
         self._esc_stop: threading.Event | None = None
         self._mouse_hook: _PhysicalMouseHook | None = None
@@ -700,20 +713,172 @@ class RealRuntime(Runtime):
         target_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         t = action.type
-        if t == "annotate":
-            overlay = self._get_overlay()
-            if overlay is None or not overlay.available:
-                return ActionResult(True, "Annotation recorded (desktop overlay unavailable; mirrored in console).")
-            ttl = action.ttl_ms or annotate_ttl_ms
-            overlay.show(action.to_dict(), ttl)
-            return ActionResult(True, f"Drew {action.shape} annotation on screen.")
         if t == "wait":
-            return ActionResult(True, "Waited.")
+            return self._wait_action(action)
+        if t in self.OVERLAY_ACTIONS:
+            return self._overlay_apply(action, annotate_ttl_ms)
+        if t == "release":
+            self._overlay_apply(action, annotate_ttl_ms)
+            if IS_WIN:
+                self._win_key_up(None)
+                held, held_mouse = self._held_state()
+                for button in reversed(held_mouse):
+                    _, up = self._win_button_flags(button)
+                    _send_inputs([_mouse_input(up)])
+                held_mouse.clear()
+            elif IS_MAC:
+                return self._execute_mac(action, cursor_speed)
+            else:
+                return self._execute_linux(action, cursor_speed)
+            return ActionResult(True, "Released held inputs.")
+        if t in self.CONTROL_ACTIONS:
+            return self._execute_control(action)
         if IS_WIN:
             return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard, target_guard=target_guard)
         if IS_MAC:
             return self._execute_mac(action, cursor_speed)
         return self._execute_linux(action, cursor_speed)
+
+    def _wait_action(self, action: Action) -> ActionResult:
+        if action.until_monotonic is not None:
+            clock = getattr(time, "monotonic", None)
+            if clock is None:
+                return ActionResult(False, "unsupported_action: monotonic clock unavailable", code="unsupported_action")
+            remaining = float(action.until_monotonic) - float(clock())
+            if remaining > 0:
+                time.sleep(remaining)
+            return ActionResult(True, f"Waited until monotonic {action.until_monotonic:.3f}.")
+        ms = int(action.duration_ms or 0)
+        if ms > 0:
+            time.sleep(ms / 1000.0)
+        return ActionResult(True, f"Waited {ms} ms.")
+
+    def _overlay_apply(self, action: Action, annotate_ttl_ms: int) -> ActionResult:
+        overlay = self._get_overlay()
+        if overlay is None or not overlay.available:
+            return ActionResult(False, "Desktop overlay is unavailable.", code="unsupported_action")
+        ttl = action.ttl_ms or annotate_ttl_ms
+        try:
+            apply = getattr(overlay, "apply", None)
+            if apply is not None:
+                result = apply(action, ttl_ms=ttl)
+                if not result.ok:
+                    return ActionResult(False, result.detail, code="invalid_action")
+                return ActionResult(True, result.detail or f"Applied overlay action {action.type}.")
+            if action.type == "annotate":
+                overlay.show(action.to_dict(), ttl)
+                return ActionResult(True, f"Drew {action.shape} annotation on screen.")
+            if action.type == "clear":
+                overlay.clear()
+                return ActionResult(True, "Cleared annotations.")
+            return ActionResult(False, f"Overlay action '{action.type}' is unavailable.", code="unsupported_action")
+        except Exception as exc:  # noqa: BLE001
+            return ActionResult(False, f"{type(exc).__name__}: {exc}", code="invalid_action")
+
+    def _execute_control(self, action: Action) -> ActionResult:
+        t = action.type
+        if t == "inspect":
+            return ActionResult(True, "Fresh inspection requested.")
+        if t in {"confirm", "review"}:
+            return ActionResult(
+                False,
+                f"{t} requires client-side approval; it cannot approve itself.",
+                code="confirmation_required",
+            )
+        if t == "confirm_cancel":
+            return ActionResult(True, "Cancelled any pending confirmation.")
+        if t in {"stop", "hangup"}:
+            if IS_WIN:
+                self._win_key_up(None)
+                held, held_mouse = self._held_state()
+                for button in reversed(held_mouse):
+                    _, up = self._win_button_flags(button)
+                    _send_inputs([_mouse_input(up)])
+                held_mouse.clear()
+            self._overlay_apply(Action(type="release"), 0)
+            return ActionResult(True, f"{t} requested.")
+        if t in {"task_activate", "task_dismiss", "task_finish"}:
+            states = getattr(self, "_task_states", None)
+            if states is None:
+                states = self._task_states = {}
+            tid = int(action.task_id or 0)
+            if tid <= 0:
+                return ActionResult(False, "task_id must be positive.", code="invalid_action")
+            if t == "task_activate":
+                states.setdefault(tid, {})["state"] = "active"
+                return ActionResult(True, f"Activated task {tid}.")
+            if t == "task_dismiss":
+                states[tid] = {"state": "dismissed"}
+                return ActionResult(True, f"Dismissed task {tid}.")
+            states.setdefault(tid, {})["state"] = "finished"
+            if action.text is not None:
+                states[tid]["summary"] = action.text
+            return ActionResult(True, f"Finished task {tid}.")
+        return ActionResult(True, f"Recorded {t}.")
+
+    def _held_state(self) -> tuple[list[int], list[str]]:
+        if not hasattr(self, "_held_vks"):
+            self._held_vks = []
+        if not hasattr(self, "_held_mouse"):
+            self._held_mouse = []
+        return self._held_vks, self._held_mouse
+
+    def _win_button_flags(self, button: str | None) -> tuple[int, int]:
+        if button == "right":
+            return MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
+        if button == "middle":
+            return MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
+        return MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
+
+    def _win_key_down(self, combo: str) -> None:
+        held, _ = self._held_state()
+        tokens = [tok.strip() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
+        if not tokens:
+            return
+        vks = [self._resolve_vk(tok) for tok in tokens]
+        pressed_now: list[int] = []
+        try:
+            for vk, needs_shift in vks:
+                if needs_shift and 0x10 not in held:
+                    flags = KEYEVENTF_EXTENDEDKEY if 0x10 in _EXTENDED_VKS else 0
+                    _send_inputs([_key_input(vk=0x10, flags=flags)])
+                    held.append(0x10)
+                    pressed_now.append(0x10)
+                    time.sleep(0.008)
+                flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
+                _send_inputs([_key_input(vk=vk, flags=flags)])
+                held.append(vk)
+                pressed_now.append(vk)
+                time.sleep(0.012)
+        except Exception:
+            for vk in reversed(pressed_now):
+                try:
+                    flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
+                    _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
+                except Exception:  # noqa: BLE001
+                    pass
+            for vk in pressed_now:
+                if vk in held:
+                    held.remove(vk)
+            raise
+
+    def _win_key_up(self, combo: str | None = None) -> None:
+        held, _ = self._held_state()
+        if combo:
+            tokens = [tok.strip() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
+            targets = [self._resolve_vk(tok)[0] for tok in tokens]
+            release_list: list[int] = []
+            for vk in reversed(targets):
+                if vk in held:
+                    idx = len(held) - 1 - held[::-1].index(vk)
+                    release_list.append(held.pop(idx))
+        else:
+            release_list = list(reversed(held))
+            held.clear()
+        for vk in release_list:
+            flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
+            _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
+            time.sleep(0.008)
 
     # ---------------------------------------------------------- Windows input
     def _cursor_pos_win(self) -> tuple[int, int] | None:
@@ -1122,7 +1287,7 @@ class RealRuntime(Runtime):
             if release_error is not None and sys.exc_info()[0] is None:
                 raise release_error
 
-    def _type_win(self, text: str, target_guard: Callable[[], bool] | None = None) -> None:
+    def _type_win(self, text: str, target_guard: Callable[[], bool] | None = None, *, interval_ms: float | None = None) -> None:
         get_fg = getattr(_user32, "GetForegroundWindow", None)
         start_hwnd = 0
         if callable(get_fg):
@@ -1152,7 +1317,7 @@ class RealRuntime(Runtime):
                         _key_input(scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
                     ]
                 )
-            time.sleep(0.001)
+            time.sleep(0.001 if interval_ms is None else max(0.0, interval_ms / 1000.0))
 
     def _open_app_win(self, target: str) -> ActionResult:
         """Open an application, known folder, or URL on Windows via aliases, Start Menu .lnk index, or PATH."""
@@ -1362,6 +1527,16 @@ class RealRuntime(Runtime):
             f"Could not find installed application '{raw}'. Try pressing Win key to search for it.",
         )
 
+    def _win_click_target(self, action: Action, speed: int) -> tuple[str, int, int]:
+        t = action.type
+        if t == "click":
+            return action.button or "left", int(action.click_count or 1), int(round(action.speed)) if action.speed else speed
+        if t == "right_click":
+            return "right", 1, speed
+        if t == "middle_click":
+            return "middle", 1, speed
+        return "left", 2, speed
+
     def _execute_windows(
         self,
         action: Action,
@@ -1376,64 +1551,96 @@ class RealRuntime(Runtime):
                 raise _TargetChangedError("Move the desktop controller away from the target.")
             if t == "open_app":
                 return self._open_app_win(action.text or "")
-            if t in {"click", "double_click", "right_click"}:
+            if t in {"click", "double_click", "right_click", "middle_click"}:
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")
-                button = "right" if t == "right_click" else "left"
-                count = 2 if t == "double_click" else 1
-                # Instant mode (speed <= 0) with takeover_guard teleports for ~15ms
-                # and immediately restores the user's physical cursor position.
-                restore = bool(takeover_guard and speed <= 0)
+                button, count, click_speed = self._win_click_target(action, speed)
+                restore = bool(takeover_guard and click_speed <= 0)
                 self._click_win(
                     action.x,
                     action.y,
                     button,
                     count,
-                    speed,
+                    click_speed,
                     takeover_guard=takeover_guard,
                     restore_cursor=restore,
                     target_guard=target_guard,
                 )
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
-                if action.x is None or action.y is None:
+                move_speed = int(round(action.speed)) if action.speed else speed
+                if action.x is not None and action.y is not None:
+                    x, y = int(action.x), int(action.y)
+                elif action.dx is not None and action.dy is not None:
+                    cur = self._cursor_pos_win() or (0, 0)
+                    w, h = self.size
+                    x = max(0, min(max(0, w - 1), cur[0] + int(action.dx)))
+                    y = max(0, min(max(0, h - 1), cur[1] + int(action.dy)))
+                else:
                     return ActionResult(False, "Missing move coordinates.")
                 if takeover_guard:
-                    self._move_to_win(action.x, action.y, speed, takeover_guard=True)
+                    self._move_to_win(x, y, move_speed, takeover_guard=True)
                 else:
-                    self._move_to_win(action.x, action.y, speed)
-                return ActionResult(True, f"Moved cursor to ({action.x}, {action.y}).")
+                    self._move_to_win(x, y, move_speed)
+                return ActionResult(True, f"Moved cursor to ({x}, {y}).")
             if t == "drag":
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
                     return ActionResult(False, "Missing drag coordinates.")
+                button = action.button or "left"
+                down, up = self._win_button_flags(button)
+                drag_speed = int(round(action.speed)) if action.speed else speed
                 if takeover_guard:
-                    self._move_to_win(action.x, action.y, speed, takeover_guard=True)
+                    self._move_to_win(action.x, action.y, drag_speed, takeover_guard=True)
                 else:
-                    self._move_to_win(action.x, action.y, speed)
+                    self._move_to_win(action.x, action.y, drag_speed)
                 if self.input_obscured(action):
                     raise _TargetChangedError("The desktop controller moved over the drag target.")
-                _send_inputs([_mouse_input(MOUSEEVENTF_LEFTDOWN)])
+                _send_inputs([_mouse_input(down)])
                 try:
-                    cur = self._cursor_pos_win() or (action.x, action.y)
-                    dx, dy = action.to_x - cur[0], action.to_y - cur[1]
-                    dist = (dx * dx + dy * dy) ** 0.5
-                    duration = max(0.05, min(0.6, dist / float(max(speed, 400))))
-                    steps = max(2, min(60, int(duration / 0.01)))
-                    for i in range(1, steps + 1):
-                        frac = i / steps
-                        tx = int(round(cur[0] + dx * frac))
-                        ty = int(round(cur[1] + dy * frac))
-                        _set_cursor_pos(tx, ty)
-                        time.sleep(duration / steps)
-                        if takeover_guard:
-                            self._check_cursor_takeover_win(
-                                (tx, ty),
-                                threshold=16,
-                                check_buttons=False,
+                    waypoints: list[tuple[int, int]] = []
+                    if action.path:
+                        waypoints = [(int(pt[0]), int(pt[1])) for pt in action.path]
+                        if not waypoints or waypoints[0] != (int(action.x), int(action.y)):
+                            waypoints.insert(0, (int(action.x), int(action.y)))
+                        if waypoints[-1] != (int(action.to_x), int(action.to_y)):
+                            waypoints.append((int(action.to_x), int(action.to_y)))
+                    else:
+                        cur = self._cursor_pos_win() or (action.x, action.y)
+                        dx, dy = action.to_x - cur[0], action.to_y - cur[1]
+                        dist = (dx * dx + dy * dy) ** 0.5
+                        duration = max(0.05, min(0.6, dist / float(max(drag_speed, 400))))
+                        steps = max(2, min(60, int(duration / 0.01)))
+                        waypoints = [
+                            (
+                                int(round(cur[0] + dx * (i / steps))),
+                                int(round(cur[1] + dy * (i / steps))),
                             )
+                            for i in range(1, steps + 1)
+                        ]
+                    for tx, ty in waypoints:
+                        _set_cursor_pos(tx, ty)
+                        time.sleep(0.012)
+                        if takeover_guard:
+                            self._check_cursor_takeover_win((tx, ty), threshold=16, check_buttons=False)
                 finally:
-                    _send_inputs([_mouse_input(MOUSEEVENTF_LEFTUP)])
+                    _send_inputs([_mouse_input(up)])
                 return ActionResult(True, f"Dragged ({action.x}, {action.y}) → ({action.to_x}, {action.to_y}).")
+            if t in {"mouse_down", "mouse_up"}:
+                held, held_mouse = self._held_state()
+                button = action.button or "left"
+                down, up = self._win_button_flags(button)
+                if t == "mouse_down":
+                    if action.x is not None and action.y is not None:
+                        self._move_to_win(action.x, action.y, speed)
+                    if button in held_mouse:
+                        return ActionResult(False, f"Mouse button '{button}' is already held.", code="invalid_action")
+                    _send_inputs([_mouse_input(down)])
+                    held_mouse.append(button)
+                    return ActionResult(True, f"Mouse down {button}.")
+                _send_inputs([_mouse_input(up)])
+                if button in held_mouse:
+                    held_mouse.remove(button)
+                return ActionResult(True, f"Mouse up {button}.")
             if t == "scroll":
                 if action.x is not None and action.y is not None:
                     if takeover_guard:
@@ -1442,12 +1649,28 @@ class RealRuntime(Runtime):
                         self._move_to_win(action.x, action.y, speed)
                 if self.input_obscured(action):
                     raise _TargetChangedError("The desktop controller moved over the scroll target.")
+                fingers = action.fingers if action.fingers is not None else 2
+                if fingers not in (1, 2):
+                    return ActionResult(
+                        False, f"Unsupported {fingers}-finger scroll gesture on this backend.", code="unsupported_action"
+                    )
+                if action.dx is not None or action.dy is not None:
+                    if action.amount is not None or action.axis is not None or action.fingers is not None:
+                        return ActionResult(False, "Pixel scroll cannot mix notch fields.", code="invalid_action")
+                    for delta, horizontal in ((int(action.dx or 0), True), (int(action.dy or 0), False)):
+                        if delta == 0:
+                            continue
+                        steps = max(1, int(round(abs(delta) / 100.0)))
+                        flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
+                        # Windows wheel units: positive = right/up; protocol dy positive = down.
+                        unit = 120 if (horizontal and delta > 0) or (not horizontal and delta < 0) else -120
+                        for _ in range(steps):
+                            _send_inputs([_mouse_input(flag, data=unit)])
+                            time.sleep(0.012)
+                    return ActionResult(True, f"Scrolled pixels dx={int(action.dx or 0):+d}, dy={int(action.dy or 0):+d}.")
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
-                fingers = action.fingers if action.fingers is not None else 2
-                if fingers not in (1, 2):
-                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.")
                 if (action.axis or "vertical") == "horizontal":
                     delta = 120 if amount > 0 else -120  # positive = scroll right
                     for _ in range(abs(amount)):
@@ -1460,18 +1683,36 @@ class RealRuntime(Runtime):
                     time.sleep(0.012)
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
-                self._type_win(action.text or "", target_guard=target_guard)
+                interval = action.interval_ms if action.mode == "keystrokes" and action.interval_ms is not None else None
+                self._type_win(action.text or "", target_guard=target_guard, interval_ms=interval)
                 return ActionResult(True, f"Typed {len(action.text or '')} characters.")
             if t == "key":
                 if target_guard is not None and not target_guard():
                     raise _TargetChangedError("The foreground changed before the key chord.")
-                self._press_chord_win(action.keys or "")
+                if action.hold_ms and action.hold_ms > 0:
+                    self._win_key_down(action.keys or "")
+                    try:
+                        time.sleep(min(30.0, action.hold_ms / 1000.0))
+                    finally:
+                        self._win_key_up(action.keys or "")
+                else:
+                    self._press_chord_win(action.keys or "")
                 return ActionResult(True, f"Pressed {action.keys}.")
+            if t == "key_down":
+                if target_guard is not None and not target_guard():
+                    raise _TargetChangedError("The foreground changed before the key chord.")
+                self._win_key_down(action.keys or "")
+                return ActionResult(True, f"Holding {action.keys}.")
+            if t == "key_up":
+                if target_guard is not None and not target_guard():
+                    raise _TargetChangedError("The foreground changed before the key chord.")
+                self._win_key_up(action.keys)
+                return ActionResult(True, f"Released {action.keys or 'all held keys'}.")
         except (_MouseTakeoverError, _TargetChangedError) as exc:
             return ActionResult(False, str(exc), cancelled=True)
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
-        return ActionResult(False, f"Unsupported action: {t}")
+        return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
     # ------------------------------------------------------- macOS / Linux
     @staticmethod
@@ -1507,22 +1748,42 @@ class RealRuntime(Runtime):
                     self._run(["open", "-a", raw])
                 time.sleep(0.35)
                 return ActionResult(True, f"Opened {raw}.")
-            if t in {"click", "double_click", "right_click"}:
+            if t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "mouse_up"}:
                 cliclick = self._require("cliclick")
+                if t == "mouse_down":
+                    if action.x is not None and action.y is not None:
+                        self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
+                    button = action.button or "left"
+                    if button != "left":
+                        return ActionResult(False, f"Mouse-down hold for {button} is unsupported on macOS.", code="unsupported_action")
+                    self._run([cliclick, "dd:."])
+                    return ActionResult(True, "Mouse down left.")
+                if t == "mouse_up":
+                    button = action.button or "left"
+                    if button != "left":
+                        return ActionResult(False, f"Mouse-up release for {button} is unsupported on macOS.", code="unsupported_action")
+                    self._run([cliclick, "du:."])
+                    return ActionResult(True, "Mouse up left.")
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")
                 cp = f"{int(action.x)},{int(action.y)}"
-                if t == "right_click":
-                    cmd = f"rc:{cp}"
-                elif t == "double_click":
+                if t == "double_click":
                     cmd = f"dc:{cp}"
+                elif t == "right_click" or (t == "click" and action.button == "right"):
+                    cmd = f"rc:{cp}"
+                elif t == "middle_click" or (t == "click" and action.button == "middle"):
+                    cmd = f"mc:{cp}"
                 else:
                     cmd = f"c:{cp}"
-                self._run([cliclick, "w:120", "m:" + cp, cmd])
+                count = int(action.click_count or 1) if t == "click" else (2 if t == "double_click" else 1)
+                cmds = ["w:120", "m:" + cp] + [cmd] * max(1, count)
+                self._run([cliclick, *cmds])
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
                 cliclick = self._require("cliclick")
                 if action.x is None or action.y is None:
+                    if action.dx is not None and action.dy is not None:
+                        return ActionResult(False, "Relative move is unsupported on the macOS backend.", code="unsupported_action")
                     return ActionResult(False, "Missing move coordinates.")
                 self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
                 return ActionResult(True, f"Moved cursor to ({action.x}, {action.y}).")
@@ -1530,16 +1791,15 @@ class RealRuntime(Runtime):
                 cliclick = self._require("cliclick")
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
                     return ActionResult(False, "Missing drag coordinates.")
+                if action.button not in {None, "left"}:
+                    return ActionResult(False, f"Drag button '{action.button}' is unsupported on macOS.", code="unsupported_action")
+                points = action.path or [[action.x, action.y], [action.to_x, action.to_y]]
+                cmds: list[str] = [f"m:{int(points[0][0])},{int(points[0][1])}", "dd:."]
                 try:
-                    self._run(
-                        [
-                            cliclick,
-                            f"m:{int(action.x)},{int(action.y)}",
-                            "dd:.",
-                            f"m:{int(action.to_x)},{int(action.to_y)}",
-                            "du:.",
-                        ]
-                    )
+                    for pt in points[1:]:
+                        cmds.append(f"m:{int(pt[0])},{int(pt[1])}")
+                    cmds.append("du:.")
+                    self._run([cliclick, *cmds])
                 except Exception:
                     try:
                         self._run([cliclick, "du:."])
@@ -1547,34 +1807,60 @@ class RealRuntime(Runtime):
                         pass
                     raise
                 return ActionResult(True, f"Dragged to ({action.to_x}, {action.to_y}).")
+            if t == "release":
+                try:
+                    cliclick = self._require("cliclick")
+                    self._run([cliclick, "du:."])
+                except Exception:  # noqa: BLE001
+                    pass
+                self._run(["osascript", "-e", 'tell application "System Events" to key up {control, shift, option, command}'])
+                return ActionResult(True, "Released held inputs.")
             if t == "scroll":
                 cliclick = self._require("cliclick")
                 if action.x is not None and action.y is not None:
                     self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
+                if action.dx is not None or action.dy is not None:
+                    return ActionResult(False, "Pixel scroll is unsupported on the macOS backend.", code="unsupported_action")
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
                 if (action.axis or "vertical") == "horizontal":
-                    return ActionResult(False, "Horizontal scroll is not supported by the macOS backend.")
+                    return ActionResult(False, "Horizontal scroll is not supported by the macOS backend.", code="unsupported_action")
                 fingers = action.fingers if action.fingers is not None else 2
                 if fingers not in (1, 2):
-                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.")
-                direction = "d" if amount > 0 else "u"  # cliclick: w: wait, kd/ku; scrolling via "w" unsupported
-                # cliclick has no scroll verb; fall back to System Events arrow/wheel via osascript.
+                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.", code="unsupported_action")
+                direction = "d" if amount > 0 else "u"
                 script = f'tell application "System Events" to scroll {direction} {abs(amount)}'
                 self._run(["osascript", "-e", script])
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
                 text = action.text or ""
-                escaped = self._applescript_escape(text)
-                self._run(["osascript", "-e", f'tell application "System Events" to keystroke "{escaped}"'])
+                if action.mode == "keystrokes":
+                    delay = max(0.0, float(action.interval_ms or 0)) / 1000.0
+                    for ch in text:
+                        escaped = self._applescript_escape(ch)
+                        if ch in {"\n", "\r"}:
+                            self._run(["osascript", "-e", 'tell application "System Events" to key code 36'])
+                        elif ch == "\t":
+                            self._run(["osascript", "-e", 'tell application "System Events" to key code 48'])
+                        else:
+                            self._run(["osascript", "-e", f'tell application "System Events" to keystroke "{escaped}"'])
+                        if delay:
+                            time.sleep(delay)
+                else:
+                    escaped = self._applescript_escape(text)
+                    self._run(["osascript", "-e", f'tell application "System Events" to keystroke "{escaped}"'])
                 return ActionResult(True, f"Typed {len(text)} characters.")
             if t == "key":
+                if action.hold_ms and action.hold_ms > 0:
+                    return ActionResult(False, "Held key chords are unsupported on the macOS backend.", code="unsupported_action")
                 self._press_chord_mac(action.keys or "")
                 return ActionResult(True, f"Pressed {action.keys}.")
+            if t in {"key_down", "key_up"}:
+                return ActionResult(False, f"{t} is unsupported on the macOS backend.", code="unsupported_action")
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
-        return ActionResult(False, f"Unsupported action: {t}")
+        return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
     def _press_chord_mac(self, combo: str) -> None:
         tokens = [tok.strip().lower() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
@@ -1591,6 +1877,10 @@ class RealRuntime(Runtime):
             script = f'tell application "System Events" to keystroke "{escaped_key}"' + (f" using {{{', '.join(using)}}}" if using else "")
         self._run(["osascript", "-e", script])
 
+    @staticmethod
+    def _linux_button(button: str | None) -> int:
+        return {"left": 1, "middle": 2, "right": 3}.get(button or "left", 1)
+
     def _execute_linux(self, action: Action, speed: int) -> ActionResult:
         t = action.type
         try:
@@ -1606,43 +1896,97 @@ class RealRuntime(Runtime):
                 time.sleep(0.35)
                 return ActionResult(True, f"Opened {raw}.")
             xdotool = self._require("xdotool")
-            if t in {"click", "double_click", "right_click"}:
+            if t in {"click", "double_click", "right_click", "middle_click"}:
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")
-                button = 3 if t == "right_click" else 1
-                repeat = 2 if t == "double_click" else 1
+                if t == "click":
+                    button = self._linux_button(action.button)
+                    repeat = int(action.click_count or 1)
+                elif t == "right_click":
+                    button, repeat = 3, 1
+                elif t == "middle_click":
+                    button, repeat = 2, 1
+                else:
+                    button, repeat = 1, 2
                 self._run([xdotool, "mousemove", "--sync", str(action.x), str(action.y)])
-                self._run([xdotool, "click", "--repeat", str(repeat), "--delay", "60", str(button)])
+                self._run([xdotool, "click", "--repeat", str(max(1, repeat)), "--delay", "60", str(button)])
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
-                if action.x is None or action.y is None:
+                if action.x is not None and action.y is not None:
+                    x, y = int(action.x), int(action.y)
+                elif action.dx is not None and action.dy is not None:
+                    out = self._run([xdotool, "getmouselocation", "--shell"]).stdout.decode("utf-8", "ignore")
+                    cur = [0, 0]
+                    for line in out.splitlines():
+                        if line.startswith("X="):
+                            cur[0] = int(line.split("=", 1)[1])
+                        elif line.startswith("Y="):
+                            cur[1] = int(line.split("=", 1)[1])
+                    x, y = cur[0] + int(action.dx), cur[1] + int(action.dy)
+                else:
                     return ActionResult(False, "Missing move coordinates.")
-                self._run([xdotool, "mousemove", "--sync", str(int(action.x)), str(int(action.y))])
-                return ActionResult(True, f"Moved cursor to ({action.x}, {action.y}).")
+                self._run([xdotool, "mousemove", "--sync", str(x), str(y)])
+                return ActionResult(True, f"Moved cursor to ({x}, {y}).")
             if t == "drag":
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
                     return ActionResult(False, "Missing drag coordinates.")
-                self._run([xdotool, "mousemove", "--sync", str(int(action.x)), str(int(action.y))])
-                self._run([xdotool, "mousedown", "1"])
+                button = self._linux_button(action.button)
+                points = action.path or [[action.x, action.y], [action.to_x, action.to_y]]
+                self._run([xdotool, "mousemove", "--sync", str(int(points[0][0])), str(int(points[0][1]))])
+                self._run([xdotool, "mousedown", str(button)])
                 try:
-                    self._run([xdotool, "mousemove", "--sync", str(int(action.to_x)), str(int(action.to_y))])
+                    for pt in points[1:]:
+                        self._run([xdotool, "mousemove", "--sync", str(int(pt[0])), str(int(pt[1]))])
+                    if points[-1] != [action.to_x, action.to_y]:
+                        self._run([xdotool, "mousemove", "--sync", str(int(action.to_x)), str(int(action.to_y))])
                 except Exception:
                     try:
-                        self._run([xdotool, "mouseup", "1"])
+                        self._run([xdotool, "mouseup", str(button)])
                     except Exception:  # noqa: BLE001
                         pass
                     raise
-                self._run([xdotool, "mouseup", "1"])
+                self._run([xdotool, "mouseup", str(button)])
                 return ActionResult(True, f"Dragged to ({action.to_x}, {action.to_y}).")
+            if t in {"mouse_down", "mouse_up", "release"}:
+                if t == "release":
+                    for button in (1, 2, 3):
+                        try:
+                            self._run([xdotool, "mouseup", str(button)])
+                        except Exception:  # noqa: BLE001
+                            pass
+                    self._run([xdotool, "keyup", "--clearmodifiers", "ctrl+shift+alt+super"])
+                    return ActionResult(True, "Released held inputs.")
+                button = self._linux_button(action.button)
+                if t == "mouse_down":
+                    if action.x is not None and action.y is not None:
+                        self._run([xdotool, "mousemove", "--sync", str(action.x), str(action.y)])
+                    self._run([xdotool, "mousedown", str(button)])
+                    return ActionResult(True, f"Mouse down button {button}.")
+                self._run([xdotool, "mouseup", str(button)])
+                return ActionResult(True, f"Mouse up button {button}.")
             if t == "scroll":
                 if action.x is not None and action.y is not None:
                     self._run([xdotool, "mousemove", "--sync", str(action.x), str(action.y)])
+                fingers = action.fingers if action.fingers is not None else 2
+                if fingers not in (1, 2):
+                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.", code="unsupported_action")
+                if action.dx is not None or action.dy is not None:
+                    if action.amount is not None or action.axis is not None or action.fingers is not None:
+                        return ActionResult(False, "Pixel scroll cannot mix notch fields.", code="invalid_action")
+                    for delta, horizontal in ((int(action.dx or 0), True), (int(action.dy or 0), False)):
+                        if delta == 0:
+                            continue
+                        steps = max(1, int(round(abs(delta) / 100.0)))
+                        if horizontal:
+                            button = 7 if delta > 0 else 6
+                        else:
+                            button = 5 if delta > 0 else 4
+                        for _ in range(steps):
+                            self._run([xdotool, "click", str(button)])
+                    return ActionResult(True, f"Scrolled pixels dx={int(action.dx or 0):+d}, dy={int(action.dy or 0):+d}.")
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
-                fingers = action.fingers if action.fingers is not None else 2
-                if fingers not in (1, 2):
-                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.")
                 if (action.axis or "vertical") == "horizontal":
                     button = 7 if amount > 0 else 6  # X11 wheel right/left
                 else:
@@ -1653,17 +1997,45 @@ class RealRuntime(Runtime):
             if t == "type":
                 text = action.text or ""
                 if text:
-                    self._run([xdotool, "type", "--clearmodifiers", "--delay", "3", "--", text], timeout=30)
+                    if action.mode == "keystrokes":
+                        delay = int(round(action.interval_ms or 0))
+                        self._run([xdotool, "type", "--clearmodifiers", "--delay", str(delay), "--", text], timeout=60)
+                    else:
+                        self._run([xdotool, "type", "--clearmodifiers", "--delay", "3", "--", text], timeout=30)
                 return ActionResult(True, f"Typed {len(text)} characters.")
-            if t == "key":
+            if t in {"key", "key_down", "key_up"}:
                 tokens = [tok.strip().lower() for tok in (action.keys or "").replace(" ", "+").split("+") if tok.strip()]
                 alias = {"ctrl": "ctrl", "control": "ctrl", "enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escape", "delete": "Delete", "del": "Delete", "backspace": "BackSpace", "tab": "Tab", "space": "space", "up": "Up", "down": "Down", "left": "Left", "right": "Right"}
                 combo = "+".join(alias.get(tok, tok) for tok in tokens)
-                self._run([xdotool, "key", "--clearmodifiers", combo])
+                if t == "key_down":
+                    if not combo:
+                        return ActionResult(False, "key_down requires keys.", code="invalid_action")
+                    self._run([xdotool, "keydown", "--clearmodifiers", combo])
+                    return ActionResult(True, f"Holding {action.keys}.")
+                if t == "key_up":
+                    if combo:
+                        self._run([xdotool, "keyup", "--clearmodifiers", combo])
+                        return ActionResult(True, f"Released {action.keys}.")
+                    for key in ("ctrl", "shift", "alt", "super"):
+                        try:
+                            self._run([xdotool, "keyup", key])
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return ActionResult(True, "Released all held keys.")
+                if action.hold_ms and action.hold_ms > 0:
+                    if not combo:
+                        return ActionResult(False, "key requires keys.", code="invalid_action")
+                    self._run([xdotool, "keydown", "--clearmodifiers", combo])
+                    try:
+                        time.sleep(min(30.0, action.hold_ms / 1000.0))
+                    finally:
+                        self._run([xdotool, "keyup", "--clearmodifiers", combo])
+                else:
+                    self._run([xdotool, "key", "--clearmodifiers", combo])
                 return ActionResult(True, f"Pressed {action.keys}.")
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
-        return ActionResult(False, f"Unsupported action: {t}")
+        return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
     # ------------------------------------------------------- overlay & utils
     def _get_overlay(self) -> ScreenOverlay | None:
@@ -1791,6 +2163,16 @@ class RealRuntime(Runtime):
         return stopper
 
     def close(self) -> None:
+        try:
+            if IS_WIN:
+                self._win_key_up(None)
+                _, held_mouse = self._held_state()
+                for button in reversed(held_mouse):
+                    _, up = self._win_button_flags(button)
+                    _send_inputs([_mouse_input(up)])
+                held_mouse.clear()
+        except Exception:  # noqa: BLE001
+            pass
         if getattr(self, "controls", None) is not None:
             self.controls.close()
         if self._esc_stop is not None:
