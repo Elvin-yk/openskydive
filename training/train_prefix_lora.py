@@ -96,8 +96,7 @@ def main(argv=None) -> int:
     records = [json.loads(l) for l in (data_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     supported, dropped = [], 0
     for r in records:
-        if (r.get("target_kind", "single") != "single" or r.get("audio") or r.get("prev_image")
-                or r.get("history")):
+        if r.get("target_kind", "single") != "single" or r.get("audio") or r.get("prev_image"):
             dropped += 1
             continue
         supported.append(r)
@@ -140,6 +139,7 @@ def main(argv=None) -> int:
     model.to(device)
     model.train()
     thinker = model.get_base_model()
+    lm_head = model.get_output_embeddings()
     branches = trainable_by_branch(model, "none")
     trainable = [param for param in model.parameters() if param.requires_grad]
     write_log(f"audio_omitted_mib={omitted / 2**20:.1f} trainable={sum(x.numel() for x in trainable):,} "
@@ -248,7 +248,7 @@ def main(argv=None) -> int:
                     if need_prefix:
                         model.eval()
                         with torch.no_grad():
-                            pref = model(
+                            pref = thinker.model(
                                 input_ids=prefix_ids_dev,
                                 attention_mask=torch.ones_like(prefix_ids_dev),
                                 position_ids=prefix_pos,
@@ -265,15 +265,23 @@ def main(argv=None) -> int:
                     suffix_ids_dev = suffix_ids.to(device)
                     suffix_labels_dev = suffix_labels.to(device)
                     suffix_embeds = embed(suffix_ids_dev)
-                    out = model(
+                    hidden_out = thinker.model(
                         inputs_embeds=suffix_embeds,
                         attention_mask=attn_full,
                         position_ids=suffix_pos,
-                        labels=suffix_labels_dev,
                         cache=sample_cache,
                         use_cache=True,
                     )
-                    loss = out.loss
+                    hidden = hidden_out.last_hidden_state
+                    shift_labels = suffix_labels_dev[:, 1:]
+                    valid_mask = shift_labels != -100
+                    if not bool(valid_mask.any()):
+                        raise RuntimeError(f"no supervised tokens at step {step}")
+                    sel_hidden = hidden[:, :-1, :][valid_mask]
+                    targets = shift_labels[valid_mask]
+                    logits = lm_head(sel_hidden)
+                    loss = torch.nn.functional.cross_entropy(logits.float(), targets)
+                    del hidden_out, hidden, shift_labels, valid_mask, sel_hidden, targets, logits
                     if not torch.isfinite(loss):
                         raise RuntimeError(f"non-finite loss at step {step}")
                     (loss / max(1, args.grad_accum)).backward()
@@ -284,7 +292,7 @@ def main(argv=None) -> int:
                     window_n += 1
                     pending += 1
 
-                    del full_ids_dev, attn_full, full_pos, suffix_pos, sample_cache, out, loss
+                    del full_ids_dev, attn_full, full_pos, suffix_pos, sample_cache, loss
                     del suffix_ids_dev, suffix_labels_dev, suffix_embeds
                     del full_ids, labels, suffix_ids, suffix_labels
 

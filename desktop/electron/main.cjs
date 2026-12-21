@@ -4,7 +4,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
 const zlib = require("node:zlib");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const {
   app,
   BrowserWindow,
@@ -79,6 +79,7 @@ let staticServer = null;
 let uiBaseUrl = "";
 let isQuitting = false;
 let orbAnchor = null; // { right, bottom } in screen DIP coordinates
+let lastTargetWindow = null; // external window focused before the orb took input focus
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -653,7 +654,57 @@ function openSettingsWindow() {
 }
 
 // ------------------------------------------------------------------ System Tray & Context Menus
+function windowsActiveWindow() {
+  if (process.platform !== "win32") return null;
+  try {
+    const helper = path.join(__dirname, "winfocus.py");
+    const out = execFileSync(resolvePythonExecutable(), [helper, "active"], {
+      encoding: "utf8",
+      timeout: 1500,
+      windowsHide: true,
+    });
+    const info = JSON.parse(String(out || "").trim() || "null");
+    if (!info || !info.hwnd || !info.visible) return null;
+    const cls = String(info.class || "");
+    const title = String(info.title || "");
+    if (["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"].includes(cls)) return null;
+    if (/openskydive/i.test(title) || /openskydive/i.test(cls)) return null;
+    return { hwnd: Number(info.hwnd), class: cls, title };
+  } catch {
+    return null;
+  }
+}
+
+function windowsRestoreWindow(target) {
+  if (process.platform !== "win32" || !target || !target.hwnd) return false;
+  try {
+    const helper = path.join(__dirname, "winfocus.py");
+    const out = execFileSync(resolvePythonExecutable(), [helper, "focus", String(target.hwnd)], {
+      encoding: "utf8",
+      timeout: 2000,
+      windowsHide: true,
+    });
+    const data = JSON.parse(String(out || "").trim() || "null");
+    return Boolean(data && data.ok);
+  } catch {
+    return false;
+  }
+}
+
+function restoreTargetFocusSoon() {
+  if (process.platform !== "win32" || !lastTargetWindow || !lastTargetWindow.hwnd) return;
+  setTimeout(() => {
+    windowsRestoreWindow(lastTargetWindow);
+  }, 35);
+}
+
 function showAndFocusInput() {
+  if (process.platform === "win32" && hudWin && !hudWin.isDestroyed() && !hudWin.isFocused()) {
+    const target = windowsActiveWindow();
+    if (target) {
+      lastTargetWindow = target;
+    }
+  }
   if (!hudWin || hudWin.isDestroyed()) {
     if (uiBaseUrl) createHudWindow(uiBaseUrl);
   }
@@ -949,6 +1000,10 @@ function setupIpc() {
       }
       await new Promise((resolve) => setTimeout(resolve, 45));
     }
+    if (process.platform === "win32" && lastTargetWindow && lastTargetWindow.hwnd) {
+      windowsRestoreWindow(lastTargetWindow);
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    }
     return !win.isDestroyed() && !win.isFocused() &&
       (!settingsWin || settingsWin.isDestroyed() || !settingsWin.isVisible());
   });
@@ -957,6 +1012,7 @@ function setupIpc() {
     if (hudWin && !hudWin.isDestroyed() && hudWin.isFocused()) {
       hudWin.blur();
     }
+    restoreTargetFocusSoon();
   });
 
   ipcMain.on("hud:toggle-pin", () => {

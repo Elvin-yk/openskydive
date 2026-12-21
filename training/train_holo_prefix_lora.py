@@ -123,6 +123,7 @@ def main(argv=None):
     model = get_peft_model(model, cfg)
     model.to(device).train()
     core = rope_core(model)
+    lm_head = model.get_output_embeddings()
     trainable = [p_ for p_ in model.parameters() if p_.requires_grad]
     log(f"trainable params={sum(p_.numel() for p_ in trainable)/1e6:.2f}M")
     records = [json.loads(l) for l in Path(args.train_records).read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -197,7 +198,7 @@ def main(argv=None):
                     )
                     if prefix_cache is None or prefix_version != step:
                         with torch.no_grad():
-                            pref = model(
+                            pref = core(
                                 input_ids=prefix_ids.to(device),
                                 attention_mask=torch.ones_like(prefix_ids, device=device),
                                 pixel_values=pv.to(device), image_grid_thw=grid.to(device),
@@ -209,15 +210,22 @@ def main(argv=None):
                         del pref
                     sample_cache = make_cache_safe(copy.deepcopy(prefix_cache))
                     suffix_embeds = embed(suffix_ids_t)
-                    out = model(
+                    hidden_out = core(
                         inputs_embeds=suffix_embeds,
                         attention_mask=full_attn,
                         position_ids=vis_pos[:, :, prefix_len:],
-                        labels=labels_t,
                         cache=sample_cache,
                         use_cache=True,
                     )
-                    loss = out.loss
+                    hidden = hidden_out.last_hidden_state
+                    shift_labels = labels_t[:, 1:]
+                    valid_mask = shift_labels != -100
+                    if not bool(valid_mask.any()):
+                        raise RuntimeError("no supervised tokens")
+                    sel_hidden = hidden[:, :-1, :][valid_mask]
+                    targets = shift_labels[valid_mask]
+                    loss = torch.nn.functional.cross_entropy(lm_head(sel_hidden).float(), targets)
+                    del hidden_out, hidden, shift_labels, valid_mask, sel_hidden, targets
                     if not torch.isfinite(loss):
                         raise RuntimeError("non-finite loss")
                     (loss / max(1, int(args.grad_accum))).backward()
@@ -230,7 +238,7 @@ def main(argv=None):
                             if _attr in _layer.__dict__:
                                 delattr(_layer, _attr)
                     del sample_cache
-                    del full_ids, zeros_mm, full_mm, full_attn, vis_pos, suffix_ids_t, labels_t, suffix_embeds, out, loss
+                    del full_ids, zeros_mm, full_mm, full_attn, vis_pos, suffix_ids_t, labels_t, suffix_embeds, loss
                     if pending == int(args.grad_accum):
                         import gc
                         gc.collect()

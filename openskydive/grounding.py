@@ -422,6 +422,7 @@ class GroundingRefiner:
         self.timeout_s = max(1.0, float(timeout_s))
         self._session: aiohttp.ClientSession | None = None
         self._holo: Any = None
+        self._holo_warmed = False
 
     @property
     def has_remote_grounder(self) -> bool:
@@ -584,9 +585,22 @@ class GroundingRefiner:
             if self.holo_worker is not None:
                 return await self.holo_worker.locate(img, target)
             try:
-                return await asyncio.wait_for(
-                    asyncio.to_thread(self._local_holo().locate, img, target), timeout=self.timeout_s
+                timeout_s = self.timeout_s
+                if not self._holo_warmed:
+                    # Cold 4B load + CUDA graph capture takes ~15-25 s; a short
+                    # per-request timeout would abandon the load mid-way and
+                    # leave queued background threads competing with the policy.
+                    import os
+
+                    timeout_s = max(
+                        timeout_s,
+                        float(os.environ.get("OPENSKYDIVE_HOLO_COLD_TIMEOUT_S", "45") or "45"),
+                    )
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(self._local_holo().locate, img, target), timeout=timeout_s
                 )
+                self._holo_warmed = True
+                return result
             except asyncio.TimeoutError:
                 logger.warning(
                     "Local Holo refinement timed out after %gs, keeping the original coordinates. "
