@@ -6,7 +6,7 @@ For open omni-VLA training it is often useful to discretize actions into a
 small vocabulary (as RT-2/OpenVLA do with action tokens):
 
 * special action tokens  ``<|act_click|>``, ``<|act_type|>``, ...
-* normalized coordinate bins ``<|x_076|>``, ``<|y_124|>`` (0..999 over the
+* normalized coordinate bins ``<|x_076|>``, ``<|y_124|>`` (0..1000 inclusive over the
   screen extent, independent of resolution)
 * optional chunk framing ``<|chunk_bos|> ... <|act_sep|> ... <|chunk_eos|>``
 
@@ -18,13 +18,15 @@ coordinate-grounding experiments.
 
 from __future__ import annotations
 
+import math
 from typing import Iterable
 
 from .actions import Action, ActionError, normalize_action
 
-COORD_BINS = 1000
+COORD_BINS = 1001
 
 SPECIAL_TOKENS: dict[str, str] = {
+    "open_app": "<|act_open_app|>",
     "click": "<|act_click|>",
     "double_click": "<|act_double_click|>",
     "right_click": "<|act_right_click|>",
@@ -40,7 +42,18 @@ SPECIAL_TOKENS: dict[str, str] = {
     "noop": "<|act_noop|>",
 }
 REVERSE_SPECIAL = {v: k for k, v in SPECIAL_TOKENS.items()}
-FRAME_TOKENS = ["<|chunk_bos|>", "<|act_sep|>", "<|chunk_eos|>", "<|text_end|>", "<|field_sep|>"]
+STRUCTURAL_TOKENS = [
+    "<|field_sep|>",
+    "<|text_end|>",
+    "<|empty|>",
+    "<|null|>",
+    "<|none|>",
+    "<|chunk_bos|>",
+    "<|act_sep|>",
+    "<|chunk_eos|>",
+    "<|conf|>",
+]
+FRAME_TOKENS = STRUCTURAL_TOKENS
 
 
 def bin_x(x: int, width: int, bins: int = COORD_BINS) -> int:
@@ -80,8 +93,14 @@ def parse_coord_token(tok: str) -> tuple[str, int] | None:
     return prefix, value
 
 
+def coordinate_tokens() -> list[str]:
+    """Return the fixed 2,002 coordinate tokens for the 0..1000 norm1000 grid."""
+    return [coord_token(prefix, value) for prefix in ("x", "y") for value in range(COORD_BINS)]
+
+
 def special_tokens() -> list[str]:
-    return list(SPECIAL_TOKENS.values()) + FRAME_TOKENS
+    """Return all fixed protocol special tokens (2,002 coords + 14 actions + 9 structural = 2,025)."""
+    return coordinate_tokens() + list(SPECIAL_TOKENS.values()) + STRUCTURAL_TOKENS
 
 
 def _text_field(text: str | None) -> str:
@@ -108,7 +127,9 @@ def encode_action(action: Action, width: int = 1280, height: int = 800) -> list[
     if t not in SPECIAL_TOKENS:
         raise ActionError(f"cannot tokenize action type '{t}'")
     out: list[str] = [SPECIAL_TOKENS[t]]
-    if t in {"click", "double_click", "right_click"}:
+    if t == "open_app":
+        out.append(_text_field(action.text))
+    elif t in {"click", "double_click", "right_click"}:
         out += _xy(action.x, action.y, width, height)
         out.append(_text_field(action.label))
     elif t == "move":
@@ -164,7 +185,10 @@ def decode_action(tokens: Iterable[str], width: int = 1280, height: int = 800) -
         return unbinary(parsed[1], extent)
 
     raw: dict = {"type": t}
-    if t in {"click", "double_click", "right_click"}:
+    if t == "open_app":
+        need(1)
+        raw["text"] = _read_text_field(rest[0])
+    elif t in {"click", "double_click", "right_click"}:
         need(3)
         raw["x"], raw["y"] = coord_at(0, width), coord_at(1, height)
         raw["label"] = _read_text_field(rest[2])
@@ -197,6 +221,34 @@ def decode_action(tokens: Iterable[str], width: int = 1280, height: int = 800) -
         need(1)
         raw["text"] = _read_text_field(rest[0])
     return normalize_action(raw, width, height)
+
+
+def confidence_tokens(value: float) -> list[str]:
+    """Serialize an optional 0..100 confidence scalar using the reserved <|conf|> token."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ActionError("confidence must be a number in [0, 100]")
+    val = float(value)
+    if not math.isfinite(val) or not 0.0 <= val <= 100.0:
+        raise ActionError("confidence must be in [0, 100]")
+    text = f"{val:.1f}".rstrip("0").rstrip(".") or "0"
+    return ["<|conf|>", text]
+
+
+def parse_confidence_tokens(tokens: Iterable[str]) -> float | None:
+    """Parse ``<|conf|>`` + numeric token(s) + optional ``<|text_end|>``; None if absent."""
+    toks = [str(t) for t in tokens]
+    if not toks or toks[0] != "<|conf|>":
+        return None
+    body = toks[1:]
+    if body and body[-1] == "<|text_end|>":
+        body = body[:-1]
+    try:
+        val = float("".join(body))
+    except ValueError as exc:
+        raise ActionError(f"invalid confidence payload {body!r}") from exc
+    if not math.isfinite(val) or not 0.0 <= val <= 100.0:
+        raise ActionError("confidence must be in [0, 100]")
+    return val
 
 
 def encode_chunk(actions: Iterable[Action], width: int = 1280, height: int = 800) -> list[str]:

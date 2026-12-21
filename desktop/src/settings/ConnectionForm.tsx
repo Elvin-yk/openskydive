@@ -122,7 +122,7 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
               {isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
                 <option value="flash">Flash 电脑操作 · 实验</option>}
               <option value="pixel">JSON · 截图像素</option>
-              <option value="norm1000">JSON Schema · 归一化 0–999</option>
+              <option value="norm1000">JSON Schema · 归一化 0–1000</option>
             </select>
             {d.output === "tools" && isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
               <small>当前使用标准工具调用。选择「Flash 电脑操作」可启用按需裁剪和选择性精定位。</small>}

@@ -55,7 +55,7 @@ def parse_location(raw: str) -> tuple[int, int] | None:
         return None
     if not isinstance(point, dict) or set(point) != {"x", "y"}:
         return None
-    if any(type(v) is not int or not 0 <= v < 1000 for v in point.values()):
+    if any(type(v) is not int or not 0 <= v <= 1000 for v in point.values()):
         return None
     return point["x"], point["y"]
 
@@ -116,7 +116,7 @@ class _CoordinateTokens:
                     scores = step(token)
                 if final:
                     break
-            if n >= 1000:
+            if n > 1000:
                 return None
             coords.append(n)
         return coords[0], coords[1]
@@ -388,7 +388,7 @@ class HoloLocator:
         self._model, self._processor = model, processor
 
     def locate(self, image: Image.Image, target: str) -> tuple[int, int] | None:
-        """Return an integer normalized point in [0, 1000), or None for invalid output."""
+        """Return an integer normalized point in [0, 1000], or None for invalid output."""
         if not target.strip() or len(target) > 1024:
             return None
         # A decoder owns mutable KV and recurrent state. Never share it across

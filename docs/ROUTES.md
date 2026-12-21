@@ -138,7 +138,7 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 | Tool calling | Integers 0–1000 | One complete tool call is required. Tool arguments and JSON content returned under the tool prompt share one coordinate system. If the service rejects tools, a new pixel JSON request can be sent to the same endpoint. |
 | `openai_json_format=normalized` | Integers 0–1000 | One complete action in a JSON object. Requires `json_object` support. |
 | `openai_json_format=flash` | Integers 0–1000 in the supplied view or a current control number | A Direct with the official `deepseek-flash` endpoint only. Require JSON object output, `openai_tool_calling=false` and no L2 attempts. No tool, pixel, provider or text fallback. |
-| `openai_json_format=norm1000` | Integers 0–999 | One complete action validated against the selected JSON Schema. Requires `json_schema` support. |
+| `openai_json_format=norm1000` | Integers 0–1000 | One complete action validated against the selected JSON Schema. Requires `json_schema` support. |
 | `openai_json_format=pixel` | Pixels of the supplied image | Existing pixel JSON clients keep their original units. |
 
 

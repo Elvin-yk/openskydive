@@ -51,27 +51,24 @@ computer-use agents. The protocol is split into two parts:
 
 ## OpenSkydive implementation alignment status (2026-12-21)
 
-The normative protocol above is fixed. The following repository items still need to be
-updated to match it:
+The normative protocol above is fixed. Implementation alignment as of 2026-12-21:
 
-- `openskydive/action_codec.py`: add `open_app` action token; register `<|empty|>`,
-  `<|null|>`, `<|none|>`, `<|conf|>` and field tokens in `special_tokens()`; keep
-  coordinate tokens `0..1000` (2,002 tokens); formalize chunk framing/extra action tokens
-  and confidence serialization per protocol.
-- `openskydive/compact.py`: add `open_app` encode/parse/prompt command and optional
-  `conf=` suffix handling; keep legacy compact coordinates pixel-relative and mark them
-  as a legacy profile.
-- `training/` SFT/eval data: convert pixel targets to canonical norm1000 (`0..1000`) at
-  dataset build; map 2-action chunk rows to the multi-action envelope (or split them for
-  `max_actions: 1`); fix 11 out-of-bounds 2048 rows and 86 non-canonical key chords
-  identified in the dataset audit. Implement per-action confidence labels (0..100) for
-  the confidence extension.
-- `openskydive/protocol/actions_v2.py` currently uses `0..999` and needs the `0..1000` range update to match the canonical norm1000
-  contract; audit gateway adapters so that pixel-space profiles use the model input frame
-  dimensions, not native screen dimensions, when converting to norm1000.
-- `training/omni_common.py` and `data/v6_real/output_schema.json` still describe the
-  legacy pixel JSON profile (`openskydive.action.v1`); label it explicitly as a pixel
-  compatibility profile and regenerate new canonical targets.
+- `openskydive/protocol/actions_v2.py`: migrated to the `0..1000` inclusive canonical
+  range (`NORM_MAX = 1000`); conversion formulas and strict validation match the protocol.
+- `openskydive/action_codec.py`: added `open_app`, 14 action tokens, 2,002 coordinate
+  tokens, 9 structural/placeholder tokens including `<|conf|>` (2,025 total), chunk
+  framing, and confidence serialization helpers.
+- `openskydive/compact.py`: added `open_app`, optional `conf=NN.N` suffixes, and
+  `parse_compact_plans()`; legacy pixel compact output remains a pixel compatibility
+  profile, while normalized serving uses the canonical 0..1000 space.
+- Providers, gateway prompts/schemas, control hints, and Holo point validation use the
+  canonical 0..1000 grid; model input frame dimensions are used for pixel-profile
+  conversion in gateway adapters.
+- `training/omni_common.py` and dataset-pipeline files still describe the legacy pixel
+  JSON profile (`openskydive.action.v1`); treat it as an explicit pixel compatibility
+  profile and regenerate new canonical targets during the next dataset build. Dataset
+  hygiene items (out-of-bounds rows, key-chord aliases, chunk-to-actions mapping, and
+  confidence labels) remain tracked for that data rebuild.
 
 ## Change control
 

@@ -55,7 +55,7 @@ def test_response_text_uses_normalized_center():
     rec = {"bbox": [100, 50, 300, 150], "screen_size": [1000, 500]}
     assert json.loads(response_text(rec)) == {"x": 200, "y": 200}
     edge = {"bbox": [0, 0, 2000, 1000], "screen_size": [1000, 500]}
-    assert json.loads(response_text(edge)) == {"x": 999, "y": 999}
+    assert json.loads(response_text(edge)) == {"x": 1000, "y": 1000}
 
 
 def test_transcript_normalization():

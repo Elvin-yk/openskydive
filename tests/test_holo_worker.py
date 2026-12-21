@@ -296,7 +296,7 @@ def test_interrupted_or_invalid_inference_never_reuses_a_response(processes, fai
         elif failure == "change":
             await w.configure(replace(config(), grounder_model="other", holo_load="manual"))
         elif failure != "timeout":
-            child.reply(id=request["id"] + int(failure == "id"), point=[1, 1000 if failure == "bounds" else 2])
+            child.reply(id=request["id"] + int(failure == "id"), point=[1, 1001 if failure == "bounds" else 2])
         if failure != "cancel":
             assert await asyncio.wait_for(work, 2) is None
         await until(lambda: child.closed)

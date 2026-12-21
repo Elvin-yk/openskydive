@@ -38,6 +38,22 @@ def test_compact_roundtrip_all_common_actions():
     assert parsed[10].type == "done" and parsed[10].text == "Saved the note."
 
 
+def test_compact_open_app_and_confidence_suffix():
+    from openskydive.compact import parse_compact_plans
+
+    line = encode_action_compact({"type": "open_app", "text": "Google Chrome"}, confidence=87.25)
+    assert line == "open_app Google Chrome conf=87.2"
+    plans = parse_compact_plans(
+        "click 76 124 Notes conf=91.5\nopen_app Google Chrome conf=80\nkey enter conf=100", 1280, 800
+    )
+    assert [p.action.type for p in plans] == ["click", "open_app", "key"]
+    assert [p.confidence for p in plans] == [91.5, 80.0, 100.0]
+    assert plans[0].action.label == "Notes"
+    assert plans[1].action.text == "Google Chrome"
+    with pytest.raises(ActionError):
+        parse_compact_plans("click 1 2 bad conf=101", 1280, 800)
+
+
 def test_compact_plan_chunks_newlines_and_tolerance():
     target = {
         "thought": "open notes then type",
@@ -142,4 +158,4 @@ def test_serving_prompts_describe_commands_without_worked_desktop_answers():
         assert not re.search(r'"[xy]"\s*:\s*\d+\s*[,}]', prompt)
     assert "screen pixels" in SYSTEM_PROMPT_COMPACT
     assert "normalized integers" in _COMPACT_NORM_PROMPT
-    assert "norm1000 integers in [0, 999]" in DEEPSEEK_NORM1000_SYSTEM_PROMPT
+    assert "norm1000 integers in [0, 1000]" in DEEPSEEK_NORM1000_SYSTEM_PROMPT

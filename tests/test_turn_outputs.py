@@ -181,7 +181,7 @@ def test_thinking_flag_is_specific_to_official_flash_actions():
 
 
 @pytest.mark.parametrize("bad", [
-    '{"action":{"type":"click","x":1000,"y":0,"label":"A"}}',
+    '{"action":{"type":"click","x":1001,"y":0,"label":"A"}}',
     '{"action":{"type":"click","x":-1,"y":250,"label":"A"}}',
     '{"action":{"type":"click","x":true,"y":50,"label":"A"}}',
     '{"action":{"type":"open_app","text":"test"}}',
@@ -218,7 +218,7 @@ def test_structured_json_read_only_schema_and_edges():
     assert {t for v in options for t in v["properties"]["type"]["enum"]} == {"annotate", "ask", "done"}
     annotation = {"type": "annotate", "shape": "circle", "text": "edge", "x": 0, "y": 999}
     decoded = json.loads(_decode_normalized(json.dumps({"action": annotation}), ctx))
-    assert decoded["action"]["x"] == 0 and decoded["action"]["y"] == 799
+    assert decoded["action"]["x"] == 0 and decoded["action"]["y"] == 798
 
 
 @pytest.mark.parametrize("stage,kind", [("taskbar", "click"), ("literal", "type")])

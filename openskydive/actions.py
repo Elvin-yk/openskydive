@@ -185,9 +185,13 @@ class ParsedPlan:
     action: Action
     thought: str = ""
     message: str = ""
+    confidence: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"thought": self.thought, "message": self.message, "action": self.action.to_dict()}
+        out = {"thought": self.thought, "message": self.message, "action": self.action.to_dict()}
+        if self.confidence is not None:
+            out["confidence"] = self.confidence
+        return out
 
 
 def _coerce_int(value: Any, name: str) -> int:
@@ -432,37 +436,73 @@ def parse_plan(text: str, width: int | None = None, height: int | None = None) -
     return _plan_from_data(_extract_json_object(text), width, height)
 
 
-def _plan_from_data(data: dict[str, Any], width: int | None, height: int | None) -> ParsedPlan:
+def _confidence_value(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ActionError("confidence must be a finite number in [0, 100]")
+    val = float(value)
+    if not math.isfinite(val) or not 0.0 <= val <= 100.0:
+        raise ActionError("confidence must be in [0, 100]")
+    return val
+
+
+def _plan_from_data(
+    data: dict[str, Any],
+    width: int | None,
+    height: int | None,
+    *,
+    confidence: float | None = None,
+) -> ParsedPlan:
     thought = str(data.get("thought") or data.get("reasoning") or "").strip()
     message = str(data.get("message") or data.get("say") or "").strip()
     if isinstance(data.get("action"), dict):
         raw_action = data["action"]
     elif "type" in data or "action_type" in data:
-        raw_action = {k: v for k, v in data.items() if k not in {"thought", "reasoning", "message", "say"}}
+        raw_action = {k: v for k, v in data.items() if k not in {"thought", "reasoning", "message", "say", "confidence", "confidences"}}
     else:
         raise ActionError("JSON object must contain an 'action' object (or a 'type' field)")
+    if confidence is None and "confidence" in data and data["confidence"] is not None:
+        confidence = _confidence_value(data["confidence"])
     action = normalize_action(raw_action, width=width, height=height)
-    return ParsedPlan(action=action, thought=thought, message=message)
+    return ParsedPlan(action=action, thought=thought, message=message, confidence=confidence)
 
 
 def parse_plans(text: str, width: int | None = None, height: int | None = None) -> list[ParsedPlan]:
     """Parse a reply into one or more plans.
 
     Supports the single-action form ``{"action": {...}}`` as well as the
-    VLA-style action-chunk form ``{"actions": [{...}, {...}]}``, where all
+    MTP / M action P sequence form ``{"actions": [{...}, {...}]}``, where all
     actions share the object's ``thought``/``message`` and are executed in order
-    by the agent engine.
+    by the agent engine. Optional advisory ``confidence`` (single action) or
+    ``confidences`` (one 0..100 scalar per action) are validated and attached.
     """
     data = _extract_json_object(text)
-    if isinstance(data.get("actions"), list):
+    if data.get("actions") is not None:
+        raw_actions = data.get("actions")
+        if not isinstance(raw_actions, list) or not raw_actions:
+            raise ActionError("'actions' must be a non-empty list")
+        if "confidence" in data and data["confidence"] is not None:
+            raise ActionError("use 'confidences' with 'actions' (confidence is for single action)")
+        raw_confs = data.get("confidences")
+        confidences: list[float | None]
+        if raw_confs is None:
+            confidences = [None] * len(raw_actions)
+        elif not isinstance(raw_confs, list) or len(raw_confs) != len(raw_actions):
+            raise ActionError("'confidences' must be a list matching 'actions' length")
+        else:
+            confidences = [_confidence_value(v) for v in raw_confs]
         thought = str(data.get("thought") or data.get("reasoning") or "").strip()
         message = str(data.get("message") or data.get("say") or "").strip()
         plans: list[ParsedPlan] = []
-        for item in data["actions"]:
+        for item, confidence in zip(raw_actions, confidences):
             if not isinstance(item, dict):
                 raise ActionError("every entry in 'actions' must be an action object")
-            plans.append(ParsedPlan(action=normalize_action(item, width=width, height=height), thought=thought, message=message))
-        if not plans:
-            raise ActionError("'actions' list is empty")
+            plans.append(ParsedPlan(
+                action=normalize_action(item, width=width, height=height),
+                thought=thought,
+                message=message,
+                confidence=confidence,
+            ))
         return plans
+    if "confidences" in data and data["confidences"] is not None:
+        raise ActionError("use 'confidence' with a single action; confidences requires actions")
     return [_plan_from_data(data, width, height)]

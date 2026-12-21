@@ -98,7 +98,7 @@ def test_quickstart_uses_the_real_parser_and_isolates_model_trials(capsys):
     assert gateway.host == "127.0.0.1"
     assert (gateway.provider, gateway.model) == ("sglang", "local-omni")
     assert gateway.sglang_format == "compact" and gateway.sglang_constrained
-    assert gateway.sglang_coord_space == "norm1000" and (NORM_MIN, NORM_MAX) == (0, 999)
+    assert gateway.sglang_coord_space == "norm1000" and (NORM_MIN, NORM_MAX) == (0, 1000)
     assert gateway.kv_mode == "single" and gateway.stt_backend == "off"
     trials = [item for item in examples if item.command == "run" and not item.demo]
     for trial in trials:

@@ -209,7 +209,7 @@ def test_same_image_warmup_is_discarded_and_salt_is_private_to_each_session(prov
 
 @pytest.mark.parametrize(("answer", "expected"), [
     (lambda: completion('{"x":1,"y":2}', reason="length"), "invalid_action"),
-    (lambda: completion('{"x":1000,"y":0}'), "invalid_action"),
+    (lambda: completion('{"x":1001,"y":0}'), "invalid_action"),
     (lambda: completion('{"x":0.5,"y":1}'), "invalid_action"),
     (lambda: completion('{"x":2,"x":1,"y":1}'), "invalid_action"),
     (lambda: completion("PRIVATE MODEL OUTPUT"), "invalid_action"),

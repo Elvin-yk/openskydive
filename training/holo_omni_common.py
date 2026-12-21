@@ -37,8 +37,8 @@ def response_text(record: dict[str, Any]) -> str:
     """Normalized 0..1000 center point JSON used by Holo's point convention."""
     x1, y1, x2, y2 = (float(v) for v in record["bbox"])
     sw, sh = (float(v) for v in record["screen_size"])
-    x = max(0, min(999, int(round((x1 + x2) / 2 / sw * 1000))))
-    y = max(0, min(999, int(round((y1 + y2) / 2 / sh * 1000))))
+    x = max(0, min(1000, int(round((x1 + x2) / 2 / sw * 1000))))
+    y = max(0, min(1000, int(round((y1 + y2) / 2 / sh * 1000))))
     return json.dumps({"x": x, "y": y}, separators=(",", ":"))
 
 

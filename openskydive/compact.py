@@ -15,6 +15,7 @@ command stream) that expresses the same OpenSkydive actions in ~3-8 tokens:
     type hello world
     key ctrl+s
     wait 500
+    open_app Notepad
     done Saved the note.
 
 Every command becomes a normal :class:`Action`; ``parse_compact_commands`` is
@@ -27,10 +28,11 @@ local L2 provider/gateway that returns raw text instead of JSON.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
-from .actions import Action, ActionError, normalize_action, parse_plans
+from .actions import Action, ActionError, ParsedPlan, normalize_action, parse_plans
 
 _COMMAND_ALIASES = {
     "click": "click",
@@ -57,6 +59,7 @@ _COMMAND_ALIASES = {
     "done": "done",
     "finish": "done",
     "noop": "noop",
+    "open_app": "open_app",
 }
 _CLICK_TYPES = {"click", "double_click", "right_click"}
 
@@ -76,7 +79,22 @@ def _unescape_text(text: str) -> str:
     return re.sub(r"\\([\\n])", lambda m: "\n" if m[1] == "n" else "\\", text)
 
 
-def encode_action_compact(action: dict[str, Any]) -> str:
+def _valid_confidence(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ActionError(f"confidence must be a number in [0, 100], got {value!r}")
+    val = float(value)
+    if not math.isfinite(val) or not 0.0 <= val <= 100.0:
+        raise ActionError(f"confidence must be in [0, 100], got {value!r}")
+    return val
+
+
+def _format_confidence(value: float) -> str:
+    val = _valid_confidence(value)
+    text = f"{val:.1f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def encode_action_compact(action: dict[str, Any], *, confidence: float | None = None) -> str:
     """Encode one action dict as one compact command line."""
     if not isinstance(action, dict):
         raise ActionError("action must be an object")
@@ -89,23 +107,26 @@ def encode_action_compact(action: dict[str, Any]) -> str:
         label = _one_line(action.get("label"))
         if label and label.lower() != "ui element":
             line += f" {label}"
-        return line
-    if t == "move":
-        return f"move {int(action.get('x') or 0)} {int(action.get('y') or 0)}"
-    if t == "drag":
-        return f"drag {int(action.get('x') or 0)} {int(action.get('y') or 0)} {int(action.get('to_x') or 0)} {int(action.get('to_y') or 0)}"
-    if t == "scroll":
+    elif t == "move":
+        line = f"move {int(action.get('x') or 0)} {int(action.get('y') or 0)}"
+    elif t == "drag":
+        line = f"drag {int(action.get('x') or 0)} {int(action.get('y') or 0)} {int(action.get('to_x') or 0)} {int(action.get('to_y') or 0)}"
+    elif t == "scroll":
         line = f"scroll {int(action.get('amount') or 0)}"
         if action.get("x") is not None and action.get("y") is not None:
             line += f" {int(action['x'])} {int(action['y'])}"
-        return line
-    if t == "type":
-        return f"type {_escape_text(action.get('text') or '')}"
-    if t == "key":
-        return f"key {_one_line(action.get('keys') or '')}".rstrip()
-    if t == "wait":
-        return f"wait {int(action.get('duration_ms') or 0)}"
-    if t == "annotate":
+    elif t == "type":
+        line = f"type {_escape_text(action.get('text') or '')}"
+    elif t == "key":
+        line = f"key {_one_line(action.get('keys') or '')}".rstrip()
+    elif t == "wait":
+        line = f"wait {int(action.get('duration_ms') or 0)}"
+    elif t == "open_app":
+        text = _one_line(action.get("text"))
+        if not text:
+            raise ActionError("open_app requires text")
+        line = f"open_app {text}"
+    elif t == "annotate":
         def opt(v: Any) -> str:
             return "-1" if v is None else str(int(v))
 
@@ -119,11 +140,15 @@ def encode_action_compact(action: dict[str, Any]) -> str:
             opt(action.get("to_y")),
             text,
         ]
-        return " ".join(parts).rstrip()
-    if t in {"ask", "done", "noop"}:
+        line = " ".join(parts).rstrip()
+    elif t in {"ask", "done", "noop"}:
         text = _one_line(action.get("text"))
-        return f"{t} {text}".rstrip()
-    raise ActionError(f"cannot encode action type '{t}' in compact form")
+        line = f"{t} {text}".rstrip()
+    else:
+        raise ActionError(f"cannot encode action type '{t}' in compact form")
+    if confidence is not None:
+        line += f" conf={_format_confidence(confidence)}"
+    return line
 
 
 def encode_plan_compact(target: dict[str, Any], *, include_thought: bool = False) -> str:
@@ -133,11 +158,15 @@ def encode_plan_compact(target: dict[str, Any], *, include_thought: bool = False
         thought = _one_line(target.get("thought"))
         if thought:
             lines.append(f"think: {thought}")
+    confidences = target.get("confidences")
+    if confidences is not None and (not isinstance(confidences, list) or len(confidences) != len(target.get("actions") or [])):
+        raise ActionError("confidences must be a list matching actions")
     if isinstance(target.get("actions"), list):
-        for action in target["actions"]:
-            lines.append(encode_action_compact(action))
+        for idx, action in enumerate(target["actions"]):
+            conf = confidences[idx] if confidences is not None else None
+            lines.append(encode_action_compact(action, confidence=conf))
     elif isinstance(target.get("action"), dict):
-        lines.append(encode_action_compact(target["action"]))
+        lines.append(encode_action_compact(target["action"], confidence=target.get("confidence")))
     else:
         raise ActionError("target has neither action nor actions")
     return "\n".join(lines)
@@ -155,11 +184,13 @@ scroll AMOUNT [X Y]
 type TEXT
 key KEYS
 wait MS
+open_app TEXT
 annotate shape X Y TO_X TO_Y TEXT
 ask TEXT
 done TEXT
 You may put one optional short line starting with "think: " before the command.
 Coordinates are screen pixels in the screenshot resolution stated in the user message.
+A command may end with an optional "conf=NN.N" confidence suffix in [0, 100].
 Prefer one command for the current step; multiple lines execute in order.
 For clicks always add a short label describing the visible target.
 Use done as soon as the task is complete; ask only when blocked."""
@@ -175,6 +206,7 @@ scroll AMOUNT
 type TEXT
 key KEYS
 wait MS
+open_app TEXT
 done TEXT
 ask TEXT
 Coordinates are screen pixels. Optional short "think: " line allowed."""
@@ -187,8 +219,24 @@ def _parse_int(tok: str) -> int:
         raise ActionError(f"expected a number, got {tok!r}") from exc
 
 
-def _parse_line(line: str, width: int | None, height: int | None) -> Action | None:
-    raw = line.strip()
+_CONF_TOKEN_RE = re.compile(r"(?:^|\s)conf=([^\s]+)\s*$")
+
+
+def _split_confidence(raw: str) -> tuple[str, float | None]:
+    """Strip the optional trailing ``conf=NN.N`` suffix from one command line."""
+    text = raw.strip()
+    match = _CONF_TOKEN_RE.search(text)
+    if not match:
+        return text, None
+    token = match.group(1)
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", token):
+        raise ActionError(f"invalid confidence suffix conf={token!r}")
+    value = _valid_confidence(float(token))
+    cleaned = text[: match.start()].rstrip()
+    return cleaned, value
+
+
+def _parse_command_line(raw: str, width: int | None, height: int | None) -> Action | None:
     if not raw:
         return None
     low = raw.lower()
@@ -256,6 +304,10 @@ def _parse_line(line: str, width: int | None, height: int | None) -> Action | No
         if not toks:
             raise ActionError("wait requires MS")
         return normalize_action({"type": "wait", "duration_ms": _parse_int(toks[0])}, width, height)
+    if cmd == "open_app":
+        if not rest:
+            raise ActionError("open_app requires TEXT")
+        return normalize_action({"type": "open_app", "text": _unescape_text(rest)}, width, height)
     if cmd == "annotate":
         toks = rest.split(None, 5)
         if len(toks) < 5:
@@ -284,19 +336,22 @@ def _parse_line(line: str, width: int | None, height: int | None) -> Action | No
     raise ActionError(f"unsupported compact command {cmd!r}")
 
 
-def parse_compact_commands(text: str, width: int | None = 1280, height: int | None = 800) -> list[Action]:
-    """Parse compact commands. Pass None for both extents to inspect unclamped coordinates."""
+def _parse_line(line: str, width: int | None, height: int | None) -> Action | None:
+    raw, _confidence = _split_confidence(line)
+    return _parse_command_line(raw, width, height)
+
+
+def parse_compact_plans(text: str, width: int | None = 1280, height: int | None = 800) -> list[ParsedPlan]:
+    """Parse compact output into ParsedPlan entries, preserving advisory confidences."""
     if not isinstance(text, str) or not text.strip():
         raise ActionError("empty compact output")
-    actions: list[Action] = []
+    plans: list[ParsedPlan] = []
     errors: list[str] = []
-    # A single-line JSON object or fenced JSON block is accepted too.
     stripped = text.strip()
     if stripped.startswith("```"):
         stripped = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", stripped)
         stripped = re.sub(r"\s*```$", "", stripped)
     for line in stripped.splitlines():
-        # Support semicolon-separated commands on one line only if the command is not type/done/ask/annotate.
         candidate_lines = [line]
         if ";" in line:
             head = line.strip().split(None, 1)[0].lower().rstrip(":") if line.strip() else ""
@@ -304,7 +359,8 @@ def parse_compact_commands(text: str, width: int | None = 1280, height: int | No
                 candidate_lines = [p for p in line.split(";") if p.strip()]
         for part in candidate_lines:
             try:
-                action = _parse_line(part, width, height)
+                raw, confidence = _split_confidence(part)
+                action = _parse_command_line(raw, width, height)
             except ActionError as exc:
                 errors.append(str(exc))
                 continue
@@ -312,8 +368,13 @@ def parse_compact_commands(text: str, width: int | None = 1280, height: int | No
                 errors.append(f"{type(exc).__name__}: {exc}")
                 continue
             if action is not None:
-                actions.append(action)
-    if not actions:
+                plans.append(ParsedPlan(action=action, confidence=confidence))
+    if not plans:
         detail = "; ".join(errors[:3]) if errors else "no command found"
         raise ActionError(f"could not parse compact action: {detail}")
-    return actions
+    return plans
+
+
+def parse_compact_commands(text: str, width: int | None = 1280, height: int | None = 800) -> list[Action]:
+    """Parse compact commands. Pass None for both extents to inspect unclamped coordinates."""
+    return [plan.action for plan in parse_compact_plans(text, width, height)]

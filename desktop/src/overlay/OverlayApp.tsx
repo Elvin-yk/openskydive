@@ -25,7 +25,7 @@ function mapCoord(
 ): number {
   const maxDst = Math.max(1, dstExtent - 1);
   if (typeof normVal === "number") {
-    return (normVal / 999) * maxDst;
+    return (normVal / 1000) * maxDst;
   }
   if (typeof pxVal === "number" && srcExtent > 1) {
     return (pxVal / (srcExtent - 1)) * maxDst;
@@ -143,9 +143,9 @@ export function OverlayApp() {
               ctx.beginPath();
               if (v.norm?.path && v.norm.path.length >= 2) {
                 const pts = v.norm.path;
-                ctx.moveTo((pts[0][0] / 999) * w, (pts[0][1] / 999) * h);
+                ctx.moveTo((pts[0][0] / 1000) * w, (pts[0][1] / 1000) * h);
                 for (let i = 1; i < pts.length; i += 1) {
-                  ctx.lineTo((pts[i][0] / 999) * w, (pts[i][1] / 999) * h);
+                  ctx.lineTo((pts[i][0] / 1000) * w, (pts[i][1] / 1000) * h);
                 }
               } else {
                 ctx.moveTo(x, y);

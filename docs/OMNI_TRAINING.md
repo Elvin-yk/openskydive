@@ -67,7 +67,7 @@ Design implications for OpenSkydive:
     per-action safety checks);
   - **VLA action-token codec** (`openskydive/action_codec.py`): every action can
     be encoded as special tokens (`<|act_click|>`, `<|act_type|>`, …) with
-    coordinates quantized into 0–999 bins (`<|x_076|>`) plus chunk framing
+    coordinates quantized into 0–1000 bins (`<|x_076|>`) plus chunk framing
     (`<|chunk_bos|> … <|act_sep|> … <|chunk_eos|>`). Round-trip tested; provides
     the canonical vocabulary for future action-token / action-head training.
 - **Runtime companions**:
@@ -461,7 +461,7 @@ the richer v2 supervision. Colab L4 bundle scripts remain in
 
 | Layer | Current (v0.1) | Next |
 | --- | --- | --- |
-| **Action representation** | JSON action tokens, pixel coordinates, optional 2-action chunks; `action_codec.py` implements special action tokens + 0–999 coordinate bins + chunk framing | Wire action tokens into the training targets and a dedicated action head / weighted action-token loss; optional flow-matching/diffusion head for continuous cursor trajectories |
+| **Action representation** | JSON action tokens, pixel coordinates, optional 2-action chunks; `action_codec.py` implements special action tokens + 0–1000 coordinate bins + chunk framing | Wire action tokens into the training targets and a dedicated action head / weighted action-token loss; optional flow-matching/diffusion head for continuous cursor trajectories |
 | **Observation** | Model-free tile-diff/keyframe/UI-ready monitor (`streaming.py`) wired into the 1–30 fps server frame loop with a 0.5–1B fast-check hook; single frame or two-frame temporal context; audio WAV instructions | Train the 0.5–1B fast UI-check model on streamed frames; feed keyframe sequences + audio chunks through a duplex realtime adapter (Gemini Live / OpenAI Realtime / local omni server), visual-token compression, region-of-interest crops for high-res screens |
 | **Policy learning** | Supervised LoRA SFT on deterministic expert + teacher distillation hooks | Rejection-sampling/RL from the virtual desktop verifier, DAgger-style recovery data, preference data for ask/refuse, co-training with open GUI/robot datasets |
 | **Runtime** | Streaming token parse + immediate execution, per-action safety, Stop/Esc×2/takeover, budget stop | Speculative action chunks with per-action safety gates, server-side realtime session, WebRTC H.264/Opus transport, native Windows UIA/AX grounding |

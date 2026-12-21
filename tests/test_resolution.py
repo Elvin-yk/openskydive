@@ -163,7 +163,7 @@ def test_gateway_step_adapter_parses_4k_frame_in_encoded_model_frame():
         events = [ev async for ev in sess.infer(req)]
         actions = [ev.data["action"] for ev in events if ev.kind == "action"]
         assert actions and actions[0]["type"] == "click"
-        assert actions[0]["x"] == 500 and actions[0]["y"] == 500
+        assert actions[0]["x"] == 500 and actions[0]["y"] == 501
         await sess.close()
 
     asyncio.run(scenario())
@@ -202,7 +202,7 @@ def test_native_realtime_adapter_parses_4k_frame_in_encoded_frame():
         req = TurnRequest(session_id="s_rt4k", turn_id="t_rt", obs_seq=1, step=1, frame=frame)
         events = [ev async for ev in sess.infer(req)]
         actions = [ev.data["action"] for ev in events if ev.kind == "action"]
-        assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 500
+        assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 501
         await sess.close()
 
     asyncio.run(scenario())
@@ -233,7 +233,7 @@ def test_local_realtime_adapter_4k_frame_prompt_and_norm1000():
             req = TurnRequest(session_id="s_lrt4k", turn_id="t_lrt", obs_seq=1, step=1, frame=frame)
             events = [ev async for ev in sess.infer(req)]
             actions = [ev.data["action"] for ev in events if ev.kind == "action"]
-            assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 500
+            assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 501
             await sess.close()
         text = "".join(
             b.get("text", "")
@@ -261,7 +261,7 @@ def test_local_omni_adapter_4k_frame_uses_encoded_frame_coordinates():
         req = TurnRequest(session_id="s_omni4k", turn_id="t_omni", obs_seq=1, step=1, frame=frame)
         events = [ev async for ev in sess.infer(req)]
         actions = [ev.data["action"] for ev in events if ev.kind == "action"]
-        assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 500
+        assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 501
         assert captured["screen_size"] == (1280, 720)
         await sess.close()
 

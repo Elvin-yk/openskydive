@@ -1,10 +1,10 @@
 """openskydive.actions.v2 — strict norm1000 action schema, validation, and conversion.
 
-Coordinates are strictly integers in the closed interval ``0..999``, matching
+Coordinates are strictly integers in the closed interval ``0..1000``, matching
 ``openskydive.action_codec`` coordinate bins:
 
-* pixel -> norm1000: ``round(px * 999 / (extent - 1))``
-* norm1000 -> pixel: ``round(xn * (extent - 1) / 999)``
+* pixel -> norm1000: ``round(px * 1000 / (extent - 1))``
+* norm1000 -> pixel: ``round(xn * (extent - 1) / 1000)``
 
 Out-of-range or non-integer coordinates are rejected with ``invalid_action``
 (never silently clamped on the wire). Unknown action types are rejected with
@@ -21,7 +21,7 @@ from .errors import INVALID_ACTION, UNSUPPORTED_ACTION, ProtocolError
 ACTIONS_SCHEMA_VERSION = "openskydive.actions.v2"
 COORDINATE_SPACE = "norm1000"
 NORM_MIN = 0
-NORM_MAX = 999
+NORM_MAX = 1000
 
 CANONICAL_ACTION_TYPES = (
     "open_app",
@@ -101,7 +101,7 @@ MAX_ANNOTATE_TTL_MS = 60000
 
 
 def pixel_to_norm1000(px: int | float, extent: int) -> int:
-    """Convert a desktop pixel coordinate into ``0..999`` (clamped at source edge)."""
+    """Convert a desktop pixel coordinate into ``0..1000`` (clamped at source edge)."""
     if extent <= 1:
         return 0
     clamped = max(0.0, min(float(extent - 1), float(px)))
@@ -110,7 +110,7 @@ def pixel_to_norm1000(px: int | float, extent: int) -> int:
 
 
 def norm1000_to_pixel(coord: int, extent: int) -> int:
-    """Convert a validated ``0..999`` norm1000 integer into target screen pixels."""
+    """Convert a validated ``0..1000`` norm1000 integer into target screen pixels."""
     if extent <= 1:
         return 0
     _require_norm_int(coord, "coord")

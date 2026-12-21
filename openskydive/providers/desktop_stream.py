@@ -47,13 +47,13 @@ def validate_desktop_step(step: Any, *, vision_only: bool) -> dict[str, Any]:
     if vision_only and step.get("type") == "open_app":
         raise ProviderError("Screen-only mode does not permit launching apps directly.")
     # The desktop function includes the right and bottom edges at 1000.
-    # Validate required fields against actions.v2 (0..999) on a copy only.
+    # Validate required fields against actions.v2 (0..1000) on a copy only.
     check = dict(step)
     for k in _COORDS:
         if k in step:
             if type(step[k]) is not int or not 0 <= step[k] <= 1000:
                 raise ProviderError("Invalid desktop coordinate.")
-            check[k] = min(step[k], 999)
+            check[k] = min(step[k], 1000)
     try:
         if step.get("type") == "key":
             if not isinstance(step.get("keys"), str):

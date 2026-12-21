@@ -217,7 +217,7 @@ class HoloWorker:
                       and reply["id"] == self._request and "point" in reply):
                     point = reply["point"]
                     if point is not None and not (isinstance(point, list) and len(point) == 2
-                                                  and all(type(x) is int and 0 <= x < 1000 for x in point)):
+                                                  and all(type(x) is int and 0 <= x <= 1000 for x in point)):
                         failure = "protocol"
                         break
                     self.last_ms = round(1000 * (time.monotonic() - self._started))

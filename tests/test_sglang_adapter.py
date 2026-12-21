@@ -379,7 +379,7 @@ def test_sglang_4k_image_pixel_coordinate_normalization():
             actions = [e.data["action"] for e in evs if e.kind == "action"]
             assert len(actions) == 1
             assert actions[0]["x"] == 500
-            assert actions[0]["y"] == 500
+            assert actions[0]["y"] == 501
             assert "1280x720" in captured_prompts[0]
             await sess.close()
 
@@ -560,11 +560,11 @@ def test_sglang_coordinate_contract_across_formats(model, model_info, override, 
                     req = TurnRequest(session_id="grid", turn_id=f"t{i}", obs_seq=i, step=i, frame=_make_frame("grid", i),
                                       metadata=hints)
                     acts = [e.data["action"] async for e in sess.infer(req) if e.kind == "action"]
-                    assert [(a["x"], a["y"]) for a in acts] == ([(749, 999)] if normalized else [(999, 999)])
+                    assert [(a["x"], a["y"]) for a in acts] == ([(750, 1000)] if normalized else [(1000, 1000)])
                     turns = captured[-1]["messages"]
                     user = next(t["text"] for t in turns[-1]["content"] if t["type"] == "text")
                     if hints:
-                        xy = "1000,1000" if normalized else "1279,799"
+                        xy = "999,999" if normalized else "1278,798"
                         assert f'"Fresh label",{xy}]' in user and "No input was sent" in user
                         assert "Fresh label" not in str(turns[:-1])
                     else:
@@ -635,7 +635,7 @@ def test_sglang_ui_tars_autodetect_and_parser():
             actions = [e.data["action"] for e in evs if e.kind == "action"]
             assert len(actions) == 1
             assert actions[0]["type"] == "click"
-            assert actions[0]["x"] == 500 and actions[0]["y"] == 500
+            assert actions[0]["x"] == 500 and actions[0]["y"] == 501
             await sess.close()
 
     asyncio.run(scenario())

@@ -53,17 +53,18 @@ from openskydive.store import Store
 # ------------------------------------------------------------------ actions.v2
 def test_norm1000_coordinate_math_and_strict_validation():
     assert pixel_to_norm1000(640, 1280) == 500
-    assert pixel_to_norm1000(400, 800) == 500
+    assert pixel_to_norm1000(400, 800) == 501
     assert norm1000_to_pixel(0, 1280) == 0
-    assert norm1000_to_pixel(999, 1280) == 1279
+    assert norm1000_to_pixel(1000, 1280) == 1279
     assert abs(norm1000_to_pixel(500, 1280) - 640) <= 1
 
     valid = validate_norm1000_action({"type": "click", "x": 500, "y": 155, "label": "Notes"})
     assert valid == {"type": "click", "x": 500, "y": 155, "label": "Notes"}
+    assert validate_norm1000_action({"type": "click", "x": 1000, "y": 1000}) == {"type": "click", "x": 1000, "y": 1000}
 
     # Out-of-range coordinate must NOT be clamped.
     with pytest.raises(ProtocolError) as exc:
-        validate_norm1000_action({"type": "click", "x": 1000, "y": 500})
+        validate_norm1000_action({"type": "click", "x": 1001, "y": 500})
     assert exc.value.code == INVALID_ACTION
 
     # Float / bool / string coordinates rejected.
@@ -96,7 +97,7 @@ def test_canonical_key_chords_and_pixel_roundtrip():
 
     px = Action(type="click", x=640, y=400, label="Center")
     norm = action_pixel_to_norm1000(px, 1280, 800)
-    assert norm["x"] == 500 and norm["y"] == 500
+    assert norm["x"] == 500 and norm["y"] == 501
     back = action_norm1000_to_pixel(norm, 1920, 1080)
     assert abs((back.x or 0) - 960) <= 2
     assert abs((back.y or 0) - 540) <= 2
@@ -624,7 +625,7 @@ def test_review_fixes_protocol_strictness_and_drag_path():
 
     # drag.path is preserved and denormalized to pixel space.
     act = action_norm1000_to_pixel(
-        {"type": "drag", "x": 0, "y": 0, "to_x": 999, "to_y": 999, "path": [[0, 0], [500, 500], [999, 999]]},
+        {"type": "drag", "x": 0, "y": 0, "to_x": 1000, "to_y": 1000, "path": [[0, 0], [500, 500], [1000, 1000]]},
         1280,
         800,
     )
@@ -915,7 +916,7 @@ def test_local_omni_adapter_json_and_compact_modes():
             evs = [e async for e in sess.infer(req)]
             actions = [e.data["action"] for e in evs if e.kind == "action"]
             assert actions and actions[0]["type"] == "click"
-            assert actions[0]["x"] == 500 and actions[0]["y"] == 500
+            assert actions[0]["x"] == 500 and actions[0]["y"] == 501
             assert any(e.kind == "usage" and e.data["output_tokens"] == 12 for e in evs)
             assert any(e.kind == "turn_completed" for e in evs)
             await sess.close()

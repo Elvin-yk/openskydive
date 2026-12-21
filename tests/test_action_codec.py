@@ -8,6 +8,8 @@ from openskydive.action_codec import (
     encode_action,
     encode_chunk,
     parse_coord_token,
+    parse_confidence_tokens,
+    confidence_tokens,
     special_tokens,
     unbinary,
 )
@@ -16,20 +18,22 @@ from openskydive.actions import Action, ActionError
 
 def test_coordinate_binning_roundtrip():
     assert bin_x(0, 1280) == 0
-    assert bin_x(1279, 1280) == 999
+    assert bin_x(1279, 1280) == 1000
     assert parse_coord_token("<|x_076|>") == ("x", 76)
     assert parse_coord_token("not-a-token") is None
-    assert parse_coord_token("<|x_1000|>") is None
+    assert parse_coord_token("<|x_1000|>") == ("x", 1000)
+    assert parse_coord_token("<|x_1001|>") is None
     for x in [0, 1, 76, 123, 639, 1000, 1279]:
         b = bin_x(x, 1280)
         x2 = unbinary(b, 1280)
         assert abs(x2 - x) <= 1
-    assert bin_x(-10, 1280) == 0 and bin_x(5000, 1280) == 999
+    assert bin_x(-10, 1280) == 0 and bin_x(5000, 1280) == 1000
 
 
 @pytest.mark.parametrize(
     "action",
     [
+        Action(type="open_app", text="Google Chrome"),
         Action(type="click", x=76, y=124, label="Notes app icon"),
         Action(type="double_click", x=10, y=20, label="Open"),
         Action(type="right_click", x=1250, y=790, label="Menu"),
@@ -62,7 +66,7 @@ def test_every_action_roundtrips(action):
         assert abs(decoded.x - action.x) <= 1 and abs(decoded.y - action.y) <= 1
         if action.to_x is not None:
             assert abs(decoded.to_x - action.to_x) <= 1 and abs(decoded.to_y - action.to_y) <= 1
-    elif action.type in {"type", "key", "ask", "done", "noop"}:
+    elif action.type in {"open_app", "type", "key", "ask", "done", "noop"}:
         assert decoded.text == action.text if action.type != "key" else decoded.keys == action.keys
     elif action.type == "scroll":
         assert decoded.amount == action.amount
@@ -98,4 +102,20 @@ def test_codec_validation_errors():
 def test_special_token_vocab_unique():
     toks = special_tokens()
     assert len(toks) == len(set(toks))
-    assert "<|act_click|>" in toks and "<|chunk_bos|>" in toks
+    assert len(toks) == 2025  # 2,002 coordinate + 14 action + 9 structural tokens
+    assert "<|act_click|>" in toks and "<|act_open_app|>" in toks
+    assert "<|chunk_bos|>" in toks and "<|conf|>" in toks
+    assert "<|x_1000|>" in toks and "<|y_1000|>" in toks and "<|x_1001|>" not in toks
+
+
+def test_confidence_tokens_roundtrip_and_validation():
+    assert confidence_tokens(87.25) == ["<|conf|>", "87.2"]
+    assert confidence_tokens(100) == ["<|conf|>", "100"]
+    assert parse_confidence_tokens(["<|conf|>", "87.2"]) == 87.2
+    assert parse_confidence_tokens(["<|conf|>", "87.2", "<|text_end|>"]) == 87.2
+    assert parse_confidence_tokens(["<|act_click|>"]) is None
+    for bad in (-1, 101, float("nan"), True):
+        with pytest.raises(ActionError):
+            confidence_tokens(bad)
+    with pytest.raises(ActionError):
+        parse_confidence_tokens(["<|conf|>", "101"])

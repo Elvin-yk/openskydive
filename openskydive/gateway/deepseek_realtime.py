@@ -63,18 +63,19 @@ Use a short "thought" string, a "message" string and one "action" object.
 For a deterministic two-step batch, replace "action" with an "actions" array of two objects.
 Choose each target from the current observation and the user's instruction.
 
-All coordinates MUST use norm1000 integers in [0, 999] (0,0 = top-left, 999,999 = bottom-right, 500,500 = screen center).
+All coordinates MUST use norm1000 integers in [0, 1000] (0,0 = top-left, 1000,1000 = bottom-right, 500,500 = screen center).
 Allowed canonical action types (openskydive.actions.v2):
-- {"type":"click","x":0..999,"y":0..999,"label":"<target description>"}
-- {"type":"double_click","x":0..999,"y":0..999,"label":"<target>"}
-- {"type":"right_click","x":0..999,"y":0..999,"label":"<target>"}
-- {"type":"move","x":0..999,"y":0..999}
-- {"type":"drag","x":0..999,"y":0..999,"to_x":0..999,"to_y":0..999,"label":"<target>"}
-- {"type":"scroll","amount":int(-50..50 non-zero),"x":0..999,"y":0..999}
+- {"type":"open_app","text":"<AppName or URL>"}
+- {"type":"click","x":0..1000,"y":0..1000,"label":"<target description>"}
+- {"type":"double_click","x":0..1000,"y":0..1000,"label":"<target>"}
+- {"type":"right_click","x":0..1000,"y":0..1000,"label":"<target>"}
+- {"type":"move","x":0..1000,"y":0..1000}
+- {"type":"drag","x":0..1000,"y":0..1000,"to_x":0..1000,"to_y":0..1000,"label":"<target>"}
+- {"type":"scroll","amount":int(-50..50 non-zero),"x":0..1000,"y":0..1000}
 - {"type":"type","text":"..."}
 - {"type":"key","keys":"ctrl+s"}   (lowercase canonical mods in order: ctrl, alt, shift, meta)
 - {"type":"wait","duration_ms":0..30000}
-- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":0..999,"y":0..999,"to_x":0..999,"to_y":0..999,"text":"...","ttl_ms":3000}
+- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":0..1000,"y":0..1000,"to_x":0..1000,"to_y":0..1000,"text":"...","ttl_ms":3000}
 - {"type":"ask","text":"question for the user"}
 - {"type":"done","text":"short completion summary"}
 - {"type":"noop","text":"brief observation"}
@@ -419,9 +420,9 @@ class _DeepSeekRealtimeSession(AdapterSession):
             norm_targets: dict[str, list[int]] = {}
             for name, rect in targets.items():
                 if isinstance(rect, (list, tuple)) and len(rect) == 4:
-                    cx = int(round(((rect[0] + rect[2]) / 2.0) * 999 / w))
-                    cy = int(round(((rect[1] + rect[3]) / 2.0) * 999 / h))
-                    norm_targets[str(name)] = [max(0, min(999, cx)), max(0, min(999, cy))]
+                    cx = int(round(((rect[0] + rect[2]) / 2.0) * 1000 / w))
+                    cy = int(round(((rect[1] + rect[3]) / 2.0) * 1000 / h))
+                    norm_targets[str(name)] = [max(0, min(1000, cx)), max(0, min(1000, cy))]
             if norm_targets:
                 lines.append("Interactive desktop targets (name -> [norm_x, norm_y]):")
                 lines.append(json.dumps(norm_targets, ensure_ascii=False))

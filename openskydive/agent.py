@@ -3277,7 +3277,7 @@ class AgentEngine:
                 "detail": result.detail,
                 "latency_ms": latency_ms,
                 **({"focus_blocked": True, "blocked": True} if focus_blocked_detail else {}),
-                "coordinates": ctx.coordinate_source if ctx else ("gateway_0_999" if gateway_action_id else "local"),
+                "coordinates": ctx.coordinate_source if ctx else ("gateway_0_1000" if gateway_action_id else "local"),
                 "model_frame": ctx.request_frame_size if ctx else None,
                 "uia_pattern": target.pattern if native else None,
                 "thought": plan.thought,

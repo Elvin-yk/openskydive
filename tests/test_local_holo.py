@@ -35,7 +35,7 @@ def test_holo_constrained_digits_match_the_native_point_format():
                 target = ord(raw[len(received)])
                 return SimpleNamespace(tolist=lambda: [int(t == target) for t in tokens.vocab])
 
-            expected = (x, y) if max(x, y) < 1000 else None
+            expected = (x, y) if max(x, y) <= 1000 else None
             assert tokens.decode(step) == parse_location(raw) == expected
             received.clear()
             for token in tokens.parts[0]:

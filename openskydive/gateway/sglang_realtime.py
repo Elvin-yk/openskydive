@@ -114,6 +114,7 @@ _CMD_PATTERN = (
     r"|scroll\s+\d{1,4}\s+\d{1,4}\s+-?\d{1,4}"
     r"|type\s+[^\n]+"
     r"|key\s+[^\n]+"
+    r"|open_app\s+[^\n]+"
     r"|wait\s+\d{1,5}"
     r"|annotate\s+(circle|arrow|rect|highlight|text)\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
     r"|ask\s+[^\n]+"
@@ -1077,7 +1078,7 @@ class SGLangRealtimeSession(AdapterSession):
         # Qwen3-VL / Qwen2-VL ground natively in [0, 1000] normalized space (resolution-
         # independent); Qwen2.5-VL / Qwen2.5-Omni ground in transmitted image pixels.
         # The model can report both 0 and 1000. Pixel conversion divides by
-        # extent - 1 before mapping to the wire protocol's 0..999 integer grid.
+        # extent - 1 before mapping to the wire protocol's 0..1000 integer grid.
         w, h = (1001, 1001) if coord_space == "norm1000" else (frame.width, frame.height)
 
         hist_lines: list[str] = []

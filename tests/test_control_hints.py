@@ -111,7 +111,7 @@ def context(metadata, step=1):
 
 @pytest.mark.parametrize("options,xy", [
     ({}, "319,0"), ({"compact": True}, "319,0"), ({"training_prompt": True}, "319,0"),
-    ({"json_format": "norm1000"}, "999,0"), ({"json_format": "normalized"}, "1000,0"),
+    ({"json_format": "norm1000"}, "999,0"), ({"json_format": "normalized"}, "999,0"),
 ])
 def test_model_units_and_untrusted_user_role(options, xy):
     provider = OpenAICompatProvider(model="test", **options)
@@ -128,7 +128,7 @@ def test_model_units_and_untrusted_user_role(options, xy):
 def test_tool_and_compact_prefixes_forget_previous_hint_data():
     provider = OpenAICompatProvider(model="test", tool_calling=True)
     first = provider._build_tool_messages(context({**HINTS, "control_feedback": "changed"}))
-    assert '"Save document",1000,0]' in str(first)
+    assert '"Save document",999,0]' in str(first)
     provider._conv_messages = first + [{"role": "assistant", "content": "prior"}]
     second = provider._build_tool_messages(context({}, step=2))
     assert "Save document" not in str(second) and "rejected proposal" not in str(second)
@@ -147,7 +147,7 @@ def test_omni_prompt_preserves_audio_and_pinned_image_order(incremental):
         num_images=1, has_audio=True, history_lines=[], user_messages=[], instructions="",
         observation=control_context(HINTS, pixels=(1920, 1080)),
     )
-    assert prompt.index("<image>") < prompt.index("<audio>") < prompt.index('"Save document",1919,0]')
+    assert prompt.index("<image>") < prompt.index("<audio>") < prompt.index('"Save document",1917,0]')
     assert prompt.index("End of untrusted") < prompt.index("What is the next action")
 
 
