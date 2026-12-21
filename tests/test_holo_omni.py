@@ -54,8 +54,10 @@ def test_audio_projector_shape_and_grad():
 def test_response_text_uses_normalized_center():
     rec = {"bbox": [100, 50, 300, 150], "screen_size": [1000, 500]}
     assert json.loads(response_text(rec)) == {"x": 200, "y": 200}
-    edge = {"bbox": [0, 0, 2000, 1000], "screen_size": [1000, 500]}
+    edge = {"bbox": [999, 499, 999, 499], "screen_size": [1000, 500]}
     assert json.loads(response_text(edge)) == {"x": 1000, "y": 1000}
+    with pytest.raises(ValueError):
+        response_text({**edge, "bbox": [0, 0, 2000, 1000]})
 
 
 def test_transcript_normalization():

@@ -185,13 +185,33 @@ Policy prompts describe the command grammar and coordinate space without a worke
 
 [actions.v2](../openskydive/protocol/actions_v2.py) defines gateway actions. A model may emit a constrained Compact line such as `click 412 830 Save`. The Compact parser maps `annotate rectangle` to `rect` with two opposite corners. A circle instead uses its first point as the center. Direct providers parse JSON and tool calls at their boundary. The gateway sends canonical actions. The fast model need not generate a long explanation. An internal proposal records the frame actually used, even if a newer frame exists when the reply arrives.
 
-| Coordinate domain | Range and conversion |
-| --- | --- |
-| Model | Qwen3-VL conventionally uses integers 0–1000. Other models declare pixel or normalized coordinates. Undo ROI offsets, scaling, and padding first. |
-| Gateway action | `norm1000` accepts integers 0–1000 inclusive (1001 bins per axis). Reject values outside 0–1000 on the wire. |
-| Device | The client maps pixels with `round(n × (extent − 1) / 1000)`. The platform handles scaling, monitor origins, and physical coordinates. Observe again when a transform expires. |
+### Desktop action targets
 
-The [direct adapter](../openskydive/providers/openai_compat.py) distinguishes image pixels from normalized integer coordinates 0–1000 inclusive for tools, normalized JSON objects, and normalized JSON Schema. For a normalized coordinate `n`, the pixel is `round(n × (extent − 1) / 1000)`. The response carries its pixel frame separately from the resized input image. See the [action protocols](protocols/README.md) and [format contracts](ROUTES.md#formats-controls-and-migration).
+[D076](DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) defines how to label individual desktop actions for Windows. Pair each instruction and pre-action observation with the demonstrated action. For first-party models, construct the required three-action prediction windows from consecutive steps in the same trajectory, respecting the [model output protocol](protocols/model-output-v1.md). A short or terminal sequence can end early. The controller checks each proposal against the current observation, task revision and permissions, then observes again after input.
+
+| Model action | Required meaning |
+| --- | --- |
+| `click`, `double_click`, `right_click` | One gesture at `x, y`. A double click is a single gesture. A label cannot authorize input. |
+| `move` | Intentional movement to `x, y`, such as hovering to open a menu. Fold incidental approach motion into the click or drag. |
+| `drag` | Start at `x, y` and release at `to_x, to_y`. Require evidence for both ends. |
+| `scroll` | Signed `amount` in ticks, magnitude 1–50. Positive means down on the vertical axis or right on the horizontal axis. Include both `x, y` or neither. Preserve `axis` and `fingers` as defined in [D075](DECISIONS.md#d075--2026-12-22--extend-scroll-action-with-axis-and-finger-count). |
+| `type` | Insert literal `text` once. Never append an implicit Enter. |
+| `key` | One key or one simultaneous chord in `keys`. A sequence needs separate observations. |
+| `wait` | Delay for `duration_ms` (0–30000), then observe again. A gap between events alone cannot supply this label. |
+| `ask` | Pause with a specific question in `text`. A failed demonstration alone cannot supply the question. |
+| `done` | Request termination. Check the outcome independently and retain `unknown` when evidence is insufficient. |
+
+The first eight actions generate desktop input. The last three control the turn. Keep `annotate` for explicit guidance, `open_app` for eligible launch routes and `noop` for compatibility outside this training subset. Keep failures, corrections and verification separate from action labels. No model output can grant approval or assert a dispatch receipt.
+
+**Coordinates.** The [action protocols](protocols/README.md) use the same `norm1000` grid for model targets, `actions.v2` and control hints. Use integers **[0, 1000] inclusive** on each axis of the supplied image. The origin is top left, x increases rightward and y downward. The last pixel on each axis maps to 1000. For pixel index `p` on an axis of length `E`, encode `round(p × 1000 / (E − 1))`. A one-pixel axis uses zero. Round ties to even. Validate the declared source units before conversion. Reject invalid points and never infer units from their magnitude.
+
+**Conversion.** Bind the image transform to the observation. Reject points in padding and undo scaling and crop offsets before projecting to the destination. Apply the same transform to both drag endpoints and each path point. Forward normalized coordinates through the gateway unchanged. Direct and gateway clients map each coordinate `n` to `round(n × (E − 1) / 1000)` in the destination view. The platform handles display scaling and monitor origins. Reobserve when the transform expires.
+
+**Migration.** Upgrade both peers together. The schema identifier stays `openskydive.actions.v2`. Keep earlier normalized recordings and checkpoints separate, and rebuild training targets from source pixels. Include the coordinate range and image dimensions in new exports.
+
+### Existing provider and control behavior
+
+The [direct adapter](../openskydive/providers/openai_compat.py) uses the [declared format](ROUTES.md#formats-controls-and-migration). Pixel JSON uses the input image. Tools, normalized JSON and normalized JSON Schema all use inclusive 0–1000. The response carries its pixel frame separately from the resized input image.
 
 On the official Flash tool route, a short preamble accompanying an explicit tool-call finish is discarded. Only one validated desktop call can produce a proposal. Competing structured content triggers the existing bounded format recovery before input, subject to the same observation, budget, correction and scope checks ([D065](DECISIONS.md#d065--2026-12-17--isolate-accompanying-prose-on-flash-desktop-tool-calls)). The optimized JSON output continues to reject tool calls.
 

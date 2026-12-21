@@ -2339,12 +2339,6 @@ class AgentEngine:
             await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
             return "replan"
         canonical_action = norm_action
-        if canonical_action is None:
-            try:
-                canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
-            except Exception:  # noqa: BLE001
-                canonical_action = action.to_dict()
-
         turn = self._turn
         if turn is not None and not session.first_proposal:
             session.first_proposal = plan.action.type
@@ -2369,6 +2363,13 @@ class AgentEngine:
             })
             await self._emit("error", {"code": code, "message": detail, **({"cause": cause} if cause else {})})
             return "error"
+
+        # Never substitute a pixel action for a failed wire conversion in overlays or recordings.
+        if canonical_action is None:
+            try:
+                canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
+            except ProtocolError as exc:
+                return await refuse(exc.code, "The proposal cannot be represented in actions.v2.")
 
         if pending_control and action.type not in {pending_control.kind, "ask"}:
             return await refuse("control_changed" if pending_control.cause else "control_conflict",
@@ -2626,7 +2627,11 @@ class AgentEngine:
             if self._interrupted(session):
                 return "replan"
             if target is not None:
-                canonical_action = action_pixel_to_norm1000(action, *snapshot.size)
+                try:
+                    canonical_action = action_pixel_to_norm1000(action, *snapshot.size)
+                except ProtocolError as exc:
+                    canonical_action = None
+                    return await refuse(exc.code, "The control target is outside the observed screen.")
                 if flash:
                     flash.metrics["binding"] = "number" if numbered else "control"
                 await self._emit("grounding", {
@@ -2795,8 +2800,9 @@ class AgentEngine:
                 action = ref.action
                 try:
                     canonical_action = action_pixel_to_norm1000(action, *self.runtime.size)
-                except Exception:  # noqa: BLE001
-                    canonical_action = action.to_dict()
+                except ProtocolError as exc:
+                    canonical_action = None
+                    return await refuse(exc.code, "The refined target is outside the observed screen.")
                 await self._emit(
                     "grounding",
                     {

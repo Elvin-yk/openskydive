@@ -168,7 +168,7 @@ class CodexProvider(Provider):
             if not self._thread:
                 await self._start_thread(ctx)
                 self._context = context
-            text = build_history_text(ctx, normalized=True, inclusive=True)
+            text = build_history_text(ctx, normalized=True)
             if not ctx.vision_only and ctx.metadata.get("active_window"):
                 text += "\nActive window: " + str(ctx.metadata["active_window"])
             ctx.request_frame_size = model_frame_size_for_context(ctx)

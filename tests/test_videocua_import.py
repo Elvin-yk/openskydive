@@ -4,6 +4,9 @@ from pathlib import Path
 
 import pytest
 
+from openskydive.actions import Action
+from openskydive.protocol import action_norm1000_to_pixel, action_pixel_to_norm1000
+
 TRAINING_DIR = Path(__file__).resolve().parent.parent / "training"
 if str(TRAINING_DIR) not in sys.path:
     sys.path.insert(0, str(TRAINING_DIR))
@@ -55,6 +58,34 @@ def test_parse_hotkey_variants():
     assert parse_hotkey({"keys": ["Ctrl", "C"]}) == "ctrl+c"
     assert parse_hotkey({"key": "Return"}) == "enter"
     assert parse_hotkey({}) is None
+
+
+def test_videocua_single_actions_use_frame_pixels_before_wire_encoding():
+    sample = TRAINING_DIR / "data" / "videocua_sample"
+    meta = json.loads((sample / "meta.json").read_text(encoding="utf-8"))
+    checked = 0
+    for split in ("train", "eval"):
+        for line in (sample / f"{split}.jsonl").read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if row["target_kind"] != "single":
+                continue
+            width, height = row["screen_size"]
+            action = row["target"]["action"]
+            wire = action_pixel_to_norm1000(Action(**action), width, height)
+            restored = action_norm1000_to_pixel(wire, width, height)
+            assert restored.type == action["type"]
+            for field in ("text", "keys", "amount"):
+                if field in action:
+                    assert getattr(restored, field) == action[field], row["id"]
+            for field, extent in (("x", width), ("y", height), ("to_x", width), ("to_y", height)):
+                if field in action:
+                    pixel = action[field]
+                    assert type(pixel) is int and 0 <= pixel < extent, row["id"]
+                    assert wire[field] == round(pixel * 1000 / (extent - 1)), row["id"]
+                    # The committed sample has no axis longer than 1280 pixels.
+                    assert abs(getattr(restored, field) - pixel) <= 1, row["id"]
+            checked += 1
+    assert checked == meta["single_records"] > 0
 
 
 def test_convert_task_with_synthetic_video(tmp_path):

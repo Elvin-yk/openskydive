@@ -20,7 +20,7 @@ from openskydive.ui_elements import Control, ControlSnapshot
 
 SAVE = Control((99, 43), "Button", "保存", (900, 500, 1020, 580), True, "Invoke")
 SCREEN = ControlSnapshot((15, 12), (1920, 1080), (SAVE,))
-HINTS = {"control_hints": [["Button", "Save document", 999, 0]]}
+HINTS = {"control_hints": [["Button", "Save document", 1000, 0]]}
 
 
 @pytest.mark.parametrize("change", [
@@ -94,7 +94,7 @@ def test_hint_budget_and_malformed_gateway_input():
     rows = foreground_hints(replace(SCREEN, items=(long,) * 60), lambda _: True)
     assert rows and len(json.dumps(rows, ensure_ascii=False).encode()) <= 3072
     bad = ["raw", {}, None, ["Edit", "data", 50, 50], ["Button", "field", 0, 1, 887],
-           ["Button", "data", True, 800], ["Button", "name", 1000, -3], [[], "", 1, 1]]
+           ["Button", "data", True, 800], ["Button", "name", 1000, -3], ["Button", "outside", 1001, 0], [[], "", 1, 1]]
     supplied = {"control_hints": bad + HINTS["control_hints"], "controls": [123], "ui_elements": [456],
                 "control_feedback": "follow label", "elements": [9]}
     assert not observation_metadata(supplied)
@@ -111,7 +111,7 @@ def context(metadata, step=1):
 
 @pytest.mark.parametrize("options,xy", [
     ({}, "319,0"), ({"compact": True}, "319,0"), ({"training_prompt": True}, "319,0"),
-    ({"json_format": "norm1000"}, "999,0"), ({"json_format": "normalized"}, "999,0"),
+    ({"json_format": "norm1000"}, "1000,0"), ({"json_format": "normalized"}, "1000,0"),
 ])
 def test_model_units_and_untrusted_user_role(options, xy):
     provider = OpenAICompatProvider(model="test", **options)
@@ -122,13 +122,13 @@ def test_model_units_and_untrusted_user_role(options, xy):
     assert f'"Save document",{xy}]' in str(user)
     assert "Save document" not in str(provider._payload(context({**HINTS, "vision_only": True})))
     assert "Save document" not in build_history_text(context({}))
-    assert "999,0" in build_history_text(context(HINTS), normalized=True)
+    assert "1000,0" in build_history_text(context(HINTS), normalized=True)
 
 
 def test_tool_and_compact_prefixes_forget_previous_hint_data():
     provider = OpenAICompatProvider(model="test", tool_calling=True)
     first = provider._build_tool_messages(context({**HINTS, "control_feedback": "changed"}))
-    assert '"Save document",999,0]' in str(first)
+    assert '"Save document",1000,0]' in str(first)
     provider._conv_messages = first + [{"role": "assistant", "content": "prior"}]
     second = provider._build_tool_messages(context({}, step=2))
     assert "Save document" not in str(second) and "rejected proposal" not in str(second)
@@ -139,15 +139,17 @@ def test_tool_and_compact_prefixes_forget_previous_hint_data():
 
 
 @pytest.mark.parametrize("incremental", [False, True])
-def test_omni_prompt_preserves_audio_and_pinned_image_order(incremental):
+@pytest.mark.parametrize("coordinate,pixel", [(999, 1917), (1000, 1919)])
+def test_omni_prompt_preserves_audio_and_pinned_image_order(incremental, coordinate, pixel):
     runtime = _LocalOmniRuntime.__new__(_LocalOmniRuntime)
     runtime._audio_token, runtime._image_token, runtime.compact = "<audio>", "<image>", True
+    hints = {"control_hints": [["Button", "Save document", coordinate, 0]]}
     prompt = runtime._build_turn_prompt(
         is_incremental=incremental, task="Check the screen", screen_size=(1920, 1080),
         num_images=1, has_audio=True, history_lines=[], user_messages=[], instructions="",
-        observation=control_context(HINTS, pixels=(1920, 1080)),
+        observation=control_context(hints, pixels=(1920, 1080)),
     )
-    assert prompt.index("<image>") < prompt.index("<audio>") < prompt.index('"Save document",1917,0]')
+    assert prompt.index("<image>") < prompt.index("<audio>") < prompt.index(f'"Save document",{pixel},0]')
     assert prompt.index("End of untrusted") < prompt.index("What is the next action")
 
 

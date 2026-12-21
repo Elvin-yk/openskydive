@@ -18,6 +18,7 @@ from typing import Any, Callable
 from PIL import Image
 
 from .omni_images import configure_image_pixels
+from .protocol.actions_v2 import NORM_MAX, norm1000_to_pixel
 
 logger = logging.getLogger(__name__)
 
@@ -55,14 +56,14 @@ def parse_location(raw: str) -> tuple[int, int] | None:
         return None
     if not isinstance(point, dict) or set(point) != {"x", "y"}:
         return None
-    if any(type(v) is not int or not 0 <= v <= 1000 for v in point.values()):
+    if any(type(v) is not int or not 0 <= v <= NORM_MAX for v in point.values()):
         return None
     return point["x"], point["y"]
 
 
 def location_pixels(point: tuple[int, int], size: tuple[int, int]) -> tuple[int, int]:
-    """Map a validated Holo point to the input image, using the native floor convention."""
-    return int(point[0] / 1000 * size[0]), int(point[1] / 1000 * size[1])
+    """Project a normalized point onto the first and last addressable pixels."""
+    return norm1000_to_pixel(point[0], size[0]), norm1000_to_pixel(point[1], size[1])
 
 
 def _generation_end_ids(model: Any, tokenizer: Any) -> list[int]:
@@ -102,7 +103,7 @@ class _CoordinateTokens:
             stop = self.parts[axis + 1][0]
             n = 0
             for i in range(4):
-                candidates = self.digits if i == 0 else self.digits[:min(10, 1001 - n * 10)] + [stop]
+                candidates = self.digits if i == 0 else self.digits[:min(10, NORM_MAX + 1 - n * 10)] + [stop]
                 values = scores.tolist()
                 if not all(math.isfinite(v) for v in values):
                     raise ValueError("non-finite coordinate logits")
@@ -116,7 +117,7 @@ class _CoordinateTokens:
                     scores = step(token)
                 if final:
                     break
-            if n > 1000:
+            if n > NORM_MAX:
                 return None
             coords.append(n)
         return coords[0], coords[1]

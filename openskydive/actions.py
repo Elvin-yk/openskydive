@@ -310,7 +310,9 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     raise ActionError(f"model response is not valid JSON ({last_err})")
 
 
-def normalize_action(raw: dict[str, Any], width: int | None = None, height: int | None = None) -> Action:
+def normalize_action(
+    raw: dict[str, Any], width: int | None = None, height: int | None = None, *, strict_coordinates: bool = False,
+) -> Action:
     """Validate and normalize a raw action dictionary."""
     if not isinstance(raw, dict):
         raise ActionError("action must be a JSON object")
@@ -327,10 +329,17 @@ def normalize_action(raw: dict[str, Any], width: int | None = None, height: int 
                 return str(v)
         return None
 
+    def coordinate(value: Any, name: str) -> int:
+        if strict_coordinates and type(value) is not int:
+            raise ActionError(f"coordinate '{name}' must be an integer")
+        return _coerce_int(value, name)
+
     def opt_int(*names: str) -> int | None:
         for name in names:
             v = data.get(name)
             if v is not None and v != "":
+                if names[0] in {"x", "y", "to_x", "to_y"}:
+                    return coordinate(v, name)
                 return _coerce_int(v, name)
         return None
 
@@ -359,7 +368,7 @@ def normalize_action(raw: dict[str, Any], width: int | None = None, height: int 
             for i, pt in enumerate(path):
                 if not isinstance(pt, (list, tuple)) or len(pt) != 2:
                     raise ActionError(f"drag.path[{i}] must be [x, y]")
-                action.path.append([_coerce_int(pt[0], f"path[{i}].x"), _coerce_int(pt[1], f"path[{i}].y")])
+                action.path.append([coordinate(pt[0], f"path[{i}].x"), coordinate(pt[1], f"path[{i}].y")])
 
     if raw_type in {"click", "double_click", "right_click", "move"}:
         if action.x is None or action.y is None:
@@ -433,8 +442,8 @@ def normalize_action(raw: dict[str, Any], width: int | None = None, height: int 
     if raw_type == "noop":
         action.text = opt_str("text", "reason")
 
-    # Clamp pointer coordinates to the captured screen.
-    if width and height:
+    # Only legacy pixel responses can be clamped. Preserve normalized values for wire validation.
+    if width and height and not strict_coordinates:
         def clamp_x(v: int | None) -> int | None:
             return None if v is None else max(0, min(width - 1, v))
 
@@ -471,6 +480,7 @@ def _plan_from_data(
     height: int | None,
     *,
     confidence: float | None = None,
+    strict_coordinates: bool = False,
 ) -> ParsedPlan:
     thought = str(data.get("thought") or data.get("reasoning") or "").strip()
     message = str(data.get("message") or data.get("say") or "").strip()
@@ -482,11 +492,13 @@ def _plan_from_data(
         raise ActionError("JSON object must contain an 'action' object (or a 'type' field)")
     if confidence is None and "confidence" in data and data["confidence"] is not None:
         confidence = _confidence_value(data["confidence"])
-    action = normalize_action(raw_action, width=width, height=height)
+    action = normalize_action(raw_action, width, height, strict_coordinates=strict_coordinates)
     return ParsedPlan(action=action, thought=thought, message=message, confidence=confidence)
 
 
-def parse_plans(text: str, width: int | None = None, height: int | None = None) -> list[ParsedPlan]:
+def parse_plans(
+    text: str, width: int | None = None, height: int | None = None, *, strict_coordinates: bool = False,
+) -> list[ParsedPlan]:
     """Parse a reply into one or more plans.
 
     Supports the single-action form ``{"action": {...}}`` as well as the
@@ -511,7 +523,7 @@ def parse_plans(text: str, width: int | None = None, height: int | None = None) 
             if not isinstance(item, dict):
                 raise ActionError("every entry in 'actions' must be an action object")
             plans.append(ParsedPlan(
-                action=normalize_action(item, width=width, height=height),
+                action=normalize_action(item, width, height, strict_coordinates=strict_coordinates),
                 thought=thought,
                 message=message,
             ))
@@ -520,4 +532,4 @@ def parse_plans(text: str, width: int | None = None, height: int | None = None) 
         if response_confidence is not None:
             plans[0].confidence = response_confidence
         return plans
-    return [_plan_from_data(data, width, height)]
+    return [_plan_from_data(data, width, height, strict_coordinates=strict_coordinates)]

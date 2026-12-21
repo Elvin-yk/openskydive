@@ -96,14 +96,15 @@ class PlanContext:
     metadata: dict[str, Any] = field(default_factory=dict)
     action_speed: str = "balanced"
     prev_screen: Image.Image | None = None
-    # Normalized outputs must be converted to the frame the consumer parses.
-    # Standalone provider clients historically requested native desktop pixels.
+    # The gateway can consume normalized actions directly. Standalone clients expect pixels.
     action_frame_size: tuple[int, int] | None = None
     # Adapter result for this request only. Leave the input frame immutable.
     response_frame_size: tuple[int, int] | None = None
     coordinate_source: str = ""
     request_frame_size: tuple[int, int] | None = None
     flash: FlashTurn | None = field(default=None, repr=False)
+    accept_norm1000: bool = False
+    response_is_norm1000: bool = False
 
     @property
     def vision_only(self) -> bool:
@@ -360,10 +361,8 @@ def build_history_text(
     training: bool = False,
     compact_thought: bool = False,
     normalized: bool = False,
-    inclusive: bool = False,
 ) -> str:
-    controls = control_context(ctx.metadata, pixels=None if normalized else model_frame_size_for_context(ctx),
-                               inclusive=inclusive)
+    controls = control_context(ctx.metadata, pixels=None if normalized else model_frame_size_for_context(ctx))
     if compact or training:
         # Match training/omni_common.user_text(): task, screen size,
         # "- <step> -> ok: ..." history lines and instruction footer.

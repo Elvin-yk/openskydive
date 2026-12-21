@@ -14,7 +14,7 @@ import aiohttp
 
 from ..actions import MODEL_SCREEN_MAX_WIDTH, model_screen_size
 from ..config import flash_endpoint
-from ..protocol import ProtocolError, action_norm1000_to_pixel
+from ..protocol import ProtocolError, action_norm1000_to_pixel, norm1000_to_pixel, validate_norm1000_action
 from ..control_hints import control_context
 from .base import (
     VISION_RULE, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
@@ -188,9 +188,7 @@ def _normalized_schema(ctx: PlanContext) -> dict[str, Any]:
                 continue
         props = {"type": {"type": "string", "enum": kinds}}
         for key in keys:
-            if key in (*xy, *end):
-                props[key] = {"type": "integer", "minimum": 0, "maximum": 1000}
-            elif key == "shape":
+            if key == "shape":
                 shapes = ["circle"] if ctx.metadata.get("requires_annotation") is True else ["circle", "text"]
                 props[key] = {"type": "string", "enum": shapes}
             elif key == "keys" and ctx.next_arrow:
@@ -229,6 +227,12 @@ def _normalized_prompt(ctx: PlanContext) -> str:
     return "\n".join(lines)
 
 
+def _record_normalized_response(ctx: PlanContext, source: str) -> None:
+    ctx.coordinate_source = source
+    ctx.response_is_norm1000 = ctx.accept_norm1000
+    ctx.response_frame_size = None if ctx.accept_norm1000 else ctx.screen_size
+
+
 def _decode_normalized(raw: str, ctx: PlanContext) -> str:
     # Parse the complete response. Never execute a prefix from a malformed
     # schema response, a second action, or a provider that ignored the schema.
@@ -241,12 +245,14 @@ def _decode_normalized(raw: str, ctx: PlanContext) -> str:
         if not any(payload.get("type") in v["properties"]["type"]["enum"] and
                    set(payload) == set(v["required"]) for v in variants):
             raise ValueError("Action fields are missing, unexpected or disabled for this request")
-        action = action_norm1000_to_pixel(payload, *ctx.screen_size)
+        if ctx.accept_norm1000:
+            action = validate_norm1000_action(payload)
+        else:
+            action = action_norm1000_to_pixel(payload, *ctx.screen_size).to_dict()
     except (ValueError, ProtocolError) as exc:
         raise ProviderError(f"Invalid norm1000 JSON action: {exc}") from exc
-    ctx.response_frame_size = ctx.screen_size
-    ctx.coordinate_source = "schema_0_1000"
-    return json.dumps({"action": action.to_dict()}, ensure_ascii=False)
+    _record_normalized_response(ctx, "schema_0_1000")
+    return json.dumps({"action": action}, ensure_ascii=False)
 
 
 def _build_tool_system_prompt(ctx: PlanContext, *, cli: bool = False) -> str:
@@ -279,13 +285,14 @@ def _build_tool_system_prompt(ctx: PlanContext, *, cli: bool = False) -> str:
 
 
 def _norm1000_to_px(val: Any, extent: int) -> int:
-    if type(val) is not int or not 0 <= val <= 1000:
-        raise ProviderError("Expected an integer coordinate in [0, 1000].")
-    return round(val * (extent - 1) / 1000)
+    try:
+        return norm1000_to_pixel(val, extent)
+    except ProtocolError as exc:
+        raise ProviderError("Expected an integer coordinate in [0, 1000].") from exc
 
 
-def _convert_tool_steps_to_pixels(steps: list[dict[str, Any]], screen_size: tuple[int, int]) -> list[dict[str, Any]]:
-    w, h = int(screen_size[0]), int(screen_size[1])
+def _convert_tool_steps(steps: list[dict[str, Any]], ctx: PlanContext) -> list[dict[str, Any]]:
+    w, h = ctx.screen_size
     out: list[dict[str, Any]] = []
     for raw in steps:
         if not isinstance(raw, dict):
@@ -299,9 +306,10 @@ def _convert_tool_steps_to_pixels(steps: list[dict[str, Any]], screen_size: tupl
             raise ProviderError("Expected a named action type.")
         if item.get("mouse_button", "left") != "left" or item.get("click_count", 1) != 1:
             raise ProviderError("Use the right_click or double_click action type.")
-        for key, extent in (("x", w), ("y", h), ("to_x", w), ("to_y", h)):
-            if key in item and item[key] is not None:
-                item[key] = _norm1000_to_px(item[key], extent)
+        if not ctx.accept_norm1000:
+            for key, extent in (("x", w), ("y", h), ("to_x", w), ("to_y", h)):
+                if key in item and item[key] is not None:
+                    item[key] = _norm1000_to_px(item[key], extent)
         if {"end_x", "end_y", "x2", "y2", "target_x", "target_y", "path"} & item.keys():
             raise ProviderError("Use x, y, to_x and to_y for normalized endpoints.")
         out.append(item)
@@ -309,13 +317,12 @@ def _convert_tool_steps_to_pixels(steps: list[dict[str, Any]], screen_size: tupl
 
 
 def _tool_actions(steps: list[dict[str, Any]], ctx: PlanContext) -> list[dict[str, Any]]:
-    converted = _convert_tool_steps_to_pixels(steps, ctx.screen_size)
+    converted = _convert_tool_steps(steps, ctx)
     if len(converted) != 1 or (ctx.response_types and converted[0]["type"] not in ctx.response_types):
         if len(converted) == 1 and converted[0]["type"] == "done" and ctx.next_arrow:
             raise NormalizedEnvelopeError("premature_done")
         raise ProviderError("Expected a single allowed action for this turn.")
-    ctx.response_frame_size = ctx.screen_size
-    ctx.coordinate_source = "tools_0_1000"
+    _record_normalized_response(ctx, "tools_0_1000")
     return converted
 
 
@@ -353,13 +360,12 @@ def _decode_inclusive(raw: str, ctx: PlanContext, *, tool_reply: bool = False) -
         raise NormalizedEnvelopeError("extra_fields")
     if tool_reply:
         data["action"] = validate_desktop_step(data["action"], vision_only=ctx.vision_only)
-    item, = _convert_tool_steps_to_pixels([data["action"]], ctx.screen_size)
+    item, = _convert_tool_steps([data["action"]], ctx)
     if ctx.response_types and item.get("type") not in ctx.response_types:
         if item.get("type") == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
             raise NormalizedEnvelopeError("premature_done")
         raise ProviderError("Unexpected action for a restricted turn.")
-    ctx.response_frame_size = ctx.screen_size
-    ctx.coordinate_source = "tool_content_0_1000" if tool_reply else "json_0_1000"
+    _record_normalized_response(ctx, "tool_content_0_1000" if tool_reply else "json_0_1000")
     return json.dumps({**data, "action": item}, ensure_ascii=False)
 
 
@@ -581,7 +587,6 @@ class OpenAICompatProvider(Provider):
                 training=self.training_prompt,
                 compact_thought=self.compact_thought,
                 normalized=self._normalized_json or self._inclusive_json,
-                inclusive=self._inclusive_json,
             ),
         }
         images = self._images(ctx)
@@ -711,7 +716,7 @@ class OpenAICompatProvider(Provider):
             text_lines.append("New user instructions (highest priority):")
             text_lines.extend(f"- {c}" for c in ctx.corrections)
         img_blocks = self._images(ctx, tools=True)
-        obs = control_context(meta, inclusive=True)
+        obs = control_context(meta)
         user_msg = {
             "role": "user",
             "content": [{"type": "text", "text": "\n".join(text_lines)},
@@ -850,6 +855,7 @@ class OpenAICompatProvider(Provider):
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()
         ctx.response_frame_size = None
+        ctx.response_is_norm1000 = False
         ctx.coordinate_source = "pixel"
         if not self.api_key and not _is_local(self.base_url):
             raise ProviderError(

@@ -11,7 +11,9 @@ from collections import OrderedDict
 from contextlib import suppress
 from typing import Any, AsyncIterator, Generic, Protocol, TypeVar
 
-from ..protocol import MODEL_UNAVAILABLE, STALE_OBSERVATION, FramePacket, ProtocolError, validate_norm1000_action
+from ..protocol import (
+    MODEL_UNAVAILABLE, STALE_OBSERVATION, FramePacket, ProtocolError, norm1000_to_pixel, validate_norm1000_action,
+)
 from .adapters import AdapterEvent, AdapterSession, SessionConfig, TurnRequest
 from .qwen_policy import Decision
 
@@ -39,7 +41,8 @@ def _scene_changed(old: Observation, new: FramePacket, action: dict[str, Any]) -
     if sum(diff.histogram()[20:]) > a.width * a.height * .12:
         return True
     if action["type"] in {"click", "annotate"}:
-        x, y = action["x"] * a.width // 1000, action["y"] * a.height // 1000
+        x = norm1000_to_pixel(action["x"], a.width)
+        y = norm1000_to_pixel(action["y"], a.height)
         local = diff.crop((max(0, x - 3), max(0, y - 3), min(a.width, x + 4), min(a.height, y + 4)))
         return sum(local.histogram()[20:]) > local.width * local.height * .20
     return False

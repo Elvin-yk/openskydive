@@ -22,8 +22,9 @@ import math
 from typing import Iterable
 
 from .actions import Action, ActionError, normalize_action
+from .protocol.actions_v2 import NORM_MAX, norm1000_to_pixel, pixel_to_norm1000
 
-COORD_BINS = 1001
+COORD_BINS = NORM_MAX + 1
 
 SPECIAL_TOKENS: dict[str, str] = {
     "open_app": "<|act_open_app|>",
@@ -57,6 +58,8 @@ FRAME_TOKENS = STRUCTURAL_TOKENS
 
 
 def bin_x(x: int, width: int, bins: int = COORD_BINS) -> int:
+    if bins == COORD_BINS:
+        return pixel_to_norm1000(x, width)
     if width <= 1:
         return 0
     x = max(0, min(width - 1, int(x)))
@@ -68,6 +71,8 @@ def bin_y(y: int, height: int, bins: int = COORD_BINS) -> int:
 
 
 def unbinary(coord: int, extent: int, bins: int = COORD_BINS) -> int:
+    if bins == COORD_BINS:
+        return norm1000_to_pixel(coord, extent)
     if extent <= 1 or bins <= 1:
         return 0
     coord = max(0, min(bins - 1, int(coord)))
@@ -75,6 +80,8 @@ def unbinary(coord: int, extent: int, bins: int = COORD_BINS) -> int:
 
 
 def coord_token(prefix: str, coord: int, bins: int = COORD_BINS) -> str:
+    if prefix not in {"x", "y"} or type(coord) is not int or not 0 <= coord < bins:
+        raise ActionError(f"invalid coordinate token {prefix}={coord!r}")
     return f"<|{prefix}_{coord:03d}|>"
 
 
@@ -85,10 +92,10 @@ def parse_coord_token(tok: str) -> tuple[str, int] | None:
     if "_" not in body:
         return None
     prefix, _, num = body.rpartition("_")
-    if prefix not in {"x", "y"} or not num.isdigit():
+    if prefix not in {"x", "y"} or len(num) not in (3, 4) or not num.isascii() or not num.isdigit():
         return None
     value = int(num)
-    if not 0 <= value < COORD_BINS:
+    if value >= COORD_BINS or num != f"{value:03d}":
         return None
     return prefix, value
 

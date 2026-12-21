@@ -55,8 +55,20 @@ def test_norm1000_coordinate_math_and_strict_validation():
     assert pixel_to_norm1000(640, 1280) == 500
     assert pixel_to_norm1000(400, 800) == 501
     assert norm1000_to_pixel(0, 1280) == 0
+    assert norm1000_to_pixel(999, 1280) == 1278
     assert norm1000_to_pixel(1000, 1280) == 1279
-    assert abs(norm1000_to_pixel(500, 1280) - 640) <= 1
+    assert norm1000_to_pixel(500, 1280) == 640
+    assert norm1000_to_pixel(500, 6) == 2  # 2.5 rounds to even.
+    assert pixel_to_norm1000(0, 1) == norm1000_to_pixel(1000, 1) == 0
+    for px in (-1, 1280, True, float("nan"), float("inf")):
+        with pytest.raises(ProtocolError):
+            pixel_to_norm1000(px, 1280)
+    for extent in (1001, 1280, 1920, 3840):
+        for n in range(1001):
+            assert pixel_to_norm1000(norm1000_to_pixel(n, extent), extent) == n
+    for bad in (-1, 1001, True, "500", 500.0):
+        with pytest.raises(ProtocolError):
+            norm1000_to_pixel(bad, 1)
 
     valid = validate_norm1000_action({"type": "click", "x": 500, "y": 155, "label": "Notes"})
     assert valid == {"type": "click", "x": 500, "y": 155, "label": "Notes"}
@@ -92,6 +104,37 @@ def test_norm1000_coordinate_math_and_strict_validation():
         {"type": "drag", "x": 100, "y": 100, "to_x": 800, "to_y": 500, "path": [[100, 100], [450, 300], [800, 500]]}
     )
     assert len(drag["path"]) == 3
+
+
+@pytest.mark.parametrize("action", [
+    {"type": "scroll", "amount": -1, "x": 0, "y": 1000},
+    {"type": "annotate", "shape": "arrow", "x": 0, "y": 1000, "to_x": 1000, "to_y": 0},
+    {"type": "drag", "x": 0, "y": 1000, "to_x": 1000, "to_y": 0, "path": [[0, 1000], [1000, 0]]},
+])
+def test_wire_grid_endpoints_and_rejection(action):
+    assert validate_norm1000_action(action) == action
+    for field in ("x", "y", "to_x", "to_y", "path"):
+        if field in action:
+            bad = [[0, 0], [1001, 0]] if field == "path" else 1001
+            with pytest.raises(ProtocolError) as exc:
+                validate_norm1000_action({**action, field: bad})
+            assert exc.value.code == INVALID_ACTION
+
+
+def test_normalized_scroll_keeps_gesture_and_response_confidence_on_small_frames():
+    from openskydive.actions import parse_plans
+    from openskydive.compact import parse_compact_plans
+    from openskydive.gateway.adapters import model_action_to_wire
+
+    scroll = {"type": "scroll", "axis": "horizontal", "fingers": 3, "amount": 4, "x": 999, "y": 1000}
+    raw = json.dumps({"actions": [scroll, {"type": "done", "text": "OK"}], "confidence": 91})
+    for parse, text in (
+        (parse_plans, raw),
+        (parse_compact_plans, "scroll 4 axis=horizontal fingers=3 999 1000\ndone OK conf=91"),
+    ):
+        first, last = parse(text, 400, 300, strict_coordinates=True)
+        assert first.confidence == 91 and last.confidence is None
+        assert model_action_to_wire(first.action, 400, 300, normalized=True) == scroll
 
 
 def test_canonical_key_chords_and_pixel_roundtrip():
@@ -182,6 +225,34 @@ class _FailingFirstAdapter(InferenceAdapter):
                 return None
 
         return _Sess()
+
+
+def test_failed_pixel_conversion_never_dispatches_or_labels_pixels_as_norm1000():
+    from unittest.mock import AsyncMock
+
+    from openskydive.actions import ParsedPlan
+    from openskydive.agent import SessionInfo
+
+    async def scenario():
+        runtime, store = VirtualRuntime(), Store(":memory:")
+        runtime.execute = AsyncMock()
+        engine = AgentEngine(Settings(provider="mock"), runtime, store)
+        engine._emit = AsyncMock()
+        try:
+            session = SessionInfo(id="bounds", task="Click Save", started_at=0)
+            plan = ParsedPlan(Action(type="click", x=runtime.size[0], y=0, label="Save"))
+            assert await engine._handle_plan(session, None, plan) == "error"
+            runtime.execute.assert_not_awaited()
+            events = {call.args[0]: call.args[1] for call in engine._emit.await_args_list}
+            assert events["error"]["code"] == INVALID_ACTION
+            assert events["safety"]["norm_action"] is None
+            assert "action" not in events and "auto_overlay" not in events
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(scenario())
 
 
 def test_gateway_end_to_end_with_agent_engine_and_recorder(tmp_path: Path):

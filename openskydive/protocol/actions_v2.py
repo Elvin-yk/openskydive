@@ -106,20 +106,18 @@ MAX_ANNOTATE_TTL_MS = 60000
 
 
 def pixel_to_norm1000(px: int | float, extent: int) -> int:
-    """Convert a desktop pixel coordinate into ``0..1000`` (clamped at source edge)."""
-    if extent <= 1:
-        return 0
-    clamped = max(0.0, min(float(extent - 1), float(px)))
-    val = int(round(clamped * NORM_MAX / float(extent - 1)))
-    return max(NORM_MIN, min(NORM_MAX, val))
+    """Encode a finite point in the source frame, preserving both endpoints."""
+    if type(px) not in (int, float) or not 0 <= px <= extent - 1:
+        raise ProtocolError(INVALID_ACTION, f"Pixel coordinate {px!r} outside [0, {extent - 1}]")
+    return round(px * NORM_MAX / (extent - 1)) if extent > 1 else 0
 
 
 def norm1000_to_pixel(coord: int, extent: int) -> int:
     """Convert a validated ``0..1000`` norm1000 integer into target screen pixels."""
-    if extent <= 1:
-        return 0
     _require_norm_int(coord, "coord")
-    return int(round(coord * (extent - 1) / float(NORM_MAX)))
+    if extent < 1:
+        raise ProtocolError(INVALID_ACTION, "Target extent must be positive")
+    return round(coord * (extent - 1) / NORM_MAX)
 
 
 def _require_strict_int(value: Any, field: str) -> int:

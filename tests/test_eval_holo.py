@@ -56,7 +56,7 @@ def test_holo_eval_replays_the_prompt_without_labels_and_keeps_misses(tmp_path, 
     assert result["prefill_graph_records"] == 3
     assert result["samples"][0]["prefill_graph"]
     assert result["valid_points"] == 2
-    assert result["samples"][0]["pred_point_px"] == (1171, 11)
+    assert result["samples"][0]["pred_point_px"] == (1170, 11)
     assert result["samples"][1]["box_px"] == [1174, 7, 1182, 17]
     assert result["strict_bbox_hit"] == 1 and result["bbox_hit"] == 2
     assert result["strict_within_budget_rate"] == pytest.approx(1 / 3)

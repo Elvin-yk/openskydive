@@ -2,10 +2,7 @@
 
 > Research catalog. Check the exact version and permitted uses of each dataset and model before adoption. See the [evaluation protocol](EVALUATION.md) for training priorities.
 
-OpenSkydive's data strategy follows the complementary recipe recommended for
-desktop computer-use agents: **VideoCUA + GroundCUA + NightWatch-Data** covers
-*where to click*, *when to click / wait*, and *when to stop*; **AgentNet** and
-**ProCUA-SFT** add multi-step planning and large-scale SFT coverage.
+Use [the desktop action specification](ARCHITECTURE.md#desktop-action-targets) for the next Windows phase. Public data can supply action examples without collecting personal sessions. Different sources support different claims.
 
 | Dataset | Scale | Primary use | License | Hugging Face |
 | --- | --- | --- | --- | --- |
@@ -15,11 +12,34 @@ desktop computer-use agents: **VideoCUA + GroundCUA + NightWatch-Data** covers
 | **NightWatch-Data** | 16,205 desktop decision points (+7,316 settledness, 50,040 SynthWeb) | Wait / continue / cancel decision points (proactive perception) | Apache-2.0 | [`nullptr04/NightWatch-Data`](https://huggingface.co/datasets/nullptr04/NightWatch-Data) |
 | **ProCUA-SFT** | 93,566 trajectories ≈ 3.1M step-prefix samples, 2,484 app combinations | Large-scale supervised fine-tuning | CC BY 4.0 | [`nvidia/ProCUA-SFT`](https://huggingface.co/datasets/nvidia/ProCUA-SFT) |
 
-Recommended combination: **VideoCUA + GroundCUA + NightWatch-Data** — the first
-provides real interaction videos and temporal action supervision, the second
-provides dense pixel-precise click targets, and the third supervises whether an
-agent should **wait**, **continue**, or **cancel** (stop/re-plan) at a screen
-checkpoint.
+## Desktop action evidence
+
+Start with the Windows subset of AgentNet for action selection. [OpenCUA, Tables 1 and 8](https://arxiv.org/html/2508.09123v1) report a broader study of 12,431 Windows tasks. The released dataset and the population used for those statistics differ. Grouping the published Windows percentages by existing action names gives the following breakdown.
+
+| Source events | OpenSkydive interpretation | Share of events |
+| --- | --- | ---: |
+| Click, double click, right click | `click`, `double_click`, `right_click` | 63.12% |
+| Move, drag, vertical scroll | `move`, `drag`, `scroll` | 17.81% |
+| Write, press, hotkey | `type`, `key` | 14.64% |
+| Terminate | Separate the reported success or failure from independent verification | 4.42% |
+| Middle click, triple click, horizontal scroll | Keep middle and triple clicks separate. Map horizontal scrolling to `scroll` with `axis=horizontal` when supported. | 0.01% |
+
+These are rounded event frequencies. An individual event may lack a valid target, and a rare missing gesture can block an entire task. Count rejected events and affected trajectories separately.
+
+**Model conventions.** [Holo](https://hub.hcompany.ai/models-api/element-localization) explicitly allows both 0 and 1000. [OS-Atlas](https://github.com/OS-Copilot/OS-Atlas) uses the same scale for points and boxes. [UI-TARS v1](https://github.com/bytedance/UI-TARS/blob/main/README_v1.md#coordinate-mapping) divides by 1000, while the [Qwen2.5-VL-based version](https://github.com/bytedance/UI-TARS/blob/main/README_coordinates.md) uses resized image pixels. Pin the codec to the model version. Multiplying a valid relative endpoint of 1 by the full width would produce an invalid zero-based pixel index.
+
+| Public source | What to extract | What to check |
+| --- | --- | --- |
+| [AgentNet](https://huggingface.co/datasets/xlangai/AgentNet#data-structure) | The screenshot and `traj[].value.code`. The example uses fractional coordinates. | Read the task and step quality flags. Resolve movement preceding a drag. Parse only recognized calls as data. Never execute source code. |
+| [ProCUA-SFT](https://huggingface.co/datasets/nvidia/ProCUA-SFT#data-fields) | Pre-action screenshot and `pyautogui_command` under each subgoal. Useful for keyboard shortcuts and longer workflows. | The [report, §3.3](https://arxiv.org/html/2606.17321v1) specifies absolute pixels and self-reported termination. Preserve failure separately. A bare `wait()` lacks a duration. |
+| [VideoCUA](https://huggingface.co/datasets/ServiceNow/VideoCUA#data-format) | Timestamp, event type, pixel point, mouse button and click count. Match the frame preceding the gesture. | Keep one example for a double click. Recover both drag endpoints. Translate vertical wheel units and direction explicitly. |
+| [GroundCUA](https://huggingface.co/datasets/ServiceNow/GroundCUA#annotation-format) | Pixel boxes and descriptions for localization. Link to VideoCUA using the screenshot ID where available. | A box supplies a target region. Only a demonstrated action supplies evidence for which gesture to use. |
+| [GUI-360](https://huggingface.co/datasets/vyokky/GUI-360) | Windows Office GUI trajectories with separate success and failure splits. | Isolate API actions and accessibility-enriched inputs from screenshot-only tasks. Keep test tasks out of training. |
+| [NightWatch-Data](https://huggingface.co/datasets/nullptr04/NightWatch-Data#contents) | Checkpoint questions about display changes and pending input. | These labels can inform waiting and reobservation. They cannot establish task success or authorize dispatch. |
+
+**Import limits at `51c7826`.** The [trajectory parser](../training/cua_import_utils.py) can infer units from magnitude, initialize an unknown cursor at the origin and reduce three clicks to two. The [video importer](../training/import_videocua.py) skips wait and move events. For new exports, declare units per source, quarantine ambiguous gestures and retain the original task split. [PyAutoGUI](https://pyautogui.readthedocs.io/en/latest/mouse.html#mouse-scrolling) uses positive ticks for up, the opposite of the Windows executor.
+
+**Offline check.** The [committed VideoCUA sample](../training/data/videocua_sample/meta.json) contains 179 single steps across 59 tasks and four apps, excluding 120 overlapping chunks. Of the 162 steps with points, 157 would pass the wire validator if their resized pixels were misread as `norm1000`. That mistake moves at least one coordinate in 156 of those steps. With [explicit pixel conversion](../tests/test_videocua_import.py), all 179 single steps pass and the maximum round-trip error is one pixel per axis. This checks units on already converted examples. It cannot measure raw importer coverage or desktop accuracy.
 
 ---
 

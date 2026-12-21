@@ -336,7 +336,7 @@ def test_sglang_4k_image_pixel_coordinate_normalization():
             captured_prompts.append("\n".join(text_parts))
             resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
             await resp.prepare(request)
-            # Center of the 1280x720 transmitted image -> must map to (500, 500) in norm1000!
+            # Pixel (640, 360) on the transmitted 1280x720 frame maps to (500, 501).
             payload = json.dumps(
                 {
                     "thought": "Click screen center",
@@ -526,6 +526,7 @@ def test_sglang_qwen3_norm1000_prompt_alignment_and_open_app():
         ("omni", {"model_type": "qwen2_5_omni"}, "auto", "compact", False),
         ("local", {}, "norm1000", "ui-tars", True),
         ("local", {}, "pixels", "json", False),
+        ("local", {}, "norm1000", "json", True),
     ],
 )
 def test_sglang_coordinate_contract_across_formats(model, model_info, override, fmt, normalized):
@@ -542,7 +543,8 @@ def test_sglang_coordinate_contract_across_formats(model, model_info, override, 
             elif fmt == "ui-tars":
                 cmd = "Thought: pick\nAction: click(start_box='(750,1000)')"
             else:
-                cmd = json.dumps({"action": {"type": "click", "x": 1279, "y": 799, "label": "Target"}})
+                x, y = (750, 1000) if normalized else (1279, 799)
+                cmd = json.dumps({"action": {"type": "click", "x": x, "y": y, "label": "Target"}})
             return web.Response(body=_sse_line(cmd) + b"data: [DONE]\n\n", content_type="text/event-stream")
 
         app = web.Application()
@@ -555,7 +557,7 @@ def test_sglang_coordinate_contract_across_formats(model, model_info, override, 
             sess = await adapter.open(SessionConfig(session_id="grid", mode="realtime", task="Select target"))
             try:
                 for i in range(1, 5):
-                    hints = {"control_hints": [["Button", "Fresh label", 999, 999]],
+                    hints = {"control_hints": [["Button", "Fresh label", 1000, 1000]],
                              "control_feedback": "distance"} if i == 3 else {}
                     req = TurnRequest(session_id="grid", turn_id=f"t{i}", obs_seq=i, step=i, frame=_make_frame("grid", i),
                                       metadata=hints)
@@ -564,7 +566,7 @@ def test_sglang_coordinate_contract_across_formats(model, model_info, override, 
                     turns = captured[-1]["messages"]
                     user = next(t["text"] for t in turns[-1]["content"] if t["type"] == "text")
                     if hints:
-                        xy = "999,999" if normalized else "1278,798"
+                        xy = "1000,1000" if normalized else "1279,799"
                         assert f'"Fresh label",{xy}]' in user and "No input was sent" in user
                         assert "Fresh label" not in str(turns[:-1])
                     else:
@@ -578,6 +580,37 @@ def test_sglang_coordinate_contract_across_formats(model, model_info, override, 
                         assert "1280x800 pixels" in user
                         if fmt == "json":
                             assert "[0, 1279] x [0, 799]" in user
+            finally:
+                await sess.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fmt, response", [
+    ("compact", "click 1001 0 Target"),
+    ("compact", "click 1000.1 0 Target"),
+    ("ui-tars", "Action: click(start_box='(-1,1000)')"),
+    ("json", '{"action":{"type":"click","x":1001,"y":0,"label":"Target"}}'),
+    ("json", '{"action":{"type":"click","x":"1000","y":0,"label":"Target"}}'),
+    ("json", '{"action":{"type":"drag","x":0,"y":0,"to_x":1,"to_y":1,"path":[[0,0],[1,1000.1]]}}'),
+])
+def test_sglang_invalid_normalized_points_never_become_edge_clicks(fmt, response):
+    async def scenario():
+        async def chat(request):
+            return web.Response(body=_sse_line(response) + b"data: [DONE]\n\n", content_type="text/event-stream")
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", chat)
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(
+                model="local", format=fmt, coord_space="norm1000", base_url=str(server.make_url("/v1")),
+            )
+            sess = await adapter.open(SessionConfig(session_id="bounds", mode="realtime", task="Pick target"))
+            try:
+                req = TurnRequest(session_id="bounds", turn_id="t1", obs_seq=1, step=1, frame=_make_frame("bounds", 1))
+                events = [event async for event in sess.infer(req)]
+                assert any(event.kind == "error" for event in events)
+                assert not any(event.kind == "action" for event in events)
             finally:
                 await sess.close()
 

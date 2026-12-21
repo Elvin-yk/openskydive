@@ -61,7 +61,7 @@ computer-use agents. The protocol is split into two parts:
 
 ## OpenSkydive implementation alignment status (2026-12-21)
 
-The normative protocol above is fixed. Implementation alignment as of 2026-12-21:
+See [D076](../DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) for the coordinated rollout of the inclusive grid. The following items track implementation progress.
 
 - `openskydive/protocol/actions_v2.py`: migrated to the `0..1000` inclusive canonical
   range (`NORM_MAX = 1000`); conversion formulas and strict validation match the protocol.

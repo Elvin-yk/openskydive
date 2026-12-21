@@ -61,6 +61,19 @@ def test_import_public_dataset_self_test(capsys):
     assert "self-test OK" in capsys.readouterr().out
 
 
+def test_public_normalized_points_use_the_same_grid_as_actions_v2():
+    normalize = import_public_dataset.normalize_public_action
+    drag = {"type": "drag", "x": 0, "y": 1000, "to_x": 1000, "to_y": 0, "path": [[0, 1000], [750, 999], [1000, 0]]}
+    action = normalize(drag, 1280, 800, coord_range="0-1000")
+    assert (action["x"], action["y"], action["to_x"], action["to_y"]) == (0, 799, 1279, 0)
+    assert action["path"] == [[0, 799], [959, 798], [1279, 0]]
+    unit = normalize({"type": "move", "x": 0.75, "y": 1}, 1280, 800, coord_range="0-1")
+    assert (unit["x"], unit["y"]) == (959, 799)
+    for bad in (1001, -1, 500.1, True):
+        with pytest.raises(ActionError):
+            normalize({**drag, "path": [[0, 0], [bad, 0]]}, 1280, 800, coord_range="0-1000")
+
+
 def test_normalize_public_action_common_shapes():
     click = import_public_dataset.normalize_public_action({"action": "click", "x": 800, "y": 450}, 1600, 900)
     assert click["type"] == "click"

@@ -104,6 +104,38 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("format", ["norm1000", "normalized", "tools"])
+def test_step_gateway_preserves_every_normalized_bin_on_small_frames(format):
+    from openskydive.gateway.adapters import SessionConfig, TurnRequest
+    from openskydive.protocol import encode_frame_message, validate_frame_message
+    from openskydive.providers.base import Provider
+    from openskydive.providers.openai_compat import _decode_inclusive, _tool_actions
+
+    action = {"type": "click", "x": 999, "y": 1000, "label": "Target"}
+
+    class NormalizedProvider(Provider):
+        async def stream_raw(self, ctx):
+            if format == "tools":
+                yield json.dumps({"action": _tool_actions([action], ctx)[0]})
+            else:
+                decode = _decode_normalized if format == "norm1000" else _decode_inclusive
+                yield decode(json.dumps({"action": action}), ctx)
+
+    async def scenario():
+        adapter = StepProviderAdapter(route="local", provider_factory=NormalizedProvider)
+        session = await adapter.open(SessionConfig(session_id="small", mode="step", task="Pick target"))
+        try:
+            frame, _ = encode_frame_message(Image.new("RGB", (400, 300)), session_id="small", frame_seq=1,
+                                            screen_size=(400, 300))
+            req = TurnRequest(session_id="small", turn_id="t1", obs_seq=1, step=1,
+                              frame=validate_frame_message(frame, expected_session_id="small"))
+            assert [e.data["action"] async for e in session.infer(req) if e.kind == "action"] == [action]
+        finally:
+            await session.close()
+
+    asyncio.run(scenario())
+
+
 def test_inclusive_coordinates_are_mapped_to_native_edges_without_intermediate_rounding():
     from openskydive.providers.openai_compat import _decode_inclusive
 
@@ -216,9 +248,14 @@ def test_structured_json_read_only_schema_and_edges():
     ctx = PlanContext("Locate", 1, Image.new("RGB", (1280, 800)), (1280, 800), metadata={"read_only": True})
     options = _normalized_schema(ctx)["properties"]["action"]["anyOf"]
     assert {t for v in options for t in v["properties"]["type"]["enum"]} == {"annotate", "ask", "done"}
-    annotation = {"type": "annotate", "shape": "circle", "text": "edge", "x": 0, "y": 999}
+    for option in options:
+        for field, spec in option["properties"].items():
+            if field in {"x", "y", "to_x", "to_y"}:
+                assert (spec["minimum"], spec["maximum"]) == (0, 1000)
+    annotation = {"type": "annotate", "shape": "circle", "text": "edge", "x": 0, "y": 1000}
     decoded = json.loads(_decode_normalized(json.dumps({"action": annotation}), ctx))
-    assert decoded["action"]["x"] == 0 and decoded["action"]["y"] == 798
+    assert ctx.coordinate_source == "schema_0_1000"
+    assert decoded["action"]["x"] == 0 and decoded["action"]["y"] == 799
 
 
 @pytest.mark.parametrize("stage,kind", [("taskbar", "click"), ("literal", "type")])

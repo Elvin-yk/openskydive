@@ -247,9 +247,9 @@ Fixed special-token vocabulary for VLA training and token-level MTP/MOPD scoring
   head-based models need not emit `<|conf|>`. Confidence tokens never replace or alter
   action fields.
 
-The reference encoder is `openskydive/action_codec.py` in the OpenSkydive repository; it
-must be updated to include `open_app`, register placeholder/confidence tokens, and cover
-both single-action and chunk framing before claiming full 14-action token coverage.
+The reference encoder in `openskydive/action_codec.py` registers the complete inventory.
+See the [implementation status](README.md#openskydive-implementation-alignment-status-2026-12-21)
+for the current scope of the encoder and dataset conversion.
 MTP/MOPD teacher-student scoring requires both sides to use the same tokenizer, same
 chunk framing, and same action boundary layout.
 

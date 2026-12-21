@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
-from ..actions import ActionError, model_screen_size, parse_plans
+from ..actions import Action, ActionError, model_screen_size, parse_plans
 from ..config import Settings
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -27,6 +27,7 @@ from ..protocol import (
     FramePacket,
     ProtocolError,
     action_pixel_to_norm1000,
+    canonicalize_key_chord,
     validate_norm1000_action,
 )
 from ..providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
@@ -145,6 +146,16 @@ def _map_provider_error(exc: Exception) -> ProtocolError:
     return ProtocolError(INTERNAL, f"{type(exc).__name__}: {exc}", retryable=False)
 
 
+def model_action_to_wire(action: Action, width: int, height: int, *, normalized: bool) -> dict[str, Any]:
+    """Preserve normalized values exactly, including when the screen has fewer than 1001 pixels."""
+    if not normalized:
+        return action_pixel_to_norm1000(action, width, height)
+    raw = action.to_dict()
+    if action.type == "key":
+        raw["keys"] = canonicalize_key_chord(action.keys or "")
+    return validate_norm1000_action(raw)
+
+
 class _StepAdapterSession(AdapterSession):
     def __init__(
         self,
@@ -179,11 +190,6 @@ class _StepAdapterSession(AdapterSession):
             except Exception:  # noqa: BLE001
                 pass
 
-    def _normalize_parsed_action(self, action, screen_w: int, screen_h: int) -> dict[str, Any]:
-        if self._model_coord_space == COORDINATE_SPACE:
-            return validate_norm1000_action(action.to_dict())
-        return action_pixel_to_norm1000(action, screen_w, screen_h)
-
     async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
         frame = req.frame
         screen_img = await asyncio.to_thread(frame.to_pil)
@@ -210,6 +216,7 @@ class _StepAdapterSession(AdapterSession):
             screen=screen_img,
             screen_size=(frame.screen_width, frame.screen_height),
             action_frame_size=model_screen_size(screen_img.size),
+            accept_norm1000=True,
             history=list(req.history[-18:]),
             corrections=list(self._corrections),
             instructions=instructions,
@@ -236,8 +243,8 @@ class _StepAdapterSession(AdapterSession):
                     break
                 try:
                     dimensions = ctx.response_frame_size or (model_w, model_h)
-                    bounds = (None, None) if self._model_coord_space == COORDINATE_SPACE else dimensions
-                    plans = parse_plans(obj_text, *bounds)
+                    normalized = ctx.response_is_norm1000 or self._model_coord_space == COORDINATE_SPACE
+                    plans = parse_plans(obj_text, *dimensions, strict_coordinates=normalized)
                 except ActionError as exc:
                     parse_errors.append(str(exc))
                     continue
@@ -245,7 +252,7 @@ class _StepAdapterSession(AdapterSession):
                     if terminated:
                         break
                     try:
-                        norm_action = self._normalize_parsed_action(plan.action, *dimensions)
+                        norm_action = model_action_to_wire(plan.action, *dimensions, normalized=normalized)
                     except ProtocolError as exc:
                         parse_errors.append(str(exc))
                         continue

@@ -15,6 +15,7 @@ from typing import Any
 from PIL import Image
 
 from ..config import Settings, holo_pixel_limit
+from ..protocol.actions_v2 import NORM_MAX
 from ..holo_worker import DEPENDENCIES, LOAD_STAGES, WORKER_FAILURES, failure_reason, os_error_code, valid_size
 from ..local_worker import reap_worker, spawn_worker, worker_environment as _environment
 
@@ -217,7 +218,7 @@ class HoloWorker:
                       and reply["id"] == self._request and "point" in reply):
                     point = reply["point"]
                     if point is not None and not (isinstance(point, list) and len(point) == 2
-                                                  and all(type(x) is int and 0 <= x <= 1000 for x in point)):
+                                                  and all(type(x) is int and 0 <= x <= NORM_MAX for x in point)):
                         failure = "protocol"
                         break
                     self.last_ms = round(1000 * (time.monotonic() - self._started))

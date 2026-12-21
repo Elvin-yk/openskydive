@@ -244,8 +244,8 @@ def test_background_load_and_manual_unload_never_queue_images(processes):
         assert w.state == "busy" and await w.locate(image, "other") is None
         header = json.loads(child.written[1])
         assert header["label"] == "Save" and child.written[2] == image.tobytes()
-        child.reply(id=header["id"], point=[495, 511])
-        assert await task == (495, 511)
+        child.reply(id=header["id"], point=[495, 1000])
+        assert await task == (495, 1000)
         assert w.state == "ready" and w.last_ms is not None
         await w.command("unload")
         assert child.closed and "allocated_mib" not in w.status()

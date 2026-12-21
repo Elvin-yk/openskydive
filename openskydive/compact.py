@@ -248,7 +248,13 @@ def _split_confidence(raw: str) -> tuple[str, float | None]:
     return cleaned, value
 
 
-def _parse_command_line(raw: str, width: int | None, height: int | None) -> Action | None:
+def _parse_command_line(
+    raw: str, width: int | None, height: int | None, *, strict_coordinates: bool = False,
+) -> Action | None:
+    if strict_coordinates:
+        # Leave bounds checking to actions.v2, without rounding or clipping the model output.
+        width = height = None
+    coordinate = int if strict_coordinates else _parse_int
     if not raw:
         return None
     low = raw.lower()
@@ -258,7 +264,7 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         return None
     if raw.startswith("{"):
         # Allow a JSON object mixed into the stream.
-        plans = parse_plans(raw, width, height)
+        plans = parse_plans(raw, width, height, strict_coordinates=strict_coordinates)
         if not plans:
             raise ActionError("empty JSON action")
         return plans[0].action
@@ -272,14 +278,14 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         toks = rest.split(None, 2)
         if len(toks) < 2:
             raise ActionError(f"{cmd} requires X Y")
-        x, y = _parse_int(toks[0]), _parse_int(toks[1])
+        x, y = coordinate(toks[0]), coordinate(toks[1])
         label = toks[2].strip() if len(toks) > 2 else "ui element"
         return normalize_action({"type": cmd, "x": x, "y": y, "label": label or "ui element"}, width, height)
     if cmd == "move":
         toks = rest.split()
         if len(toks) < 2:
             raise ActionError("move requires X Y")
-        return normalize_action({"type": "move", "x": _parse_int(toks[0]), "y": _parse_int(toks[1])}, width, height)
+        return normalize_action({"type": "move", "x": coordinate(toks[0]), "y": coordinate(toks[1])}, width, height)
     if cmd == "drag":
         toks = rest.split()
         if len(toks) < 4:
@@ -287,10 +293,10 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         return normalize_action(
             {
                 "type": "drag",
-                "x": _parse_int(toks[0]),
-                "y": _parse_int(toks[1]),
-                "to_x": _parse_int(toks[2]),
-                "to_y": _parse_int(toks[3]),
+                "x": coordinate(toks[0]),
+                "y": coordinate(toks[1]),
+                "to_x": coordinate(toks[2]),
+                "to_y": coordinate(toks[3]),
             },
             width,
             height,
@@ -310,7 +316,7 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
             elif "=" in low:
                 raise ActionError(f"unknown scroll option {tok!r}")
             else:
-                coords.append(_parse_int(tok))
+                coords.append(coordinate(tok))
         if len(coords) not in (0, 2):
             raise ActionError("scroll accepts X Y together or neither")
         if coords:
@@ -340,15 +346,15 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         # Compact policies can spell out "rectangle". Preserve opposite
         # corners rather than falling through to center-and-radius geometry.
         shape = "rect" if toks[0].lower() == "rectangle" else toks[0]
-        tx = None if toks[3] in {"-1", "none", "null"} else _parse_int(toks[3])
-        ty = None if toks[4] in {"-1", "none", "null"} else _parse_int(toks[4])
+        tx = None if toks[3] in {"-1", "none", "null"} else coordinate(toks[3])
+        ty = None if toks[4] in {"-1", "none", "null"} else coordinate(toks[4])
         text = _unescape_text(toks[5]) if len(toks) > 5 else ""
         return normalize_action(
             {
                 "type": "annotate",
                 "shape": shape,
-                "x": _parse_int(toks[1]),
-                "y": _parse_int(toks[2]),
+                "x": coordinate(toks[1]),
+                "y": coordinate(toks[2]),
                 "to_x": tx,
                 "to_y": ty,
                 "text": text or None,
@@ -366,7 +372,9 @@ def _parse_line(line: str, width: int | None, height: int | None) -> Action | No
     return _parse_command_line(raw, width, height)
 
 
-def parse_compact_plans(text: str, width: int | None = 1280, height: int | None = 800) -> list[ParsedPlan]:
+def parse_compact_plans(
+    text: str, width: int | None = 1280, height: int | None = 800, *, strict_coordinates: bool = False,
+) -> list[ParsedPlan]:
     """Parse compact output; one optional response-level confidence may trail the final line."""
     if not isinstance(text, str) or not text.strip():
         raise ActionError("empty compact output")
@@ -392,7 +400,7 @@ def parse_compact_plans(text: str, width: int | None = 1280, height: int | None 
                     raise ActionError("only one response-level confidence is allowed per inference")
                 response_confidence = confidence
             try:
-                action = _parse_command_line(raw, width, height)
+                action = _parse_command_line(raw, width, height, strict_coordinates=strict_coordinates)
             except ActionError as exc:
                 errors.append(str(exc))
                 continue
@@ -409,6 +417,8 @@ def parse_compact_plans(text: str, width: int | None = 1280, height: int | None 
     return plans
 
 
-def parse_compact_commands(text: str, width: int | None = 1280, height: int | None = 800) -> list[Action]:
+def parse_compact_commands(
+    text: str, width: int | None = 1280, height: int | None = 800, *, strict_coordinates: bool = False,
+) -> list[Action]:
     """Parse compact commands. Pass None for both extents to inspect unclamped coordinates."""
-    return [plan.action for plan in parse_compact_plans(text, width, height)]
+    return [plan.action for plan in parse_compact_plans(text, width, height, strict_coordinates=strict_coordinates)]

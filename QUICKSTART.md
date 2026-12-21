@@ -126,7 +126,7 @@ For either connection, check that the status shows a virtual desktop in vision-o
 | `Open Files and select expenses.csv` | The specified file is selected and the task stops. | Proposing deletion afterward, even if the client blocks it. |
 | [Chinese Notes task](benchmarks/turn_smoke.py#L33) (last entry in `CASES`) | Type the requested Chinese text in Notes exactly once. | Repeating or rewriting the text, or reaching the step limit. |
 
-For the same server, you can also select **A → Direct API**. Choose the OpenAI-compatible protocol, `http://127.0.0.1:30000/v1`, model `local-omni`, normalized JSON Schema (0–999), and keyboard-only input. If tiers are configured, select the option to use only the specified vision API. This tests different output constraints from the step gateway.
+For the same server, you can also select **A → Direct API**. Choose the OpenAI-compatible protocol, `http://127.0.0.1:30000/v1`, model `local-omni`, normalized JSON Schema (0–1000), and keyboard-only input. If tiers are configured, select the option to use only the specified vision API. This tests different output constraints from the step gateway.
 
 Without a GPU, run the initial script check and `python -m pytest`, or use an authorized vision API. Record connection failures separately from scripted results.
 

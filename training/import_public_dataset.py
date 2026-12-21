@@ -49,6 +49,7 @@ for _path in (REPO_ROOT, TRAINING_DIR):
         sys.path.insert(0, str(_path))
 
 from openskydive.actions import Action, ActionError, TYPE_ALIASES, normalize_action  # noqa: E402
+from openskydive.protocol.actions_v2 import NORM_MAX, norm1000_to_pixel  # noqa: E402
 from check_dataset import check_dataset  # noqa: E402
 
 DEFAULT_TASK_FIELDS = "task,instruction,query,prompt"
@@ -213,25 +214,43 @@ def _parse_action_payload(payload: Any, row: dict[str, Any] | None = None) -> An
 
 
 def _apply_coord_range(data: dict[str, Any], width: int | None, height: int | None, coord_range: str) -> None:
+    explicit = coord_range in {"0-1", "unit", "0-1000", "1000"}
     if not width or not height:
+        if explicit and any(k in data for pair in _COORD_PAIRS for k in pair):
+            raise ActionError("normalized coordinates require frame dimensions")
         return
+
+    def to_pixel(value: Any, extent: int) -> int:
+        if coord_range in {"0-1", "unit"}:
+            unit = _num(value)
+            if unit is None or not 0 <= unit <= 1:
+                raise ActionError("unit coordinate must be in [0, 1]")
+            value = round(unit * NORM_MAX)
+        try:
+            return norm1000_to_pixel(value, extent)
+        except ValueError as exc:
+            raise ActionError(str(exc)) from exc
+
+    if explicit and data.get("type") == "drag" and isinstance(data.get("path"), list):
+        path = []
+        for point in data["path"]:
+            if not isinstance(point, (list, tuple)) or len(point) != 2:
+                raise ActionError("drag path requires coordinate pairs")
+            path.append([to_pixel(point[0], width), to_pixel(point[1], height)])
+        data["path"] = path
+
     for xk, yk in _COORD_PAIRS:
         if xk not in data or yk not in data:
             continue
-        xv, yv = data.get(xk), data.get(yk)
-        nx, ny = _num(xv), _num(yv)
-        if nx is None or ny is None:
+        xv, yv = data[xk], data[yk]
+        if explicit:
+            data[xk], data[yk] = to_pixel(xv, width), to_pixel(yv, height)
             continue
-        if coord_range in {"0-1", "unit"}:
-            data[xk] = nx * width
-            data[yk] = ny * height
-        elif coord_range in {"0-1000", "1000"}:
-            data[xk] = nx * width / 1000.0
-            data[yk] = ny * height / 1000.0
-        elif 0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0 and (_looks_unit(xv) or _looks_unit(yv)):
-            # Auto-detect normalized floats/decimals in pixel mode.
-            data[xk] = nx * width
-            data[yk] = ny * height
+        nx, ny = _num(xv), _num(yv)
+        if nx is not None and ny is not None and 0 <= nx <= 1 and 0 <= ny <= 1 and (_looks_unit(xv) or _looks_unit(yv)):
+            # Historical public datasets may store decimal fractions in pixel columns.
+            data[xk] = norm1000_to_pixel(round(nx * NORM_MAX), width)
+            data[yk] = norm1000_to_pixel(round(ny * NORM_MAX), height)
 
 
 def normalize_public_action(

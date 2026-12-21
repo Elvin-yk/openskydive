@@ -92,6 +92,8 @@ The initial design used revision `b19c86d` as its reference. Consult the [route 
 
 ## D012 — 2026-12-16 — Define coordinates and structured output for direct vision APIs
 
+[D074](#d074--2026-12-21--fix-model-output-and-client-compatibility-action-protocols) supersedes the coordinate range and projection rules.
+
 **Accepted.** On a 1280×800 virtual desktop, Qwen3-VL-4B returned a point outside the Files icon in plain JSON. The next response failed to parse. The tool path could also scale already converted 4K coordinates a second time. One failure cannot identify a model's coordinate system.
 
 - Preserve existing tools and pixel JSON. Offer an explicit single-action JSON Schema with integer coordinates 0–999 on supported endpoints. Do not infer support from model or service names. Older configurations retain pixel JSON. Stop on rejected or invalid structured output without guessing another unit. Map normalized results to the parser's expected dimensions first.
@@ -123,7 +125,7 @@ The initial design used revision `b19c86d` as its reference. Consult the [route 
 
 ## D017 — 2026-12-16 — Make the coordinate contract explicit on every direct turn
 
-Extended by [D063](#d063--2026-12-17--add-an-opt-in-flash-desktop-turn).
+Extended by [D063](#d063--2026-12-17--add-an-opt-in-flash-desktop-turn). [D074](#d074--2026-12-21--fix-model-output-and-client-compatibility-action-protocols) replaces the 0–999 coordinate range.
 
 **Accepted.** A 4K desktop can produce a resized JPEG. A normalized tool response was rounded through the smaller image. JSON returned as tool message content could instead be interpreted as pixels. Those mistakes have different magnitudes. An action receipt alone cannot identify what the model meant.
 
@@ -487,7 +489,7 @@ Extended by [D060](#d060--2026-12-17--share-bounded-foreground-control-hints-by-
 
 ## D060 — 2026-12-17 — Share bounded foreground control hints by consent
 
-Extended by [D063](#d063--2026-12-17--add-an-opt-in-flash-desktop-turn).
+Extended by [D063](#d063--2026-12-17--add-an-opt-in-flash-desktop-turn). [D074](#d074--2026-12-21--fix-model-output-and-client-compatibility-action-protocols) supersedes the control hint grid.
 
 **Opt-in experiment.** The foreground reader supplied local checks after inference. A screenshot-only policy could propose the wrong button, and separate adapters interpreted legacy element metadata differently. Compare identical tasks with and without hints, measuring wrong targets, missing hints, token cost and latency. Disable sharing if privacy checks fail or the added cost provides no useful improvement.
 
@@ -647,6 +649,15 @@ and raw corpora such as VideoCUA already contain both `scrollX` and `scrollY`.
   Acceptance: endpoint/roundtrip tests cover vertical/horizontal and fingers 1–5,
   compaction/token roundtrips, strict invalid-axis/fingers rejection, and fail-closed
   multi-finger execution.
+
+## D076 — 2026-12-22 — Apply the inclusive grid to desktop action targets
+
+**Accepted.** Implement the coordinate part of [D074](#d074--2026-12-21--fix-model-output-and-client-compatibility-action-protocols) in place across `actions.v2`, model adapters, hints and overlays. Use [individual desktop actions](ARCHITECTURE.md#desktop-action-targets) to build the three-action windows required for first-party models. Preserve the [D075](#d075--2026-12-22--extend-scroll-action-with-axis-and-finger-count) scroll fields. Keep all 14 protocol action types and the shared executor.
+
+- **Evidence.** Eight existing input actions represent the families accounting for 95.57% of the Windows events in [OpenCUA Table 8](https://arxiv.org/html/2508.09123v1#A3.T8). Termination accounts for another 4.42%. These frequencies say nothing about task success. The [source comparison](DATASETS_AND_MODELS.md#desktop-action-evidence) also shows why each importer needs explicit units and a separate outcome label.
+- **Coordinates.** Use inclusive integers 0–1000 for model labels and canonical actions, consistent with [Holo grounding](https://hub.hcompany.ai/models-api/element-localization) and [Qwen3-VL §3.2.4](https://arxiv.org/html/2511.21631v1). Rescaling a second time to 999 loses a distinct position. Under the new interpretation 999 is an interior point. No range detection, fallback or compatibility switch.
+- **Scope.** Use public trajectories as data. Executing their Python or replaying action batches would bypass per-observation checks. Keep rare unsupported gestures separate until there is evidence for an extension, capability negotiation and a tested path for older clients.
+- **Adoption and rollback.** Update clients and gateways together and restart active sessions. Keep old normalized recordings and token checkpoints separate. Rebuild targets from original pixels when available. Check 0, 999, 1000, rejection of 1001, resized frames and drag paths. Revert this integration to `a3a2e4d` to retain D074 and D075. A complete grid rollback requires matching pre-migration clients, gateways, prompts and artifacts from `a25d029`. No new recording, upload or training is required.
 
 ## Decision template
 

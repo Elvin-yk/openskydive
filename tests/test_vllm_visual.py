@@ -158,7 +158,7 @@ def test_same_image_warmup_is_discarded_and_salt_is_private_to_each_session(prov
         progress = asyncio.Queue()
         cfg = SessionConfig("s", mode="realtime", media=ContinuousInput(False, progress.put))
         async with engine(completion("Click", reason="length"), completion('{"x":4,"y":7}', reason="length"), "Click: Print",
-                          '{"x":0,"y":999}', completion("Done", cached=None), "Ask", provider=provider) as (adapter, calls):
+                          '{"x":0,"y":1000}', completion("Done", cached=None), "Ask", provider=provider) as (adapter, calls):
             await asyncio.to_thread(adapter.preload)
             probe = calls.pop()
             constraint = "regex" if provider == "sglang" else "structured_outputs"
@@ -174,7 +174,7 @@ def test_same_image_warmup_is_discarded_and_salt_is_private_to_each_session(prov
                 cfg.task = "Click Print"
                 events = await turn(session, frame(2))
                 assert [event.kind for event in events] == ["action", "usage", "turn_completed"]
-                assert events[0].data["action"] == {"type": "click", "label": "Print", "x": 0, "y": 999}
+                assert events[0].data["action"] == {"type": "click", "label": "Print", "x": 0, "y": 1000}
                 assert events[1].data["total_tokens"] == 2406
                 bind = progress.get_nowait()
                 assert bind["frame_seq"] == 2 and bind["cached_tokens"] == 576 and bind["reused"]

@@ -17,18 +17,21 @@ interface ActiveVisual {
   expiresAt: number;
 }
 
+function normToCanvas(value: number, extent: number): number {
+  return (value / 1000) * Math.max(0, extent - 1);
+}
+
 function mapCoord(
   normVal: number | undefined,
   pxVal: number | undefined,
   srcExtent: number,
   dstExtent: number,
 ): number {
-  const maxDst = Math.max(1, dstExtent - 1);
   if (typeof normVal === "number") {
-    return (normVal / 1000) * maxDst;
+    return normToCanvas(normVal, dstExtent);
   }
   if (typeof pxVal === "number" && srcExtent > 1) {
-    return (pxVal / (srcExtent - 1)) * maxDst;
+    return (pxVal / (srcExtent - 1)) * Math.max(0, dstExtent - 1);
   }
   return dstExtent / 2;
 }
@@ -143,9 +146,9 @@ export function OverlayApp() {
               ctx.beginPath();
               if (v.norm?.path && v.norm.path.length >= 2) {
                 const pts = v.norm.path;
-                ctx.moveTo((pts[0][0] / 1000) * w, (pts[0][1] / 1000) * h);
+                ctx.moveTo(normToCanvas(pts[0][0], w), normToCanvas(pts[0][1], h));
                 for (let i = 1; i < pts.length; i += 1) {
-                  ctx.lineTo((pts[i][0] / 1000) * w, (pts[i][1] / 1000) * h);
+                  ctx.lineTo(normToCanvas(pts[i][0], w), normToCanvas(pts[i][1], h));
                 }
               } else {
                 ctx.moveTo(x, y);

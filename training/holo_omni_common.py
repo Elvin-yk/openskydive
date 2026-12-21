@@ -18,6 +18,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from openskydive.protocol.actions_v2 import pixel_to_norm1000
+
 
 class AudioProjector(nn.Module):
     """Map 768-d Whisper features into Holo's language hidden space."""
@@ -36,9 +38,9 @@ class AudioProjector(nn.Module):
 def response_text(record: dict[str, Any]) -> str:
     """Normalized 0..1000 center point JSON used by Holo's point convention."""
     x1, y1, x2, y2 = (float(v) for v in record["bbox"])
-    sw, sh = (float(v) for v in record["screen_size"])
-    x = max(0, min(1000, int(round((x1 + x2) / 2 / sw * 1000))))
-    y = max(0, min(1000, int(round((y1 + y2) / 2 / sh * 1000))))
+    sw, sh = map(int, record["screen_size"])
+    x = pixel_to_norm1000((x1 + x2) / 2, sw)
+    y = pixel_to_norm1000((y1 + y2) / 2, sh)
     return json.dumps({"x": x, "y": y}, separators=(",", ":"))
 
 

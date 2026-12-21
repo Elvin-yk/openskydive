@@ -3,6 +3,7 @@ import pytest
 from openskydive.action_codec import (
     SPECIAL_TOKENS,
     bin_x,
+    coord_token,
     decode_action,
     decode_chunk,
     encode_action,
@@ -22,12 +23,21 @@ def test_coordinate_binning_roundtrip():
     assert parse_coord_token("<|x_076|>") == ("x", 76)
     assert parse_coord_token("not-a-token") is None
     assert parse_coord_token("<|x_1000|>") == ("x", 1000)
+    assert parse_coord_token("<|y_1000|>") == ("y", 1000)
     assert parse_coord_token("<|x_1001|>") is None
     for x in [0, 1, 76, 123, 639, 1000, 1279]:
         b = bin_x(x, 1280)
         x2 = unbinary(b, 1280)
         assert abs(x2 - x) <= 1
-    assert bin_x(-10, 1280) == 0 and bin_x(5000, 1280) == 1000
+    for bad in (-10, 1280):
+        with pytest.raises(ValueError):
+            bin_x(bad, 1280)
+    with pytest.raises(ActionError):
+        coord_token("x", 1001)
+    action = Action(type="drag", x=0, y=799, to_x=1279, to_y=0)
+    tokens = encode_action(action, 1280, 800)
+    assert tokens[1:] == ["<|x_000|>", "<|y_1000|>", "<|x_1000|>", "<|y_000|>"]
+    assert decode_action(tokens, 1280, 800) == action
 
 
 @pytest.mark.parametrize(
@@ -105,6 +115,7 @@ def test_codec_validation_errors():
 def test_special_token_vocab_unique():
     toks = special_tokens()
     assert len(toks) == len(set(toks))
+    assert sum(parse_coord_token(token) is not None for token in toks) == 2002
     assert len(toks) == 2025  # 2,002 coordinate + 14 action + 9 structural tokens
     assert "<|act_click|>" in toks and "<|act_open_app|>" in toks
     assert "<|chunk_bos|>" in toks and "<|conf|>" in toks

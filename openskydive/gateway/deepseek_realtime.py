@@ -43,6 +43,7 @@ from ..protocol import (
     FramePacket,
     ProtocolError,
     canonicalize_key_chord,
+    pixel_to_norm1000,
     validate_norm1000_action,
 )
 from .adapters import (
@@ -252,7 +253,7 @@ def _strict_int_no_clamp(val: Any, field_name: str) -> int:
 
 
 def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize aliases/stringified numbers without clamping out-of-range coordinates."""
+    """Normalize aliases and leave all coordinates to the strict wire validator."""
     cleaned = {str(k).strip().lower(): v for k, v in raw.items()}
     raw_type = str(cleaned.get("type") or cleaned.get("action_type") or "").strip().lower().replace(" ", "_")
     raw_type = TYPE_ALIASES.get(raw_type, raw_type)
@@ -264,18 +265,6 @@ def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
         if isinstance(pair, (list, tuple)) and len(pair) == 2:
             cleaned.setdefault("x", pair[0])
             cleaned.setdefault("y", pair[1])
-
-    for coord_key in ("x", "y", "to_x", "to_y"):
-        if coord_key in cleaned and cleaned[coord_key] is not None:
-            cleaned[coord_key] = _strict_int_no_clamp(cleaned[coord_key], coord_key)
-
-    if raw_type == "drag" and isinstance(cleaned.get("path"), list):
-        cleaned["path"] = [
-            [_strict_int_no_clamp(pt[0], "path.x"), _strict_int_no_clamp(pt[1], "path.y")]
-            if isinstance(pt, (list, tuple)) and len(pt) == 2
-            else pt
-            for pt in cleaned["path"]
-        ]
 
     if raw_type == "key" and cleaned.get("keys"):
         keys = cleaned["keys"]
@@ -420,13 +409,13 @@ class _DeepSeekRealtimeSession(AdapterSession):
 
         targets = meta.get("targets")
         if isinstance(targets, dict) and targets:
-            w, h = max(1, frame.screen_width - 1), max(1, frame.screen_height - 1)
             norm_targets: dict[str, list[int]] = {}
             for name, rect in targets.items():
                 if isinstance(rect, (list, tuple)) and len(rect) == 4:
-                    cx = int(round(((rect[0] + rect[2]) / 2.0) * 1000 / w))
-                    cy = int(round(((rect[1] + rect[3]) / 2.0) * 1000 / h))
-                    norm_targets[str(name)] = [max(0, min(1000, cx)), max(0, min(1000, cy))]
+                    norm_targets[str(name)] = [
+                        pixel_to_norm1000((rect[0] + rect[2]) / 2, frame.screen_width),
+                        pixel_to_norm1000((rect[1] + rect[3]) / 2, frame.screen_height),
+                    ]
             if norm_targets:
                 lines.append("Interactive desktop targets (name -> [norm_x, norm_y]):")
                 lines.append(json.dumps(norm_targets, ensure_ascii=False))

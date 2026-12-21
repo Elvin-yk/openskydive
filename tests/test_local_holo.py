@@ -10,7 +10,7 @@ from PIL import Image
 from openskydive.actions import Action
 from openskydive.grounding import GroundingRefiner
 from openskydive.holo_grounding import (
-    HoloLocator, _CoordinateTokens, _Graph, _cache_argument, _generation_end_ids, location_prompt, parse_location,
+    HoloLocator, _CoordinateTokens, _Graph, _cache_argument, _generation_end_ids, location_pixels, location_prompt, parse_location,
 )
 
 
@@ -35,7 +35,7 @@ def test_holo_constrained_digits_match_the_native_point_format():
                 target = ord(raw[len(received)])
                 return SimpleNamespace(tolist=lambda: [int(t == target) for t in tokens.vocab])
 
-            expected = (x, y) if max(x, y) <= 1000 else None
+            expected = (x, y)
             assert tokens.decode(step) == parse_location(raw) == expected
             received.clear()
             for token in tokens.parts[0]:
@@ -47,7 +47,8 @@ def test_holo_constrained_digits_match_the_native_point_format():
 
     with pytest.raises(ValueError, match="non-finite"):
         tokens.decode(invalid)
-    for raw in ('{"x":true,"y":7}', '{"x":1,"x":1,"y":2}', '{"x":7,"y":-1}', '[1,2]', 'not JSON'):
+    assert location_pixels((1000, 1000), (3840, 2160)) == (3839, 2159)
+    for raw in ('{"x":1001,"y":7}', '{"x":true,"y":7}', '{"x":1,"x":1,"y":2}', '{"x":7,"y":-1}', '[1,2]', 'not JSON'):
         assert parse_location(raw) is None
     prompt = location_prompt("the Save button")
     assert "1000" in prompt and prompt.endswith("the Save button")
@@ -121,11 +122,15 @@ def test_local_holo_refines_full_frame_and_crop_without_http(monkeypatch):
         assert result.action.type == action.type
         assert result.refined_xy == (1172, 11)
         assert calls == [(screen.size, "minimize")]
+        native = await ref.refine(action, screen=screen, screen_size=(3840, 2025))
+        assert native.refined_xy == (round(916 * 3839 / 1000), round(17 * 2024 / 1000))
         ref.zoom_crop = True
         result = await ref.refine(action, **options)
         assert result.crop_box == (0, 0, 576, 360)
         assert result.refined_xy == (527, 6)
         assert calls[-1] == ((576, 360), "minimize")
+        zoom = await ref.refine(action, screen=screen, screen_size=(3840, 2025))
+        assert zoom.refined_xy == (round(916 * 575 * 3839 / (1000 * 1279)), round(17 * 359 * 2024 / (1000 * 674)))
         current = list(calls)
         anchor = {"elements": [{"name": "minimize", "x": 10, "y": 11}]}
         assert not (await ref.refine(action, **options, runtime_metadata=anchor)).refined
@@ -248,7 +253,7 @@ def test_only_a_first_explicit_click_can_supply_the_missing_local_holo_label(mon
         assert not queries
         for task, label in (("Click the Save icon.", "the Save icon"), ("请点击保存按钮。", "保存按钮")):
             result = await local.refine(action, **options, first_click_task=task)
-            assert result.refined and result.refined_xy == (300, 50)
+            assert result.refined and result.refined_xy == (299, 50)
             assert result.action.label == label == queries[-1]
         assert len(queries) == 2
         # Explicit click instructions are authoritative over a drifting model label.

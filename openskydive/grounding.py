@@ -34,6 +34,7 @@ from PIL import Image
 
 from .actions import Action
 from .config import holo_pixel_limit
+from .protocol.actions_v2 import NORM_MAX, norm1000_to_pixel
 from .ui_elements import GENERIC_LABELS as _GENERIC_LABELS, taskbar_target
 
 if TYPE_CHECKING:
@@ -154,7 +155,7 @@ def parse_norm1000_point(content: str) -> tuple[int, int] | None:
         return None
     x = int(match.group(1) or match.group(3) or match.group(5) or match.group(7))
     y = int(match.group(2) or match.group(4) or match.group(6) or match.group(8))
-    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+    if not (0 <= x <= NORM_MAX and 0 <= y <= NORM_MAX):
         return None
     return (x, y)
 
@@ -184,15 +185,25 @@ def map_crop_norm1000_to_screen(
     norm_xy: tuple[int, int],
     crop_box: tuple[int, int, int, int],
     screen_size: tuple[int, int],
+    *,
+    image_size: tuple[int, int] | None = None,
 ) -> tuple[int, int]:
-    """Map a normalized ``0..1000`` coordinate inside *crop_box* to full screen pixels."""
-    left, top, right, bottom = crop_box
-    cw = max(1, right - left)
-    ch = max(1, bottom - top)
-    w, h = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
-    px = left + int(round(norm_xy[0] * max(1, cw - 1) / 1000.0))
-    py = top + int(round(norm_xy[1] * max(1, ch - 1) / 1000.0))
-    return (max(0, min(w - 1, px)), max(0, min(h - 1, py)))
+    """Project a crop in the observed image to native pixels with one rounding per axis."""
+    source = image_size or screen_size
+
+    def project(axis: int) -> int:
+        start, end = crop_box[axis], crop_box[axis + 2]
+        src, dst = source[axis], screen_size[axis]
+        n = norm_xy[axis]
+        if start == 0 and end == src:
+            return norm1000_to_pixel(n, dst)
+        if type(n) is not int or not 0 <= n <= NORM_MAX or not 0 <= start < end <= src:
+            raise ValueError("Invalid crop or normalized point")
+        # Retain the fractional position in the input image until the final projection.
+        position = start * NORM_MAX + n * (end - start - 1)
+        return round(position * (dst - 1) / (NORM_MAX * (src - 1)))
+
+    return project(0), project(1)
 
 
 def _iter_ui_candidates(runtime_metadata: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -542,18 +553,7 @@ class GroundingRefiner:
         if norm_pt is None:
             return RefinementResult(action=action)
 
-        # Map crop-normalized coordinates -> image pixels -> native screen pixels.
-        if self.base_url == "local://holo":
-            from .holo_grounding import location_pixels
-
-            x, y = location_pixels(norm_pt, crop_img.size)
-            img_pt = (crop_box[0] + x, crop_box[1] + y)
-        else:
-            img_pt = map_crop_norm1000_to_screen(norm_pt, crop_box, (img_w, img_h))
-        sx, sy = max(1, int(screen_size[0])), max(1, int(screen_size[1]))
-        final_x = int(round(img_pt[0] * max(1, sx - 1) / max(1, img_w - 1)))
-        final_y = int(round(img_pt[1] * max(1, sy - 1) / max(1, img_h - 1)))
-        final_xy = (max(0, min(sx - 1, final_x)), max(0, min(sy - 1, final_y)))
+        final_xy = map_crop_norm1000_to_screen(norm_pt, crop_box, screen_size, image_size=screen.size)
         if final_xy == orig_xy:
             return RefinementResult(action=action)
         updated = replace(action, x=final_xy[0], y=final_xy[1], label=target if from_task else action.label)

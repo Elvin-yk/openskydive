@@ -66,9 +66,8 @@ from ..protocol import (
     TERMINAL_ACTION_TYPES,
     FramePacket,
     ProtocolError,
-    action_pixel_to_norm1000,
-    validate_norm1000_action,
 )
+from ..protocol.actions_v2 import NORM_MAX
 from ..providers.sse import iter_sse_data
 from .adapters import (
     AdapterCapabilities,
@@ -77,6 +76,7 @@ from .adapters import (
     InferenceAdapter,
     SessionConfig,
     TurnRequest,
+    model_action_to_wire,
 )
 from .local_omni import LOCAL_OMNI_JSON_SYSTEM_PROMPT
 
@@ -221,13 +221,18 @@ _UITARS_KEY_MAP = {
 }
 
 
-def _extract_uitars_points(text: str) -> list[tuple[int, int]]:
+def _extract_uitars_points(text: str, *, normalized: bool) -> list[tuple[int, int]]:
     pts: list[tuple[int, int]] = []
     for m in _UITARS_POINT_RE.finditer(text):
         x_s = m.group(1) if m.group(1) is not None else m.group(3)
         y_s = m.group(2) if m.group(2) is not None else m.group(4)
         if x_s is not None and y_s is not None:
-            pts.append((int(round(float(x_s))), int(round(float(y_s)))))
+            if normalized:
+                if "." in x_s or "." in y_s:
+                    raise ActionError("UI-TARS norm1000 coordinates must be integers")
+                pts.append((int(x_s), int(y_s)))
+            else:
+                pts.append((int(round(float(x_s))), int(round(float(y_s)))))
     return pts
 
 
@@ -239,7 +244,7 @@ def _extract_uitars_arg(args_str: str, name: str) -> str:
     return raw.replace("\\n", "\n").replace("\\'", "'").replace('\\"', '"').replace("\\\\", "\\")
 
 
-def parse_ui_tars_response(text: str, width: int, height: int) -> list[ParsedPlan]:
+def parse_ui_tars_response(text: str, width: int, height: int, *, normalized: bool = False) -> list[ParsedPlan]:
     """Parse UI-TARS-1.5 Thought/Action output into OpenSkydive ParsedPlan objects."""
     if not text or not text.strip():
         raise ActionError("empty UI-TARS response")
@@ -254,34 +259,35 @@ def parse_ui_tars_response(text: str, width: int, height: int) -> list[ParsedPla
         raise ActionError(f"cannot parse UI-TARS action: {action_str!r}")
     fn = fn_m.group(1).strip().lower()
     args = fn_m.group(2).strip()
-    pts = _extract_uitars_points(args)
-
-    def _clamp(x: int, y: int) -> tuple[int, int]:
-        return max(0, min(width, x)), max(0, min(height, y))
+    pts = _extract_uitars_points(args, normalized=normalized)
+    if normalized:
+        width = height = NORM_MAX + 1
+    if any(not (0 <= x < width and 0 <= y < height) for x, y in pts):
+        raise ActionError("UI-TARS point is out of range")
 
     if fn in {"click", "left_single"}:
         if not pts:
             raise ActionError(f"UI-TARS {fn} missing coordinates: {args!r}")
-        x, y = _clamp(*pts[0])
+        x, y = pts[0]
         return [ParsedPlan(Action(type="click", x=x, y=y), thought=thought)]
     if fn in {"left_double", "double_click"}:
         if not pts:
             raise ActionError(f"UI-TARS {fn} missing coordinates: {args!r}")
-        x, y = _clamp(*pts[0])
+        x, y = pts[0]
         return [ParsedPlan(Action(type="double_click", x=x, y=y), thought=thought)]
     if fn in {"right_single", "right_click"}:
         if not pts:
             raise ActionError(f"UI-TARS {fn} missing coordinates: {args!r}")
-        x, y = _clamp(*pts[0])
+        x, y = pts[0]
         return [ParsedPlan(Action(type="right_click", x=x, y=y), thought=thought)]
     if fn == "drag":
         if len(pts) < 2:
             raise ActionError(f"UI-TARS drag requires 2 points: {args!r}")
-        x1, y1 = _clamp(*pts[0])
-        x2, y2 = _clamp(*pts[1])
+        x1, y1 = pts[0]
+        x2, y2 = pts[1]
         return [ParsedPlan(Action(type="drag", x=x1, y=y1, to_x=x2, to_y=y2), thought=thought)]
     if fn == "scroll":
-        x, y = _clamp(*pts[0]) if pts else (width // 2, height // 2)
+        x, y = pts[0] if pts else (width // 2, height // 2)
         direction = _extract_uitars_arg(args, "direction").lower() or "down"
         if direction in {"left", "right"}:
             amount = 5 if direction == "right" else -5
@@ -1067,8 +1073,9 @@ class SGLangRealtimeSession(AdapterSession):
             return stripped.split(":", 1)[1].strip(), []
         if low.startswith(("#", "//", "```")):
             return None, []
-        actions = parse_compact_commands(stripped, w, h)
-        norm_actions = [validate_norm1000_action(action_pixel_to_norm1000(a, w, h)) for a in actions]
+        normalized = self._resolved_coord_space == COORDINATE_SPACE
+        actions = parse_compact_commands(stripped, w, h, strict_coordinates=normalized)
+        norm_actions = [model_action_to_wire(a, w, h, normalized=normalized) for a in actions]
         return None, norm_actions
 
     async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
@@ -1080,11 +1087,9 @@ class SGLangRealtimeSession(AdapterSession):
 
         frame, prev_frame = self._resolve_frame(req)
         coord_space = await self._resolve_server_profile()
-        # Qwen3-VL / Qwen2-VL ground natively in [0, 1000] normalized space (resolution-
-        # independent); Qwen2.5-VL / Qwen2.5-Omni ground in transmitted image pixels.
-        # The model can report both 0 and 1000. Pixel conversion divides by
-        # extent - 1 before mapping to the wire protocol's 0..1000 integer grid.
-        w, h = (1001, 1001) if coord_space == "norm1000" else (frame.width, frame.height)
+        # Only pixel profiles use the dimensions of the image sent to the model.
+        normalized = coord_space == COORDINATE_SPACE
+        w, h = frame.width, frame.height
 
         hist_lines: list[str] = []
         for item in req.history[-10:]:
@@ -1117,7 +1122,6 @@ class SGLangRealtimeSession(AdapterSession):
         # Decide whether this turn appends onto the live RadixAttention prefix or starts fresh/rebases.
         observation = control_context(
             req.metadata, pixels=None if coord_space == "norm1000" else (frame.width, frame.height),
-            inclusive=coord_space == "norm1000",
         )
         if observation:
             # The table belongs to this image alone. Never append it to a Radix prefix.
@@ -1288,13 +1292,13 @@ class SGLangRealtimeSession(AdapterSession):
                         if terminated:
                             break
                         try:
-                            plans = parse_plans(obj_text, w, h)
+                            plans = parse_plans(obj_text, w, h, strict_coordinates=normalized)
                         except ActionError as exc:
                             parse_errors.append(str(exc))
                             continue
                         for plan in plans:
                             try:
-                                norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
+                                norm = model_action_to_wire(plan.action, w, h, normalized=normalized)
                             except ProtocolError as exc:
                                 parse_errors.append(str(exc))
                                 continue
@@ -1326,13 +1330,13 @@ class SGLangRealtimeSession(AdapterSession):
                 raw_text = "".join(full_text_parts).strip()
                 if raw_text:
                     try:
-                        plans = parse_ui_tars_response(raw_text, w, h)
+                        plans = parse_ui_tars_response(raw_text, w, h, normalized=normalized)
                     except ActionError as exc:
                         parse_errors.append(str(exc))
                         plans = []
                     for plan in plans:
                         try:
-                            norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
+                            norm = model_action_to_wire(plan.action, w, h, normalized=normalized)
                         except ProtocolError as exc:
                             parse_errors.append(str(exc))
                             continue
@@ -1451,16 +1455,16 @@ class SGLangRealtimeSession(AdapterSession):
             if retry_raw:
                 try:
                     plans = (
-                        parse_ui_tars_response(retry_raw, w, h)
+                        parse_ui_tars_response(retry_raw, w, h, normalized=normalized)
                         if self.fmt == "ui-tars"
-                        else parse_plans(retry_raw, w, h)
+                        else parse_plans(retry_raw, w, h, strict_coordinates=normalized)
                     )
                 except ActionError as exc:
                     parse_errors.append(str(exc))
                     plans = []
                 for plan in plans:
                     try:
-                        norm = validate_norm1000_action(action_pixel_to_norm1000(plan.action, w, h))
+                        norm = model_action_to_wire(plan.action, w, h, normalized=normalized)
                     except ProtocolError as exc:
                         parse_errors.append(str(exc))
                         continue
