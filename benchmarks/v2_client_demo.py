@@ -355,6 +355,15 @@ def _overlay_actions(width: int, height: int) -> tuple[list[dict[str, Any]], dic
          "color": "#0000ff", "width": 6},
         {"type": "ink", "tool": "selection", "op": "select", "points": fill_pts},
         {"type": "fill", "color": "#ffff00"},
+        # Rough-brush pen wave + glass label showcase the default glass_brush material.
+        {"type": "ink", "tool": "pen3",
+         "points": [[nx(int(width * 0.16)), ny(int(height * 0.52))],
+                    [nx(int(width * 0.26)), ny(int(height * 0.46))],
+                    [nx(int(width * 0.36)), ny(int(height * 0.53))],
+                    [nx(int(width * 0.46)), ny(int(height * 0.47))]],
+         "color": "#3b82f6", "width": max(6, width // 240)},
+        {"type": "annotate", "shape": "label", "x": nx(int(width * 0.50)), "y": ny(int(height * 0.48)),
+         "text": "frosted glass brush", "color": "#e2e8f0"},
     ]
     checks = {
         "line": ((x1 + x2) // 2, y1),

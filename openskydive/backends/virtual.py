@@ -1018,6 +1018,9 @@ class VirtualRuntime(Runtime):
     def describe_point(self, x: int, y: int) -> str | None:
         return self.desktop.describe_point(x, y)
 
+    def cursor_pos(self) -> tuple[int, int] | None:
+        return (int(self._cursor[0]), int(self._cursor[1]))
+
     def metadata(self) -> dict[str, Any]:
         return self.desktop.metadata()
 

@@ -104,7 +104,7 @@ export interface LegacyNormCoords {
 
 export interface LegacyVisual {
   id: string;
-  kind: "click" | "drag" | "scroll" | "annotation";
+  kind: "click" | "drag" | "scroll" | "move" | "annotation";
   shape?: string;
   item?: OverlayItem;
   norm?: LegacyNormCoords;
@@ -112,6 +112,11 @@ export interface LegacyVisual {
   y?: number;
   to_x?: number;
   to_y?: number;
+  from_x?: number;
+  from_y?: number;
+  path?: OverlayPoint[];
+  count?: number;
+  button?: string;
   screenW: number;
   screenH: number;
   label?: string;
@@ -119,9 +124,13 @@ export interface LegacyVisual {
   expiresAtMs: number;
 }
 
+export type OverlayRenderStyle = "glass_brush" | "classic";
+export const DEFAULT_OVERLAY_STYLE: OverlayRenderStyle = "glass_brush";
+
 export interface RenderOptions {
   clear?: boolean;
   legacy?: LegacyVisual[];
+  style?: OverlayRenderStyle;
 }
 
 export interface OverlayScene {
@@ -575,9 +584,17 @@ export function legacyVisualFromAutoOverlay(
   const now = asNumber(nowMs) ?? Date.now();
   const ttl = Math.max(500, asNumber(src.ttl_ms) ?? 1400);
   const actionType = typeof src.action_type === "string" ? src.action_type : "click";
-  const kind: LegacyVisual["kind"] = actionType === "drag" ? "drag" : actionType === "scroll" ? "scroll" : "click";
+  const kind: LegacyVisual["kind"] =
+    actionType === "drag" ? "drag"
+      : actionType === "scroll" ? "scroll"
+        : actionType === "move" || actionType === "mouse_move" || actionType === "mousemove" ? "move"
+          : "click";
   const label = typeof src.label === "string" ? src.label : undefined;
   const norm = isRecord(src.norm) ? (src.norm as LegacyNormCoords) : undefined;
+  const rawPath = Array.isArray(src.path) ? src.path : norm && Array.isArray(norm.path) ? norm.path : undefined;
+  const path: OverlayPoint[] | undefined = rawPath
+    ? legacyPoints(rawPath, screenW, screenH, rawPath === norm?.path)
+    : undefined;
   return {
     id: `ao-${now}`,
     kind,
@@ -588,6 +605,11 @@ export function legacyVisualFromAutoOverlay(
     y: asNumber(src.y),
     to_x: asNumber(src.to_x),
     to_y: asNumber(src.to_y),
+    from_x: asNumber(src.from_x),
+    from_y: asNumber(src.from_y),
+    path: path && path.length ? path : undefined,
+    count: asNumber(src.click_count) ?? asNumber(src.count),
+    button: typeof src.button === "string" ? src.button : undefined,
     screenW,
     screenH,
     label,
@@ -900,6 +922,337 @@ function strokePolyline(
   ctx.restore();
 }
 
+// ---------------------------------------------------------------------------
+// Frosted-glass / rough-brush decoration (default ``glass_brush`` style)
+// ---------------------------------------------------------------------------
+//
+// The core geometry, colors and widths stay exactly as rendered before; these
+// helpers add the default material treatment around core strokes: a milky
+// glass halo, a translucent glass body, deterministic dry-brush bristles, a
+// pale specular filament and grain speckles. Randomness is seeded from the
+// item so repeated animation frames are identical (no flicker).
+
+const FROST_TINT: Rgba = { r: 232, g: 242, b: 255, a: 255 };
+const WHITE: Rgba = { r: 255, g: 255, b: 255, a: 255 };
+
+function fnv1aSeed(parts: unknown[]): number {
+  let h = 2166136261 >>> 0;
+  const text = parts
+    .map((part) => (part === undefined || part === null ? "" : String(part)))
+    .join("|");
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function withAlpha(color: Rgba, alpha: number): Rgba {
+  return { r: color.r, g: color.g, b: color.b, a: clampChannel(alpha) };
+}
+
+function mixColor(a: Rgba, b: Rgba, t: number): Rgba {
+  const u = Math.max(0, Math.min(1, t));
+  return {
+    r: clampChannel(a.r * (1 - u) + b.r * u),
+    g: clampChannel(a.g * (1 - u) + b.g * u),
+    b: clampChannel(a.b * (1 - u) + b.b * u),
+    a: clampChannel(a.a * (1 - u) + b.a * u),
+  };
+}
+
+function itemSeed(item: OverlayItem, salt = ""): number {
+  const pts = Array.isArray(item.points) ? item.points : [];
+  const ptsKey = pts
+    .slice(0, 8)
+    .map((p) => `${Number(p[0]).toFixed(1)},${Number(p[1]).toFixed(1)}`)
+    .join(";");
+  return fnv1aSeed([
+    salt, item.id, item.kind, item.shape, item.tool, item.color, item.fill, item.stroke,
+    item.x, item.y, item.to_x, item.to_y, item.radius, item.width, ptsKey,
+  ]);
+}
+
+function polylineLength(points: OverlayPoint[], closed = false): number {
+  if (points.length < 2) return 0;
+  let total = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    total += Math.hypot(points[i + 1][0] - points[i][0], points[i + 1][1] - points[i][1]);
+  }
+  if (closed) {
+    total += Math.hypot(points[0][0] - points[points.length - 1][0], points[0][1] - points[points.length - 1][1]);
+  }
+  return total;
+}
+
+function samplePolyline(points: OverlayPoint[], count: number, closed = false): OverlayPoint[] {
+  const n = Math.max(1, Math.floor(count));
+  if (!points.length) return [];
+  if (points.length === 1) return Array.from({ length: n }, () => [points[0][0], points[0][1]] as OverlayPoint);
+  const loop = closed ? [...points, points[0]] : points;
+  const total = polylineLength(points, closed);
+  if (total <= 1e-9) return Array.from({ length: n }, () => [points[0][0], points[0][1]] as OverlayPoint);
+  const out: OverlayPoint[] = [];
+  for (let k = 0; k < n; k += 1) {
+    const target = total * ((k + 0.5) / n);
+    let acc = 0;
+    let placed = false;
+    for (let i = 0; i < loop.length - 1; i += 1) {
+      const ax = loop[i][0];
+      const ay = loop[i][1];
+      const bx = loop[i + 1][0];
+      const by = loop[i + 1][1];
+      const seg = Math.hypot(bx - ax, by - ay);
+      if (seg <= 0) continue;
+      if (acc + seg >= target) {
+        const t = (target - acc) / seg;
+        out.push([ax + (bx - ax) * t, ay + (by - ay) * t]);
+        placed = true;
+        break;
+      }
+      acc += seg;
+    }
+    if (!placed) out.push([loop[loop.length - 1][0], loop[loop.length - 1][1]]);
+  }
+  return out;
+}
+
+function offsetPolyline(
+  points: OverlayPoint[],
+  offset: number,
+  closed: boolean,
+  rng: () => number,
+  wobble = 0,
+): OverlayPoint[] {
+  const n = points.length;
+  if (!n) return [];
+  const out: OverlayPoint[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const prev = closed ? points[(i - 1 + n) % n] : points[Math.max(0, i - 1)];
+    const next = closed ? points[(i + 1) % n] : points[Math.min(n - 1, i + 1)];
+    const tx = next[0] - prev[0];
+    const ty = next[1] - prev[1];
+    const mag = Math.hypot(tx, ty);
+    const nx = mag > 1e-9 ? -ty / mag : 0;
+    const ny = mag > 1e-9 ? tx / mag : 1;
+    let off = offset;
+    if (wobble > 0) off += (rng() * 2 - 1) * wobble;
+    out.push([points[i][0] + nx * off, points[i][1] + ny * off]);
+  }
+  return out;
+}
+
+function circlePoints(
+  cx: number,
+  cy: number,
+  radius: number,
+  startRadians = 0,
+  endRadians = Math.PI * 2,
+  steps = 56,
+): OverlayPoint[] {
+  const n = Math.max(2, Math.floor(steps));
+  const span = endRadians - startRadians;
+  const out: OverlayPoint[] = [];
+  for (let i = 0; i <= n; i += 1) {
+    const ang = startRadians + span * (i / n);
+    out.push([cx + radius * Math.cos(ang), cy + radius * Math.sin(ang)]);
+  }
+  return out;
+}
+
+function roundedBoxPoints(box: Box, radius: number, perCorner = 5): OverlayPoint[] {
+  const w = box.x1 - box.x0;
+  const h = box.y1 - box.y0;
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  if (r <= 0.5) {
+    return [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]];
+  }
+  const n = Math.max(1, Math.floor(perCorner));
+  const corners: Array<[number, number, number, number]> = [
+    [box.x0 + r, box.y0 + r, Math.PI, Math.PI * 1.5],
+    [box.x1 - r, box.y0 + r, Math.PI * 1.5, Math.PI * 2],
+    [box.x1 - r, box.y1 - r, 0, Math.PI * 0.5],
+    [box.x0 + r, box.y1 - r, Math.PI * 0.5, Math.PI],
+  ];
+  const pts: OverlayPoint[] = [];
+  for (const [cx, cy, start, end] of corners) {
+    for (let i = 0; i <= n; i += 1) {
+      const ang = start + (end - start) * (i / n);
+      pts.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+    }
+  }
+  return pts;
+}
+
+function drawRoughPolyline(
+  ctx: CanvasRenderingContext2D,
+  points: OverlayPoint[],
+  color: Rgba,
+  width: number,
+  options: { closed?: boolean; skip?: number; lineCap?: CanvasLineCap; lineJoin?: CanvasLineJoin },
+  rng: () => number,
+): void {
+  if (!points.length) return;
+  const seq = options.closed && points.length > 1 ? [...points, points[0]] : [...points];
+  if (seq.length < 2) {
+    strokePolyline(ctx, seq, color, width, { lineCap: options.lineCap ?? "round", lineJoin: options.lineJoin ?? "round" });
+    return;
+  }
+  const skip = options.skip ?? 0.22;
+  let run: OverlayPoint[] = [];
+  const flush = () => {
+    if (run.length >= 2) {
+      strokePolyline(ctx, run, color, width, {
+        lineCap: options.lineCap ?? "round",
+        lineJoin: options.lineJoin ?? "round",
+      });
+    }
+    run = [];
+  };
+  for (let i = 0; i < seq.length - 1; i += 1) {
+    if (rng() < skip) {
+      flush();
+    } else {
+      if (!run.length) run.push(seq[i]);
+      run.push(seq[i + 1]);
+    }
+  }
+  flush();
+}
+
+function drawGlassBrushPath(
+  ctx: CanvasRenderingContext2D,
+  rawPoints: OverlayPoint[],
+  color: Rgba,
+  width: number,
+  seed: number,
+  options: { closed?: boolean } = {},
+): void {
+  if (!rawPoints.length) return;
+  const closed = Boolean(options.closed);
+  const points: OverlayPoint[] = rawPoints.map((p) => [p[0], p[1]]);
+  const w = Math.max(1, width);
+  const rng = mulberry32(seed);
+  const alphaScale = Math.max(0.25, Math.min(1, color.a / 255));
+  const frost = mixColor(color, FROST_TINT, 0.64);
+  const body = mixColor(color, FROST_TINT, 0.46);
+  const length = polylineLength(points, closed);
+  if (points.length === 1 || length <= 1e-6) {
+    const [x, y] = points[0];
+    const r = Math.max(1, w / 2);
+    for (const [grow, alpha] of [[Math.max(6, w * 1.2), 34], [Math.max(2.5, w * 0.45), 62]] as Array<[number, number]>) {
+      drawDot(ctx, x, y, r + grow, withAlpha(frost, alpha * alphaScale));
+    }
+    drawDot(ctx, x, y, r + 1, withAlpha(body, Math.min(205, Math.max(110, color.a * 0.75))));
+    for (let i = 0; i < 3; i += 1) {
+      const gx = x + (rng() * 2 - 1) * (w * 1.6 + 3);
+      const gy = y + (rng() * 2 - 1) * (w * 1.6 + 3);
+      const gr = 0.6 + rng() * 1.1;
+      drawDot(ctx, gx, gy, gr, withAlpha(mixColor(color, FROST_TINT, 0.25 + rng() * 0.35), (90 + rng() * 80) * alphaScale));
+    }
+    return;
+  }
+  // 1. Milky frosted-glass diffusion.
+  strokePolyline(ctx, points, withAlpha(frost, 34 * alphaScale), w + Math.max(11, w * 2.5), {
+    closed, lineCap: "round", lineJoin: "round",
+  });
+  strokePolyline(ctx, points, withAlpha(frost, 60 * alphaScale), w + Math.max(4.5, w * 1.1), {
+    closed, lineCap: "round", lineJoin: "round",
+  });
+  // 2. Translucent tinted glass body (covers the dark halo already drawn).
+  strokePolyline(ctx, points, withAlpha(body, Math.min(200, Math.max(115, color.a * 0.45 + 52))), w + Math.max(4.6, w * 0.55), {
+    closed, lineCap: "round", lineJoin: "round",
+  });
+  // 3. Dry-brush bristles following the path with deterministic wobble.
+  const bristles = w >= 2 ? 3 : 2;
+  for (let i = 0; i < bristles; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const frac = 0.27 + 0.2 * Math.floor(i / 2) + rng() * 0.12;
+    const bpts = offsetPolyline(points, side * w * frac, closed, rng, w * 0.12);
+    const bcol = mixColor(color, FROST_TINT, 0.12 + 0.38 * rng());
+    const bw = Math.max(0.9, w * (0.16 + 0.13 * rng()));
+    drawRoughPolyline(
+      ctx, bpts, withAlpha(bcol, (125 + rng() * 85) * alphaScale), bw,
+      { closed, lineCap: "round", lineJoin: "round", skip: 0.24 }, rng,
+    );
+  }
+  // 4. Pale specular frost filament near one edge.
+  const spec = offsetPolyline(points, -w * 0.2, closed, rng, w * 0.05);
+  drawRoughPolyline(
+    ctx, spec, withAlpha(FROST_TINT, 155 * alphaScale), Math.max(0.8, w * 0.16),
+    { closed, lineCap: "round", lineJoin: "round", skip: 0.12 }, rng,
+  );
+  // 5. Frosted grain speckles scattered along the stroke.
+  const n = Math.min(32, Math.max(4, Math.floor(length / Math.max(16, w * 6))));
+  const samples = samplePolyline(points, n * 2, closed);
+  if (samples.length) {
+    for (let i = 0; i < n; i += 1) {
+      const s = samples[Math.floor(rng() * samples.length)];
+      const jitter = w * 0.85 + 2;
+      const gx = s[0] + (rng() * 2 - 1) * jitter;
+      const gy = s[1] + (rng() * 2 - 1) * jitter;
+      const gr = 0.5 + rng() * 1.2;
+      drawDot(ctx, gx, gy, gr, withAlpha(mixColor(color, FROST_TINT, 0.22 + rng() * 0.38), (80 + rng() * 90) * alphaScale));
+    }
+  }
+}
+
+function drawGlassPanelSheen(
+  ctx: CanvasRenderingContext2D,
+  box: Box,
+  radius: number,
+  fill: Rgba,
+  seed: number,
+): void {
+  const bw = box.x1 - box.x0;
+  const bh = box.y1 - box.y0;
+  if (bw < 3 || bh < 3 || fill.a <= 0) return;
+  const rng = mulberry32((seed ^ 0x9e3779b9) >>> 0);
+  const sheen = mixColor(fill, WHITE, 0.3);
+  const sheenAlpha = Math.min(255, Math.max(70, Math.round(fill.a * 0.72)));
+  const band = Math.max(3, bh * 0.32);
+  const bandBox: Box = {
+    x0: box.x0 + 1.5,
+    y0: box.y0 + 1.5,
+    x1: box.x1 - 1.5,
+    y1: Math.min(box.y1 - 1.5, box.y0 + band),
+  };
+  drawRoundedBox(ctx, bandBox, Math.max(1, Math.min(radius - 1, band / 2)), {
+    fill: withAlpha(sheen, sheenAlpha),
+  });
+  drawRoundedBox(
+    ctx,
+    { x0: box.x0 + 2.5, y0: box.y0 + 2.5, x1: box.x1 - 2.5, y1: box.y1 - 2.5 },
+    Math.max(1, radius - 2),
+    { stroke: withAlpha(FROST_TINT, 105), strokeWidth: 1 },
+  );
+  const n = Math.min(36, Math.max(4, Math.floor((bw * bh) / 2600)));
+  for (let i = 0; i < n; i += 1) {
+    const gx = box.x0 + 3 + rng() * Math.max(1, bw - 6);
+    const gy = box.y0 + 3 + rng() * Math.max(1, bh - 6);
+    const gr = 0.5 + rng() * 0.9;
+    drawDot(ctx, gx, gy, gr, withAlpha(FROST_TINT, 42 + rng() * 56));
+  }
+}
+
+function drawGlassDotGlow(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, color: Rgba): void {
+  const frost = mixColor(color, FROST_TINT, 0.64);
+  drawDot(ctx, x, y, radius + Math.max(5, radius * 1.2), withAlpha(frost, 40));
+  drawDot(ctx, x, y, radius + Math.max(2, radius * 0.5), withAlpha(frost, 66));
+  drawDot(ctx, x, y, radius + 1, withAlpha(mixColor(color, FROST_TINT, 0.4), 150));
+}
+
 function fontString(fontSizePx: number, bold: boolean, fontName?: unknown): string {
   let family = DEFAULT_FONT_FAMILY;
   if (typeof fontName === "string" && fontName.trim()) {
@@ -981,6 +1334,8 @@ function drawLabelPill(
     fontName?: unknown;
     bold: boolean;
     scale: number;
+    glass?: boolean;
+    seed?: number;
   },
 ): void {
   const scale = options.scale > 0 ? options.scale : 1;
@@ -997,6 +1352,12 @@ function drawLabelPill(
   roundedRectPath(ctx, box, 9 * scale);
   ctx.fillStyle = rgbaColor({ r: 2, g: 6, b: 23, a: 238 });
   ctx.fill();
+  if (options.glass) {
+    drawGlassPanelSheen(
+      ctx, box, 9 * scale, { r: 2, g: 6, b: 23, a: 238 },
+      options.seed ?? fnv1aSeed(["label", text, Math.round(x), Math.round(y)]),
+    );
+  }
   ctx.strokeStyle = rgbaColor(border);
   ctx.lineWidth = Math.max(1, 2 * scale);
   ctx.stroke();
@@ -1117,7 +1478,10 @@ function renderAnnotationItem(
   item: OverlayItem,
   mapper: OverlayMapper,
   scale: number,
+  style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
+  const glass = style === "glass_brush";
+  const seed = itemSeed(item);
   const rawShape = typeof item.shape === "string" && item.shape ? item.shape : "circle";
   const shape = rawShape === "box" ? "rect" : rawShape;
   const color = colorField(item, "color");
@@ -1133,14 +1497,35 @@ function renderAnnotationItem(
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fillStyle = rgbaColor(fill);
       ctx.fill();
+      if (glass) {
+        const lw = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
+        const inner = Math.max(1, r - Math.max(2.5 * scale, lw * 1.4));
+        strokeArc(ctx, cx, cy, inner, withAlpha(mixColor(fill, WHITE, 0.58), 150), Math.max(1, lw * 0.3), 3.58, 5.55);
+      }
     }
     let outline = stroke ?? color;
     if (!outline && !fill) outline = parseColor(ACCENT);
     if (r <= 0) {
-      drawDot(ctx, cx, cy, Math.max(1, scale), fill ?? outline ?? parseColor(ACCENT));
+      const dotColor = fill ?? outline ?? parseColor(ACCENT);
+      if (glass) drawGlassDotGlow(ctx, cx, cy, Math.max(1, scale), dotColor);
+      drawDot(ctx, cx, cy, Math.max(1, scale), dotColor);
     } else if (outline) {
       const lineWidth = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
       strokeArc(ctx, cx, cy, r + 2 * scale, parseColor(HALO), lineWidth + 4 * scale);
+      if (glass) {
+        drawGlassBrushPath(
+          ctx,
+          circlePoints(cx, cy, r, 0, Math.PI * 2, Math.max(28, Math.round(r))),
+          outline,
+          lineWidth,
+          seed,
+          { closed: true },
+        );
+        strokeArc(
+          ctx, cx, cy, Math.max(1, r - Math.max(1, lineWidth * 0.2)),
+          withAlpha(FROST_TINT, 150), Math.max(1, lineWidth * 0.22), -2.45, -1.25,
+        );
+      }
       strokeArc(ctx, cx, cy, r, outline, lineWidth);
     }
   } else if (shape === "rect" || shape === "highlight") {
@@ -1149,11 +1534,20 @@ function renderAnnotationItem(
       const base = fill ?? color ?? parseColor(ACCENT);
       const alpha = base.a > 0 ? Math.min(base.a, 96) : 0;
       drawRoundedBox(ctx, box, 8 * scale, { fill: { ...base, a: alpha } });
+      if (glass) {
+        drawGlassPanelSheen(ctx, box, 8 * scale, alpha > 0 ? { ...base, a: alpha } : { r: 251, g: 191, b: 36, a: 96 }, seed);
+      }
       const outline = stroke ?? color ?? parseColor(ACCENT);
       const lineWidth = scaledWidth(mapper, widthRaw, 2);
+      if (glass) {
+        drawGlassBrushPath(ctx, roundedBoxPoints(box, 8 * scale), outline, lineWidth, seed, { closed: true });
+      }
       drawRoundedBox(ctx, box, 8 * scale, { stroke: outline, strokeWidth: lineWidth });
     } else {
-      if (fill) drawRoundedBox(ctx, box, 10 * scale, { fill });
+      if (fill) {
+        drawRoundedBox(ctx, box, 10 * scale, { fill });
+        if (glass) drawGlassPanelSheen(ctx, box, 10 * scale, fill, seed);
+      }
       let outline = stroke ?? color;
       if (!outline && !fill) outline = parseColor(ACCENT);
       if (outline) {
@@ -1168,6 +1562,9 @@ function renderAnnotationItem(
           stroke: parseColor(HALO),
           strokeWidth: lineWidth + 4 * scale,
         });
+        if (glass) {
+          drawGlassBrushPath(ctx, roundedBoxPoints(box, 10 * scale), outline, lineWidth, seed, { closed: true });
+        }
         drawRoundedBox(ctx, box, 10 * scale, { stroke: outline, strokeWidth: lineWidth });
       }
     }
@@ -1181,6 +1578,7 @@ function renderAnnotationItem(
     const haloWidth = lineWidth + 4 * scale;
     const segment: OverlayPoint[] = [[x1, y1], [x2, y2]];
     strokePolyline(ctx, segment, parseColor(HALO), haloWidth);
+    if (glass) drawGlassBrushPath(ctx, segment, outline, lineWidth, seed);
     strokePolyline(ctx, segment, outline, lineWidth);
     if (shape === "arrow") {
       const dx = x2 - x1;
@@ -1188,11 +1586,14 @@ function renderAnnotationItem(
       if (Math.hypot(dx, dy) > 0) {
         const angle = Math.atan2(dy, dx);
         const head = Math.max(12 * scale, Math.min(60 * scale, lineWidth * 3.5 + 6 * scale));
+        let idx = 0;
         for (const delta of [Math.PI + 0.45, Math.PI - 0.45]) {
+          idx += 1;
           const hx = x2 + head * Math.cos(angle + delta);
           const hy = y2 + head * Math.sin(angle + delta);
           const barb: OverlayPoint[] = [[x2, y2], [hx, hy]];
           strokePolyline(ctx, barb, parseColor(HALO), haloWidth);
+          if (glass) drawGlassBrushPath(ctx, barb, outline, lineWidth, seed ^ Math.imul(idx, 0x85ebca6b));
           strokePolyline(ctx, barb, outline, lineWidth);
         }
       }
@@ -1210,8 +1611,19 @@ function renderAnnotationItem(
       const startRad = (start * Math.PI) / 180;
       const endRad = (end * Math.PI) / 180;
       strokeArc(ctx, cx, cy, r + 2 * scale, parseColor(HALO), lineWidth + 4 * scale, startRad, endRad);
+      if (glass) {
+        drawGlassBrushPath(
+          ctx,
+          circlePoints(cx, cy, r, startRad, endRad, 48),
+          outline,
+          lineWidth,
+          seed,
+          { closed: Math.abs(endRad - startRad) >= Math.PI * 2 - 1e-6 },
+        );
+      }
       strokeArc(ctx, cx, cy, r, outline, lineWidth, startRad, endRad);
     } else {
+      if (glass) drawGlassDotGlow(ctx, cx, cy, Math.max(1, scale), outline);
       drawDot(ctx, cx, cy, Math.max(1, scale), outline);
     }
   } else if (shape === "polyline") {
@@ -1223,6 +1635,7 @@ function renderAnnotationItem(
       if (outline) {
         const lineWidth = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
         strokePolyline(ctx, points, parseColor(HALO), lineWidth + 4 * scale);
+        if (glass) drawGlassBrushPath(ctx, points, outline, lineWidth, seed);
         strokePolyline(ctx, points, outline, lineWidth);
       }
     }
@@ -1263,7 +1676,7 @@ function renderAnnotationItem(
         mapper.y(asNumber(item.y) ?? 0),
         text,
         border,
-        { fontSizePx, fontName: item.font, bold: true, scale },
+        { fontSizePx, fontName: item.font, bold: true, scale, glass, seed },
       );
     }
   } else if (shape === "platter") {
@@ -1271,9 +1684,11 @@ function renderAnnotationItem(
     const radius = mapper.len(asNumber(item.radius) ?? DEFAULT_PLATTER_RADIUS);
     const fillSpec = tint ?? fill ?? { r: 251, g: 191, b: 36, a: 110 };
     drawRoundedBox(ctx, box, radius, { fill: fillSpec });
+    if (glass) drawGlassPanelSheen(ctx, box, radius, fillSpec, seed);
     const border = stroke ?? color;
     if (border) {
       const lineWidth = scaledWidth(mapper, widthRaw, 2);
+      if (glass) drawGlassBrushPath(ctx, roundedBoxPoints(box, radius), border, lineWidth, seed, { closed: true });
       drawRoundedBox(ctx, box, radius, { stroke: border, strokeWidth: lineWidth });
     }
   }
@@ -1294,6 +1709,8 @@ function renderAnnotationItem(
         fontName: item.font,
         bold,
         scale,
+        glass,
+        seed: seed ^ 0x51ed270b,
       });
     }
   }
@@ -1303,11 +1720,15 @@ function renderInkItem(
   ctx: CanvasRenderingContext2D,
   item: OverlayItem,
   mapper: OverlayMapper,
+  style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
   const points = pointsCanvas(item, mapper);
   if (!points.length) return;
   const color = parseColor(item.color, ACCENT);
   const lineWidth = scaledWidth(mapper, asNumber(item.width), DEFAULT_PEN_WIDTH);
+  if (style === "glass_brush") {
+    drawGlassBrushPath(ctx, points, color, lineWidth, itemSeed(item));
+  }
   strokePolyline(ctx, points, color, lineWidth);
 }
 
@@ -1316,6 +1737,7 @@ function renderSelectionItem(
   item: OverlayItem,
   mapper: OverlayMapper,
   scale: number,
+  style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
   const points = pointsCanvas(item, mapper);
   if (!points.length) return;
@@ -1327,6 +1749,9 @@ function renderSelectionItem(
     fillPolygon(ctx, points, { ...color, a: Math.max(0, Math.min(color.a, 28)) });
   }
   const lineWidth = scaledWidth(mapper, asNumber(item.width), 2);
+  if (style === "glass_brush") {
+    drawGlassBrushPath(ctx, points, color, lineWidth, itemSeed(item), { closed: true });
+  }
   const dash = [Math.max(1, 8 * scale), Math.max(1, 5 * scale)];
   strokePolyline(ctx, points, color, lineWidth, {
     closed: true,
@@ -1341,14 +1766,19 @@ function renderFillItem(
   item: OverlayItem,
   mapper: OverlayMapper,
   scale: number,
+  style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
   const points = pointsCanvas(item, mapper);
   if (!points.length) return;
   const fillValue = stringField(item, "fill") ?? stringField(item, "color") ?? ACCENT;
-  if (points.length >= 3) fillPolygon(ctx, points, parseColor(fillValue, ACCENT));
+  const fillColor = parseColor(fillValue, ACCENT);
+  if (points.length >= 3) fillPolygon(ctx, points, fillColor);
   const outlineValue = stringField(item, "stroke") ?? stringField(item, "color");
+  const lineWidth = scaledWidth(mapper, asNumber(item.width), 2);
+  if (style === "glass_brush") {
+    drawGlassBrushPath(ctx, points, parseColor(outlineValue ?? fillValue, ACCENT), lineWidth, itemSeed(item), { closed: true });
+  }
   if (outlineValue) {
-    const lineWidth = scaledWidth(mapper, asNumber(item.width), 2);
     strokePolyline(ctx, points, parseColor(outlineValue, ACCENT), lineWidth, {
       closed: true,
       lineJoin: "round",
@@ -1383,6 +1813,7 @@ function renderBgItem(
   ctx: CanvasRenderingContext2D,
   item: OverlayItem,
   mapper: OverlayMapper,
+  style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
   if (item.mode === "tint" || item.op === "on") {
     const color = parseColor(item.color, ACCENT);
@@ -1396,6 +1827,9 @@ function renderBgItem(
   const color = parseColor(item.color, ACCENT);
   const alpha = color.a < 255 ? color.a : 170;
   const lineWidth = scaledWidth(mapper, asNumber(item.width), DEFAULT_BG_WIDTH);
+  if (style === "glass_brush") {
+    drawGlassBrushPath(ctx, points, color, lineWidth, itemSeed(item));
+  }
   strokePolyline(ctx, points, { ...color, a: alpha }, lineWidth);
 }
 
@@ -1403,6 +1837,7 @@ export function renderOverlayItem(
   ctx: CanvasRenderingContext2D,
   rawItem: OverlayItem,
   mapper: OverlayMapper,
+  style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
   if (!isRecord(rawItem)) return;
   const item = normalizeItem(rawItem);
@@ -1414,12 +1849,12 @@ export function renderOverlayItem(
   const scale = mapper.scale > 0 ? mapper.scale : 1;
   ctx.save();
   try {
-    if (kind === "annotation") renderAnnotationItem(ctx, item, mapper, scale);
-    else if (kind === "ink") renderInkItem(ctx, item, mapper);
-    else if (kind === "selection") renderSelectionItem(ctx, item, mapper, scale);
-    else if (kind === "fill") renderFillItem(ctx, item, mapper, scale);
+    if (kind === "annotation") renderAnnotationItem(ctx, item, mapper, scale, style);
+    else if (kind === "ink") renderInkItem(ctx, item, mapper, style);
+    else if (kind === "selection") renderSelectionItem(ctx, item, mapper, scale, style);
+    else if (kind === "fill") renderFillItem(ctx, item, mapper, scale, style);
     else if (kind === "text") renderTextItem(ctx, item, mapper, scale);
-    else if (kind === "bg") renderBgItem(ctx, item, mapper);
+    else if (kind === "bg") renderBgItem(ctx, item, mapper, style);
   } finally {
     ctx.restore();
   }
@@ -1454,6 +1889,8 @@ function drawLegacyLabelPill(
   y: number,
   text: string,
   canvasWidth: number,
+  glass = false,
+  seed = 0,
 ): void {
   const clipped = text.length > 48 ? `${text.slice(0, 45)}…` : text;
   ctx.font = fontString(12, true, undefined);
@@ -1467,6 +1904,12 @@ function drawLegacyLabelPill(
   roundedRectPath(ctx, box, 7);
   ctx.fillStyle = "rgba(2, 6, 23, 0.88)";
   ctx.fill();
+  if (glass) {
+    drawGlassPanelSheen(
+      ctx, box, 7, { r: 2, g: 6, b: 23, a: Math.round(0.88 * 255) },
+      seed || fnv1aSeed(["pill", clipped]),
+    );
+  }
   ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
   ctx.lineWidth = 1.5;
   ctx.stroke();
@@ -1476,13 +1919,64 @@ function drawLegacyLabelPill(
   ctx.fillText(clipped, rx + padX, y);
 }
 
+function pointAlongPolyline(points: OverlayPoint[], t: number): OverlayPoint {
+  if (!points.length) return [0, 0];
+  if (points.length === 1) return [points[0][0], points[0][1]];
+  const total = polylineLength(points, false);
+  if (total <= 1e-9) return [points[0][0], points[0][1]];
+  const target = Math.max(0, Math.min(1, t)) * total;
+  let acc = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const ax = points[i][0];
+    const ay = points[i][1];
+    const bx = points[i + 1][0];
+    const by = points[i + 1][1];
+    const seg = Math.hypot(bx - ax, by - ay);
+    if (seg <= 0) continue;
+    if (acc + seg >= target) {
+      const u = (target - acc) / seg;
+      return [ax + (bx - ax) * u, ay + (by - ay) * u];
+    }
+    acc += seg;
+  }
+  const last = points[points.length - 1];
+  return [last[0], last[1]];
+}
+
+function slicePolyline(points: OverlayPoint[], t: number): OverlayPoint[] {
+  if (points.length < 2) return points.slice();
+  const total = polylineLength(points, false);
+  if (total <= 1e-9 || t >= 1) return points.slice();
+  const target = Math.max(0, Math.min(1, t)) * total;
+  const out: OverlayPoint[] = [[points[0][0], points[0][1]]];
+  let acc = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const ax = points[i][0];
+    const ay = points[i][1];
+    const bx = points[i + 1][0];
+    const by = points[i + 1][1];
+    const seg = Math.hypot(bx - ax, by - ay);
+    if (seg <= 0) continue;
+    if (acc + seg >= target) {
+      const u = (target - acc) / seg;
+      out.push([ax + (bx - ax) * u, ay + (by - ay) * u]);
+      return out;
+    }
+    out.push([bx, by]);
+    acc += seg;
+  }
+  return out;
+}
+
 function drawLegacyActionVisual(
   ctx: CanvasRenderingContext2D,
   visual: LegacyVisual,
   canvasWidth: number,
   canvasHeight: number,
   progress: number,
+  style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
+  const glass = style === "glass_brush";
   const normToCanvas = (value: number, extent: number): number =>
     (value / 1000) * Math.max(0, extent - 1);
   const mapCoord = (
@@ -1497,14 +1991,39 @@ function drawLegacyActionVisual(
     }
     return dstExtent / 2;
   };
+  const mapPixelPoint = (pt: OverlayPoint): OverlayPoint => [
+    mapCoord(undefined, pt[0], visual.screenW, canvasWidth),
+    mapCoord(undefined, pt[1], visual.screenH, canvasHeight),
+  ];
   const norm = visual.norm;
   const x = mapCoord(norm?.x, visual.x, visual.screenW, canvasWidth);
   const y = mapCoord(norm?.y, visual.y, visual.screenH, canvasHeight);
   let labelX = x + 14;
   let labelY = Math.max(28, y - 22);
+  const seed = fnv1aSeed([
+    visual.kind, visual.x, visual.y, visual.to_x, visual.to_y, visual.from_x, visual.from_y, visual.label,
+  ]);
 
   if (visual.kind === "click") {
     const rippleR = 14 + progress * 38;
+    if (glass) {
+      // Frosted glass ripple: diffuse rings, rough segmented arc bristles, glint.
+      const rng = mulberry32(seed);
+      strokeArc(ctx, x, y, rippleR * 1.22, withAlpha(FROST_TINT, 52), 9 + progress * 5);
+      strokeArc(ctx, x, y, rippleR, withAlpha(mixColor(parseColor("#38bdf8"), FROST_TINT, 0.45), 138), 5);
+      for (let i = 0; i < 12; i += 1) {
+        if (rng() < 0.32) continue;
+        const a0 = (i / 12) * Math.PI * 2 + rng() * 0.12;
+        const a1 = a0 + (Math.PI * 2 / 12) * (0.42 + rng() * 0.4);
+        strokeArc(
+          ctx, x, y, rippleR + (rng() * 2 - 1) * 2.2,
+          withAlpha(parseColor("#7dd3fc"), 140 + rng() * 70), 1.5 + rng() * 1.5, a0, a1,
+        );
+      }
+      drawDot(ctx, x, y, 14, withAlpha(FROST_TINT, 46));
+      drawDot(ctx, x, y, 10, withAlpha(parseColor("#38bdf8"), 72));
+    }
+    // Core click ripple (semantic colors preserved).
     ctx.beginPath();
     ctx.arc(x, y, rippleR, 0, Math.PI * 2);
     ctx.strokeStyle = "#38bdf8";
@@ -1517,27 +2036,51 @@ function drawLegacyActionVisual(
     ctx.strokeStyle = "#fbbf24";
     ctx.lineWidth = 2;
     ctx.stroke();
+    if (glass) {
+      strokeArc(ctx, x, y, 11.5, withAlpha(WHITE, 170), 1.5, -2.5, -1.1);
+      const count = Math.max(1, Math.min(3, Math.round(visual.count ?? 1)));
+      for (let i = 1; i < count; i += 1) {
+        strokeArc(ctx, x, y, rippleR + i * 7, withAlpha(FROST_TINT, 130 - i * 32), 2, 0, Math.PI * 2);
+      }
+    }
   } else if (visual.kind === "drag") {
     const tx = mapCoord(norm?.to_x, visual.to_x, visual.screenW, canvasWidth);
     const ty = mapCoord(norm?.to_y, visual.to_y, visual.screenH, canvasHeight);
-    ctx.beginPath();
+    let pathPoints: OverlayPoint[] = [[x, y], [tx, ty]];
     if (Array.isArray(norm?.path) && norm.path.length >= 2) {
-      const pts = norm.path;
-      const first = asPoint(pts[0]);
-      const p0 = first ? [normToCanvas(first[0], canvasWidth), normToCanvas(first[1], canvasHeight)] : [x, y];
-      ctx.moveTo(p0[0], p0[1]);
-      for (let i = 1; i < pts.length; i += 1) {
-        const pt = asPoint(pts[i]);
-        if (!pt) continue;
-        ctx.lineTo(normToCanvas(pt[0], canvasWidth), normToCanvas(pt[1], canvasHeight));
+      const mapped: OverlayPoint[] = [];
+      for (const raw of norm.path) {
+        const pt = asPoint(raw);
+        if (pt) mapped.push([normToCanvas(pt[0], canvasWidth), normToCanvas(pt[1], canvasHeight)]);
       }
-    } else {
-      ctx.moveTo(x, y);
-      ctx.lineTo(tx, ty);
+      if (mapped.length >= 2) pathPoints = mapped;
+    } else if (Array.isArray(visual.path) && visual.path.length >= 2) {
+      pathPoints = visual.path.map(mapPixelPoint);
+    }
+    const reveal = Math.min(1, progress / 0.42);
+    const shown = slicePolyline(pathPoints, Math.max(0.08, reveal));
+    const head = pointAlongPolyline(pathPoints, Math.max(0.08, reveal));
+    if (glass) {
+      // Frosted glass drag lane + rough brush trail + moving glass brush head.
+      strokePolyline(ctx, pathPoints, withAlpha(FROST_TINT, 44), 15, { lineCap: "round", lineJoin: "round" });
+      strokePolyline(ctx, pathPoints, withAlpha(parseColor("#1e3a5f"), 120), 7, { lineCap: "round", lineJoin: "round" });
+      strokePolyline(ctx, shown, withAlpha(mixColor(parseColor("#fbbf24"), FROST_TINT, 0.45), 150), 7.5, {
+        lineCap: "round", lineJoin: "round",
+      });
+      drawGlassBrushPath(ctx, shown, parseColor("#fbbf24"), 4, seed);
+      drawDot(ctx, head[0], head[1], 12, withAlpha(FROST_TINT, 62));
+      strokeArc(ctx, head[0], head[1], 8.5, withAlpha(WHITE, 175), 2);
+      drawDot(ctx, head[0], head[1], 4.4, withAlpha(parseColor("#fbbf24"), 235));
+    }
+    // Core drag path (dashed) + arrowhead.
+    ctx.beginPath();
+    ctx.moveTo(pathPoints[0][0], pathPoints[0][1]);
+    for (let i = 1; i < pathPoints.length; i += 1) {
+      ctx.lineTo(pathPoints[i][0], pathPoints[i][1]);
     }
     ctx.strokeStyle = "#fbbf24";
     ctx.lineWidth = 4;
-    if (typeof ctx.setLineDash === "function") ctx.setLineDash([8, 6]);
+    if (typeof ctx.setLineDash === "function") ctx.setLineDash([8, 16]);
     ctx.stroke();
     if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
     drawArrowHead(ctx, x, y, tx, ty, "#fbbf24");
@@ -1545,6 +2088,18 @@ function drawLegacyActionVisual(
     const dir = (norm?.amount ?? 1) >= 0 ? 1 : -1;
     const startY = y - 18 * dir;
     const endY = y + 18 * dir;
+    if (glass) {
+      strokePolyline(ctx, [[x, startY], [x, endY]], withAlpha(FROST_TINT, 52), 15, { lineCap: "round" });
+      strokePolyline(ctx, [[x, startY], [x, endY]], withAlpha(mixColor(parseColor("#38bdf8"), FROST_TINT, 0.45), 140), 8, {
+        lineCap: "round",
+      });
+      drawDot(ctx, x, y, 16, withAlpha(FROST_TINT, 42));
+      strokeArc(ctx, x, y, 13, withAlpha(parseColor("#7dd3fc"), 150), 1.8, 0, Math.PI * 2);
+      for (let i = 0; i < 3; i += 1) {
+        const yy = startY + ((endY - startY) * (i + 0.5)) / 3;
+        strokeArc(ctx, x, yy, 4.5, withAlpha(parseColor("#e0f2fe"), 150), 1.2, dir > 0 ? 0.2 : Math.PI + 0.2, dir > 0 ? Math.PI - 0.2 : Math.PI * 2 - 0.2);
+      }
+    }
     ctx.strokeStyle = "#38bdf8";
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -1552,13 +2107,66 @@ function drawLegacyActionVisual(
     ctx.lineTo(x, endY);
     ctx.stroke();
     drawArrowHead(ctx, x, startY, x, endY, "#38bdf8");
+  } else if (visual.kind === "move") {
+    // Mouse-move playback: frosted glass cursor glides along the path leaving
+    // a soft dry-brush trail that fades with the TTL.
+    const sxFromNorm = asNumber(norm?.from_x);
+    const syFromNorm = asNumber(norm?.from_y);
+    const hasFrom = typeof sxFromNorm === "number" || typeof syFromNorm === "number"
+      || typeof visual.from_x === "number" || typeof visual.from_y === "number";
+    const sx = mapCoord(sxFromNorm, visual.from_x, visual.screenW, canvasWidth);
+    const sy = mapCoord(syFromNorm, visual.from_y, visual.screenH, canvasHeight);
+    let pathPoints: OverlayPoint[] = hasFrom ? [[sx, sy], [x, y]] : [[x, y], [x, y]];
+    if (Array.isArray(visual.path) && visual.path.length >= 2) {
+      pathPoints = visual.path.map(mapPixelPoint);
+    }
+    const reveal = Math.min(1, progress / 0.32);
+    const shown = slicePolyline(pathPoints, Math.max(0.04, reveal));
+    const head = pointAlongPolyline(pathPoints, Math.max(0.04, reveal));
+    const hx = head[0];
+    const hy = head[1];
+    labelX = hx + 16;
+    labelY = Math.max(28, hy - 24);
+    if (glass) {
+      const rng = mulberry32(seed);
+      // Frosted lane + soft glass beam.
+      strokePolyline(ctx, pathPoints, withAlpha(FROST_TINT, 40), 16, { lineCap: "round", lineJoin: "round" });
+      strokePolyline(ctx, shown, withAlpha(FROST_TINT, 72), 10, { lineCap: "round", lineJoin: "round" });
+      strokePolyline(ctx, shown, withAlpha(mixColor(parseColor("#38bdf8"), FROST_TINT, 0.42), 176), 5.2, {
+        lineCap: "round", lineJoin: "round",
+      });
+      drawGlassBrushPath(ctx, shown, parseColor("#7dd3fc"), 3, seed);
+      // Dry-brush motion streaks flanking the path.
+      for (let i = 0; i < 4; i += 1) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const streak = offsetPolyline(shown, side * (4.5 + i * 1.4), false, rng, 1.4);
+        drawRoughPolyline(
+          ctx, streak, withAlpha(parseColor("#bae6fd"), 110 + rng() * 60), 1.1 + rng() * 1.2,
+          { lineCap: "round", lineJoin: "round", skip: 0.34 }, rng,
+        );
+      }
+      // Frosted glass cursor head.
+      drawDot(ctx, hx, hy, 17, withAlpha(FROST_TINT, 48));
+      drawDot(ctx, hx, hy, 12.5, withAlpha(parseColor("#38bdf8"), 88));
+      strokeArc(ctx, hx, hy, 11.5, withAlpha(FROST_TINT, 198), 3.2);
+      strokeArc(ctx, hx, hy, 11.5, withAlpha(parseColor("#fbbf24"), 235), 1.7);
+      strokeArc(ctx, hx, hy, 14.5, withAlpha(WHITE, 140), 1.2, -2.45, -1.15);
+      drawDot(ctx, hx, hy, 4.2, { r: 248, g: 250, b: 252, a: 240 });
+      // Residual sparkles along the path.
+      for (let i = 0; i < 5; i += 1) {
+        const sp = pointAlongPolyline(pathPoints, rng());
+        drawDot(ctx, sp[0], sp[1], 0.8 + rng() * 1.3, withAlpha(FROST_TINT, 80 + rng() * 90));
+      }
+    } else {
+      strokePolyline(ctx, shown, parseColor("#38bdf8"), 3, { lineCap: "round", lineJoin: "round" });
+      strokeArc(ctx, hx, hy, 10, parseColor("#fbbf24"), 2);
+      drawDot(ctx, hx, hy, 4, parseColor("#f8fafc"));
+    }
   }
 
   if (visual.label) {
-    drawLegacyLabelPill(ctx, labelX, labelY, visual.label, canvasWidth);
+    drawLegacyLabelPill(ctx, labelX, labelY, visual.label, canvasWidth, glass, fnv1aSeed(["label", visual.kind, visual.label, visual.x, visual.y]));
   }
-  void labelX;
-  void labelY;
 }
 
 export function renderLegacyVisuals(
@@ -1567,6 +2175,7 @@ export function renderLegacyVisuals(
   canvasWidth: number,
   canvasHeight: number,
   nowMs = Date.now(),
+  style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
   if (!Array.isArray(visuals)) return;
   for (const visual of visuals) {
@@ -1579,9 +2188,9 @@ export function renderLegacyVisuals(
     ctx.globalAlpha = fade;
     if (visual.kind === "annotation" && visual.item) {
       const mapper = createOverlayMapper([visual.screenW, visual.screenH], canvasWidth, canvasHeight);
-      renderOverlayItem(ctx, visual.item, mapper);
+      renderOverlayItem(ctx, visual.item, mapper, style);
     } else {
-      drawLegacyActionVisual(ctx, visual, canvasWidth, canvasHeight, progress);
+      drawLegacyActionVisual(ctx, visual, canvasWidth, canvasHeight, progress, style);
     }
     ctx.restore();
   }
@@ -1600,6 +2209,7 @@ export function renderSnapshot(
   options: RenderOptions = {},
 ): void {
   const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const style = options.style ?? DEFAULT_OVERLAY_STYLE;
   if (options.clear !== false && typeof ctx.clearRect === "function") {
     ctx.clearRect(0, 0, canvasWidth, canvasHeight);
   }
@@ -1607,10 +2217,10 @@ export function renderSnapshot(
   const mapper = createOverlayMapper(scene.snapshot?.screen, canvasWidth, canvasHeight);
   if (scene.snapshot) {
     for (const item of scene.items) {
-      renderOverlayItem(ctx, item, mapper);
+      renderOverlayItem(ctx, item, mapper, style);
     }
   }
   if (scene.legacy.length) {
-    renderLegacyVisuals(ctx, scene.legacy, canvasWidth, canvasHeight, now);
+    renderLegacyVisuals(ctx, scene.legacy, canvasWidth, canvasHeight, now, style);
   }
 }

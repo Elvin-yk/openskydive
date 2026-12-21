@@ -56,6 +56,7 @@ from __future__ import annotations
 import copy
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -159,6 +160,14 @@ DEFAULT_RECT_WIDTH = 160.0
 DEFAULT_RECT_HEIGHT = 80.0
 DEFAULT_PLATTER_RADIUS = 14.0
 PASTE_FILL = "#fbbf246e"  # accent at ~43% alpha
+
+# Default visual style for every overlay/ink scene. ``glass_brush`` renders
+# frosted-glass halos, translucent glass bodies, dry-brush bristles and grain;
+# ``classic`` keeps the original flat/halo strokes for rollback. The public
+# semantics (colors, geometry, widths, hit-testing, TTLs) are identical in both.
+OVERLAY_STYLES = ("glass_brush", "classic")
+DEFAULT_OVERLAY_STYLE = "glass_brush"
+FROST_TINT = (232, 242, 255)
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -627,6 +636,363 @@ def _draw_arc(
 
 
 # ---------------------------------------------------------------------------
+# Frosted-glass / rough-brush decoration (default ``glass_brush`` style)
+# ---------------------------------------------------------------------------
+#
+# The core geometry, colors and widths are still rendered exactly as before
+# (tests and hit-testing depend on them).  These helpers add the default
+# material treatment around the core strokes: a milky diffuse glass halo, a
+# translucent glass body, deterministic dry-brush bristles that follow the
+# path, a pale specular filament and fine grain speckles.  All randomness is
+# seeded from the item so repeated frames render identically (no flicker).
+
+
+def _seed_from(*parts: Any) -> int:
+    h = 2166136261
+    for part in parts:
+        for byte in str(part).encode("utf-8"):
+            h = ((h ^ byte) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def _item_seed(item: dict[str, Any], salt: str = "") -> int:
+    pts = item.get("points")
+    pts_key = ""
+    if isinstance(pts, (list, tuple)):
+        pts_key = ";".join(
+            f"{p[0]:.1f},{p[1]:.1f}" if isinstance(p, (list, tuple)) and len(p) >= 2 else str(p)
+            for p in pts[:8]
+        )
+    return _seed_from(
+        salt,
+        item.get("id"),
+        item.get("kind"),
+        item.get("shape"),
+        item.get("tool"),
+        item.get("color"),
+        item.get("fill"),
+        item.get("stroke"),
+        item.get("x"),
+        item.get("y"),
+        item.get("to_x"),
+        item.get("to_y"),
+        item.get("radius"),
+        item.get("width"),
+        pts_key,
+    )
+
+
+def _mix_rgb(color: Sequence[int], target: Sequence[int], t: float) -> tuple[int, int, int]:
+    u = max(0.0, min(1.0, float(t)))
+    return (
+        int(round(color[0] * (1.0 - u) + target[0] * u)),
+        int(round(color[1] * (1.0 - u) + target[1] * u)),
+        int(round(color[2] * (1.0 - u) + target[2] * u)),
+    )
+
+
+def _circle_points(cx: float, cy: float, r: float, start_deg: float = 0.0, end_deg: float = 360.0, steps: int = 56) -> list[tuple[float, float]]:
+    n = max(2, int(steps))
+    span = end_deg - start_deg
+    out: list[tuple[float, float]] = []
+    for i in range(n + 1):
+        ang = math.radians(start_deg + span * (i / n))
+        out.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    return out
+
+
+def _rounded_box_points(box: Sequence[float], radius: float, per_corner: int = 5) -> list[tuple[float, float]]:
+    xa, xb = sorted((float(box[0]), float(box[2])))
+    ya, yb = sorted((float(box[1]), float(box[3])))
+    r = max(0.0, min(float(radius), (xb - xa) / 2.0, (yb - ya) / 2.0))
+    if r <= 0.5:
+        return [(xa, ya), (xb, ya), (xb, yb), (xa, yb)]
+    n = max(1, int(per_corner))
+    corners = (
+        (xa + r, ya + r, 180.0, 270.0),
+        (xb - r, ya + r, 270.0, 360.0),
+        (xb - r, yb - r, 0.0, 90.0),
+        (xa + r, yb - r, 90.0, 180.0),
+    )
+    pts: list[tuple[float, float]] = []
+    for cx, cy, start, end in corners:
+        for i in range(n + 1):
+            ang = math.radians(start + (end - start) * (i / n))
+            pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    return pts
+
+
+def _polyline_normals(seq: Sequence[tuple[float, float]], closed: bool) -> list[tuple[float, float]]:
+    n = len(seq)
+    if n <= 1:
+        return [(1.0, 0.0)] * n
+    out: list[tuple[float, float]] = []
+    for i in range(n):
+        if closed:
+            prev = seq[(i - 1) % n]
+            nxt = seq[(i + 1) % n]
+        else:
+            prev = seq[max(0, i - 1)]
+            nxt = seq[min(n - 1, i + 1)]
+        tx = nxt[0] - prev[0]
+        ty = nxt[1] - prev[1]
+        mag = math.hypot(tx, ty)
+        if mag <= 1e-9:
+            out.append((0.0, 1.0))
+        else:
+            out.append((-ty / mag, tx / mag))
+    return out
+
+
+def _offset_polyline(
+    seq: Sequence[tuple[float, float]],
+    offset: float,
+    *,
+    closed: bool = False,
+    wobble: float = 0.0,
+    rng: random.Random | None = None,
+) -> list[tuple[float, float]]:
+    normals = _polyline_normals(seq, closed)
+    out: list[tuple[float, float]] = []
+    for (x, y), (nx, ny) in zip(seq, normals):
+        off = offset
+        if wobble and rng is not None:
+            off += (rng.random() * 2.0 - 1.0) * wobble
+        out.append((x + nx * off, y + ny * off))
+    return out
+
+
+def _polyline_length(seq: Sequence[tuple[float, float]], closed: bool = False) -> float:
+    if len(seq) < 2:
+        return 0.0
+    total = 0.0
+    for i in range(len(seq) - 1):
+        total += math.hypot(seq[i + 1][0] - seq[i][0], seq[i + 1][1] - seq[i][1])
+    if closed:
+        total += math.hypot(seq[0][0] - seq[-1][0], seq[0][1] - seq[-1][1])
+    return total
+
+
+def _sample_polyline(
+    seq: Sequence[tuple[float, float]], count: int, closed: bool = False
+) -> list[tuple[float, float]]:
+    n = max(1, int(count))
+    if not seq:
+        return []
+    if len(seq) == 1:
+        return [seq[0]] * n
+    loop = list(seq) + ([seq[0]] if closed else [])
+    total = _polyline_length(seq, closed)
+    if total <= 1e-9:
+        return [seq[0]] * n
+    out: list[tuple[float, float]] = []
+    for k in range(n):
+        target = total * ((k + 0.5) / n)
+        acc = 0.0
+        for i in range(len(loop) - 1):
+            ax, ay = loop[i]
+            bx, by = loop[i + 1]
+            seg = math.hypot(bx - ax, by - ay)
+            if seg <= 0:
+                continue
+            if acc + seg >= target:
+                t = (target - acc) / seg
+                out.append((ax + (bx - ax) * t, ay + (by - ay) * t))
+                break
+            acc += seg
+        else:
+            out.append(loop[-1])
+    return out
+
+
+def _draw_rough_polyline(
+    draw: ImageDraw.ImageDraw,
+    pts: Sequence[tuple[float, float]],
+    color: tuple[int, int, int, int],
+    width: float,
+    *,
+    closed: bool = False,
+    rng: random.Random | None = None,
+    skip: float = 0.22,
+) -> None:
+    seq = list(pts)
+    if closed and len(seq) > 1:
+        seq.append(seq[0])
+    if len(seq) < 2:
+        if seq:
+            _draw_polyline(draw, seq, color, width)
+        return
+    r = rng or random.Random(0)
+    run: list[tuple[float, float]] = []
+    for i in range(len(seq) - 1):
+        if r.random() < skip:
+            if len(run) >= 2:
+                _draw_polyline(draw, run, color, width)
+            run = []
+        else:
+            if not run:
+                run = [seq[i]]
+            run.append(seq[i + 1])
+    if len(run) >= 2:
+        _draw_polyline(draw, run, color, width)
+
+
+def _draw_glass_stroke(
+    draw: ImageDraw.ImageDraw,
+    pts: Sequence[Sequence[float]],
+    color: tuple[int, int, int, int],
+    width: float,
+    *,
+    closed: bool = False,
+    seed: int = 0,
+) -> None:
+    """Frosted glass + dry-brush decoration drawn *before* the opaque core."""
+    if not pts:
+        return
+    seq = [(float(p[0]), float(p[1])) for p in pts]
+    w = max(1.0, float(width))
+    rng = random.Random(seed)
+    alpha_scale = max(0.25, min(1.0, color[3] / 255.0))
+    frost = _mix_rgb(color, FROST_TINT, 0.64)
+    body = _mix_rgb(color, FROST_TINT, 0.46)
+    length = _polyline_length(seq, closed)
+    if len(seq) == 1 or length <= 1e-6:
+        x, y = seq[0]
+        r = max(1.0, w / 2.0)
+        for grow, alpha in ((max(6.0, w * 1.2), 34), (max(2.5, w * 0.45), 62)):
+            a = int(alpha * alpha_scale)
+            draw.ellipse(
+                (x - r - grow, y - r - grow, x + r + grow, y + r + grow),
+                fill=(frost[0], frost[1], frost[2], a),
+            )
+        body_alpha = min(205, max(110, int(color[3] * 0.75)))
+        draw.ellipse((x - r - 1, y - r - 1, x + r + 1, y + r + 1),
+                     fill=(body[0], body[1], body[2], body_alpha))
+        for _ in range(3):
+            gx = x + (rng.random() * 2 - 1) * (w * 1.6 + 3.0)
+            gy = y + (rng.random() * 2 - 1) * (w * 1.6 + 3.0)
+            gr = 0.6 + rng.random() * 1.1
+            gc = _mix_rgb(color, FROST_TINT, 0.25 + rng.random() * 0.35)
+            draw.ellipse((gx - gr, gy - gr, gx + gr, gy + gr),
+                         fill=(gc[0], gc[1], gc[2], int((90 + rng.random() * 80) * alpha_scale)))
+        return
+
+    # 1. Milky frosted-glass diffusion: two wide translucent layers.
+    _draw_polyline(draw, seq, (frost[0], frost[1], frost[2], int(34 * alpha_scale)),
+                   w + max(11.0, w * 2.5), closed=closed)
+    _draw_polyline(draw, seq, (frost[0], frost[1], frost[2], int(60 * alpha_scale)),
+                   w + max(4.5, w * 1.1), closed=closed)
+    # 2. Translucent tinted glass body.
+    body_alpha = min(200, max(115, int(color[3] * 0.45) + 52))
+    _draw_polyline(draw, seq, (body[0], body[1], body[2], body_alpha), w + max(4.6, w * 0.55), closed=closed)
+    # 3. Dry-brush bristles that follow the path with deterministic wobble.
+    bristles = 3 if w >= 2.0 else 2
+    for i in range(bristles):
+        side = -1.0 if i % 2 == 0 else 1.0
+        frac = 0.27 + 0.20 * (i // 2) + rng.random() * 0.12
+        bpts = _offset_polyline(seq, side * w * frac, closed=closed, wobble=w * 0.12, rng=rng)
+        bcol = _mix_rgb(color, FROST_TINT, 0.12 + 0.38 * rng.random())
+        bw = max(0.9, w * (0.16 + 0.13 * rng.random()))
+        balpha = int((125 + rng.random() * 85) * alpha_scale)
+        _draw_rough_polyline(draw, bpts, (bcol[0], bcol[1], bcol[2], balpha), bw,
+                             closed=closed, rng=rng)
+    # 4. Pale specular frost filament near one edge.
+    spec = _offset_polyline(seq, -w * 0.20, closed=closed, wobble=w * 0.05, rng=rng)
+    _draw_rough_polyline(draw, spec, (FROST_TINT[0], FROST_TINT[1], FROST_TINT[2],
+                                      int(155 * alpha_scale)),
+                         max(0.8, w * 0.16), closed=closed, rng=rng, skip=0.12)
+    # 5. Frosted grain speckles scattered along the stroke.
+    n = min(32, max(4, int(length / max(16.0, w * 6.0))))
+    samples = _sample_polyline(seq, n * 2, closed=closed)
+    if samples:
+        for _ in range(n):
+            sx, sy = samples[rng.randrange(len(samples))]
+            jitter = w * 0.85 + 2.0
+            gx = sx + (rng.random() * 2 - 1) * jitter
+            gy = sy + (rng.random() * 2 - 1) * jitter
+            gr = 0.5 + rng.random() * 1.2
+            gc = _mix_rgb(color, FROST_TINT, 0.22 + rng.random() * 0.38)
+            draw.ellipse((gx - gr, gy - gr, gx + gr, gy + gr),
+                         fill=(gc[0], gc[1], gc[2], int((80 + rng.random() * 90) * alpha_scale)))
+
+
+def _draw_glass_box(
+    draw: ImageDraw.ImageDraw,
+    box: Sequence[float],
+    radius: float,
+    color: tuple[int, int, int, int],
+    width: float,
+    *,
+    seed: int = 0,
+) -> None:
+    pts = _rounded_box_points(box, radius)
+    _draw_glass_stroke(draw, pts, color, width, closed=True, seed=seed)
+
+
+def _draw_panel_sheen(
+    draw: ImageDraw.ImageDraw,
+    box: Sequence[float],
+    radius: float,
+    fill: tuple[int, int, int, int],
+    seed: int,
+) -> None:
+    """Glassy top sheen, inner rim and grain for filled panels (replacement draw)."""
+    xa, xb = sorted((float(box[0]), float(box[2])))
+    ya, yb = sorted((float(box[1]), float(box[3])))
+    bw = xb - xa
+    bh = yb - ya
+    if bw < 3.0 or bh < 3.0 or fill[3] <= 0:
+        return
+    rng = random.Random(seed ^ 0x9E3779B9)
+    sheen = _mix_rgb(fill, (255, 255, 255), 0.30)
+    sheen_alpha = min(255, max(70, int(fill[3] * 0.72)))
+    band = max(3.0, bh * 0.32)
+    _draw_rounded(
+        draw,
+        (xa + 1.5, ya + 1.5, xb - 1.5, min(yb - 1.5, ya + band)),
+        max(1.0, min(float(radius) - 1.0, band / 2.0)),
+        fill=(sheen[0], sheen[1], sheen[2], sheen_alpha),
+    )
+    _draw_rounded(
+        draw,
+        (xa + 2.5, ya + 2.5, xb - 2.5, yb - 2.5),
+        max(1.0, float(radius) - 2.0),
+        outline=(FROST_TINT[0], FROST_TINT[1], FROST_TINT[2], 105),
+        width=1,
+    )
+    n = min(36, max(4, int(bw * bh / 2600.0)))
+    for _ in range(n):
+        gx = xa + 3.0 + rng.random() * max(1.0, bw - 6.0)
+        gy = ya + 3.0 + rng.random() * max(1.0, bh - 6.0)
+        gr = 0.5 + rng.random() * 0.9
+        ga = int(42 + rng.random() * 56)
+        draw.ellipse((gx - gr, gy - gr, gx + gr, gy + gr),
+                     fill=(FROST_TINT[0], FROST_TINT[1], FROST_TINT[2], ga))
+
+
+def _draw_circle_sheen(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    r: float,
+    fill: tuple[int, int, int, int],
+    width: float,
+) -> None:
+    if r <= 3.0 or fill[3] <= 0:
+        return
+    inner = max(1.0, r - max(2.5, width * 1.4))
+    spec = _mix_rgb(fill, (255, 255, 255), 0.58)
+    _draw_arc(
+        draw,
+        (cx - inner, cy - inner, cx + inner, cy + inner),
+        205.0,
+        318.0,
+        (spec[0], spec[1], spec[2], 150),
+        max(1, int(round(max(1.0, width * 0.3)))),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Geometry helpers (eraser / hit testing)
 # ---------------------------------------------------------------------------
 
@@ -740,6 +1106,7 @@ class OverlayEngine:
         *,
         max_canvases: int = MAX_CANVASES_DEFAULT,
         default_ttl_ms: int = 4000,
+        render_style: str | None = None,
     ) -> None:
         if not isinstance(screen_size, (tuple, list)) or len(screen_size) != 2:
             raise OverlayError("screen_size must be a (width, height) pair")
@@ -762,12 +1129,19 @@ class OverlayEngine:
             or default_ttl_ms <= 0
         ):
             raise OverlayError("default_ttl_ms must be a positive number")
+        resolved_style = render_style
+        if resolved_style is None:
+            resolved_style = os.environ.get("OPENSKYDIVE_OVERLAY_STYLE", DEFAULT_OVERLAY_STYLE)
+        resolved_style = str(resolved_style).strip().lower() or DEFAULT_OVERLAY_STYLE
+        if resolved_style not in OVERLAY_STYLES:
+            raise OverlayError(f"render_style must be one of {OVERLAY_STYLES}")
 
         self.screen_size: tuple[int, int] = (w, h)
         self.width = w
         self.height = h
         self.max_canvases = max_canvases
         self.default_ttl_ms = int(default_ttl_ms) if float(default_ttl_ms).is_integer() else float(default_ttl_ms)
+        self.render_style = resolved_style
 
         self._lock = threading.RLock()
         self._closed = False
@@ -2396,6 +2770,8 @@ class OverlayEngine:
         col = _rgba(color_spec)
         box = (float(x), float(y), float(x) + tw + 2 * pad_x, float(y) + th + 2 * pad_y)
         _draw_rounded(d, box, 9.0, fill=(2, 6, 23, 238), outline=col, width=2)
+        if self.render_style == "glass_brush":
+            _draw_panel_sheen(d, box, 9.0, (2, 6, 23, 238), _seed_from("label", text, round(float(x)), round(float(y))))
         _draw_text_at(d, float(x) + pad_x - bx0, float(y) + pad_y - by0, text, font, col)
 
     def _render_annotation(self, d: ImageDraw.ImageDraw, item: dict[str, Any]) -> None:
@@ -2404,6 +2780,8 @@ class OverlayEngine:
         stroke = item.get("stroke")
         fill = item.get("fill")
         width = item.get("width")
+        glass = self.render_style == "glass_brush"
+        seed = _item_seed(item)
 
         if shape == "circle":
             cx = float(item.get("x") or 0.0)
@@ -2412,17 +2790,24 @@ class OverlayEngine:
             box = (cx - r, cy - r, cx + r, cy + r)
             if fill is not None:
                 if r > 0:
-                    d.ellipse(box, fill=_rgba(fill))
+                    fill_rgba = _rgba(fill)
+                    d.ellipse(box, fill=fill_rgba)
+                    if glass:
+                        _draw_circle_sheen(d, cx, cy, r, fill_rgba, _int_width(width, DEFAULT_STROKE_WIDTH))
             outline = stroke or color
             if outline is None and fill is None:
                 outline = ACCENT
             if r <= 0:
                 dot_color = _rgba(fill or outline or ACCENT)
+                if glass:
+                    _draw_glass_stroke(d, [(cx, cy)], dot_color, 2.0, seed=seed)
                 d.ellipse((cx - 1, cy - 1, cx + 1, cy + 1), fill=dot_color)
             elif outline is not None:
                 w = _int_width(width, DEFAULT_STROKE_WIDTH)
                 halo_box = (cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2)
                 _draw_ellipse_outline(d, halo_box, _rgba(HALO), w + 4)
+                if glass:
+                    _draw_glass_stroke(d, _circle_points(cx, cy, r), _rgba(outline), w, closed=True, seed=seed)
                 _draw_ellipse_outline(d, box, _rgba(outline), w)
         elif shape in ("rect", "highlight"):
             box = _box_from_item(item)
@@ -2431,12 +2816,19 @@ class OverlayEngine:
                 a = min(fc[3], 96) if fc[3] > 0 else 0
                 fill_rgba = (fc[0], fc[1], fc[2], a)
                 _draw_rounded(d, box, 8.0, fill=fill_rgba)
+                if glass:
+                    _draw_panel_sheen(d, box, 8.0, fill_rgba if a > 0 else (251, 191, 36, 96), seed)
                 outline = stroke or color or ACCENT
                 w = _int_width(width, 2)
+                if glass:
+                    _draw_glass_box(d, box, 8.0, _rgba(outline), w, seed=seed)
                 _draw_rounded(d, box, 8.0, outline=_rgba(outline), width=w)
             else:
                 if fill is not None:
-                    _draw_rounded(d, box, 10.0, fill=_rgba(fill))
+                    fill_rgba = _rgba(fill)
+                    _draw_rounded(d, box, 10.0, fill=fill_rgba)
+                    if glass:
+                        _draw_panel_sheen(d, box, 10.0, fill_rgba, seed)
                 outline = stroke or color
                 if outline is None and fill is None:
                     outline = ACCENT
@@ -2444,6 +2836,8 @@ class OverlayEngine:
                     w = _int_width(width, DEFAULT_STROKE_WIDTH)
                     halo = (box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2)
                     _draw_rounded(d, halo, 12.0, outline=_rgba(HALO), width=w + 4)
+                    if glass:
+                        _draw_glass_box(d, box, 10.0, _rgba(outline), w, seed=seed)
                     _draw_rounded(d, box, 10.0, outline=_rgba(outline), width=w)
         elif shape in ("line", "arrow"):
             x1 = float(item.get("x") or 0.0)
@@ -2453,19 +2847,25 @@ class OverlayEngine:
             col = _rgba(stroke or color or ACCENT)
             halo = _rgba(HALO)
             w = _int_width(width, DEFAULT_STROKE_WIDTH)
-            _draw_polyline(d, [(x1, y1), (x2, y2)], halo, w + 4)
-            _draw_polyline(d, [(x1, y1), (x2, y2)], col, w)
+            seg = [(x1, y1), (x2, y2)]
+            _draw_polyline(d, seg, halo, w + 4)
+            if glass:
+                _draw_glass_stroke(d, seg, col, w, seed=seed)
+            _draw_polyline(d, seg, col, w)
             if shape == "arrow":
                 dx = x2 - x1
                 dy = y2 - y1
                 if math.hypot(dx, dy) > 0:
                     ang = math.atan2(dy, dx)
                     head = max(12.0, min(60.0, w * 3.5 + 6.0))
-                    for delta in (math.pi + 0.45, math.pi - 0.45):
+                    for idx, delta in enumerate((math.pi + 0.45, math.pi - 0.45)):
                         hx = x2 + head * math.cos(ang + delta)
                         hy = y2 + head * math.sin(ang + delta)
-                        _draw_polyline(d, [(x2, y2), (hx, hy)], halo, w + 4)
-                        _draw_polyline(d, [(x2, y2), (hx, hy)], col, w)
+                        barb = [(x2, y2), (hx, hy)]
+                        _draw_polyline(d, barb, halo, w + 4)
+                        if glass:
+                            _draw_glass_stroke(d, barb, col, w, seed=seed ^ ((idx + 1) * 0x85EBCA6B))
+                        _draw_polyline(d, barb, col, w)
         elif shape == "arc":
             cx = float(item.get("x") or 0.0)
             cy = float(item.get("y") or 0.0)
@@ -2477,8 +2877,15 @@ class OverlayEngine:
             if r > 0:
                 box = (cx - r, cy - r, cx + r, cy + r)
                 _draw_arc(d, (cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2), start, end, _rgba(HALO), w + 4)
+                if glass:
+                    _draw_glass_stroke(
+                        d, _circle_points(cx, cy, r, start, end), col, w,
+                        closed=(end - start) >= 360.0, seed=seed,
+                    )
                 _draw_arc(d, box, start, end, col, w)
             else:
+                if glass:
+                    _draw_glass_stroke(d, [(cx, cy)], col, 2.0, seed=seed)
                 d.ellipse((cx - 1, cy - 1, cx + 1, cy + 1), fill=col)
         elif shape == "polyline":
             pts = item.get("points") or []
@@ -2492,6 +2899,8 @@ class OverlayEngine:
                     col = _rgba(outline)
                     w = _int_width(width, DEFAULT_STROKE_WIDTH)
                     _draw_polyline(d, pts, _rgba(HALO), w + 4)
+                    if glass:
+                        _draw_glass_stroke(d, pts, col, w, seed=seed)
                     _draw_polyline(d, pts, col, w)
         elif shape == "text":
             text = str(item.get("text") or "")
@@ -2532,9 +2941,13 @@ class OverlayEngine:
             else:
                 fc = (251, 191, 36, 110)
             _draw_rounded(d, box, radius, fill=fc)
+            if glass:
+                _draw_panel_sheen(d, box, radius, fc, seed)
             border = stroke or color
             if border is not None:
                 w = _int_width(width, 2)
+                if glass:
+                    _draw_glass_box(d, box, radius, _rgba(border), w, seed=seed)
                 _draw_rounded(d, box, radius, outline=_rgba(border), width=w)
 
         if item.get("text") and shape not in ("text", "label"):
@@ -2563,6 +2976,8 @@ class OverlayEngine:
             return
         col = _rgba(item.get("color") or ACCENT)
         w = float(item.get("width") or DEFAULT_PEN_WIDTH)
+        if self.render_style == "glass_brush":
+            _draw_glass_stroke(d, pts, col, max(1.0, w), seed=_item_seed(item))
         _draw_polyline(d, pts, col, max(1.0, w))
 
     def _render_selection(self, d: ImageDraw.ImageDraw, item: dict[str, Any]) -> None:
@@ -2581,6 +2996,8 @@ class OverlayEngine:
                 fill=(col[0], col[1], col[2], a),
             )
         w = max(1, _int_width(item.get("width"), 2))
+        if self.render_style == "glass_brush":
+            _draw_glass_stroke(d, [tuple(p) for p in pts], col, w, closed=True, seed=_item_seed(item))
         _draw_dashed_polyline(d, pts, col, w, closed=True, dash=8.0, gap=5.0)
 
     def _render_fill(self, d: ImageDraw.ImageDraw, item: dict[str, Any]) -> None:
@@ -2591,8 +3008,11 @@ class OverlayEngine:
         if len(pts) >= 3:
             d.polygon([(float(p[0]), float(p[1])) for p in pts], fill=_rgba(fill_spec))
         outline = item.get("stroke") or item.get("color")
+        w = max(1, _int_width(item.get("width"), 2))
+        if self.render_style == "glass_brush":
+            _draw_glass_stroke(d, [tuple(p) for p in pts], _rgba(outline or fill_spec), w,
+                               closed=True, seed=_item_seed(item))
         if outline is not None:
-            w = max(1, _int_width(item.get("width"), 2))
             _draw_polyline(d, pts, _rgba(outline), w, closed=True)
 
     def _render_text_item(self, d: ImageDraw.ImageDraw, item: dict[str, Any]) -> None:
@@ -2619,4 +3039,6 @@ class OverlayEngine:
         col = _rgba(item.get("color") or ACCENT)
         a = col[3] if col[3] < 255 else 170
         w = max(1.0, float(item.get("width") or DEFAULT_BG_WIDTH))
+        if self.render_style == "glass_brush":
+            _draw_glass_stroke(d, pts, (col[0], col[1], col[2], 255), w, seed=_item_seed(item))
         _draw_polyline(d, pts, (col[0], col[1], col[2], a), w)

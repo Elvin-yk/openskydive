@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { DaemonClient } from "../src/shared/client.ts";
 import {
   ACCENT,
+  DEFAULT_OVERLAY_STYLE,
   PEN_COLORS,
   SELECTION_COLOR,
   composeOverlayScene,
@@ -853,4 +854,73 @@ test("Electron overlay handles snapshot-managed annotations and standalone overl
   assert.equal(overlayWin.visible, true);
   t.mock.timers.tick(1300);
   assert.equal(overlayWin.visible, false);
+});
+
+
+// ---------------------------------------------------------------------------
+// Frosted-glass / rough-brush default style and pointer-move playback
+// ---------------------------------------------------------------------------
+
+test("glass_brush is default, deterministic and adds frosted layers around core strokes", () => {
+  assert.equal(DEFAULT_OVERLAY_STYLE, "glass_brush");
+  const items = [
+    { id: "ink1", kind: "ink", points: [[10, 20], [60, 30], [100, 80]], color: "#3b82f6", width: 8 },
+    { id: "rect1", kind: "annotation", shape: "rect", x: 10, y: 40, to_x: 90, to_y: 80, color: "#22c55e", fill: "#22c55e55", width: 4 },
+  ];
+  const a = renderItems(items);
+  const b = renderItems(items);
+  assert.deepEqual(a.ops, b.ops, "glass brush rendering must be deterministic across frames");
+
+  const classic = new FakeCtx();
+  renderSnapshot(classic, { screen: [200, 100], items }, 200, 100, Date.now(), { clear: false, style: "classic" });
+  assert.ok(a.ops.length > classic.ops.length + 10, "glass style draws extra frost/bristle/grain ops");
+
+  // Solid core ink stroke stays exact and is drawn after the translucent layers.
+  const coreIdx = a.ops.findIndex((op) => op.method === "stroke" && op.strokeStyle === "rgba(59, 130, 246, 1)" && op.lineWidth === 8);
+  const frostIdx = a.ops.findIndex((op) => op.method === "stroke" && op.lineWidth > 8 && op.strokeStyle !== "rgba(59, 130, 246, 1)");
+  assert.ok(coreIdx >= 0 && frostIdx >= 0 && frostIdx < coreIdx);
+  assert.ok(opsOf(a, "stroke").some((op) => op.strokeStyle.startsWith("rgba(232, 242, 255")), "pale specular frost filament");
+  assert.ok(opsOf(a, "fill").length > opsOf(classic, "fill").length, "grain and sheen dots");
+
+  // Filled panel: translucent top sheen band is layered over the base fill.
+  const baseFillIdx = a.ops.findIndex((op) => op.method === "fill" && op.fillStyle === "rgba(34, 197, 94, 0.333)");
+  const sheenIdx = a.ops.findIndex((op) => op.method === "fill" &&
+    op.fillStyle !== "rgba(34, 197, 94, 0.333)" && op.path.some((p) => p.type === "quadraticCurveTo"));
+  assert.ok(baseFillIdx >= 0 && sheenIdx > baseFillIdx);
+});
+
+test("auto_overlay move visual renders a frosted glass cursor trail", () => {
+  const now = 1_700_000_000_000;
+  const visual = legacyVisualFromAutoOverlay({
+    action_type: "move", x: 80, y: 60, from_x: 20, from_y: 30,
+    norm: { x: 400, y: 600 }, label: "move cursor", ttl_ms: 1200,
+  }, 100, 100, now);
+  assert.equal(visual.kind, "move");
+  assert.equal(visual.from_x, 20);
+  assert.equal(visual.from_y, 30);
+  assert.equal(visual.norm.x, 400);
+
+  const ctx = new FakeCtx();
+  renderSnapshot(ctx, { screen: [100, 100], items: [] }, 100, 100, now + 200, { clear: false, legacy: [visual] });
+  assert.ok(findOp(ctx, "stroke", (op) => op.strokeStyle.startsWith("rgba(232, 242, 255")), "frosted lane/ring");
+  assert.ok(findOp(ctx, "stroke", (op) => op.strokeStyle.startsWith("rgba(251, 191, 36")), "glass cursor rim");
+  assert.ok(findOp(ctx, "fill", (op) => op.fillStyle === "rgba(248, 250, 252, 0.941)"), "cursor core dot");
+  assert.ok(findOp(ctx, "fillText", (op) => op.text === "move cursor"), "inline label pill");
+
+  const classic = new FakeCtx();
+  renderSnapshot(classic, { screen: [100, 100], items: [] }, 100, 100, now + 200, { clear: false, legacy: [visual], style: "classic" });
+  assert.ok(ctx.ops.length > classic.ops.length);
+});
+
+test("glass click/drag/scroll visuals keep semantic core ops and add glass layers", () => {
+  const now = 1_700_000_000_000;
+  const click = legacyVisualFromAutoOverlay({ action_type: "click", x: 50, y: 50, click_count: 2, ttl_ms: 1000 }, 100, 100, now);
+  const drag = legacyVisualFromAutoOverlay({ action_type: "drag", x: 10, y: 10, to_x: 80, to_y: 60, ttl_ms: 1000 }, 100, 100, now);
+  const scroll = legacyVisualFromAutoOverlay({ action_type: "scroll", x: 50, y: 50, norm: { amount: -1 }, ttl_ms: 1000 }, 100, 100, now);
+  const ctx = new FakeCtx();
+  renderSnapshot(ctx, { screen: [100, 100], items: [] }, 100, 100, now + 150, { clear: false, legacy: [click, drag, scroll] });
+  assert.ok(findOp(ctx, "stroke", (op) => op.strokeStyle === "#38bdf8"));
+  assert.ok(findOp(ctx, "stroke", (op) => op.strokeStyle === "#fbbf24"));
+  assert.ok(findOp(ctx, "fill", (op) => op.fillStyle === "rgba(56, 189, 248, 0.32)"));
+  assert.ok(opsOf(ctx, "stroke").length > 20);
 });

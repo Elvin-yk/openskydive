@@ -227,8 +227,14 @@ export interface AutoOverlayEvent {
   shape: "circle" | "arrow" | "rect" | "highlight" | "text";
   x: number;
   y: number;
+  from_x?: number | null;
+  from_y?: number | null;
   to_x?: number | null;
   to_y?: number | null;
+  path?: [number, number][];
+  button?: string | null;
+  click_count?: number | null;
+  screen?: [number, number];
   norm?: NormCoords;
   label?: string;
   ttl_ms: number;

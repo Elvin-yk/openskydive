@@ -948,3 +948,45 @@ def test_misc_invalid_actions_and_close():
         e.apply(Action(type="canvas_list"))
     with pytest.raises(OverlayError):
         e.clear()
+
+
+# ---------------------------------------------------------------------------
+# Default frosted-glass / rough-brush rendering style
+# ---------------------------------------------------------------------------
+
+
+def test_glass_brush_is_default_deterministic_and_keeps_core_pixels():
+    e = _engine()
+    assert e.render_style == "glass_brush"
+    e.apply(Action(type="ink", tool="pen3", points=[[30, 40], [120, 60], [200, 120]],
+                   color="#3b82f6", width=10))
+    e.apply(Action(type="annotate", shape="rect", x=60, y=120, to_x=200, to_y=200,
+                   color="#22c55e", fill="#22c55e55", width=4))
+    glass = e.render_pil()
+    assert glass.mode == "RGBA"
+    # Deterministic: repeated renders are byte-identical (no random flicker).
+    assert glass.tobytes() == e.render_pil().tobytes()
+    # The saturated core stroke is still drawn on top of the decoration.
+    core = glass.getpixel((75, 50))
+    assert core[2] > 200 and core[3] > 200
+
+    classic = OverlayEngine((W, H), render_style="classic")
+    assert classic.render_style == "classic"
+    classic.apply(Action(type="ink", tool="pen3", points=[[30, 40], [120, 60], [200, 120]],
+                         color="#3b82f6", width=10))
+    classic.apply(Action(type="annotate", shape="rect", x=60, y=120, to_x=200, to_y=200,
+                         color="#22c55e", fill="#22c55e55", width=4))
+    plain = classic.render_pil()
+    glass_alpha = sum(glass.getchannel("A").histogram()[1:])
+    plain_alpha = sum(plain.getchannel("A").histogram()[1:])
+    # Frost halo, bristles and grain cover significantly more pixels than flat strokes.
+    assert glass_alpha > plain_alpha * 1.25
+    with pytest.raises(OverlayError):
+        OverlayEngine((W, H), render_style="neon")
+
+
+def test_glass_brush_env_rollback(monkeypatch):
+    monkeypatch.setenv("OPENSKYDIVE_OVERLAY_STYLE", "classic")
+    assert _engine().render_style == "classic"
+    monkeypatch.setenv("OPENSKYDIVE_OVERLAY_STYLE", "glass_brush")
+    assert _engine().render_style == "glass_brush"

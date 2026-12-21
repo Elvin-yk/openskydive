@@ -136,3 +136,100 @@ def test_screen_overlay_explicit_tk_disable(monkeypatch):
         assert ov.apply(Action(type="clear")).ok
     finally:
         ov.close()
+
+
+def test_agent_auto_overlay_emits_move_trail_for_action_sequences():
+    from openskydive.agent import AgentEngine
+    from openskydive.config import Settings
+    from openskydive.providers.base import Provider
+    from openskydive.store import Store
+    import json
+
+    class Script(Provider):
+        def __init__(self):
+            super().__init__()
+            self.n = 0
+
+        async def stream_raw(self, ctx):
+            self.n += 1
+            if self.n == 1:
+                yield json.dumps({"action": {"type": "move", "x": 300, "y": 200}})
+            elif self.n == 2:
+                yield json.dumps({"action": {"type": "move", "dx": 20, "dy": 10}})
+            else:
+                yield json.dumps({"action": {"type": "done", "text": "ok"}})
+
+    async def run():
+        rt = VirtualRuntime()
+        store = Store(":memory:")
+        cfg = Settings(local_fast_commands=False, cursor_speed=0, step_delay_ms=0,
+                       monitor="off", grounding_anchor=False, ui_settle=False)
+        engine = AgentEngine(cfg, rt, store, provider=Script())
+        events: list[dict] = []
+
+        async def capture(ev):
+            events.append(ev)
+
+        engine.broadcaster = capture
+        try:
+            res = await asyncio.wait_for(engine.run_task("move the cursor"), 5)
+        finally:
+            await engine.close()
+            store.close()
+            rt.close()
+        assert res["status"] == "done"
+        moves = [e["data"] for e in events
+                 if e["type"] == "auto_overlay" and e["data"].get("action_type") == "move"]
+        assert len(moves) == 2
+        first, second = moves
+        assert first["screen"] == [1280, 800]
+        assert [first["x"], first["y"]] == [300, 200]
+        assert first["norm"]["x"] > 0 and first["norm"]["y"] > 0
+        # Virtual cursor started at the centre; the second (relative) move
+        # resolves both the from and to points for the on-screen trail.
+        assert [second["from_x"], second["from_y"]] == [300, 200]
+        assert [second["x"], second["y"]] == [320, 210]
+
+    asyncio.run(run())
+
+
+def test_tk_overlay_draws_layered_glass_brush():
+    from openskydive.backends.overlay import ScreenOverlay, _mix_hex
+
+    assert _mix_hex("#ff0000", t=0.5) != "#ff0000"
+    ov = ScreenOverlay(320, 240)
+    try:
+        ov.display_suppressed = True
+        assert ov.apply(Action(type="ink", tool="pen", points=[[20, 20], [200, 40]], color="#3b82f6", width=8)).ok
+        assert ov.apply(Action(type="annotate", shape="circle", x=120, y=120, radius=30, color="#ef4444", width=6)).ok
+
+        calls: list[dict] = []
+
+        class FakeCanvas:
+            def delete(self, *_args):
+                calls.append({"op": "delete"})
+
+            def create_line(self, *args, **kwargs):
+                calls.append({"op": "line", "coords": args, **kwargs})
+
+            def create_oval(self, *args, **kwargs):
+                calls.append({"op": "oval", "coords": args, **kwargs})
+
+            def create_rectangle(self, *args, **kwargs):
+                calls.append({"op": "rect", "coords": args, **kwargs})
+
+            def create_polygon(self, *args, **kwargs):
+                calls.append({"op": "polygon", "coords": args, **kwargs})
+
+        canvas = FakeCanvas()
+        ov._draw_snapshot(canvas, ov.snapshot())
+        lines = [c for c in calls if c["op"] == "line"]
+        # Frost diffusion + tinted body + core + dry-brush/specular dashes.
+        assert len(lines) >= 5
+        widths = sorted({int(c.get("width", 0)) for c in lines})
+        assert 8 in widths and widths[-1] > 8
+        assert any(c.get("dash") for c in lines)
+        ovals = [c for c in calls if c["op"] == "oval"]
+        assert len(ovals) >= 3
+    finally:
+        ov.close()

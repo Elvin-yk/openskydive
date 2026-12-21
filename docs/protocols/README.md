@@ -116,7 +116,15 @@ v1 models, clients, and 2,025-token checkpoints.
   overlay (`desktop/src/shared/overlayScene.ts`, `OverlayApp.tsx`); when the
   Electron shell owns the desktop (`OPENSKYDIVE_SHELL_PID`), the Tk window is
   suppressed to avoid a duplicate overlay while Python keeps the authoritative
-  scene state. `benchmarks/v2_client_demo.py` provides virtual/Tk/real-desktop
+  scene state. The default overlay material is `glass_brush` (deterministic
+  frosted-glass diffusion + translucent body + dry-brush bristles + specular
+  filament + grain around the exact semantic core geometry, with glass sheen
+  panels); `OPENSKYDIVE_OVERLAY_STYLE=classic` / `style: "classic"` in
+  `renderSnapshot` restores the original flat rendering. Pointer actions emit
+  `auto_overlay` visuals (`click`/`double_click`/`right_click`/`middle_click`/
+  `drag`/`scroll`/`move`); `move` carries pre-dispatch `from_x/from_y` and
+  animates a frosted-glass cursor along a rough-brush trail in the Electron
+  overlay. `benchmarks/v2_client_demo.py` provides virtual/Tk/real-desktop
   self-checks for overlay line/circle/fill and a driven paint canvas.
 - **Gateway/model-output path:** gateway welcome/session events advertise
   `openskydive.actions.v3`, gateway adapters canonicalize provider output to v3,

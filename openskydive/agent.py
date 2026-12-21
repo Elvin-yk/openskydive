@@ -2232,29 +2232,50 @@ class AgentEngine:
     ) -> None:
         if not self.settings.auto_overlay:
             return
-        if action.type not in {"click", "double_click", "right_click", "drag", "scroll"}:
+        if action.type not in {"click", "double_click", "right_click", "middle_click", "drag", "scroll", "move"}:
             return
-        if action.x is None or action.y is None:
+        from_x: int | None = None
+        from_y: int | None = None
+        x = action.x
+        y = action.y
+        if action.type == "move":
+            # Relative moves carry dx/dy only; resolve the on-screen trail from
+            # the current pointer position before dispatch.
+            current = self._safe_cursor_pos()
+            if current is not None:
+                from_x, from_y = int(current[0]), int(current[1])
+            if x is None or y is None:
+                if action.dx is None or action.dy is None or current is None:
+                    return
+                x = int(current[0] + action.dx)
+                y = int(current[1] + action.dy)
+        if x is None or y is None:
             return
         ttl = min(1800, max(600, int(self.settings.annotate_ttl_ms // 2)))
+        if action.type == "move":
+            ttl = min(1600, max(700, ttl))
         shape = "arrow" if action.type == "drag" else "circle"
+        norm_keys = ("x", "y", "to_x", "to_y", "dx", "dy", "path", "amount", "axis", "fingers")
         payload: dict[str, Any] = {
             "step": step_no,
             "action_type": action.type,
             "shape": shape,
-            "x": action.x,
-            "y": action.y,
+            "x": x,
+            "y": y,
             "to_x": action.to_x,
             "to_y": action.to_y,
-            "norm": {
-                k: norm_action[k]
-                for k in ("x", "y", "to_x", "to_y", "path", "amount", "axis", "fingers")
-                if k in norm_action
-            },
+            "from_x": from_x,
+            "from_y": from_y,
+            "button": action.button,
+            "click_count": action.click_count,
+            "screen": [int(self.runtime.size[0]), int(self.runtime.size[1])],
+            "norm": {k: norm_action[k] for k in norm_keys if k in norm_action},
             "label": action.label or action.describe(),
             "ttl_ms": ttl,
             "expires_at": time.time() + ttl / 1000.0,
         }
+        if action.path:
+            payload["path"] = [list(pt) for pt in action.path]
         await self._emit("auto_overlay", payload)
 
     async def _report_gateway_result(

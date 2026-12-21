@@ -784,6 +784,31 @@ Tk/PrintWindow fallbacks for sandboxed sessions without OS screen capture/input.
 Rollback: ignore `overlay_snapshot`/`overlay_action` in Electron and restore
 legacy annotation rendering; remove `display_suppressed` in `ScreenOverlay`.
 
+## D082 — 2026-12-22 — Default overlay material is frosted-glass rough brush, with on-screen pointer trails
+
+**Accepted.** The default client overlay style is `glass_brush` (frosted-glass texture
+with slightly rough brush strokes): every core stroke/outline/shape keeps its exact semantic geometry,
+color and width, and is decorated underneath/around with a deterministic seeded
+frost diffusion halo, translucent glass body, dry-brush bristle streaks, a pale
+specular filament and grain speckles; filled panels/pills get a translucent top
+sheen, inner rim and grain. Randomness is seeded from the item identity, so
+repeated frames are byte-identical (no flicker). Implemented in the Python
+`OverlayEngine.render_pil` renderer, the Tk `ScreenOverlay` layered fallback
+(pre-blended pale/body/core/dash lines), and the Electron Canvas 2D renderer
+(`desktop/src/shared/overlayScene.ts`). Pointer actions are visualized in the
+Electron overlay: `AgentEngine._emit_auto_overlay` now also emits `move` (from
+the pre-dispatch cursor position; relative moves resolve `from_*`/target) and
+`middle_click` with `screen`, `from_x/from_y`, `button`, `click_count` and
+`path`; `move` visuals animate a frosted-glass cursor along a fading rough-brush
+trail, and click/drag/scroll visuals use the same material while keeping their
+legacy semantic core strokes. Rollback/disable: set `OPENSKYDIVE_OVERLAY_STYLE=classic`
+for the Python/Tk renderer or pass `style: "classic"` to `renderSnapshot` for
+Electron; `move`/`middle_click` auto-overlay events can be dropped by ignoring
+`action_type` in the client without affecting execution. Acceptance:
+Python + desktop overlay tests cover deterministic multi-layer glass rendering,
+core-pixel preservation, Tk layered drawing, `move` trail conversion/animation
+and the virtual/Tk demo pixel checks.
+
 ## Decision template
 
 ```text
