@@ -277,7 +277,11 @@ class BrowserRuntime(Runtime):
             elif t == "scroll":
                 if action.x is not None or action.y is not None:
                     await page.mouse.move(*self._point(action.x, action.y))
-                await page.mouse.wheel(0, max(-20, min(20, action.amount or 0)) * 100)
+                amount = max(-20, min(20, action.amount or 0)) * 100
+                if (action.axis or "vertical") == "horizontal":
+                    await page.mouse.wheel(amount, 0)
+                else:
+                    await page.mouse.wheel(0, amount)
             elif t in {"move", "drag"}:
                 end = self._point(action.to_x, action.to_y) if t == "drag" else None
                 await page.mouse.move(*self._point(action.x, action.y))

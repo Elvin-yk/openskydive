@@ -31,7 +31,7 @@ range limits are fixed as follows.
 | `right_click` | `x`, `y` | `label` | Right click. Same coordinate and label rules as `click`. |
 | `move` | `x`, `y` | — | Move pointer without clicking. |
 | `drag` | `x`, `y`, `to_x`, `to_y` | `label`, `path` | Press at `(x, y)`, drag to `(to_x, to_y)`, release. `path` is optional 2–64 `[x, y]` points, all in the same coordinate space. |
-| `scroll` | `amount` | `x`, `y` | Signed wheel notches, integer in `[-50, 50]`, non-zero. **Positive scrolls down, negative scrolls up.** `x` and `y` are both present or both absent. |
+| `scroll` | `amount` | `axis`, `fingers`, `x`, `y` | Signed scroll steps/notches, integer in `[-50, 50]`, non-zero. `axis` is `"vertical"` (default) or `"horizontal"`. Vertical: **positive scrolls down, negative scrolls up**. Horizontal: **positive scrolls right, negative scrolls left**. `fingers` is an optional integer in `1..5`, default `2`: number of touch points for touch/touchpad gestures (`1` single-pointer scroll, `2` standard two-finger scroll, `3..5` multi-finger gesture). `x` and `y` are both present or both absent. |
 | `type` | `text` | — | Type literal text (Unicode, newlines preserved). At most 16,384 characters. |
 | `key` | `keys` | — | Canonical key chord: lowercase, no spaces, modifiers ordered `ctrl`, `alt`, `shift`, `meta`, followed by at most one non-modifier main key, joined by `+`. A single modifier alone is permitted. Aliases must be resolved before canonical output. |
 | `wait` | `duration_ms` | — | Pause, integer milliseconds in `[0, 30000]`. |
@@ -178,7 +178,7 @@ double_click X Y [label]
 right_click X Y [label]
 move X Y
 drag X Y TO_X TO_Y
-scroll AMOUNT [X Y]
+scroll AMOUNT [X Y] [axis=vertical|horizontal] [fingers=1..5]
 type TEXT
 key KEYS
 wait MS
@@ -193,6 +193,7 @@ noop [TEXT]
   output.
 - `type` text escapes `\` as `\\` and newline as `\n`; `ask`/`done`/`noop` are single-line.
 - `annotate` uses `-1` (or `none`) for absent `to_x`/`to_y`.
+- `scroll` takes `AMOUNT`, optional cursor `X Y`, and optional named options `axis=vertical|horizontal` (default `vertical`) and `fingers=1..5` (default `2`). Named options may follow the amount in either order; e.g. `scroll 4 axis=horizontal fingers=3` or `scroll 4 100 200 axis=horizontal fingers=2`. Positive amount means down on the vertical axis and right on the horizontal axis.
 - A response carries **at most one** response-level confidence scalar, written as a
   trailing `conf=NN.N` token on the final command line (for a multi-line sequence, only the
   last line may carry it). It is in `0..100` and represents the confidence for the whole
@@ -223,6 +224,10 @@ Fixed special-token vocabulary for VLA training and token-level MTP/MOPD scoring
   §2.1. Coordinate fields are single coordinate tokens. String payloads (`label`, `text`,
   `keys`) are encoded with the model's normal tokenizer tokens; absent optional payloads
   use `<|empty|>` / `<|none|>` as defined by the reference encoder.
+  For `scroll`, the fixed payload order is `<amount> <axis> <fingers>` (for example
+  `<|act_scroll|> -4 vertical 2` or `<|act_scroll|> 3 horizontal 3`), with axis literal
+  `vertical`/`horizontal` and fingers digit `1..5`; omitted model fields use defaults
+  `vertical` and `2` on serialization.
 - **Multi-action (MTP / M action P) grammar:** a sequence is framed exactly as
   `<|chunk_bos|> <action_1> <|act_sep|> <action_2> <|act_sep|> <action_3> ... <|chunk_eos|>`,
   where each `<action_i>` uses the single-action grammar (action token + fields). The
@@ -318,7 +323,9 @@ corpora:
    - `MOUSE_DOWN` + `DRAG_TO` + `MOUSE_UP` → `drag` (start = pointer position at down;
      end = drag target).
    - `TYPING` → `type`; `PRESS` / `HOTKEY` → `key` after canonical chord normalization;
-     `SCROLL` `scrollY` → signed `amount` (define sign once, positive = down);
+     `SCROLL` `scrollY` → vertical signed `amount` (positive = down); `scrollX` →
+     `axis: "horizontal"` signed `amount` (positive = right); map finger/swipe count to
+     `fingers` 1..5 when present;
      `MOVE_TO` is hover telemetry and is ignored; `AFTER_LAST_ACTION` is ignored;
      `KEY_DOWN`/`KEY_UP` are collapsed into `key` events.
    - Frame size in raw logs is native (typically 1920×1018); derived VideoCUA v3 images

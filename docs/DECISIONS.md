@@ -623,6 +623,31 @@ Superseded for ordinary hits by [D071](#d071--2026-12-17--separate-click-locatio
 - Contract/security impact: models never authorize input; older clients keep single-action behavior via `max_actions: 1`; legacy pixel JSON/compact are explicit pixel compatibility profiles. Migration: `actions_v2.py`, `action_codec.py`, compact parsing/encoding, gateway/provider prompts and schemas, control hints, and Holo point validation now use the canonical 0..1000 grid and MTP/confidence fields; dataset builders and stored legacy pixel targets still need regeneration/quarantine during the next data build (chunk rows map to `actions`; out-of-range/key-chord rows remain quarantined).
 - Acceptance: protocol docs and JSON schemas pass schema validation; implementation migration adds roundtrip/range tests covering endpoints 0 and 1000, 0..1/0..1000 conversion, MTP/confidence validation, and mixed-coordinate rejection. Rollback: revert docs/schemas and migration changes together; legacy single-action profiles remain executable until migrations land.
 
+## D075 — 2026-12-22 — Extend scroll action with axis and finger count
+
+**Accepted.** The v2 scroll action only expressed a signed vertical amount; it could not
+represent horizontal scrolling or the number of touch points in a touchpad/touch gesture,
+and raw corpora such as VideoCUA already contain both `scrollX` and `scrollY`.
+
+- Keep `amount` as signed integer scroll steps in `[-50, 50]` (non-zero) for backward
+  compatibility. Add optional `axis: "vertical"|"horizontal"` (default `vertical`) and
+  `fingers: 1..5` (default `2`). Vertical positive scrolls down/negative up; horizontal
+  positive scrolls right/negative left. `fingers` expresses touch contact count: 1
+  single-pointer, 2 standard two-finger scroll, 3–5 multi-finger gesture requiring
+  client capability.
+- Compact DSL accepts optional named `axis=` and `fingers=` tokens on the final scroll
+  command; action-token scroll payload is fixed as `<amount> <axis> <fingers>`. Client
+  compatibility validates fields and requires clients unable to realize a finger count to
+  fail closed with `unsupported_action` instead of silently substituting another gesture.
+- Providers/gateway prompts, validators, action codec, compact parser, Windows/browser
+  horizontal scroll paths, and dataset conversion for VideoCUA `scrollX`/`scrollY`
+  follow the extended schema. Existing vertical-only scrolls remain valid with defaults.
+- Rollback: remove the optional fields from schema/validators/prompts and restore the
+  single `amount` payload; existing vertical actions remain semantically unchanged.
+  Acceptance: endpoint/roundtrip tests cover vertical/horizontal and fingers 1–5,
+  compaction/token roundtrips, strict invalid-axis/fingers rejection, and fail-closed
+  multi-finger execution.
+
 ## Decision template
 
 ```text

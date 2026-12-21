@@ -2209,7 +2209,7 @@ class AgentEngine:
             "to_y": action.to_y,
             "norm": {
                 k: norm_action[k]
-                for k in ("x", "y", "to_x", "to_y", "path", "amount")
+                for k in ("x", "y", "to_x", "to_y", "path", "amount", "axis", "fingers")
                 if k in norm_action
             },
             "label": action.label or action.describe(),
@@ -2256,7 +2256,7 @@ class AgentEngine:
         if t == "drag":
             return (t, action.x, action.y, action.to_x, action.to_y)
         if t == "scroll":
-            return (t, action.x, action.y, action.amount)
+            return (t, action.x, action.y, action.amount, action.axis, action.fingers)
         return (t, action.describe())
 
     def _repeated_live_click(self, turn: Turn | None, action: Action) -> bool:

@@ -71,7 +71,7 @@ Allowed canonical action types (openskydive.actions.v2):
 - {"type":"right_click","x":0..1000,"y":0..1000,"label":"<target>"}
 - {"type":"move","x":0..1000,"y":0..1000}
 - {"type":"drag","x":0..1000,"y":0..1000,"to_x":0..1000,"to_y":0..1000,"label":"<target>"}
-- {"type":"scroll","amount":int(-50..50 non-zero),"x":0..1000,"y":0..1000}
+- {"type":"scroll","amount":int(-50..50 non-zero),"axis":"vertical|horizontal","fingers":1..5,"x":0..1000,"y":0..1000}
 - {"type":"type","text":"..."}
 - {"type":"key","keys":"ctrl+s"}   (lowercase canonical mods in order: ctrl, alt, shift, meta)
 - {"type":"wait","duration_ms":0..30000}
@@ -285,6 +285,10 @@ def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
 
     if raw_type == "scroll" and cleaned.get("amount") is not None:
         cleaned["amount"] = _strict_int_no_clamp(cleaned["amount"], "amount")
+        if cleaned.get("axis") is not None:
+            cleaned["axis"] = str(cleaned["axis"]).strip().lower()
+        if cleaned.get("fingers") is not None:
+            cleaned["fingers"] = _strict_int_no_clamp(cleaned["fingers"], "fingers")
 
     if raw_type == "wait" and cleaned.get("duration_ms") is not None:
         cleaned["duration_ms"] = _strict_int_no_clamp(cleaned["duration_ms"], "duration_ms")

@@ -288,6 +288,16 @@ def test_windows_scroll_sign_and_zero_amount(monkeypatch):
     assert deltas == [120]
 
     calls.clear()
+    result = rt._execute_windows(Action(type="scroll", amount=2, axis="horizontal"), speed=0)
+    assert result.ok
+    deltas = [ctypes.c_int32(item[2]).value for call in calls for item in call if item[0] == "mouse"]
+    assert deltas == [120, 120]
+    assert all(item[1] == real.MOUSEEVENTF_HWHEEL for call in calls for item in call)
+    calls.clear()
+    result = rt._execute_windows(Action(type="scroll", amount=2, fingers=3), speed=0)
+    assert not result.ok and calls == []
+
+    calls.clear()
     result = rt._execute_windows(Action(type="scroll", amount=0), speed=0)
     assert result.ok
     assert calls == []

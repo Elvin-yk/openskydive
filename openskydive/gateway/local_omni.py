@@ -306,7 +306,7 @@ Action objects (pixel coordinates, origin top-left):
 - {"type":"right_click","x":int,"y":int,"label":"..."}
 - {"type":"move","x":int,"y":int}
 - {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
-- {"type":"scroll","x":int,"y":int,"amount":int}
+- {"type":"scroll","x":int,"y":int,"amount":int,"axis":"vertical|horizontal","fingers":1..5}
 - {"type":"type","text":"..."}
 - {"type":"key","keys":"ctrl+s"}
 - {"type":"wait","duration_ms":int}

@@ -190,7 +190,7 @@ def _json(data: Any) -> str:
 
 _ACTIONS = {
     "click": "click(x,y)", "double_click": "double_click(x,y)", "right_click": "right_click(x,y)",
-    "move": "move(x,y)", "scroll": "scroll(x,y,amount positive down)", "drag": "drag(x,y,to_x,to_y)",
+    "move": "move(x,y)", "scroll": "scroll(x,y,amount,axis=vertical|horizontal,fingers=1..5)", "drag": "drag(x,y,to_x,to_y)",
     "type": "type(text)", "key": "key(keys as one chord)", "wait": "wait(duration_ms)",
     "annotate": "annotate(shape=circle,x,y,text)", "ask": "ask(text)", "done": "done(text)",
 }

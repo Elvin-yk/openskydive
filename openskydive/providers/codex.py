@@ -31,7 +31,7 @@ def _output_schema(ctx: PlanContext) -> dict:
         step("click double_click right_click", **point, label=text),
         step("move", **point),
         step("drag", **point, to_x=coord, to_y=coord, label=text),
-        step("scroll", **point, amount={"type": "integer"}),
+        step("scroll", **point, amount={"type": "integer"}, axis={"type": "string", "enum": ["vertical", "horizontal"]}, fingers={"type": "integer", "minimum": 1, "maximum": 5}),
         step("key", keys=text),
         step("type ask done" if ctx.vision_only else "type ask done open_app", text=text),
         step("wait", duration_ms={"type": "integer", "minimum": 0, "maximum": 15000}),

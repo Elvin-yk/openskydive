@@ -40,6 +40,7 @@ def test_coordinate_binning_roundtrip():
         Action(type="move", x=512, y=384),
         Action(type="drag", x=10, y=20, to_x=300, to_y=400),
         Action(type="scroll", amount=-4),
+        Action(type="scroll", amount=5, axis="horizontal", fingers=3),
         Action(type="type", text="hello world\nline two"),
         Action(type="key", keys="ctrl+shift+s"),
         Action(type="wait", duration_ms=750),
@@ -70,6 +71,8 @@ def test_every_action_roundtrips(action):
         assert decoded.text == action.text if action.type != "key" else decoded.keys == action.keys
     elif action.type == "scroll":
         assert decoded.amount == action.amount
+        assert (decoded.axis or "vertical") == (action.axis or "vertical")
+        assert (decoded.fingers or 2) == (action.fingers or 2)
     elif action.type == "wait":
         assert decoded.duration_ms == action.duration_ms
     elif action.type == "move":

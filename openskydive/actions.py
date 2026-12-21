@@ -82,6 +82,8 @@ class Action:
     text: str | None = None
     keys: str | None = None
     amount: int | None = None
+    axis: str | None = None
+    fingers: int | None = None
     duration_ms: int | None = None
     shape: str | None = None
     label: str | None = None
@@ -110,7 +112,12 @@ class Action:
         if t == "key":
             return f"press {self.keys}"
         if t == "scroll":
-            return f"scroll {self.amount or 0:+d}"
+            text = f"scroll {self.amount or 0:+d}"
+            if self.axis and self.axis != "vertical":
+                text += f" {self.axis}"
+            if self.fingers is not None:
+                text += f" ({self.fingers} finger{'s' if self.fingers != 1 else ''})"
+            return text
         if t == "wait":
             return f"wait {self.duration_ms or 0} ms"
         if t == "annotate":
@@ -385,6 +392,19 @@ def normalize_action(raw: dict[str, Any], width: int | None = None, height: int 
         action.amount = 3 if amount is None else amount
         if amount == 0:
             action.amount = 3
+        axis_raw = opt_str("axis")
+        if axis_raw is not None:
+            axis = axis_raw.strip().lower()
+            axis = {"vertical": "vertical", "v": "vertical", "y": "vertical",
+                    "horizontal": "horizontal", "h": "horizontal", "x": "horizontal"}.get(axis, axis)
+            if axis not in {"vertical", "horizontal"}:
+                raise ActionError("scroll.axis must be 'vertical' or 'horizontal'")
+            action.axis = axis
+        fingers = opt_int("fingers", "finger_count", "touch_count")
+        if fingers is not None:
+            if not 1 <= fingers <= 5:
+                raise ActionError("scroll.fingers must be an integer in 1..5")
+            action.fingers = fingers
 
     if raw_type == "wait":
         ms = opt_int("duration_ms", "ms", "duration")

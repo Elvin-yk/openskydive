@@ -361,7 +361,10 @@ def normalize_public_action(
             if all(_is_empty(data.get(key)) for key in ("amount", "clicks", "delta")):
                 magnitude = _num(data.get("magnitude", data.get("step", 3)))
                 magnitude = 3 if magnitude is None else max(1, abs(int(round(magnitude))))
-                data["amount"] = -magnitude if direction.strip().lower() in {"up", "left"} else magnitude
+                d = direction.strip().lower()
+                data["amount"] = -magnitude if d in {"up", "left"} else magnitude
+                if d in {"left", "right"}:
+                    data["axis"] = "horizontal"
 
     # Normalize coordinates to pixels if requested / auto-detected.
     _apply_coord_range(data, width, height, coord_range)

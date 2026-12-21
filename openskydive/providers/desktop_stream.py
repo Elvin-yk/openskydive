@@ -11,7 +11,7 @@ from .base import ProviderError
 
 MAX_ARGUMENT_CHARS = 128 * 1024
 _COORDS = ("x", "y", "to_x", "to_y")
-_FIELDS = {*_COORDS, "type", "text", "keys", "amount", "duration_ms", "shape", "label"}
+_FIELDS = {*_COORDS, "type", "text", "keys", "amount", "axis", "fingers", "duration_ms", "shape", "label"}
 
 
 def _unique_object(items: list[tuple[str, Any]]) -> dict[str, Any]:

@@ -78,6 +78,15 @@ def test_norm1000_coordinate_math_and_strict_validation():
         validate_norm1000_action({"type": "left_click", "x": 100, "y": 100})
     assert exc.value.code == UNSUPPORTED_ACTION
 
+    scroll = validate_norm1000_action(
+        {"type": "scroll", "amount": 4, "axis": "horizontal", "fingers": 3, "x": 500, "y": 600}
+    )
+    assert scroll == {"type": "scroll", "amount": 4, "axis": "horizontal", "fingers": 3, "x": 500, "y": 600}
+    for bad in ({"type": "scroll", "amount": 4, "axis": "diagonal"}, {"type": "scroll", "amount": 4, "fingers": 6},
+                {"type": "scroll", "amount": 4, "fingers": True}):
+        with pytest.raises(ProtocolError):
+            validate_norm1000_action(bad)
+
     # Drag optional multi-point path supported and strictly checked.
     drag = validate_norm1000_action(
         {"type": "drag", "x": 100, "y": 100, "to_x": 800, "to_y": 500, "path": [[100, 100], [450, 300], [800, 500]]}

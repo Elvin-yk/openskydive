@@ -139,6 +139,8 @@ def encode_action(action: Action, width: int = 1280, height: int = 800) -> list[
         out += _xy(action.to_x, action.to_y, width, height)
     elif t == "scroll":
         out.append(str(int(action.amount or 0)))
+        out.append(action.axis or "vertical")
+        out.append(str(int(action.fingers or 2)))
     elif t == "type":
         out.append(_text_field(action.text))
     elif t == "key":
@@ -200,8 +202,12 @@ def decode_action(tokens: Iterable[str], width: int = 1280, height: int = 800) -
         raw["x"], raw["y"] = coord_at(0, width), coord_at(1, height)
         raw["to_x"], raw["to_y"] = coord_at(2, width), coord_at(3, height)
     elif t == "scroll":
-        need(1)
+        need(3)
         raw["amount"] = int(rest[0])
+        raw["axis"] = rest[1]
+        if rest[1] not in {"vertical", "horizontal"}:
+            raise ActionError(f"invalid scroll axis '{rest[1]}'")
+        raw["fingers"] = int(rest[2])
     elif t == "type":
         need(1)
         raw["text"] = _read_text_field(rest[0]) or ""

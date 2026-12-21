@@ -95,6 +95,11 @@ KEY_ALIASES: dict[str, str] = {
 MAX_LABEL_LEN = 200
 MAX_TYPE_TEXT_LEN = 16384
 MAX_SCROLL_AMOUNT = 50
+SCROLL_AXES = {"vertical", "horizontal"}
+DEFAULT_SCROLL_AXIS = "vertical"
+MIN_SCROLL_FINGERS = 1
+MAX_SCROLL_FINGERS = 5
+DEFAULT_SCROLL_FINGERS = 2
 MAX_WAIT_MS = 30000
 MIN_ANNOTATE_TTL_MS = 500
 MAX_ANNOTATE_TTL_MS = 60000
@@ -269,6 +274,16 @@ def validate_norm1000_action(raw: Any) -> dict[str, Any]:
                 f"scroll.amount must be a non-zero integer within [-{MAX_SCROLL_AMOUNT}, {MAX_SCROLL_AMOUNT}]",
             )
         out["amount"] = amount
+        if "axis" in raw and raw["axis"] is not None:
+            axis = raw["axis"]
+            if not isinstance(axis, str) or axis not in SCROLL_AXES:
+                raise ProtocolError(INVALID_ACTION, "scroll.axis must be 'vertical' or 'horizontal'")
+            out["axis"] = axis
+        if "fingers" in raw and raw["fingers"] is not None:
+            fingers = _require_strict_int(raw["fingers"], "fingers")
+            if not MIN_SCROLL_FINGERS <= fingers <= MAX_SCROLL_FINGERS:
+                raise ProtocolError(INVALID_ACTION, "scroll.fingers must be an integer in 1..5")
+            out["fingers"] = fingers
         has_x = "x" in raw and raw["x"] is not None
         has_y = "y" in raw and raw["y"] is not None
         if has_x != has_y:
@@ -380,6 +395,10 @@ def action_pixel_to_norm1000(action: Action, width: int, height: int) -> dict[st
         if amt == 0:
             amt = 3
         raw["amount"] = max(-MAX_SCROLL_AMOUNT, min(MAX_SCROLL_AMOUNT, amt))
+        if action.axis is not None:
+            raw["axis"] = action.axis
+        if action.fingers is not None:
+            raw["fingers"] = action.fingers
         # Ensure x/y appear together or neither.
         if ("x" in raw) != ("y" in raw):
             raw.pop("x", None)
@@ -440,6 +459,10 @@ def action_norm1000_to_pixel(raw: dict[str, Any], screen_width: int, screen_heig
         act.keys = valid["keys"]
     if "amount" in valid:
         act.amount = valid["amount"]
+    if "axis" in valid:
+        act.axis = valid["axis"]
+    if "fingers" in valid:
+        act.fingers = valid["fingers"]
     if "duration_ms" in valid:
         act.duration_ms = valid["duration_ms"]
     if "shape" in valid:

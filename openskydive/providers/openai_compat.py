@@ -113,7 +113,18 @@ DESKTOP_TOOL_DEFINITION: dict[str, Any] = {
                             },
                             "amount": {
                                 "type": "integer",
-                                "description": "Scroll wheel ticks (positive down, negative up).",
+                                "description": "Scroll wheel steps (vertical: positive down; horizontal: positive right).",
+                            },
+                            "axis": {
+                                "type": "string",
+                                "enum": ["vertical", "horizontal"],
+                                "description": "Scroll axis; default vertical.",
+                            },
+                            "fingers": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 5,
+                                "description": "Touch/gesture finger count; default 2.",
                             },
                             "duration_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
                             "shape": {
@@ -158,7 +169,9 @@ def _normalized_schema(ctx: PlanContext) -> dict[str, Any]:
         (["click", "double_click", "right_click"], xy),
         (["click", "double_click", "right_click"], (*xy, "label")),
         (["move"], xy), (["drag"], (*xy, *end)),
-        (["scroll"], ("amount",)), (["type"], ("text",)), (["key"], ("keys",)),
+        (["scroll"], ("amount",)), (["scroll"], ("amount", "axis")),
+        (["scroll"], ("amount", "fingers")), (["scroll"], ("amount", "axis", "fingers")),
+        (["type"], ("text",)), (["key"], ("keys",)),
         (["wait"], ("duration_ms",)), (["open_app"], ("text",)),
     ]
     tool = _desktop_tool(vision_only=ctx.vision_only, response_types=allowed)

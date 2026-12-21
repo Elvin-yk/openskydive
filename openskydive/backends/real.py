@@ -196,6 +196,7 @@ if IS_WIN:
     MOUSEEVENTF_MIDDLEDOWN = 0x0020
     MOUSEEVENTF_MIDDLEUP = 0x0040
     MOUSEEVENTF_WHEEL = 0x0800
+    MOUSEEVENTF_HWHEEL = 0x1000
     KEYEVENTF_KEYUP = 0x0002
     KEYEVENTF_EXTENDEDKEY = 0x0001
     KEYEVENTF_UNICODE = 0x0004
@@ -1444,6 +1445,15 @@ class RealRuntime(Runtime):
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
+                fingers = action.fingers if action.fingers is not None else 2
+                if fingers not in (1, 2):
+                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.")
+                if (action.axis or "vertical") == "horizontal":
+                    delta = 120 if amount > 0 else -120  # positive = scroll right
+                    for _ in range(abs(amount)):
+                        _send_inputs([_mouse_input(MOUSEEVENTF_HWHEEL, data=delta)])
+                        time.sleep(0.012)
+                    return ActionResult(True, f"Scrolled horizontally {amount:+d}.")
                 direction = -120 if amount > 0 else 120  # positive action.amount = scroll down
                 for _ in range(abs(amount)):
                     _send_inputs([_mouse_input(MOUSEEVENTF_WHEEL, data=direction)])
@@ -1625,7 +1635,10 @@ class RealRuntime(Runtime):
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
-                button = 5 if amount > 0 else 4
+                if (action.axis or "vertical") == "horizontal":
+                    button = 7 if amount > 0 else 6  # X11 wheel right/left
+                else:
+                    button = 5 if amount > 0 else 4
                 for _ in range(abs(amount)):
                     self._run([xdotool, "click", str(button)])
                 return ActionResult(True, f"Scrolled {amount:+d}.")

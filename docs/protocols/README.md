@@ -25,6 +25,9 @@ computer-use agents. The protocol is split into two parts:
 - Canonical action type set (14):
   `open_app`, `click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`,
   `key`, `wait`, `annotate`, `ask`, `done`, `noop`.
+  `scroll` carries signed `amount` (`[-50,50]`), optional `axis` (`vertical` default /
+  `horizontal`) and optional `fingers` (`1..5`, default `2`); vertical positive = down,
+  horizontal positive = right.
 - **MTP / M action P is mandatory for first-party OpenSkydive models, with a 3-action
   prediction window.** Model responses are either `action` (single) or `actions`
   (ordered MTP / M action P sequence; `max_actions` protocol range `1..8`, default **3**).

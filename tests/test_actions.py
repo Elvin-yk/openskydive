@@ -113,3 +113,15 @@ def test_parse_plans_confidence_extension():
         )
     with pytest.raises(ActionError):
         parse_plans('{"actions":[{"type":"done"}],"confidence":-1}')
+
+
+def test_scroll_axis_and_fingers_normalization():
+    horizontal = normalize_action({"type": "scroll", "amount": 4, "axis": "horizontal", "fingers": 3})
+    assert horizontal.amount == 4 and horizontal.axis == "horizontal" and horizontal.fingers == 3
+    alias = normalize_action({"type": "scroll", "amount": -2, "axis": "v", "fingers": 1})
+    assert alias.axis == "vertical" and alias.fingers == 1
+    assert normalize_action({"type": "scroll", "amount": 3}).axis is None
+    with pytest.raises(ActionError):
+        normalize_action({"type": "scroll", "amount": 3, "axis": "diagonal"})
+    with pytest.raises(ActionError):
+        normalize_action({"type": "scroll", "amount": 3, "fingers": 6})

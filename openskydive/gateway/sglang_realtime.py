@@ -111,7 +111,7 @@ _CMD_PATTERN = (
     r"((click|double_click|right_click)\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
     r"|move\s+\d{1,4}\s+\d{1,4}"
     r"|drag\s+\d{1,4}\s+\d{1,4}\s+\d{1,4}\s+\d{1,4}"
-    r"|scroll\s+\d{1,4}\s+\d{1,4}\s+-?\d{1,4}"
+    r"|scroll\s+-?\d{1,4}(\s+[^\n]+)?"
     r"|type\s+[^\n]+"
     r"|key\s+[^\n]+"
     r"|open_app\s+[^\n]+"
@@ -151,7 +151,7 @@ Actions:
 - {"type":"click"|"double_click"|"right_click","x":int,"y":int,"label":"<target>"}
 - {"type":"move","x":int,"y":int}
 - {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
-- {"type":"scroll","x":int,"y":int,"amount":int} (positive=DOWN, negative=UP; 3..6 or -3..-6)
+- {"type":"scroll","x":int,"y":int,"amount":int,"axis":"vertical|horizontal","fingers":1..5} (vertical positive=DOWN/negative=UP; horizontal positive=RIGHT/negative=LEFT)
 - {"type":"type","text":"..."}
 - {"type":"key","keys":"ctrl+l"} (enter, ctrl+l, alt+tab, alt+f4, win, up, down, left, right)
 - {"type":"wait","duration_ms":int}
@@ -172,7 +172,7 @@ Reply with ONE JSON object only:
 {"thought":"<max 8 words>","message":"<brief or empty>","actions":[{...}]}
 
 Batch 1-4 deterministic steps in "actions" when safe. Use image pixel coordinates matching the screenshot resolution (origin top-left).
-Actions: open_app, click, double_click, right_click, move, drag, scroll (3..6 / -3..-6), type, key, wait, annotate, ask, done.
+Actions: open_app, click, double_click, right_click, move, drag, scroll (amount ±3..6, optional axis/fingers), type, key, wait, annotate, ask, done.
 
 Rules:
 - Keep "thought" ultra-short (<= 8 words).
@@ -283,7 +283,10 @@ def parse_ui_tars_response(text: str, width: int, height: int) -> list[ParsedPla
     if fn == "scroll":
         x, y = _clamp(*pts[0]) if pts else (width // 2, height // 2)
         direction = _extract_uitars_arg(args, "direction").lower() or "down"
-        amount = -5 if direction == "up" else 5
+        if direction in {"left", "right"}:
+            amount = 5 if direction == "right" else -5
+            return [ParsedPlan(Action(type="scroll", x=x, y=y, amount=amount, axis="horizontal"), thought=thought)]
+        amount = 5 if direction == "down" else -5
         return [ParsedPlan(Action(type="scroll", x=x, y=y, amount=amount), thought=thought)]
     if fn == "type":
         content = _extract_uitars_arg(args, "content")
@@ -341,6 +344,8 @@ _SGLANG_SINGLE_ACTION_SCHEMA: dict[str, Any] = {
         "to_x": {"type": "integer"},
         "to_y": {"type": "integer"},
         "amount": {"type": "integer"},
+        "axis": {"type": "string", "enum": ["vertical", "horizontal"]},
+        "fingers": {"type": "integer", "minimum": 1, "maximum": 5},
         "duration_ms": {"type": "integer"},
         "text": {"type": "string"},
         "keys": {"type": "string"},

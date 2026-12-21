@@ -210,9 +210,13 @@ Rules:
   preserved as a string (max 200 chars); missing label allowed by the canonical schema,
   but a client/model profile may require descriptive labels for training/eval.
 - **drag:** convert `x`,`y`,`to_x`,`to_y` and every `path` point; `path` length 2..64.
-- **scroll:** `amount` is a signed integer `[-50, 50]` and non-zero; positive scrolls
-  down. Optional `x`,`y` must both be present or both absent and are converted like
-  pointer coordinates.
+- **scroll:** `amount` is a signed integer `[-50, 50]` and non-zero. `axis` is optional
+  `"vertical"` (default; positive = down, negative = up) or `"horizontal"` (positive =
+  right, negative = left). `fingers` is optional integer `1..5` (default `2`); clients
+  without a matching touch/multi-finger gesture backend MUST fail closed with
+  `unsupported_action` for finger counts they cannot realize rather than silently
+  mapping them to a different gesture. Optional `x`,`y` must both be present or both
+  absent and are converted like pointer coordinates.
 - **type / open_app / ask / done / noop:** text/string fields are not coordinate
   converted. Enforce canonical length rules (`type` ≤ 16,384; `open_app` ≤ 500;
   `annotate` text ≤ 500; `ask` non-empty).

@@ -68,6 +68,19 @@ def test_compact_open_app_and_confidence_suffix():
         encode_plan_compact({"actions": [{"type": "done"}], "confidences": [80]})
 
 
+def test_compact_scroll_axis_and_fingers():
+    line = encode_action_compact({"type": "scroll", "amount": 4, "axis": "horizontal", "fingers": 3})
+    assert line == "scroll 4 axis=horizontal fingers=3"
+    (parsed,) = parse_compact_commands("scroll 4 axis=horizontal fingers=3 100 200", 1280, 800)
+    assert (parsed.amount, parsed.axis, parsed.fingers, parsed.x, parsed.y) == (4, "horizontal", 3, 100, 200)
+    (vertical,) = parse_compact_commands("scroll -3", 1280, 800)
+    assert vertical.amount == -3 and vertical.axis is None and vertical.fingers is None
+    with pytest.raises(ActionError):
+        parse_compact_commands("scroll 4 axis=diagonal", 1280, 800)
+    with pytest.raises(ActionError):
+        parse_compact_commands("scroll 4 fingers=9", 1280, 800)
+
+
 def test_compact_plan_chunks_newlines_and_tolerance():
     target = {
         "thought": "open notes then type",

@@ -12,6 +12,7 @@ command stream) that expresses the same OpenSkydive actions in ~3-8 tokens:
     move 100 100
     drag 20 30 400 500
     scroll -300
+    scroll 4 axis=horizontal fingers=3
     type hello world
     key ctrl+s
     wait 500
@@ -115,6 +116,12 @@ def encode_action_compact(action: dict[str, Any], *, confidence: float | None = 
         line = f"scroll {int(action.get('amount') or 0)}"
         if action.get("x") is not None and action.get("y") is not None:
             line += f" {int(action['x'])} {int(action['y'])}"
+        axis = str(action.get("axis") or "").strip().lower()
+        if axis and axis != "vertical":
+            line += f" axis={axis}"
+        fingers = action.get("fingers")
+        if fingers is not None and int(fingers) != 2:
+            line += f" fingers={int(fingers)}"
     elif t == "type":
         line = f"type {_escape_text(action.get('text') or '')}"
     elif t == "key":
@@ -185,7 +192,7 @@ double_click X Y [label]
 right_click X Y [label]
 move X Y
 drag X Y TO_X TO_Y
-scroll AMOUNT [X Y]
+scroll AMOUNT [X Y] [axis=vertical|horizontal] [fingers=1..5]
 type TEXT
 key KEYS
 wait MS
@@ -207,7 +214,7 @@ double_click X Y [label]
 right_click X Y [label]
 move X Y
 drag X Y TO_X TO_Y
-scroll AMOUNT
+scroll AMOUNT [axis=vertical|horizontal] [fingers=1..5]
 type TEXT
 key KEYS
 wait MS
@@ -293,8 +300,21 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         if not toks:
             raise ActionError("scroll requires AMOUNT")
         data: dict[str, Any] = {"type": "scroll", "amount": _parse_int(toks[0])}
-        if len(toks) >= 3:
-            data["x"], data["y"] = _parse_int(toks[1]), _parse_int(toks[2])
+        coords: list[int] = []
+        for tok in toks[1:]:
+            low = tok.lower()
+            if low.startswith("axis="):
+                data["axis"] = low.split("=", 1)[1]
+            elif low.startswith("fingers="):
+                data["fingers"] = _parse_int(low.split("=", 1)[1])
+            elif "=" in low:
+                raise ActionError(f"unknown scroll option {tok!r}")
+            else:
+                coords.append(_parse_int(tok))
+        if len(coords) not in (0, 2):
+            raise ActionError("scroll accepts X Y together or neither")
+        if coords:
+            data["x"], data["y"] = coords
         return normalize_action(data, width, height)
     if cmd == "type":
         if not rest:
