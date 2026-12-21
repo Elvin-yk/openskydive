@@ -1,0 +1,338 @@
+# Model Output Protocol v1
+
+- Protocol identifier: `openskydive.model_output.v1`
+- Status: fixed, normative
+- Canonical action wire schema: `openskydive.actions.v2`
+- Companion protocol: [Client Compatibility Protocol v1](client-compat-v1.md)
+
+## 1. Scope
+
+This protocol defines what a computer-use model emits. It separates the **semantic
+action** from its **coordinate encoding**. A model declares one *output profile* (format +
+coordinate space + supported action types) out of band; its responses use exactly that
+profile and never mix coordinate spaces between samples. The client converts the model
+output into the canonical wire action using the companion client compatibility protocol.
+
+The model proposes actions only. It never authorises execution, changes permissions, or
+bypasses client safety checks.
+
+## 2. Canonical semantic action schema
+
+Canonical action object: `openskydive.actions.v2`. Type names, fields, constraints and
+range limits are fixed as follows.
+
+### 2.1 Action types (14)
+
+| Type | Required fields | Optional fields | Meaning / constraints |
+|---|---|---|---|
+| `open_app` | `text` | — | Open a named application, folder, or URL. Non-empty string, at most 500 characters. |
+| `click` | `x`, `y` | `label` | Single left click at `(x, y)`. `label` is a short visible-target description, at most 200 chars. |
+| `double_click` | `x`, `y` | `label` | Double left click. Same coordinate and label rules as `click`. |
+| `right_click` | `x`, `y` | `label` | Right click. Same coordinate and label rules as `click`. |
+| `move` | `x`, `y` | — | Move pointer without clicking. |
+| `drag` | `x`, `y`, `to_x`, `to_y` | `label`, `path` | Press at `(x, y)`, drag to `(to_x, to_y)`, release. `path` is optional 2–64 `[x, y]` points, all in the same coordinate space. |
+| `scroll` | `amount` | `x`, `y` | Signed wheel notches, integer in `[-50, 50]`, non-zero. **Positive scrolls down, negative scrolls up.** `x` and `y` are both present or both absent. |
+| `type` | `text` | — | Type literal text (Unicode, newlines preserved). At most 16,384 characters. |
+| `key` | `keys` | — | Canonical key chord: lowercase, no spaces, modifiers ordered `ctrl`, `alt`, `shift`, `meta`, followed by at most one non-modifier main key, joined by `+`. A single modifier alone is permitted. Aliases must be resolved before canonical output. |
+| `wait` | `duration_ms` | — | Pause, integer milliseconds in `[0, 30000]`. |
+| `annotate` | `shape` and per-shape fields | `text`, `ttl_ms` | Overlay annotation. `shape` is one of `circle`, `arrow`, `rect`, `highlight`, `text`. `circle`/`rect`/`highlight` require `x`, `y` and may include `to_x`/`to_y`; `arrow` requires `x`, `y`, `to_x`, `to_y`; `text` requires non-empty `text` and may include `x`, `y`. `text` max 500 chars; `ttl_ms` integer in `[500, 60000]`. |
+| `ask` | `text` | — | Ask the user a non-empty question; terminates the current step. |
+| `done` | — | `text` | Report task completion; optional summary text. |
+| `noop` | — | `text` | No operation; optional reason text. |
+
+### 2.2 Coordinate fields
+
+Coordinates are integers in the canonical space:
+
+- `norm1000`: closed interval `0..1000` for both axes (1001 bins per axis).
+- Pointer fields: `x`, `y`, `to_x`, `to_y`; `scroll` x/y; `annotate` x/y/to_x/to_y;
+  `drag.path[i]` points.
+- Origin is the top-left of the declared model input frame; x increases right, y down.
+- Out-of-range or non-integer canonical coordinates are rejected; the canonical wire
+  contract never silently clamps.
+
+### 2.3 Response envelope
+
+A model response describes either **one action** or an ordered **action sequence**
+(MTP / M action P: multiple consecutive actions proposed in one model inference):
+
+```json
+{
+  "schema": "openskydive.model_output.v1",
+  "thought": "Optional short reasoning, not executed.",
+  "message": "Optional user-facing update.",
+  "action": {"type": "click", "x": 322, "y": 634, "label": "Save"},
+  "confidence": 87.3
+}
+```
+
+Multi-action (MTP / M action P) form:
+
+```json
+{
+  "schema": "openskydive.model_output.v1",
+  "thought": "Optional short reasoning.",
+  "actions": [
+    {"type": "click", "x": 1259, "y": 45, "label": "Profile"},
+    {"type": "click", "x": 1125, "y": 414, "label": "Dark"}
+  ],
+  "confidences": [86.0, 71.5]
+}
+```
+
+- Exactly one of `action` (single action) or `actions` (non-empty ordered sequence) is
+  required. Supplying both or neither is malformed.
+- `actions` has length `1..max_actions`. `max_actions` is declared in the model profile
+  (default `1`; supported range `1..8`). The client and model negotiate the effective
+  maximum. Two-action chunks are the recommended first MTP setting; larger values require
+  an explicit capability.
+- Every action in `actions` uses the same canonical action schema, coordinate space,
+  frame, and rules as a single action. Sequences are consecutive proposals from the same
+  observation, in execution order.
+- `thought` and `message` are optional strings and never affect execution.
+- `confidence` is an optional finite number in `[0, 100]` for a single-action response,
+  estimating the probability that the emitted action passes its single-step verifier.
+  `confidences` is an optional array of finite numbers in `[0, 100]` with exactly the same
+  length as `actions`, one scalar per action. Using `confidence` with `actions` or
+  `confidences` with `action` is invalid. Confidence is **advisory extension metadata**:
+  it is our protocol's own addition (other providers may omit it), must be validated when
+  present, and MUST NOT be used to bypass validation or safety checks.
+- `schema` and `coord_space` are optional echo fields. If present they MUST match the
+  negotiated model profile; mismatch is a protocol error.
+- A sequence is a **proposal, not permission**. The client validates every action in the
+  sequence; dispatch policy (re-observe after each action, or accept a verified prefix)
+  is defined by the client compatibility protocol. If any action in the sequence is
+  malformed, the whole response is rejected.
+
+Canonical type names and fields are exact. Legacy aliases (`left_click`, `hotkey`, etc.)
+are not canonical model output; the client compatibility protocol may accept them only
+under an explicitly negotiated legacy capability.
+
+## 3. Coordinate spaces (model output profiles)
+
+A model MUST declare exactly one coordinate space in its profile. The client converts it
+to canonical `norm1000` (`0..1000`) according to the companion protocol. The following
+spaces are defined:
+
+| `coord_space` | Model emits | Valid range | Canonicalization to `norm1000` (per axis) | Notes |
+|---|---|---|---|---|
+| `norm1000` | JSON integers | `0..1000` closed (1001 values) | `n = v` | Preferred canonical space; matches Qwen/TLive-style 0-1000 outputs. |
+| `unit_float` | JSON numbers (floats or ints) | `0.0..1.0` closed, finite | `n = round(v * 1000)` | Common VLM float/0-1 output. Reject NaN/inf and out-of-range by default. |
+| `pixel` | JSON numbers | `x ∈ [0, frame.width-1]`, `y ∈ [0, frame.height-1]`, finite | `n = round(v * 1000 / (extent - 1))` | Relative to the exact input image frame sent to the model, not the native desktop unless they are equal. Requires `frame: {width, height}` in the profile. |
+| `grid100` | JSON integers (cell index) | `0..99` per axis | `n = round((v + 0.5) * 1000 / 100)` | Coarse 100×100 cell classification; maps to cell center. Opt-in only; ~10-19 px quantisation at 1080p/1920px, unsuitable for precise UI targets. |
+
+`pixel` accepts finite integers or floats; canonical spaces (`norm1000`, `grid100`)
+accept integers only. Booleans are never numbers. `0..99` is not an alias for percent or
+norm1000: if a model emits 0..99 grid cells it declares `grid100`; if it emits 0..99 of
+something else it is non-conforming and must be wrapped by a model-specific adapter
+outside this protocol. `norm0_1000` is not a separate space in v1; its 0..1000 integer
+values are simply canonical `norm1000`.
+
+### 3.1 Frame contract
+
+- The frame is the exact image supplied to the model for this turn.
+- The frame must preserve the logical screen aspect ratio within 1% (vision.v1 uniform
+  scaling). No crop, rotation, or letterbox offsets are allowed unless the model profile
+  explicitly declares a pre-processing transform that the adapter undoes before emitting
+  canonical coordinates.
+- `pixel` coordinates are relative to the frame dimensions. `norm1000` and other
+  normalised spaces are resolution-independent; the client converts them to native screen
+  pixels only at execution time using the logical screen dimensions.
+
+### 3.2 Rounding
+
+Conversions use nearest-integer rounding with ties to even (Python `round`), matching the
+OpenSkydive reference implementation. Implementations must use the same formula for
+training-data conversion, evaluation, and serving so that endpoints round-trip exactly:
+
+- `pixel 0` ↔ `norm1000 0`; `pixel extent-1` ↔ `norm1000 1000`.
+- At width 1920, one norm1000 bin is `1919 / 1000 ≈ 1.92 px`; worst-case rounding error is
+  under one pixel.
+
+## 4. Output formats
+
+A profile declares `format` as one of `json`, `compact`, or `action_tokens`.
+
+### 4.1 `json` (default)
+
+One JSON object per response matching §2.3, with either `action` or `actions`.
+Additional top-level fields are reserved and ignored only if they start with `x_`; all
+other unknown fields are invalid. The action object itself accepts no unknown fields.
+`confidence` is valid only with `action`; `confidences` is valid only with `actions` and
+must have the same length as `actions`.
+
+### 4.2 `compact`
+
+Line-oriented text DSL. One action is one command line; an MTP/M action P sequence is
+multiple consecutive command lines in execution order (at most `max_actions`), plus one
+optional `think: ...` line at the start. Coordinates use the profile's declared
+`coord_space` (for example `norm1000` emits `click 322 634 Save`; `pixel` emits
+`click 412 456 Save`). Grammar:
+
+```text
+think: <optional free text>
+click X Y [label] [conf=NNN]
+double_click X Y [label] [conf=NNN]
+right_click X Y [label] [conf=NNN]
+move X Y [conf=NNN]
+drag X Y TO_X TO_Y [conf=NNN]
+scroll AMOUNT [X Y] [conf=NNN]
+type TEXT [conf=NNN]
+key KEYS [conf=NNN]
+wait MS [conf=NNN]
+open_app TEXT [conf=NNN]
+annotate SHAPE X Y TO_X TO_Y [TEXT] [conf=NNN]
+ask TEXT [conf=NNN]
+done [TEXT] [conf=NNN]
+noop [TEXT] [conf=NNN]
+```
+
+- Commands and canonical type names are lowercase; aliases are not allowed in canonical
+  output.
+- `type` text escapes `\` as `\\` and newline as `\n`; `ask`/`done`/`noop` are single-line.
+- `annotate` uses `-1` (or `none`) for absent `to_x`/`to_y`.
+- Optional trailing `conf=NN.N` carries the per-action confidence scalar in `0..100`
+  (our protocol's confidence extension). It is parsed only as the final whitespace token
+  matching `^conf=([0-9]+(\.[0-9]+)?)$`; it is not part of a label/text field.
+- A single-action response has one command line. A multi-action response has multiple
+  command lines; every line is one canonical action in the same coordinate space, and the
+  number of lines must not exceed the negotiated `max_actions`.
+
+### 4.3 `action_tokens`
+
+Fixed special-token vocabulary for VLA training and token-level MTP/MOPD scoring:
+
+- **Coordinate tokens (2,002):** `<|x_000|>` … `<|x_1000|>` and `<|y_000|>` …
+  `<|y_1000|>`. These encode the canonical `norm1000` space `0..1000` directly
+  (1001 bins per axis).
+- **Action tokens (14):** `<|act_open_app|>`, `<|act_click|>`, `<|act_double_click|>`,
+  `<|act_right_click|>`, `<|act_move|>`, `<|act_drag|>`, `<|act_scroll|>`,
+  `<|act_type|>`, `<|act_key|>`, `<|act_wait|>`, `<|act_annotate|>`, `<|act_ask|>`,
+  `<|act_done|>`, `<|act_noop|>`.
+- **Structural/placeholder tokens (9):** `<|field_sep|>`, `<|text_end|>`,
+  `<|empty|>`, `<|null|>`, `<|none|>`, `<|chunk_bos|>`, `<|act_sep|>`, `<|chunk_eos|>`,
+  `<|conf|>`.
+- **Fixed inventory:** 2,002 + 14 + 9 = **2,025 special tokens**. The coordinate range
+  is `0..1000` inclusive (1001 bins per axis), so there are 2,002 coordinate tokens.
+- **Single-action grammar:** action token first, then fields in the canonical order of
+  §2.1. Coordinate fields are single coordinate tokens. String payloads (`label`, `text`,
+  `keys`) are encoded with the model's normal tokenizer tokens; absent optional payloads
+  use `<|empty|>` / `<|none|>` as defined by the reference encoder.
+- **Multi-action (MTP / M action P) grammar:** a sequence is framed exactly as
+  `<|chunk_bos|> <action_1> <|act_sep|> <action_2> ... <|chunk_eos|>`, where each
+  `<action_i>` uses the single-action grammar (action token + fields). A single action may
+  be emitted without chunk framing. Chunks are flat (no nested chunks) and length must not
+  exceed the negotiated `max_actions`.
+- **Confidence extension:** for MTP/action-token models, confidence is primarily a scalar
+  read from a regression/classification head at the end of each action's hidden state
+  (one forward pass, no extra coordinate tokens), and is returned in the response
+  metadata as `confidence`/`confidences`. For standalone text serialization, the reserved
+  `<|conf|>` token may be followed by normal numeric tokens representing a value in
+  `0..100` and terminated by `<|text_end|>`; head-based models need not emit `<|conf|>`.
+  Confidence tokens never replace or alter action fields.
+
+The reference encoder is `openskydive/action_codec.py` in the OpenSkydive repository; it
+must be updated to include `open_app`, register placeholder/confidence tokens, and cover
+both single-action and chunk framing before claiming full 14-action token coverage.
+MTP/MOPD teacher-student scoring requires both sides to use the same tokenizer, same
+chunk framing, and same action boundary layout.
+
+## 5. Model profile declaration
+
+A compliant model service publishes a profile (out of band or in its capability
+handshake):
+
+```json
+{
+  "protocol": "openskydive.model_output.v1",
+  "format": "json",
+  "coord_space": "norm1000",
+  "frame": {"width": 1280, "height": 720},
+  "supported_action_types": [
+    "click", "double_click", "right_click", "move", "drag", "scroll",
+    "type", "key", "wait", "annotate", "open_app", "ask", "done", "noop"
+  ],
+  "confidence": true,
+  "max_actions": 1,
+  "strict": true
+}
+```
+
+Rules:
+
+- One profile has one `format` and one `coord_space`. A model that emits pixel
+  coordinates on some samples and normalised coordinates on others is **non-conforming**;
+  it cannot be represented by one profile and must be fixed at training/prompting time or
+  wrapped by a model-specific adapter that exposes a single deterministic space.
+- `frame` is required for `coord_space: "pixel"` and ignored for normalised spaces.
+- `supported_action_types` must be a non-empty subset of the 14 canonical types. A
+  response containing an undeclared type is invalid.
+- `max_actions` is an integer in `1..8`, default `1`. A model that declares `max_actions:
+  1` must emit the single-action envelope (`action`); a model that supports MTP / M
+  action P declares `max_actions >= 2` and may emit `actions`/`confidences` up to the
+  negotiated limit.
+- `confidence: true` declares that the model may emit `confidence` (single action) and/or
+  `confidences` (action sequence). Confidence is our optional extension; models that do
+  not emit it set `confidence: false` or omit it.
+- `strict` defaults to `true`: out-of-range values are errors. Optional clamping is a
+  client compatibility policy, not a model output right.
+- Profiles must not silently fall back to another coordinate space.
+
+## 6. Dataset alignment rules
+
+Canonical training/eval targets store coordinates in `norm1000` `0..1000`; raw pixel
+coordinates remain in source metadata for audit and pixel-space metrics. When converting
+corpora:
+
+1. Read the source pixel point relative to the stored `screen_size` (all current local
+   screenshot corpora store pixel coordinates matching image dimensions).
+2. Convert each axis with `round(px * 1000 / (extent - 1))`.
+3. For grounding corpora that only provide boxes, derive the click point as the box
+   center and keep `bbox` in an internal `xyxy` pixel format for metrics:
+   - GroundCUA raw: float pixel `xyxy`; click = rounded box center, label = element text.
+   - OSWorld-G: pixel bbox is `xywh`; polygon vertices are absolute pixels; convert bbox
+     to internal `xyxy` and emit click/point target.
+   - ScreenSpot-v2: pixel bbox is `xywh`; convert to `xyxy`; emit click point.
+4. Raw VideoCUA `action_log.json` uses pixel actions with `MOVE_TO`, `CLICK`,
+   `TYPING`, `PRESS`, `HOTKEY`, `MOUSE_DOWN`/`DRAG_TO`/`MOUSE_UP`, `SCROLL`,
+   `KEY_DOWN`/`KEY_UP`. Map to canonical actions as:
+   - `CLICK` with `numClicks == 1` → `click`; `numClicks == 2` → `double_click`;
+     `numClicks > 2` (and 0/None) → quarantine as ambiguous or collapse only with an
+     explicit rule and audit. Right-button clicks → `right_click`.
+   - `MOUSE_DOWN` + `DRAG_TO` + `MOUSE_UP` → `drag` (start = pointer position at down;
+     end = drag target).
+   - `TYPING` → `type`; `PRESS` / `HOTKEY` → `key` after canonical chord normalization;
+     `SCROLL` `scrollY` → signed `amount` (define sign once, positive = down);
+     `MOVE_TO` is hover telemetry and is ignored; `AFTER_LAST_ACTION` is ignored;
+     `KEY_DOWN`/`KEY_UP` are collapsed into `key` events.
+   - Frame size in raw logs is native (typically 1920×1018); derived VideoCUA v3 images
+     are uniformly resized (1280-wide) with matching `screen_size`, so pixel→norm1000 is
+     invariant to the resize.
+5. Existing `openskydive.action.v1` structured JSON is a **pixel** profile, not canonical
+   v2. It may be used as a legacy model profile (`format=json`, `coord_space=pixel`) and
+   must be regenerated to norm1000 for new canonical SFT/eval targets.
+6. Canonical action names only: `click`, `double_click`, `right_click`, `drag`, etc.
+   Do not use type aliases, and do not count `chunk` as an action type. OpenSkydive data
+   statistics must not count `chunk` as an action type. Existing 2-action chunk rows
+   (`target_kind: "chunk"`, 5,180 rows in `v6_real`) map to the canonical multi-action
+   envelope `actions: [a1, a2]` (and optional `confidences: [c1, c2]`); single-action
+   rows map to `action: {...}`. For models with `max_actions: 1`, split chunk rows into
+   two sequential single-action samples.
+7. Reject or quarantine rows whose coordinates exceed the stored frame:
+   - Existing audit found 7 such rows in `v6_real/train.jsonl` and 4 in
+     `desktop_game_v2/eval.jsonl` (2048 "Start game" clicks with y ≈ 900–1101 on
+     900/1080-tall screens). Do not silently clamp training labels; fix the source or
+     drop the row with an audit record.
+8. Key chords in collected data include 86 invalid/alias strings (e.g. `down+arrow`,
+   `ctrl+"+"`, `crtl+shift+l`). Convert with an explicit alias map to canonical chords;
+   drop unresolved keys rather than training malformed key syntax.
+
+## 7. Versioning and change policy
+
+- `openskydive.model_output.v1` is fixed. Any change to coordinate ranges, conversion
+  formulas, canonical action names, field requirements, or token vocabulary requires a new
+  protocol version identifier and a negotiation update in both protocols.
+- Additive optional envelope fields may be introduced in a minor revision and must be
+  ignored by older clients unless required for safety.
+- A model profile may advertise a subset of action types; adding new action types to the
+  canonical set requires a protocol version bump and client capability update.

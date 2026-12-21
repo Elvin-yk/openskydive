@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/wr-web/openskydive/main/docs/protocols/schemas/client-capabilities-v1.schema.json",
+  "title": "OpenSkydive Client Compatibility Capabilities v1",
+  "type": "object",
+  "required": [
+    "protocol",
+    "accepted_formats",
+    "accepted_coord_spaces",
+    "supported_action_types"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {"const": "openskydive.client_compat.v1"},
+    "accepted_formats": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"enum": ["json", "compact", "action_tokens"]}
+    },
+    "accepted_coord_spaces": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": ["norm1000", "unit_float", "pixel", "grid100"]
+      }
+    },
+    "supported_action_types": {
+      "type": "array",
+      "minItems": 14,
+      "maxItems": 14,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "open_app", "click", "double_click", "right_click", "move",
+          "drag", "scroll", "type", "key", "wait", "annotate",
+          "ask", "done", "noop"
+        ]
+      }
+    },
+    "allow_grid100": {"type": "boolean", "default": false},
+    "allow_legacy_aliases": {"type": "boolean", "default": false},
+    "clamp_policy": {"enum": ["reject", "clamp"], "default": "reject"},
+    "max_actions": {"type": "integer", "minimum": 1, "maximum": 8, "default": 1},
+    "accept_confidence": {"type": "boolean", "default": true},
+    "closed_loop_reobserve": {"type": "boolean", "default": true},
+    "max_frame_width": {"type": "integer", "minimum": 2, "maximum": 16384},
+    "max_frame_height": {"type": "integer", "minimum": 2, "maximum": 16384}
+  }
+}
