@@ -33,14 +33,15 @@ The model service (or adapter configuration) supplies:
   "frame": {"width": 1280, "height": 720},
   "supported_action_types": ["click", "double_click", "right_click", "type", "key", "done"],
   "confidence": true,
-  "max_actions": 4,
+  "max_actions": 3,
   "strict": true
 }
 ```
 
 Required fields: `protocol`, `format`, `coord_space`, `supported_action_types`.
-`frame` is required when `coord_space` is `pixel`. `max_actions` is `1..8` (default `1`;
-`max_actions >= 2` declares MTP / M action P multi-action sequence support).
+`frame` is required when `coord_space` is `pixel`. `max_actions` is `1..8`, default
+**3**; `max_actions >= 3` is required for first-party OpenSkydive MTP / M action P
+3-action sequence support, while `1..2` are third-party/legacy compatibility values.
 `confidence: true` declares optional confidence metadata support. Supported formats are `json`,
 `compact`, and `action_tokens`. Supported coordinate spaces are defined in
 [Model Output Protocol §3](model-output-v1.md#3-coordinate-spaces-model-output-profiles):
@@ -62,7 +63,7 @@ The client advertises:
   "allow_grid100": false,
   "allow_legacy_aliases": false,
   "clamp_policy": "reject",
-  "max_actions": 1,
+  "max_actions": 3,
   "accept_confidence": true,
   "closed_loop_reobserve": true,
   "max_frame_width": 4096,
@@ -75,12 +76,12 @@ The client advertises:
   be supported by standard clients.
 - `grid100` is MUST-reject by default; clients accept it only with `allow_grid100: true`
   and must surface the precision warning.
-- `max_actions` is `1..8` (default `1` in the generic wire protocol). The client accepts
-  a multi-action response only when both the negotiated model profile and client
-  capability declare `max_actions >= len(actions)`. **The OpenSkydive client and every
-  first-party OpenSkydive model MUST support MTP, MUST negotiate `max_actions >= 3`, and
-  MUST train/evaluate a 3-action prediction window; `max_actions < 3` is legacy or
-  third-party compatibility only.**
+- `max_actions` is `1..8`, with default **3**. The client accepts a multi-action response
+  only when both the negotiated model profile and client capability declare
+  `max_actions >= len(actions)`. **The OpenSkydive client and every first-party
+  OpenSkydive model MUST support MTP, MUST declare/negotiate `max_actions >= 3` (default
+  3), and MUST train/evaluate a 3-action prediction window; `max_actions < 3` is legacy
+  or third-party compatibility only.**
 - `accept_confidence` defaults to `true`; confidence is validated and passed through as
   advisory metadata. A client that does not consume it still validates types/ranges and
   ignores its value.
@@ -106,7 +107,8 @@ The client advertises:
    the client validates every emitted action against both the model declaration and the
    client-supported set.
 5. Negotiate `max_actions = min(model.max_actions, client.max_actions)` (both default
-   `1`; range `1..8`). MTP / M action P sequences are accepted only up to this number.
+   `3`; protocol range `1..8`; first-party OpenSkydive profiles default/require `3`).
+   MTP / M action P sequences are accepted only up to this negotiated number.
    Negotiate `accept_confidence` as the conjunction of model `confidence: true` and client
    `accept_confidence: true`; if false, any confidence field is rejected as malformed.
 6. Record the negotiated profile (protocol version, format, coord_space, frame,
@@ -280,7 +282,7 @@ MTP / M action P and confidence vectors:
 
 | Input | Result |
 |---|---|
-| `{"actions":[{"type":"click","x":500,"y":500},{"type":"key","keys":"enter"}],"confidences":[86.0,71.5]}` with `max_actions>=2`, `coord_space=norm1000` | Two canonical actions preserved; confidence `[86.0,71.5]` passed through advisory. |
+| `{"actions":[{"type":"click","x":500,"y":500},{"type":"key","keys":"enter"}],"confidences":[86.0,71.5]}` with `max_actions>=3`, `coord_space=norm1000` | Two canonical actions preserved; confidence `[86.0,71.5]` passed through advisory. |
 | `{"action":{...},"actions":[{...}]}` | reject `malformed_output` (exactly one form allowed). |
 | `{"actions":[...3 actions...]}` with `max_actions=3` | canonical sequence accepted; first-party target window. |
 | `{"actions":[...4 actions...]}` with `max_actions=3` | reject `too_many_actions`. |

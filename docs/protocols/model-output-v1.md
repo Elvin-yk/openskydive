@@ -83,7 +83,7 @@ Multi-action (MTP / M action P) form:
 - Exactly one of `action` (single action) or `actions` (non-empty ordered sequence) is
   required. Supplying both or neither is malformed.
 - `actions` has length `1..max_actions`. `max_actions` is declared in the model profile
-  (default `1`; supported range `1..8`). The client and model negotiate the effective
+  (default **3**; protocol range `1..8`). The client and model negotiate the effective
   maximum. Two-action chunks are the recommended first MTP setting; larger values require
   an explicit capability.
 - Every action in `actions` uses the same canonical action schema, coordinate space,
@@ -257,7 +257,7 @@ handshake):
     "type", "key", "wait", "annotate", "open_app", "ask", "done", "noop"
   ],
   "confidence": true,
-  "max_actions": 1,
+  "max_actions": 3,
   "strict": true
 }
 ```
@@ -271,12 +271,13 @@ Rules:
 - `frame` is required for `coord_space: "pixel"` and ignored for normalised spaces.
 - `supported_action_types` must be a non-empty subset of the 14 canonical types. A
   response containing an undeclared type is invalid.
-- `max_actions` is an integer in `1..8`, default `1`. **For first-party OpenSkydive
-  models, MTP / M action P is mandatory with a 3-action prediction window: the profile
-  MUST declare `max_actions >= 3`, training MUST use 3-action chunk targets/losses, and
-  evaluation MUST report 3-action chunk metrics. A profile with `max_actions < 3` is a
-  compatibility profile for third-party single-action models only and is not an
-  acceptable OpenSkydive first-party release.** Models with `max_actions >= 3` may emit
+- `max_actions` is an integer in `1..8`, default **3**. **For first-party OpenSkydive
+  models, MTP / M action P is mandatory with a 3-action prediction window: the default
+  and required profile value is `max_actions = 3` (`>= 3` for future larger windows),
+  training MUST use 3-action chunk targets/losses, and evaluation MUST report 3-action
+  chunk metrics. A profile with `max_actions < 3` is a compatibility profile for
+  third-party legacy models only and is not an acceptable OpenSkydive first-party
+  release.** Models with `max_actions >= 3` may emit
   `actions`/`confidences` up to the negotiated limit; sequences of 1-2 actions are
   permitted when the remaining task is shorter or terminal.
 - `confidence: true` declares that the model may emit `confidence` (single action) and/or
@@ -324,8 +325,10 @@ corpora:
    statistics must not count `chunk` as an action type. Existing 2-action chunk rows
    (`target_kind: "chunk"`, 5,180 rows in `v6_real`) map to the canonical multi-action
    envelope `actions: [a1, a2]` (and optional `confidences: [c1, c2]`); single-action
-   rows map to `action: {...}`. For models with `max_actions: 1`, split chunk rows into
-   two sequential single-action samples.
+   rows map to `action: {...}`. First-party 3-action MTP models extend deterministic
+   2-action chunks with the next action from the same trajectory when valid, or retain
+   short terminal chunks of 1–2 actions; only legacy profiles with `max_actions < 3`
+   split chunk rows into sequential single-action samples.
 7. Reject or quarantine rows whose coordinates exceed the stored frame:
    - Existing audit found 7 such rows in `v6_real/train.jsonl` and 4 in
      `desktop_game_v2/eval.jsonl` (2048 "Start game" clicks with y ≈ 900–1101 on

@@ -27,10 +27,10 @@ computer-use agents. The protocol is split into two parts:
   `key`, `wait`, `annotate`, `ask`, `done`, `noop`.
 - **MTP / M action P is mandatory for first-party OpenSkydive models, with a 3-action
   prediction window.** Model responses are either `action` (single) or `actions`
-  (ordered MTP / M action P sequence; protocol range `1..max_actions`, up to 8).
-  First-party OpenSkydive policy profiles MUST declare `max_actions >= 3`, train with
-  3-action chunk losses, and emit/report 3-action sequences; `max_actions: 1` is only a
-  compatibility profile for third-party single-action models. Sequences shorter than 3
+  (ordered MTP / M action P sequence; `max_actions` protocol range `1..8`, default **3**).
+  First-party OpenSkydive policy profiles MUST declare `max_actions >= 3`, default `3`,
+  train with 3-action chunk losses, and emit/report 3-action sequences; `max_actions`
+  below 3 is only a compatibility profile for third-party legacy models. Sequences shorter than 3
   actions are allowed for terminal/short tasks. Multi-action sequences use chunk
   framing in the token format and are a **proposal, not permission**: clients validate
   every action and re-observe between actions by default.

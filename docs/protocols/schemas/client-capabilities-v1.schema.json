@@ -42,7 +42,7 @@
     "allow_grid100": {"type": "boolean", "default": false},
     "allow_legacy_aliases": {"type": "boolean", "default": false},
     "clamp_policy": {"enum": ["reject", "clamp"], "default": "reject"},
-    "max_actions": {"type": "integer", "minimum": 1, "maximum": 8, "default": 1},
+    "max_actions": {"type": "integer", "minimum": 1, "maximum": 8, "default": 3, "description": "Default 3; first-party OpenSkydive models require >= 3; 1-2 are third-party/legacy compatibility only."},
     "accept_confidence": {"type": "boolean", "default": true},
     "closed_loop_reobserve": {"type": "boolean", "default": true},
     "max_frame_width": {"type": "integer", "minimum": 2, "maximum": 16384},
