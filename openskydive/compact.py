@@ -158,15 +158,20 @@ def encode_plan_compact(target: dict[str, Any], *, include_thought: bool = False
         thought = _one_line(target.get("thought"))
         if thought:
             lines.append(f"think: {thought}")
-    confidences = target.get("confidences")
-    if confidences is not None and (not isinstance(confidences, list) or len(confidences) != len(target.get("actions") or [])):
-        raise ActionError("confidences must be a list matching actions")
+    if "confidences" in target and target["confidences"] is not None:
+        raise ActionError("per-action confidences are not supported; use one response-level confidence")
+    confidence = target.get("confidence")
     if isinstance(target.get("actions"), list):
-        for idx, action in enumerate(target["actions"]):
-            conf = confidences[idx] if confidences is not None else None
-            lines.append(encode_action_compact(action, confidence=conf))
+        if not target["actions"]:
+            raise ActionError("target actions list is empty")
+        lines.extend(encode_action_compact(action) for action in target["actions"])
+        if confidence is not None:
+            lines[-1] += f" conf={_format_confidence(confidence)}"
     elif isinstance(target.get("action"), dict):
-        lines.append(encode_action_compact(target["action"], confidence=target.get("confidence")))
+        line = encode_action_compact(target["action"])
+        if confidence is not None:
+            line += f" conf={_format_confidence(confidence)}"
+        lines.append(line)
     else:
         raise ActionError("target has neither action nor actions")
     return "\n".join(lines)
@@ -342,11 +347,12 @@ def _parse_line(line: str, width: int | None, height: int | None) -> Action | No
 
 
 def parse_compact_plans(text: str, width: int | None = 1280, height: int | None = 800) -> list[ParsedPlan]:
-    """Parse compact output into ParsedPlan entries, preserving advisory confidences."""
+    """Parse compact output; one optional response-level confidence may trail the final line."""
     if not isinstance(text, str) or not text.strip():
         raise ActionError("empty compact output")
     plans: list[ParsedPlan] = []
     errors: list[str] = []
+    response_confidence: float | None = None
     stripped = text.strip()
     if stripped.startswith("```"):
         stripped = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", stripped)
@@ -358,8 +364,14 @@ def parse_compact_plans(text: str, width: int | None = 1280, height: int | None 
             if _COMMAND_ALIASES.get(head) in {"click", "double_click", "right_click", "move", "scroll", "key", "wait", "drag"}:
                 candidate_lines = [p for p in line.split(";") if p.strip()]
         for part in candidate_lines:
+            # Confidence validation is response-level and must not be swallowed as a
+            # local line parse error.
+            raw, confidence = _split_confidence(part)
+            if confidence is not None:
+                if response_confidence is not None:
+                    raise ActionError("only one response-level confidence is allowed per inference")
+                response_confidence = confidence
             try:
-                raw, confidence = _split_confidence(part)
                 action = _parse_command_line(raw, width, height)
             except ActionError as exc:
                 errors.append(str(exc))
@@ -368,10 +380,12 @@ def parse_compact_plans(text: str, width: int | None = 1280, height: int | None 
                 errors.append(f"{type(exc).__name__}: {exc}")
                 continue
             if action is not None:
-                plans.append(ParsedPlan(action=action, confidence=confidence))
+                plans.append(ParsedPlan(action=action))
     if not plans:
         detail = "; ".join(errors[:3]) if errors else "no command found"
         raise ActionError(f"could not parse compact action: {detail}")
+    if response_confidence is not None:
+        plans[0].confidence = response_confidence
     return plans
 
 

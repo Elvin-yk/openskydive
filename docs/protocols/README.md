@@ -34,10 +34,12 @@ computer-use agents. The protocol is split into two parts:
   actions are allowed for terminal/short tasks. Multi-action sequences use chunk
   framing in the token format and are a **proposal, not permission**: clients validate
   every action and re-observe between actions by default.
-- Confidence extension (our own optional metadata; other providers may omit):
-  `confidence` (single action) or `confidences` (one 0..100 scalar per action in a
-  sequence). It is advisory only; token models may read it from a scalar head at each
-  action boundary or serialize with the reserved `<|conf|>` token.
+- Confidence extension (our protocol's own optional metadata; other providers may omit):
+  **one scalar `confidence` in `0..100` per model inference/response** — not per action
+  or per token. It represents the probability that the whole emitted `action`/`actions`
+  response passes verification. Token models read one scalar from a head at the end of
+  the response/chunk (after the last action), or serialize one `<|conf|>` token at the
+  end; there is no per-action `confidences` array.
 - Model output is untrusted: safety checks, permissions, and execution scaling happen
   only after client-side canonicalization.
 

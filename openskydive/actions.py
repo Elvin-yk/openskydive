@@ -472,37 +472,32 @@ def parse_plans(text: str, width: int | None = None, height: int | None = None) 
     Supports the single-action form ``{"action": {...}}`` as well as the
     MTP / M action P sequence form ``{"actions": [{...}, {...}]}``, where all
     actions share the object's ``thought``/``message`` and are executed in order
-    by the agent engine. Optional advisory ``confidence`` (single action) or
-    ``confidences`` (one 0..100 scalar per action) are validated and attached.
+    by the agent engine. An optional advisory response-level ``confidence`` (one
+    scalar in 0..100 for the whole inference/response) is validated and attached to
+    the first returned plan; per-action ``confidences`` arrays are rejected.
     """
     data = _extract_json_object(text)
+    if "confidences" in data and data["confidences"] is not None:
+        raise ActionError("per-action 'confidences' is not supported; use one response-level 'confidence'")
     if data.get("actions") is not None:
         raw_actions = data.get("actions")
         if not isinstance(raw_actions, list) or not raw_actions:
             raise ActionError("'actions' must be a non-empty list")
-        if "confidence" in data and data["confidence"] is not None:
-            raise ActionError("use 'confidences' with 'actions' (confidence is for single action)")
-        raw_confs = data.get("confidences")
-        confidences: list[float | None]
-        if raw_confs is None:
-            confidences = [None] * len(raw_actions)
-        elif not isinstance(raw_confs, list) or len(raw_confs) != len(raw_actions):
-            raise ActionError("'confidences' must be a list matching 'actions' length")
-        else:
-            confidences = [_confidence_value(v) for v in raw_confs]
+        response_confidence = _confidence_value(data["confidence"]) if data.get("confidence") is not None else None
         thought = str(data.get("thought") or data.get("reasoning") or "").strip()
         message = str(data.get("message") or data.get("say") or "").strip()
         plans: list[ParsedPlan] = []
-        for item, confidence in zip(raw_actions, confidences):
+        for item in raw_actions:
             if not isinstance(item, dict):
                 raise ActionError("every entry in 'actions' must be an action object")
             plans.append(ParsedPlan(
                 action=normalize_action(item, width=width, height=height),
                 thought=thought,
                 message=message,
-                confidence=confidence,
             ))
+        # One scalar confidence describes the whole response/inference; store it on the
+        # first plan for backward-compatible ParsedPlan consumers.
+        if response_confidence is not None:
+            plans[0].confidence = response_confidence
         return plans
-    if "confidences" in data and data["confidences"] is not None:
-        raise ActionError("use 'confidence' with a single action; confidences requires actions")
     return [_plan_from_data(data, width, height)]

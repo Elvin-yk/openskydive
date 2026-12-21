@@ -147,12 +147,13 @@ For every model response:
 1. Parse using the negotiated `format`; reject malformed output (`malformed_output`).
 2. Validate the envelope: optional `thought` and `message` (strings); exactly one of
    `action` (single) or `actions` (non-empty ordered array, length `1..max_actions`).
-   Supplying both/neither, too many actions, or `confidence` with `actions`/`confidences`
-   with `action` is `malformed_output` / `too_many_actions` / `invalid_confidence`.
-   Optional `schema`/`coord_space` echoes must match the negotiated profile.
-3. Validate `confidence` (single action) or `confidences` (sequence; length exactly equals
-   `actions`) when negotiated: finite numbers `0..100`. Confidence is advisory; it never
-   bypasses validation or safety checks.
+   Supplying both/neither, too many actions, or a `confidences` array is
+   `malformed_output` / `too_many_actions` / `invalid_confidence`. Optional
+   `schema`/`coord_space` echoes must match the negotiated profile.
+3. Validate `confidence` when negotiated: one optional response-level finite number in
+   `0..100`, valid with either `action` or `actions` and representing the whole
+   response/chunk. Per-action/per-token confidence arrays (`confidences`) are invalid.
+   Confidence is advisory; it never bypasses validation or safety checks.
 4. For every action in the response, validate its `type` against the negotiated and
    client-supported set (`unsupported_action`), validate every coordinate against the
    profile's numeric type and range, and convert to canonical `norm1000` using §4.2.
@@ -165,8 +166,8 @@ For every model response:
 6. Validate the complete response before dispatch. If any action in a sequence is
    invalid, reject the entire response and execute nothing. Emit canonical
    `openskydive.actions.v2` action(s) (norm1000 integers `0..1000`) plus canonicalisation
-   metadata. Only canonical actions may enter safety checks and execution; per-action
-   confidence values are passed through as advisory metadata.
+   metadata. Only canonical actions may enter safety checks and execution; the single
+   response-level confidence scalar is passed through as advisory metadata.
 7. Execution policy for sequences: with `closed_loop_reobserve: true` (default), the
    client dispatches at most the next validated action, obtains a fresh observation, and
    revalidates the next predicted action against it; if the observation changes
@@ -222,11 +223,11 @@ Rules:
   `allow_legacy_aliases` is enabled; canonical output is always the canonical chord.
 - **annotate:** validate shape-specific required fields and coordinate conversion;
   `ttl_ms` in `[500, 60000]`.
-- **confidence:** optional finite number `[0, 100]` for a single action (`confidence`) or
-  an array of the same length as `actions` (`confidences`, one scalar per action). It is
-  passed through as advisory metadata; non-finite, out-of-range, wrong-type, or
-  length-mismatched values fail `invalid_confidence` / `malformed_output`. It never
-  blocks or authorises execution on its own.
+- **confidence:** optional single finite number `[0, 100]` per model response/inference,
+  valid with either `action` or `actions`, representing the confidence for the whole
+  emitted sequence/chunk. It is passed through as advisory metadata; non-finite,
+  out-of-range, wrong-type values, or a `confidences` array fail `invalid_confidence`.
+  It never blocks or authorises execution on its own.
 
 ### 4.4 Legacy aliases and profiles
 
@@ -253,7 +254,7 @@ actions, combined canonical+unvalidated fields, and best-effort guesses are forb
 | `frame_mismatch` | Pixel-space response has missing/stale/wrong frame dimensions. |
 | `malformed_output` | Format parse failure, both/neither `action`/`actions`, unsupported envelope field, malformed sequence, or length mismatch. |
 | `too_many_actions` | `actions` length exceeds negotiated `max_actions` or `8` absolute limit. |
-| `invalid_confidence` | Confidence/confidences missing when required, wrong type, non-finite, out of `[0,100]`, or length mismatch. |
+| `invalid_confidence` | Confidence missing when required, wrong type, non-finite, out of `[0,100]`, or a per-action `confidences` array is supplied. |
 | `unsupported_action` | Action type not declared/unsupported. |
 | `invalid_action` | Missing/invalid field, bad key chord, invalid scroll/wait/annotate values. |
 | `coordinate_out_of_range` | Coordinate lies outside the declared space/frame or is non-finite/non-integer. |
@@ -282,11 +283,11 @@ MTP / M action P and confidence vectors:
 
 | Input | Result |
 |---|---|
-| `{"actions":[{"type":"click","x":500,"y":500},{"type":"key","keys":"enter"}],"confidences":[86.0,71.5]}` with `max_actions>=3`, `coord_space=norm1000` | Two canonical actions preserved; confidence `[86.0,71.5]` passed through advisory. |
+| `{"actions":[{"type":"click","x":500,"y":500},{"type":"key","keys":"enter"}],"confidence":82.4}` with `max_actions>=3`, `coord_space=norm1000` | Two canonical actions preserved; single response-level confidence `82.4` passed through advisory. |
 | `{"action":{...},"actions":[{...}]}` | reject `malformed_output` (exactly one form allowed). |
 | `{"actions":[...3 actions...]}` with `max_actions=3` | canonical sequence accepted; first-party target window. |
 | `{"actions":[...4 actions...]}` with `max_actions=3` | reject `too_many_actions`. |
-| `{"confidences":[80]}` with 2 actions | reject `invalid_confidence` (length mismatch). |
+| `{"actions":[{...},{...}],"confidences":[86.0,71.5]}` | reject `invalid_confidence` (per-action array not allowed). |
 | `{"confidence":101,"action":{...}}` | reject `invalid_confidence` (outside `0..100`). |
 
 Reference conversion helpers in OpenSkydive:

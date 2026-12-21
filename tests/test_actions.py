@@ -99,13 +99,17 @@ def test_parse_plans_confidence_extension():
     single = parse_plan('{"confidence":87.5,"action":{"type":"click","x":1,"y":2,"label":"A"}}')
     assert single.confidence == 87.5
     plans = parse_plans(
-        '{"actions":[{"type":"click","x":1,"y":2,"label":"A"},{"type":"key","keys":"enter"}],'
-        '"confidences":[80,65.5]}'
+        '{"actions":[{"type":"click","x":1,"y":2,"label":"A"},{"type":"key","keys":"enter"},'
+        '{"type":"done","text":"ok"}],"confidence":82.5}'
     )
-    assert [p.confidence for p in plans] == [80.0, 65.5]
+    # One scalar per inference/response, stored on the first plan only.
+    assert plans[0].confidence == 82.5
+    assert [p.confidence for p in plans[1:]] == [None, None]
     with pytest.raises(ActionError):
         parse_plans('{"action":{"type":"done"},"confidence":101}')
     with pytest.raises(ActionError):
-        parse_plans('{"actions":[{"type":"done"}],"confidences":[80,90]}')
+        parse_plans(
+            '{"actions":[{"type":"done"},{"type":"done"}],"confidences":[80,90]}'
+        )
     with pytest.raises(ActionError):
-        parse_plans('{"actions":[{"type":"done"}],"confidence":80}')
+        parse_plans('{"actions":[{"type":"done"}],"confidence":-1}')

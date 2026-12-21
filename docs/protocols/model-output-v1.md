@@ -66,7 +66,7 @@ A model response describes either **one action** or an ordered **action sequence
 }
 ```
 
-Multi-action (MTP / M action P) form:
+Multi-action (MTP / M action P, 3-action window) form:
 
 ```json
 {
@@ -74,9 +74,10 @@ Multi-action (MTP / M action P) form:
   "thought": "Optional short reasoning.",
   "actions": [
     {"type": "click", "x": 1259, "y": 45, "label": "Profile"},
-    {"type": "click", "x": 1125, "y": 414, "label": "Dark"}
+    {"type": "click", "x": 1125, "y": 414, "label": "Dark"},
+    {"type": "key", "keys": "enter"}
   ],
-  "confidences": [86.0, 71.5]
+  "confidence": 82.4
 }
 ```
 
@@ -84,19 +85,20 @@ Multi-action (MTP / M action P) form:
   required. Supplying both or neither is malformed.
 - `actions` has length `1..max_actions`. `max_actions` is declared in the model profile
   (default **3**; protocol range `1..8`). The client and model negotiate the effective
-  maximum. Two-action chunks are the recommended first MTP setting; larger values require
-  an explicit capability.
+  maximum. The first-party OpenSkydive default and required window is 3 actions;
+  sequences shorter than 3 are allowed only for terminal/short tasks.
 - Every action in `actions` uses the same canonical action schema, coordinate space,
   frame, and rules as a single action. Sequences are consecutive proposals from the same
   observation, in execution order.
 - `thought` and `message` are optional strings and never affect execution.
-- `confidence` is an optional finite number in `[0, 100]` for a single-action response,
-  estimating the probability that the emitted action passes its single-step verifier.
-  `confidences` is an optional array of finite numbers in `[0, 100]` with exactly the same
-  length as `actions`, one scalar per action. Using `confidence` with `actions` or
-  `confidences` with `action` is invalid. Confidence is **advisory extension metadata**:
-  it is our protocol's own addition (other providers may omit it), must be validated when
-  present, and MUST NOT be used to bypass validation or safety checks.
+- `confidence` is an optional finite number in `[0, 100]` **with exactly one scalar per
+  model inference/response**, for either `action` or `actions`. It estimates the
+  probability that the complete emitted response (the single action or the whole action
+  sequence/chunk) passes verification. There is **no per-action/per-token confidence
+  array**; `confidences` is not part of v1 and is invalid. Confidence is **advisory
+  extension metadata**: it is our protocol's own addition (other providers may omit it),
+  must be validated when present, and MUST NOT be used to bypass validation or safety
+  checks.
 - `schema` and `coord_space` are optional echo fields. If present they MUST match the
   negotiated model profile; mismatch is a protocol error.
 - A sequence is a **proposal, not permission**. The client validates every action in the
@@ -158,8 +160,8 @@ A profile declares `format` as one of `json`, `compact`, or `action_tokens`.
 One JSON object per response matching §2.3, with either `action` or `actions`.
 Additional top-level fields are reserved and ignored only if they start with `x_`; all
 other unknown fields are invalid. The action object itself accepts no unknown fields.
-`confidence` is valid only with `action`; `confidences` is valid only with `actions` and
-must have the same length as `actions`.
+`confidence` is a single optional response-level scalar valid with either `action` or
+`actions`; `confidences` arrays are not allowed.
 
 ### 4.2 `compact`
 
@@ -171,29 +173,32 @@ optional `think: ...` line at the start. Coordinates use the profile's declared
 
 ```text
 think: <optional free text>
-click X Y [label] [conf=NNN]
-double_click X Y [label] [conf=NNN]
-right_click X Y [label] [conf=NNN]
-move X Y [conf=NNN]
-drag X Y TO_X TO_Y [conf=NNN]
-scroll AMOUNT [X Y] [conf=NNN]
-type TEXT [conf=NNN]
-key KEYS [conf=NNN]
-wait MS [conf=NNN]
-open_app TEXT [conf=NNN]
-annotate SHAPE X Y TO_X TO_Y [TEXT] [conf=NNN]
-ask TEXT [conf=NNN]
-done [TEXT] [conf=NNN]
-noop [TEXT] [conf=NNN]
+click X Y [label]
+double_click X Y [label]
+right_click X Y [label]
+move X Y
+drag X Y TO_X TO_Y
+scroll AMOUNT [X Y]
+type TEXT
+key KEYS
+wait MS
+open_app TEXT
+annotate SHAPE X Y TO_X TO_Y [TEXT]
+ask TEXT
+done [TEXT]
+noop [TEXT]
 ```
 
 - Commands and canonical type names are lowercase; aliases are not allowed in canonical
   output.
 - `type` text escapes `\` as `\\` and newline as `\n`; `ask`/`done`/`noop` are single-line.
 - `annotate` uses `-1` (or `none`) for absent `to_x`/`to_y`.
-- Optional trailing `conf=NN.N` carries the per-action confidence scalar in `0..100`
-  (our protocol's confidence extension). It is parsed only as the final whitespace token
-  matching `^conf=([0-9]+(\.[0-9]+)?)$`; it is not part of a label/text field.
+- A response carries **at most one** response-level confidence scalar, written as a
+  trailing `conf=NN.N` token on the final command line (for a multi-line sequence, only the
+  last line may carry it). It is in `0..100` and represents the confidence for the whole
+  inference/response, not each action. Multiple `conf=` suffixes are invalid. It is
+  parsed only as a final whitespace token matching `^conf=([0-9]+(\.[0-9]+)?)$`; it is not
+  part of a label/text field.
 - A single-action response has one command line. A multi-action response has multiple
   command lines; every line is one canonical action in the same coordinate space, and the
   number of lines must not exceed the negotiated `max_actions`.
@@ -227,13 +232,15 @@ Fixed special-token vocabulary for VLA training and token-level MTP/MOPD scoring
   a single-action or shorter response is allowed as a terminal/short-task case, but MTP
   capability with 3-action training/eval is mandatory. Chunks are flat (no nested
   chunks) and length must not exceed the negotiated `max_actions`.
-- **Confidence extension:** for MTP/action-token models, confidence is primarily a scalar
-  read from a regression/classification head at the end of each action's hidden state
-  (one forward pass, no extra coordinate tokens), and is returned in the response
-  metadata as `confidence`/`confidences`. For standalone text serialization, the reserved
-  `<|conf|>` token may be followed by normal numeric tokens representing a value in
-  `0..100` and terminated by `<|text_end|>`; head-based models need not emit `<|conf|>`.
-  Confidence tokens never replace or alter action fields.
+- **Confidence extension:** confidence is **one scalar per inference/response**, not one
+  per action or token. For MTP/action-token models it is primarily read from a single
+  regression/classification head at the end of the full response/chunk hidden state
+  (after the last action in the sequence; one forward pass, no extra coordinate tokens)
+  and returned in response metadata as `confidence`. For standalone text serialization,
+  the reserved `<|conf|>` token appears once at the very end of the response, followed by
+  normal numeric tokens representing a value in `0..100` and terminated by `<|text_end|>`;
+  head-based models need not emit `<|conf|>`. Confidence tokens never replace or alter
+  action fields.
 
 The reference encoder is `openskydive/action_codec.py` in the OpenSkydive repository; it
 must be updated to include `open_app`, register placeholder/confidence tokens, and cover
@@ -278,11 +285,11 @@ Rules:
   chunk metrics. A profile with `max_actions < 3` is a compatibility profile for
   third-party legacy models only and is not an acceptable OpenSkydive first-party
   release.** Models with `max_actions >= 3` may emit
-  `actions`/`confidences` up to the negotiated limit; sequences of 1-2 actions are
-  permitted when the remaining task is shorter or terminal.
-- `confidence: true` declares that the model may emit `confidence` (single action) and/or
-  `confidences` (action sequence). Confidence is our optional extension; models that do
-  not emit it set `confidence: false` or omit it.
+  `actions` up to the negotiated limit; sequences of 1-2 actions are permitted when the
+  remaining task is shorter or terminal.
+- `confidence: true` declares that the model may emit the single response-level
+  `confidence` scalar (with either `action` or `actions`). Confidence is our optional
+  extension; models that do not emit it set `confidence: false` or omit it.
 - `strict` defaults to `true`: out-of-range values are errors. Optional clamping is a
   client compatibility policy, not a model output right.
 - Profiles must not silently fall back to another coordinate space.
@@ -324,8 +331,8 @@ corpora:
    Do not use type aliases, and do not count `chunk` as an action type. OpenSkydive data
    statistics must not count `chunk` as an action type. Existing 2-action chunk rows
    (`target_kind: "chunk"`, 5,180 rows in `v6_real`) map to the canonical multi-action
-   envelope `actions: [a1, a2]` (and optional `confidences: [c1, c2]`); single-action
-   rows map to `action: {...}`. First-party 3-action MTP models extend deterministic
+   envelope `actions: [a1, a2]` with at most one optional response-level `confidence`
+   scalar; single-action rows map to `action: {...}` with optional `confidence`. First-party 3-action MTP models extend deterministic
    2-action chunks with the next action from the same trajectory when valid, or retain
    short terminal chunks of 1–2 actions; only legacy profiles with `max_actions < 3`
    split chunk rows into sequential single-action samples.

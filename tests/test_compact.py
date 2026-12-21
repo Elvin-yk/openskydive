@@ -43,15 +43,29 @@ def test_compact_open_app_and_confidence_suffix():
 
     line = encode_action_compact({"type": "open_app", "text": "Google Chrome"}, confidence=87.25)
     assert line == "open_app Google Chrome conf=87.2"
-    plans = parse_compact_plans(
-        "click 76 124 Notes conf=91.5\nopen_app Google Chrome conf=80\nkey enter conf=100", 1280, 800
-    )
+    encoded = encode_plan_compact({
+        "actions": [
+            {"type": "click", "x": 76, "y": 124, "label": "Notes"},
+            {"type": "open_app", "text": "Google Chrome"},
+            {"type": "key", "keys": "enter"},
+        ],
+        "confidence": 91.5,
+    })
+    assert encoded.splitlines()[0] == "click 76 124 Notes"
+    assert encoded.splitlines()[-1] == "key enter conf=91.5"
+    plans = parse_compact_plans(encoded, 1280, 800)
     assert [p.action.type for p in plans] == ["click", "open_app", "key"]
-    assert [p.confidence for p in plans] == [91.5, 80.0, 100.0]
+    # One response-level scalar per inference, stored on the first plan only.
+    assert plans[0].confidence == 91.5
+    assert [p.confidence for p in plans[1:]] == [None, None]
     assert plans[0].action.label == "Notes"
     assert plans[1].action.text == "Google Chrome"
     with pytest.raises(ActionError):
         parse_compact_plans("click 1 2 bad conf=101", 1280, 800)
+    with pytest.raises(ActionError):
+        parse_compact_plans("click 1 2 A conf=80\nkey enter conf=70", 1280, 800)
+    with pytest.raises(ActionError):
+        encode_plan_compact({"actions": [{"type": "done"}], "confidences": [80]})
 
 
 def test_compact_plan_chunks_newlines_and_tolerance():

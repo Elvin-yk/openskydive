@@ -224,7 +224,7 @@ def decode_action(tokens: Iterable[str], width: int = 1280, height: int = 800) -
 
 
 def confidence_tokens(value: float) -> list[str]:
-    """Serialize an optional 0..100 confidence scalar using the reserved <|conf|> token."""
+    """Serialize the single optional per-response 0..100 confidence scalar with <|conf|>."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ActionError("confidence must be a number in [0, 100]")
     val = float(value)
