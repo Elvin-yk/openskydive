@@ -75,9 +75,12 @@ The client advertises:
   be supported by standard clients.
 - `grid100` is MUST-reject by default; clients accept it only with `allow_grid100: true`
   and must surface the precision warning.
-- `max_actions` is `1..8` (default `1`). The client accepts a multi-action response only
-  when both the negotiated model profile and client capability declare `max_actions >=
-  len(actions)`. A client that does not support MTP uses `max_actions: 1`.
+- `max_actions` is `1..8` (default `1` in the generic wire protocol). The client accepts
+  a multi-action response only when both the negotiated model profile and client
+  capability declare `max_actions >= len(actions)`. **The OpenSkydive client and every
+  first-party OpenSkydive model MUST support MTP, MUST negotiate `max_actions >= 3`, and
+  MUST train/evaluate a 3-action prediction window; `max_actions < 3` is legacy or
+  third-party compatibility only.**
 - `accept_confidence` defaults to `true`; confidence is validated and passed through as
   advisory metadata. A client that does not consume it still validates types/ranges and
   ignores its value.
@@ -279,7 +282,8 @@ MTP / M action P and confidence vectors:
 |---|---|
 | `{"actions":[{"type":"click","x":500,"y":500},{"type":"key","keys":"enter"}],"confidences":[86.0,71.5]}` with `max_actions>=2`, `coord_space=norm1000` | Two canonical actions preserved; confidence `[86.0,71.5]` passed through advisory. |
 | `{"action":{...},"actions":[{...}]}` | reject `malformed_output` (exactly one form allowed). |
-| `{"actions":[...3 actions...]}` with `max_actions=2` | reject `too_many_actions`. |
+| `{"actions":[...3 actions...]}` with `max_actions=3` | canonical sequence accepted; first-party target window. |
+| `{"actions":[...4 actions...]}` with `max_actions=3` | reject `too_many_actions`. |
 | `{"confidences":[80]}` with 2 actions | reject `invalid_confidence` (length mismatch). |
 | `{"confidence":101,"action":{...}}` | reject `invalid_confidence` (outside `0..100`). |
 

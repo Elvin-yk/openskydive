@@ -25,10 +25,15 @@ computer-use agents. The protocol is split into two parts:
 - Canonical action type set (14):
   `open_app`, `click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`,
   `key`, `wait`, `annotate`, `ask`, `done`, `noop`.
-- Model response is either `action` (single) or `actions` (ordered MTP / M action P
-  sequence; `1..max_actions`, default `max_actions: 1`, supported up to 8). Multi-action
-  sequences use chunk framing in the token format and are a **proposal**, not permission:
-  clients validate every action and re-observe between actions by default.
+- **MTP / M action P is mandatory for first-party OpenSkydive models, with a 3-action
+  prediction window.** Model responses are either `action` (single) or `actions`
+  (ordered MTP / M action P sequence; protocol range `1..max_actions`, up to 8).
+  First-party OpenSkydive policy profiles MUST declare `max_actions >= 3`, train with
+  3-action chunk losses, and emit/report 3-action sequences; `max_actions: 1` is only a
+  compatibility profile for third-party single-action models. Sequences shorter than 3
+  actions are allowed for terminal/short tasks. Multi-action sequences use chunk
+  framing in the token format and are a **proposal, not permission**: clients validate
+  every action and re-observe between actions by default.
 - Confidence extension (our own optional metadata; other providers may omit):
   `confidence` (single action) or `confidences` (one 0..100 scalar per action in a
   sequence). It is advisory only; token models may read it from a scalar head at each

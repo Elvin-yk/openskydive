@@ -219,10 +219,14 @@ Fixed special-token vocabulary for VLA training and token-level MTP/MOPD scoring
   `keys`) are encoded with the model's normal tokenizer tokens; absent optional payloads
   use `<|empty|>` / `<|none|>` as defined by the reference encoder.
 - **Multi-action (MTP / M action P) grammar:** a sequence is framed exactly as
-  `<|chunk_bos|> <action_1> <|act_sep|> <action_2> ... <|chunk_eos|>`, where each
-  `<action_i>` uses the single-action grammar (action token + fields). A single action may
-  be emitted without chunk framing. Chunks are flat (no nested chunks) and length must not
-  exceed the negotiated `max_actions`.
+  `<|chunk_bos|> <action_1> <|act_sep|> <action_2> <|act_sep|> <action_3> ... <|chunk_eos|>`,
+  where each `<action_i>` uses the single-action grammar (action token + fields). The
+  first-party OpenSkydive target window is **3 actions**:
+  `<|chunk_bos|> <action_1> <|act_sep|> <action_2> <|act_sep|> <action_3> <|chunk_eos|>`.
+  First-party models MUST support this chunk framing and declare `max_actions >= 3`;
+  a single-action or shorter response is allowed as a terminal/short-task case, but MTP
+  capability with 3-action training/eval is mandatory. Chunks are flat (no nested
+  chunks) and length must not exceed the negotiated `max_actions`.
 - **Confidence extension:** for MTP/action-token models, confidence is primarily a scalar
   read from a regression/classification head at the end of each action's hidden state
   (one forward pass, no extra coordinate tokens), and is returned in the response
@@ -267,10 +271,14 @@ Rules:
 - `frame` is required for `coord_space: "pixel"` and ignored for normalised spaces.
 - `supported_action_types` must be a non-empty subset of the 14 canonical types. A
   response containing an undeclared type is invalid.
-- `max_actions` is an integer in `1..8`, default `1`. A model that declares `max_actions:
-  1` must emit the single-action envelope (`action`); a model that supports MTP / M
-  action P declares `max_actions >= 2` and may emit `actions`/`confidences` up to the
-  negotiated limit.
+- `max_actions` is an integer in `1..8`, default `1`. **For first-party OpenSkydive
+  models, MTP / M action P is mandatory with a 3-action prediction window: the profile
+  MUST declare `max_actions >= 3`, training MUST use 3-action chunk targets/losses, and
+  evaluation MUST report 3-action chunk metrics. A profile with `max_actions < 3` is a
+  compatibility profile for third-party single-action models only and is not an
+  acceptable OpenSkydive first-party release.** Models with `max_actions >= 3` may emit
+  `actions`/`confidences` up to the negotiated limit; sequences of 1-2 actions are
+  permitted when the remaining task is shorter or terminal.
 - `confidence: true` declares that the model may emit `confidence` (single action) and/or
   `confidences` (action sequence). Confidence is our optional extension; models that do
   not emit it set `confidence: false` or omit it.
