@@ -285,26 +285,39 @@ not use the coordinate-space conversion table.
 ### 4.4 Confidence calibration by output length (client policy)
 
 The wire protocol still carries exactly **one** response-level scalar `confidence`
-in `[0, 100]` per inference (`action` or `actions`); the value estimates the joint
-probability that the complete response succeeds. Calibration and L1→L2 routing
-thresholds MUST be maintained independently for each output length
-`n_actions = len(actions)` (1..`max_actions`, default 3), never with one shared raw
-threshold across lengths:
+in `[0, 100]` per inference (`action` or `actions`); the value estimates the **joint**
+probability that the complete response succeeds. Calibration is still independent per
+output length `n_actions = len(actions)` (1..`max_actions`, default 3), but L1→L2
+routing compares **equivalent per-step quality**, never one raw joint threshold across
+lengths:
 
-- For `n` actions, ideal joint success is `p^n` when each step succeeds with
-  probability `p` (e.g. `0.95^3 = 0.857375`). A single threshold tuned for one
-  action therefore over-escalates 3-action chunks to L2.
-- Fit a separate reliability table per length (for example isotonic/PAVA
-  regression over held-out closed-loop success labels), and evaluate Brier/ECE per
-  length. Until a length has labels, use the fallback `calibrate(c, n) =
-  calibrate_single(c)^n` (or `(c/100)^n` with no table).
-- Choose a per-length threshold `t_n` for the same target joint success; the
-  fallback raw thresholds for target `0.90` are about `90`, `94.87`, `96.55` for
-  lengths 1, 2, 3 respectively. Ascertain thresholds on held-out calibration data;
-  the blind test never contributes to fitting.
+- Under the default `raw_semantics: "joint"` (protocol v2), the scalar is already a
+  whole-response probability and MUST NOT be raised to `n` again in a fallback. For
+  `n` actions the routing target is `target_joint(n) = target_per_step ** n`
+  (default `target_per_step = 0.90`), equivalently comparing the geometric-mean
+  `calibrated_per_step(raw, n) = calibrated_joint(raw, n) ** (1 / n)` against
+  `target_per_step`. For example, 95% per-step success is 0.95 joint for 1 action and
+  `0.95^3 = 0.857375` joint for 3 actions; both stay on L1 at `target_per_step = 0.90`
+  (and at `0.95`). A legacy `raw_semantics: "per_step"` table is converted once via
+  `(raw/100) ** n` and is not the default.
+- Fit a reliability table per length (isotonic/PAVA over held-out closed-loop success
+  labels). If a length has no table, apply the length-1 table on the joint-probability
+  scale, or use `raw/100` directly when no table exists (joint semantics) — no extra
+  nth power. Legacy `per_step` semantics imply joint input `(raw/100) ** n` once.
+- Raw thresholds for equal per-step quality at `target_per_step = 0.90`: **90 / 81 /
+  72.9** for lengths 1/2/3 under joint semantics (because 0.90**3 = 0.729), or
+  **90 / 90 / 90** under explicit per-step raw semantics. The earlier 90 / 94.87 /
+  96.55 joint-target-on-per-step conversion is obsolete and must not be used.
+- A client MAY supply explicit per-length **joint** targets via `target_by_length`
+  (`{n_actions: target_joint_success}`); lengths absent from that mapping fall back to
+  `target_per_step ** n`. Thresholds are computed from held-out calibration data; the
+  blind test never contributes to fitting.
 - Confidence remains advisory; calibration never bypasses validation, safety, or
   permission checks. Reference implementation: `openskydive/confidence.py`
-  (`LengthCalibrator`, `decide_route`), which serializes per-length tables to JSON.
+  (`LengthCalibrator`, `decide_route`), serialized per-length tables to JSON and
+  loaded by `AgentEngine` via `confidence_calibration_path` (or
+  `OPENSKYDIVE_CONFIDENCE_CALIBRATION_PATH`), which emits `confidence_decision`
+  events with route (L1/L2) and calibration metadata.
 
 ### 4.5 Legacy aliases and profiles
 

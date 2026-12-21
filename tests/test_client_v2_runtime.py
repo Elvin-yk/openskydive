@@ -365,6 +365,7 @@ def test_gateway_v2_model_profile_parses_new_actions(fmt, response):
         action_events = [ev for ev in events if ev.kind == "action"]
         assert action_events[0].data.get("confidence") == 82.4
         assert "confidence" not in action_events[1].data
+        assert all(ev.data.get("response_action_count") == 3 for ev in action_events)
         assert events[-1].kind == "turn_completed"
     asyncio.run(run())
 
@@ -426,3 +427,110 @@ def test_agent_control_actions_inspect_and_confirm_never_self_approve():
         assert action_types[1] == "confirm"
 
     asyncio.run(scenario())
+
+
+def test_agent_confidence_calibration_loaded_and_length_aware(tmp_path):
+    from openskydive.agent import AgentEngine
+    from openskydive.confidence import CalibrationSample, LengthCalibrator, decide_route
+    from openskydive.config import Settings
+    from openskydive.providers.base import Provider
+    from openskydive.store import Store
+
+    class Script(Provider):
+        def __init__(self, response: dict):
+            super().__init__()
+            self.response = response
+            self.requests = 0
+
+        async def stream_raw(self, ctx):
+            self.requests += 1
+            yield json.dumps(self.response)
+
+    # Deliberately miscalibrated length 1 (raw 95 -> 0.80) and length 3
+    # (raw 85.7375 -> 0.95), so routing must use the length-3 table and compare
+    # equivalent per-step quality against target 0.90.
+    samples = [
+        CalibrationSample(95, 1, True),
+        CalibrationSample(95, 1, True),
+        CalibrationSample(95, 1, True),
+        CalibrationSample(95, 1, True),
+        CalibrationSample(95, 1, False),
+    ] * 2 + [CalibrationSample(85.7375, 3, True)] * 9 + [CalibrationSample(85.7375, 3, False)]
+    calibrator = LengthCalibrator().fit(samples)
+    assert calibrator.calibrate(95, 1) == pytest.approx(0.8)
+    assert calibrator.calibrate(85.7375, 3) == pytest.approx(0.9)
+    path = tmp_path / "calibrator.json"
+    calibrator.save(path)
+
+    async def scenario():
+        cfg = Settings(
+            local_fast_commands=False, cursor_speed=0, step_delay_ms=0, monitor="off",
+            grounding_anchor=False, ui_settle=False,
+            confidence_calibration_path=str(path), confidence_target_per_step=0.90,
+        )
+        provider = Script({
+            "actions": [
+                {"type": "wait", "duration_ms": 0},
+                {"type": "wait", "duration_ms": 0},
+                {"type": "done", "text": "ok"},
+            ],
+            "confidence": 85.7375,
+        })
+        # Wait calls do not touch the virtual desktop during this short check.
+        rt = VirtualRuntime()
+        store = Store(":memory:")
+        engine = AgentEngine(cfg, rt, store, provider=provider)
+        seen: list[dict] = []
+        engine.broadcaster = lambda ev: _append_event(seen, ev)
+        try:
+            status = engine.status()
+            assert status["confidence_calibration_loaded"] is True
+            assert status["confidence_target_per_step"] == pytest.approx(0.90)
+            result = await asyncio.wait_for(engine.run_task("check confidence"), 5)
+            status = engine.status()
+        finally:
+            await engine.close()
+            store.close()
+            rt.close()
+        assert result["status"] == "done", result["events"][-4:]
+        decisions = [e["data"] for e in seen if e["type"] == "confidence_decision"]
+        assert len(decisions) == 1
+        d = decisions[0]
+        assert d["n_actions"] == 3
+        assert d["raw_semantics"] == "joint"
+        assert d["calibrated_joint_success"] == pytest.approx(0.9, abs=1e-4)
+        assert d["calibrated_per_step_success"] == pytest.approx(0.9 ** (1 / 3), abs=1e-4)
+        assert d["target_joint_success"] == pytest.approx(0.729)
+        assert d["route"] == "L1" and d["upgrade_to_l2"] is False
+        assert d["calibration_loaded"] is True
+        assert status["confidence_decision"]["route"] == "L1"
+
+        # Same raw 95 for a single action uses the independent length-1 table -> L2.
+        single = decide_route(calibrator, 95, 1, 0.90)
+        assert single.calibrated_joint_success == pytest.approx(0.8)
+        assert single.route == "L2"
+        # Raw 85.7375 for 3 actions matches the target joint 0.729 -> L1.
+        assert decide_route(calibrator, 85.7375, 3, 0.90).route == "L1"
+        assert decide_route(None, 95, 1, 0.90).route == "L1"
+        assert decide_route(None, 85.7375, 3, 0.90).route == "L1"
+
+    async def _append_event(seen_list, event):
+        seen_list.append(event)
+
+    asyncio.run(scenario())
+
+
+def test_settings_confidence_fields_roundtrip_update(tmp_path):
+    from openskydive.config import Settings, load_settings, save_settings
+
+    settings = Settings()
+    settings.update({"confidence_target_per_step": 0.93, "confidence_calibration_path": str(tmp_path / "t.json")})
+    assert settings.confidence_target_per_step == pytest.approx(0.93)
+    assert settings.confidence_calibration_path == str(tmp_path / "t.json")
+    saved = save_settings(settings, tmp_path / "config.json")
+    restored = load_settings(saved)
+    assert restored.confidence_target_per_step == pytest.approx(0.93)
+    assert restored.confidence_calibration_path == str(tmp_path / "t.json")
+    # Invalid target resets to the conservative default; path remains optional.
+    bad = Settings(); bad.update({"confidence_target_per_step": 7})
+    assert bad.confidence_target_per_step == pytest.approx(0.90)

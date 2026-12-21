@@ -800,6 +800,8 @@ class GatewayServer:
                         }
                         if ev.data.get("confidence") is not None:
                             payload["confidence"] = ev.data["confidence"]
+                        if ev.data.get("response_action_count") is not None:
+                            payload["response_action_count"] = ev.data["response_action_count"]
                         emitted_actions += 1
                         if sess.live and sess.live.media:
                             sess.live.media.pending = (req.turn_id, action_id, req.frame)

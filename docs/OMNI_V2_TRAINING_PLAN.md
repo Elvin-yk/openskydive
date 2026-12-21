@@ -132,14 +132,23 @@ with sequential freezing, copying, and fine-tuning:
 This matches the instruction "freeze parameters after post-training, copy the
 first MTP and fine-tune, then freeze and copy the second MTP and fine-tune".
 The default target is 3 MTP layers for MiMo-style speculative decoding; if a
-2-layer target is chosen, stop after M2. Stage schedule and helpers are in
-[`training/mtp_stages.py`](../training/mtp_stages.py):
+2-layer target is chosen, stop after M2. Stage schedule and real trainable
+modules are in [`training/mtp_stages.py`](../training/mtp_stages.py):
+`StagedMTPModule` fuses `[RMSNorm_h(h_t^(k-1)), RMSNorm_e(emb(x_{t+k}))]` through
+`eh_proj(2d -> d)`, a cloned full-attention decoder block, final norm, and the
+shared `lm_head`, predicting `x_{t+1+k}`; `MTPStack` discovers Qwen3.5/TLive
+paths (`thinker.model.layers`, `model.language_model.layers`, etc.) and selects
+the last full-attention (`self_attn`) layer, not Gated-DeltaNet/`linear_attn`;
+`mtp_chunk_loss` performs per-depth shifted chunk alignment (layer 1:
+`emb(x_{t+1}) -> x_{t+2}`). The PyTorch stage tests (`tests/test_mtp_stages.py`)
+verify base layers receive no gradient, the active MTP `eh_proj`/decoder
+gradients flow, and cloned weights match before fine-tuning:
 
 ```python
-from training.mtp_stages import staged_mtp_schedule, run_mtp_stage
-stages = staged_mtp_schedule(3)
-for stage in stages:
-    record = run_mtp_stage(model, stage)  # freeze -> copy -> enable only target
+from training.mtp_stages import MTPStack, run_mtp_stage, staged_mtp_schedule
+stack = MTPStack.from_base(base_model, num_layers=3)
+for stage in staged_mtp_schedule(3):
+    record = run_mtp_stage(stack, stage)  # freeze base -> copy -> train only target
 ```
 
 MTP loss weight follows MiMo-7B §2.2: `0.3` for the early token budget and
@@ -188,13 +197,22 @@ a threshold tuned on 3-action chunks would be too permissive for single actions.
    independently (isotonic/PAVA regression on labeled success outcomes from
    closed-loop rollouts, with per-length Brier/ECE reported). Never share one
    threshold across lengths.
-4. If a length has no calibration data yet, fall back to the length-1 table
-   raised to the length: `p_joint(c, n) = p_single(c)^n`; if no table exists,
-   use `(c / 100)^n`. Clamp values to `[0, 1]`.
-5. L1→L2 routing uses independent thresholds `t_n` chosen per length for the
-   same target joint success (for target 0.90 with the raw independence
-   fallback: `t_1 ≈ 90`, `t_2 ≈ 94.87`, `t_3 ≈ 96.55`; with fitted tables the
-   thresholds come from each length's calibrated curve).
+4. Protocol v2's single scalar is the **joint** whole-response success
+   estimate (`raw_semantics="joint"`, default). Do not raise `c/100` to `n`
+   again in a fallback: with no length table, apply the length-1 table on the
+   joint scale, or use `c/100` directly. Legacy `raw_semantics="per_step"`
+   tables are converted once via `(c/100)^n`. Clamp values to `[0, 1]`.
+5. L1→L2 routing compares **equivalent per-step quality** against a shared
+   `target_per_step` (default 0.90): target joint success for length `n` is
+   `target_joint(n) = target_per_step ** n` (or explicit per-length joint
+   targets via `target_by_length`). Equivalently compare
+   `calibrated_per_step(c, n) = calibrated_joint(c, n) ** (1/n)` with
+   `target_per_step`. For target 0.90 under joint semantics the raw thresholds
+   are `t_1 = 90`, `t_2 = 81`, `t_3 = 72.9` (lower for longer chunks because
+   the raw scalar is already joint); under explicit per-step semantics they are
+   `90 / 90 / 90`. The obsolete `90 / 94.87 / 96.55` conversion is removed.
+   For example, 95% per-step (joint 0.95 for 1 action, 0.857375 for 3 actions)
+   stays on L1 for both lengths at target 0.90 / 0.95.
 6. Calibration data must come from held-out rollouts, not dev120/training; the
    final blind test never contributes to fitting. Re-fit after MOPD/RL and when
    output-length distribution or decoding changes.

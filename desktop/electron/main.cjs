@@ -73,6 +73,7 @@ let hudWin = null;
 let settingsWin = null;
 let overlayWin = null;
 let overlayHideTimer = null;
+let overlayHasSnapshot = false;
 let tray = null;
 let daemonProc = null;
 let staticServer = null;
@@ -464,11 +465,89 @@ function createOverlayWindow(baseUrl) {
   overlayWin.loadURL(`${baseUrl}/overlay.html`);
   overlayWin.on("closed", () => {
     overlayWin = null;
+    overlayHasSnapshot = false;
     if (overlayHideTimer) {
       clearTimeout(overlayHideTimer);
       overlayHideTimer = null;
     }
   });
+}
+
+// ------------------------------------------------------------------ Overlay visibility helpers
+function showOverlayWindow() {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  if (!overlayWin.isVisible()) {
+    overlayWin.showInactive();
+    if (process.platform === "win32") {
+      overlayWin.setBounds(screen.getPrimaryDisplay().bounds, false);
+    }
+  }
+}
+
+function hideOverlayWindow() {
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) {
+    overlayWin.hide();
+  }
+}
+
+function clearOverlayHideTimer() {
+  if (overlayHideTimer) {
+    clearTimeout(overlayHideTimer);
+    overlayHideTimer = null;
+  }
+}
+
+function scheduleOverlayHide(delayMs) {
+  clearOverlayHideTimer();
+  const delay = Number.isFinite(delayMs) ? Math.max(1, Math.round(delayMs)) : 0;
+  if (delay <= 0) return;
+  overlayHideTimer = setTimeout(() => {
+    overlayHideTimer = null;
+    hideOverlayWindow();
+  }, delay);
+}
+
+function overlayEpochToMs(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.abs(value) < 1e11 ? value * 1000 : value;
+}
+
+// Mirrors desktop/src/shared/overlayScene.ts snapshotExpiryInfo() so the
+// Electron window can stay visible for persistent items and hide after the
+// last expiring item without waiting for a renderer round-trip.
+function overlaySnapshotInfo(payload, nowMs) {
+  const snapshot = payload && typeof payload.snapshot === "object" && payload.snapshot !== null
+    ? payload.snapshot
+    : null;
+  const items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
+  let activeCount = 0;
+  let persistent = false;
+  let maxExpiresAtMs = null;
+
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    if (!Object.prototype.hasOwnProperty.call(item, "expires_at_epoch")) {
+      activeCount += 1;
+      persistent = true;
+      continue;
+    }
+    const expiresAtMs = overlayEpochToMs(item.expires_at_epoch);
+    if (expiresAtMs === null) {
+      activeCount += 1;
+      persistent = true;
+      continue;
+    }
+    if (expiresAtMs <= nowMs) continue;
+    activeCount += 1;
+    if (maxExpiresAtMs === null || expiresAtMs > maxExpiresAtMs) maxExpiresAtMs = expiresAtMs;
+  }
+
+  const hasItems = activeCount > 0;
+  return {
+    hasItems,
+    persistent,
+    maxExpiresAtMs: hasItems && !persistent ? maxExpiresAtMs : null,
+  };
 }
 
 // ------------------------------------------------------------------ Floating Orb Window
@@ -1033,13 +1112,12 @@ function setupIpc() {
 
   ipcMain.on("overlay:push", (_event, payload) => {
     if (!overlayWin || overlayWin.isDestroyed()) return;
+    // Always deliver the event before showing the window so the renderer has
+    // the payload queued before its first visible frame.
     overlayWin.webContents.send("overlay:event", payload);
     const kind = payload && payload.kind;
     if (kind === "auto_overlay" || kind === "annotation") {
-      if (!overlayWin.isVisible()) {
-        overlayWin.showInactive();
-        if (process.platform === "win32") overlayWin.setBounds(screen.getPrimaryDisplay().bounds, false);
-      }
+      showOverlayWindow();
       const ttl = Math.max(
         900,
         Number(
@@ -1048,21 +1126,37 @@ function setupIpc() {
             (kind === "annotation" ? 4000 : 1400),
         ),
       );
-      if (overlayHideTimer) clearTimeout(overlayHideTimer);
-      overlayHideTimer = setTimeout(() => {
-        overlayHideTimer = null;
-        if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) {
-          overlayWin.hide();
+      scheduleOverlayHide(ttl + 250);
+    } else if (kind === "overlay_snapshot") {
+      overlayHasSnapshot = true;
+      const info = overlaySnapshotInfo(payload, Date.now());
+      if (info.hasItems) {
+        showOverlayWindow();
+        if (info.persistent || info.maxExpiresAtMs === null) {
+          clearOverlayHideTimer();
+        } else {
+          scheduleOverlayHide(Math.max(250, info.maxExpiresAtMs - Date.now() + 250));
         }
-      }, ttl + 250);
-    } else if (kind === "clear") {
-      if (overlayHideTimer) {
-        clearTimeout(overlayHideTimer);
-        overlayHideTimer = null;
+      } else {
+        clearOverlayHideTimer();
+        hideOverlayWindow();
       }
-      if (overlayWin.isVisible()) {
-        overlayWin.hide();
+    } else if (kind === "overlay_action") {
+      const action = payload && (payload.action || payload.norm_action);
+      const atype = action && action.type;
+      if (atype === "clear") {
+        clearOverlayHideTimer();
+        hideOverlayWindow();
+      } else if (["annotate", "ink", "ink_move", "ink_down", "ink_up", "append", "fill"].includes(atype)) {
+        showOverlayWindow();
+        if (!overlayHasSnapshot && !overlayHideTimer) {
+          const ttl = Math.max(900, Number(action.ttl_ms || 4000));
+          scheduleOverlayHide(ttl + 250);
+        }
       }
+    } else if (kind === "clear" || kind === "annotation_clear") {
+      clearOverlayHideTimer();
+      hideOverlayWindow();
     }
   });
 }

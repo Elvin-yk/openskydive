@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 from dataclasses import asdict, dataclass, fields
@@ -250,6 +251,9 @@ class Settings:
     gateway_profile: str = "auto"
     auto_overlay: bool = True  # derive overlay highlights automatically from action coordinates
     record_trajectory: bool = False  # opt-in local norm1000 trajectory recording (off by default)
+    # Confidence routing (protocol v2: one scalar per response; calibrated per length).
+    confidence_calibration_path: str = ""  # optional JSON LengthCalibrator table (off by default)
+    confidence_target_per_step: float = 0.90  # L1->L2 target on equivalent per-step success
     # Three-tier latency routing (L1 fast gate, L2 local action, L3 external) --
     tier_mode: str = "auto"  # auto | L1 | L2 | L3
     tier_latency_budget_ms: int = 500  # L2 first-token / end-to-end budget
@@ -327,6 +331,14 @@ class Settings:
         self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
         self.auto_overlay = _safe_bool(self.auto_overlay)
         self.record_trajectory = _safe_bool(self.record_trajectory)
+        self.confidence_calibration_path = str(self.confidence_calibration_path or "").strip()
+        try:
+            target = float(self.confidence_target_per_step)
+        except (TypeError, ValueError):
+            target = 0.90
+        if not math.isfinite(target) or not 0.0 <= target <= 1.0:
+            target = 0.90
+        self.confidence_target_per_step = target
         if not isinstance(self.tier_mode, str) or self.tier_mode not in {"auto", "L1", "L2", "L3"}:
             self.tier_mode = "auto"
         self.tier_latency_budget_ms = max(50, min(60000, _safe_int(self.tier_latency_budget_ms or 500, 500)))
@@ -557,6 +569,11 @@ class Settings:
             elif isinstance(current, int):
                 try:
                     value = int(value)
+                except (TypeError, ValueError):
+                    continue
+            elif isinstance(current, float):
+                try:
+                    value = float(value)
                 except (TypeError, ValueError):
                     continue
             else:

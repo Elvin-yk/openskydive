@@ -21,7 +21,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from ..actions import Action
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
-from .base import ActionResult, Runtime
+from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay_engine import OverlayEngine, OverlayError
 
 W, H = 1280, 800
@@ -1023,3 +1023,9 @@ class VirtualRuntime(Runtime):
 
     def clear_annotations(self) -> None:
         self.desktop.clear_annotations()
+
+    def overlay_snapshot(self) -> dict | None:
+        try:
+            return sanitize_overlay_snapshot(self.desktop.overlay.snapshot())
+        except Exception:  # noqa: BLE001
+            return None

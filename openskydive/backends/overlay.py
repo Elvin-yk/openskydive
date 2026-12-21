@@ -48,12 +48,25 @@ class ScreenOverlay:
         self.width = int(width)
         self.height = int(height)
         self.available = False
+        self.displayed = False
         self.engine = OverlayEngine((self.width, self.height))
+        # When the daemon is launched by the Electron shell, the Electron overlay
+        # window renders the scene from ``overlay_snapshot`` events. Keep the
+        # stateful engine in Python but do not open a second Tk overlay window.
+        shell_owned = bool(os.environ.get("OPENSKYDIVE_SHELL_PID", "").strip())
+        tk_disabled = os.environ.get("OPENSKYDIVE_TK_OVERLAY", "1").strip() == "0"
+        self.display_suppressed = shell_owned or tk_disabled
         self._queue: "queue.Queue[tuple[str, Any]]" = queue.Queue()
         self._ready = threading.Event()
+        self._thread: threading.Thread | None = None
+        if self.display_suppressed:
+            self.available = True
+            self._ready.set()
+            return
         self._thread = threading.Thread(target=self._run, name="openskydive-overlay", daemon=True)
         self._thread.start()
         self._ready.wait(1.2)
+        self.displayed = self.available
 
     # ----------------------------------------------------------------- public
     def apply(self, action: Action, ttl_ms: int = 4000) -> OverlayResult:
@@ -86,23 +99,29 @@ class ScreenOverlay:
             self.engine.apply(Action(**kwargs), ttl_ms=ttl_ms)
         except (OverlayError, TypeError, ValueError):
             pass
-        self._queue.put(("pulse", None))
+        if self.displayed:
+            self._queue.put(("pulse", None))
 
     def clear(self) -> None:
         try:
             self.engine.clear()
         except OverlayError:
             pass
-        if self.available:
+        if self.displayed:
             self._queue.put(("pulse", None))
+
+    def snapshot(self) -> dict:
+        """Return the current active-canvas scene snapshot."""
+        return self.engine.snapshot()
 
     def close(self) -> None:
         self.available = False
+        self.displayed = False
         try:
             self.engine.close()
         except Exception:  # noqa: BLE001
             pass
-        if self._thread.is_alive():
+        if self._thread is not None and self._thread.is_alive():
             self._queue.put(("quit", None))
             self._thread.join(timeout=0.8)
 
@@ -115,6 +134,7 @@ class ScreenOverlay:
             return
         try:
             root = tk.Tk()
+            root.title("OpenSkydive Overlay")
             root.overrideredirect(True)
             root.attributes("-topmost", True)
             root.geometry(f"{self.width}x{self.height}+0+0")

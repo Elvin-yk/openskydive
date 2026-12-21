@@ -307,6 +307,7 @@ class ParsedPlan:
     thought: str = ""
     message: str = ""
     confidence: float | None = None
+    response_action_count: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {"thought": self.thought, "message": self.message, "action": self.action.to_dict()}
@@ -887,7 +888,10 @@ def _plan_from_data(
     if confidence is None and "confidence" in data and data["confidence"] is not None:
         confidence = _confidence_value(data["confidence"])
     action = normalize_action(raw_action, width, height, strict_coordinates=strict_coordinates)
-    return ParsedPlan(action=action, thought=thought, message=message, confidence=confidence)
+    return ParsedPlan(
+        action=action, thought=thought, message=message, confidence=confidence,
+        response_action_count=1,
+    )
 
 
 def parse_plans(
@@ -925,5 +929,7 @@ def parse_plans(
         # first plan for backward-compatible ParsedPlan consumers.
         if response_confidence is not None:
             plans[0].confidence = response_confidence
+        for plan in plans:
+            plan.response_action_count = len(plans)
         return plans
     return [_plan_from_data(data, width, height, strict_coordinates=strict_coordinates)]

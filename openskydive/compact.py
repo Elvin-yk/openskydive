@@ -414,6 +414,8 @@ def parse_compact_plans(
         raise ActionError(f"could not parse compact action: {detail}")
     if response_confidence is not None:
         plans[0].confidence = response_confidence
+    for plan in plans:
+        plan.response_action_count = len(plans)
     return plans
 
 

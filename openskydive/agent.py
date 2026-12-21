@@ -34,6 +34,7 @@ from .client.continuous import ContinuousTurns
 from .client.holo import HoloWorker
 from .client.scope import TaskScope
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
+from .confidence import LengthCalibrator, decide_route
 from .config import Settings
 from .control_hints import FEEDBACK, observation_metadata
 from .grounding import GroundingRefiner, single_click_target
@@ -205,6 +206,23 @@ class AgentEngine:
         self._grounder: GroundingRefiner | None = None
         self.holo_worker: HoloWorker | None = None
         self._flash_serial = 0
+        # Optional per-output-length confidence calibration table + L1->L2 decision metadata.
+        self._confidence_calibrator: LengthCalibrator | None = None
+        self._confidence_calibration_error = ""
+        self._last_confidence_decision: dict[str, Any] | None = None
+        calibration_path = (
+            self.settings.confidence_calibration_path
+            or os.environ.get("OPENSKYDIVE_CONFIDENCE_CALIBRATION_PATH", "")
+        ).strip()
+        if calibration_path:
+            try:
+                self._confidence_calibrator = LengthCalibrator.load(calibration_path)
+            except Exception as exc:  # noqa: BLE001
+                self._confidence_calibration_error = f"{type(exc).__name__}: {exc}"[:200]
+                logger.warning(
+                    "Confidence calibration table could not be loaded: %s",
+                    self._confidence_calibration_error,
+                )
         # Pre-session PCM16 16kHz mono ring (max 6s, memory only) so users can speak
         # before a gateway session opens and have the full clip flushed to native-audio models.
         self._pending_audio = bytearray()
@@ -257,6 +275,10 @@ class AgentEngine:
             "route": self._gateway.route if self._gateway else None,
             "recording": bool(self.settings.record_trajectory),
             "auto_overlay": bool(self.settings.auto_overlay),
+            "confidence_calibration_loaded": self._confidence_calibrator is not None,
+            "confidence_calibration_error": self._confidence_calibration_error or None,
+            "confidence_target_per_step": self.settings.confidence_target_per_step,
+            "confidence_decision": self._last_confidence_decision,
             "input_tokens": s.input_tokens if s else 0,
             "output_tokens": s.output_tokens if s else 0,
             "budget_tokens": self.settings.budget_tokens,
@@ -1809,11 +1831,18 @@ class AgentEngine:
                     and 0.0 <= float(raw_conf) <= 100.0
                     else None
                 )
+                raw_count = ev.get("response_action_count")
+                response_count = (
+                    int(raw_count)
+                    if isinstance(raw_count, int) and not isinstance(raw_count, bool) and 1 <= raw_count <= 8
+                    else None
+                )
                 plan = ParsedPlan(
                     action=pixel_action,
                     thought=str(ev.get("thought") or ""),
                     message=str(ev.get("message") or ""),
                     confidence=confidence,
+                    response_action_count=response_count,
                 )
                 res_outcome = await self._handle_plan(
                     session,
@@ -2131,6 +2160,7 @@ class AgentEngine:
                         thought=plan.thought,
                         message=plan.message,
                         confidence=plan.confidence,
+                        response_action_count=plan.response_action_count,
                     )
                     for plan in plans
                 ]
@@ -2505,6 +2535,38 @@ class AgentEngine:
         pending_control = session.pending_control_retry
         session.step += 1
         step_no = session.step
+        if plan.confidence is not None:
+            try:
+                n_actions = plan.response_action_count or 1
+                decision = decide_route(
+                    self._confidence_calibrator,
+                    plan.confidence,
+                    n_actions,
+                    self.settings.confidence_target_per_step,
+                )
+                self._last_confidence_decision = {
+                    "step": step_no,
+                    "raw": decision.raw,
+                    "n_actions": decision.n_actions,
+                    "raw_semantics": decision.raw_semantics,
+                    "calibrated_joint_success": round(decision.calibrated_joint_success, 6),
+                    "calibrated_per_step_success": round(decision.calibrated_per_step_success, 6),
+                    "target_per_step": round(decision.target_per_step, 6),
+                    "target_joint_success": round(decision.target_joint_success, 6),
+                    "threshold": round(decision.threshold, 6),
+                    "route": decision.route,
+                    "upgrade_to_l2": decision.upgrade_to_l2,
+                    "calibration_loaded": self._confidence_calibrator is not None,
+                    "reason": decision.reason,
+                }
+                if self._confidence_calibration_error:
+                    self._last_confidence_decision["calibration_error"] = self._confidence_calibration_error
+                await self._emit("confidence_decision", dict(self._last_confidence_decision))
+            except Exception as exc:  # noqa: BLE001
+                await self._emit("error", {
+                    "code": "confidence_decision_failed",
+                    "message": f"{type(exc).__name__}: {exc}",
+                })
         async def refuse(code: str, detail: str, *, cause: str = "") -> str:
             if flash:
                 flash.metrics["rejection"] = code
@@ -3461,16 +3523,38 @@ class AgentEngine:
                 "message": plan.message,
             },
         )
+        overlay_action_types = {
+            "annotate", "ink", "ink_move", "ink_down", "ink_up", "stroke", "hold",
+            "append", "fill", "canvas", "canvas_list", "clear",
+        }
+        overlay_snap: dict[str, Any] | None = None
+        if result.ok and action.type in overlay_action_types:
+            snapshot_fn = getattr(self.runtime, "overlay_snapshot", None)
+            if callable(snapshot_fn):
+                try:
+                    overlay_snap = snapshot_fn()
+                except Exception:  # noqa: BLE001
+                    overlay_snap = None
         if action.type == "annotate" and result.ok:
             ttl = action.ttl_ms or self.settings.annotate_ttl_ms
             annotation = action.to_dict()
             annotation["ttl_ms"] = ttl
             annotation["norm"] = {k: canonical_action[k] for k in ("x", "y", "to_x", "to_y") if k in canonical_action}
-            await self._emit("annotation", {"step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0})
-        if action.type in {"annotate", "ink", "ink_move", "ink_down", "ink_up", "stroke", "hold", "append", "fill", "canvas", "canvas_list", "clear"} and result.ok:
+            await self._emit("annotation", {
+                "step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0,
+                **({"snapshot_managed": True} if isinstance(overlay_snap, dict) else {}),
+            })
+        if action.type in overlay_action_types and result.ok:
             await self._emit("overlay_action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
             })
+            if isinstance(overlay_snap, dict):
+                await self._emit("overlay_snapshot", {
+                    "step": step_no,
+                    "snapshot": overlay_snap,
+                    "expires_at_epoch": overlay_snap.get("expires_at_epoch"),
+                    "has_persistent": bool(overlay_snap.get("has_persistent")),
+                })
         if native and not result.ok:
             await self._emit("error", {"code": "native_input_uncertain", "message": result.detail})
             return "error"

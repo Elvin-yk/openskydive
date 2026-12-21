@@ -277,6 +277,7 @@ class _StepAdapterSession(AdapterSession):
                     "action": canonical,
                     "thought": parsed.thought,
                     "message": parsed.message,
+                    "response_action_count": len(parsed.actions),
                 }
                 if idx == 0 and parsed.confidence is not None:
                     data["confidence"] = parsed.confidence
@@ -320,6 +321,7 @@ class _StepAdapterSession(AdapterSession):
                             "action": canonical,
                             "thought": parsed.thought,
                             "message": parsed.message,
+                            "response_action_count": len(parsed.actions),
                         }
                         if idx == 0 and parsed.confidence is not None:
                             data["confidence"] = parsed.confidence
@@ -355,6 +357,7 @@ class _StepAdapterSession(AdapterSession):
                         "action": norm_action,
                         "thought": plan.thought,
                         "message": plan.message,
+                        "response_action_count": len(plans),
                     }
                     if plan.confidence is not None:
                         event_data["confidence"] = plan.confidence
@@ -542,10 +545,13 @@ class _RealtimeAdapterSession(AdapterSession):
                             yield AdapterEvent("thought", {"text": plan.thought})
                         if plan.message:
                             yield AdapterEvent("message", {"text": plan.message})
-                        yield AdapterEvent(
-                            "action",
-                            {"action": norm, "thought": plan.thought, "message": plan.message},
-                        )
+                        realtime_data: dict[str, Any] = {
+                            "action": norm, "thought": plan.thought, "message": plan.message,
+                            "response_action_count": len(plans),
+                        }
+                        if plan.confidence is not None:
+                            realtime_data["confidence"] = plan.confidence
+                        yield AdapterEvent("action", realtime_data)
                         action_count += 1
                         if norm["type"] in TERMINAL_ACTION_TYPES:
                             finish_reason = norm["type"]

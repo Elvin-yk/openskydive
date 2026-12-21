@@ -621,15 +621,31 @@ export class DaemonClient {
       this.handlers.onOverlay({
         kind: "auto_overlay",
         item: data as unknown as AutoOverlayEvent,
+        screen: Array.isArray(data.screen) ? (data.screen as [number, number]) : undefined,
       });
       return;
     }
 
+    if (etype === "overlay_snapshot") {
+      this.handlers.onOverlay({ kind: "overlay_snapshot", ...data } as unknown as OverlayEventMessage);
+      return;
+    }
+
+    if (etype === "overlay_action") {
+      this.handlers.onOverlay({ kind: "overlay_action", ...data } as unknown as OverlayEventMessage);
+      return;
+    }
+
     if (etype === "annotation") {
+      // Agent annotations that are mirrored by an overlay_snapshot must not be
+      // drawn twice; manual /api/annotate events omit this flag and stay legacy.
+      const ann = (data.annotation as Record<string, unknown>) || {};
+      if (data.snapshot_managed === true || ann.snapshot_managed === true) return;
       this.handlers.onOverlay({
         kind: "annotation",
-        annotation: (data.annotation as Record<string, unknown>) || {},
+        annotation: ann,
         expires_at: Number(data.expires_at || Date.now() / 1000 + 4),
+        screen: Array.isArray(data.screen) ? (data.screen as [number, number]) : undefined,
       });
       return;
     }

@@ -111,7 +111,13 @@ v1 models, clients, and 2,025-token checkpoints.
   the renderer-agnostic scene and state machine (atomic and low-level ink,
   selection/fill/eraser/bg, 10 annotate shapes, canvases, TTL, dismiss);
   `ScreenOverlay` renders it in the Tk click-through window and `VirtualDesktop`
-  composites it into captures.
+  composites it into captures. Runtime snapshots are emitted as transport-safe
+  `overlay_snapshot` events (epoch expiry) and rendered by the Electron desktop
+  overlay (`desktop/src/shared/overlayScene.ts`, `OverlayApp.tsx`); when the
+  Electron shell owns the desktop (`OPENSKYDIVE_SHELL_PID`), the Tk window is
+  suppressed to avoid a duplicate overlay while Python keeps the authoritative
+  scene state. `benchmarks/v2_client_demo.py` provides virtual/Tk/real-desktop
+  self-checks for overlay line/circle/fill and a driven paint canvas.
 - **Gateway/model-output path:** gateway welcome/session events advertise
   `openskydive.actions.v3`, gateway adapters canonicalize provider output to v3,
   and a negotiated `openskydive.model_output.v2` profile (`client_v2`) can be

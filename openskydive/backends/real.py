@@ -28,7 +28,7 @@ from PIL import Image, ImageGrab
 
 from ..actions import Action
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
-from .base import ActionResult, Runtime
+from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
 
 IS_WIN = sys.platform == "win32"
@@ -2052,6 +2052,16 @@ class RealRuntime(Runtime):
     def clear_annotations(self) -> None:
         if self._overlay is not None:
             self._overlay.clear()
+
+    def overlay_snapshot(self) -> dict | None:
+        overlay = getattr(self, "_overlay", None)
+        if overlay is None:
+            return None
+        try:
+            snapshot = overlay.engine.snapshot()
+        except Exception:  # noqa: BLE001
+            return None
+        return sanitize_overlay_snapshot(snapshot)
 
     def metadata(self) -> dict[str, Any]:
         info: dict[str, Any] = {"mode": "real"}

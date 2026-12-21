@@ -1,0 +1,138 @@
+"""Overlay snapshot transport and Electron/Tk overlay coordination tests."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from openskydive.actions import Action
+from openskydive.backends import overlay as overlay_mod
+from openskydive.backends.overlay import ScreenOverlay
+from openskydive.backends.overlay_engine import OverlayEngine
+from openskydive.backends.virtual import VirtualRuntime
+from openskydive.protocol.actions_v3 import action_v3_to_pixel, validate_v3_action
+from openskydive.protocol.actions_v2 import pixel_to_norm1000
+
+
+def test_sanitize_overlay_snapshot_translates_monotonic_to_epoch():
+    from openskydive.backends.base import sanitize_overlay_snapshot
+
+    engine = OverlayEngine((640, 480))
+    engine.apply(Action(type="annotate", shape="circle", x=100, y=100, radius=30, color="red"))
+    raw = engine.snapshot()
+    assert any("expires_at" in item for item in raw["items"])
+    out = sanitize_overlay_snapshot(raw, now_monotonic=100.0, now_epoch=1_700_000_000.0)
+    assert out is not None
+    assert out["screen"] == [640, 480]
+    assert out["generated_at_epoch"] == 1_700_000_000.0
+    assert out["has_persistent"] is False
+    assert out["expires_at_epoch"] is not None and out["expires_at_epoch"] > 1_700_000_000.0
+    for item in out["items"]:
+        assert "expires_at" not in item and "created_at" not in item
+        assert item["expires_at_epoch"] is not None
+
+    # Persistent bg tint makes the scene non-auto-expiring.
+    engine.apply(Action(type="ink", tool="bg", op="on", color="yellow"))
+    out2 = sanitize_overlay_snapshot(engine.snapshot(), now_monotonic=100.0, now_epoch=1_700_000_000.0)
+    assert out2 is not None
+    assert out2["has_persistent"] is True
+    assert out2["expires_at_epoch"] is None
+    assert any(item["kind"] == "bg" and item["expires_at_epoch"] is None for item in out2["items"])
+
+
+def test_virtual_snapshot_and_agent_overlay_snapshot_event():
+    from openskydive.agent import AgentEngine
+    from openskydive.config import Settings
+    from openskydive.providers.base import Provider
+    from openskydive.store import Store
+    import json
+
+    class Script(Provider):
+        def __init__(self):
+            super().__init__()
+            self.n = 0
+
+        async def stream_raw(self, ctx):
+            self.n += 1
+            if self.n == 1:
+                yield json.dumps({"actions": [
+                    {"type": "annotate", "shape": "line", "x": 100, "y": 100, "to_x": 500, "to_y": 100,
+                     "stroke": "red", "width": 6},
+                    {"type": "annotate", "shape": "circle", "x": 700, "y": 400, "radius": 60,
+                     "color": "blue"},
+                    {"type": "done", "text": "drawn"},
+                ]})
+            else:
+                yield json.dumps({"action": {"type": "done", "text": "ok"}})
+
+    async def run():
+        rt = VirtualRuntime()
+        store = Store(":memory:")
+        cfg = Settings(local_fast_commands=False, cursor_speed=0, step_delay_ms=0,
+                       monitor="off", grounding_anchor=False, ui_settle=False)
+        engine = AgentEngine(cfg, rt, store, provider=Script())
+        events: list[dict] = []
+
+        async def capture(ev):
+            events.append(ev)
+
+        engine.broadcaster = capture
+        try:
+            res = await asyncio.wait_for(engine.run_task("draw"), 5)
+        finally:
+            await engine.close()
+            store.close()
+            rt.close()
+        assert res["status"] == "done"
+        snaps = [e["data"] for e in events if e["type"] == "overlay_snapshot"]
+        assert snaps, "agent must emit overlay_snapshot for v2 overlay actions"
+        assert snaps[-1]["snapshot"]["screen"] == [1280, 800]
+        assert len(snaps[-1]["snapshot"]["items"]) == 2
+        assert snaps[-1]["expires_at_epoch"] is not None
+        anns = [e["data"] for e in events if e["type"] == "annotation"]
+        assert anns and all(a.get("snapshot_managed") is True for a in anns)
+        # Pixel actions actually rendered into the virtual capture.
+        rt2 = VirtualRuntime()
+        for raw in [
+            {"type": "annotate", "shape": "line", "x": pixel_to_norm1000(100, 1280),
+             "y": pixel_to_norm1000(100, 800), "to_x": pixel_to_norm1000(500, 1280),
+             "to_y": pixel_to_norm1000(100, 800), "stroke": "red", "width": 6},
+        ]:
+            await rt2.execute(action_v3_to_pixel(validate_v3_action(raw), 1280, 800))
+        snap = rt2.overlay_snapshot()
+        assert snap is not None and snap["items"]
+        assert "expires_at_epoch" in snap["items"][0]
+        rt2.close()
+
+    asyncio.run(run())
+
+
+def test_screen_overlay_defers_to_electron_shell_without_tk_window(monkeypatch):
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "12345")
+    monkeypatch.delenv("OPENSKYDIVE_TK_OVERLAY", raising=False)
+    ov = ScreenOverlay(320, 240)
+    try:
+        assert ov.display_suppressed is True
+        assert ov.available is True
+        assert ov.displayed is False
+        assert ov._thread is None
+        res = ov.apply(Action(type="annotate", shape="line", x=10, y=10, to_x=100, to_y=10, color="red"))
+        assert res.ok
+        snap = ov.snapshot()
+        assert len(snap["items"]) == 1
+        assert snap["items"][0]["kind"] == "annotation"
+    finally:
+        ov.close()
+    assert ov.available is False
+
+
+def test_screen_overlay_explicit_tk_disable(monkeypatch):
+    monkeypatch.delenv("OPENSKYDIVE_SHELL_PID", raising=False)
+    monkeypatch.setenv("OPENSKYDIVE_TK_OVERLAY", "0")
+    ov = ScreenOverlay(320, 240)
+    try:
+        assert ov.display_suppressed is True and ov.displayed is False
+        assert ov.apply(Action(type="clear")).ok
+    finally:
+        ov.close()

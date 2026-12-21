@@ -778,6 +778,8 @@ def parse_compact_plans_v2(text: str, width: int | None = 1280, height: int | No
         raise ActionError("could not parse compact action: no command found")
     if response_confidence is not None:
         plans[0].confidence = response_confidence
+    for plan in plans:
+        plan.response_action_count = len(plans)
     return plans
 
 

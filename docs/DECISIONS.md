@@ -749,6 +749,41 @@ Once built, MTP layers stay fixed through teacher/MOPD/RL phases. Schedule and
 helpers: `training/mtp_stages.py`; full 300h plan:
 [OMNI_V2_TRAINING_PLAN.md](OMNI_V2_TRAINING_PLAN.md).
 
+
+## D080 — 2026-12-22 — Route confidence by equivalent per-step quality and wire calibration into the agent
+
+**Accepted.** Protocol v2 confidence is one response-level joint success scalar
+(`raw_semantics="joint"`, default); fallbacks no longer raise `raw/100` to `n`
+again. L1→L2 routing compares `calibrated_per_step(raw, n) = calibrated_joint(raw,
+n) ** (1/n)` against `target_per_step` (default 0.90), equivalent to comparing
+joint success against `target_joint(n) = target_per_step ** n`, with optional
+explicit `target_by_length` joint targets. Raw thresholds at target 0.90 are
+90/81/72.9 for n=1/2/3 under joint semantics (or 90/90/90 under explicit
+per-step semantics); the old 90/94.87/96.55 conversion is obsolete. 95% per-step
+success routes identically (L1) for 1-action (0.95 joint) and 3-action (0.857375
+joint) responses. `AgentEngine` can load a JSON `LengthCalibrator` table via
+`confidence_calibration_path` / `OPENSKYDIVE_CONFIDENCE_CALIBRATION_PATH`,
+computes the decision per response using `ParsedPlan.response_action_count`, and
+emits `confidence_decision` events (raw/joint/per-step/targets/threshold/route).
+
+
+## D081 — 2026-12-22 — Render v2 overlay scenes in Electron from snapshot events and avoid duplicate Tk windows
+
+**Accepted.** `Runtime.overlay_snapshot()` exports the active overlay scene with
+wall-clock epoch expiries; `AgentEngine` emits `overlay_snapshot` events after
+each successful v2 overlay/ink/canvas action and marks mirrored legacy
+`annotation` events `snapshot_managed`. The Electron client forwards
+`overlay_snapshot`/`overlay_action`, skips snapshot-managed legacy annotations,
+and renders all 10 annotate shapes, ink/fill/selection/text/bg items with
+expiry lifecycle in `desktop/src/shared/overlayScene.ts`. When launched by the
+Electron shell (`OPENSKYDIVE_SHELL_PID`), `ScreenOverlay` suppresses its Tk
+window (or with `OPENSKYDIVE_TK_OVERLAY=0`) while retaining the stateful Python
+engine; standalone/Tk runs keep the Tk window. `benchmarks/v2_client_demo.py`
+covers overlay drawing and paint-app line/circle/bucket-fill pixel checks, with
+Tk/PrintWindow fallbacks for sandboxed sessions without OS screen capture/input.
+Rollback: ignore `overlay_snapshot`/`overlay_action` in Electron and restore
+legacy annotation rendering; remove `display_suppressed` in `ScreenOverlay`.
+
 ## Decision template
 
 ```text

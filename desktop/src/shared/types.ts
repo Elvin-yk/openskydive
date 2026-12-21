@@ -212,6 +212,13 @@ export interface NormCoords {
   to_y?: number;
   path?: [number, number][];
   amount?: number;
+  points?: [number, number][];
+  radius?: number;
+  start_degrees?: number;
+  end_degrees?: number;
+  shape?: string;
+  text?: string;
+  [key: string]: unknown;
 }
 
 export interface AutoOverlayEvent {
@@ -228,14 +235,74 @@ export interface AutoOverlayEvent {
   expires_at: number;
 }
 
+export type OverlayPoint = [number, number];
+
+export interface OverlayCanvasInfo {
+  id: string;
+  title?: string;
+  created_at?: number;
+  active?: boolean;
+  item_count?: number;
+  [key: string]: unknown;
+}
+
+export interface OverlayItem {
+  id?: string;
+  kind?: string;
+  shape?: string;
+  canvas_id?: string;
+  tool?: string;
+  mode?: string;
+  op?: string;
+  x?: number | null;
+  y?: number | null;
+  to_x?: number | null;
+  to_y?: number | null;
+  radius?: number | null;
+  start_degrees?: number | null;
+  end_degrees?: number | null;
+  points?: OverlayPoint[];
+  text?: string | null;
+  color?: string | null;
+  fill?: string | null;
+  stroke?: string | null;
+  tint?: string | null;
+  style?: string | null;
+  font?: string | null;
+  size?: number | null;
+  width?: number | null;
+  emphasized?: boolean;
+  active?: boolean;
+  closed?: boolean;
+  speed?: number | null;
+  created_at?: number;
+  expires_at?: number | null;
+  expires_at_epoch?: number | null;
+  [key: string]: unknown;
+}
+
+export interface OverlaySnapshot {
+  screen: [number, number];
+  active_canvas?: string;
+  canvases?: OverlayCanvasInfo[];
+  items: OverlayItem[];
+  [key: string]: unknown;
+}
+
 export interface OverlayEventMessage {
-  kind: "auto_overlay" | "annotation" | "clear" | "state";
+  kind: "auto_overlay" | "annotation" | "overlay_snapshot" | "overlay_action" | "clear" | "state";
   state?: EngineState;
   runtime?: "real" | "virtual" | "browser";
   screen?: [number, number];
   item?: AutoOverlayEvent;
   annotation?: Record<string, unknown>;
-  expires_at?: number;
+  expires_at?: number | null;
+  expires_at_epoch?: number | null;
+  step?: number;
+  snapshot?: OverlaySnapshot;
+  action?: Record<string, unknown>;
+  norm_action?: Record<string, unknown>;
+  [key: string]: unknown;
 }
 
 export interface FrameMessage {

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -17,6 +19,49 @@ class ActionResult:
     detail: str = ""
     cancelled: bool = False
     code: str = ""
+
+
+def sanitize_overlay_snapshot(
+    snapshot: dict | None,
+    *,
+    now_monotonic: float | None = None,
+    now_epoch: float | None = None,
+) -> dict | None:
+    """Copy an OverlayEngine snapshot for transport using wall-clock expiry.
+
+    The engine uses ``time.monotonic`` timestamps.  Transport/renderer consumers
+    (for example the Electron overlay) need epoch seconds, so each item gets
+    ``expires_at_epoch`` and monotonic timestamps are removed.
+    """
+    if not isinstance(snapshot, dict):
+        return None
+    out = copy.deepcopy(snapshot)
+    now_m = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    now_e = time.time() if now_epoch is None else float(now_epoch)
+    items = out.get("items")
+    max_exp: float | None = None
+    has_persistent = False
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            exp = item.pop("expires_at", None)
+            item.pop("created_at", None)
+            if exp is None:
+                item["expires_at_epoch"] = None
+                has_persistent = True
+            else:
+                try:
+                    remaining = max(0.0, float(exp) - now_m)
+                except (TypeError, ValueError):
+                    remaining = 0.0
+                epoch = now_e + remaining
+                item["expires_at_epoch"] = epoch
+                max_exp = epoch if max_exp is None else max(max_exp, epoch)
+    out["generated_at_epoch"] = now_e
+    out["has_persistent"] = has_persistent
+    out["expires_at_epoch"] = None if has_persistent else max_exp
+    return out
 
 
 def encode_jpeg(image: Image.Image, quality: int = 74) -> bytes:
@@ -152,6 +197,10 @@ class Runtime(ABC):
 
     def clear_annotations(self) -> None:
         pass
+
+    def overlay_snapshot(self) -> dict | None:
+        """Return a transport-safe snapshot of the active overlay scene, if any."""
+        return None
 
     def close(self) -> None:
         pass

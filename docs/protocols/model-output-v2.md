@@ -483,8 +483,10 @@ ask / done / noop: text
   of the full response/chunk hidden state; standalone text serialization uses `<|conf|>`
   once at the very end, followed by numeric tokens in `0..100` and terminated by
   `<|text_end|>`. Confidence tokens never replace or alter action fields. Clients calibrate
-  and threshold confidence **independently per output length** (`len(actions)`); a single
-  shared threshold is invalid because joint success falls as `p^n` (e.g. `0.95^3 = 0.857375`).
+  confidence **independently per output length** (`len(actions)`) and route on equivalent
+  per-step quality (`target_joint(n) = target_per_step ** n`, e.g. 95% per-step is 0.95
+  joint for 1 action and `0.95^3 = 0.857375` for 3 actions, both meeting a 0.90 per-step
+  target); a single shared joint threshold across lengths is invalid.
   See [client-compat-v2 §4.4](client-compat-v2.md#44-confidence-calibration-by-output-length-client-policy).
 - MTP/MOPD teacher-student scoring requires both sides to use the same tokenizer, same
   chunk framing, and same action boundary layout. The v1 2,025-token inventory is
