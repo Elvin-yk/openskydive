@@ -192,19 +192,36 @@ def set_stage_trainable(model: Any, stage: MTPStage) -> int:
     return trainable
 
 
+def _resolve_module(model: Any, path: str) -> Any:
+    modules = dict(model.named_modules())
+    if path in modules:
+        return modules[path]
+    m = re.fullmatch(r"(.+)\[(-?\d+)\]", path)
+    if m:
+        parent = modules.get(m.group(1))
+        if parent is not None:
+            idx = int(m.group(2))
+            try:
+                n = len(parent)
+            except TypeError:
+                n = None
+            if idx < 0 and n is not None:
+                idx += n
+            try:
+                return parent[idx]
+            except (IndexError, KeyError, TypeError):
+                pass
+    raise ValueError(f"MTP stage module {path!r} not found on model")
+
+
 def clone_mtp_layers(model: Any, stage: MTPStage) -> None:
     """Copy the source layer weights into the target layer for a stage."""
     if stage.action not in {"init_from_base", "clone_previous"}:
         return
     import copy
 
-    modules = dict(model.named_modules())
-    source = modules.get(stage.source)
-    if source is None:
-        raise ValueError(f"MTP stage source module {stage.source!r} not found on model")
-    target = modules.get(stage.target)
-    if target is None:
-        raise ValueError(f"MTP stage target module {stage.target!r} not found on model")
+    source = _resolve_module(model, stage.source)
+    target = _resolve_module(model, stage.target)
     target.load_state_dict({k: v.detach().clone() for k, v in source.state_dict().items()})
     # Preserve any module-level scalar/structural attributes not part of state.
     for attr in ("hidden_size", "config", "num_heads", "head_dim"):
