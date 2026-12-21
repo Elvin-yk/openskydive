@@ -1554,6 +1554,11 @@ class RealRuntime(Runtime):
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
+                if (action.axis or "vertical") == "horizontal":
+                    return ActionResult(False, "Horizontal scroll is not supported by the macOS backend.")
+                fingers = action.fingers if action.fingers is not None else 2
+                if fingers not in (1, 2):
+                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.")
                 direction = "d" if amount > 0 else "u"  # cliclick: w: wait, kd/ku; scrolling via "w" unsupported
                 # cliclick has no scroll verb; fall back to System Events arrow/wheel via osascript.
                 script = f'tell application "System Events" to scroll {direction} {abs(amount)}'
@@ -1635,6 +1640,9 @@ class RealRuntime(Runtime):
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
+                fingers = action.fingers if action.fingers is not None else 2
+                if fingers not in (1, 2):
+                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.")
                 if (action.axis or "vertical") == "horizontal":
                     button = 7 if amount > 0 else 6  # X11 wheel right/left
                 else:

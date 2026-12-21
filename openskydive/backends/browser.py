@@ -275,6 +275,9 @@ class BrowserRuntime(Runtime):
                 await page.mouse.click(*point, button="right" if t == "right_click" else "left",
                                        click_count=2 if t == "double_click" else 1)
             elif t == "scroll":
+                fingers = action.fingers if action.fingers is not None else 2
+                if fingers not in (1, 2):
+                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.")
                 if action.x is not None or action.y is not None:
                     await page.mouse.move(*self._point(action.x, action.y))
                 amount = max(-20, min(20, action.amount or 0)) * 100
