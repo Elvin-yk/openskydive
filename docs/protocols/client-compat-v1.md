@@ -1,7 +1,7 @@
 # Client Compatibility Protocol v1
 
 - Protocol identifier: `openskydive.client_compat.v1`
-- Status: fixed, normative
+- Status: fixed, normative (frozen; superseded for new work by [Client Compatibility Protocol v2](client-compat-v2.md))
 - Canonical output contract: `openskydive.actions.v2` (norm1000 integers `0..1000`)
 - Paired model protocol: [Model Output Protocol v1](model-output-v1.md)
 

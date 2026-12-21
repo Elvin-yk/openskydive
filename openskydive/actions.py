@@ -21,20 +21,63 @@ ACTION_TYPES = {
     "click",
     "double_click",
     "right_click",
+    "middle_click",
     "move",
     "drag",
+    "mouse_down",
+    "mouse_up",
+    "release",
+    "scroll",
     "type",
     "key",
-    "scroll",
+    "key_down",
+    "key_up",
     "wait",
     "annotate",
-    "done",
+    "ink",
+    "ink_move",
+    "ink_down",
+    "ink_up",
+    "stroke",
+    "hold",
+    "append",
+    "fill",
+    "canvas",
+    "canvas_list",
+    "clear",
+    "inspect",
+    "review",
+    "confirm",
+    "confirm_cancel",
+    "stop",
+    "hangup",
+    "task_activate",
+    "task_dismiss",
+    "task_finish",
     "ask",
+    "done",
     "noop",
 }
 
-POINTER_ACTIONS = {"click", "double_click", "right_click", "move", "drag"}
-ANNOTATION_SHAPES = {"circle", "arrow", "rect", "highlight", "text"}
+POINTER_ACTIONS = {"click", "double_click", "right_click", "middle_click", "move", "drag"}
+ANNOTATION_SHAPES = {
+    "circle",
+    "arrow",
+    "rect",
+    "highlight",
+    "text",
+    "line",
+    "arc",
+    "polyline",
+    "label",
+    "platter",
+}
+INK_TOOLS = {"pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser", "selection", "bg", "text1"}
+LOW_LEVEL_INK_TOOLS = {"pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser", "selection", "bg"}
+INK_SELECTION_OPS = {"select", "copy", "cut", "paste"}
+INK_BG_OPS = {"on", "off", "move", "down", "up", "lift"}
+CANVAS_OPS = {"create", "select", "clear", "close"}
+MOUSE_BUTTONS = {"left", "right", "middle"}
 
 TYPE_ALIASES = {
     "open": "open_app",
@@ -89,9 +132,41 @@ class Action:
     label: str | None = None
     ttl_ms: int | None = None
     path: list[list[int]] | None = None
+    # v2 protocol fields (openskydive.actions.v3 / model_output.v2)
+    button: str | None = None
+    click_count: int | None = None
+    speed: float | None = None
+    dx: int | None = None
+    dy: int | None = None
+    until_monotonic: float | None = None
+    mode: str | None = None
+    interval_ms: int | None = None
+    hold_ms: int | None = None
+    tool: str | None = None
+    op: str | None = None
+    points: list[list[int]] | None = None
+    color: str | None = None
+    fill: str | None = None
+    stroke: str | None = None
+    width: float | None = None
+    style: str | None = None
+    font: str | None = None
+    size: float | None = None
+    emphasized: bool | None = None
+    drawing_id: str | None = None
+    canvas_id: str | None = None
+    title: str | None = None
+    radius: int | None = None
+    start_degrees: float | None = None
+    end_degrees: float | None = None
+    tint: str | None = None
+    task_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {k: v for k, v in self.__dict__.items() if v is not None}
+        out = {k: v for k, v in self.__dict__.items() if v is not None}
+        if "drawing_id" in out:
+            out["id"] = out.pop("drawing_id")
+        return out
 
     def describe(self) -> str:
         t = self.type
@@ -126,6 +201,45 @@ class Action:
             return "done" + (f": {self.text}" if self.text else "")
         if t == "ask":
             return f"ask: {self.text or ''}".strip()
+        if t == "middle_click":
+            return f"middle click ({self.x}, {self.y})" + (f" — {self.label}" if self.label else "")
+        if t == "mouse_down":
+            where = f" at ({self.x}, {self.y})" if self.x is not None and self.y is not None else ""
+            return f"mouse down {self.button or 'left'}{where}"
+        if t == "mouse_up":
+            return f"mouse up {self.button or 'left'}"
+        if t == "release":
+            return "release held inputs"
+        if t == "key_down":
+            return f"key down {self.keys}"
+        if t == "key_up":
+            return f"key up {self.keys}" if self.keys else "key up all"
+        if t in {"confirm", "confirm_cancel", "review", "inspect", "clear", "stop", "hangup", "canvas_list"}:
+            return t.replace("_", " ")
+        if t == "canvas":
+            return f"canvas {self.op or ''} {self.drawing_id or ''}".strip()
+        if t == "ink":
+            return f"ink {self.tool or ''} {self.op or ''}".strip()
+        if t == "task_activate":
+            return f"task activate {self.task_id}"
+        if t == "task_dismiss":
+            return f"task dismiss {self.task_id}"
+        if t == "task_finish":
+            return f"task finish {self.task_id}"
+        if t == "ink_move":
+            return f"ink move ({self.x}, {self.y})"
+        if t == "ink_down":
+            return f"ink down {self.tool or ''} at ({self.x}, {self.y})".strip()
+        if t == "ink_up":
+            return "ink up" + (f" at ({self.x}, {self.y})" if self.x is not None else "")
+        if t == "stroke":
+            return f"stroke {self.tool or ''} {self.color or ''}".strip()
+        if t == "hold":
+            return f"hold {self.duration_ms or 0} ms"
+        if t == "append":
+            return f"append {len(self.points or [])} ink points"
+        if t == "fill":
+            return f"fill {self.color or ''}".strip()
         return t
 
 
@@ -343,10 +457,66 @@ def normalize_action(
                 return _coerce_int(v, name)
         return None
 
+    def opt_num(*names: str) -> float | None:
+        for name in names:
+            v = data.get(name)
+            if v is None or v == "":
+                continue
+            if isinstance(v, bool):
+                raise ActionError(f"field '{name}' must be a number")
+            try:
+                parsed = float(v)
+            except (TypeError, ValueError) as exc:
+                raise ActionError(f"field '{name}' must be a number") from exc
+            if not math.isfinite(parsed):
+                raise ActionError(f"field '{name}' must be a finite number")
+            return parsed
+        return None
+
+    def opt_speed_int() -> int | None:
+        value = data.get("speed")
+        if value is None or value == "":
+            return None
+        val = _coerce_int(value, "speed")
+        if val < 1 or val > 10000:
+            raise ActionError("ink speed must be an integer in 1..10000")
+        return val
+
+    def parse_points(value: Any, field: str, min_len: int, max_len: int) -> list[list[int]]:
+        if not isinstance(value, list) or not min_len <= len(value) <= max_len:
+            raise ActionError(f"{field} must contain {min_len}..{max_len} points")
+        out: list[list[int]] = []
+        for i, pt in enumerate(value):
+            if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                raise ActionError(f"{field}[{i}] must be [x, y]")
+            out.append([coordinate(pt[0], f"{field}[{i}].x"), coordinate(pt[1], f"{field}[{i}].y")])
+        return out
+
+    def parse_button() -> str | None:
+        raw_button = opt_str("button", "mouse_button")
+        if raw_button is None:
+            return None
+        button = raw_button.strip().lower()
+        button = {"l": "left", "r": "right", "m": "middle", "0": "left", "1": "right", "2": "middle"}.get(button, button)
+        if button not in MOUSE_BUTTONS:
+            raise ActionError("button must be 'left', 'right', or 'middle'")
+        return button
+
+    def parse_keys() -> str | None:
+        keys = data.get("keys", data.get("key", data.get("combo")))
+        if isinstance(keys, (list, tuple)):
+            keys = "+".join(str(k).strip() for k in keys if str(k).strip())
+        if keys is None or str(keys).strip() == "":
+            return None
+        return str(keys).strip()
+
     action = Action(type=raw_type)
     action.label = opt_str("label", "target", "element", "description")
 
-    if raw_type in POINTER_ACTIONS or raw_type in {"scroll", "annotate"}:
+    if raw_type in POINTER_ACTIONS or raw_type in {
+        "scroll", "annotate", "confirm", "review", "mouse_down", "ink",
+        "ink_move", "ink_down", "ink_up", "hold",
+    }:
         if raw_type != "scroll" or ("x" in data and "y" in data):
             x = opt_int("x")
             y = opt_int("y")
@@ -354,6 +524,33 @@ def normalize_action(
                 action.x = x
             if y is not None:
                 action.y = y
+
+    if raw_type in {"click", "double_click", "right_click", "middle_click"}:
+        if action.x is None or action.y is None:
+            raise ActionError(f"{raw_type} requires x and y coordinates")
+        if raw_type == "click":
+            action.button = parse_button()
+            count = opt_int("click_count", "count")
+            if count is not None:
+                if not 1 <= count <= 3:
+                    raise ActionError("click_count must be in 1..3")
+                action.click_count = count
+
+    if raw_type == "move":
+        has_delta = action.x is None or action.y is None
+        dx = opt_int("dx")
+        dy = opt_int("dy")
+        if dx is not None or dy is not None:
+            if action.x is not None or action.y is not None:
+                raise ActionError("move accepts either x/y or dx/dy, not both")
+            if dx is None or dy is None:
+                raise ActionError("move requires both dx and dy for relative movement")
+            if dx == 0 and dy == 0:
+                raise ActionError("move relative offset must not be zero")
+            action.dx, action.dy = dx, dy
+        elif has_delta:
+            raise ActionError("move requires x and y coordinates (or dx and dy)")
+        action.speed = opt_num("speed")
 
     if raw_type == "drag":
         action.to_x = opt_int("to_x", "end_x", "x2", "target_x")
@@ -369,10 +566,16 @@ def normalize_action(
                 if not isinstance(pt, (list, tuple)) or len(pt) != 2:
                     raise ActionError(f"drag.path[{i}] must be [x, y]")
                 action.path.append([coordinate(pt[0], f"path[{i}].x"), coordinate(pt[1], f"path[{i}].y")])
+        action.button = parse_button()
+        action.speed = opt_num("speed")
 
-    if raw_type in {"click", "double_click", "right_click", "move"}:
-        if action.x is None or action.y is None:
-            raise ActionError(f"{raw_type} requires x and y coordinates")
+    if raw_type == "mouse_down":
+        if (action.x is None) != (action.y is None):
+            raise ActionError("mouse_down requires x and y together or neither")
+        action.button = parse_button()
+
+    if raw_type == "mouse_up":
+        action.button = parse_button()
 
     if raw_type == "open_app":
         target = opt_str("text", "app", "name", "target", "url", "path")
@@ -387,20 +590,38 @@ def normalize_action(
         if text is None:
             raise ActionError("type requires 'text'")
         action.text = str(text)
+        mode = opt_str("mode")
+        if mode is not None:
+            mode_norm = mode.strip().lower()
+            mode_norm = {"text": "literal", "typing": "keystrokes", "keys": "keystrokes"}.get(mode_norm, mode_norm)
+            if mode_norm not in {"literal", "keystrokes"}:
+                raise ActionError("type.mode must be 'literal' or 'keystrokes'")
+            action.mode = mode_norm
+        interval = opt_int("interval_ms")
+        if interval is not None:
+            action.interval_ms = interval
 
-    if raw_type == "key":
-        keys = data.get("keys", data.get("key", data.get("combo")))
-        if isinstance(keys, (list, tuple)):
-            keys = "+".join(str(k).strip() for k in keys if str(k).strip())
-        if keys is None or str(keys).strip() == "":
-            raise ActionError("key requires 'keys' (e.g. \"ctrl+c\")")
-        action.keys = str(keys).strip()
+    if raw_type in {"key", "key_down"}:
+        keys = parse_keys()
+        if keys is None:
+            raise ActionError(f"{raw_type} requires 'keys' (e.g. \"ctrl+c\")")
+        action.keys = keys
+        if raw_type == "key":
+            action.hold_ms = opt_int("hold_ms", "duration_ms")
+
+    if raw_type == "key_up":
+        action.keys = parse_keys()
 
     if raw_type == "scroll":
-        amount = opt_int("amount", "clicks", "delta")
-        action.amount = 3 if amount is None else amount
-        if amount == 0:
-            action.amount = 3
+        has_pixel = ("dx" in data and data.get("dx") is not None) or ("dy" in data and data.get("dy") is not None)
+        if has_pixel:
+            action.dx = opt_int("dx")
+            action.dy = opt_int("dy")
+        else:
+            amount = opt_int("amount", "clicks", "delta")
+            action.amount = 3 if amount is None else amount
+            if amount == 0:
+                action.amount = 3
         axis_raw = opt_str("axis")
         if axis_raw is not None:
             axis = axis_raw.strip().lower()
@@ -416,25 +637,196 @@ def normalize_action(
             action.fingers = fingers
 
     if raw_type == "wait":
-        ms = opt_int("duration_ms", "ms", "duration")
-        action.duration_ms = max(0, min(30000, 500 if ms is None else ms))
+        until = opt_num("until_monotonic", "timestamp")
+        if until is not None:
+            action.until_monotonic = until
+        else:
+            ms = opt_int("duration_ms", "ms", "duration")
+            action.duration_ms = max(0, min(30000, 500 if ms is None else ms))
 
     if raw_type == "annotate":
         shape = opt_str("shape", "kind") or "circle"
         shape = shape.lower()
-        if shape == "box":
+        if shape in {"box", "rectangle"}:
             shape = "rect"
         action.shape = shape if shape in ANNOTATION_SHAPES else "circle"
         action.text = opt_str("text", "label")
         action.to_x = opt_int("to_x", "end_x", "x2")
         action.to_y = opt_int("to_y", "end_y", "y2")
         action.ttl_ms = opt_int("ttl_ms", "ttl")
+        action.radius = opt_int("radius")
+        action.start_degrees = opt_num("start_degrees")
+        action.end_degrees = opt_num("end_degrees")
+        action.style = opt_str("style", "text_style")
+        action.font = opt_str("font", "font_name")
+        action.size = opt_num("size", "font_size")
+        action.color = opt_str("color")
+        action.fill = opt_str("fill")
+        action.stroke = opt_str("stroke")
+        action.width = opt_num("width")
+        action.tint = opt_str("tint")
+        action.drawing_id = opt_str("id", "drawing_id")
+        action.canvas_id = opt_str("canvas_id")
+        if "emphasized" in data and data["emphasized"] is not None:
+            action.emphasized = bool(data["emphasized"])
+        if data.get("points") is not None:
+            action.points = parse_points(data["points"], "annotate.points", 2, 64)
         if action.shape == "text" and not action.text:
             raise ActionError("text annotation requires 'text'")
-        if action.shape in {"circle", "rect", "highlight", "arrow"} and (action.x is None or action.y is None):
+        if action.shape == "label" and not action.text:
+            raise ActionError("label annotation requires 'text'")
+        if action.shape in {"circle", "rect", "highlight", "arrow", "line", "label", "platter"} and (
+            action.x is None or action.y is None
+        ):
             raise ActionError(f"{action.shape} annotation requires x and y")
-        if action.shape == "arrow" and (action.to_x is None or action.to_y is None):
-            raise ActionError("arrow annotation requires to_x and to_y")
+        if action.shape in {"arrow", "line", "platter"} and (
+            action.to_x is None or action.to_y is None
+        ):
+            raise ActionError(f"{action.shape} annotation requires to_x and to_y")
+        if action.shape == "arc" and (
+            action.radius is None or action.start_degrees is None or action.end_degrees is None
+        ):
+            raise ActionError("arc annotation requires radius, start_degrees and end_degrees")
+        if action.shape == "polyline" and not action.points:
+            raise ActionError("polyline annotation requires points")
+
+    if raw_type == "ink":
+        tool = opt_str("tool")
+        if tool is None:
+            raise ActionError("ink requires 'tool'")
+        tool = tool.strip().lower()
+        if tool == "pen1":
+            tool = "pen"
+        if tool not in INK_TOOLS:
+            raise ActionError(f"unknown ink tool '{tool}'")
+        action.tool = tool
+        action.op = opt_str("op", "operation")
+        action.text = opt_str("text")
+        action.color = opt_str("color")
+        action.fill = opt_str("fill")
+        action.stroke = opt_str("stroke")
+        action.width = opt_num("width")
+        action.size = opt_num("size")
+        action.speed = opt_speed_int()
+        action.drawing_id = opt_str("id", "drawing_id")
+        action.canvas_id = opt_str("canvas_id")
+        if data.get("points") is not None:
+            action.points = parse_points(data["points"], "ink.points", 1, 512)
+        if tool in {"pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser"} and not action.points:
+            raise ActionError(f"ink tool '{tool}' requires points")
+        if tool == "selection" and action.op not in INK_SELECTION_OPS:
+            raise ActionError("ink selection requires op copy, cut, or paste")
+        if tool == "bg" and action.op not in INK_BG_OPS:
+            raise ActionError("ink bg requires op on, off, move, down, or up")
+        if tool == "text1":
+            if action.x is None or action.y is None or not action.text:
+                raise ActionError("ink text1 requires x, y and text")
+
+    if raw_type == "ink_move":
+        if action.x is None or action.y is None:
+            raise ActionError("ink_move requires x and y coordinates")
+        action.speed = opt_speed_int()
+
+    if raw_type == "ink_down":
+        if action.x is None or action.y is None:
+            raise ActionError("ink_down requires x and y coordinates")
+        tool = opt_str("tool")
+        if tool is not None:
+            tool = tool.strip().lower()
+            if tool == "pen1":
+                tool = "pen"
+            if tool not in LOW_LEVEL_INK_TOOLS:
+                raise ActionError(f"ink_down tool must be one of {sorted(LOW_LEVEL_INK_TOOLS)}")
+            action.tool = tool
+        action.color = opt_str("color")
+        action.width = opt_num("width")
+        action.speed = opt_speed_int()
+        action.drawing_id = opt_str("id", "drawing_id")
+        action.canvas_id = opt_str("canvas_id")
+
+    if raw_type == "ink_up":
+        if (action.x is None) != (action.y is None):
+            raise ActionError("ink_up requires x and y together or neither")
+        action.speed = opt_speed_int()
+        if action.speed is not None and action.x is None:
+            raise ActionError("ink_up speed requires x and y")
+
+    if raw_type == "stroke":
+        tool = opt_str("tool")
+        if tool is not None:
+            tool = tool.strip().lower()
+            if tool == "pen1":
+                tool = "pen"
+            if tool not in INK_TOOLS:
+                raise ActionError(f"stroke tool must be one of {sorted(INK_TOOLS)}")
+            action.tool = tool
+        action.color = opt_str("color")
+        action.width = opt_num("width")
+        action.size = opt_num("size")
+        action.speed = opt_speed_int()
+        action.drawing_id = opt_str("id", "drawing_id")
+        action.canvas_id = opt_str("canvas_id")
+        if not any(
+            v is not None
+            for v in (
+                action.tool, action.color, action.width, action.size, action.speed,
+                action.drawing_id, action.canvas_id,
+            )
+        ):
+            raise ActionError("stroke requires at least one tool/style field")
+
+    if raw_type == "hold":
+        duration = opt_int("duration_ms", "ms")
+        if duration is None:
+            raise ActionError("hold requires duration_ms")
+        action.duration_ms = duration
+        if (action.x is None) != (action.y is None):
+            raise ActionError("hold requires x and y together or neither")
+        action.speed = opt_speed_int()
+        if action.speed is not None and action.x is None:
+            raise ActionError("hold speed requires x and y")
+
+    if raw_type == "append":
+        if data.get("points") is None:
+            raise ActionError("append requires points")
+        action.points = parse_points(data["points"], "append.points", 1, 512)
+        action.speed = opt_speed_int()
+
+    if raw_type == "fill":
+        action.color = opt_str("color")
+        action.drawing_id = opt_str("id", "drawing_id")
+        action.canvas_id = opt_str("canvas_id")
+
+    if raw_type == "canvas":
+        op = opt_str("op", "operation")
+        if op is None:
+            raise ActionError("canvas requires op (create, select, clear, close)")
+        op = op.strip().lower()
+        if op not in CANVAS_OPS:
+            raise ActionError("canvas.op must be create, select, clear, or close")
+        action.op = op
+        action.drawing_id = opt_str("id", "canvas_id")
+        action.title = opt_str("title")
+
+    if raw_type == "review":
+        if (action.x is None) != (action.y is None):
+            raise ActionError("review requires x and y together or neither")
+        action.duration_ms = opt_int("duration_ms", "ms")
+
+    if raw_type == "confirm":
+        if action.x is None or action.y is None:
+            raise ActionError("confirm requires x and y")
+        action.duration_ms = opt_int("duration_ms", "ms")
+        if action.duration_ms is None:
+            raise ActionError("confirm requires duration_ms")
+
+    if raw_type in {"task_activate", "task_dismiss", "task_finish"}:
+        task_id = opt_int("task_id", "id")
+        if task_id is None:
+            raise ActionError(f"{raw_type} requires task_id")
+        action.task_id = task_id
+        if raw_type == "task_finish":
+            action.text = opt_str("text", "summary")
 
     if raw_type in {"done", "ask"}:
         action.text = opt_str("text", "message", "summary", "question")
@@ -456,6 +848,8 @@ def normalize_action(
         action.to_y = clamp_y(action.to_y)
         if action.path:
             action.path = [[clamp_x(x), clamp_y(y)] for x, y in action.path]
+        if action.points:
+            action.points = [[clamp_x(x), clamp_y(y)] for x, y in action.points]
 
     return action
 

@@ -1,84 +1,116 @@
 # OpenSkydive action protocols
 
 This directory holds the normative action protocols for OpenSkydive and compatible
-computer-use agents. The protocol is split into two parts:
+computer-use agents. The current protocol is **v2**; v1 remains frozen for existing
+v1 models, clients, and 2,025-token checkpoints.
 
-1. **[Model Output Protocol v1](model-output-v1.md)** (`openskydive.model_output.v1`)
-   defines the semantic action schema, allowed coordinate spaces, serialization formats,
-   and output profiles a model/VLA may emit.
-2. **[Client Compatibility Protocol v1](client-compat-v1.md)** (`openskydive.client_compat.v1`)
+1. **[Model Output Protocol v2](model-output-v2.md)** (`openskydive.model_output.v2`)
+   defines the 40-type semantic action schema (`openskydive.actions.v3`), allowed
+   coordinate spaces, serialization formats, and output profiles a model/VLA may emit.
+2. **[Client Compatibility Protocol v2](client-compat-v2.md)** (`openskydive.client_compat.v2`)
    defines how a client/gateway negotiates a model profile, validates and converts model
-   output into the canonical wire action (`openskydive.actions.v2`, norm1000 integers
+   output into the canonical wire action (`openskydive.actions.v3`, norm1000 integers
    `0..1000`), and enforces fail-closed boundaries.
+3. Frozen v1 references: **[Model Output Protocol v1](model-output-v1.md)** and
+   **[Client Compatibility Protocol v1](client-compat-v1.md)** (14 action types,
+   `openskydive.actions.v2`, 2,025 special tokens). New implementations MUST target v2.
 
-## Fixed canonical summary
+## Current canonical summary (v2)
 
-- Canonical wire action: `openskydive.actions.v2`.
+- Canonical wire action: `openskydive.actions.v3` (strict superset of `actions.v2`).
 - Canonical coordinate space: **`norm1000`, integers `0..1000` inclusive** (1001 bins per axis).
   - pixel → norm1000: `round(px * 1000 / (extent - 1))`
   - norm1000 → pixel: `round(n * (extent - 1) / 1000)`
+  - relative deltas: `round(delta * 1000 / (extent - 1))` / `round(delta * (extent - 1) / 1000)`
 - Origin top-left, x right, y down.
-- Default model output profile: even coordinate spaces are allowed (`norm1000`,
-  `unit_float` 0..1, `pixel` relative to the actual model input
-  frame, and opt-in `grid100` cell indices) but a model profile MUST declare exactly one
-  coordinate space. The client MUST NOT guess the coordinate space from numeric values.
-- Canonical action type set (14):
-  `open_app`, `click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`,
-  `key`, `wait`, `annotate`, `ask`, `done`, `noop`.
-  `scroll` carries signed `amount` (`[-50,50]`), optional `axis` (`vertical` default /
-  `horizontal`) and optional `fingers` (`1..5`, default `2`); vertical positive = down,
-  horizontal positive = right.
+- Coordinate spaces: `norm1000`, `unit_float` 0..1, `pixel` relative to the actual model
+  input frame, and opt-in `grid100` cell indices. A model profile MUST declare exactly one
+  coordinate space; clients never guess from values.
+- Canonical action type set (40):
+  - **v1 core (14):** `open_app`, `click`, `double_click`, `right_click`, `move`, `drag`,
+    `scroll`, `type`, `key`, `wait`, `annotate`, `ask`, `done`, `noop`.
+  - **v2 additions (19):** `middle_click`, `mouse_down`, `mouse_up`, `release`,
+    `key_down`, `key_up`, `ink`, `canvas`, `canvas_list`, `clear`, `inspect`, `review`,
+    `confirm`, `confirm_cancel`, `stop`, `hangup`, `task_activate`, `task_dismiss`,
+    `task_finish`.
+  - **v2 low-level ink family (7):** `ink_move`, `ink_down`, `ink_up`, `stroke`, `hold`,
+    `append`, `fill` — stateful streaming ink (move/down/up, style config, dwell,
+    batched point append, selection/path fill) complementing atomic `ink`.
+- Extended v1 types:
+  - `click`: optional `button` (`left|right|middle`, default left) and `click_count` `1..3`.
+  - `move`: absolute `x`,`y` **or** relative `dx`,`dy` (signed norm1000 deltas), optional
+    `speed` (`1..100000` logical points/s).
+  - `drag`: optional `button` and `speed`.
+  - `scroll`: notch mode (`amount` `[-50,50]`, optional `axis`/`fingers`) **or** pixel mode
+    (`dx`/`dy` integers `[-100000,100000]`, logical screen pixels).
+  - `type`: optional `mode` (`literal` default / `keystrokes`) and `interval_ms` `0..1000`.
+  - `key`: optional `hold_ms` `0..30000`.
+  - `wait`: `duration_ms` `0..30000` **or** `until_monotonic` seconds `0..10^9`.
+  - `annotate`: shapes `circle`, `arrow`, `rect`, `highlight`, `text`, plus `line`, `arc`,
+    `polyline`, `label`, `platter`; optional style fields (`text`, `style`, `font`, `size`,
+    `color`, `fill`, `stroke`, `width`, `emphasized`, `tint`, `id`, `canvas_id`, `ttl_ms`).
+  - `ink`: tools `pen`, `pen2`..`pen7`, `eraser`, `selection` (`select|copy|cut|paste`), `bg` (`on|off|move|down|up|lift`), `text1`; overlay-only.
+  - **Low-level ink family:** `ink_move`, `ink_down`, `ink_up`, `stroke`, `hold`, `append`, `fill` for stateful streamed ink/selection/fill; atomic `ink` remains the canonical compact form. See model-output-v2 §2.1.3.
+  - Safety/control actions (`confirm`, `confirm_cancel`, `review`, `inspect`, `stop`,
+    `hangup`, `release`, `clear`, `canvas`, `canvas_list`, `task_*`) are model requests;
+    clients own approval and execution.
 - **MTP / M action P is mandatory for first-party OpenSkydive models, with a 3-action
   prediction window.** Model responses are either `action` (single) or `actions`
   (ordered MTP / M action P sequence; `max_actions` protocol range `1..8`, default **3**).
   First-party OpenSkydive policy profiles MUST declare `max_actions >= 3`, default `3`,
   train with 3-action chunk losses, and emit/report 3-action sequences; `max_actions`
-  below 3 is only a compatibility profile for third-party legacy models. Sequences shorter than 3
-  actions are allowed for terminal/short tasks. Multi-action sequences use chunk
-  framing in the token format and are a **proposal, not permission**: clients validate
-  every action and re-observe between actions by default.
+  below 3 is only a compatibility profile for third-party legacy models. Sequences shorter
+  than 3 actions are allowed for terminal/short tasks. Multi-action sequences are a
+  **proposal, not permission**: clients validate every action and re-observe between
+  actions by default.
 - Confidence extension (our protocol's own optional metadata; other providers may omit):
   **one scalar `confidence` in `0..100` per model inference/response** — not per action
-  or per token. It represents the probability that the whole emitted `action`/`actions`
-  response passes verification. Token models read one scalar from a head at the end of
-  the response/chunk (after the last action), or serialize one `<|conf|>` token at the
-  end; there is no per-action `confidences` array.
+  or per token. Token models read one scalar from a head at the end of the response/chunk,
+  or serialize one `<|conf|>` token at the end; there is no per-action `confidences` array.
 - Model output is untrusted: safety checks, permissions, and execution scaling happen
   only after client-side canonicalization.
 
 ## Schemas and implementation
 
-- [Model profile schema](schemas/model-output-profile-v1.schema.json)
-- [Client capabilities schema](schemas/client-capabilities-v1.schema.json)
+- v2 schemas: [model profile v2](schemas/model-output-profile-v2.schema.json),
+  [client capabilities v2](schemas/client-capabilities-v2.schema.json)
+- v1 schemas (frozen): [model profile v1](schemas/model-output-profile-v1.schema.json),
+  [client capabilities v1](schemas/client-capabilities-v1.schema.json)
 - Reference implementation in OpenSkydive:
-  - `openskydive/protocol/actions_v2.py` — canonical action validation/conversion
-  - `openskydive/action_codec.py` — action-token encoding (2,002 coordinate tokens +
-    14 action tokens + 9 structural/placeholder tokens including `<|conf|>` = 2,025
-    special tokens; single-action and `<|chunk_bos|>...<|chunk_eos|>` chunk framing)
-  - `openskydive/compact.py` — compact line DSL (legacy pixel profile supported)
-  - `openskydive/actions.py` — legacy action normalization
+  - `openskydive/protocol/actions_v3.py` — v2 canonical action validation/conversion
+    (`validate_v3_action`, `action_pixel_to_v3`, `action_v3_to_pixel`)
+  - `openskydive/protocol/actions_v2.py` — frozen v1 canonical validation/conversion
+  - `openskydive/action_codec_v2.py` — v2 action-token encoding (2,002 coordinate tokens
+    + 40 action tokens + 10 structural tokens including `<|conf|>` and `<|item_sep|>` =
+    **2,052 special tokens**; fixed per-type field order; single-action and
+    `<|chunk_bos|>...<|chunk_eos|>` chunk framing)
+  - `openskydive/action_codec.py` — frozen v1 codec (2,025 tokens)
+  - `openskydive/compact_v2.py` — v2 compact line DSL parser/encoder
+  - `openskydive/compact.py` — frozen v1 compact parser/encoder (legacy pixel profile)
+  - `openskydive/actions.py` — shared legacy/parser `Action` model, extended with all v3
+    fields (backward compatible with v1)
 - Repository: <https://github.com/wr-web/openskydive>
 
-## OpenSkydive implementation alignment status (2026-12-21)
+## OpenSkydive implementation alignment status (2026-12-22)
 
-See [D076](../DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) for the coordinated rollout of the inclusive grid. The following items track implementation progress.
+See [D076](../DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) for the inclusive norm1000 rollout and [D077](../DECISIONS.md#d077--2026-12-22--add-capability-complete-action-protocol-v2) for v2.
 
-- `openskydive/protocol/actions_v2.py`: migrated to the `0..1000` inclusive canonical
-  range (`NORM_MAX = 1000`); conversion formulas and strict validation match the protocol.
-- `openskydive/action_codec.py`: added `open_app`, 14 action tokens, 2,002 coordinate
-  tokens, 9 structural/placeholder tokens including `<|conf|>` (2,025 total), chunk
-  framing, and confidence serialization helpers.
-- `openskydive/compact.py`: added `open_app`, optional `conf=NN.N` suffixes, and
-  `parse_compact_plans()`; legacy pixel compact output remains a pixel compatibility
-  profile, while normalized serving uses the canonical 0..1000 space.
-- Providers, gateway prompts/schemas, control hints, and Holo point validation use the
-  canonical 0..1000 grid; model input frame dimensions are used for pixel-profile
-  conversion in gateway adapters.
-- `training/omni_common.py` and dataset-pipeline files still describe the legacy pixel
-  JSON profile (`openskydive.action.v1`); treat it as an explicit pixel compatibility
-  profile and regenerate new canonical targets during the next dataset build. Dataset
-  hygiene items (out-of-bounds rows, key-chord aliases, chunk-to-actions mapping, and
-  confidence labels) remain tracked for that data rebuild.
+- **Protocol v2 is defined and reference-validated.** `actions_v3.py`, `action_codec_v2.py`,
+  `compact_v2.py`, and `actions.py` round-trip and strictly validate all 40 action types;
+  `docs/protocols/model-output-v2.md` + `client-compat-v2.md` + schemas are normative.
+- **Runtime gateway remains on v1 for now.** `openskydive/protocol/gateway_v1.py` still
+  advertises `actions.v2` and the 14 v1 action types; gateway/provider prompts and
+  execution backends have not yet been migrated to the new action types (ink, canvas,
+  task queue, monotonic wait, confirm/review/inspect, middle click, hold/release, speed,
+  pixel scroll). Those actions are defined at the protocol/reference layer and are
+  **fail-closed** until a client advertises and implements them; do not advertise an
+  action type the local backend cannot realize.
+- v1 alignment notes remain valid for the 14 core types: `actions_v2.py`, `action_codec.py`,
+  `compact.py`, providers, gateway prompts/schemas, control hints, and Holo point
+  validation use the canonical 0..1000 grid and MTP/confidence fields.
+- `training/omni_common.py` and dataset-pipeline files describe the legacy pixel JSON
+  profile (`openskydive.action.v1`); regenerate canonical targets (v3 where new actions
+  are present) during the next dataset build.
 
 ## Change control
 

@@ -20,6 +20,14 @@ QUOTA_EXCEEDED = "quota_exceeded"
 CANCELLED = "cancelled"
 SESSION_EXPIRED = "session_expired"
 INTERNAL = "internal"
+# openskydive.client_compat.v2 / model_output.v2 structured error codes
+UNSUPPORTED_PROFILE = "unsupported_profile"
+AMBIGUOUS_COORD_SPACE = "ambiguous_coord_space"
+FRAME_MISMATCH = "frame_mismatch"
+MALFORMED_OUTPUT = "malformed_output"
+TOO_MANY_ACTIONS = "too_many_actions"
+INVALID_CONFIDENCE = "invalid_confidence"
+COORDINATE_OUT_OF_RANGE = "coordinate_out_of_range"
 
 ALL_ERROR_CODES = {
     AUTH_FAILED,
@@ -38,6 +46,13 @@ ALL_ERROR_CODES = {
     CANCELLED,
     SESSION_EXPIRED,
     INTERNAL,
+    UNSUPPORTED_PROFILE,
+    AMBIGUOUS_COORD_SPACE,
+    FRAME_MISMATCH,
+    MALFORMED_OUTPUT,
+    TOO_MANY_ACTIONS,
+    INVALID_CONFIDENCE,
+    COORDINATE_OUT_OF_RANGE,
 }
 
 

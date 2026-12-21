@@ -659,6 +659,57 @@ and raw corpora such as VideoCUA already contain both `scrollX` and `scrollY`.
 - **Scope.** Use public trajectories as data. Executing their Python or replaying action batches would bypass per-observation checks. Keep rare unsupported gestures separate until there is evidence for an extension, capability negotiation and a tested path for older clients.
 - **Adoption and rollback.** Update clients and gateways together and restart active sessions. Keep old normalized recordings and token checkpoints separate. Rebuild targets from original pixels when available. Check 0, 999, 1000, rejection of 1001, resized frames and drag paths. Revert this integration to `a3a2e4d` to retain D074 and D075. A complete grid rollback requires matching pre-migration clients, gateways, prompts and artifacts from `a25d029`. No new recording, upload or training is required.
 
+## D077 — 2026-12-22 — Add capability-complete action protocol v2
+
+**Accepted.** The reverse-engineered Skydive command surface includes capabilities the
+frozen 14-action v1 protocol cannot express: `click [button]`, `move X,Y [SPEED]` with
+relative offsets, `scrollDY[,DX]` pixel scrolling, `release`, `key/hotkey` holds,
+`sleep`/`wait TIMESTAMP`, `confirm`/`confirm.cancel`/`review`, `stop`/`hangup`/`inspect`/
+`clear`, `canvas`/`canvas.list`, `task.activate|dismiss|finish`, the extended drawing DSL
+(`box`, `line`, `arc`, `circle`, `polyline`, `label`, `platter`), and ink tools
+(`pen*`, `eraser`, `selection`, `bg`, `text1`). Product direction requires our protocol
+to include all of these rather than a subset.
+
+- Freeze v1 (`model_output.v1` / `actions.v2` / `client_compat.v1`, 14 actions,
+  2,025 tokens). Add **v2** as a strict superset: `openskydive.model_output.v2`,
+  `openskydive.actions.v3`, `openskydive.client_compat.v2`, with 40 canonical action
+  types (14 v1 types + 19 new + 7 low-level ink family) and extended optional fields on `click`, `move`,
+  `drag`, `scroll`, `type`, `key`, `wait`, `annotate`.
+  Keep norm1000 `0..1000`, the four coordinate spaces, 3-action MTP default/requirement,
+  and the single 0..100 response confidence scalar unchanged.
+- New actions: `middle_click`, `mouse_down`, `mouse_up`, `release`, `key_down`,
+  `key_up`, `ink`, `canvas`, `canvas_list`, `clear`, `inspect`, `review`, `confirm`,
+  `confirm_cancel`, `stop`, `hangup`, `task_activate`, `task_dismiss`, `task_finish`,
+  plus the low-level stateful ink family `ink_move`, `ink_down`, `ink_up`, `stroke`,
+  `hold`, `append`, `fill` (streamed ink move/down/up, style config, dwell, batched
+  point append, selection/path fill) alongside atomic `ink`.
+  Extended fields: `click.button`/`click_count`, `move` relative `dx`/`dy` + `speed`,
+  `drag.button`/`speed`, pixel-mode `scroll.dx`/`dy` (logical screen pixels),
+  `type.mode`/`interval_ms`, `key.hold_ms`, `wait.until_monotonic`, and annotate shapes
+  `line`/`arc`/`polyline`/`label`/`platter` plus style fields. `box`→`rect`, `pen1`→`pen`,
+  `text`→`type`, `press`/`hotkey`→`key` are explicit aliases.
+- v2 action-token inventory: 2,002 coordinate tokens (unchanged) + 40 action tokens +
+  10 structural tokens (v1's 9 plus `<|item_sep|>`) = **2,052 special tokens**.
+  Reference modules: `openskydive/protocol/actions_v3.py`, `action_codec_v2.py`,
+  `compact_v2.py`; shared `actions.py` Action model extended with all fields.
+- Contract/security impact: model output remains untrusted and proposal-only.
+  `confirm`/`confirm_cancel`/`review`/`inspect`/`stop`/`hangup`/`release`/`clear`/
+  `canvas`/`canvas_list`/`task_*` are client-addressed requests, never authorization;
+  `release` is always safe to accept; `clear` removes model-created overlays only.
+  Clients must realize a declared action's canonical fields or fail closed with
+  `unsupported_action` (no silent gesture/unit substitution). The running gateway
+  remains on the v1 profile and advertises only action types its backends realize;
+  migrating prompts/backends/UI to v2 actions is incremental and must not advertise
+  unimplemented types.
+- Migration: v1 documents/codecs/validators stay frozen; v2 docs and schemas are added
+  under `docs/protocols/`; existing v1 models/clients continue to negotiate v1. Rollback:
+  remove the v2 modules/docs/schemas and restore the README/AGENTS/ARCHITECTURE pointers
+  to v1; v1 files were not modified semantically and remain executable.
+- Acceptance: tests cover strict v3 validation for all 40 action types, norm1000/pixel
+  conversion including relative deltas/points/radius, v2 compact round-trips, 2,052-token
+  inventory uniqueness and token round-trips, rejection of mixed modes/unknown fields/
+  bad ranges, and the full existing test suite.
+
 ## Decision template
 
 ```text

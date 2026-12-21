@@ -1,7 +1,7 @@
 # Model Output Protocol v1
 
 - Protocol identifier: `openskydive.model_output.v1`
-- Status: fixed, normative
+- Status: fixed, normative (frozen; superseded for new work by [Model Output Protocol v2](model-output-v2.md))
 - Canonical action wire schema: `openskydive.actions.v2`
 - Companion protocol: [Client Compatibility Protocol v1](client-compat-v1.md)
 

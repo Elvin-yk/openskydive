@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/wr-web/openskydive/main/docs/protocols/schemas/model-output-profile-v2.schema.json",
+  "title": "OpenSkydive Model Output Profile v2",
+  "type": "object",
+  "required": ["protocol", "format", "coord_space", "supported_action_types"],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {"const": "openskydive.model_output.v2"},
+    "format": {"enum": ["json", "compact", "action_tokens"]},
+    "coord_space": {
+      "enum": ["norm1000", "unit_float", "pixel", "grid100"]
+    },
+    "frame": {
+      "type": "object",
+      "required": ["width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "width": {"type": "integer", "minimum": 2, "maximum": 4096},
+        "height": {"type": "integer", "minimum": 2, "maximum": 4096}
+      }
+    },
+    "supported_action_types": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "open_app", "click", "double_click", "right_click", "middle_click",
+          "move", "drag", "mouse_down", "mouse_up", "release", "scroll", "type",
+          "key", "key_down", "key_up", "wait", "annotate", "ink",
+          "ink_move", "ink_down", "ink_up", "stroke", "hold", "append", "fill", "canvas",
+          "canvas_list", "clear", "inspect", "review", "confirm", "confirm_cancel",
+          "stop", "hangup", "task_activate", "task_dismiss", "task_finish",
+          "ask", "done", "noop"
+        ]
+      }
+    },
+    "confidence": {"type": "boolean"},
+    "max_actions": {"type": "integer", "minimum": 1, "maximum": 8, "default": 3, "description": "Default 3; first-party OpenSkydive models require >= 3; 1-2 are third-party/legacy compatibility only."},
+    "strict": {"type": "boolean"}
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"coord_space": {"const": "pixel"}},
+        "required": ["coord_space"]
+      },
+      "then": {"required": ["frame"]}
+    }
+  ]
+}
