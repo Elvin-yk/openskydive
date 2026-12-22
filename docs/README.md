@@ -17,6 +17,7 @@ A provides turn-based inference. B is an independent experiment in continuous se
 | How do we detect unintended changes to defaults? | [Contract tests](../tests/test_maintenance_contract.py) |
 | What did the local speech and video experiments measure? | [B results and limitations](EVALUATION.md#local-trials-of-continuous-inference-b) · [Per-trial results](../benchmarks/2026-12-17-continuous.json) · [Media replay](../benchmarks/continuous_smoke.py) · [Speech task replay](../benchmarks/voice_replay.py) |
 | How do I load a merged Omni policy? | [Experimental v4 export and optional Holo refinement](V4_LOCAL.md) |
+| How do I turn raw screen-recording videos into protocol-v2 action data? | [Video → dataset pipeline](../training/video_pipeline/README.md) · [Raw video source catalog](../training/video_pipeline/SOURCES.md) |
 
 ## Research and historical material
 

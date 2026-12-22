@@ -1,0 +1,333 @@
+"""GPU model stage 2: local VLM frame verification + instruction generation.
+
+Uses a local Qwen2.5-VL-7B-Instruct (4-bit NF4, cached) to second-pass filter
+frames that CLIP's global embeddings let through (intro montage of finished
+artwork, file choosers/settings dialogs, thumbnail grids, popups) and to write
+concise per-segment task instructions + tags.
+
+Temporal filtering prompt (deterministic, one line):
+    VIEW=<single_canvas|dialog_open|artwork_only|other>; GRID=<yes|no>
+
+Frames are sampled at ``cfg.vlm_fps`` (default 0.5 fps = every 2 s). A non-usable
+sample becomes a hard block on the nearest CLIP timeline rows and gates action
+extraction; VLM overrides are saved to ``analysis/vlm_frames.jsonl``.
+"""
+
+from __future__ import annotations
+
+import bisect
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+from PIL import Image
+
+from .config import PipelineConfig, PipelineError
+from .video_io import iter_rgb_frames
+
+VERIFY_PROMPT = (
+    "Look at this screenshot of a painting application. Is one single painting canvas the main workspace, "
+    "or is a dialog/window/grid/panel open? Reply one line: VIEW=<single_canvas|dialog_open|artwork_only|other>; "
+    "GRID=<yes|no> if a grid of multiple thumbnails/images is shown."
+)
+
+INSTRUCTION_PROMPT = (
+    "These images are frames from a screen recording of a drawing session in a graphics app. "
+    "The artist is painting or drawing shapes. Reply with ONE JSON object only, no markdown: "
+    '{"task": "<short imperative English sentence describing the activity, max 14 words>", '
+    '"tags": ["<up to 3 short tags>"]}'
+)
+
+_VIEW_RE = re.compile(r"VIEW\s*=\s*([a-zA-Z_]+)", re.IGNORECASE)
+_GRID_RE = re.compile(r"GRID\s*=\s*(yes|no|true|false)", re.IGNORECASE)
+
+SCENE_BY_VIEW = {
+    "single_canvas": "drawing_canvas",
+    "dialog_open": "dialog",
+    "artwork_only": "finished_art",
+    "other": "other",
+}
+NON_KEEP_LABEL = {
+    "dialog_open": "dialog",
+    "artwork_only": "finished_art",
+    "other": "other",
+}
+
+
+def parse_view_response(raw: str) -> dict[str, Any]:
+    """Parse the one-line VIEW/GRID reply into a verification record."""
+    text = str(raw or "").strip()
+    low = text.lower()
+    view_match = _VIEW_RE.search(low)
+    if view_match:
+        view = view_match.group(1)
+    elif "single_canvas" in low:
+        view = "single_canvas"
+    elif "dialog_open" in low:
+        view = "dialog_open"
+    elif "artwork_only" in low:
+        view = "artwork_only"
+    else:
+        view = "other"
+    if view not in SCENE_BY_VIEW:
+        view = "other"
+    grid_match = _GRID_RE.search(low)
+    grid = bool(grid_match and grid_match.group(1) in {"yes", "true"})
+    usable = bool(view == "single_canvas" and not grid)
+    scene = SCENE_BY_VIEW["dialog_open"] if grid and view == "single_canvas" else SCENE_BY_VIEW[view]
+    return {
+        "view": view,
+        "grid": grid,
+        "usable": usable,
+        "scene": scene,
+        "parse_ok": bool(view_match or grid_match),
+    }
+
+
+def parse_instruction_response(raw: str) -> tuple[str | None, list[str]]:
+    """Extract ``{"task": ..., "tags": [...]}`` from a VLM instruction reply."""
+    text = str(raw or "").strip()
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if match:
+        try:
+            data = json.loads(match.group(0))
+            task = data.get("task")
+            tags = data.get("tags") or []
+            task = str(task).strip() if task is not None else None
+            if isinstance(tags, str):
+                tags = [tags]
+            tags = [str(t).strip() for t in tags if str(t).strip()][:3]
+            return task or None, tags
+        except Exception:
+            pass
+    return None, []
+
+
+class VlmClient:
+    """Lazy local Qwen2.5-VL client (4-bit NF4 on CUDA)."""
+
+    def __init__(self, cfg: PipelineConfig) -> None:
+        try:
+            import torch
+            from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration, BitsAndBytesConfig
+        except Exception as exc:  # noqa: BLE001
+            raise PipelineError(
+                "VLM stage needs torch + transformers (use --vlm none for CLIP-only/CPU runs)"
+            ) from exc
+        if not torch.cuda.is_available():
+            raise PipelineError("VLM stage requires a CUDA GPU (use --vlm none on CPU)")
+        self.torch = torch
+        self.device = "cuda"
+        kwargs: dict[str, Any] = {
+            "device_map": "cuda",
+            "local_files_only": True,
+            "use_kernels": False,
+            "torch_dtype": torch.float16,
+        }
+        if cfg.vlm_load_4bit:
+            kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_compute_dtype=torch.float16,
+                bnb_4bit_quant_type="nf4",
+            )
+        t0 = time.time()
+        self.model = Qwen2_5_VLForConditionalGeneration.from_pretrained(cfg.vlm_model, **kwargs)
+        self.processor = AutoProcessor.from_pretrained(cfg.vlm_model, local_files_only=True)
+        self.processor.image_processor.max_pixels = int(cfg.vlm_max_pixels)
+        self.processor.image_processor.min_pixels = int(cfg.vlm_min_pixels)
+        self.model_name = cfg.vlm_model
+        self.load_time_s = round(time.time() - t0, 2)
+
+    def generate(self, images: list[Image.Image], prompt: str, max_new_tokens: int, batch_size: int = 4) -> list[str]:
+        self.torch.cuda.empty_cache()
+        outputs: list[str] = []
+        for start in range(0, len(images), max(1, batch_size)):
+            batch = images[start:start + max(1, batch_size)]
+            texts = []
+            for _ in batch:
+                msgs = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}]
+                texts.append(self.processor.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True))
+            inputs = self.processor(text=texts, images=batch, return_tensors="pt", padding=True)
+            inputs = {k: (v.to(self.device) if hasattr(v, "to") else v) for k, v in inputs.items()}
+            with self.torch.inference_mode():
+                out = self.model.generate(**inputs, max_new_tokens=int(max_new_tokens), do_sample=False)
+            prompt_len = inputs["input_ids"].shape[1]
+            for row in out:
+                outputs.append(self.processor.tokenizer.decode(row[prompt_len:], skip_special_tokens=True).strip())
+        return outputs
+
+    def close(self) -> None:
+        try:
+            del self.model
+            del self.processor
+            self.torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
+def _log(logger: Callable[[str], None] | None, message: str) -> None:
+    if logger is not None:
+        logger(message)
+
+
+def verify_timeline(
+    cfg: PipelineConfig,
+    video: Path,
+    out_dir: Path,
+    client: VlmClient,
+    *,
+    logger: Callable[[str], None] | None = None,
+    reuse: bool = False,
+) -> list[dict[str, Any]]:
+    """Sample frames at ``cfg.vlm_fps`` and verify each with the VLM."""
+    analysis = out_dir / "analysis"
+    analysis.mkdir(parents=True, exist_ok=True)
+    path = analysis / "vlm_frames.jsonl"
+    if reuse and path.is_file():
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        _log(logger, f"  [vlm] reused {len(rows)} rows from {path}")
+        return rows
+
+    rows: list[dict[str, Any]] = []
+    batch_imgs: list[Image.Image] = []
+    batch_meta: list[tuple[int, float]] = []
+    t0 = time.time()
+
+    def flush() -> None:
+        nonlocal batch_imgs, batch_meta
+        if not batch_imgs:
+            return
+        answers = client.generate(batch_imgs, VERIFY_PROMPT, cfg.vlm_max_new_tokens, batch_size=4)
+        for (idx, ts), ans in zip(batch_meta, answers):
+            parsed = parse_view_response(ans)
+            rows.append({
+                "index": idx,
+                "t": round(ts, 3),
+                "view": parsed["view"],
+                "grid": parsed["grid"],
+                "usable": parsed["usable"],
+                "scene": parsed["scene"],
+                "parse_ok": parsed["parse_ok"],
+                "raw": ans.replace("\n", " ")[:200],
+            })
+        batch_imgs = []
+        batch_meta = []
+
+    for idx, ts, rgb in iter_rgb_frames(video, cfg.vlm_fps, cfg.vlm_width, cfg.vlm_height, max_frames=cfg.max_frames):
+        batch_imgs.append(Image.fromarray(rgb))
+        batch_meta.append((idx, ts))
+        if len(batch_imgs) >= 4:
+            flush()
+            if len(rows) % 40 == 0:
+                elapsed = time.time() - t0
+                avg = elapsed / max(1, len(rows))
+                _log(logger, f"  [vlm] {len(rows)} frames verified ({ts:.0f}s, {avg:.2f}s/frame, {elapsed:.0f}s)")
+    flush()
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    usable = sum(1 for r in rows if r["usable"])
+    scenes: dict[str, int] = {}
+    for r in rows:
+        scenes[r["scene"]] = scenes.get(r["scene"], 0) + 1
+    _log(logger, f"  [vlm] verified {len(rows)} frames in {time.time()-t0:.1f}s: usable={usable} scenes={scenes}")
+    return rows
+
+
+def _nearest(rows: list[dict[str, Any]], ts: list[float], t: float) -> dict[str, Any] | None:
+    if not rows:
+        return None
+    idx = bisect.bisect_left(ts, t)
+    if idx <= 0:
+        return rows[0]
+    if idx >= len(rows):
+        return rows[-1]
+    before, after = rows[idx - 1], rows[idx]
+    return before if (t - ts[idx - 1]) <= (ts[idx] - t) else after
+
+
+def apply_vlm_to_rows(
+    classify_rows: list[dict[str, Any]],
+    vlm_rows: list[dict[str, Any]],
+    cfg: PipelineConfig,
+) -> dict[str, Any]:
+    """Merge VLM verification into the CLIP timeline (in place) with hard blocks."""
+    summary = {"applied": 0, "blocked": 0, "rescued": 0, "hard_block_segments": 0}
+    if not vlm_rows:
+        for row in classify_rows:
+            row.setdefault("vlm_block", False)
+            row.setdefault("hard_block", False)
+        return summary
+    vlm_rows = sorted(vlm_rows, key=lambda r: float(r["t"]))
+    ts_list = [float(r["t"]) for r in vlm_rows]
+    keep_label = cfg.keep_labels[0]
+    for row in classify_rows:
+        v = _nearest(vlm_rows, ts_list, float(row["t"]))
+        if v is None:
+            row.setdefault("vlm_block", False)
+            row.setdefault("hard_block", False)
+            continue
+        summary["applied"] += 1
+        row["vlm_scene"] = v["scene"]
+        row["vlm_usable"] = bool(v["usable"])
+        row["vlm_t"] = v["t"]
+        if not v["usable"]:
+            row["vlm_block"] = True
+            row["hard_block"] = True
+            row["label"] = NON_KEEP_LABEL.get(v["view"], "other")
+            row["label_source"] = "vlm"
+            summary["blocked"] += 1
+        else:
+            row["vlm_block"] = False
+            row["hard_block"] = False
+            # VLM only vetoes (second-pass filter); by default it does not rescue
+            # a non-keep CLIP label (avoids leaking finished-artwork intros).
+    return summary
+
+
+def generate_instructions(
+    cfg: PipelineConfig,
+    segments: list[dict[str, Any]],
+    observations: dict[str, list[str]],
+    out_dir: Path,
+    client: VlmClient,
+    *,
+    logger: Callable[[str], None] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Create per-segment task instructions + tags from VLM inspection."""
+    analysis = out_dir / "analysis"
+    analysis.mkdir(parents=True, exist_ok=True)
+    results: dict[str, dict[str, Any]] = {}
+    rows_out: list[dict[str, Any]] = []
+    t0 = time.time()
+    for seg in segments:
+        if not seg.get("keep"):
+            continue
+        seg_id = seg["id"]
+        paths = observations.get(seg_id) or []
+        images: list[Image.Image] = []
+        for rel in paths[:2]:
+            p = out_dir / rel
+            if p.is_file():
+                try:
+                    images.append(Image.open(p).convert("RGB").resize((cfg.vlm_width, cfg.vlm_height)))
+                except Exception:
+                    continue
+        if not images:
+            continue
+        ans = client.generate(images, INSTRUCTION_PROMPT, max_new_tokens=48, batch_size=1)[0]
+        task, tags = parse_instruction_response(ans)
+        if task:
+            task = task.strip()
+            if task and task[-1] not in ".!?":
+                task += "."
+            task = task[0].upper() + task[1:]
+        results[seg_id] = {"task": task, "tags": tags, "raw": ans.replace("\n", " ")[:240]}
+        rows_out.append({"segment_id": seg_id, "task": task, "tags": tags, "raw": ans})
+    (analysis / "vlm_instructions.jsonl").write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows_out), encoding="utf-8"
+    )
+    _log(logger, f"  [vlm] generated {len(results)} segment instructions in {time.time()-t0:.1f}s: "
+                 + "; ".join(f"{k}=>{(v['task'] or '')[:60]}" for k, v in list(results.items())[:4]))
+    return results
