@@ -56,6 +56,11 @@ Repeat at concurrency 1, 2, and 4 on one GPU with fixed software, data, output c
 
 ## Later milestones
 
+The [private Win32 desktop test](EVALUATION.md#windows-control-check) runs
+in Windows CI. Native control checks include independent Win32 readback,
+revocation, stale and hidden targets, plus UTF-16 range replacement.
+Keep these results separate from the user-facing application trials.
+
 | Stage | Work and acceptance | Rollback |
 | --- | --- | --- |
 | M5 — Cross-platform controls | Extend the [Windows fixture](EVALUATION.md#windows-control-check) to real application trials with explicit permission. Check native activation, readback, denied access, mixed DPI, multiple monitors, focus changes and takeover. Cover AX and AT-SPI next. Test Wayland separately. | Disable native activation, then control assistance. Stay read-only without input permission. |

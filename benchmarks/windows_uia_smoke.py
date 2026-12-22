@@ -16,7 +16,7 @@ from ctypes import wintypes as w
 
 from openskydive.backends.real import RealRuntime, _enable_dpi_awareness
 from openskydive.backends.windows_uia import WindowsControls
-from openskydive.backends.windows_text import caret_extent, compare_insertion
+from openskydive.backends.windows_text import caret_extent, compare_insertion, notepad_range, short_document_text
 from openskydive.ui_elements import EditorFocus
 
 
@@ -45,6 +45,26 @@ class FixtureReader(WindowsControls):
     def _work(self, com):
         _attach(self.desktop)
         super()._work(com)
+
+
+def _listen(parent, clicks):
+    """Count BN_CLICKED notifications independently of UIA return values."""
+    library = ctypes.WinDLL("comctl32")
+    signature = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+    callback = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, *signature, ctypes.c_size_t, ctypes.c_size_t)
+    library.SetWindowSubclass.argtypes = [w.HWND, callback, ctypes.c_size_t, ctypes.c_size_t]
+    library.DefSubclassProc.argtypes = signature
+    library.DefSubclassProc.restype = ctypes.c_ssize_t
+
+    @callback
+    def receive(window, message, flags, control, subclass, data):
+        if message == 0x0111 and flags >> 16 == 0 and control:
+            clicks.append(control)
+        return library.DefSubclassProc(window, message, flags, control)
+
+    if not library.SetWindowSubclass(parent, receive, 1, 0):
+        raise RuntimeError("Could not observe the fixture's native button notifications")
+    return receive
 
 
 def fixture(ready: Future, stop: threading.Event, desktop) -> None:
@@ -78,8 +98,10 @@ def fixture(ready: Future, stop: threading.Event, desktop) -> None:
             if not child:
                 raise ctypes.WinError()
             handles[name] = child
+        clicks = []
+        listener = _listen(parent, clicks)  # Hold the callback until DestroyWindow.
         ui.ShowWindow(parent, 4)  # SW_SHOWNOACTIVATE
-        ready.set_result((parent, handles))
+        ready.set_result((parent, handles, clicks))
         msg = w.MSG()
         while not stop.is_set():
             ui.MsgWaitForMultipleObjects(0, None, False, 50, 0x04FF)
@@ -96,6 +118,64 @@ def fixture(ready: Future, stop: threading.Event, desktop) -> None:
             ui.DestroyWindow(parent)
 
 
+async def _patterns(ui, handles, clicks, reader, snapshot):
+    controls = {c.name: c for c in snapshot.items}
+    choice, mode = controls["Choice"], controls["Mode"]
+
+    def checked(name):
+        return ui.SendMessageW(handles[name], 0x00F0, 0, 0)  # BM_GETCHECK
+
+    def once():
+        nonlocal checks
+        checks += 1
+        return checks == 1
+
+    checks = 0
+    assert checked("Choice") == 1 and checked("Mode") == 0
+    for item, allowed in ((choice, lambda: False), (choice, once), (controls["Disabled"], lambda: True)):
+        result = await reader.activate(snapshot, item, allowed)
+        assert result.cancelled and not result.ok
+    assert checks > 1 and checked("Choice") == 1 and not clicks
+    for item, signal in ((choice, "toggled"), (mode, "selected"), (controls["Sample"], "unknown")):
+        result = await reader.activate(snapshot, item, lambda: True)
+        assert result.ok, (item.role, result.detail)
+        assert await reader.read_effect(snapshot, item) == signal
+        for _ in range(25):
+            if handles[item.name] in clicks:
+                break
+            await asyncio.sleep(0.01)
+        assert clicks.count(handles[item.name]) == 1, item.role
+    assert checked("Choice") == 0 and checked("Mode") == 1
+    assert len(clicks) == 3
+    # A stale snapshot cannot repeat the toggle or undo a correct result.
+    retry = await reader.activate(snapshot, choice, lambda: True)
+    assert retry.cancelled and not retry.ok and checked("Choice") == 0 and len(clicks) == 3
+    # Make the target disappear between observation and the next check.
+    ui.ShowWindow(snapshot.window[0], 0)
+    assert not await reader.verify(snapshot, controls["Sample"])
+    assert not (await reader.activate(snapshot, controls["Sample"], lambda: True)).ok
+    assert len(clicks) == 3
+    ui.ShowWindow(snapshot.window[0], 4)
+
+
+def _native_range(ui, identity, edit, password):
+    """Exercise the bounded selection and readback probes on our own RichEdit."""
+    caption = "Fixture - Notepad"
+    assert notepad_range(ui, identity, password, caption) is None
+    text = ctypes.create_unicode_buffer("AB文字😀Z")
+    assert ui.SendMessageW(edit, 0x000C, 0, ctypes.addressof(text))  # WM_SETTEXT
+    ui.SendMessageW(edit, 0x00B1, 4, 6)  # EM_SETSEL, one surrogate pair
+    before = notepad_range(ui, identity, edit, caption)
+    assert before and (before.start, before.end, before.length) == (4, 6, 7)
+    assert short_document_text(ui, before) == text.value
+    replacement = ctypes.create_unicode_buffer("新")
+    ui.SendMessageW(edit, 0x00C2, 0, ctypes.addressof(replacement))  # EM_REPLACESEL
+    after = notepad_range(ui, identity, edit, caption)
+    assert after and before.accepts_insertion(after, replacement.value)
+    assert short_document_text(ui, before) is None
+    assert short_document_text(ui, after) == "AB文字新Z"
+
+
 async def check(desktop) -> None:
     _enable_dpi_awareness()
     ui = ctypes.windll.user32
@@ -106,7 +186,7 @@ async def check(desktop) -> None:
     thread = threading.Thread(target=fixture, args=(ready, stop, desktop), daemon=True)
     thread.start()
     try:
-        parent, handles = ready.result(timeout=3)
+        parent, handles, clicks = ready.result(timeout=3)
         identity = (parent, os.getpid())
         size = (ui.GetSystemMetrics(0), ui.GetSystemMetrics(1))
         # Pin observation to our own HWND. Never inspect the user's foreground app.
@@ -135,9 +215,11 @@ async def check(desktop) -> None:
             fresh = await reader.observe(identity, size)
             updated = next(c for c in fresh.items if c.name == "Choice")
             assert updated.state == 1 and await reader.verify(fresh, updated)
+            await _patterns(ui, handles, clicks, reader, fresh)
             # Use only our own unfocused RichEdit. Construct a synthetic
             # caret inside a real UIA range without acquiring keyboard focus.
             edit = handles[""]
+            _native_range(ui, identity, edit, handles["Password"])
 
             def sample(offset, before=None, expected=""):
                 def read(client, valid):
@@ -168,8 +250,9 @@ async def check(desktop) -> None:
             set_text("left 你好right")
             unicode_check = await reader._call(sample(7, baseline[0], "你好"), 1.0)
             assert unicode_check and unicode_check[1] == "matched", unicode_check
-            print("Passed: 4 physical centers, disabled state, password exclusion, stale state rejection, "
-                  "matching English and Chinese insertions and mismatching editor ranges.")
+            print("Passed: native Invoke, Toggle, SelectionItem, permission revocation, hidden window, "
+                  "4 physical centers, disabled state, password exclusion, stale state rejection, "
+                  "UTF-16 replacement, matching English and Chinese insertions and mismatching editor ranges.")
         finally:
             reader.close()
             if reader._thread:

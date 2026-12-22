@@ -90,6 +90,18 @@ can lack TextPattern. No screen capture or injected keyboard or mouse
 input is involved. The parent checks child exit and desktop cleanup.
 This does not validate the user's foreground app or an external editor.
 
+The native pattern check calls Invoke, Toggle and SelectionItem only on
+the fixture. Count the parent window's click notifications and compare
+checkbox and radio states using Win32 messages. Exercise disabled, hidden,
+revoked and stale targets, and replace a selected UTF-16 surrogate pair
+in RichEdit. In 12 local diagnostic passes on 22 December, two toggle and
+two selection calls returned old UIA state despite correct button changes.
+After introducing bounded reads of the same control, 16 consecutive private
+desktop passes succeeded with exactly three notifications per pass. The
+client sends the command once. It ends verification if the target or
+permission changes, the provider returns an indeterminate state, or the
+worker deadline expires.
+
 Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests/test_snapshot_turns.py tests/test_real_runtime.py` for the offline cases. These include synthetic 4K images, direct and step transports, ambiguous names, policy review, stale targets and uncertain dispatch. Native pattern calls use test doubles. These checks do not measure model accuracy, mixed-DPI behavior or success in an external application. For authorized real trials, record the output mode, display size and scale, control status, original and refined points, and the independently observed result.
 
 Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py tests/test_continuous.py` for consent, isolation, coordinate conversion and continuous recovery. To test whether hints reduce wrong targets, compare the same non-sensitive foreground window, tasks, model, frame size and local verification settings in Guide with sharing off and on. Record `control_hint_count`, missing observations, independently checked marker hits, input tokens and latency. Do not retain control names in the report. Disable sharing if the gain does not justify the extra disclosure or cost.

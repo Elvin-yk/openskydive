@@ -369,10 +369,48 @@ def test_native_toggle_never_accepts_an_indeterminate_or_stale_transition(case):
     handle = node.GetCurrentPattern.return_value.QueryInterface.return_value
     handle.CurrentToggleState = {"stale": 1, "before_indeterminate": 2}.get(case, 0)
     handle.Toggle.side_effect = lambda: setattr(handle, "CurrentToggleState", 2)
-    valid = Mock(side_effect=[True, case != "revoked"])
+    valid = Mock(side_effect=[True, case != "revoked", True])
     result = client.activate(node, replace(SAVE, pattern="Toggle", state=0), valid)
     assert not result.ok and result.cancelled
     assert handle.Toggle.call_count == int(case == "after_indeterminate")
+
+
+@pytest.mark.parametrize("pattern,method,attribute", [
+    ("Toggle", "Toggle", "CurrentToggleState"), ("SelectionItem", "Select", "CurrentIsSelected"),
+])
+@pytest.mark.parametrize("result", ["late", "timeout", "takeover", "unknown", "during_read"])
+def test_lagging_uia_provider_can_only_repeat_a_read(monkeypatch, pattern, method, attribute, result):
+    client = windows_uia._Client.__new__(windows_uia._Client)
+    client.u = Mock()
+    node = Mock()
+    permitted = True
+    reads = []
+    command = Mock()
+
+    def read(self):
+        nonlocal permitted
+        if command.called:
+            reads.append(True)
+            if result == "unknown":
+                return 2
+            if result == "during_read":
+                permitted = False
+                return 1
+            return int(result == "late" and len(reads) == 2)
+        return 0
+
+    def advance(delay):
+        nonlocal permitted
+        if result == "takeover":
+            permitted = False
+
+    handle = type("AsyncPattern", (), {attribute: property(read), method: command})()
+    node.GetCurrentPattern.return_value.QueryInterface.return_value = handle
+    monkeypatch.setattr(windows_uia.time, "sleep", advance)
+    receipt = client.activate(node, replace(SAVE, pattern=pattern, state=0), lambda: permitted)
+    command.assert_called_once()
+    assert receipt.ok == (result == "late") and receipt.cancelled != receipt.ok
+    assert len(reads) == {"late": 2, "timeout": 4}.get(result, 1)
 
 
 def test_worker_timeout_invalidates_a_late_native_proposal(monkeypatch):
@@ -403,6 +441,40 @@ def test_worker_timeout_invalidates_a_late_native_proposal(monkeypatch):
         finally:
             release.set()
             controls.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("outcome", ["matched", "other_window", "disappeared", "unchanged"])
+def test_pointer_readback_rechecks_owner_and_same_control(monkeypatch, outcome):
+    async def scenario():
+        window = SCREEN.window
+        item = replace(SAVE, role="CheckBox", pattern="Toggle", state=0)
+        controls = windows_uia.WindowsControls(lambda: window, lambda x, y: SCREEN.window[0])
+        client = Mock()
+        observed = item
+
+        def tick(delay):
+            nonlocal observed, window
+            if outcome == "other_window":
+                window = (31, 99)
+            elif outcome == "matched":
+                observed = replace(item, state=1)
+            elif outcome == "disappeared":
+                observed = replace(item, runtime_id=(42, 666), state=1)
+
+        async def work(check, timeout):
+            return check(client, lambda: True)
+
+        client.resolve.side_effect = lambda target, *args, **kwargs: target == observed
+        controls._call = work
+        monkeypatch.setattr(windows_uia.time, "sleep", tick)
+        signal = await controls.read_effect(replace(SCREEN, items=(item,)), item)
+        assert signal == {"matched": "toggled", "unchanged": "unchanged"}.get(outcome, "unknown")
+        assert client.resolve.call_count == {"matched": 3, "other_window": 2,
+                                             "disappeared": 4, "unchanged": 8}[outcome]
+        client.activate.assert_not_called()
+        controls.close()
+
     asyncio.run(scenario())
 
 

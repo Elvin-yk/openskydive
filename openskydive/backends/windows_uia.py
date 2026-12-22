@@ -26,6 +26,23 @@ _PATTERNS = {"Button": "Invoke", "CheckBox": "Toggle", "ListItem": "SelectionIte
 _LIMIT = 256
 
 
+def _read_transition(read: Callable[[], int | None], expected: int, valid: Callable[[], bool]) -> int | None:
+    """Some providers post a command and return before their state changes."""
+    # This runs on the bounded COM worker. Retry only a binary read of the
+    # same control, never activation. Unknown evidence or takeover ends it.
+    for delay in (0, 0.01, 0.02, 0.04):
+        if delay:
+            time.sleep(delay)
+        if not valid():
+            return None
+        state = read()
+        if state not in (0, 1) or not valid():
+            return None
+        if state == expected:
+            return state
+    return state
+
+
 class _Client:
     """Only the worker owns UIA interfaces. Never return a COM proxy to asyncio."""
 
@@ -160,11 +177,12 @@ class _Client:
             if target.state not in (0, 1) or handle.CurrentToggleState != target.state or not valid():
                 return ActionResult(False, "UIA checkbox state changed before activation.", cancelled=True)
             handle.Toggle()
-            if handle.CurrentToggleState == 1 - target.state:
+            desired = 1 - target.state
+            if _read_transition(lambda: handle.CurrentToggleState, desired, valid) == desired:
                 return ActionResult(True, "UIA Toggle state changed.")
         elif kind == "SelectionItem":
             handle.Select()
-            if handle.CurrentIsSelected:
+            if _read_transition(lambda: handle.CurrentIsSelected, 1, valid) == 1:
                 return ActionResult(True, "UIA SelectionItem selected.")
         return ActionResult(False, "UIA effect uncertain. Verify the control before retrying.", cancelled=True)
 
@@ -403,11 +421,20 @@ class WindowsControls:
         expected = replace(target, state=1 - target.state if target.pattern == "Toggle" else 1)
 
         def read(client, valid):
-            if not valid() or not self.current(snapshot, target):
-                return "unknown"
-            if client.resolve(expected, snapshot.size, window=snapshot.window) and valid() and self.current(snapshot, target):
+            def current():
+                return valid() and self.current(snapshot, target)
+
+            def state():
+                if client.resolve(expected, snapshot.size, window=snapshot.window):
+                    return expected.state
+                if current() and client.resolve(target, snapshot.size, window=snapshot.window):
+                    return target.state
+                return None
+
+            observed = _read_transition(state, expected.state, current)
+            if observed == expected.state:
                 return "toggled" if target.pattern == "Toggle" else "selected"
-            if client.resolve(target, snapshot.size, window=snapshot.window) and valid() and self.current(snapshot, target):
+            if observed == target.state:
                 return "unchanged"
             return "unknown"
 
