@@ -948,6 +948,30 @@ because the set of bound targets changed. This one synthetic pair does
 not justify switching the default. Restart the recognizer without the
 override to restore the original setting.
 
+#### Local Whisper file preflight
+
+At `515dd88`, replay the original 50 files through the loopback HTTP
+gateway, first with [base](../benchmarks/2026-12-23-whisper-raw-base.json),
+then with [small](../benchmarks/2026-12-23-whisper-raw-small.json).
+Both use faster-whisper 1.2.1 and CTranslate2 4.9.3 on the same CPU in
+int8 mode without a language hint. All input hashes match the HUD
+sample. These E1 runs start with complete files, with no capture, client
+review, display or application. Each recognizer returned one result on
+all 50 requests.
+
+| File recognizer | Exact transcript | Exact dictated value | Operation and target match / comparable | Correct selection / all 15 | Upload through response p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| base | 2/50 | 0/25 | 30/36 | 5/15 | 1318 / 1359 ms |
+| small | 6/50 | 1/25 | 34/42 | 8/15 | 4208 / 4297 ms |
+
+Small gained five operation and target matches and lost one browser
+match. Three of the gains were filenames. Seven other filenames still
+bound to a different string. Four base and two small transcripts had
+no bound operation, in addition to ten and six ambiguous handoffs.
+The median paired request time increased by 2887 ms. Order was fixed.
+These synthetic results do not warrant changing a default, granting
+input on an approximate name or skipping review.
+
 ### Windows speech handoff checks
 
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff

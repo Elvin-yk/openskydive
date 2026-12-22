@@ -1606,3 +1606,33 @@ def test_hud_whole_file_replay_requires_a_local_draft_only_route(address, option
                 pytest.fail("unsafe speech preflight")
 
     asyncio.run(run())
+
+
+def test_raw_whisper_comparison_keeps_the_same_cases_and_uses_one_final_per_file():
+    root = Path(__file__).parents[1] / "benchmarks"
+
+    def read(label):
+        return json.loads((root / f"2026-12-23-{label}.json").read_text(encoding="utf-8"))
+
+    baseline = read("hud-binding50")
+    arms = []
+    for model, exact, target, files, literal in (("base", 2, 30, 5, 0), ("small", 6, 34, 8, 1)):
+        d = read("whisper-raw-" + model)
+        assert d["asr_mode"] == "whisper" and d["mode"] == "check-speech"
+        assert d["revision"].startswith("515dd88") and not d["dirty"]
+        assert d["cases_sha256"] == baseline["cases_sha256"] and d["planned"] == 50
+        assert d["setup"]["loopback"] and d["setup"]["backend"] == f"faster-whisper:{model}(cpu/int8)"
+        assert not any(d["setup"][k] for k in ("microphone", "application", "submitted", "language_hint", "prompt"))
+        rows = d["trials"]
+        for original, row in zip(baseline["trials"], rows, strict=True):
+            assert set(row) == {"app", "case", "pcm_sha256", "agreement", "literal_exact", "same_target",
+                                "dictation", "failure", "recognition_ms", "finals", "binding"}
+            assert all(original[k] == row[k] for k in ("app", "case", "pcm_sha256"))
+            assert row["finals"] == 1 and not row["failure"] and row["recognition_ms"] > 0
+        summary = speech_audit.summarize_speech(rows)
+        assert summary == d["summary"] and summary["agreement"]["exact"] == exact
+        assert summary["target"]["same"] == target and summary["literal"] == {"exact": literal, "measured": 25}
+        assert sum(r["same_target"] is True for r in rows if r["app"] == "explorer") == files
+        arms.append({r["case"] for r in rows if r["same_target"]})
+    left, right = arms
+    assert (len(right - left), len(left - right)) == (5, 1)
