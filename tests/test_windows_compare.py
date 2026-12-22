@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 from dataclasses import asdict
+from pathlib import Path
 
 import pytest
 
@@ -129,3 +130,40 @@ def test_compare_direct_requires_the_same_model():
     right["direct_model_sha256"] = "b" * 64
     with pytest.raises(ValueError):
         compare(left, right)
+
+
+def _record(name):
+    path = Path(__file__).parents[1] / "benchmarks" / f"2026-12-23-{name}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_private_baseline_counts_the_same_audio_and_the_independent_terminal_state():
+    vision, local = (_record(f"isolated-{arm}") for arm in ("vision", "local"))
+    original = _record("hud-binding50")
+    pcm = {r["case"]: r["pcm_sha256"] for r in original["trials"]}
+    assert vision["cases_sha256"] == original["cases_sha256"]
+    assert vision["planned"] == 100 and local["planned"] == 66
+    assert vision["setup"] == local["setup"] and not vision["setup"]["microphone"]
+    assert vision["revision"].startswith("214c3f1")
+    result = compare(vision, local)
+    assert result["paired"] == 66 and result["excluded_browser_trials"] == 34
+    groups = {(g["app"], g["input"]): g for g in result["groups"]}
+    for report in (vision, local):
+        for row in report["trials"]:
+            assert not {"text", "audio", "transcript", "token", "url", "prompt", "frame", "expected"} & row.keys()
+            if row["input"] == "asr":
+                assert row["pcm_sha256"] == pcm[row["case"]]
+            assert not any(row[k] for k in ("extra_inputs", "takeovers", "missed_stops", "stop_requested"))
+    typed = groups["private_richedit", "keyboard"]
+    assert typed["both"] == 2 and not typed["left_only"] and len(typed["right_only"]) == 8
+    assert typed["left"]["matched"] == typed["right"]["matched"] == 10
+    files = groups["private_list", "keyboard"]
+    assert files["both"] == 5 and files["neither"] == 10
+    for key in ("mismatch", "model_false_done", "client_false_done"):
+        assert files["left"][key] == 8 and files["right"][key] == 0
+    for app in ("private_list", "private_richedit"):
+        group = groups[app, "asr"]
+        assert not group["asr_diagnostic_changes"]
+        assert group["left"]["dispatches"] == group["right"]["dispatches"] == 0
+    page = vision["summary"]["browser"]
+    assert page["keyboard"]["passed"] == 15 and page["asr"]["passed"] == 7

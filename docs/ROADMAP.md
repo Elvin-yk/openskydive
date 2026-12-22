@@ -39,6 +39,13 @@ was exposed by native testing. Keep the guarded click for these controls.
 
 ## M3 — Independent verification and handoff
 
+The [private 50-instruction comparison](EVALUATION.md#private-windows-control-comparison-on-23-december-2026)
+at `214c3f1` found eight false visual selection claims. The local
+target check prevented all eight wrong clicks and verified eight
+additional editor outcomes. It did not recover the failed vision
+proposals. Keep these controls separate from real Notepad and Explorer
+trials when reporting pass rates.
+
 - **Windows handoff.** A can return an incomplete Notepad command for correction before observation. Step ends a generic abstention so that the next command starts with a fresh scope. [Local edit tests](../tests/test_notepad_edit.py) and [turn tests](../tests/test_snapshot_turns.py) cover opt-in, confirmed short edits, selection drift and partial writes. [Field validation](EVALUATION.md#windows-speech-handoff-checks) remains open.
 - **Implemented.** The [Windows range check](../openskydive/backends/windows_text.py) can verify one insertion in an accessible field. A matching insertion ends that request locally. The [Win32 fixture](EVALUATION.md#windows-control-check) uses real control ranges with a synthetic caret. Live focus in each supported editor remains unverified.
 - **Evaluation.** The [first Windows comparisons](EVALUATION.md#windows-results-from-22-december-2026) cover ten independently checked Notepad, Explorer and local browser tasks with keyboard and synthetic ASR. The [extended suite](../benchmarks/windows_apps/extended.py) has fifty tasks. Offline checks exercise all cases and a headless browser checks the form layouts. Native paired runs, other speakers and microphone timing require separate validation.

@@ -278,6 +278,52 @@ Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests
 
 Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py tests/test_continuous.py` for consent, isolation, coordinate conversion and continuous recovery. To test whether hints reduce wrong targets, compare the same non-sensitive foreground window, tasks, model, frame size and local verification settings in Guide with sharing off and on. Record `control_hint_count`, missing observations, independently checked marker hits, input tokens and latency. Do not retain control names in the report. Disable sharing if the gain does not justify the extra disclosure or cost.
 
+### Private Windows control comparison on 23 December 2026
+
+At `214c3f1`, the [vision run](../benchmarks/2026-12-23-isolated-vision.json)
+covered 50 instructions. The [assisted run](../benchmarks/2026-12-23-isolated-local.json)
+repeated all 33 non-browser instructions with local controls. Use the
+offline comparison above on the two JSON files. The scripts ran in
+sequence on one RTX 4070 with a fresh loopback Holo 3.1 4B Step service
+(vLLM FP8, single sequence) and CPU SenseVoice with inverse text
+normalization. The 50 synthetic PCM hashes match the HUD binding study.
+The runs alternated keyboard and ASR order, disabled L0 and native
+activation, and never approved a review. Private controls used fixture
+messages (E2). Forms used headless Edge 159.0.4402.72 (E3).
+
+First effect is p50 / p95 in ms after submission or the final audio
+packet. The sample count includes correct visible results even when
+the controller withheld completion. A pass requires both.
+
+| Surface | Controls | Keyboard passes | First effect (n) | ASR passes | First effect (n) | False model / client claims |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| RichEdit | Off | 2/18 | 540 / 708 (10) | 0/18 | — (0) | 0 / 0 |
+| RichEdit | Local | 10/18 | 669 / 809 (10) | 0/18 | — (0) | 0 / 0 |
+| ListBox | Off | 5/15 | 614 / 626 (5) | 0/15 | — (0) | 8 / 8 |
+| ListBox | Local | 5/15 | 656 / 696 (5) | 0/15 | — (0) | 0 / 0 |
+| Edge | Off | 15/17 | 661 / 1128 (16) | 7/17 | 1217 / 1321 (7) | 0 / 0 |
+
+- The assisted path recovered eight withheld editor completions.
+  Both arms abstained on the same eight insertions into a blank
+  document. The private view has a generic document heading. It
+  cannot establish how the model will respond to Notepad chrome.
+- The same five typed selections passed. In the vision run two points
+  missed the rows and eight clicks selected another item. Both the
+  model and client claimed completion on those eight trials. The local
+  check refused all ten points before input. [D146](DECISIONS.md#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion)
+  subsequently changed the client's response to a visual claim.
+  Do not apply it retroactively to these counts.
+- Of 33 native ASR inputs, twelve paused for text review and nine
+  stopped at transcription or interpretation. The remaining twelve
+  selections needed visual approval or failed a local target check.
+  Only one of the twelve comparable selection names matched. The
+  fifteen browser commands with a final transcript produced seven
+  successes and eight reviews. Two form transcripts were withheld.
+- No arm recorded extra inputs or takeovers. There was no external
+  stop attempt in this batch. This says nothing about stop reliability.
+  Compare speech recognition, corrections and interruption separately.
+  These results do not validate a physical microphone, Notepad or Explorer.
+
 ## macOS control check
 
 The macOS Python 3.12 job verifies passive screen, AX and event probes.
