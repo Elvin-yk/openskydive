@@ -773,6 +773,8 @@ export class DaemonClient {
       const result = String(data.text || "任务已结束。");
       const text = data.reason === "entry_checked" && data.text_verification === "matched"
         ? "已在光标处核对输入文字，请确认目标文档。"
+        : data.reason === "control_already_set" && data.control_verification === "matched" ? "目标已处于要求的状态，没有点击。"
+        : data.reason === "control_checked" && data.control_verification === "matched" ? "已操作一次，核对后目标状态符合要求。"
         : data.reason === "notepad_edited" && data.text_verification === "matched" ? result
         : data.reason === "click_dispatched" && data.effect === "toggled" ? "已点击一次，已核对开关状态发生变化。"
         : data.reason === "click_dispatched" && data.effect === "selected" ? "已点击一次，已核对目标处于选中状态。"
@@ -832,8 +834,20 @@ export class DaemonClient {
         protection = "无法确定下一步，已停止。请检查当前窗口，再说一条新指令。";
       } else if (code === "unverified_result") {
         protection = "已尝试操作，无法核实结果。请先检查当前窗口，避免重复操作。";
-      } else if (code === "entry_mismatch" || code === "document_range_mismatch" || code === "input_uncertain") {
+      } else if (code === "entry_mismatch" || code === "document_range_mismatch") {
         protection = "输入结果可能有误，已停止。请先检查正文。";
+      } else if (code === "input_uncertain" || code === "native_input_uncertain") {
+        protection = "无法确认操作是否生效，已停止。请先检查当前窗口，避免重复操作。";
+      } else if (code === "no_progress" || code === "repeated_click") {
+        protection = code === "no_progress" ? "连续两次操作都没有看到变化，已停止。请检查目标窗口。" : "目标区域没有变化，已拦截重复点击。";
+      } else if (code === "control_scope") {
+        protection = "只允许单击目标一次，已拦截其他操作。";
+      } else if (code === "control_state_missing" || code === "control_state_target") {
+        protection = "没能核对目标名称或状态，未点击。请确认名称和当前窗口。";
+      } else if (code === "control_state_mismatch") {
+        protection = "操作后目标状态与要求不符，已停止。请检查选中或勾选状态。";
+      } else if (code === "control_state_unknown") {
+        protection = "已操作一次，未能读回状态。请先检查目标，避免重复点击。";
       } else if (code === "click_not_sent") {
         protection = "模型未给出点击位置，未执行。请确认目标在屏幕上可见。";
       } else if (code === "click_scope") {

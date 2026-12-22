@@ -343,10 +343,16 @@ test("unverified results remain explicit in HUD and narration", () => {
   finish({ verification: "unknown", reason: "notepad_edited", text_verification: "unknown", text: "Sent" });
   finish({ verification: "unknown", reason: "click_dispatched" });
   for (const effect of ["changed", "unchanged", "selected", "toggled"]) finish({ reason: "click_dispatched", effect });
+  for (const reason of ["control_checked", "control_already_set"]) {
+    finish({ verification: "unknown", reason, control_verification: "matched" });
+    finish({ verification: "unknown", reason, control_verification: "unknown", text: "Unverified" });
+  }
   assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已在光标处核对输入文字，请确认目标文档。", "结果待核对 · Sent",
     "已重复一次并核对正文。", "结果待核对 · Sent",
     "已发送一次点击，实际效果待核对。", "点击后画面有变化，请核对实际效果。", "已点击一次，未检测到画面变化，请核对。",
-    "已点击一次，已核对目标处于选中状态。", "已点击一次，已核对开关状态发生变化。"]);
+    "已点击一次，已核对目标处于选中状态。", "已点击一次，已核对开关状态发生变化。",
+    "已操作一次，核对后目标状态符合要求。", "结果待核对 · Unverified",
+    "目标已处于要求的状态，没有点击。", "结果待核对 · Unverified"]);
   assert.deepEqual(speech, timeline);
 });
 
@@ -366,6 +372,17 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   assert.match(timeline[3].text, /本地组合操作/);
   assert.match(timeline[4].text, /补全/);
   assert.match(timeline[5].text, /未读写剪贴板/);
+  for (const [code, hint] of [
+    ["input_uncertain", /避免重复操作/], ["native_input_uncertain", /避免重复操作/],
+    ["no_progress", /连续两次/], ["repeated_click", /拦截重复点击/],
+    ["control_state_target", /未点击/], ["control_state_missing", /未点击/],
+    ["control_state_unknown", /避免重复点击/], ["control_state_mismatch", /状态与要求不符/],
+    ["control_scope", /一次/],
+  ]) {
+    client.handleMessage({ type: "event", event: { type: "error", data: { code, message: "private label" } } });
+    assert.match(timeline.at(-1).text, hint);
+    assert.ok(!timeline.at(-1).text.includes("private label"));
+  }
   for (const [cause, hint] of [["foreground_unavailable", /前台窗口/], ["pointer_down", /鼠标/],
                                ["document_changed", /文档已切换/], ["caret_changed", /光标/]]) {
     const data = { code: "dictation_target", cause };
