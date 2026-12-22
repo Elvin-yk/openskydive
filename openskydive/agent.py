@@ -1206,9 +1206,6 @@ class AgentEngine:
                 if not session.corrections:
                     return "stopped"
                 return None
-            if outcome == "safety_denied":
-                await self._emit("done", {"step": session.step, "session_id": session.id, "text": "Action was blocked or denied."})
-                return "done"
             if outcome in {"done", "stopped", "error"}:
                 return outcome
             # User sent mid-task guidance -> hand over to full model loop.
@@ -2138,11 +2135,10 @@ class AgentEngine:
                     if res_outcome == "stopped":
                         await gateway.cancel_turn(turn_id, reason=self.stop_reason or "user")
                         return "stopped"
-                elif res_outcome in {"safety_denied", "replan"}:
+                elif res_outcome == "replan":
                     outcome = "replan"
                     pending_stop_turn = True
-                    cancel_reason = "safety_denied" if res_outcome == "safety_denied" else "ask_replan"
-                    await gateway.cancel_turn(turn_id, reason=cancel_reason)
+                    await gateway.cancel_turn(turn_id, reason="ask_replan")
                     return "replan"
 
     async def _capture_observation(self) -> Any:
@@ -2317,7 +2313,7 @@ class AgentEngine:
                         await self._wait_for_mouse_idle(session, self._safe_cursor_pos() or (0, 0))
                         return "replan"
                     if outcome != "continue":
-                        return "replan" if outcome == "safety_denied" else outcome
+                        return outcome
             return "continue"
 
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
@@ -2411,7 +2407,7 @@ class AgentEngine:
                             await self._wait_for_mouse_idle(session, pos_now)
                             return "replan"
                         if outcome != "continue":
-                            return "replan" if outcome == "safety_denied" else outcome
+                            return outcome
         finally:
             if self._stream_task is producer:
                 self._cancel_stream()
@@ -3686,7 +3682,8 @@ class AgentEngine:
                     safety=safety_summary,
                 )
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message})
-            return "stopped" if directions.next_key or pending_control else "safety_denied"
+            self.stop_reason = self.stop_reason or "safety_blocked"
+            return "stopped"
 
         if verdict.decision == "confirm":
             if self._gateway_turns:
@@ -3769,9 +3766,8 @@ class AgentEngine:
                         safety=safety_summary,
                     )
                 await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
-                if edit or directions.next_key or requested_click or target is not None or pending_control:
-                    return "stopped"
-                return "safety_denied"
+                self.stop_reason = self.stop_reason or "action_declined"
+                return "stopped"
 
         # A repaint need not change the foreground window. Compare locally
         # before drawing anything that might obscure the target.
@@ -4754,10 +4750,14 @@ class AgentEngine:
                 return
 
     async def _ask_user(self, session: SessionInfo, question: str) -> bool:
+        if self._cancel.is_set():
+            return False
         self.state = "waiting_user"
         self._ask_event.clear()
         await self._emit("state", {"state": "waiting_user", "session_id": session.id, "revision": session.revision})
-        await self._emit("ask", {"step": session.step, "text": question})
+        # A correction or stop can arrive while the waiting state is being published.
+        if not self._ask_event.is_set():
+            await self._emit("ask", {"step": session.step, "text": question})
         return await self._wait_for_user_input(session)
 
     async def _wait_for_user_input(self, session: SessionInfo) -> bool:

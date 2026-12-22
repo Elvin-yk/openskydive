@@ -118,3 +118,73 @@ def test_pointer_evidence_is_one_per_step_local_and_monotonic():
     guard.observe(1, 8, "key", False)
     guard.observe(1, 9, "scroll", False)
     assert not guard.stalled(1)
+
+
+@pytest.mark.parametrize(("transport", "stream"), [("direct", False), ("direct", True), ("gateway", True)])
+@pytest.mark.parametrize("case", ["reject", "block"])
+def test_denial_prevents_new_proposals_and_false_completion(transport, stream, case):
+    async def scenario():
+        first = ({"type": "key", "keys": "alt+f4"} if case == "reject"
+                 else {"type": "type", "text": "rm -rf /"})
+        plan = Script([first, CLICK], [CLICK], [DONE])
+        async with desktop(transport, plan, policy="balanced", stream_actions=stream) as (engine, rt):
+            async def reject(event):
+                if event["type"] == "confirm_request":
+                    assert case == "reject"
+                    assert engine.resolve_confirmation(False, event["data"]["request_id"])
+
+            engine.broadcaster = reject
+            result = await asyncio.wait_for(engine.run_task("Update the current view"), 5)
+            rt.execute.assert_not_awaited()
+            assert result["status"] == "stopped" and len(plan.requests) == 1
+            expected = "action_declined" if case == "reject" else "safety_blocked"
+            assert engine.stop_reason == expected
+            assert not any(e["type"] in {"done", "model_completion"} for e in result["events"])
+            actions = [e["data"] for e in result["events"] if e["type"] == "action"]
+            assert len(actions) == 1 and not actions[0]["ok"]
+            assert actions[0]["denied" if case == "reject" else "blocked"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("interrupt", ["stop", "correction"])
+def test_stale_question_cannot_follow_an_interrupted_waiting_state(transport, interrupt):
+    async def scenario():
+        plan = Script([{"type": "ask", "text": "Obsolete question?"}], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            async def change(event):
+                if event["type"] == "state" and event["data"]["state"] == "waiting_user":
+                    if interrupt == "stop":
+                        await engine.stop()
+                    else:
+                        assert await engine.send_message("Just explain the current view.")
+
+            engine.broadcaster = change
+            result = await asyncio.wait_for(engine.run_task("Update the current view"), 5)
+            assert any(e["type"] == "state" and e["data"]["state"] == "waiting_user" for e in result["events"])
+            assert not any(e["type"] == "ask" for e in result["events"])
+            assert result["status"] == ("stopped" if interrupt == "stop" else "done")
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_declining_a_local_shortcut_cannot_report_success_or_fall_through():
+    async def scenario():
+        plan = Script([DONE])
+        async with desktop("direct", plan, policy="strict", vision_only=False) as (engine, rt):
+            engine.settings.local_fast_commands = True
+
+            async def reject(event):
+                if event["type"] == "confirm_request":
+                    assert engine.resolve_confirmation(False, event["data"]["request_id"])
+
+            engine.broadcaster = reject
+            result = await asyncio.wait_for(engine.run_task("Press Tab"), 4)
+            assert result["status"] == "stopped" and not plan.requests
+            assert engine.stop_reason == "action_declined"
+            rt.execute.assert_not_awaited()
+            assert not any(e["type"] == "done" for e in result["events"])
+
+    asyncio.run(scenario())

@@ -1127,3 +1127,23 @@ def test_silent_continuous_utterance_cannot_bind_a_goal_or_reuse_previous_voice(
         assert not gw.sessions
 
     asyncio.run(run())
+
+
+def test_continuous_rejection_ends_goal_before_another_turn():
+    async def run():
+        async with deployment() as (url, probe, _), daemon(
+            url, "off", policy="strict", max_steps=3,
+        ) as (engine, ws, _):
+            task = asyncio.create_task(engine.run_task("Update the current view"))
+            await wait_until(lambda: engine.status()["confirmation"])
+            rid = engine.status()["confirmation"]["request_id"]
+            probe.reply = {"action": {"type": "done", "text": "Unexpected second turn"}}
+            await ws.send_json({"type": "confirm", "request_id": rid, "approved": False})
+            result = await asyncio.wait_for(task, 5)
+            assert result["status"] == "stopped" and len(probe.goals) == 1
+            assert engine.stop_reason == "action_declined"
+            assert not engine.resolve_confirmation(True, rid)
+            engine.runtime.execute.assert_not_awaited()
+            assert not any(e["type"] in {"done", "model_completion"} for e in result["events"])
+
+    asyncio.run(run())

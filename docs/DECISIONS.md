@@ -1576,6 +1576,14 @@ and the matching dataset together.
 - Keep the prior limits, unsupported-field rejection and exact matching for `RichEditD2DPT`, whose terminal behavior was not reproduced by this fixture. Check blank and partial ranges, selections crossing line breaks, soft wrapping, supplementary Unicode, stale observations and failed reads. Compare final text through the separate fixture reader.
 - No action, data destination or permission changes. Revert to stopping on a mismatch if the control cannot corroborate its positions. Do not retry the write.
 
+## D129 — 2026-12-23 — End execution after rejection or a safety block
+
+**Accepted.** L0 translated a denial into a completion. Both A transports could request another proposal after the same denial, including an unrelated action. A blocked request could also lead to another model turn. This violates the M3 rejection boundary. An unchanged desktop can never prove that a refused task succeeded.
+
+- A user rejection or hard policy block ends this task as stopped. Keep the negative action receipt and gateway feedback, release queued work and never synthesize a completion. Report the reason separately. Any preceding input still needs independent verification. Retain urgency of stop, takeover and corrections while the answer is pending.
+- A deliberate request to reobserve, point, clarify or replace an instruction is distinct from a plain rejection. Keep the bounded review paths and the need for fresh evidence. Discard a question that became stale while publishing the waiting state.
+- Applies to local shortcuts, Direct, Step and Continuous. The action schema and permissions are unchanged. Consumers counting completed tasks must exclude rejected tasks. Roll back the status presentation independently if needed. Do not resume an old proposal without a fresh user instruction.
+
 ## Decision template
 
 ```text

@@ -62,9 +62,10 @@ def test_direct_uses_fresh_pixels_and_ignores_shortcuts_and_hidden_state(stream)
                              rt, store, provider=predictor)
         try:
             result = await asyncio.wait_for(engine.run_task("Open Notes"), 5)
-            assert result["status"] == "done"
+            assert result["status"] == "stopped" and engine.stop_reason == "safety_blocked"
             assert rt.desktop.active_app == "notes" and not rt.desktop.notes_text
-            assert len(predictor.seen) == 3
+            assert len(predictor.seen) == 2
+            assert not any(e["type"] == "done" for e in result["events"])
             assert all(c.metadata == {"mode": "virtual", "vision_only": True} for c in predictor.seen)
             assert predictor.seen[0].screen.tobytes() != predictor.seen[1].screen.tobytes()
             assert all("detail" not in item for item in predictor.seen[-1].history)

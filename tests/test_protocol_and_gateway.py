@@ -474,7 +474,8 @@ def test_gateway_safety_denial_sends_cancel_and_stops_batch(tmp_path: Path):
                 runtime.close()
                 store.close()
 
-            assert result["status"] == "done"
+            assert result["status"] == "stopped" and engine.stop_reason == "safety_blocked"
+            assert not any(e["type"] == "done" for e in result["events"])
             assert len(adapter.cancelled_turns) >= 1
             actions = [e["data"] for e in result["events"] if e["type"] == "action"]
             assert any(a.get("blocked") for a in actions)

@@ -71,7 +71,7 @@ def test_denied_send_message_does_not_send(tmp_path):
     engine, rt, store, events, control = make_engine(tmp_path)
     control["approve"] = False
     result = asyncio.run(engine.run_task("Send a message: do not send this"))
-    assert result["status"] == "done"
+    assert result["status"] == "stopped" and engine.stop_reason == "action_declined"
     assert rt.desktop.messages == []
     assert rt.desktop.draft == "do not send this"
     assert any(e["type"] == "confirm_result" and e["data"]["approved"] is False for e in events)
@@ -82,7 +82,7 @@ def test_delete_file_confirmation_and_deny(tmp_path):
     engine, rt, store, events, control = make_engine(tmp_path)
     control["approve"] = False
     result = asyncio.run(engine.run_task("Delete roadmap.md"))
-    assert result["status"] == "done"
+    assert result["status"] == "stopped" and engine.stop_reason == "action_declined"
     assert "roadmap.md" in rt.desktop.files
     confirm = [e for e in events if e["type"] == "confirm_request"]
     assert len(confirm) == 1 and confirm[0]["data"]["category"] == "destructive"
@@ -115,7 +115,7 @@ def test_denied_star_repo_does_not_star(tmp_path):
     engine, rt, store, events, control = make_engine(tmp_path)
     control["approve"] = False
     result = asyncio.run(engine.run_task("Star the OpenSkydive repo on GitHub"))
-    assert result["status"] == "done"
+    assert result["status"] == "stopped" and engine.stop_reason == "action_declined"
     assert rt.desktop.active_app == "browser"
     assert not rt.desktop.starred and rt.desktop.stars == 1284
     assert any(e["type"] == "confirm_result" and e["data"]["approved"] is False for e in events)

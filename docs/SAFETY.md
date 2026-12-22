@@ -6,6 +6,8 @@ Use an isolated environment without sensitive data for real input tests. OpenSky
 
 For ordinary input proposals, [AgentEngine](../openskydive/agent.py) first applies Guide restrictions and available grounding corrections. It then checks the [local policy](../openskydive/safety.py) and [optional monitor](../openskydive/monitor.py), requesting confirmation when necessary. The rules consider action type, text, target description, model labels, and available window information. Incorrect labels and missing context can affect the decision.
 
+Rejecting a proposed action ends the task. A hard block also stops execution. Earlier steps may have changed the application. Check the current state before starting a new task. Choosing a named alternative such as clarification or a marker requests a separate review under the existing permissions.
+
 | Policy | Current behavior |
 | --- | --- |
 | `guide` | Convert pointer movement, clicks, drags, typing, key presses, scrolling, and application launches to guidance or reject them. Observation, questions, and annotations remain available. |

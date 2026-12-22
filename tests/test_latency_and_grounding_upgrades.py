@@ -165,7 +165,8 @@ def test_l0_bypass_zero_screenshot_and_safety_enforced(tmp_path: Path) -> None:
 
     # Catastrophic L0 type command MUST still be blocked by TwoTierSafety!
     res_block = asyncio.run(engine.run_task("type rm -rf /"))
-    assert res_block["status"] == "done"
+    assert res_block["status"] == "stopped" and engine.stop_reason == "safety_blocked"
+    assert not any(event["type"] == "done" for event in res_block["events"])
     assert prov.calls == 0
     assert len(rt.executed) == 1  # still only the previous scroll; rm -rf / never executed
     assert any(ev["type"] == "safety" and ev["data"].get("decision") == "block" for ev in res_block["events"])
