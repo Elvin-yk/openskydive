@@ -1,4 +1,6 @@
+import asyncio
 import ctypes
+import threading
 import types
 from dataclasses import replace
 from types import SimpleNamespace
@@ -401,7 +403,7 @@ def test_click_releases_button_if_up_fails(monkeypatch):
     monkeypatch.setattr(real, "time", FakeTime())
     calls = capture_inputs(monkeypatch, fail_at=2)
     rt = make_runtime()
-    rt._move_to_win = lambda x, y, speed: None
+    rt._move_to_win = lambda x, y, speed, **kwargs: None
     result = rt._execute_windows(Action(type="click", x=10, y=20), speed=0)
     assert not result.ok
     flags = [item[1] for call in calls for item in call if item[0] == "mouse"]
@@ -413,7 +415,7 @@ def test_drag_releases_button_when_cursor_move_fails(monkeypatch):
     calls = capture_inputs(monkeypatch)
     monkeypatch.setattr(real, "_user32", FakeUser32(cursor_result=0))
     rt = make_runtime()
-    rt._move_to_win = lambda x, y, speed: None
+    rt._move_to_win = lambda x, y, speed, **kwargs: None
     rt._cursor_pos_win = lambda: (10, 10)
     result = rt._execute_windows(Action(type="drag", x=10, y=10, to_x=80, to_y=80), speed=0)
     assert not result.ok
@@ -506,6 +508,139 @@ def test_target_change_or_clipped_cursor_cancels_before_button_down(monkeypatch,
     assert ("did not reach" if guard_ok else "target changed") in result.detail
     assert fake.cursor_calls == [(120, 240), (900, 500)]
     assert not calls
+
+
+@pytest.mark.parametrize("action", [
+    Action("click", x=120, y=90), Action("move", x=130, y=120),
+    Action("drag", x=80, y=90, to_x=280, to_y=290), Action("scroll", amount=3),
+    Action("key", keys="ctrl+a"), Action("key_down", keys="shift"),
+    Action("mouse_down", x=10, y=10), Action("type", text="Hello"),
+    Action("open_app", text="notepad"),
+])
+def test_withdrawn_before_windows_worker_starts_sends_no_input(monkeypatch, action):
+    rt = make_runtime()
+    calls = capture_inputs(monkeypatch)
+    monkeypatch.setattr(real, "_set_cursor_pos", lambda *args: pytest.fail("Unwanted move"))
+    rt._open_app_win = lambda *args, **kwargs: pytest.fail("Unwanted launch")
+    result = rt._execute_windows(action, 0, dispatch_guard=lambda: False)
+    assert result.cancelled and not result.ok and not calls
+
+
+@pytest.mark.parametrize("action", [
+    Action("scroll", amount=-6), Action("scroll", amount=5, axis="horizontal"),
+    Action("scroll", dx=400, dy=300), Action("scroll", dx=100, dy=500),
+])
+def test_stop_after_one_notch_prevents_another_in_any_axis(monkeypatch, action):
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    result = rt._execute_windows(action, 0, dispatch_guard=lambda: not calls)
+    assert result.cancelled and not result.ok and len(calls) == 1
+
+
+@pytest.mark.parametrize("action", [
+    Action("key", keys="ctrl+shift+s"), Action("key_down", keys="ctrl+shift+s"),
+    Action("key", keys="ctrl+shift+s", hold_ms=1000),
+])
+def test_interrupt_mid_chord_releases_only_the_pressed_modifier(monkeypatch, action):
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    result = rt._execute_windows(action, 0, dispatch_guard=lambda: not calls)
+    assert result.cancelled and not result.ok and rt._held_state() == ([], [])
+    assert [(item[1], item[-1]) for call in calls for item in call] == [
+        (0x11, 0), (0x11, real.KEYEVENTF_KEYUP),
+    ]
+
+
+def test_cancelling_real_worker_during_hold_drains_key_release(monkeypatch):
+    async def scenario():
+        rt = make_runtime()
+        pressed = threading.Event()
+        calls = capture_inputs(monkeypatch)
+        send = real._send_inputs
+
+        def notify(batch):
+            send(batch)
+            pressed.set()
+
+        monkeypatch.setattr(real, "_send_inputs", notify)
+        task = asyncio.create_task(rt.execute(Action("key", keys="a", hold_ms=1800)))
+        assert await asyncio.to_thread(pressed.wait, 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, .7)
+        assert [item[-1] for call in calls for item in call] == [0, real.KEYEVENTF_KEYUP]
+        assert rt._held_state() == ([], [])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["drag", "move", "click", "scroll", "mouse_down"])
+def test_movement_cannot_continue_after_target_revocation(monkeypatch, kind):
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    path = []
+    rt._cursor_pos_win = lambda: path[-1] if path else (0, 0)
+    monkeypatch.setattr(real, "_set_cursor_pos", lambda x, y: path.append((x, y)))
+    action = Action(kind, x=500, y=400, to_x=620, to_y=450, amount=3)
+    result = rt._execute_windows(action, 1000, dispatch_guard=lambda: not path)
+    assert result.cancelled and not calls and len(path) == 1
+
+
+@pytest.mark.parametrize("phase", ["lookup", "started", "focus"])
+def test_interrupt_launch_during_lookup_or_activation(monkeypatch, phase):
+    rt = make_runtime()
+    launch, focus = [], []
+    withdrawn = threading.Event()
+
+    def lookup(executable):
+        if phase == "lookup":
+            withdrawn.set()
+        return executable
+
+    def started(*args, **kwargs):
+        launch.append(args)
+        if phase == "started":
+            withdrawn.set()
+
+    def activate(variants, dispatch_guard):
+        focus.append(variants)
+        if phase == "focus":
+            withdrawn.set()
+        real._check_dispatch(dispatch_guard)
+
+    monkeypatch.setattr(real.shutil, "which", lookup)
+    monkeypatch.setattr(real.subprocess, "Popen", started)
+    monkeypatch.setattr(real.os, "startfile", lambda *args: pytest.fail("Unexpected fallback"))
+    rt._focus_window_win = activate
+    result = rt._execute_windows(Action("open_app", text="notepad"), 0,
+                                 dispatch_guard=lambda: not withdrawn.is_set())
+    assert result.cancelled and not result.ok
+    assert len(focus) == 1 and len(launch) == int(phase == "started")
+
+
+def test_interrupted_double_click_never_restores_or_clicks_again(monkeypatch):
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    path = []
+    rt._cursor_pos_win = lambda: (900, 500)
+    rt.physical_mouse_seq = lambda: 0
+    monkeypatch.setattr(real, "_set_cursor_pos", lambda x, y: path.append((x, y)))
+    result = rt._execute_windows(Action("double_click", x=70, y=80), 0, takeover_guard=True,
+                                 dispatch_guard=lambda: not calls)
+    assert result.cancelled and path == [(70, 80)]
+    assert [item[1] for call in calls for item in call] == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
+
+
+def test_interrupt_drag_after_button_down_only_releases_it(monkeypatch):
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    path = []
+    rt._cursor_pos_win = lambda: (10, 10)
+    monkeypatch.setattr(real, "_set_cursor_pos", lambda x, y: path.append((x, y)))
+    action = Action("drag", x=10, y=10, to_x=180, to_y=260)
+    result = rt._execute_windows(action, 0, dispatch_guard=lambda: not calls)
+    assert result.cancelled and path == [(10, 10)]
+    assert [item[1] for call in calls for item in call] == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
 
 
 def test_instant_click_teleports_and_restores_cursor(monkeypatch):

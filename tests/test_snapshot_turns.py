@@ -26,6 +26,59 @@ from controller_fixture import CLICK, DONE, Script, assisted, desktop
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_local_shortcut_guard_expires_even_without_an_observation(transport):
+    async def scenario():
+        plan = Script([DONE])
+        checks = []
+        async with desktop(transport, plan) as (engine, rt):
+            engine.settings.local_fast_commands = True
+            rt.supports_dispatch_guard = True
+
+            async def press(action, *, dispatch_guard, **kwargs):
+                checks.append(await asyncio.to_thread(dispatch_guard))
+                return ActionResult()
+
+            rt.execute.side_effect = press
+            result = await asyncio.wait_for(engine.run_task("press up"), 5)
+            assert result["status"] == "done" and not plan.requests and checks == [True]
+            assert not rt.execute.await_args.kwargs["dispatch_guard"]()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("interrupt", ["stop", "revision", "takeover", "size", "retire"])
+def test_worker_dispatch_guard_expires_in_the_middle_of_an_action(transport, interrupt, monkeypatch):
+    async def scenario():
+        plan = Script([CLICK], [DONE])
+        checks = []
+        async with desktop(transport, plan, policy="permissive", takeover_guard=False) as (engine, rt):
+            assisted(engine, rt)
+            rt.supports_dispatch_guard = True
+
+            async def moved(action, *, dispatch_guard, **kwargs):
+                checks.append(await asyncio.to_thread(dispatch_guard))
+                if interrupt == "stop":
+                    await engine.stop()
+                elif interrupt == "revision":
+                    await engine.send_message("Only report what is visible")
+                elif interrupt == "takeover":
+                    engine._ownership = "user"
+                elif interrupt == "size":
+                    monkeypatch.setattr(type(rt), "size", property(lambda self: (123, 456)))
+                else:
+                    engine._turn = None
+                checks.append(await asyncio.to_thread(dispatch_guard))
+                return ActionResult(False, "No further input.", cancelled=True)
+
+            rt.execute.side_effect = moved
+            await asyncio.wait_for(engine.run_task("Click Notes"), 5)
+            assert checks == [True, False]
+            assert rt.execute.await_count == 1
+            assert not rt.execute.await_args.kwargs["dispatch_guard"]()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("tail", [DONE, {"type": "type", "text": "obsolete"}])
 def test_input_retires_every_remaining_proposal(transport, tail):
     async def scenario():

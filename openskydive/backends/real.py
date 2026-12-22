@@ -345,6 +345,25 @@ class _TargetChangedError(RuntimeError):
     """The foreground window or the control under the pointer changed."""
 
 
+def _check_dispatch(allowed: Callable[[], bool] | None) -> None:
+    """A cheap task check, distinct from verifying a control on the UIA thread."""
+    if allowed is not None and not allowed():
+        raise _TargetChangedError("Input interrupted. Observe the current state before continuing.")
+
+
+def _input_delay(seconds: float, allowed: Callable[[], bool] | None) -> None:
+    if allowed is None or seconds <= .016:
+        time.sleep(seconds)
+        return
+    deadline = time.monotonic() + seconds
+    while True:
+        _check_dispatch(allowed)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(.016, remaining))
+
+
 class _PhysicalMouseHook:
     """Low-level Windows mouse hook distinguishing hardware input from LLMHF_INJECTED."""
 
@@ -450,6 +469,7 @@ class _PhysicalMouseHook:
 class RealRuntime(Runtime):
     mode = "real"
     supports_takeover_abort = True
+    supports_dispatch_guard = IS_WIN
     SUPPORTED_ACTIONS = frozenset(CANONICAL_ACTION_TYPES)
     OVERLAY_ACTIONS = frozenset({
         "annotate", "ink", "ink_move", "ink_down", "ink_up", "stroke", "hold",
@@ -711,16 +731,33 @@ class RealRuntime(Runtime):
         takeover_guard: bool = False,
         target_guard: Callable[[], bool] | None = None,
         document_range: NotepadRange | None = None,
+        dispatch_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
-        return await asyncio.to_thread(
-            self._execute_sync,
-            action,
-            cursor_speed,
-            annotate_ttl_ms,
-            takeover_guard,
-            target_guard,
-            document_range,
-        )
+        args = (action, cursor_speed, annotate_ttl_ms, takeover_guard, target_guard, document_range)
+        if (not IS_WIN or action.type in {"wait", "release"} or action.type in self.OVERLAY_ACTIONS
+                or action.type in self.CONTROL_ACTIONS):
+            return await asyncio.to_thread(self._execute_sync, *args)
+
+        # Cancelling the asyncio waiter alone leaves its input thread running.
+        withdrawn = threading.Event()
+
+        def allowed() -> bool:
+            return not withdrawn.is_set() and (dispatch_guard is None or dispatch_guard())
+
+        worker = asyncio.create_task(asyncio.to_thread(self._execute_sync, *args, dispatch_guard=allowed))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            withdrawn.set()
+            # A press may have reached Windows. Drain its paired release before
+            # another task is allowed to use the same input device.
+            drained = asyncio.gather(worker, return_exceptions=True)
+            while not drained.done():
+                try:
+                    await asyncio.shield(drained)
+                except asyncio.CancelledError:
+                    continue
+            raise
 
     def _execute_sync(
         self,
@@ -730,6 +767,7 @@ class RealRuntime(Runtime):
         takeover_guard: bool = False,
         target_guard: Callable[[], bool] | None = None,
         document_range: NotepadRange | None = None,
+        dispatch_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         t = action.type
         if t == "wait":
@@ -754,7 +792,8 @@ class RealRuntime(Runtime):
             return self._execute_control(action)
         if IS_WIN:
             return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard,
-                                         target_guard=target_guard, document_range=document_range)
+                                         target_guard=target_guard, document_range=document_range,
+                                         dispatch_guard=dispatch_guard)
         if IS_MAC:
             return self._execute_mac(action, cursor_speed)
         return self._execute_linux(action, cursor_speed)
@@ -850,7 +889,7 @@ class RealRuntime(Runtime):
             return MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
         return MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
 
-    def _win_key_down(self, combo: str) -> None:
+    def _win_key_down(self, combo: str, dispatch_guard: Callable[[], bool] | None = None) -> None:
         held, _ = self._held_state()
         tokens = [tok.strip() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
         if not tokens:
@@ -861,15 +900,18 @@ class RealRuntime(Runtime):
             for vk, needs_shift in vks:
                 if needs_shift and 0x10 not in held:
                     flags = KEYEVENTF_EXTENDEDKEY if 0x10 in _EXTENDED_VKS else 0
+                    _check_dispatch(dispatch_guard)
                     _send_inputs([_key_input(vk=0x10, flags=flags)])
                     held.append(0x10)
                     pressed_now.append(0x10)
                     time.sleep(0.008)
                 flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
+                _check_dispatch(dispatch_guard)
                 _send_inputs([_key_input(vk=vk, flags=flags)])
                 held.append(vk)
                 pressed_now.append(vk)
                 time.sleep(0.012)
+                _check_dispatch(dispatch_guard)
         except Exception:
             for vk in reversed(pressed_now):
                 try:
@@ -1047,7 +1089,12 @@ class RealRuntime(Runtime):
         *,
         takeover_guard: bool = False,
         takeover_threshold: int = 12,
+        dispatch_guard: Callable[[], bool] | None = None,
     ) -> None:
+        def move(px: int, py: int) -> None:
+            _check_dispatch(dispatch_guard)
+            _set_cursor_pos(px, py)
+
         x, y = int(x), int(y)
         start_seq = self.physical_mouse_seq() if takeover_guard else None
         if takeover_guard:
@@ -1058,16 +1105,16 @@ class RealRuntime(Runtime):
                 start_phys_seq=start_seq,
             )
         if speed <= 0:
-            _set_cursor_pos(x, y)
+            move(x, y)
             return
         cur = self._cursor_pos_win()
         if cur is None:
-            _set_cursor_pos(x, y)
+            move(x, y)
             return
         dx, dy = x - cur[0], y - cur[1]
         dist = (dx * dx + dy * dy) ** 0.5
         if dist < 2:
-            _set_cursor_pos(x, y)
+            move(x, y)
             return
         duration = max(0.02, min(0.45, dist / float(speed)))
         steps = max(1, min(60, int(duration / 0.008)))
@@ -1076,7 +1123,7 @@ class RealRuntime(Runtime):
             frac = i / steps
             tx = int(round(cur[0] + dx * frac))
             ty = int(round(cur[1] + dy * frac))
-            _set_cursor_pos(tx, ty)
+            move(tx, ty)
             expected = (tx, ty)
             time.sleep(duration / steps)
             if takeover_guard:
@@ -1093,7 +1140,7 @@ class RealRuntime(Runtime):
                 check_buttons=True,
                 start_phys_seq=start_seq,
             )
-        _set_cursor_pos(x, y)
+        move(x, y)
 
     def _window_title_win(self, hwnd: int) -> str:
         if not hwnd:
@@ -1109,6 +1156,7 @@ class RealRuntime(Runtime):
             return ""
 
     def _focus_window_win(self, query_variants: list[str], *,
+                          dispatch_guard: Callable[[], bool] | None = None,
                           candidate_guard: Callable[[int], bool] | None = None) -> str | None:
         """Find a visible top-level window matching *query_variants* and bring it to foreground."""
         if not IS_WIN or not query_variants:
@@ -1155,22 +1203,26 @@ class RealRuntime(Runtime):
             cur_tid = int(_kernel32.GetCurrentThreadId())
             fg_tid = int(_user32.GetWindowThreadProcessId(fg, None)) if fg else 0
             tgt_tid = int(_user32.GetWindowThreadProcessId(hwnd, None))
+            _check_dispatch(dispatch_guard)
             attached_fg = bool(fg_tid and fg_tid != cur_tid and _user32.AttachThreadInput(cur_tid, fg_tid, True))
             attached_tgt = bool(tgt_tid and tgt_tid != cur_tid and _user32.AttachThreadInput(cur_tid, tgt_tid, True))
             try:
-                if _user32.IsIconic(hwnd):
-                    _user32.ShowWindow(hwnd, SW_RESTORE)
-                else:
-                    _user32.ShowWindow(hwnd, SW_SHOW)
+                show = SW_RESTORE if _user32.IsIconic(hwnd) else SW_SHOW
+                _check_dispatch(dispatch_guard)
+                _user32.ShowWindow(hwnd, show)
+                _check_dispatch(dispatch_guard)
                 _user32.BringWindowToTop(hwnd)
+                _check_dispatch(dispatch_guard)
                 _user32.SetForegroundWindow(hwnd)
             finally:
                 if attached_tgt:
                     _user32.AttachThreadInput(cur_tid, tgt_tid, False)
                 if attached_fg:
                     _user32.AttachThreadInput(cur_tid, fg_tid, False)
-            time.sleep(0.05)
+            _input_delay(0.05, dispatch_guard)
             return title
+        except _TargetChangedError:
+            raise
         except Exception:  # noqa: BLE001
             return None
 
@@ -1204,13 +1256,12 @@ class RealRuntime(Runtime):
         takeover_guard: bool = False,
         restore_cursor: bool = False,
         target_guard: Callable[[], bool] | None = None,
+        dispatch_guard: Callable[[], bool] | None = None,
     ) -> None:
         saved_pos = self._cursor_pos_win() if restore_cursor else None
         start_seq = self.physical_mouse_seq() if (takeover_guard or restore_cursor) else 0
-        if takeover_guard:
-            self._move_to_win(x, y, speed, takeover_guard=True)
-        else:
-            self._move_to_win(x, y, speed)
+        self._move_to_win(x, y, speed, takeover_guard=takeover_guard, dispatch_guard=dispatch_guard)
+        _check_dispatch(dispatch_guard)
         if button == "right":
             down, up = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
         elif button == "middle":
@@ -1229,6 +1280,7 @@ class RealRuntime(Runtime):
                 hud_bypass = None
         try:
             for _ in range(max(1, count)):
+                _check_dispatch(dispatch_guard)
                 if target_guard is not None:
                     if not target_guard():
                         raise _TargetChangedError("The target changed during pointer movement.")
@@ -1236,20 +1288,22 @@ class RealRuntime(Runtime):
                         self._check_cursor_takeover_win(None, start_phys_seq=start_seq)
                     if self._cursor_pos_win() != (x, y):
                         raise _TargetChangedError("The pointer did not reach the verified target.")
+                _check_dispatch(dispatch_guard)
                 _send_inputs([_mouse_input(down)])
                 try:
                     time.sleep(0.015)
                 finally:
                     _send_inputs([_mouse_input(up)])
                 if count > 1:
-                    time.sleep(0.04)
+                    _input_delay(.04, dispatch_guard)
         finally:
             if hud_bypass is not None:
                 try:
                     _user32.SetWindowLongW(hud_bypass[0], GWL_EXSTYLE, hud_bypass[1])
                 except Exception:  # noqa: BLE001
                     pass
-            if saved_pos is not None and self.physical_mouse_seq() == start_seq:
+            if (saved_pos is not None and self.physical_mouse_seq() == start_seq
+                    and (dispatch_guard is None or dispatch_guard())):
                 try:
                     _set_cursor_pos(saved_pos[0], saved_pos[1])
                 except Exception:  # noqa: BLE001
@@ -1274,7 +1328,7 @@ class RealRuntime(Runtime):
         time.sleep(0.012)
         _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
 
-    def _press_chord_win(self, combo: str) -> None:
+    def _press_chord_win(self, combo: str, dispatch_guard: Callable[[], bool] | None = None) -> None:
         tokens = [tok.strip() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
         if not tokens:
             return
@@ -1283,17 +1337,21 @@ class RealRuntime(Runtime):
         try:
             for vk, needs_shift in vks[:-1]:
                 flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
+                _check_dispatch(dispatch_guard)
                 _send_inputs([_key_input(vk=vk, flags=flags)])
                 pressed.append(vk)
                 if needs_shift and 0x10 not in pressed:
+                    _check_dispatch(dispatch_guard)
                     _send_inputs([_key_input(vk=0x10)])
                     pressed.append(0x10)
                 time.sleep(0.012)
             final_vk, final_shift = vks[-1]
             if final_shift and 0x10 not in pressed:
+                _check_dispatch(dispatch_guard)
                 _send_inputs([_key_input(vk=0x10)])
                 pressed.append(0x10)
             flags = KEYEVENTF_EXTENDEDKEY if final_vk in _EXTENDED_VKS else 0
+            _check_dispatch(dispatch_guard)
             _send_inputs([_key_input(vk=final_vk, flags=flags)])
             pressed.append(final_vk)
             time.sleep(0.02)
@@ -1311,7 +1369,8 @@ class RealRuntime(Runtime):
                 raise release_error
 
     def _type_win(self, text: str, target_guard: Callable[[], bool] | None = None, *,
-                  interval_ms: float | None = None, document_range: NotepadRange | None = None) -> None:
+                  interval_ms: float | None = None, document_range: NotepadRange | None = None,
+                  dispatch_guard: Callable[[], bool] | None = None) -> None:
         # Notepad with a Chinese input method could replace or lose Unicode
         # packets at 1 ms even after SendInput acknowledged every key pair.
         if interval_ms is None:
@@ -1325,12 +1384,13 @@ class RealRuntime(Runtime):
                 start_hwnd = 0
         initial_range = document_range
         for idx, ch in enumerate(text):
+            _check_dispatch(dispatch_guard)
             if document_range and idx:
                 # Wait only for the preceding code point. A changed range is
                 # never a reason to retry a write. The client checks the last one.
                 for delay in (0, .01, .025, .05):
                     if delay:
-                        time.sleep(delay)
+                        _input_delay(delay, dispatch_guard)
                     if target_guard is not None and not target_guard():
                         raise _TargetChangedError("Document input interrupted.")
                     observed = self.notepad_selection(document_range.window)
@@ -1345,6 +1405,7 @@ class RealRuntime(Runtime):
                 start_hwnd and idx > 0 and int(get_fg() or 0) != start_hwnd
             ):
                 raise _TargetChangedError("Input interrupted. Check the destination before retrying.")
+            _check_dispatch(dispatch_guard)
             if ch == "\n":
                 self._press_vk_win(0x0D)
                 continue
@@ -1362,9 +1423,9 @@ class RealRuntime(Runtime):
                         _key_input(scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
                     ]
                 )
-            time.sleep(max(0.0, interval_ms / 1000.0))
+            _input_delay(max(0.0, interval_ms / 1000.0), dispatch_guard)
 
-    def _open_app_win(self, target: str) -> ActionResult:
+    def _open_app_win(self, target: str, *, dispatch_guard: Callable[[], bool] | None = None) -> ActionResult:
         """Open an application, known folder, or URL on Windows via aliases, Start Menu .lnk index, or PATH."""
         raw = (target or "").strip()
         if not raw:
@@ -1373,8 +1434,9 @@ class RealRuntime(Runtime):
 
         # 1. Direct HTTP(S) URLs or URI schemes (ms-settings:, mailto:, spotify:, etc.)
         if low.startswith(("http://", "https://", "ms-settings:", "mailto:", "spotify:", "slack:", "outlookcal:")):
+            _check_dispatch(dispatch_guard)
             os.startfile(raw)
-            time.sleep(0.35)
+            _input_delay(0.35, dispatch_guard)
             return ActionResult(True, f"Opened {raw}.")
 
         # 2. Known user folders
@@ -1388,14 +1450,16 @@ class RealRuntime(Runtime):
         }
         clean_key = low.replace(" folder", "").strip()
         if clean_key in folder_map and folder_map[clean_key].exists():
+            _check_dispatch(dispatch_guard)
             os.startfile(str(folder_map[clean_key]))
-            time.sleep(0.35)
+            _input_delay(0.35, dispatch_guard)
             return ActionResult(True, f"Opened folder {folder_map[clean_key].name}.")
 
         # 3. Direct existing file path
         if Path(raw).exists():
+            _check_dispatch(dispatch_guard)
             os.startfile(raw)
-            time.sleep(0.35)
+            _input_delay(0.35, dispatch_guard)
             return ActionResult(True, f"Opened {raw}.")
 
         # 3b. Focus an already-open matching window immediately (<15 ms) instead of
@@ -1421,7 +1485,7 @@ class RealRuntime(Runtime):
             "设置": ("设置", "settings"),
         }
         query_variants = list(bilingual_synonyms.get(low, (low,)))
-        focused_title = self._focus_window_win(query_variants)
+        focused_title = self._focus_window_win(query_variants, dispatch_guard=dispatch_guard)
         if focused_title:
             return ActionResult(True, f"Focused existing window '{focused_title}'.")
 
@@ -1473,24 +1537,27 @@ class RealRuntime(Runtime):
         ]
         for cand in candidates:
             if cand.endswith(":"):
+                _check_dispatch(dispatch_guard)
                 os.startfile(cand)
-                time.sleep(0.35)
+                _input_delay(0.35, dispatch_guard)
                 return ActionResult(True, f"Opened {raw}.")
             found = shutil.which(cand)
             if found:
+                _check_dispatch(dispatch_guard)
                 subprocess.Popen([found], close_fds=True)
                 for _ in range(8):
-                    time.sleep(0.06)
-                    if self._focus_window_win(query_variants):
+                    _input_delay(0.06, dispatch_guard)
+                    if self._focus_window_win(query_variants, dispatch_guard=dispatch_guard):
                         break
                 return ActionResult(True, f"Launched {raw} ({Path(found).name}).")
             # Try os.startfile for Windows App Paths registry entries (e.g. chrome.exe, notepad.exe, winword.exe)
             if cand.lower().endswith(".exe"):
                 try:
+                    _check_dispatch(dispatch_guard)
                     os.startfile(cand)
                     for _ in range(8):
-                        time.sleep(0.06)
-                        if self._focus_window_win(query_variants):
+                        _input_delay(0.06, dispatch_guard)
+                        if self._focus_window_win(query_variants, dispatch_guard=dispatch_guard):
                             break
                     return ActionResult(True, f"Launched {raw} ({cand}).")
                 except OSError:
@@ -1543,8 +1610,9 @@ class RealRuntime(Runtime):
                         best_lnk = (score, lnk)
         search_tokens = token_sets[0] if token_sets else []
         if best_lnk is not None:
+            _check_dispatch(dispatch_guard)
             os.startfile(str(best_lnk[1]))
-            time.sleep(0.45)
+            _input_delay(0.45, dispatch_guard)
             return ActionResult(True, f"Launched {best_lnk[1].stem}.")
 
         # Direct exe fallback in Program Files (e.g. C:\Program Files\Sublime Text\sublime_text.exe)
@@ -1561,8 +1629,9 @@ class RealRuntime(Runtime):
                             if cand.lower().endswith(".exe"):
                                 exe_path = sub / cand
                                 if exe_path.exists():
+                                    _check_dispatch(dispatch_guard)
                                     subprocess.Popen([str(exe_path)], close_fds=True)
-                                    time.sleep(0.45)
+                                    _input_delay(0.45, dispatch_guard)
                                     return ActionResult(True, f"Launched {raw} ({exe_path.name}).")
             except OSError:
                 continue
@@ -1590,13 +1659,24 @@ class RealRuntime(Runtime):
         takeover_guard: bool = False,
         target_guard: Callable[[], bool] | None = None,
         document_range: NotepadRange | None = None,
+        dispatch_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
+        def move(x: int, y: int, rate: int) -> None:
+            self._move_to_win(x, y, rate, takeover_guard=takeover_guard, dispatch_guard=dispatch_guard)
+
+        def wheel(flag: int, delta: int, count: int) -> None:
+            for _ in range(count):
+                _check_dispatch(dispatch_guard)
+                _send_inputs([_mouse_input(flag, data=delta)])
+                time.sleep(.012)
+
         t = action.type
         try:
+            _check_dispatch(dispatch_guard)
             if self.input_obscured(action):
                 raise _TargetChangedError("Move the desktop controller away from the target.")
             if t == "open_app":
-                return self._open_app_win(action.text or "")
+                return self._open_app_win(action.text or "", dispatch_guard=dispatch_guard)
             if t in {"click", "double_click", "right_click", "middle_click"}:
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")
@@ -1611,6 +1691,7 @@ class RealRuntime(Runtime):
                     takeover_guard=takeover_guard,
                     restore_cursor=restore,
                     target_guard=target_guard,
+                    dispatch_guard=dispatch_guard,
                 )
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
@@ -1624,10 +1705,7 @@ class RealRuntime(Runtime):
                     y = max(0, min(max(0, h - 1), cur[1] + int(action.dy)))
                 else:
                     return ActionResult(False, "Missing move coordinates.")
-                if takeover_guard:
-                    self._move_to_win(x, y, move_speed, takeover_guard=True)
-                else:
-                    self._move_to_win(x, y, move_speed)
+                move(x, y, move_speed)
                 return ActionResult(True, f"Moved cursor to ({x}, {y}).")
             if t == "drag":
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
@@ -1635,12 +1713,10 @@ class RealRuntime(Runtime):
                 button = action.button or "left"
                 down, up = self._win_button_flags(button)
                 drag_speed = int(round(action.speed)) if action.speed else speed
-                if takeover_guard:
-                    self._move_to_win(action.x, action.y, drag_speed, takeover_guard=True)
-                else:
-                    self._move_to_win(action.x, action.y, drag_speed)
+                move(action.x, action.y, drag_speed)
                 if self.input_obscured(action):
                     raise _TargetChangedError("The desktop controller moved over the drag target.")
+                _check_dispatch(dispatch_guard)
                 _send_inputs([_mouse_input(down)])
                 try:
                     waypoints: list[tuple[int, int]] = []
@@ -1664,6 +1740,7 @@ class RealRuntime(Runtime):
                             for i in range(1, steps + 1)
                         ]
                     for tx, ty in waypoints:
+                        _check_dispatch(dispatch_guard)
                         _set_cursor_pos(tx, ty)
                         time.sleep(0.012)
                         if takeover_guard:
@@ -1677,9 +1754,10 @@ class RealRuntime(Runtime):
                 down, up = self._win_button_flags(button)
                 if t == "mouse_down":
                     if action.x is not None and action.y is not None:
-                        self._move_to_win(action.x, action.y, speed)
+                        move(action.x, action.y, speed)
                     if button in held_mouse:
                         return ActionResult(False, f"Mouse button '{button}' is already held.", code="invalid_action")
+                    _check_dispatch(dispatch_guard)
                     _send_inputs([_mouse_input(down)])
                     held_mouse.append(button)
                     return ActionResult(True, f"Mouse down {button}.")
@@ -1689,10 +1767,7 @@ class RealRuntime(Runtime):
                 return ActionResult(True, f"Mouse up {button}.")
             if t == "scroll":
                 if action.x is not None and action.y is not None:
-                    if takeover_guard:
-                        self._move_to_win(action.x, action.y, speed, takeover_guard=True)
-                    else:
-                        self._move_to_win(action.x, action.y, speed)
+                    move(action.x, action.y, speed)
                 if self.input_obscured(action):
                     raise _TargetChangedError("The desktop controller moved over the scroll target.")
                 fingers = action.fingers if action.fingers is not None else 2
@@ -1710,45 +1785,39 @@ class RealRuntime(Runtime):
                         flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
                         # Windows wheel units: positive = right/up; protocol dy positive = down.
                         unit = 120 if (horizontal and delta > 0) or (not horizontal and delta < 0) else -120
-                        for _ in range(steps):
-                            _send_inputs([_mouse_input(flag, data=unit)])
-                            time.sleep(0.012)
+                        wheel(flag, unit, steps)
                     return ActionResult(True, f"Scrolled pixels dx={int(action.dx or 0):+d}, dy={int(action.dy or 0):+d}.")
                 amount = int(action.amount or 0)
                 if amount == 0:
                     return ActionResult(True, "Scrolled 0.")
                 if (action.axis or "vertical") == "horizontal":
                     delta = 120 if amount > 0 else -120  # positive = scroll right
-                    for _ in range(abs(amount)):
-                        _send_inputs([_mouse_input(MOUSEEVENTF_HWHEEL, data=delta)])
-                        time.sleep(0.012)
+                    wheel(MOUSEEVENTF_HWHEEL, delta, abs(amount))
                     return ActionResult(True, f"Scrolled horizontally {amount:+d}.")
                 direction = -120 if amount > 0 else 120  # positive action.amount = scroll down
-                for _ in range(abs(amount)):
-                    _send_inputs([_mouse_input(MOUSEEVENTF_WHEEL, data=direction)])
-                    time.sleep(0.012)
+                wheel(MOUSEEVENTF_WHEEL, direction, abs(amount))
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
                 interval = action.interval_ms if action.mode == "keystrokes" and action.interval_ms is not None else None
                 self._type_win(action.text or "", target_guard=target_guard, interval_ms=interval,
-                               document_range=document_range)
+                               document_range=document_range, dispatch_guard=dispatch_guard)
                 return ActionResult(True, f"Typed {len(action.text or '')} characters.")
             if t == "key":
                 if target_guard is not None and not target_guard():
                     raise _TargetChangedError("The foreground changed before the key chord.")
                 if action.hold_ms and action.hold_ms > 0:
-                    self._win_key_down(action.keys or "")
+                    self._win_key_down(action.keys or "", dispatch_guard)
                     try:
-                        time.sleep(min(30.0, action.hold_ms / 1000.0))
+                        _input_delay(min(30.0, action.hold_ms / 1000.0), dispatch_guard)
                     finally:
                         self._win_key_up(action.keys or "")
                 else:
-                    self._press_chord_win(action.keys or "")
+                    self._press_chord_win(action.keys or "", dispatch_guard)
                 return ActionResult(True, f"Pressed {action.keys}.")
             if t == "key_down":
                 if target_guard is not None and not target_guard():
                     raise _TargetChangedError("The foreground changed before the key chord.")
-                self._win_key_down(action.keys or "")
+                self._win_key_down(action.keys or "", dispatch_guard)
                 return ActionResult(True, f"Holding {action.keys}.")
             if t == "key_up":
                 if target_guard is not None and not target_guard():

@@ -3937,6 +3937,21 @@ class AgentEngine:
                     and self.runtime.mode == "real"
                     and bool(getattr(self.runtime, "supports_takeover_abort", False))
                 )
+                dispatch_options = {}
+                if (action.type in GUIDE_BLOCKED_INPUTS
+                        and getattr(self.runtime, "supports_dispatch_guard", False) is True):
+                    dispatch_open = True
+                    cancellation = self._cancel
+                    revision = turn.revision if turn else session.revision
+                    size = turn.context.screen_size if turn else self.runtime.size
+
+                    def dispatch_allowed() -> bool:
+                        # Called between events on the worker. No UIA or model calls here.
+                        return (dispatch_open and not cancellation.is_set() and self.session is session
+                                and self._turn is turn and session.revision == revision
+                                and self._ownership == "agent" and self.runtime.size == size)
+
+                    dispatch_options["dispatch_guard"] = dispatch_allowed
                 if native:
                     def allowed() -> bool:
                         return (self._turn is turn and not self._interrupted(session)
@@ -3985,6 +4000,7 @@ class AgentEngine:
                     result = await self.runtime.execute(
                         action, cursor_speed=self.settings.cursor_speed, annotate_ttl_ms=self.settings.annotate_ttl_ms,
                         takeover_guard=use_takeover_abort, target_guard=keyboard_valid,
+                        **dispatch_options,
                         **({"document_range": typing_range} if typing_range and entering else {}),
                     )
                 elif controls and turn and action.type in {"click", "double_click", "right_click"}:
@@ -4010,6 +4026,7 @@ class AgentEngine:
                     result = await self.runtime.execute(
                         action, cursor_speed=self.settings.cursor_speed, annotate_ttl_ms=self.settings.annotate_ttl_ms,
                         takeover_guard=use_takeover_abort, target_guard=still_valid,
+                        **dispatch_options,
                     )
                 elif use_takeover_abort:
                     result = await self.runtime.execute(
@@ -4017,16 +4034,20 @@ class AgentEngine:
                         cursor_speed=self.settings.cursor_speed,
                         annotate_ttl_ms=self.settings.annotate_ttl_ms,
                         takeover_guard=True,
+                        **dispatch_options,
                     )
                 else:
                     result = await self.runtime.execute(
                         action,
                         cursor_speed=self.settings.cursor_speed,
                         annotate_ttl_ms=self.settings.annotate_ttl_ms,
+                        **dispatch_options,
                     )
             except Exception as exc:  # noqa: BLE001
                 result = ActionResult(False, "UIA effect uncertain. No retry.", cancelled=True) if native else (
                     ActionResult(False, f"{type(exc).__name__}: {exc}"))
+            finally:
+                dispatch_open = False
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         if marker is not None and result.ok and not result.cancelled and not self._interrupted(session):
             session.guide_markers.append(marker)

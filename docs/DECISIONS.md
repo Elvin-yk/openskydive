@@ -1624,6 +1624,14 @@ and the matching dataset together.
 - Keep keyboard input, unrelated form operations and virtual test policy unchanged. The cost is an additional review for visual-only spoken selections. Do not silently enable accessibility access, normalize extensions or pick a nearby item. Use explicit text input to avoid speech ambiguity.
 - Test both A routes with a misleading label, allowed and denied reviews, a changed image, takeover and an exact local match. No new setting or destination. Roll back the review UI only together with its route guard and keep uncertain selection on manual handoff.
 
+## D135 — 2026-12-23 — Interrupt Windows actions between input events
+
+**Accepted.** The controller invalidates stale proposals on stop and correction. After the Windows worker starts, a single proposal can still generate many events. In particular a hold slept for its full duration, scroll loops continued sending notches, and pointer interpolation could outlive a revision. Approval of the initial proposal does not authorize new events after interruption.
+
+- Pass the active task and observation lifetime to the Windows worker. Check it before movement, clicks, wheel ticks, key presses, character input and during extended waits. Keep expensive control verification separate. Always finish a key or button release already owed. Keep surrogate pairs within a single character. Do not claim that a system call already entered can be retracted.
+- Include cancellation, corrections, ownership, observation identity and the observed display size. Preserve existing focus, takeover and permission checks even if continuous physical takeover detection is disabled. A partial effect remains uncertain. Do not restart a cancelled action automatically.
+- Exercise mocked Windows event sequences and long holds without injecting input. Add controller regressions for lost ownership, withdrawal, delayed dispatch and revision changes. There is no wire change or new permission. If worker checks regress, keep the affected input disabled or use Guide until the dispatcher is safe again.
+
 ## Decision template
 
 ```text
