@@ -288,6 +288,17 @@ still change a value. Literal checks compare parsed arguments on returned
 finals with an explicit reference value. Neither measure establishes task
 success. The report excludes paths, credentials, prompts and transcripts.
 
+Read `binding` and `same_target` separately from `literal_exact`. After
+recognition the evaluator parses both the reference and the candidate
+using the A transcript grammar, without a foreground application. The
+operation (including check versus uncheck) and the target must agree.
+Compare names in NFC with case folding, preserving spaces, extensions and
+punctuation. A field can be wrong even when the value is right. A document
+edit compares the application and operation only. No window or caret is
+verified. Handoffs, read-only and unbound requests have no comparable
+target. Report that count alongside matches. These diagnostics do not
+feed a proposal, select an application or change the exact-final gate.
+
 **Draft replay.** Add `--hud` to the speech-only command to check the
 built HUD with the same files and an explicit loopback recognizer. Build
 with `npm --prefix desktop run build:web` and install the browser extra

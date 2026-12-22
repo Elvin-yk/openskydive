@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections import Counter
 from hashlib import sha256
+from unicodedata import normalize
 
 from benchmarks.flash_compare import _percentiles
 from benchmarks.voice_replay import InvalidTranscript, RecognitionFailure, recognize
-from openskydive.client.dictation import parse_dictation
+from openskydive.client.dictation import Dictation, incomplete_entry, parse_dictation, speech_handoff
 from openskydive.client.scope import TaskScope
 
 from . import Case
@@ -18,26 +19,49 @@ def _compact(text: str) -> str:
     return "".join(c for c in text.casefold() if c.isalnum())
 
 
+def _binding(scope: TaskScope, draft: Dictation | None) -> tuple[str, str]:
+    """Compare the requested operation and destination separately from the value."""
+    if goal := scope.control_goal:
+        kind = "select" if goal.pattern == "SelectionItem" else ("check" if goal.desired else "uncheck")
+        return kind, normalize("NFC", goal.name).casefold()
+    if draft and draft.label:
+        return "field", normalize("NFC", draft.label).casefold()
+    if draft or scope.document_op:
+        return (draft.operation if draft else scope.document_op), "notepad"
+    return "unbound", ""
+
+
+def _interpret(text: str) -> tuple[str, tuple[str, str], str]:
+    scope = TaskScope().restrict(text)
+    if scope.read_only:
+        return "ordinary", ("read_only", ""), ""
+    if incomplete_entry(text) or speech_handoff(text):
+        return "ambiguous", ("handoff", ""), ""
+    try:
+        draft = parse_dictation(text)
+    except ValueError:
+        return "ambiguous", ("handoff", ""), ""
+    return ("review" if draft and draft.review else "ordinary",
+            _binding(scope, draft), draft.text if draft else scope.literal)
+
+
 def agreement(case: Case, transcript: str) -> dict:
     """Inspect the public reference only after ASR returns. Never feed it to inference."""
     status = ("exact" if transcript == case.prompt else "formatting" if _compact(transcript) == _compact(case.prompt)
               else "different")
-    expected = TaskScope().restrict(case.prompt)
-    actual = TaskScope().restrict(transcript)
-    try:
-        draft = parse_dictation(transcript)
-    except ValueError:
-        return {"agreement": status, "dictation": "ambiguous", "literal_exact": False if expected.literal else None}
-    value = draft.text if draft else actual.literal
+    kind, binding, value = _interpret(transcript)
+    _, expected, literal = _interpret(case.prompt)
     return {
-        "agreement": status, "dictation": "review" if draft and draft.review else "ordinary",
-        "literal_exact": value == expected.literal if expected.literal else None,
+        "agreement": status, "dictation": kind, "binding": binding[0],
+        "same_target": binding == expected if binding[1] and expected[1] else None,
+        "literal_exact": value == literal if literal else None,
     }
 
 
 def _row(case: Case, pcm: bytes) -> dict:
     return {"case": case.id, "app": case.app, "pcm_sha256": sha256(pcm).hexdigest(),
-            "agreement": None, "dictation": None, "literal_exact": None, "failure": None}
+            "agreement": None, "dictation": None, "literal_exact": None, "failure": None,
+            "binding": None, "same_target": None}
 
 
 async def inspect_draft(case: Case, pcm: bytes, address: str) -> dict:
@@ -95,6 +119,10 @@ def summarize_speech(rows: list[dict]) -> dict:
         "literal": {"measured": len(literals), "exact": sum(r["literal_exact"] for r in literals)},
         "recognition_ms": _percentiles([r["recognition_ms"] for r in finals if "recognition_ms" in r]),
     }
+    if rows and all("binding" in r for r in rows):
+        comparable = [r for r in finals if r["same_target"] is not None]
+        summary["binding"] = dict(Counter(r["binding"] for r in finals))
+        summary["target"] = {"compared": len(comparable), "same": sum(r["same_target"] for r in comparable)}
     if rows and all("draft_matches" in r for r in rows):
         summary.pop("recognition_ms")
         summary.update(

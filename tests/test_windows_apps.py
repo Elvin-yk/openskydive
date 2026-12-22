@@ -699,6 +699,42 @@ def test_browser_repaint_after_observation_cannot_receive_the_stale_click(monkey
     asyncio.run(scenario())
 
 
+def test_speech_preflight_covers_every_reference_binding_and_expected_literal():
+    counts = {}
+    for case in EXTENDED:
+        row = speech_audit.agreement(case, case.prompt)
+        assert row["same_target"] is True
+        if case.app == "explorer":
+            assert row["binding"] == "select"
+        elif case.app == "notepad":
+            assert row["binding"] in {"insert", "append", "replace"}
+        elif case.initial.checked != case.expected.checked:
+            assert row["binding"] == ("check" if len(case.initial.checked) < len(case.expected.checked) else "uncheck")
+        else:
+            assert row["binding"] == "field"
+        assert row["literal_exact"] is (True if row["binding"] in {"field", "insert", "append", "replace"} else None)
+        counts[row["binding"]] = counts.get(row["binding"], 0) + 1
+    assert counts == {"select": 15, "check": 5, "uncheck": 5, "field": 7, "insert": 8, "append": 5, "replace": 5}
+
+
+@pytest.mark.parametrize("index,transcript,kind,same,literal", [
+    (4, "Select EXPENSES.csv, without opening it.", "select", True, None),
+    (4, "Select expenses dot CSV without opening it.", "select", False, None),
+    (4, "SelectExpenses without opening it.", "handoff", None, None),
+    (7, "Uncheck Release alerts, do not submit.", "uncheck", False, None),
+    (7, "Check the release alerts box; do not submit.", "check", True, None),
+    (9, "Do not submit. In the private field type Sky Team", "field", False, True),
+    (9, "Do not submit. In the display name field type Private", "field", True, False),
+    (1, "Append Hello world to the current Notepad document.", "append", False, True),
+    (1, "Type private", "unbound", None, False),
+    (1, "Show me where to type private", "read_only", None, False),
+])
+def test_speech_preflight_distinguishes_destination_from_literal(index, transcript, kind, same, literal):
+    row = speech_audit.agreement(EXTENDED[index], transcript)
+    assert (row["binding"], row["same_target"], row["literal_exact"]) == (kind, same, literal)
+    assert "private" not in json.dumps(row).lower()
+
+
 def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data(monkeypatch):
     cases = list(EXTENDED[:7])
     replies = [cases[0].prompt, cases[1].prompt.lower() + ".", "This is a private phrase",
@@ -726,6 +762,8 @@ def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data
         assert private not in serialized
     summary = report["summary"]
     assert summary["single_final"] == 3
+    assert summary["target"] == {"compared": 2, "same": 2}
+    assert summary["binding"] == {"append": 1, "insert": 1, "unbound": 1}
     assert summary["agreement"] == {"exact": 1, "formatting": 1, "different": 1}
     assert summary["recognition_ms"] == {"n": 3, "p50": 11, "p95": 11}
     assert summary["failures"] == {"final_count": 1, "ambiguous_entry": 1, "recognizer": 2}
