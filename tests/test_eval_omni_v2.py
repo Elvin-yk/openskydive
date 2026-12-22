@@ -798,6 +798,12 @@ def test_v2_geometry_box_circle_line_click_drag_and_trajectory():
     pen_samples = geometry_metrics_for_pair(pred_pen, gold_pen, width, height)
     expected_chamfer = 0.5 * (math.hypot(100, 100) / 2 + math.hypot(100, 100) / 2)
     assert pen_samples["trajectory_px"] == pytest.approx([expected_chamfer])
+    reversed_pen = dict(gold_pen, points=gold_pen["points"][::-1])
+    reversed_samples = geometry_metrics_for_pair(reversed_pen, gold_pen, width, height)
+    assert reversed_samples["trajectory_px"] == pytest.approx([0.0])
+    assert reversed_samples["trajectory_endpoint_px"] == pytest.approx(
+        [math.dist(*gold_pen["points"])]
+    )
 
     # Polyline annotation uses the same trajectory metric; identical => 0.
     gold_poly = {
@@ -1046,6 +1052,12 @@ def test_precomputed_calibration_sample_and_explicit_success_parsing():
     )
     assert sample3.raw_confidence == 50.0
     assert meta3["raw_confidence_fallback"] is True
+    with pytest.raises(RowError, match="proxy score"):
+        precomputed_calibration_sample(
+            {"confidence": 99, "n_actions": 1, "success": True, "meta": {"fit_score": 0.99}}
+        )
+    with pytest.raises(RowError, match="finite number"):
+        precomputed_calibration_sample({"raw_confidence": 101, "n_actions": 1, "success": True})
 
     with pytest.raises(RowError):
         precomputed_calibration_sample({"raw_confidence": 50, "n_actions": 1})
@@ -1074,7 +1086,12 @@ def test_calibration_sample_from_v2_item_defaults_and_n_actions_fallback():
     sample, meta = calibration_sample_from_item(item, row)
     assert sample == CalibrationSample(70.0, 1, True)
     assert meta["n_actions_source"] == "response_len"
-    assert meta["success_source"] == "exact_match_first_action"
+    assert meta["success_source"] == "exact_match_full_response"
+    extra = build_v2_eval_item(
+        row, _v2_result([_click_norm(100, 100)] * 3, raw_confidence=90.0)
+    )
+    assert extra["first_action_match"] and not extra["full_chunk_match"]
+    assert calibration_sample_from_item(extra, row)[0] == CalibrationSample(90.0, 3, False)
 
     # Parse failure falls back to gold chunk length and raw confidence 50.
     chunk_row = _canonical_row(
@@ -1089,7 +1106,7 @@ def test_calibration_sample_from_v2_item_defaults_and_n_actions_fallback():
     assert failed_sample.success is False
     assert failed_meta["n_actions_source"] == "gold_chunk_len"
     assert failed_meta["raw_confidence_fallback"] is True
-    assert failed_meta["success_source"] == "exact_match_full_chunk"
+    assert failed_meta["success_source"] == "exact_match_full_response"
 
     # Explicit label overrides exact-match default for chunk rows.
     labeled_row = dict(chunk_row)
@@ -1104,6 +1121,63 @@ def test_calibration_sample_from_v2_item_defaults_and_n_actions_fallback():
     assert labeled_meta["success_source"] == "explicit:rollout_success"
 
 
+def _write_rollouts(tmp_path: Path, lengths=(1, 3)) -> Path:
+    return _write_jsonl(tmp_path / "rollouts.jsonl", [
+        {"n_actions": n, "raw_confidence": score, "success": success}
+        for n in lengths
+        for score, success in ((65 - 5 * n, False), (95 - 5 * n, True))
+    ])
+
+
+@pytest.mark.parametrize("overlap", ["missing", "manifest", "id", "frame", "invalid"])
+def test_fit_rejects_missing_or_overlapping_holdout(tmp_path: Path, capsys, overlap):
+    image = _make_image(tmp_path / "eval.png")
+    row = _canonical_row([_click_norm(100, 100)], row_id="held-out")
+    row["image"] = str(image)
+    manifest = _write_jsonl(tmp_path / "eval.jsonl", [row])
+    target = tmp_path / "table.json"
+    args = ["--model", "fake", "--eval-domains", str(manifest), "--calibrator-out", str(target),
+            "--output", str(tmp_path / "report.json")]
+    if overlap != "missing":
+        cal = {"success": True, "n_actions": 1, "raw_confidence": 82.0}
+        if overlap == "id":
+            cal["id"] = row["id"]
+        if overlap == "frame":
+            duplicate = tmp_path / "copy.png"
+            duplicate.write_bytes(image.read_bytes())
+            cal["prev_image"] = str(duplicate)
+        if overlap == "invalid":
+            del cal["raw_confidence"]
+        path = manifest if overlap == "manifest" else _write_jsonl(tmp_path / "cal.jsonl", [cal])
+        args.extend(["--calibration-data", str(path)])
+    bundle = FakeBundle(lambda _: _generate_result([_click_norm(100, 100)], raw_confidence=99))
+    assert main(args, bundle=bundle) == 2
+    assert not target.exists()
+    assert "calibration" in capsys.readouterr().err
+
+
+def test_generated_calibration_ignores_exact_match_and_missing_scores(tmp_path: Path, capsys):
+    rows = []
+    for i in range(3):
+        row = _canonical_row([_click_norm(100, 100)], row_id=f"cal-{i}")
+        row["image"] = str(_make_image(tmp_path / f"{i}.png"))
+        if i != 0:
+            row["verifier_success"] = False
+        rows.append(row)
+    manifest = _write_jsonl(tmp_path / "generated.jsonl", rows)
+    output = tmp_path / "report.json"
+    bundle = FakeBundle(lambda row: _generate_result(
+        [_click_norm(100, 100)], raw_confidence=None if row["id"] == "cal-1" else 92
+    ))
+    assert main(["--model", "fake", "--calibration-data", str(manifest),
+                 "--fit-calibrator", "--output", str(output)], bundle=bundle) == 0
+    capsys.readouterr()
+    report = json.loads(output.read_text(encoding="utf-8"))["calibration"]
+    assert report["fit_samples_count"] == 1 and report["fit_excluded_count"] == 2
+    assert report["samples_count"] == 0
+    assert LengthCalibrator.load(report["calibrator_path"]).calibrate(92, 1) == 0
+
+
 def test_cli_v2_eval_fit_calibrator_and_mtp_none(tmp_path: Path, capsys):
     eval_dir = tmp_path / "v2eval"
     images = eval_dir / "images"
@@ -1111,8 +1185,8 @@ def test_cli_v2_eval_fit_calibrator_and_mtp_none(tmp_path: Path, capsys):
         _make_image(images / f"r{idx}.png")
     rows = []
     specs = [
-        ("r1", [_click_norm(300, 300)], "single", "dom_a", "ds1", 60.0, False),
-        ("r2", [_click_norm(300, 300)], "single", "dom_a", "ds2", 90.0, True),
+        ("r1", [_click_norm(300, 300)], "single", "dom_a", "ds1", 66.0, False),
+        ("r2", [_click_norm(300, 300)], "single", "dom_a", "ds2", 97.0, True),
         (
             "r3",
             [_click_norm(100, 100), _click_norm(200, 200), _click_norm(300, 300)],
@@ -1170,6 +1244,8 @@ def test_cli_v2_eval_fit_calibrator_and_mtp_none(tmp_path: Path, capsys):
             "fake",
             "--eval-domains",
             str(eval_dir),
+            "--calibration-jsonl",
+            str(_write_rollouts(tmp_path)),
             "--fit-calibrator",
             str(calibrator_path),
             "--output",
@@ -1231,6 +1307,10 @@ def test_cli_v2_eval_fit_calibrator_and_mtp_none(tmp_path: Path, capsys):
     calibration = report["calibration"]
     assert calibration["raw_semantics"] == "joint"
     assert calibration["samples_count"] == 5
+    assert "complete response" in calibration["success_semantics"]
+    assert calibration["fit_samples_count"] == 4
+    assert calibration["fit_samples_by_source"] == {"calibration:rollouts.jsonl": 4}
+    assert calibration["samples_by_source"] == {"eval:v2eval": 5}
     assert calibration["calibrator_path"] == str(calibrator_path)
     assert calibration["calibrator_saved"] is True
     assert calibration["calibrator_fitted"] is True
@@ -1239,7 +1319,7 @@ def test_cli_v2_eval_fit_calibrator_and_mtp_none(tmp_path: Path, capsys):
         "response_len": 4,
     }
     assert calibration["success_source_counts"] == {
-        "exact_match_first_action": 1,
+        "exact_match_full_response": 1,
         "explicit:rollout_success": 4,
     }
     assert calibration["raw_confidence_fallback_count"] == 1
@@ -1279,6 +1359,8 @@ def test_cli_precomputed_calibration_data_without_generation(tmp_path: Path, cap
             {"raw_confidence": 90, "n_actions": 1, "success": True},
             {"raw_confidence": 50, "n_actions": 3, "success": False},
             {"raw_confidence": 80, "n_actions": 3, "success": True},
+            {"raw_confidence": None, "n_actions": 2, "success": True},
+            {"raw_confidence": 50, "success": False},
         ],
     )
     called: list[dict] = []
@@ -1306,10 +1388,13 @@ def test_cli_precomputed_calibration_data_without_generation(tmp_path: Path, cap
     assert called == []
     report = json.loads(report_path.read_text(encoding="utf-8"))
     calibration = report["calibration"]
-    assert calibration["samples_count"] == 4
-    assert calibration["samples_by_source"] == {"calibration:precomputed.jsonl": 4}
-    assert calibration["per_length"]["1"]["n"] == 2
-    assert calibration["per_length"]["3"]["n"] == 2
+    assert calibration["fit_samples_count"] == 4
+    assert calibration["fit_samples_by_source"] == {"calibration:precomputed.jsonl": 4}
+    assert calibration["fit_excluded_count"] == 2
+    assert calibration["samples_count"] == 0
+    assert calibration["samples_by_source"] == {}
+    assert calibration["per_length"]["1"]["n"] == 0
+    assert calibration["per_length"]["3"]["n"] == 0
     assert calibrator_path.is_file()
     assert set(LengthCalibrator.load(calibrator_path).tables) == {1, 3}
     assert report["v2"]["overall"]["n"] == 0
@@ -1533,6 +1618,8 @@ def test_mock_tiny_bundle_end_to_end_with_mtp_and_calibrator(tmp_path: Path, cap
             str(checkpoint),
             "--eval-domains",
             str(eval_dir),
+            "--calibration-jsonl",
+            str(_write_rollouts(tmp_path, (1, 2, 3))),
             "--fit-calibrator",
             str(calibrator_path),
             "--output",

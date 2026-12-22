@@ -27,6 +27,7 @@ from PIL import Image
 from openskydive.compact_v2 import parse_compact_plans_v2
 from openskydive.protocol.actions_v3 import validate_v3_action
 
+from .clean import canvas_contains
 from .config import PipelineConfig
 from .labels import (
     compact_line,
@@ -66,6 +67,11 @@ def instruction_for_segment(
 
 def _event_meta(ev: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
     prov = source.get("provenance") or {}
+    box = ev.get("canvas_box_px")
+    points = (ev.get("pixel") or {}).get("points")
+    outside = None
+    if box is not None and points:
+        outside = [i for i, (x, y) in enumerate(points) if not canvas_contains(box, x, y)]
     return {
         "source_video": source.get("id"),
         "source_url": prov.get("source_url"),
@@ -78,6 +84,9 @@ def _event_meta(ev: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
         "tool": ev.get("tool", "pen"),
         "filled": bool(ev.get("filled", False)),
         "direction_source": ev.get("direction_source"),
+        "canvas_box_px": box,
+        "canvas_filter_box_px": ev.get("canvas_filter_box_px"),
+        "outside_canvas_point_indices": outside,
         "fit_score": ev.get("fit_score"),
         "color_delta": ev.get("color_delta"),
         "confidence": ev.get("confidence"),

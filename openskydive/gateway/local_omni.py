@@ -49,9 +49,9 @@ from typing import Any, AsyncIterator, Callable
 
 from PIL import Image
 
-from ..actions import ActionError, ParsedPlan, parse_plans
+from ..actions import ActionError, parse_plans
 from ..compact import SYSTEM_PROMPT_COMPACT
-from ..compact_v2 import parse_compact_commands_v2 as parse_compact_commands
+from ..compact_v2 import parse_compact_plans_v2
 from ..control_hints import control_context
 from ..omni_export import COMPACT_V2_ADAPTER, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, export_metadata
 from ..omni_images import configure_image_pixels
@@ -64,6 +64,7 @@ from ..protocol import (
     ProtocolError,
     action_pixel_to_v3,
 )
+from ..protocol.client_v2 import default_client_capabilities, negotiate_profile, parse_response_v2
 from .adapters import (
     AdapterCapabilities,
     AdapterEvent,
@@ -1293,6 +1294,13 @@ class _LocalOmniSession(AdapterSession):
         self.cfg = cfg
         self.runtime = runtime
         self.single_frame = single_frame
+        metadata = cfg.metadata or {}
+        self._v2_profile = None
+        if metadata.get("model_profile") is not None:
+            caps = metadata.get("client_capabilities")
+            self._v2_profile = negotiate_profile(
+                metadata["model_profile"], default_client_capabilities() if caps is None else caps
+            )
         self._state = _SessionKVState()
         if cfg.media:
             if single_frame:
@@ -1374,7 +1382,9 @@ class _LocalOmniSession(AdapterSession):
                     audio_pcm16=audio_snapshot,
                     session_state=self._state,
                     cancel_event=cancel_ev,
-                    on_line=on_line if self.runtime.compact else None,
+                    # A v2 suffix applies to the entire response, including
+                    # earlier lines. Validate it before releasing any action.
+                    on_line=on_line if self.runtime.compact and self._v2_profile is None else None,
                 )
                 loop.call_soon_threadsafe(line_queue.put_nowait, ("done", res))
             except TurnCancelledError:
@@ -1391,6 +1401,7 @@ class _LocalOmniSession(AdapterSession):
         action_count = 0
         finish_reason = "actions"
         streamed_lines = False
+        defer_reply = False
         pending_thought = ""
 
         try:
@@ -1400,7 +1411,7 @@ class _LocalOmniSession(AdapterSession):
                     if req.turn_id in self._cancelled_turns or cancel_ev.is_set():
                         raise asyncio.CancelledError()
                     line = str(payload).strip()
-                    if not line:
+                    if not line or defer_reply:
                         continue
                     if line.lower().startswith("think:"):
                         pending_thought = line.split(":", 1)[1].strip()
@@ -1408,13 +1419,17 @@ class _LocalOmniSession(AdapterSession):
                             yield AdapterEvent("thought", {"text": pending_thought})
                         continue
                     try:
-                        acts = parse_compact_commands(line, frame_w, frame_h)
+                        line_plans = parse_compact_plans_v2(line, frame_w, frame_h)
                     except ActionError:
-                        # Defer unparseable partial lines to final parse pass.
+                        # Do not stream a later line past an invalid prefix.
+                        defer_reply = True
                         continue
-                    for a in acts:
+                    if not streamed_lines and line_plans[0].confidence is not None:
+                        defer_reply = True
+                        continue
+                    for plan in line_plans:
                         try:
-                            norm_action = action_pixel_to_v3(a, frame_w, frame_h)
+                            norm_action = action_pixel_to_v3(plan.action, frame_w, frame_h)
                         except ProtocolError:
                             yield _invalid_reply()
                             return
@@ -1469,29 +1484,40 @@ class _LocalOmniSession(AdapterSession):
 
         if not streamed_lines:
             try:
-                if self.runtime.compact:
-                    actions = parse_compact_commands(raw_text, frame_w, frame_h)
-                    plans = [ParsedPlan(action=a) for a in actions]
+                if self._v2_profile is not None:
+                    parsed = parse_response_v2(raw_text, self._v2_profile, frame=(frame_w, frame_h))
+                    replies = [
+                        (action, parsed.thought if i == 0 else "", parsed.message if i == 0 else "")
+                        for i, action in enumerate(parsed.actions)
+                    ]
+                    confidence = parsed.confidence
                 else:
-                    plans = parse_plans(raw_text, frame_w, frame_h)
-            except ActionError:
+                    parse = parse_compact_plans_v2 if self.runtime.compact else parse_plans
+                    plans = parse(raw_text, frame_w, frame_h)
+                    replies = [
+                        (action_pixel_to_v3(p.action, frame_w, frame_h), p.thought, p.message)
+                        for p in plans
+                    ]
+                    confidence = plans[0].confidence if plans else None
+            except (ActionError, ProtocolError):
                 yield _invalid_reply()
                 return
 
-            for plan in plans:
-                try:
-                    norm_action = action_pixel_to_v3(plan.action, frame_w, frame_h)
-                except ProtocolError:
-                    yield _invalid_reply()
-                    return
-                if plan.thought:
-                    yield AdapterEvent("thought", {"text": plan.thought})
-                if plan.message:
-                    yield AdapterEvent("message", {"text": plan.message})
-                yield AdapterEvent(
-                    "action",
-                    {"action": norm_action, "thought": plan.thought, "message": plan.message},
-                )
+            for i, (norm_action, thought, message) in enumerate(replies):
+                if thought:
+                    yield AdapterEvent("thought", {"text": thought})
+                if message:
+                    yield AdapterEvent("message", {"text": message})
+                data = {
+                    "action": norm_action,
+                    "thought": thought or pending_thought,
+                    "message": message,
+                    "response_action_count": len(replies),
+                }
+                if i == 0 and confidence is not None:
+                    data["confidence"] = confidence
+                yield AdapterEvent("action", data)
+                pending_thought = ""
                 action_count += 1
                 if norm_action["type"] in TERMINAL_ACTION_TYPES:
                     finish_reason = norm_action["type"]

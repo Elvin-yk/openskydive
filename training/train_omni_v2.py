@@ -98,6 +98,7 @@ from training.mtp_stages import (  # noqa: E402
     staged_mtp_schedule,
 )
 from training.omni_lora import lora_targets  # noqa: E402
+from training.v2_labels import OUTCOME_KEYS, usable_confidence_score  # noqa: E402
 
 MOCK_MODEL_NAME = "mock-tiny"
 MOCK_BASE_VOCAB_SIZE = 256
@@ -999,22 +1000,24 @@ def load_confidence_head(
     return head
 
 
-def confidence_target(record: Mapping[str, Any]) -> float:
-    """Derive the soft response-confidence label in [0, 1] with documented priority."""
-    for key in ("target_success", "rollout_success", "verifier_success", "success"):
-        if key in record and record[key] is not None:
-            value = record[key]
+def confidence_target(record: Mapping[str, Any]) -> float | None:
+    """Return the response label, or None to train the action alone."""
+    meta = record.get("meta") if isinstance(record.get("meta"), Mapping) else {}
+    target = _target_mapping(record)
+    for key in OUTCOME_KEYS:
+        for part in (record, target, meta):
+            value = part.get(key)
             if isinstance(value, bool):
                 return 1.0 if value else 0.0
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 val = float(value)
                 if math.isfinite(val):
                     return max(0.0, min(1.0, val))
+    if not usable_confidence_score(record):
+        return None
     conf = record.get("confidence")
     if conf is None:
-        target = record.get("target")
-        if isinstance(target, Mapping):
-            conf = target.get("confidence")
+        conf = target.get("confidence")
     if conf is not None:
         try:
             val = float(conf) / 100.0
@@ -1022,6 +1025,9 @@ def confidence_target(record: Mapping[str, Any]) -> float:
             val = None
         if val is not None and math.isfinite(val):
             return max(0.0, min(1.0, val))
+    # Mixer defaults are sampling weights, not response outcomes.
+    if meta.get("source_type") or "confidence" in record or "confidence" in target:
+        return None
     quality = record.get("quality")
     if quality is not None:
         try:
@@ -1038,7 +1044,9 @@ def confidence_target(record: Mapping[str, Any]) -> float:
             val = None
         if val is not None and math.isfinite(val):
             return max(0.0, min(1.0, val))
-    return 1.0 if bool(record.get("is_positive")) else 0.0
+    if record.get("is_positive") is not None:
+        return 1.0 if bool(record["is_positive"]) else 0.0
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1121,7 +1129,7 @@ def target_action_tokens(
         tokens = [str(t) for t in raw_tokens]
     if not tokens:
         tokens = _actions_to_token_strings(actions)
-    if not include_confidence_text:
+    if not include_confidence_text or not usable_confidence_score(record):
         if "<|conf|>" in tokens:
             tokens = tokens[: tokens.index("<|conf|>")]
     else:
@@ -1148,7 +1156,7 @@ def target_compact_text(
     conf = record.get("confidence")
     if conf is None:
         conf = target.get("confidence")
-    if include_confidence_text:
+    if include_confidence_text and usable_confidence_score(record):
         if raw_text and str(raw_text).strip():
             text = str(raw_text).strip()
             if conf is not None:
@@ -1277,6 +1285,8 @@ def build_prompt_text(
         chunk_len = 1
     if target_kind == "chunk" or chunk_len > 1:
         lines.append(f"Next {chunk_len} action(s).")
+        if record.get("chunk_kind") == "low_level_ink":
+            lines.append("Express one pen stroke as ink_down, append, then ink_up.")
     else:
         lines.append("Next action.")
     if output_format == "action_tokens":
@@ -1285,7 +1295,7 @@ def build_prompt_text(
             "<|chunk_bos|> <action_1> <|act_sep|> ... <|chunk_eos|>."
         )
         if include_confidence_text:
-            lines.append("End with <|conf|> <value> <|text_end|>.")
+            lines.append("You may end with <|conf|> <value> <|text_end|>.")
     else:
         lines.append(
             "Reply with compact command lines: one action per line, newline-separated."
@@ -2587,7 +2597,7 @@ def _confidence_loss(
     head: Any,
     hidden: Any,
     labels: Any,
-    target: float,
+    target: float | None,
     *,
     eos_token_id: int | None = None,
 ) -> Any:
@@ -2598,6 +2608,8 @@ def _confidence_loss(
     scores confidence from the hidden state at the last generated response token.
     """
     _require_torch()
+    if target is None:
+        return labels.new_zeros((), dtype=torch.float32)
     if hidden is None:
         raise RuntimeError("hidden states were not captured for confidence head training")
     supervised = (labels[0] != -100).nonzero(as_tuple=False)
@@ -3112,18 +3124,20 @@ def load_mtp_stack(
     if not isinstance(payload, Mapping):
         raise ValueError(f"invalid mtp stack checkpoint at {path}")
     base = _unwrap_peft_base(bundle_or_model)
-    saved_layers = int(payload.get("num_layers", num_layers) or num_layers)
-    stack = MTPStack.from_base(base, num_layers=saved_layers)
-    state = payload.get("state_dict", {})
-    if isinstance(state, Mapping):
-        expected = stack.state_dict()
-        to_load = {
-            k: v
-            for k, v in state.items()
-            if k in expected and tuple(getattr(v, "shape", ())) == tuple(expected[k].shape)
-        }
-        if to_load:
-            stack.load_state_dict(to_load, strict=False)
+    # Stage 1 and 2 checkpoints declare the eventual depth in num_layers.
+    # Evaluating random layers would inflate the reported stack depth.
+    capacity = int(payload.get("num_layers", num_layers))
+    depth = int(payload.get("trained_layers", capacity))
+    if not 1 <= depth <= capacity:
+        raise ValueError(f"invalid trained MTP depth {depth} for capacity {capacity}")
+    state = payload.get("state_dict")
+    if not isinstance(state, Mapping) or not state:
+        raise ValueError(f"missing MTP layer weights in {path}")
+    stack = MTPStack.from_base(base, num_layers=depth)
+    try:
+        stack.load_state_dict(state, strict=True)
+    except RuntimeError as exc:
+        raise ValueError(f"incompatible MTP layer weights in {path}: {exc}") from exc
     stack.freeze_all()
     stack.eval()
     try:

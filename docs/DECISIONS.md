@@ -1014,6 +1014,38 @@ time and can stop a slow editor. No document text, clipboard, persisted
 offsets or new action field is required. Disable the explicit edit path
 if the host cannot supply reliable ranges.
 
+## D092 — 2026-12-22 — Separate ink targets and held-out confidence calibration
+
+**Accepted.** Translating a stroke and its growth cue together could reverse
+the label. A single frame could also produce identical three-action prompts
+for three successive actions and for the phases of one pen stroke. In a
+one-action evaluation, a correct first action followed by two extra actions
+could count as a successful three-action response.
+
+Compare endpoints and cues in the same coordinate system. Request single-stroke
+decomposition explicitly and include the previous image in input identity.
+Keep partial matches for diagnostics. Only complete matches count towards
+the offline joint score. Fit routing tables on separate, explicitly labeled
+calibration records and measure them on evaluation rows. This costs a separate
+holdout but prevents fitting a table to its own evaluation examples.
+
+An extraction score, default sample weight or minimum of individual scores
+does not establish joint success. Retain these as diagnostics and skip
+confidence supervision when the outcome is unknown. Generated multi-action
+windows need their own review. Report only trained MTP layers. Local Omni
+buffers negotiated responses to verify the full sequence and attach its
+scalar to the first action, at the cost of waiting for the last line.
+
+Use the detected canvas as a half-open pixel rectangle, matching image
+slices. Keep the centroid filter and expose outlying path points for review.
+An estimated rectangle can miss real paint near the edge, so an outlying
+point alone does not justify discarding the entire stroke.
+
+Rebuild affected labels and refit tables before promoting new checkpoints.
+Existing artifacts stay unchanged. Omit the fitting flag for evaluation alone.
+Keep earlier data, prompt and model versions together for rollback. The
+wire protocol, permission checks and default route are unchanged.
+
 ## Decision template
 
 ```text

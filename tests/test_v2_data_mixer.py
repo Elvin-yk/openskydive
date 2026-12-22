@@ -647,6 +647,7 @@ def test_video_dataset_norm1000_passthrough_and_domains(tmp_path):
             "task": "Ink stroke",
             "instruction": "Ink stroke",
             "image": "images/d0.png",
+            "meta": {"fit_score": 0.8, "confidence": 80.0},
             "target": {
                 "thought": "",
                 "message": "",
@@ -738,6 +739,10 @@ def test_video_dataset_norm1000_passthrough_and_domains(tmp_path):
     assert by_source["vg-1"]["quality"] == pytest.approx(0.9)
     assert by_source["vg-1"]["meta"]["source_type"] == "video_dataset"
     assert by_source["vd-1"]["domain"] == "drawing_ink"
+    assert by_source["vd-1"]["meta"]["proxy_confidence"] == 80.0
+    assert by_source["vd-1"]["confidence"] is None
+    assert by_source["vd-1"]["target"]["confidence"] is None
+    assert "conf=" not in by_source["vd-1"]["target"]["compact"]
     assert by_source["vd-1"]["target"]["action"]["points"] == [[10, 20], [30, 40]]
     assert by_source["vv-1"]["domain"] == "vector_annotation"
     assert by_source["vm-1"]["domain"] == "game_action"
@@ -798,6 +803,17 @@ def _norm_legacy_row(
         row["chunk_kind"] = extra.pop("chunk_kind", "next_actions")
     row.update(extra)
     return row
+
+
+@pytest.mark.parametrize("kind", ["single", "chunk"])
+def test_dedup_uses_both_observed_frames(tmp_path, kind):
+    for name, color in (("a", 10), ("copy", 10), ("b", 20)):
+        _make_image(tmp_path / f"{name}.png", size=(101, 51), color=(color, 0, 0))
+    row = {"image": "current.png", "task": "Draw", "target_kind": kind, "chunk_len": 3}
+    keys = [mixer.effective_dedup_key(dict(row, prev_image=tmp_path / f"{name}.png"))
+            for name in ("a", "copy", "b")]
+    assert keys[0] == keys[1]
+    assert len({*keys, mixer.effective_dedup_key(row)}) == 3
 
 
 def test_dedup_conflicts_quality_and_intentional_variants(tmp_path):
@@ -980,6 +996,9 @@ def test_mtp_chunk_generation_trajectory_and_short_terminal(tmp_path):
             confidences=[90.0, 80.0, 95.0, 70.0, 60.0, 85.0],
         )
     )
+    rows[0]["label_source"] = "human_verified"
+    rows[0]["rollout_success"] = False
+    rows[0]["meta"] = {"verifier_success": False, "confidence_source": "human_verified"}
     rows.extend(
         _trajectory_rows(
             dataset,
@@ -1068,7 +1087,7 @@ def test_mtp_chunk_generation_trajectory_and_short_terminal(tmp_path):
     chunks = [row for row in out_rows if row["target_kind"] == "chunk"]
     generated = [row for row in chunks if row["meta"].get("generated_chunk")]
     assert len(generated) == 6
-    # traj-a: two non-overlapping 3-action next_actions chunks with min confidence
+    # A generated three-action window has no independently observed outcome.
     a_chunks = sorted(
         [row for row in generated if str(row["task_id"]) == "traj-a"],
         key=lambda row: row["id"],
@@ -1077,9 +1096,15 @@ def test_mtp_chunk_generation_trajectory_and_short_terminal(tmp_path):
     assert all(row["chunk_len"] == 3 and row["chunk_kind"] == "next_actions" for row in a_chunks)
     assert [action["label"] for action in a_chunks[0]["target"]["actions"]] == ["step0", "step1", "step2"]
     assert [action["label"] for action in a_chunks[1]["target"]["actions"]] == ["step3", "step4", "step5"]
-    assert a_chunks[0]["confidence"] == 80.0
-    assert a_chunks[1]["confidence"] == 60.0
-    assert parse_compact_plans_v2(a_chunks[0]["target"]["compact"], 1001, 1001)[0].confidence == 80.0
+    first = next(r for r in out_rows if r["source_id"] == "traj-a-s1" and r["target_kind"] == "single")
+    assert first["label_source"] == "human_verified"
+    assert first["rollout_success"] is False
+    assert [c["meta"]["min_step_confidence"] for c in a_chunks] == [80.0, 60.0]
+    assert all(c["confidence"] is None and c["target"]["confidence"] is None for c in a_chunks)
+    assert "verifier_success" not in a_chunks[0]["meta"]
+    assert "confidence_source" not in a_chunks[0]["meta"]
+    assert "rollout_success" not in a_chunks[0]
+    assert parse_compact_plans_v2(a_chunks[0]["target"]["compact"], 1001, 1001)[0].confidence is None
     assert a_chunks[0]["image"] == str((dataset / "traj-a_0.png").resolve())
     assert a_chunks[1]["image"] == str((dataset / "traj-a_3.png").resolve())
     assert len(a_chunks[0]["target"]["actions"]) == 3
@@ -1173,7 +1198,8 @@ def test_mtp_video_causal_metadata_chain(tmp_path):
     assert chunk["chunk_len"] == 3
     assert chunk["chunk_kind"] == "next_actions"
     assert [a["label"] for a in chunk["target"]["actions"]] == ["v0", "v1", "v2"]
-    assert chunk["confidence"] == 88.0
+    assert chunk["confidence"] is None
+    assert chunk["meta"]["min_step_confidence"] == 88.0
     assert chunk["meta"]["obs_images"] == [str((dataset / "images" / f"f{i}.png").resolve()) for i in (1, 2, 3)]
     assert mixer.validate_roundtrips(chunk) is True
 

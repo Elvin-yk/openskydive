@@ -81,6 +81,7 @@ from openskydive.protocol.actions_v3 import (  # noqa: E402
     validate_v3_action,
 )
 from openskydive.protocol.errors import ProtocolError  # noqa: E402
+from training.v2_labels import OUTCOME_KEYS, SOURCE_KEYS, usable_confidence_score  # noqa: E402
 from training.check_eval_isolation import (  # noqa: E402
     audit_isolation,
     base_task_id,
@@ -1210,6 +1211,12 @@ def _build_canonical_row(
     thought: str = "",
     message: str = "",
 ) -> dict[str, Any]:
+    # Raw video exports retain their scores for the extraction quality audit.
+    # Keep them out of every serialized training target, including Compact.
+    quality = float(confidence) / 100.0 if confidence is not None else 1.0
+    proxy_score = None
+    if confidence is not None and not usable_confidence_score(record):
+        proxy_score, confidence = confidence, None
     payload = build_compact_and_tokens(actions, confidence)
     canonical_actions = payload["actions"]
     formats = payload["formats"]
@@ -1244,7 +1251,7 @@ def _build_canonical_row(
         "confidence": confidence,
         "reward": float(reward),
         "is_positive": True,
-        "quality": (float(confidence) / 100.0) if confidence is not None else 1.0,
+        "quality": quality,
         "rlcd_negatives": [],
         "meta": {},
     }
@@ -1259,6 +1266,14 @@ def _build_canonical_row(
     target["compact"] = compact
     target["confidence"] = confidence
     target["coord_space"] = COORD_SPACE
+    # Keep provenance in its original container so release checks can detect
+    # conflicts between row, target and metadata labels.
+    raw_target = record.get("target") if isinstance(record.get("target"), Mapping) else {}
+    for key in (*OUTCOME_KEYS, *SOURCE_KEYS):
+        if record.get(key) is not None:
+            row[key] = record[key]
+        if raw_target.get(key) is not None:
+            target[key] = raw_target[key]
     row["target"] = target
     structured: dict[str, Any] = {"instruction": instruction, "thought": thought, "message": message}
     if is_chunk:
@@ -1271,6 +1286,9 @@ def _build_canonical_row(
     row["target_structured"] = structured
     source_meta = record.get("meta") if isinstance(record.get("meta"), Mapping) else {}
     meta: dict[str, Any] = copy.deepcopy(dict(source_meta))
+    if proxy_score is not None:
+        meta["proxy_confidence"] = proxy_score
+        meta.pop("confidence", None)
     meta.update(
         {
             "source_type": source_kind,
@@ -1633,12 +1651,14 @@ def _row_actions(row: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [action] if isinstance(action, Mapping) else []
 
 
-def _row_image_sha(row: Mapping[str, Any], inspector: ImageInspector | None = None) -> str:
+def _row_image_sha(
+    row: Mapping[str, Any], inspector: ImageInspector | None = None, *, field: str = "image"
+) -> str:
     meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
-    sha = meta.get("image_sha256")
+    sha = meta.get(f"{field}_sha256")
     if isinstance(sha, str) and sha:
         return sha
-    path = row.get("image")
+    path = row.get(field)
     if path and Path(str(path)).is_file():
         if inspector is not None:
             _, digest, _ = inspector.inspect(Path(str(path)))
@@ -1648,23 +1668,28 @@ def _row_image_sha(row: Mapping[str, Any], inspector: ImageInspector | None = No
     return str(path or "")
 
 
+def _observation_key(row: Mapping[str, Any], inspector: ImageInspector | None) -> tuple[Any, ...]:
+    return (
+        _row_image_sha(row, inspector),
+        _row_image_sha(row, inspector, field="prev_image") if row.get("prev_image") else None,
+        normalize_task_text(row.get("task") or row.get("instruction") or ""),
+        tuple(row.get("history") or []),
+    )
+
+
 def effective_dedup_key(row: Mapping[str, Any], inspector: ImageInspector | None = None) -> tuple[Any, ...]:
-    """Effective dedup key: exact (image SHA, normalized task, history) for singles.
+    """Use both observed frame hashes, normalized task and history for singles.
 
     Chunk/other output modes add ``(target_kind, chunk_len, chunk_kind)`` so
     intentional single + chunk variants from the same observation are preserved
     while same-mode conflicts collapse to one winner.
     """
-    image_sha = _row_image_sha(row, inspector)
-    task_norm = normalize_task_text(row.get("task") or row.get("instruction") or "")
-    history = tuple(row.get("history") or [])
+    observation = _observation_key(row, inspector)
     target_kind = str(row.get("target_kind") or "single")
     if target_kind == "single":
-        return (image_sha, task_norm, history)
+        return observation
     return (
-        image_sha,
-        task_norm,
-        history,
+        *observation,
         target_kind,
         int(row.get("chunk_len") or len(_row_actions(row))),
         str(row.get("chunk_kind") or "next_actions"),
@@ -1729,6 +1754,7 @@ def deduplicate_rows(
             conflict_samples.append(
                 {
                     "image_sha256": key[0],
+                    "prev_image_sha256": key[1],
                     "task": normalize_task_text(winner.get("task")),
                     "history": list(winner.get("history") or []),
                     "target_kind": winner.get("target_kind"),
@@ -1893,15 +1919,7 @@ def _can_chain(
 
 
 def _chunk_signature(row: Mapping[str, Any], inspector: ImageInspector | None = None) -> tuple[Any, ...]:
-    task_norm = normalize_task_text(row.get("task") or row.get("instruction") or "")
-    history = tuple(row.get("history") or [])
-    actions = _row_actions(row)
-    return (
-        _row_image_sha(row, inspector),
-        task_norm,
-        history,
-        _action_signature(actions),
-    )
+    return (*_observation_key(row, inspector), _action_signature(_row_actions(row)))
 
 
 def generate_mtp_chunks(
@@ -1980,20 +1998,13 @@ def generate_mtp_chunks(
                     chunk_kind = "next_actions"
                 first = group[0]
                 actions = [copy.deepcopy(_row_actions(item)[0]) for item in group]
-                task_norm = normalize_task_text(first.get("task") or "")
-                signature = (
-                    _row_image_sha(first, inspector),
-                    task_norm,
-                    tuple(first.get("history") or []),
-                    _action_signature(actions),
-                )
+                observation = _observation_key(first, inspector)
+                signature = (*observation, _action_signature(actions))
                 if signature in existing_chunk_signatures:
                     stats["skipped_existing_signature"] += 1
                     continue
                 key_tuple = (
-                    _row_image_sha(first, inspector),
-                    task_norm,
-                    tuple(first.get("history") or []),
+                    *observation,
                     "chunk",
                     len(actions),
                     chunk_kind,
@@ -2002,10 +2013,8 @@ def generate_mtp_chunks(
                     stats["skipped_existing_key"] += 1
                     continue
                 confidences = [(item.get("target") or {}).get("confidence") for item in group]
-                if all(conf is not None for conf in confidences):
-                    confidence: float | None = round(min(float(conf) for conf in confidences), 1)
-                else:
-                    confidence = None
+                # Only a one-step terminal window describes the same outcome.
+                confidence = confidences[0] if len(group) == 1 else None
                 reward = min(float(item.get("reward", 1.0)) for item in group)
                 chunk_counters[key] += 1
                 chunk_index = chunk_counters[key]
@@ -2016,6 +2025,16 @@ def generate_mtp_chunks(
                 chunk_id = _make_unique_id(base_id, used_ids)
                 source_id = str(first.get("source_id"))
                 first_meta = copy.deepcopy(dict(meta_first))
+                if len(group) > 1:
+                    for key_name in (*OUTCOME_KEYS, *SOURCE_KEYS, "confidence"):
+                        first_meta.pop(key_name, None)
+                    if all(conf is not None for conf in confidences):
+                        first_meta["min_step_confidence"] = min(float(c) for c in confidences)
+                else:
+                    for key_name in (*OUTCOME_KEYS, *SOURCE_KEYS):
+                        for part in (first, first["target"]):
+                            if part.get(key_name) is not None:
+                                first_meta.setdefault(key_name, part[key_name])
                 first_meta.update(
                     {
                         "generated_chunk": True,
@@ -2079,7 +2098,7 @@ def generate_mtp_chunks(
                         "confidence": confidence,
                         "reward": reward,
                         "is_positive": True,
-                        "quality": (float(confidence) / 100.0) if confidence is not None else 1.0,
+                        "quality": min(float(item.get("quality", 1.0)) for item in group),
                         "rlcd_negatives": [],
                         "meta": first_meta,
                     }

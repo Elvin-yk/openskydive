@@ -298,6 +298,12 @@ def test_confidence_head_shapes_roundtrip_and_label_priority(tmp_path):
     assert trainer.confidence_target({"reward": -1.0}) == 0.0
     assert trainer.confidence_target({"is_positive": True}) == 1.0
     assert trainer.confidence_target({"is_positive": False}) == 0.0
+    assert trainer.confidence_target({}) is None
+    assert trainer.confidence_target({"confidence": None, "quality": 1, "reward": 1}) is None
+    assert trainer.confidence_target({"meta": {"source_type": "legacy"}, "reward": 1}) is None
+    assert trainer.confidence_target({"meta": {"generated_chunk": True}, "confidence": 80}) is None
+    assert trainer.confidence_target({"meta": {"rollout_success": False}, "confidence": 95}) == 0.0
+    assert trainer.confidence_target({"target": {"verifier_success": True}}) == 1.0
 
 
 def test_confidence_loss_excludes_trailing_eos_from_hidden_point():
@@ -312,6 +318,8 @@ def test_confidence_loss_excludes_trailing_eos_from_hidden_point():
     head = RecordingHead(8)
     hidden = torch.arange(3 * 8, dtype=torch.float32).reshape(1, 3, 8)
     labels = torch.tensor([[-100, 11, 0]])  # prompt, response token, appended EOS
+    assert trainer._confidence_loss(head, hidden, labels, None).item() == 0.0
+    assert captured == {}
     loss = trainer._confidence_loss(
         head, hidden, labels, 1.0, eos_token_id=0
     )
@@ -352,6 +360,12 @@ def test_target_helpers_prompt_and_encode_roundtrip(fixture_data):
     assert trainer.target_compact_text(single) == "click 322 634"
     assert "conf=80" in trainer.target_compact_text(single, include_confidence_text=True)
     assert trainer.target_compact_text(derived) == "click 400 500"
+    extracted = dict(single, meta={"fit_score": 0.98})
+    assert trainer.confidence_target(extracted) is None
+    assert "conf=" not in trainer.target_compact_text(extracted, include_confidence_text=True)
+    assert "<|conf|>" not in trainer.target_action_tokens(extracted, include_confidence_text=True)
+    reviewed = dict(extracted, label_source="human_verified")
+    assert trainer.confidence_target(reviewed) == pytest.approx(0.8)
 
     # Action-token derivation from target actions uses the 1001-basis identity.
     derived_tokens = trainer.target_action_tokens(derived)
@@ -374,6 +388,12 @@ def test_target_helpers_prompt_and_encode_roundtrip(fixture_data):
     assert "Task: Click then wait then click" in chunk_prompt
     assert "click 1 1" in chunk_prompt
     assert "<|chunk_bos|>" in chunk_prompt
+    for fmt in ("compact", "action_tokens"):
+        normal = trainer.build_prompt_text(dict(chunk, chunk_kind="next_actions"), output_format=fmt)
+        ink = trainer.build_prompt_text(dict(chunk, chunk_kind="low_level_ink"), output_format=fmt)
+        assert "Next 3 action(s)." in normal and "Next 3 action(s)." in ink
+        assert "one pen stroke" not in normal
+        assert "one pen stroke as ink_down, append, then ink_up" in ink
     compact_prompt = trainer.build_prompt_text(single, output_format="compact")
     assert "compact command lines" in compact_prompt
     assert "Do not include conf=." in compact_prompt
@@ -892,6 +912,15 @@ def test_mtp_chain_mock_copies_freezes_and_loads(fixture_data, tmp_path, capsys)
     for key, value in mtp3["state_dict"].items():
         assert torch.equal(standalone.state_dict()[key].cpu(), value), key
     assert trainer.load_mtp_stack(stage_dirs["sft"], final) is None
+    for depth in (1, 2):
+        partial = trainer.load_mtp_stack(stage_dirs[f"mtp{depth}"], final)
+        assert len(partial.mtp_layers) == depth
+    broken = dict(mtp3, state_dict=dict(mtp3["state_dict"]))
+    broken["state_dict"].pop(next(iter(broken["state_dict"])))
+    bad_file = stage_dirs["mtp3"] / "incomplete.pt"
+    torch.save(broken, bad_file)
+    with pytest.raises(ValueError, match="incompatible MTP layer weights"):
+        trainer.load_mtp_stack(bad_file, final)
 
     generated = final.generate(
         fixture_data["rows"][0], image_root=fixture_data["dir"], max_new_tokens=4

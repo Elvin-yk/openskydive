@@ -515,6 +515,8 @@ def test_full_mixer_train_stages_eval_calibrator_e2e(tmp_path: Path, capsys):
     assert report["v2"]["overall"]["n"] == 6
     assert {"1", "2", "3"} <= set(report["v2"]["by_chunk_len"])
     assert report["mtp"]["loaded"] is True
+    assert report["mtp"]["measurement"] == "teacher_forced_token_accuracy"
+    assert report["mtp"]["decoding_speedup_measured"] is False
     assert len(report["mtp"]["layers"]) == 3
     for layer in report["mtp"]["layers"]:
         assert layer["n_positions"] > 0
@@ -528,12 +530,14 @@ def test_full_mixer_train_stages_eval_calibrator_e2e(tmp_path: Path, capsys):
     assert {1, 2, 3} <= set(calibrator.tables)
     calibration = report["calibration"]
     assert calibration["calibrator_saved"] is True
+    assert calibration["fit_samples_count"] == len(cal_rows)
+    assert calibration["samples_count"] == report["v2"]["overall"]["n"]
     for length in ("1", "2", "3"):
         entry = calibration["per_length"][length]
         assert entry["n"] >= 2
         assert {"mean_brier", "calibrated_brier", "ece", "raw_ece"} <= set(entry)
         assert length in calibration["thresholds_raw"]
         assert length in calibration["routing_simulation"]
-        assert calibration["routing_simulation"][length]["routed_l1"] >= 1
-        assert calibration["routing_simulation"][length]["routed_l2"] >= 1
+        routes = calibration["routing_simulation"][length]
+        assert routes["routed_l1"] + routes["routed_l2"] == entry["n"]
     assert len({round(v, 4) for v in calibration["thresholds_raw"].values()}) == 3

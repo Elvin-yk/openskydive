@@ -105,6 +105,12 @@ def detect_canvas_rect(
     return (x0, y0, x1, y1)
 
 
+def canvas_contains(box: tuple[int, int, int, int] | list[int], x: float, y: float) -> bool:
+    """Use the same half-open pixel bounds as the frame crop."""
+    x0, y0, x1, y1 = box
+    return x0 <= x < x1 and y0 <= y < y1
+
+
 def roi_pixel_box(roi: dict[str, Any], width: int, height: int) -> tuple[int, int, int, int]:
     """Convert normalized ROI to integer pixel bounds (x0, y0, x1, y1) exclusive."""
     x0 = max(0, min(width - 1, int(round(float(roi["x0"]) * width))))

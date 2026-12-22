@@ -600,6 +600,14 @@ def test_policy_chunk_repeat_domain_and_conflicting_input_gates(tmp_path: Path):
     report3 = v.verify_release(spec3)
     _assert_fails(report3, "conflicting_inputs")
 
+    # The same current frame with different temporal context is a distinct
+    # model input. The modified fixture still fails its independent hash checks.
+    rows[1]["prev_image"] = str(spec3.parent / "images" / "image_7.png")
+    _save_jsonl(spec3.parent / "train.jsonl", rows)
+    different_prev = v.verify_release(spec3)
+    assert different_prev["checks"]["dataset_audit"]["conflicting_input_groups"] == 0
+    assert not different_prev["ok"]
+
     spec4 = _make_pkg(tmp_path, mock=False, name="pkg_domain_empty")
     rows4 = _load_jsonl(spec4.parent / "train.jsonl")
     rows4 = [r for r in rows4 if r.get("domain") != "drawing_ink"]

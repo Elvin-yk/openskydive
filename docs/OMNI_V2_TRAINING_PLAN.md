@@ -161,6 +161,21 @@ layers for speculative decoding and RL rollout acceleration.
 
 ### 2.2 MTP target format and chunk loss
 
+Use both frames, task, history and the requested output mode for input
+deduplication. A `low_level_ink` request explicitly asks for the three
+phases of one pen gesture. A normal three-action request predicts successive
+actions. Evaluate stroke direction with ordered endpoint error alongside
+Chamfer distance. MTP teacher-forced token accuracy is a diagnostic.
+Measure decoding speed separately with an actual speculative decoder.
+
+For video review, `meta.canvas_box_px` is the unpadded canvas estimate on the
+original observation in full-frame pixels, with right and bottom edges excluded.
+`meta.canvas_filter_box_px` records the padded change-frame filter separately.
+`meta.outside_canvas_point_indices` lists zero-based indices in
+`meta.pixel.points`. An empty list means all sampled points fell within
+the estimate. A null value means no rectangle or path was available.
+Inspect the original frames before deciding whether to keep a border stroke.
+
 - Canonical 3-action chunk target: `<|chunk_bos|> a1 <|act_sep|> a2 <|act_sep|> a3 <|chunk_eos|>`
   (shorter 1–2 action chunks only for short/terminal tasks).
 - One response-level confidence scalar per inference, shared for the chunk;
@@ -192,6 +207,9 @@ a threshold tuned on 3-action chunks would be too permissive for single actions.
 1. Keep the model's **single scalar** `confidence ∈ [0, 100]` per response; do
    not add per-action confidence arrays or extra heads per token.
 2. Interpret the scalar as `P(complete response succeeds)`.
+   Keep extraction scores and minimum per-step scores for data inspection.
+   Leave synthetic multi-step windows without a joint label until verified.
+   Train the action loss independently when confidence supervision is absent.
 3. Maintain a **separate reliability table for every output length**
    `n_actions = 1..max_actions` (up to 8; default window 3). Fit each length
    independently (isotonic/PAVA regression on labeled success outcomes from
@@ -216,6 +234,14 @@ a threshold tuned on 3-action chunks would be too permissive for single actions.
 6. Calibration data must come from held-out rollouts, not dev120/training; the
    final blind test never contributes to fitting. Re-fit after MOPD/RL and when
    output-length distribution or decoding changes.
+   Pass a separate `--calibration-jsonl` or `--calibration-data` input to
+   `training/eval_omni_v2.py --fit-calibrator`. Precomputed records need an
+   observed score, `n_actions` and explicit success. Include stable IDs and
+   frame hashes so the evaluator can detect overlaps. Anonymous rollout
+   records require independent provenance checks. Fitting rows are excluded
+   from reported evaluation metrics. With only a fitting set, the report has
+   zero evaluation samples. Without an explicit outcome, offline evaluation
+   scores the entire predicted sequence including its length.
 7. Implementation: [`openskydive/confidence.py`](../openskydive/confidence.py)
    (`LengthCalibrator`, `decide_route`, JSON save/load); protocol client
    policy is documented in [client-compat-v2.md](protocols/client-compat-v2.md).

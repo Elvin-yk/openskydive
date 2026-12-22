@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from .clean import (
+    canvas_contains,
     detect_canvas_rect,
     estimate_background_palette,
     frame_metrics,
@@ -255,7 +256,7 @@ def extract_actions(
                 ys_c, xs_c = np.nonzero(crop)
                 gx = ox + float(xs_c.mean())
                 gy = oy + float(ys_c.mean())
-                if not (canvas_box[0] <= gx <= canvas_box[2] and canvas_box[1] <= gy <= canvas_box[3]):
+                if not canvas_contains(canvas_box, gx, gy):
                     stats["components_rejected"]["outside_canvas"] += 1
                     continue
             prev_rgb_crop = prev.rgb[oy:oy + ch, ox:ox + cw]
@@ -325,6 +326,13 @@ def extract_actions(
         if cfg.max_actions_per_frame and len(candidates) > cfg.max_actions_per_frame:
             stats["components_rejected"]["over_budget"] += len(candidates) - cfg.max_actions_per_frame
             candidates = candidates[: cfg.max_actions_per_frame]
+        # Review the unpadded canvas the model actually saw. The change frame
+        # can already contain a pan or zoom and its filter includes a margin.
+        observation_box = None
+        if cfg.per_frame_canvas_filter:
+            rect = detect_canvas_rect(prev.rgb, work_width=320, margin=0.0)
+            if rect is not None:
+                observation_box = [round(v * size) for v, size in zip(rect, (width, height, width, height))]
         obs_rel = None
         for j, (area, compact, (shape, action, color, confidence, erase, color_delta, old_rgb, new_rgb)) in enumerate(candidates):
             if obs_rel is None:
@@ -341,6 +349,8 @@ def extract_actions(
                 "filled": bool(shape.filled),
                 "direction_source": getattr(shape, "direction_source", "lexicographic"),
                 "pixel": shape.pixel_dict(),
+                "canvas_box_px": observation_box,
+                "canvas_filter_box_px": list(canvas_box) if canvas_box is not None else None,
                 "color": color,
                 "old_color": rgb_to_hex(old_rgb),
                 "color_delta": round(color_delta, 2),
