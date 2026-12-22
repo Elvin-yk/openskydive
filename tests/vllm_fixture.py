@@ -22,7 +22,7 @@ def completion(text, *, reason="stop", model=MODEL, cached=576, images=1000):
 
 
 @asynccontextmanager
-async def engine(*answers, model=MODEL, provider="vllm"):
+async def engine(*answers, model=MODEL, provider="vllm", respond=None):
     calls = []
     replies = iter(answers)
 
@@ -33,6 +33,8 @@ async def engine(*answers, model=MODEL, provider="vllm"):
     async def generate(request):
         assert "Authorization" not in request.headers
         calls.append(await request.json())
+        if respond:
+            return await respond(calls[-1])
         item = next(replies)
         if callable(item):
             return await item()
