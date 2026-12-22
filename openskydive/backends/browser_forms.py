@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -106,13 +107,17 @@ class FormChecks:
         sample = await self.inspect(target.request, target=target, point=point)
         return bool(sample and sample.permits(action))
 
-    async def result(self, target: FormTarget, action: Action) -> str:
+    async def result(self, target: FormTarget, action: Action, *, allowed: Callable[[], bool] = lambda: True) -> str:
         """Require two consistent checks. A focus click alone cannot verify the requested text."""
+        if not allowed():
+            return "unknown"
         entry = action.type == "type"
         first = await self.inspect(target.request, target=target, after=entry)
         if first is None:
             return "unknown"
         await asyncio.sleep(.08)
+        if not allowed():
+            return "unknown"
         last = await self.inspect(target.request, target=target, after=entry)
         if last != first:
             return "unknown"

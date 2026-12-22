@@ -452,7 +452,8 @@ class BrowserRuntime(Runtime):
             await self._page.keyboard.insert_text(action.text)
 
     async def execute(self, action: Action, *, cursor_speed: int = 0, annotate_ttl_ms: int = 4000,
-                      dispatch_guard: Callable[[], bool] | None = None, form_target: FormTarget | None = None) -> ActionResult:
+                      dispatch_guard: Callable[[], bool] | None = None,
+                      form_target: FormTarget | None = None) -> ActionResult:
         self._check()
         page = self._page
         navigation = self._navigation_id

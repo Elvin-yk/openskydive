@@ -253,6 +253,26 @@ at Enter, excluding recognition, review time and startup. Compare only
 matching delivery paths with the same browser version. Keep this
 separate from hands-free input or a live user trial.
 
+#### Isolated form comparison
+
+On Windows, pair the same isolated browser cases on the same clean
+revision with and without local verification. For example, run
+
+~~~powershell
+python -m benchmarks.windows_apps --isolated --case browser-panel3-secondary --case browser-panel3-weekly --gateway 127.0.0.1:17884 --out .openskydive/pixels.json
+python -m benchmarks.windows_apps --isolated --case browser-panel3-secondary --case browser-panel3-weekly --gateway 127.0.0.1:17884 --browser-form-checks --out .openskydive/forms.json
+python -m benchmarks.windows_apps.compare .openskydive/pixels.json .openskydive/forms.json
+~~~
+
+Keep the recognizer, recordings, browser and HUD settings identical.
+The second arm allows local access to one labelled input in the top
+document. It reports `browser_form_checks` separately from native control
+assistance. Require a local matched outcome for each checked success.
+Keep the separate full-state fixture verdict, including unrelated fields
+and submission. Report handoffs even if the last observed value is right.
+
+#### Isolated native control comparison
+
 For a paired control comparison, repeat **all native cases** on the
 same clean revision with `--local-controls` and the same recordings.
 Use the same model, recognition settings, desktop and service for both.

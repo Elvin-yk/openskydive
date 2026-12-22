@@ -747,6 +747,12 @@ identity for the current document. Only the local check compares the
 requested value, after dispatch. It returns no text, labels or coordinates
 from the page. This is separate from the form fixture's full state reader
 ([D160](DECISIONS.md#d160--2026-12-23--verify-named-controls-on-an-isolated-browser-by-explicit-opt-in)).
+The runtime rechecks the control under the input lock, including after
+hover and before pressing. A text click must leave the same empty field
+focused. One exact paste or a toggle requires two consistent outcome
+reads. A checkbox already in the requested state receives no click.
+Missing or changed evidence stops the task without retrying input.
+
 The [extended suite](DECISIONS.md#d102--2026-12-22--keep-the-ten-windows-tasks-fixed-and-add-an-opt-in-fifty-task-suite)
 adds complete inventories and varied form layouts. Fixtures receive the
 layout and initial state only. The verifier compares both text fields,

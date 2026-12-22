@@ -83,11 +83,13 @@ def _validate_hud(row: dict, mode: str) -> None:
 def _index(report: dict) -> dict:
     _require(isinstance(report, dict), "Expected an isolated report")
     local = report["local_controls"]
+    forms = report.get("browser_form_checks", False)
     shortcuts = report["local_fast_commands"]
     _require(report["mode"] == "isolated" and report["dirty"] is False and not report.get("aborted")
              and "in_progress" not in report and bool(re.fullmatch("[0-9a-f]{40}", report["revision"])),
              "Expected a clean, completed isolated run")
-    _require(type(local) is bool and report["vision_only"] is not local and type(shortcuts) is bool
+    _require(type(local) is bool and type(forms) is bool and not (local and forms)
+             and report["vision_only"] is not (local or forms) and type(shortcuts) is bool
              and (not shortcuts or local) and report.get("local_macros", False) is shortcuts
              and report.get("windows_uia_actions", False) is shortcuts
              and report["policy"] == "balanced" and report["route"] in {"step", "direct"}, "Unexpected settings")
@@ -117,6 +119,11 @@ def _index(report: dict) -> dict:
         for source in sources:
             row = indexed[case.id, source]
             _validate_row(row, case, local)
+            _require(row.get("browser_form_checks", False) is forms and (not forms or case.app == "browser"),
+                     "Wrong form verification mode")
+            if forms and row["passed"]:
+                effect = "control_verification" if case.initial.checked != case.expected.checked else "entry_verification"
+                _require(row.get(effect) == "matched" and row["client_done"], "Missing local form verification")
             _require(("hud" in row) is hud, "Unexpected HUD evidence")
             if hud:
                 _validate_hud(row, audio)
@@ -181,7 +188,11 @@ def compare(left: dict, right: dict) -> dict:
         _require(left["direct_model_sha256"] == right["direct_model_sha256"]
                  and bool(re.fullmatch("[0-9a-f]{64}", left["direct_model_sha256"])), "Different direct models")
     controls = left["local_controls"] != right["local_controls"]
+    forms = left.get("browser_form_checks", False) != right.get("browser_form_checks", False)
     shortcuts = left["local_fast_commands"] != right["local_fast_commands"]
+    if forms:
+        _require(not controls and right.get("browser_form_checks") and left["revision"] == right["revision"],
+                 "Compare vision first and form checks second at one revision")
     if shortcuts:
         _require(not controls and right["local_fast_commands"] and left["revision"] == right["revision"],
                  "Compare assisted controls first and shortcuts second at one revision")
@@ -202,10 +213,12 @@ def compare(left: dict, right: dict) -> dict:
             _require(a["hud"]["version"] == b["hud"]["version"], "Different HUD browsers")
         groups[a["app"], a["input"]].append((a, b))
     return {
-        "comparison": "controls" if controls else "shortcuts" if shortcuts else "repeat",
+        "comparison": "forms" if forms else "controls" if controls else "shortcuts" if shortcuts else "repeat",
         "revisions": [r["revision"] for r in (left, right)],
         "local_controls": [r["local_controls"] for r in (left, right)],
         "local_fast_commands": [r["local_fast_commands"] for r in (left, right)],
+        **({"browser_form_checks": [r.get("browser_form_checks", False) for r in (left, right)]}
+           if right.get("browser_form_checks") else {}),
         "route": left["route"], "mode": "isolated",
         **({"hud": True, "effect_origin": "submit"} if left.get("hud") else {}),
         "excluded_browser_trials": len(baseline) - len(retained),

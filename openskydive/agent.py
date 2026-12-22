@@ -28,11 +28,13 @@ from typing import Any, Awaitable, Callable
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .backends.browser import PageChanged
+from .backends.browser_forms import FormRequest, FormTarget
 from .backends.windows_display import DisplayUnavailable
 from .backends.windows_text import SHORT_DOCUMENT_LIMIT, NotepadRange
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.dictation import (
-    Dictation, bare_notepad_dictation, incomplete_entry, parse_dictation, speech_handoff, valid_dictation,
+    Dictation, bare_notepad_dictation, incomplete_entry, named_field_intent, parse_dictation, speech_handoff,
+    valid_dictation,
 )
 from .client.directions import Directions
 from .client.documents import capture_block_reason, client_settings_visible, extra_protected, untitled_document
@@ -128,6 +130,7 @@ class SessionInfo:
     dictation_title: str = field(default="", repr=False)
     dictation_range: NotepadRange | None = field(default=None, repr=False)
     dictation_control: tuple[int, ...] = field(default=(), repr=False)
+    form_focus: FormTarget | None = field(default=None, repr=False)
     new_document_title: str = field(default="", repr=False)
     search_retry_window: WindowId | None = None
     search_query_sent: bool = False
@@ -2945,6 +2948,22 @@ class AgentEngine:
         })
         return "continue" if result.ok else "replan"
 
+    @staticmethod
+    def _form_request(session: SessionInfo) -> FormRequest | None:
+        """Bind only a user-named goal. Neither the proposal nor page content supplies the name."""
+        scope = session.scope
+        if scope.read_only or scope.review_only:
+            return None
+        if scope.control_goal and scope.control_goal.pattern == "Toggle":
+            return FormRequest(scope.control_goal.name, bool(scope.control_goal.desired))
+        if not scope.literal or scope.editor:
+            return None
+        try:
+            entry = session.dictation or parse_dictation(session.task)
+        except ValueError:
+            return None
+        return FormRequest(entry.label, scope.literal) if entry and entry.label else None
+
     async def _finish_control_state(
         self, session: SessionInfo, ctx: PlanContext | None, status: str, *, sent: bool,
     ) -> str:
@@ -3194,6 +3213,49 @@ class AgentEngine:
             return await refuse("client_obscured", "Move the floating controller away from the requested target.")
         goal = session.scope.control_goal
         required_control = None
+        form_target = None
+        forms = getattr(self.runtime, "form_checks", None) if self.runtime.mode == "browser" else None
+
+        def forms_allowed() -> bool:
+            return (forms is not None and self.runtime.form_checks is forms and not self.settings.vision_only
+                    and self.settings.policy != "guide" and not session.revision
+                    and not isinstance(self._gateway_turns, ContinuousTurns) and not self._interrupted(session)
+                    and resolve_connection(self.settings, gateway=self.using_gateway).mode == "step")
+
+        if (forms or session.form_focus) and (action.type in GUIDE_BLOCKED_INPUTS or action.type == "done"):
+            request = self._form_request(session)
+            if session.form_focus and (not request or request != session.form_focus.request):
+                return await refuse("entry_focus_changed", "Start a fresh request after changing the form target.")
+            if (not request and not session.scope.read_only and named_field_intent(session.task)):
+                return await refuse("control_scope", "Specify one non-sensitive field and one exact value.")
+            if request:
+                if not forms_allowed() or not turn or not self._view_current(ctx):
+                    return await refuse("control_changed", "Form verification is unavailable for this request.")
+                if action.type == "done" and not request.checkbox:
+                    return await refuse("entry_not_sent", "The requested field entry was not verified.")
+                if ((action.type not in {"done", "type"} and not action.single_left_click)
+                        or (session.form_focus and action.type != "type")):
+                    return await refuse("control_scope", "Expected one form click or one exact insertion.")
+                point = (action.x, action.y) if action.single_left_click else None
+                sample = await forms.inspect(request, target=session.form_focus, point=point)
+                if self._interrupted(session):
+                    return "replan"
+                if not sample or not forms_allowed() or not self._view_current(ctx):
+                    return await refuse("control_state_target", "Cannot identify one visible, matching form input.")
+                if request.checkbox and sample.matched and action.type in {"done", "click"}:
+                    status = await forms.result(sample.target, action, allowed=forms_allowed)
+                    if self._interrupted(session):
+                        return "replan"
+                    if not forms_allowed() or not self._view_current(ctx) or status != "matched":
+                        return await refuse("control_changed", "The requested checkbox state changed.")
+                    await self._report_gateway_result(
+                        gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                        ok=False, blocked=True, detail="No input sent.",
+                    )
+                    return await self._finish_control_state(session, ctx, "matched", sent=False)
+                if not sample.permits(action):
+                    return await refuse("entry_focus", "Check the exact field, focus and existing value.")
+                form_target = sample.target
         if goal:
             if action.type in GUIDE_BLOCKED_INPUTS and (session.scope.control_sent or not action.single_left_click):
                 return await refuse("control_scope", "Expected at most one click on the requested control.")
@@ -4120,6 +4182,8 @@ class AgentEngine:
             return await refuse("control_changed", "Native control authorization changed. No input sent.")
 
         def local_allowed() -> bool:
+            if form_target:
+                return forms_allowed()
             if local_insertion:
                 # after_dispatch has consumed the literal and disabled further proposals.
                 return self.settings.local_macros and self._assisted_shortcuts(session)
@@ -4153,6 +4217,8 @@ class AgentEngine:
                     and bool(getattr(self.runtime, "supports_takeover_abort", False))
                 )
                 dispatch_options = {}
+                if form_target:
+                    dispatch_options["form_target"] = form_target
                 if (action.type in GUIDE_BLOCKED_INPUTS
                         and getattr(self.runtime, "supports_dispatch_guard", False) is True):
                     dispatch_open = True
@@ -4398,6 +4464,38 @@ class AgentEngine:
                 session.dictation_prepared = True
                 if voice_field and action.type == "click" and target:
                     session.dictation_control = target.runtime_id
+        if form_target:
+            if not result.ok or result.cancelled:
+                await self._emit("error", {"code": "input_uncertain", "message": "Check the form before retrying."})
+                return "error"
+            status = await forms.result(form_target, action, allowed=forms_allowed)
+            if self._interrupted(session):
+                return "replan"
+            if not forms_allowed() or not self._view_current(ctx):
+                status = "unknown"
+            if form_target.request.checkbox:
+                return await self._finish_control_state(session, ctx, status, sent=True)
+            if action.type == "click":
+                if status != "focused":
+                    self.stop_reason = "entry_focus_changed"
+                    await self._emit("error", {"code": self.stop_reason, "message": "Check the selected field."})
+                    return "stopped"
+                session.form_focus = form_target
+            else:
+                session.text_verification = status
+                await self._emit("entry_verification", {"step": step_no, "status": status})
+                if self._interrupted(session):
+                    return "replan"
+                if status != "matched":
+                    self.stop_reason = "entry_mismatch" if status == "mismatch" else "unverified_result"
+                    await self._emit("error", {"code": self.stop_reason, "message": "Check the field before retrying."})
+                    return "stopped"
+                if outcome := await self._finish_usage(session, ctx):
+                    return outcome
+                return await self._finish_task(session, {
+                    "step": step_no, "session_id": session.id, "reason": "entry_checked",
+                    "text": "Verified the requested text in the selected field.",
+                })
         if edit:
             if not result.ok or result.cancelled:
                 await self._emit("error", {"code": "input_uncertain", "message": "Check the document before retrying."})

@@ -373,3 +373,31 @@ def test_isolated_speech_systems_compare_outcomes_but_keep_recognition_clocks_ap
     assert matched["stream", "asr"] < matched["whisper", "asr"]
     with pytest.raises(ValueError, match="Different speech modes"):
         compare(_record("isolated-stream-forms"), _record("isolated-whisper-forms"))
+
+
+def test_form_arm_has_one_matching_visual_baseline_and_checks_local_effects():
+    vision = _run()
+    vision["trials"] = [r for r in vision["trials"] if r["app"] == "browser"]
+    vision["summary"] = summarize(vision["trials"])
+    vision["cases_sha256"] = hashlib.sha256(json.dumps([asdict(CASES[7])], sort_keys=True).encode()).hexdigest()
+    vision["planned"] = 2
+    checked = copy.deepcopy(vision)
+    checked.update(browser_form_checks=True, vision_only=False)
+    for row in checked["trials"]:
+        row.update(browser_form_checks=True, control_verification="matched")
+    checked["summary"] = summarize(checked["trials"])
+    result = compare(vision, checked)
+    assert result["paired"] == 2 and result["comparison"] == "forms"
+    assert result["browser_form_checks"] == [False, True]
+    with pytest.raises(ValueError, match="form checks"):
+        compare(checked, vision)
+    with pytest.raises(ValueError, match="one revision"):
+        compare(vision, {**checked, "revision": "f" * 40})
+    with pytest.raises(ValueError, match="Unexpected settings"):
+        compare(vision, {**checked, "vision_only": True})
+    for field, value in [("control_verification", "unknown"), ("browser_form_checks", False),
+                         ("client_done", False)]:
+        candidate = copy.deepcopy(checked)
+        candidate["trials"][0][field] = value
+        with pytest.raises(ValueError):
+            compare(vision, candidate)

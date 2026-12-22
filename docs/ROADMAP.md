@@ -60,6 +60,11 @@ or review.
 
 ## M3 — Independent verification and handoff
 
+The [isolated browser check](EVALUATION.md#isolated-form-comparison)
+adds opt-in point, focus and outcome checks to Direct and Step for
+named checkboxes and text entries. The independent fixture still checks
+both fields, unrelated controls and submission separately.
+
 The [private 50-instruction comparison](EVALUATION.md#private-windows-control-comparison-on-23-december-2026)
 at `214c3f1` found eight false visual selection claims. The local
 target check prevented all eight wrong clicks and verified eight

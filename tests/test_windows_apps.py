@@ -127,7 +127,7 @@ async def service(actions, route="direct", *, speech=False):
     async with TestServer(model) as http:
         url = str(http.make_url("/v1"))
         args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881", asr_mode="stream",
-                               local_controls=False, local_shortcuts=False, hud=False)
+                               local_controls=False, local_shortcuts=False, hud=False, browser_form_checks=False)
         if route == "direct":
             yield cli.connection(args, speech), calls
             return
@@ -1895,5 +1895,182 @@ def test_isolated_hud_cannot_close_the_form_before_independent_final_readback(tm
             assert code == 0 and row["passed"] and row["verification"] == "matched", row
             assert row["hud"]["submitted"] and row["runtime"] == "browser" and row["dispatches"] == ["click"]
             assert calls and CHECK.prompt in json.dumps(calls, ensure_ascii=False)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
+@pytest.mark.parametrize("route", ["direct", "step"])
+@pytest.mark.parametrize("case", _FORMS, ids=lambda c: c.id)
+def test_browser_form_checks_bind_the_user_target_and_finish_without_model_completion(route, case):
+    async def scenario():
+        script = _form_proposals(case.prompt, case.panel if isinstance(case, PanelCase) else None)
+        async with service(script, route) as (config, calls):
+            settings = replace(config, vision_only=False, step_delay_ms=0, cursor_speed=0, ui_settle=False)
+            row = await run_case(case, settings, private_desktop=1, browser_form_checks=True)
+            assert row["browser_form_checks"] and not row["model_done"]
+            if "email" in case.prompt:
+                assert row["handoffs"] == 1 and row["review"] == "external" and not row["dispatches"], row
+                assert not row["passed"] and row["verification"] == "unchanged"
+            else:
+                assert row["passed"] and row["verification"] == "matched" and row["client_done"], row
+                assert len(calls) == len(row["dispatches"]) == len(script) - 1
+                status = "entry_verification" if len(script) == 3 else "control_verification"
+                assert row[status] == "matched", row
+            assert not any(r in json.dumps(calls) for r in ("input#name", "controlRegistry", "document.forms"))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("option", [
+    "--list --browser-form-checks",
+    "--live --browser-form-checks --gateway localhost:1 --case browser-check",
+    "--isolated --browser-form-checks --gateway localhost:1 --all",
+    "--isolated --browser-form-checks --gateway localhost:1 --case notepad-type-en",
+    "--isolated --browser-form-checks --gateway localhost:1 --case browser-check --local-controls",
+])
+def test_form_inspection_requires_isolated_browser_tasks(option, monkeypatch):
+    with monkeypatch.context() as m, pytest.raises(SystemExit):
+        m.setattr(cli.sys, "platform", "win32")
+        cli.options(option.split())
+
+
+def test_browser_form_trial_configuration_and_runtime_must_agree(memory, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(cli.sys, "platform", "win32")
+        args, _, _ = cli.options("--isolated --browser-form-checks --direct http://localhost:1 "
+                                 "--model example --case browser-check".split())
+    settings = cli.connection(args, False)
+    assert not settings.vision_only and not settings.share_controls and not settings.local_fast_commands
+    for case, active, handle in [(APPEND, True, 1), (CHECK, True, None), (CHECK, False, 1)]:
+        with pytest.raises(ValueError):
+            asyncio.run(run_case(case, settings, private_desktop=handle, browser_form_checks=active))
+    with pytest.raises(ValueError):
+        asyncio.run(run_case(CHECK, replace(settings, vision_only=True), private_desktop=1, browser_form_checks=True))
+    assert not memory.actions
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
+@pytest.mark.parametrize("change", ["field", "focus", "value", "checkbox", "already", "revoke", "wrong"])
+def test_browser_form_rechecks_have_no_retry_or_blind_write(monkeypatch, change):
+    async def scenario():
+        toggle = change in {"checkbox", "already", "revoke", "wrong"}
+        case = CHECK if toggle else CASES[-1]
+        actions = _form_proposals(case.prompt, None)
+        if change == "wrong":
+            actions[0] = _form_proposals(CASES[8].prompt, None)[0]
+        async with browser_fixture(form_checks=True) as surface:
+            page = surface._page
+            if change == "already":
+                await page.locator("#alerts").check()
+                case = replace(case, initial=case.expected)
+            if change in {"value", "checkbox"}:
+                await page.evaluate("""() => {
+                    const field = document.querySelector('#name');
+                    field.addEventListener('input', () => { field.value = 'private-value'; });
+                    const box = document.querySelector('#alerts');
+                    box.addEventListener('change', () => { box.checked = false; });
+                }""")
+            if change == "field":
+                await page.locator("#name").evaluate("""el => el.addEventListener('focus', () => {
+                    const next = el.cloneNode(true);
+                    el.replaceWith(next);
+                    next.focus();
+                }, {once:true})""")
+            if change == "focus":
+                proposal = actions[1]
+
+                async def steal_focus(_):
+                    await page.locator("#weekly").focus()
+                    return proposal
+
+                actions[1] = steal_focus
+
+            @asynccontextmanager
+            async def isolated(panel, *, form_checks):
+                assert panel is None and form_checks
+                yield surface
+
+            monkeypatch.setattr(runner, "browser_fixture", isolated)
+            async with service(actions, "step") as (config, calls):
+                settings = replace(config, vision_only=False, step_delay_ms=0, cursor_speed=0, ui_settle=False)
+                if change == "revoke":
+                    inspect = surface.form_checks.inspect
+
+                    async def revoke(*args, **kwargs):
+                        sample = await inspect(*args, **kwargs)
+                        settings.vision_only = True
+                        return sample
+
+                    monkeypatch.setattr(surface.form_checks, "inspect", revoke)
+                row = await run_case(case, settings, private_desktop=1, browser_form_checks=True)
+                assert "private-value" not in json.dumps([row, calls])
+            assert not row["passed"] and not row["extra_inputs"] and not row["model_done"], row
+            if change in {"revoke", "wrong", "already"}:
+                assert not row["dispatches"] and await surface.read() == case.initial, row
+                if change == "already":
+                    assert row["control_verification"] == "matched" and row["client_done"]
+                else:
+                    assert not row["client_done"]
+            elif change == "checkbox":
+                assert row["control_verification"] == "mismatch" and row["dispatches"] == ["click"]
+            elif change == "value":
+                assert row["entry_verification"] == "mismatch" and row["dispatches"] == ["click", "type"]
+            else:
+                assert row["dispatches"] == ["click"] and not (await surface.read()).text
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
+@pytest.mark.parametrize("route", ["direct", "step"])
+@pytest.mark.parametrize("label", ["box", "quoted", "review"])
+def test_form_checks_preserve_voice_origin_and_require_literal_review(route, label):
+    async def scenario():
+        case = CHECK if label == "box" else next(c for c in _FORMS if c.id == "browser-panel3-secondary")
+        script = _form_proposals(case.prompt, case.panel if isinstance(case, PanelCase) else None)
+        async with service(script, route, speech=True) as (config, calls):
+            settings = replace(config, vision_only=False, step_delay_ms=0, cursor_speed=0, ui_settle=False)
+            literal = parse_dictation(case.prompt)
+            text = literal.command(literal.text) if label == "quoted" else case.prompt
+            async with scripted_speech(settings, text) as pcm:
+                row = await run_case(case, settings, pcm, private_desktop=1, browser_form_checks=True)
+            assert row["input"] == "asr" and "not-for-planner" not in json.dumps(calls)
+            if label == "review":
+                assert row["review"] == "voice_text" and not row["passed"] and not row["dispatches"] and not calls
+            else:
+                assert row["passed"] and row["verification"] == "matched" and not row["model_done"], row
+                assert row["dispatches"] == (["click"] if label == "box" else ["click", "type"])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
+@pytest.mark.parametrize("task", [
+    CHECK.prompt, "In the password field, type Example",
+    "In the secret input, type Example", "In the team field, enter Example",
+    "Do not submit the form. In the nickname field, type Example then press Enter",
+])
+def test_unsafe_field_or_vision_only_revocation_prevents_even_an_initial_form_read(monkeypatch, task):
+    from openskydive.agent import AgentEngine
+    from openskydive.store import Store
+
+    async def scenario():
+        async with (browser_fixture(form_checks=True) as surface,
+                    service(_form_proposals(CHECK.prompt, None)) as (settings, calls)):
+            inspect = AsyncMock(side_effect=AssertionError("Unexpected form inspection"))
+            monkeypatch.setattr(surface.form_checks, "inspect", inspect)
+            assert settings.vision_only
+            settings.vision_only = task == CHECK.prompt
+            store = Store(":memory:")
+            engine = AgentEngine(settings, surface, store)
+            try:
+                result = await asyncio.wait_for(engine.run_task(task), timeout=6)
+                assert result["status"] != "done" and len(calls) == 1
+                assert await surface.read() == CHECK.initial
+                inspect.assert_not_called()
+            finally:
+                await engine.close()
+                store.close()
 
     asyncio.run(scenario())

@@ -60,6 +60,8 @@ def options(argv=None):
                         help="Streaming ASR or one complete WAV to a local Whisper-compatible endpoint")
     parser.add_argument("--local-controls", action="store_true",
                         help="Compare local UIA checks on native cases only. No control sharing.")
+    parser.add_argument("--browser-form-checks", action="store_true",
+                        help="Check exact labels and post-input state on isolated form cases only")
     parser.add_argument("--local-shortcuts", action="store_true",
                         help="Add L0 proposals to --isolated --local-controls. No approvals or global input.")
     parser.add_argument("--out", type=Path, help="Write JSON to a new file")
@@ -88,6 +90,8 @@ def options(argv=None):
         parser.error("--local-shortcuts requires --isolated and --local-controls")
     if args.local_controls and (not (args.live or args.isolated) or any(case.app == "browser" for case in cases)):
         parser.error("--local-controls requires --live or --isolated and explicit native --case selections")
+    if args.browser_form_checks and (not args.isolated or any(c.app != "browser" for c in cases)):
+        parser.error("--browser-form-checks requires --isolated and explicit browser --case selections")
     if args.check_speech:
         if not (args.all or args.extended or args.case) or not (args.speech_dir and args.asr):
             parser.error("Select tasks and supply --speech-dir and --asr for --check-speech")
@@ -129,7 +133,7 @@ def connection(args, speech: bool) -> Settings:
         voice_input=args.asr_mode if speech else "off", stt_base_url=args.asr if speech else "",
         voice_auto_send=not args.hud, stt_api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", "") if speech and args.hud else "",
         policy="balanced", local_fast_commands=args.local_shortcuts, local_macros=args.local_shortcuts,
-        auto_overlay=False, vision_only=not args.local_controls,
+        auto_overlay=False, vision_only=not (args.local_controls or args.browser_form_checks),
         grounding_anchor=True, windows_uia_actions=args.local_shortcuts, share_controls=False,
         memory_enabled=False, monitor="off", max_steps=6, record_trajectory=False,
     )
@@ -177,6 +181,8 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
                       local_fast_commands=settings.local_fast_commands, local_controls=args.local_controls)
         if args.local_shortcuts:
             report.update(local_macros=settings.local_macros, windows_uia_actions=settings.windows_uia_actions)
+        if args.browser_form_checks:
+            report["browser_form_checks"] = True
         if args.direct:
             report["direct_model_sha256"] = hashlib.sha256(settings.model.encode()).hexdigest()
     for index, case in enumerate(cases):
@@ -203,6 +209,8 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
             private = {"private_desktop": desktop} if args.isolated else {}
             if args.hud:
                 private["hud"] = True
+            if args.browser_form_checks:
+                private["browser_form_checks"] = True
             if args.local_shortcuts:
                 private["local_shortcuts"] = True
             row = await run_case(case, connection(args, pcm is not None), pcm,

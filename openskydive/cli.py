@@ -45,10 +45,16 @@ def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
 
 def _add_browser_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--browser", metavar="URL", help="Control an isolated browser page via screenshots and input")
+    p.add_argument("--browser-form-checks", action="store_true",
+                   help="With --browser and A, check named plain text fields and checkboxes locally")
     p.add_argument("--viewport", default="1280x800", metavar="WIDTHxHEIGHT", help="Isolated browser size")
 
 
 async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
+    check_forms = getattr(args, "browser_form_checks", False)
+    if check_forms and (not getattr(args, "browser", None) or settings.vision_only
+                        or resolve_connection(settings).mode != "step"):
+        raise ValueError("--browser-form-checks requires --browser and A without --vision-only.")
     if getattr(args, "codex_fast", False) and (args.demo or not settings.codex_fast):
         raise ValueError("--codex-fast requires the direct Codex CLI provider.")
     if getattr(args, "provider", None) == "codex" and (args.demo or settings.gateway_url):
@@ -71,7 +77,7 @@ async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
         raise ValueError("Choose a vision model or a gateway for --browser. The scripted demo is virtual only.")
     from .backends.browser import BrowserRuntime, viewport
 
-    return await BrowserRuntime(args.browser, viewport(args.viewport)).start()
+    return await BrowserRuntime(args.browser, viewport(args.viewport), form_checks=check_forms).start()
 
 
 def _client_profile(args: argparse.Namespace, settings: Settings) -> None:

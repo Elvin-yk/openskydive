@@ -292,3 +292,27 @@ def test_drag_does_not_repeat_the_last_segment():
         assert not rt._held_mouse
         await rt.aclose()
     asyncio.run(scenario())
+
+
+def test_form_permission_is_explicit_per_browser_launch_and_incompatible_with_vision_only(monkeypatch):
+    async def start(runtime):
+        return runtime
+
+    monkeypatch.setattr(BrowserRuntime, "start", start)
+    parser = cli.build_parser()
+    url = ["--browser", "https://example.org/"]
+    opted = ["--browser-form-checks"]
+
+    def runtime(argv):
+        args = parser.parse_args(["run", "Check the updates box", *argv])
+        settings = Settings(provider="openai", gateway_url="", base_url="http://localhost:1")
+        cli._client_overrides(args, settings)
+        return asyncio.run(cli._runtime_for(args, settings, "browser"))
+
+    assert runtime(url).form_checks is None
+    assert runtime([*url, *opted]).form_checks is not None
+    for args in [opted, [*url, *opted, "--vision-only"],
+                 [*url, *opted, "--gateway-url", "localhost:1", "--profile", "continuous"],
+                 [*url, *opted, "--gateway-url", "localhost:1", "--realtime"]]:
+        with pytest.raises(ValueError, match="browser-form-checks"):
+            runtime(args)

@@ -325,15 +325,17 @@ async def _supervise(runtime: MeasuredRuntime, engine: AgentEngine, submit, time
 
 async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, timeout: float = 60,
                    local_controls: bool = False, local_shortcuts: bool = False,
-                   private_desktop: int | None = None, hud: bool = False) -> dict:
+                   private_desktop: int | None = None, hud: bool = False, browser_form_checks: bool = False) -> dict:
+    if browser_form_checks and (not private_desktop or case.app != "browser" or local_controls or local_shortcuts):
+        raise ValueError("Browser form checks require isolated browser cases only")
     if hud and (not private_desktop or settings.voice_auto_send):
         raise ValueError("HUD submission requires isolated fixtures and automatic submission off")
     if local_shortcuts and not (local_controls and private_desktop):
         raise ValueError("Local shortcuts require private controls")
     if local_controls and case.app not in {"notepad", "explorer"}:
         raise ValueError("Control assistance is only available on native fixtures")
-    check_connection(settings, pcm is not None, local_controls=local_controls, local_shortcuts=local_shortcuts,
-                     isolated=bool(private_desktop))
+    check_connection(settings, pcm is not None, local_controls=local_controls or browser_form_checks,
+                     local_shortcuts=local_shortcuts, isolated=bool(private_desktop))
     trial = Trial(case, "keyboard" if pcm is None else "asr")
     status, final, speech, display = "setup_failed", None, {}, {}
     if private_desktop is not None and not private_desktop:
@@ -349,7 +351,12 @@ async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, 
         context = controls_fixture(private_desktop, case.app, case.initial, assisted=local_controls, **options)
         display.update(app=names[case.app], runtime="private")
     elif private_desktop is not None:
-        context = browser_fixture(case.panel if isinstance(case, PanelCase) else None)
+        panel = case.panel if isinstance(case, PanelCase) else None
+        if browser_form_checks:
+            display["browser_form_checks"] = True
+            context = browser_fixture(panel, form_checks=True)
+        else:
+            context = browser_fixture(panel)
     else:
         context = fixture(case)
     try:

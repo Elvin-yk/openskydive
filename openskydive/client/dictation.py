@@ -55,6 +55,7 @@ _FORM_ENTRY = re.compile(rf"(?:please\s+)?{_NO_SUBMIT}[.!;,]?\s+in\b", re.I)
 _FIELD_KIND = r"(?:(?:text\s+)?field|text\s*box|(?:text\s+)?input)"
 _FIELD_NAME = rf"{_PREFIX}in\s+(?:the\s+)?(?P<label>[\w][\w -]{{0,59}}?)\s+{_FIELD_KIND}"
 _FIELD = re.compile(rf"(?:{_NO_SUBMIT}[.!;,]?\s+)?{_FIELD_NAME}{_TYPE}(?P<value>.+)", re.I)
+_FIELD_ATTEMPT = re.compile(rf"{_PREFIX}in\s+.+?\s+{_FIELD_KIND}\b[\s,，]+(?:type|write|enter)", re.I)
 _PENDING_FIELD = re.compile(
     rf"(?P<constraint>{_NO_SUBMIT})[.!;,]?\s+{_FIELD_NAME}[\s,，]+(?:type(?:\s+exactly)?|write|enter)[:：]?", re.I,
 )
@@ -75,6 +76,12 @@ _CHECK = re.compile(
     r"(?:please )?(?:check (?:the )?[\w][\w -]{0,59} (?:box|checkbox)|uncheck (?:the )?[\w][\w -]{0,59})",
     re.I,
 )
+
+
+def named_field_intent(text: str) -> bool:
+    """Detect attempted field entries, including unsafe names and broken clauses."""
+    text = text.strip()
+    return bool(_FORM_ENTRY.match(text) or _FIELD_ATTEMPT.match(text))
 
 
 def speech_handoff(text: str) -> str:

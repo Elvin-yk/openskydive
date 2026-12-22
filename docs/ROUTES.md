@@ -23,6 +23,15 @@ Missing or ambiguous targets stop the task. Disable native activation
 to use the model for these proposals. Classic lists and list items with
 an unknown framework use a guarded pointer even when activation is enabled.
 
+For A Direct or Step on the isolated browser, add `--browser-form-checks`
+alongside `--browser` to [check a named control locally](ARCHITECTURE.md#outcome-checks).
+This one-launch option supports one visible, uniquely labelled HTML
+checkbox or an empty plain text input in the top document. It checks a
+proposed point, focus and the final value without providing any DOM data
+to the model. An ambiguous or changed target stops the action. Approval
+rules still apply. This cannot attach to an existing desktop browser or
+run with vision-only or continuous inference. Omit the option to disable it.
+
 Local editor macros (`local_macros`) are a separate, optional L0 setting.
 They allow a compound editor launch and text entry. On Windows, A with
 local control assistance also supports [confirmed short Notepad edits](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document).
