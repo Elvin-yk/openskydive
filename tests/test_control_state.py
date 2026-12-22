@@ -325,6 +325,41 @@ def test_vision_only_never_inspects_controls_opens_files_or_repeats_clicks(trans
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("request_index", [0, 1, 2, 3])
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_visual_completion_after_one_desktop_click_needs_proof(transport, request_index, interrupt):
+    async def scenario():
+        request = REQUESTS[request_index]
+        plan = Script([CLICK], [DONE])
+        async with desktop(transport, plan, vision_only=True, policy="permissive") as (engine, rt):
+            controls, _ = prepare(engine, rt, request, native=True)
+            events = []
+
+            async def observe(event):
+                events.append(event)
+                if interrupt and event["type"] == "model_completion":
+                    await engine.stop("takeover")
+
+            engine.broadcaster = observe
+            result = await asyncio.wait_for(engine.run_task(request[0]), 5)
+            assert len(plan.requests) == 2
+            rt.execute.assert_awaited_once()
+            assert result["status"] == "stopped" and result["control_verification"] == "unknown"
+            assert result["stop_reason"] == ("takeover" if interrupt else "control_state_unknown")
+            assert sum(e["type"] == "model_completion" for e in events) == 1
+            assert [e["data"]["action"]["type"] for e in events if e["type"] == "action"] == ["click"]
+            assert not any(e["type"] == "done" for e in events)
+            checks = [e["data"] for e in events if e["type"] == "control_verification"]
+            assert len(checks) == int(not interrupt)
+            if checks:
+                assert checks[0]["status"] == "unknown" and checks[0]["input_sent"]
+            for call in (controls.observe, controls.verify, controls.activate, controls.read_effect):
+                call.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("answer", ["approve", "decline", "repaint", "takeover", "keyboard"])
 def test_unverified_spoken_selection_reviews_actual_name_and_point(transport, answer):
     from PIL import Image
@@ -366,6 +401,9 @@ def test_unverified_spoken_selection_reviews_actual_name_and_point(transport, an
             assert rt.execute.await_count == int(answer in {"approve", "keyboard"})
             if answer in {"decline", "takeover"}:
                 assert result["status"] == "stopped" and len(plan.requests) == 1
+            if answer in {"approve", "keyboard"}:
+                assert result["status"] == "stopped" and result["stop_reason"] == "control_state_unknown"
+                assert not any(e["type"] == "done" for e in result["events"])
             assert result["control_verification"] == "unknown"
             controls.observe.assert_not_awaited()
             controls.verify.assert_not_awaited()

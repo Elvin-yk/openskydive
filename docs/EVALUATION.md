@@ -254,7 +254,11 @@ WebSocket finals. The script quotes an exact literal to test dispatch
 without answering a review. Whole-document spoken replacements and
 visual-only spoken selections must stop before input. Assert the original
 state after these handoffs and the full expected state after every allowed
-operation. Separate tests cover false completion and fixture failure.
+operation. A scripted keyboard selection on pixels alone must yield a
+matching external read and an unverified client handoff under
+[D146](DECISIONS.md#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion).
+Keep the model's claim even when the client declines to confirm it.
+Separate tests cover false completion and fixture failure.
 To repeat with the browser dependencies installed, set
 `OPENSKYDIVE_TEST_BROWSER=1` and run
 `python -m pytest tests/test_windows_apps.py`. These tests do not score

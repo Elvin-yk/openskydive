@@ -1425,6 +1425,8 @@ and the matching dataset together.
 
 ## D109 — 2026-12-22 — Bind single selection and checkbox requests to the intended state
 
+Extended by [D146](#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion) for unverified desktop results after input.
+
 **Accepted.** In the 50-instruction preflight, most file commands changed beyond formatting. A successful click says nothing about which file became selected. Repeating a checkbox click may undo a correct result. Restrict recognized single-state requests to one proposed click. Reject an early completion without evidence, disallow double activation, typing and submission, and retire a request after one attempt. Never repair a filename from the benchmark, process metadata or a nearby label.
 
 - On assisted Windows observations, require a unique enabled control of the right pattern and exact name. Verify its window and identity, skip a redundant click when the requested state is already present, then read the same control after a permitted operation. Hand off on mismatch or uncertainty. The current observation, proposed point, existing safety policy and input permissions still apply. A control check cannot prove that the rest of the document or application is correct.
@@ -1619,6 +1621,8 @@ and the matching dataset together.
 
 ## D134 — 2026-12-23 — Bind a spoken file selection to a verified point or an explicit review
 
+See [D146](#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion) for the separate result check after approval.
+
 **Accepted.** Replaying the synthetic 50-case HUD audio through the local decoder left 12 instructions with a single recognized selection. Only one of those names matched the reference after case folding. D109 verifies a unique target with local control evidence. A visual-only single click can still select the wrong row if the model guesses which file was intended.
 
 - For a spoken single-item selection on a real desktop, use existing local verification when it is enabled. Deny missing, conflicting or stale controls as before. If there is no inventory, require explicit review of the transcript's name and the actual click point. A model label, a generic spoken reply, a CLI auto-approval or a stale ID cannot substitute. Keep all blocks, focus checks and pixel revalidation. A dispatch is not a verified outcome.
@@ -1710,6 +1714,14 @@ and the matching dataset together.
 - Require an explicit JSON boolean for approval and an exact current request ID for every positive answer on an isolated browser or real desktop. Do not synthesize consent from short replies. Preserve rejection and stop. Keep the legacy string `"false"` for rejection only. A malformed response must leave the original decision pending.
 - Allow headless `--yes` on a live target only for an ordinary strict-policy prompt backed by one local strict verdict. Deny protected operations and unreviewed speech unattended. Preserve ordinary virtual demonstrations. Retain the local decision category and explanation when an optional reviewer agrees on the decision. It may still escalate to block.
 - This costs hands-free coverage when a user decision is required. Current clients already send booleans and request IDs. No action, endpoint or storage changes. Test stale, missing, reordered, malformed, edited and refused answers and late navigation. To roll back safely, keep non-virtual confirmation manual with the current UI and disable unattended approval.
+
+## D146 — 2026-12-23 — Separate unverified desktop control claims from completion
+
+**Accepted.** Extends [D109](#d109--2026-12-22--bind-single-selection-and-checkbox-requests-to-the-intended-state) and [D134](#d134--2026-12-23--bind-a-spoken-file-selection-to-a-verified-point-or-an-explicit-review). At `214c3f1` two independent Holo Step runs on a private Windows list reported the requested selection after clicking a different row. Both the model and client said they were done. The native verifier read a mismatch. Under local assistance the pilot rejected the off-target point.
+
+- For an explicit single named selection or checkbox on a real desktop, preserve the model's completion event for evaluation. After input, only a matching local state check can complete this request. Report uncertainty to the user and stop when that proof is missing. A user approval, a successful dispatch and a visual change are insufficient. Never issue a second click to gain confidence. The existing rejection of an early completion stays in place.
+- This withholds some correct visual selections, including matched results in the independent fixture. Report them as matched but not passed. Do not feed that independent answer to the controller or enable UIA in visual-only mode. Keep browser and virtual results separate. The application benchmark still requires both terminal success and a matching final read.
+- No wire, permission or storage change. Test Direct and Step, spoken approval, corrections, late claims and private controls. The existing assisted path can finish on independently read control state. Roll back with Guide or restore model-only review while retaining the one-click cap and explicit uncertainty.
 
 ## Decision template
 

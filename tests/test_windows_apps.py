@@ -1299,6 +1299,13 @@ async def _exercise_private_cases(desktop, cases, assisted, voice):
                 assert row["review"] == ("voice_selection" if goal.selection_only else "voice_replace"), row
                 assert not row["dispatches"] and row["verification"] == "unchanged", row
                 continue
+            if goal.selection_only and not assisted:
+                # A correct scripted point is visible to the independent
+                # verifier. The visual controller has no local state proof.
+                assert row["verification"] == "matched" and row["dispatches"] == ["click"], row
+                assert row["control_verification"] == "unknown" and row["failure_stage"] == "verification", row
+                assert row["model_done"] and not row["client_done"] and not row["passed"], row
+                continue
             assert row["passed"] and row["verification"] == "matched", row
             if assisted:
                 key = "entry_verification" if case.app == "notepad" else "control_verification"

@@ -3075,6 +3075,15 @@ class AgentEngine:
             # A delivered preview already terminates the turn. A bare 'done'
             # here necessarily means we never received the requested marker.
             return await refuse("missing_annotation", "The model finished without indicating the requested target.")
+        if (action.type == "done" and self.runtime.mode == "real" and session.scope.control_goal
+                and session.scope.control_sent and session.control_verification != "matched"):
+            # Preserve model_completion above. A dispatch or a model's visual
+            # judgement cannot establish which native control changed state.
+            await self._report_gateway_result(
+                gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                ok=False, detail="Requested control state remains unverified.",
+            )
+            return await self._finish_control_state(session, ctx, "unknown", sent=True)
         controls = getattr(self.runtime, "controls", None)
         editor = session.scope.editor if controls and self.settings.policy != "guide" else ""
         if editor and action.type == "done" and not session.scope.review_only and not session.scope.activation_only:

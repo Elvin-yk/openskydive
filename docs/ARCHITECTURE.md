@@ -123,6 +123,14 @@ to change the application ([D123](DECISIONS.md#d123--2026-12-23--stop-repeated-r
 
 [D134](DECISIONS.md#d134--2026-12-23--bind-a-spoken-file-selection-to-a-verified-point-or-an-explicit-review) requires review when a spoken single-item selection on a real desktop lacks a local inventory. Show the requested name and actual click coordinates. Bind approval to the active request, then recheck the target. A conflicting or incomplete inventory still denies dispatch. Keyboard and verified local selections do not incur this review.
 
+[D146](DECISIONS.md#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion)
+keeps a model's completion claim separate from desktop control proof.
+After one click for an explicit named state, the real desktop controller
+hands back an unknown state if local readback is unavailable. A fresh
+screenshot and the user's earlier permission to click cannot identify
+the final selection. The independent evaluator still records the actual
+application effect and any false model claim.
+
 [D072](DECISIONS.md#d072--2026-12-17--make-command-routing-observable) separates shortcut selection from task restrictions. With L0 off, initial commands and guidance skip the local command router. The client still enforces withdrawals, read-only requests, single entries, explicit key sequences, task scope, and destination checks. A stopped or protected task can end before inference. The protected document exception below always requires approval. A verb in a control title cannot authorize keyboard input. A relative location in an open request does not require a matching launch label. The latest user correction remains authoritative after the gateway drains its send queue.
 
 The local event history distinguishes `tier` with `L0`, the selected `observation.planner`, and the first parsed `model_proposal` in each revision. The daemon status keeps the current `planner` and `first_proposal` so the HUD can display them after a reconnect or a long task. A new task or correction clears the previous selection. Planner selection alone does not show that a service returned an action. A proposal can still be rejected locally. The route and proposal diagnostics contain no additional screenshot, target name or user text.
