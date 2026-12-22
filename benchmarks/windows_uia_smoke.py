@@ -11,6 +11,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 from concurrent.futures import Future
 from ctypes import wintypes as w
 
@@ -193,8 +194,17 @@ async def check(desktop) -> None:
         reader = FixtureReader(lambda: identity, RealRuntime._top_window)
         reader.desktop = desktop
         try:
+            # Creating the COM apartment and generating the UIAutomationCore
+            # wrappers can dominate the first operation on a clean runner.
+            # Exercise the regular observation deadline on a ready worker.
+            started = time.perf_counter()
+            ready_client = await reader._call(lambda _client, valid: valid(), 5.0)
+            loaded = time.perf_counter()
+            print(f"UIA startup {(loaded - started) * 1000:.1f} ms", flush=True)
+            assert ready_client, ("UIA initialization", reader.status)
             snapshot = await reader.observe(identity, size)
-            assert snapshot.status == "ready", snapshot.status
+            print(f"First observation {(time.perf_counter() - loaded) * 1000:.1f} ms", flush=True)
+            assert snapshot.status == "ready", ("UIA observation", snapshot.status)
             controls = {c.name: c for c in snapshot.items}
             assert len(snapshot.items) == 4
             assert set(controls) == {"Sample", "Choice", "Mode", "Disabled"}

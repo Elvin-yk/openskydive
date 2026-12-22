@@ -136,6 +136,14 @@ can lack TextPattern. No screen capture or injected keyboard or mouse
 input is involved. The parent checks child exit and desktop cleanup.
 This does not validate the user's foreground app or an external editor.
 
+The first observation on a fresh Windows runner timed out in
+[run 51114141278](https://github.com/wr-web/openskydive/actions/runs/51114141278).
+The fixture now reports worker and COM initialization separately, with
+a five-second setup limit and no control access during setup. It then
+uses the normal 750 ms observation deadline. A setup failure or a late
+observation fails the check. This measures a ready reader. Report cold
+application behavior separately.
+
 The native pattern check calls Invoke, Toggle and SelectionItem only on
 the fixture. Count the parent window's click notifications and compare
 checkbox and radio states using Win32 messages. Exercise disabled, hidden,
