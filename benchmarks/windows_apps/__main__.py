@@ -10,7 +10,6 @@ import os
 import platform
 import sys
 import wave
-from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -18,7 +17,7 @@ from openskydive.config import Settings, normalize_gateway_url
 
 from benchmarks.continuous_smoke import load_pcm, loopback
 from benchmarks.run_info import revision
-from . import CASES, Case
+from . import CASES, Case, cases_sha256
 from .extended import EXTENDED
 from .native import SetupInterrupted
 from .runner import fixture, initial_problem, run_case
@@ -127,7 +126,7 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
     report = {
         "mode": "isolated" if args.isolated else "live" if args.live else "check-fixtures",
         **revision(), "os": [platform.system(), platform.version()], "python": platform.python_version(),
-        "cases_sha256": hashlib.sha256(json.dumps([asdict(c) for c in cases], sort_keys=True).encode()).hexdigest(),
+        "cases_sha256": cases_sha256(cases),
         "planned": len(cases) + len(recordings), "trials": rows,
     }
     if args.check_speech:

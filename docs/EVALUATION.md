@@ -224,6 +224,29 @@ caret placement, Select All and movement to either document boundary.
 Unsupported input is denied. Interrupt the private process from the
 terminal. It never hooks the user's Escape key.
 
+For a paired control comparison, repeat **all native cases** on the
+same clean revision with `--local-controls` and the same recordings.
+Use the same model, recognition settings, desktop and service for both.
+For example, compare a two-case pixel run to the two-case control
+example above.
+
+```powershell
+python -m benchmarks.windows_apps --isolated --case notepad-replace --case explorer-roadmap --gateway 127.0.0.1:17884 --out .openskydive/pixels.json
+python -m benchmarks.windows_apps.compare .openskydive/pixels.json .openskydive/isolated-controls.json
+```
+
+The [offline comparison](../benchmarks/windows_apps/compare.py) also
+accepts two repetitions of the same arm across commits. It checks the
+fixture definitions, complete case and input sets, PCM hashes, frame
+sizes, environment, verdicts and surface totals. Only the controls
+comparison excludes browser rows and reports the number excluded.
+It cannot establish which checkpoint a Step service actually served.
+Record that separately. A change in the ASR diagnostic flags is shown
+even if the PCM is identical. Equal flags cannot prove equal transcripts.
+Inspect gains, losses, extra input, mismatches, handoffs and completion
+claims separately. Timing differences use only pairs passing on both
+sides. Missing samples have no percentile.
+
 Windows CI runs the [E0 controller regressions](../tests/test_windows_apps.py)
 for 18 editor and 15 selection requests on Direct with pixels and Step
 with local control assistance. Both arms exercise keyboard and scripted

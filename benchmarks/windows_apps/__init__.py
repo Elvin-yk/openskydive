@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+import json
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,11 @@ class Case:
     def entry(self, state: State) -> str:
         """Text diagnostics after dispatch. The verdict still compares the entire state."""
         return state.text
+
+
+def cases_sha256(cases: list[Case]) -> str:
+    """Identify the ordered fixture definitions, including their initial and expected states."""
+    return hashlib.sha256(json.dumps([asdict(c) for c in cases], sort_keys=True).encode()).hexdigest()
 
 
 FILES = ("expenses.csv", "roadmap.md", "计划.txt")
