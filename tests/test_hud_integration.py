@@ -74,9 +74,27 @@ def test_hud_recording_toggle_confirms_daemon_state_before_showing_success(tmp_p
             await test.page.locator(".orb-record-dot").wait_for(state="detached")
             assert not test.engine.recording_active and not test.engine.settings.record_trajectory
             await test.decline.click()
-            await asyncio.wait_for(task, 3)
+            result = await asyncio.wait_for(task, 3)
+            assert result["status"] == "stopped"
+            await test.page.get_by_text("已取消本次听写，未输入文字。", exact=True).first.wait_for()
             assert not list((tmp_path / "recordings").glob("*/trajectory.jsonl"))
             assert not test.desktop.notes_text
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_hud_refusal_ends_at_the_rejected_step(transport):
+    async def scenario():
+        async with hud(transport) as test:
+            test.engine.settings.policy = "strict"
+            task = asyncio.create_task(test.engine.run_task('Type "draft"'))
+            await test.decline.click()
+            result = await asyncio.wait_for(task, 4)
+            assert result["status"] == "stopped" and len(test.model.tasks) == 1
+            assert not test.desktop.notes_text
+            await test.page.get_by_text("已拒绝这一步，任务已停止。", exact=True).first.wait_for()
+            assert not await test.decline.count()
 
     asyncio.run(scenario())
 

@@ -356,6 +356,24 @@ test("unverified results remain explicit in HUD and narration", () => {
   assert.deepEqual(speech, timeline);
 });
 
+test("a refusal ends with a safety notice without replaying model text or announcing completion", () => {
+  const timeline = [];
+  const speech = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item), onSpokenMessage: text => speech.push(text),
+  });
+  for (const reason of ["action_declined", "safety_blocked", "dictation_declined", "edit_declined", "user", "unknown"]) {
+    client.handleMessage({ type: "event", event: { type: "stopped", data: { reason, text: "private" } } });
+  }
+  assert.deepEqual(timeline.map(item => item.kind), Array(4).fill("safety"));
+  assert.match(timeline[0].text, /拒绝.*停止/);
+  assert.match(timeline[1].text, /拦截.*停止/);
+  assert.match(timeline[2].text, /取消.*听写/);
+  assert.match(timeline[3].text, /取消.*编辑/);
+  assert.doesNotMatch(JSON.stringify(timeline), /private|完成|撤销/);
+  assert.deepEqual(speech, []);
+});
+
 test("HUD distinguishes an abstention before input from an uncertain result after input", () => {
   const timeline = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {

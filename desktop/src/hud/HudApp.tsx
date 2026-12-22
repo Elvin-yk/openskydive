@@ -870,6 +870,7 @@ export function HudApp() {
           setHistory((prev) => [...prev.slice(-24), item]);
           if (
             item.kind === "done" ||
+            item.kind === "safety" ||
             item.kind === "ask" ||
             item.kind === "error" ||
             item.kind === "message" ||
@@ -880,7 +881,7 @@ export function HudApp() {
           if (item.kind === "ask") {
             setShowHistory(false);
             setExpanded(true);
-          } else if (item.kind === "done") {
+          } else if (item.kind === "done" || item.kind === "safety") {
             showBriefToast(item.text.slice(0, 64), 4200);
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);

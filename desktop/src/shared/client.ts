@@ -758,6 +758,19 @@ export class DaemonClient {
       return;
     }
 
+    if (etype === "stopped") {
+      const reason = data.reason;
+      const text = reason === "action_declined" ? "已拒绝这一步，任务已停止。"
+        : reason === "safety_blocked" ? "安全检查拦截了这一步，任务已停止。"
+        : reason === "dictation_declined" ? "已取消本次听写，未输入文字。"
+        : reason === "edit_declined" ? "已取消本次编辑。"
+        : "";
+      if (text) {
+        this.handlers.onTimeline({ id: "stop-" + now, kind: "safety", code: String(reason), text, ts: now });
+      }
+      return;
+    }
+
     if (etype === "ask") {
       const text = String(data.text || "");
       this.handlers.onTimeline({
