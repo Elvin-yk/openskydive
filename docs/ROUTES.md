@@ -15,6 +15,12 @@ In desktop **Settings → Inference architecture**, choose **A. Turn-based infer
 
 Both drivers expose visual isolation, a step limit, takeover protection and execution policy. L0 requires text. Vision-only mode disables L0 and control assistance. After a stop, reopen the microphone to accept new speech.
 
+Local editor macros (`local_macros`) are a separate, optional L0 setting.
+They allow a compound editor launch and text entry. On Windows, A with
+local control assistance also supports [confirmed short Notepad edits](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document).
+Disable macros to keep standalone shortcuts only. Neither the short edit
+nor its document readback goes to a model.
+
 ### Direct Codex CLI (experimental)
 
 Choose A → Direct API → Codex CLI. The CLI must already be on PATH and signed in. OpenSkydive starts the [App Server](https://developers.openai.com/codex/app-server/) over private stdio after saving this connection or starting its daemon. Editing the draft does not launch a process. A task sends instructions, enabled memories, execution history and screenshots to OpenAI through the CLI login. Assisted requests can include the active window title. User and system configuration of the installed CLI is part of the trust boundary.

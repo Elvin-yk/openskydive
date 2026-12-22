@@ -75,6 +75,29 @@ allows an operator to disable it for a comparison at recognizer startup.
 Independent ASR still supplies the sole transcript. Neither a known task
 nor its reference spelling may fill gaps in that transcript.
 
+At the default 450 ms idle endpoint, SenseVoice can hold a possible
+checkbox or no-submit clause until 1,000 ms of silence. This changes how
+long it listens. No partial text is used as a command. If speech resumes,
+decode the full waveform once and reject a changed target or unrelated
+continuation. Active speech retains the 330 ms endpoint. See
+[D095](DECISIONS.md#d095--2026-12-22--hold-a-possible-form-constraint-before-an-idle-endpoint).
+
+**Reviewing a final transcript.** Before an A Direct or Step observation,
+the [dictation parser](../openskydive/client/dictation.py) can identify one
+Notepad edit or an English named-field entry. An ambiguous literal becomes
+an editable `voice_text` request. Keep the original transcript in session
+history. Give the planner a quoted value with the original target and
+operation only after explicit review. The client checks the actual action
+sequence against the confirmed value and normal safety policy. The form
+path permits one left click on the named field followed by one exact entry.
+On Windows, reject conflicting local controls and compare the verified
+edit control's identity with the focused destination before typing.
+Without that evidence, confirm the point and focused field separately.
+The latter still requires stable keyboard focus. Image-only operation
+does not enable UI Automation to establish a match.
+Whole clips, Guide, keyboard input and B do not use this parser.
+See [D094](DECISIONS.md#d094--2026-12-22--review-uncertain-dictation-before-a-planning).
+
 **Holo Step review.** After a successful click on a single named checkbox,
 the visual adapter can classify the current state. After a short literal
 entry, a separate question can read the visible value of a named field or
@@ -122,6 +145,37 @@ handling begins. For a transcribed full-document Notepad replacement,
 show the literal and ask before Ctrl+A. Retain the document identity
 locally and check it again before selection and writing. A correction or
 takeover invalidates the prepared range. See [safety limits](SAFETY.md).
+
+When the HUD detects new speech during A execution or confirmation, it
+sends `speech_interrupt` with the active session ID and connection revision
+over the control socket. The daemon checks the listening client and
+invalidates the old turn before awaiting gateway cleanup. The recognizer
+can finish the interruption, but its transcript stays in the input box
+until cleared or resubmitted. Further segments cannot overwrite the draft
+or start a new task. Local detection and recognizer events can arrive at
+different times. An endpoint with no text does not consume the next
+interruption. A reply to an outstanding question must still belong
+to the same waiting session. Idle auto-send checks the previous session,
+including an initially empty session. Stop, microphone failure and a
+connection change invalidate outstanding capture callbacks. This applies
+to the desktop HUD with independent or gateway transcription. See
+[D096](DECISIONS.md#d096--2026-12-22--invalidate-a-work-on-a-new-speech-onset).
+
+**Incomplete speech and handoff.** [D097](DECISIONS.md#d097--2026-12-22--separate-an-incomplete-instruction-from-a-clarification)
+extends the bounded idle hold to an incomplete Mandarin Notepad insertion.
+The combined audio must yield one complete Notepad instruction or a stop.
+Missing text and conflicting destinations do not reach planning. The HUD
+offers the original transcript for editing. After a missing-value handoff,
+[D099](DECISIONS.md#d099--2026-12-22--review-speech-after-an-incomplete-notepad-command)
+keeps possible split finals in a draft, including after the agent returns
+to idle. Clear or submit the draft, restart capture or start a new task
+to resume automatic submission. The HUD never joins separate finals.
+Unquoted speech such as “记事本里面输入产品 ID。” uses the same review
+as the formal phrasing. The caller can remove a terminal mark explicitly.
+The Step controller returns to idle on Holo's stock abstention. A specific
+question can still receive an answer. A HUD voice reply names the waiting
+session and its task revision separately from the connection revision.
+An edit supplied as that reply must be resubmitted as a new task.
 
 - The daemon's `connection_revision` protects settings and audio destinations. A route change stops existing capture. Requests issued for an old endpoint cannot use a new one.
 - Emergency stop invalidates pending speech separately. The HUD cancels requests and clears its queue. The daemon uses an in-memory `voice_generation` to reject incomplete uploads and late transcripts. All connected interfaces receive the stop. Reopening the microphone does not replay old input.
@@ -289,7 +343,18 @@ After a named launch, a matching click from another process or Enter in search, 
 
 **Explicit edits in the current document.** [D086](DECISIONS.md#d086--2026-12-22--bind-explicit-current-document-edits-to-notepad) adds a narrow guard for single Notepad instructions on Windows. A Step Holo proposal can select the whole document for replacement or move the caret to the end for append. Each needs its own observation and permission check. A subsequent proposal can type the user's literal once. A correction invalidates preparation. The dispatcher requires the same process, window, title, editing handle and native range, bounded to 4,096 UTF-16 units. Unsupported hosts and changed selections stop the task. The vision-only path uses native length and offset checks without UI Automation. The offsets cannot establish correct content.
 
-**Editor focus and readback.** Pin the native keyboard destination at observation and check it before each character. [D091](DECISIONS.md#d091--2026-12-22--wait-for-progress-between-notepad-characters) sets a 16 ms delay between Notepad characters when no interval is specified. During a pinned edit, check the expected native length and caret before sending another character. Only observations may repeat. A missing or inconsistent result stops the write.
+**Editor focus and readback.** Pin the native keyboard destination at observation and check it before each character. [D091](DECISIONS.md#d091--2026-12-22--wait-for-progress-between-notepad-characters) sets a 16 ms delay between Notepad characters when no interval is specified. During a pinned edit, check the expected native length and caret before sending another character. Only observations may repeat. A missing or inconsistent result stops the write. For a previously empty, untitled tab the dirty caption can follow the first characters just sent. The native destination and exact progress must still agree.
+
+**Short Notepad edits.** [D098](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document)
+uses the existing L0 macro and control assistance switches. A standalone
+request such as “记事本里的草稿去掉” or “把记事本里的蓝天再复制一遍”
+requires approval before reading or moving. The [local planner](../openskydive/client/notepad_edit.py)
+computes bounded key movements and a single Delete or literal insertion.
+The dispatcher checks every action. Verify the actual native selection
+and exact local content after each step. A duplicate follows the match
+immediately, without inserting a separator. A failure cannot transfer
+the partial edit to a model. The entry verifier measures the document
+change only. It cannot establish that the document was saved.
 
 With control assistance, the [Windows text verifier](../openskydive/backends/windows_text.py) also checks field identity and the collapsed caret before dispatch. Only an explicitly prepared whole-document replacement can accept a selection covering the complete document. The verifier measures at most 4,096 character units on either side and compares the newly inserted range with a requested printable literal of up to 256 code points. The UI Automation worker returns only local identity, counts and a verdict. No field values or offsets enter a model request.
 

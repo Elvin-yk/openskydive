@@ -263,6 +263,118 @@ batches, including an English character loss and a spoken case mismatch.
 Replay segmentation, model prompts, local checks and execution all changed
 since the first baseline. It cannot isolate any one change.
 
+### Speech input follow-up on 22 December 2026
+
+The [redacted record](../benchmarks/2026-12-22-voice-input.json) separates
+three kinds of measurements. The candidates were local changes on top of
+`3a6c623` and `7dead29`. The scored form runs preceded the later HUD
+interruption and Chinese draft checks. No physical microphone, native
+application rerun or live stop challenge was involved.
+
+**E1, segmentation.** Replay the same 47 synthetic 16 kHz clips before
+and after [D095](DECISIONS.md#d095--2026-12-22--hold-a-possible-form-constraint-before-an-idle-endpoint)
+with 40 ms packets and a final flush. The two ITN settings each had 12
+two-clause requests from Zira and Hazel. All 12 split at the original
+450 ms idle endpoint. With the bounded hold, 10/12 produced a single
+final containing the no-submit restriction with inverse text normalization
+(ITN) on. Two conflicting decodes were rejected. With ITN off, 12/12
+produced one such final. The other 35 clips kept the same finals in each
+arm, including two deliberate withdrawals. A single final can still contain
+wrong words, digits or case. ITN remains enabled by default.
+
+**E1, HUD integration.** Feed six of the synthetic clips through a virtual
+48 kHz WebAudio source, the built HUD, a loopback daemon and the local
+SenseVoice gateway with ITN on. Compare stopping at the last audio block
+with 1,800 ms of trailing silence. Previously, truncation to PCM16 changed
+22,593 of 73,200 samples in one replacement clip. The immediate flush
+misheard the target and rejected it. Round to the nearest PCM16 value on
+both conversion paths. The final runs produced one editable draft per
+attempt (6/6 each), with no planner requests or inputs before review.
+The two synthetic voices still misheard the display name.
+
+Repeat with a pending confirmation and the active speech endpoint. Before
+the draft guard, the trailing segment of each of three interrupted form
+commands started another task. With the guard, six interruptions each
+cancelled the old request once. Four had split finals. No correction
+started a task, called the planner or sent input. This measures draft
+handling, not transcription accuracy or live microphone performance.
+
+**E3, isolated Edge.** Select only `browser-check`, `browser-uncheck`
+and `browser-name` in the paired runner. Run each speaker separately with
+the same local Holo 3.1 4B Step service and unmodified 450/330 ms
+thresholds. Restart SenseVoice for each ITN setting. Each arm repeats
+the three keyboard controls and has six synthetic speech attempts.
+
+| ITN | Keyboard passed | Speech passed | Speech handoffs | Transcription failures | First exact speech effect P50 / P95 in ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| On | 6/6 | 3/6 | 2 | 1 | 737 / 809 (3) |
+| Off | 6/6 | 4/6 | 2 | 0 | 713 / 802 (4) |
+
+Every name entry waited for the user to review the literal. Each failed
+speech attempt left the form unchanged with zero observations and inputs.
+Neither arm had extra inputs or false completion. Do not infer a latency
+advantage from different subsets of three and four successes. In a separate
+scripted review diagnostic, the model called the requested field a
+“text field”. The first two edited requests stopped. After recognizing
+that role suffix, both revised values reached the field without submission.
+Scripted review does not count toward autonomous success.
+
+**E0, interruption.** With a late mock proposal in 50 Direct and 50 Step
+trials, zero new inputs reached a virtual executor. The P95 from sending
+the loopback WebSocket message to setting cancellation in the same event
+loop was 0.20 and 0.23 ms respectively. In separate built-HUD tests with
+mock transcription and a pending text review, the P95 from control socket
+send to receipt of the stop notification was 1.0 ms for streaming and
+1.5 ms for recorded transcription (50 each). Both kept corrections as
+drafts. The synthetic local onset took three 2,048-sample blocks at 48 kHz
+(128 ms of audio). These measurements cannot establish live microphone
+latency, remote cancellation time or interruption of an OS call in progress.
+
+### Windows speech handoff checks
+
+For [D097](DECISIONS.md#d097--2026-12-22--separate-an-incomplete-instruction-from-a-clarification)
+and [D098](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document),
+keep the following cases separate from the scored runs above.
+
+- **E0.** Exercise final transcripts and typed commands with both A transports.
+  Include a missing value, an incorrect destination, a fresh edit during a
+  question, a stale reply and a generic Step abstention before and after
+  input. Check the session boundary and count actual executor calls.
+- **E1.** Replay synthetic speech through the configured local recognizer.
+  Inspect editable drafts before any model observation. Exercise changing
+  the value, removing a final period, cancelling and restarting. Test the
+  Windows readback primitive on a disposable RichEdit control separately.
+- **Open field check.** With permission, use an empty disposable Notepad
+  tab. Compare keyboard and microphone trials with the same exact phrase.
+  Check spelling, punctuation, selection and the complete final text
+  independently. Log whether the user corrected a draft or approved a
+  local edit. Repeat with a nonunique phrase, a changed tab and an
+  interruption during selection. Separate assisted completions from
+  autonomous ones. A title change, a model claim or an input receipt
+  alone establishes no successful edit.
+
+**Synthetic pause diagnostic, 22 December 2026.** On a local working tree
+based on `7dead29`, synthesize “呃，记事本里面输入” and each continuation
+separately with Microsoft Huihui Desktop at 16 kHz mono PCM16. Trim each
+clip to its first and last samples above 90 in absolute amplitude. Add
+250 ms of lead silence, insert the indicated gap and feed 2,048-sample
+blocks through a simulated 48 kHz WebAudio source with 1,800 ms of
+trailing silence. Use the built HUD, local SenseVoice with ITN, automatic
+submission, a planner call counter and a virtual executor.
+
+| Continuation | Gap (ms) | Observed outcome |
+| --- | --- | --- |
+| 蓝天 | 650, 850, 1,250 | Three editable drafts containing “蓝天。” before planning |
+| Green apple, 按下回车键 | 1,700 each | Two missing-value handoffs. Each second final stayed in the command box. |
+| 按下回车键 | 650 | Rejected as ambiguous |
+| 停止 | 1,250 | Recognizer rejected the combined command. Capture closed. |
+
+None of the seven runs called the planner or the executor. The stop case
+exercised the ambiguous-entry guard, so it cannot establish stop-word
+recognition or latency. The inserted gap includes time before the VAD
+declares silence. These examples do not establish a maximum supported
+pause, microphone accuracy or real application success.
+
 ## Earlier records and controls
 
 The [CLI smoke run](../benchmarks/2026-12-16-virtual-cli.json) used runtime revision `b19c86d` to run `Open Notes` once with a real 4B model. It retains the command, negotiation, actions, receipts, and token counts with session IDs removed. Only the virtual application receipt is available. Exclude this run from E2 success rates because it lacks an independent state assertion.

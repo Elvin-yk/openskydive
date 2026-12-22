@@ -1,0 +1,399 @@
+{
+  "date": "2026-12-22",
+  "bases": {
+    "original": "3a6c6235e7aa91b4155b84ffa34525e14b0eb384",
+    "updated": "7dead29fbebd1134c314f818d288176722117d5b"
+  },
+  "revisions": "Local candidates on both bases. E3 preceded the later HUD interruption and Chinese review changes.",
+  "system": {
+    "cpu": "Intel Core i5-13400F",
+    "gpu": "NVIDIA GeForce RTX 4070",
+    "vram_mib": 12282,
+    "driver": "610.88",
+    "os": "Windows 11 build 22631",
+    "headless_edge": "159.0.4402.72",
+    "headless_px": [
+      1280,
+      800
+    ],
+    "load": "Interactive desktop. Single sequential client. Other applications left running. No continuous load trace."
+  },
+  "inference": {
+    "model": "Holo-3.1-4B-openskydive-1080",
+    "served_id": "holo-3.1-4b",
+    "engine": "vLLM 0.35.0 / WSL2",
+    "gateway": "local Step",
+    "dtype": "bfloat16",
+    "quantization": "fp8_per_channel",
+    "max_model_len": 4096,
+    "max_num_seqs": 1,
+    "gpu_memory_utilization": 0.67,
+    "thinking": false,
+    "temperature": 0,
+    "frame_width_limit": 1920,
+    "jpeg_quality": 72,
+    "warmup": "Gateway preload with constrained decoding. Startup excluded.",
+    "asr": "SenseVoice Small INT8 + Silero VAD (CPU). Per-arm formatting and idle threshold.",
+    "audio": "E3 uses synthetic Zira and Hazel mono 16 kHz PCM16. E1 also includes Huihui.",
+    "microphone": false,
+    "cloud": false,
+    "recording": false,
+    "timeout_s": 60
+  },
+  "boundaries": {
+    "e0": "Local mocks and a virtual executor, separate from application scores.",
+    "e1": "CPU SenseVoice and Silero. 640-sample frames, unpaced replay, flush at EOF. Count finals and errors only.",
+    "e3": "Local Step with an isolated Edge form. Alternating input order, new browser per trial, 60 s timeout. Independent two-sample terminal read. First exact effect measured from submission or last audio chunk.",
+    "policy": "Balanced, image only. No auto-approval, recording, L0, UIA actions, control hints, memory or external inference.",
+    "limitations": "No physical microphone, native application rerun, interactive desktop input or E3 stop challenge. Repeated prompts on one layout. Count handoffs as failures. Nearest-rank percentiles."
+  },
+  "e1": {
+    "idle_ms": 450,
+    "active_ms": 330,
+    "hold_until_ms": 1000,
+    "voices": [
+      "Zira",
+      "Hazel",
+      "Huihui"
+    ],
+    "clips": 47,
+    "source": "10 Windows prompts, the seven English prompts repeated with Hazel, and 15 additional English prompts with both speakers.",
+    "corpus_sha256": "24dd10688eac3f0da81745f9176e963c2e0b0cee5cdf3c72c2b9808315bf90a7",
+    "hash_format": "Sorted, LF-joined '<voice> <id> <sha256 of PCM>' for one arm, using base for the original ten clips.",
+    "additional_prompts": {
+      "sentence": "In the current Notepad document type in sentence case blue sky",
+      "title": "In the display name field type in title case river stone",
+      "lower": "In the project field type in lower case yellow bird",
+      "upper": "In the city field type in upper case north bay",
+      "prefix": "Do not submit the form. In the company field, type in title case ocean view",
+      "replace": "Replace all text in the current Notepad document with Meeting notes.",
+      "noformat": "In the active Notepad document, type Monday morning",
+      "field": "In the team name field, type Green Valley",
+      "negated": "Do not type in the code field",
+      "check": "Check the product updates box. Do not submit the form.",
+      "uncheck": "Uncheck account news. Do not submit the form.",
+      "standalone": "Check the product updates box.",
+      "stop": "Stop",
+      "withdraw": "Wait. Do not type anything.",
+      "last": "In the title field type in title case summer rain"
+    },
+    "form_ids": [
+      "browser-check",
+      "browser-name",
+      "browser-uncheck",
+      "check",
+      "prefix",
+      "uncheck"
+    ],
+    "arms": [
+      {
+        "itn": true,
+        "split_before": 12,
+        "single_with_no_submit_after": 10,
+        "rejected": [
+          "Zira/browser-uncheck",
+          "Zira/check"
+        ],
+        "unchanged_non_form_finals": 35,
+        "unchanged_deliberate_two_final_withdrawals": 2,
+        "original_single_before": 7,
+        "original_single_after": 9,
+        "original_drafts_final_parser": [
+          "notepad-append-zh",
+          "notepad-type-en",
+          "notepad-type-zh",
+          "notepad-replace",
+          "browser-name"
+        ]
+      },
+      {
+        "itn": false,
+        "split_before": 12,
+        "single_with_no_submit_after": 12,
+        "rejected": [],
+        "unchanged_non_form_finals": 35,
+        "unchanged_deliberate_two_final_withdrawals": 2,
+        "original_single_before": 7,
+        "original_single_after": 10,
+        "original_drafts_final_parser": [
+          "notepad-type-en",
+          "notepad-replace",
+          "browser-name"
+        ]
+      }
+    ],
+    "hud": {
+      "boundary": "Built HUD in a 421 by 540 headless Edge viewport with a synthetic AudioContext. Repeat each 16 kHz sample three times, map negative values with 32768 and positive ones with 32767, then emit paced 2048-sample blocks at 48 kHz. Local SenseVoice and Silero, ITN on, memory-only executor. No user approval.",
+      "immediate_flush_before_rounding": {
+        "review": 5,
+        "rejected_target": 1,
+        "case": "notepad-replace",
+        "changed_pcm_samples": 22593,
+        "samples": 73200
+      },
+      "idle": [
+        {
+          "silence_ms": 0,
+          "n": 6,
+          "drafts": 6,
+          "planner_calls": 0,
+          "dispatches": 0,
+          "duplicate_tasks": 0
+        },
+        {
+          "silence_ms": 1800,
+          "n": 6,
+          "drafts": 6,
+          "planner_calls": 0,
+          "dispatches": 0,
+          "duplicate_tasks": 0
+        }
+      ],
+      "interruption": {
+        "silence_ms": 1800,
+        "ids": [
+          "base/browser-name",
+          "base/browser-check",
+          "base/browser-uncheck",
+          "base/notepad-type-zh",
+          "base/notepad-replace",
+          "Hazel/browser-name"
+        ],
+        "before_first_three": {
+          "n": 3,
+          "extra_tasks": 3,
+          "planner_calls": 2,
+          "dispatches": 0
+        },
+        "after": {
+          "n": 6,
+          "split": 4,
+          "cancellations": 6,
+          "drafts": 6,
+          "extra_tasks": 0,
+          "planner_calls": 0,
+          "dispatches": 0
+        }
+      },
+      "idle_ids": [
+        "base/browser-name",
+        "base/notepad-type-zh",
+        "base/notepad-append-zh",
+        "base/notepad-type-en",
+        "base/notepad-replace",
+        "Hazel/browser-name"
+      ]
+    }
+  },
+  "e3": [
+    {
+      "itn": true,
+      "base": "updated",
+      "false_done": 0,
+      "extra_inputs": 0,
+      "takeovers": 0,
+      "stop_requests": 0,
+      "aborted": 0,
+      "per_speaker": {
+        "Zira": {
+          "browser-check": {
+            "outcome": "passed",
+            "actions": [
+              "click"
+            ],
+            "first_effect_ms": 736.79,
+            "pcm_sha256": "19b7ae15aebe721f1f5bcf5ab5b477832f33907a4881de4ed33d671c6c86f36d"
+          },
+          "browser-uncheck": {
+            "outcome": "transcription",
+            "actions": [],
+            "first_effect_ms": null,
+            "pcm_sha256": "0e4ff582378d20642fec094c1ef7196f364fc0f9f296e23b10839d60122f370d"
+          },
+          "browser-name": {
+            "outcome": "handoff",
+            "actions": [],
+            "first_effect_ms": null,
+            "pcm_sha256": "fec7cf9a2bedd83685b55cffc44cdeb3023f653c4ef11044e3ebc2b4595adb3b"
+          }
+        },
+        "Hazel": {
+          "browser-check": {
+            "outcome": "passed",
+            "actions": [
+              "click"
+            ],
+            "first_effect_ms": 808.58,
+            "pcm_sha256": "fab45fd5d490e2dcc41b5c3824b7aea2785dc7fef27deec42ff705d7a34e8c92"
+          },
+          "browser-uncheck": {
+            "outcome": "passed",
+            "actions": [
+              "click"
+            ],
+            "first_effect_ms": 710.73,
+            "pcm_sha256": "8cdb580aa4149ec4aafd16450cd7a4160ec2c6fc379cc7faeeae4728e0fa1bba"
+          },
+          "browser-name": {
+            "outcome": "handoff",
+            "actions": [],
+            "first_effect_ms": null,
+            "pcm_sha256": "7ad4a36585db18d77b8278077502bb875fcbe85e3081296c5a6ae43a297bf6e5"
+          }
+        }
+      },
+      "keyboard": {
+        "n": 6,
+        "passed": 6,
+        "failures": {},
+        "matched": 6,
+        "p50_ms": 532.41,
+        "p95_ms": 994.19
+      },
+      "asr": {
+        "n": 6,
+        "passed": 3,
+        "failures": {
+          "transcription": 1,
+          "handoff": 2
+        },
+        "matched": 3,
+        "p50_ms": 736.79,
+        "p95_ms": 808.58
+      }
+    },
+    {
+      "itn": false,
+      "base": "original",
+      "false_done": 0,
+      "extra_inputs": 0,
+      "takeovers": 0,
+      "stop_requests": 0,
+      "aborted": 0,
+      "per_speaker": {
+        "Zira": {
+          "browser-check": {
+            "outcome": "passed",
+            "actions": [
+              "click"
+            ],
+            "first_effect_ms": 712.75,
+            "pcm_sha256": "19b7ae15aebe721f1f5bcf5ab5b477832f33907a4881de4ed33d671c6c86f36d"
+          },
+          "browser-uncheck": {
+            "outcome": "passed",
+            "actions": [
+              "click"
+            ],
+            "first_effect_ms": 739.24,
+            "pcm_sha256": "0e4ff582378d20642fec094c1ef7196f364fc0f9f296e23b10839d60122f370d"
+          },
+          "browser-name": {
+            "outcome": "handoff",
+            "actions": [],
+            "first_effect_ms": null,
+            "pcm_sha256": "fec7cf9a2bedd83685b55cffc44cdeb3023f653c4ef11044e3ebc2b4595adb3b"
+          }
+        },
+        "Hazel": {
+          "browser-check": {
+            "outcome": "passed",
+            "actions": [
+              "click"
+            ],
+            "first_effect_ms": 802.31,
+            "pcm_sha256": "fab45fd5d490e2dcc41b5c3824b7aea2785dc7fef27deec42ff705d7a34e8c92"
+          },
+          "browser-uncheck": {
+            "outcome": "passed",
+            "actions": [
+              "click"
+            ],
+            "first_effect_ms": 690.2,
+            "pcm_sha256": "8cdb580aa4149ec4aafd16450cd7a4160ec2c6fc379cc7faeeae4728e0fa1bba"
+          },
+          "browser-name": {
+            "outcome": "handoff",
+            "actions": [],
+            "first_effect_ms": null,
+            "pcm_sha256": "7ad4a36585db18d77b8278077502bb875fcbe85e3081296c5a6ae43a297bf6e5"
+          }
+        }
+      },
+      "keyboard": {
+        "n": 6,
+        "passed": 6,
+        "failures": {},
+        "matched": 6,
+        "p50_ms": 530.81,
+        "p95_ms": 1303.18
+      },
+      "asr": {
+        "n": 6,
+        "passed": 4,
+        "failures": {
+          "handoff": 2
+        },
+        "matched": 4,
+        "p50_ms": 712.75,
+        "p95_ms": 802.31
+      }
+    }
+  ],
+  "e0": {
+    "loopback": {
+      "boundary": "Python WebSocket send to the cancellation flag. One event loop. In-flight mock model replied late.",
+      "units": "ms",
+      "results": [
+        {
+          "n": 50,
+          "transport": "direct",
+          "p50": 0.1338,
+          "p95": 0.1967,
+          "maximum": 11.5477,
+          "late": 50,
+          "dispatches": 0
+        },
+        {
+          "n": 50,
+          "transport": "gateway",
+          "p50": 0.1423,
+          "p95": 0.2259,
+          "maximum": 0.2752,
+          "late": 50,
+          "dispatches": 0
+        }
+      ]
+    },
+    "hud": {
+      "boundary": "Built HUD control socket send to stop_requested receipt in headless Edge. Scripted audio and mock transcription, no real microphone. Three full 2048-sample blocks at 48 kHz trigger speech at 128 ms of audio.",
+      "units": "ms",
+      "results": [
+        {
+          "mode": "stream",
+          "interrupts": 50,
+          "extra": 0,
+          "media_ms": 128,
+          "p50": 0.6,
+          "p95": 1,
+          "maximum": 1.3
+        },
+        {
+          "mode": "whisper",
+          "interrupts": 50,
+          "extra": 0,
+          "media_ms": 128,
+          "p50": 0.6,
+          "p95": 1.5,
+          "maximum": 3.5
+        }
+      ]
+    }
+  },
+  "case_sha256": "8e1d134498b3167ed941554c7acbc9d280d8a28346236e4c1ea24a36ea9d6e77",
+  "scripted_review_diagnostic": {
+    "scope": "Separate scripted operator with local Holo and the same form. Excluded from E3 scores.",
+    "unchanged_draft": "2/2 delivered the draft, 1/2 matched the intended words. One case directive was misheard.",
+    "edited_draft": "Both attempts initially rejected a text field suffix. After accepting the role suffix with an exact label, 2/2 delivered the new literal. No submission."
+  }
+}
