@@ -126,3 +126,128 @@ def test_actions_wait_for_fresh_pixels_and_never_control_the_host():
         await close_runtime(rt)
         assert rt._page is None and rt.frames.current is None
     asyncio.run(exercise())
+
+
+def input_page():
+    from unittest.mock import AsyncMock
+
+    rt = BrowserRuntime("https://example.org/", (400, 500))
+    calls = []
+    page = SimpleNamespace(is_closed=lambda: False, url="https://example.org/form", main_frame=None)
+    page.main_frame = page
+
+    def record(method):
+        async def send(*args, **kwargs):
+            calls.append((method, *args, *kwargs.values()))
+        return send
+
+    page.keyboard = SimpleNamespace(**{s: record(s) for s in ("down", "up", "insert_text", "press")})
+    page.mouse = SimpleNamespace(**{s: record(s) for s in ("down", "up", "wheel", "move", "click")})
+    rt._page = page
+    rt.frames.next = AsyncMock(return_value=rt.frames.put(b"frame"))
+    return rt, page, calls
+
+
+@pytest.mark.parametrize("action,limit,expected", [
+    (Action("type", text="abc", mode="keystrokes"), 1, ["insert_text"]),
+    (Action("type", text="abc", mode="keystrokes", interval_ms=5000), 1, ["insert_text"]),
+    (Action("key", keys="ctrl+a", hold_ms=5000), 1, ["down", "up"]),
+    (Action("key", keys="ctrl+a", hold_ms=5000), 2, ["down", "down", "up", "up"]),
+    (Action("key_down", keys="ctrl+a"), 1, ["down", "up"]),
+    (Action("drag", x=0, y=0, to_x=75, to_y=50), 1, ["move"]),
+    (Action("drag", x=0, y=0, to_x=75, to_y=50), 2, ["move", "down", "up"]),
+    (Action("drag", x=0, y=0, to_x=75, to_y=50, path=[[0, 0], [20, 40], [75, 50]]),
+     3, ["move", "down", "move", "up"]),
+    (Action("scroll", x=10, y=10, amount=2), 1, ["move"]),
+    (Action("mouse_down", x=50, y=60), 1, ["move"]),
+    (Action("mouse_down", x=50, y=60), 2, ["move", "down", "up"]),
+    (Action("click", x=50, y=60), 0, []),
+])
+def test_withdrawal_stops_page_input_between_calls(action, limit, expected):
+    async def scenario():
+        rt, page, calls = input_page()
+        result = await asyncio.wait_for(rt.execute(action, dispatch_guard=lambda: len(calls) < limit), 1)
+        assert result.cancelled and not result.ok
+        assert [c[0] for c in calls] == expected
+        assert not rt._held_keys and not rt._held_mouse
+        await rt.aclose()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("url", ["https://example.org/other", "https://other.example.org/", "about:blank"])
+def test_navigation_during_type_never_writes_the_next_character(url):
+    async def scenario():
+        rt, page, calls = input_page()
+
+        async def insert(ch):
+            calls.append(ch)
+            page.url = url
+            rt._navigation(page)
+
+        page.keyboard.insert_text = insert
+        result = await rt.execute(Action("type", text="abc", mode="keystrokes"))
+        assert result.cancelled and not result.ok
+        assert calls == ["a"]
+        await rt.aclose()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fail", ["left", "a", "Control"])
+def test_browser_release_failure_keeps_only_the_failed_hold_for_cleanup(fail):
+    async def scenario():
+        rt, page, calls = input_page()
+        assert (await rt.execute(Action("key_down", keys="ctrl+a"))).ok
+        assert (await rt.execute(Action("mouse_down", button="left"))).ok
+        sent = []
+
+        async def release(button):
+            sent.append(button)
+            if button == fail and sent.count(button) == 1:
+                raise OSError("rejected")
+
+        page.keyboard.up = page.mouse.up = release
+        with pytest.raises(OSError):
+            await rt.release_inputs()
+        assert sorted(sent) == ["Control", "a", "left"]
+        await rt.release_inputs()
+        await rt.aclose()
+        assert len(sent) == 4 and sent[-1] == fail
+    asyncio.run(scenario())
+
+
+def test_disallowed_origin_never_receives_a_release_during_close():
+    async def scenario():
+        rt, page, calls = input_page()
+        assert (await rt.execute(Action("key_down", keys="shift+a"))).ok
+        page.url = "https://other.example.org/"
+        rt._navigation(page)
+        with pytest.raises(RuntimeError, match="origin"):
+            await rt.release_inputs()
+        await rt.aclose()
+        assert [c[0] for c in calls] == ["down", "down"]
+        assert not rt._held_keys
+    asyncio.run(scenario())
+
+
+def test_keyboard_allowlist_covers_held_modifiers_and_release_is_idempotent():
+    async def scenario():
+        rt, page, calls = input_page()
+        assert (await rt.execute(Action("key_down", keys="ctrl+a"))).ok
+        assert not (await rt.execute(Action("key", keys="v"))).ok
+        assert not (await rt.execute(Action("key_down", keys="c"))).ok
+        await rt.release_inputs()
+        assert (await rt.execute(Action("key_up", keys="ctrl+a"))).ok
+        assert (await rt.execute(Action("mouse_up", button="left"))).ok
+        assert calls == [("down", "Control"), ("down", "a"), ("up", "a"), ("up", "Control")]
+        await rt.aclose()
+    asyncio.run(scenario())
+
+
+def test_drag_does_not_repeat_the_last_segment():
+    async def scenario():
+        rt, page, calls = input_page()
+        assert (await rt.execute(Action("drag", x=50, y=10, to_x=60, to_y=30))).ok
+        assert [c[:3] for c in calls if c[0] == "move"] == [("move", 50, 10), ("move", 60, 30)]
+        assert not rt._held_mouse
+        await rt.aclose()
+    asyncio.run(scenario())

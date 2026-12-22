@@ -14,7 +14,7 @@ import shutil
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from PIL import Image
@@ -111,10 +111,15 @@ class LatestFrame:
         return self.current
 
 
+class _PageInterrupted(RuntimeError):
+    """A command was withdrawn or its page changed between input events."""
+
+
 class BrowserRuntime(Runtime):
     """A temporary page, confined to the explicitly selected web origin."""
 
     mode = "browser"
+    supports_dispatch_guard = True
     SUPPORTED_ACTIONS = frozenset({
         "click", "double_click", "right_click", "middle_click", "move", "drag",
         "mouse_down", "mouse_up", "release", "scroll", "type", "key", "key_down",
@@ -137,6 +142,8 @@ class BrowserRuntime(Runtime):
         self._session: Any = None
         self._acks: set[asyncio.Task] = set()
         self._snapshot_lock = asyncio.Lock()
+        self._input_lock = asyncio.Lock()
+        self._navigation_id = 0
         self._decoded: tuple[int, Image.Image] | None = None
         self.stream_frames = self.stills = 0
         self.browser_name = ""
@@ -205,7 +212,8 @@ class BrowserRuntime(Runtime):
             await popup.close()
 
     def _navigation(self, frame: Any) -> None:
-        if frame == self._page.main_frame and frame.url != "about:blank":
+        if self._page is not None and frame == self._page.main_frame:
+            self._navigation_id += 1
             try:
                 if origin(frame.url) == self._origin:
                     return
@@ -216,8 +224,14 @@ class BrowserRuntime(Runtime):
     def _check(self) -> None:
         if self._page is None or self._page.is_closed():
             raise RuntimeError("The isolated browser is closed")
-        if self._departed or origin(self._page.url) != self._origin:
-            raise RuntimeError("Page changed origin. Start a new session at the intended destination.")
+        if not self._departed:
+            try:
+                if origin(self._page.url) == self._origin:
+                    return
+            except ValueError:
+                pass
+            self._departed = True
+        raise RuntimeError("Page changed origin. Start a new session at the intended destination.")
 
     def _frame(self, event: dict) -> None:
         if self._session is None:
@@ -277,7 +291,8 @@ class BrowserRuntime(Runtime):
             raise ValueError("Point outside browser viewport")
         return x, y
 
-    async def _move_pointer(self, x: int, y: int, *, button: str = "left", speed: float | None = None) -> None:
+    async def _move_pointer(self, x: int, y: int, *, speed: float | None = None,
+                            check: Callable[[], None] | None = None) -> None:
         page = self._page
         start = self._cursor
         self._cursor = (x, y)
@@ -286,9 +301,20 @@ class BrowserRuntime(Runtime):
             duration = min(1.0, max(0.01, dist / float(max(1.0, speed))))
             steps = max(2, min(30, int(duration / 0.015)))
             await page.mouse.move(x, y, steps=steps)
-            await asyncio.sleep(duration)
+            await self._delay(duration, check)
         else:
             await page.mouse.move(x, y)
+
+    @staticmethod
+    async def _delay(seconds: float, check: Callable[[], None] | None) -> None:
+        deadline = time.monotonic() + seconds
+        while True:
+            if check:
+                check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(.016, remaining))
 
     async def _control_action(self, action: Action) -> ActionResult | None:
         t = action.type
@@ -320,24 +346,94 @@ class BrowserRuntime(Runtime):
             return ActionResult(True, "Released held inputs.")
         return None
 
-    async def _release_holds(self) -> None:
-        page = self._page
-        if page is None:
-            return
-        for button in reversed(self._held_mouse):
-            with contextlib.suppress(Exception):
-                await page.mouse.up(button=button)
-        self._held_mouse.clear()
-        for key in reversed(self._held_keys):
-            with contextlib.suppress(Exception):
-                await page.keyboard.up(key)
-        self._held_keys.clear()
+    async def _release_holds(self, *, keys: list[str] | None = None,
+                             buttons: list[str] | None = None) -> None:
+        keys = self._held_keys.copy() if keys is None else keys
+        buttons = self._held_mouse.copy() if buttons is None else buttons
+        failed = None
+        for mouse, targets, held in ((True, buttons, self._held_mouse), (False, keys, self._held_keys)):
+            for token in reversed(targets):
+                if token not in held:
+                    continue
+                self._check()
+                try:
+                    if mouse:
+                        await self._page.mouse.up(button=token)
+                    else:
+                        await self._page.keyboard.up(token)
+                except Exception as exc:
+                    failed = failed or exc
+                else:
+                    held.remove(token)
+        if failed is not None:
+            raise failed
 
-    async def execute(self, action: Action, *, cursor_speed: int = 0, annotate_ttl_ms: int = 4000) -> ActionResult:
+    async def release_inputs(self) -> None:
+        async with self._input_lock:
+            await self._release_holds()
+
+    async def _press_keys(self, action: Action, check: Callable[[], None]) -> None:
+        combo = browser_key(action.keys or "")
+        tokens = combo.split("+")
+        modifiers = [k for k in self._held_keys if k in {"Control", "Shift"} and k not in tokens]
+        browser_key("+".join([*modifiers, *tokens]))
+        if action.type == "key" and not action.hold_ms and not self._held_keys:
+            await self._page.keyboard.press(combo)
+            return
+        pressed = []
+        keep = False
+        try:
+            for token in tokens:
+                if token in self._held_keys:
+                    continue
+                check()
+                # Once the RPC starts a cancelled caller may not get a receipt.
+                self._held_keys.append(token)
+                pressed.append(token)
+                await self._page.keyboard.down(token)
+            if action.type == "key_down":
+                check()
+                keep = True
+            elif action.hold_ms:
+                await self._delay(min(30.0, action.hold_ms / 1000.0), check)
+        finally:
+            if not keep:
+                await self._release_holds(keys=pressed, buttons=[])
+
+    async def execute(self, action: Action, *, cursor_speed: int = 0, annotate_ttl_ms: int = 4000,
+                      dispatch_guard: Callable[[], bool] | None = None) -> ActionResult:
         self._check()
         page = self._page
-        t = action.type
+        navigation = self._navigation_id
+
+        def check() -> None:
+            if (page is not self._page or navigation != self._navigation_id
+                    or (dispatch_guard is not None and not dispatch_guard())):
+                raise _PageInterrupted("Page or task changed during input.")
+            self._check()
+
         started = time.perf_counter()
+        async with self._input_lock:
+            try:
+                check()
+                result = await self._dispatch(action, check)
+            except _PageInterrupted as exc:
+                return ActionResult(False, str(exc), cancelled=True)
+        if result is not None:
+            return result
+        # Feedback can take longer than a gesture. Never delay cleanup behind it.
+        after = self.frames.count
+        try:
+            frame = await self.frames.next(after, .14)
+        except asyncio.TimeoutError:
+            frame = await self._refresh(after)
+        self._check()
+        self.last_feedback_ms = round((frame.received - started) * 1000, 2)
+        return ActionResult(True, f"Sent {action.type} to the page. Observed frame {frame.seq}.")
+
+    async def _dispatch(self, action: Action, check: Callable[[], None]) -> ActionResult | None:
+        page = self._page
+        t = action.type
         try:
             if t == "wait":
                 if action.until_monotonic is not None:
@@ -350,49 +446,20 @@ class BrowserRuntime(Runtime):
             controlled = await self._control_action(action)
             if controlled is not None:
                 return controlled
-            if t == "key":
-                combo = browser_key(action.keys or "")
-                if action.hold_ms and action.hold_ms > 0:
-                    tokens = combo.split("+")
-                    for tok in tokens:
-                        await page.keyboard.down(tok)
-                        self._held_keys.append(tok)
-                    try:
-                        await asyncio.sleep(min(30.0, action.hold_ms / 1000.0))
-                    finally:
-                        for tok in reversed(tokens):
-                            if tok in self._held_keys:
-                                self._held_keys.remove(tok)
-                            await page.keyboard.up(tok)
-                else:
-                    await page.keyboard.press(combo)
-            elif t == "key_down":
-                combo = browser_key(action.keys or "")
-                for tok in combo.split("+"):
-                    await page.keyboard.down(tok)
-                    self._held_keys.append(tok)
+            if t in {"key", "key_down"}:
+                await self._press_keys(action, check)
             elif t == "key_up":
-                if action.keys:
-                    combo = browser_key(action.keys)
-                    for tok in reversed(combo.split("+")):
-                        want = tok
-                        match = next((i for i in range(len(self._held_keys) - 1, -1, -1)
-                                      if self._held_keys[i].lower() == want.lower()), None)
-                        if match is not None:
-                            self._held_keys.pop(match)
-                        await page.keyboard.up(tok)
-                else:
-                    for tok in reversed(self._held_keys):
-                        await page.keyboard.up(tok)
-                    self._held_keys.clear()
+                keys = browser_key(action.keys).split("+") if action.keys else None
+                await self._release_holds(keys=keys, buttons=[])
             elif t == "type":
                 text = action.text or ""
                 if action.mode == "keystrokes":
                     delay = max(0.0, float(action.interval_ms or 0)) / 1000.0
                     for ch in text:
+                        check()
                         await page.keyboard.insert_text(ch)
                         if delay:
-                            await asyncio.sleep(delay)
+                            await self._delay(delay, check)
                 else:
                     await page.keyboard.insert_text(text)
             elif t in {"click", "double_click", "right_click", "middle_click"}:
@@ -411,15 +478,21 @@ class BrowserRuntime(Runtime):
             elif t in {"mouse_down", "mouse_up"}:
                 button = action.button or "left"
                 if t == "mouse_down":
+                    if button in self._held_mouse:
+                        raise ValueError("Mouse button is already held.")
                     if action.x is not None or action.y is not None:
                         point = self._point(action.x, action.y)
                         await self._move_pointer(*point)
-                    await page.mouse.down(button=button)
+                    check()
                     self._held_mouse.append(button)
+                    try:
+                        await page.mouse.down(button=button)
+                        check()
+                    except (Exception, asyncio.CancelledError):
+                        await self._release_holds(keys=[], buttons=[button])
+                        raise
                 else:
-                    await page.mouse.up(button=button)
-                    if button in self._held_mouse:
-                        self._held_mouse.remove(button)
+                    await self._release_holds(keys=[], buttons=[button])
             elif t == "scroll":
                 fingers = action.fingers if action.fingers is not None else 2
                 if fingers not in (1, 2):
@@ -428,6 +501,7 @@ class BrowserRuntime(Runtime):
                 if action.x is not None or action.y is not None:
                     point = self._point(action.x, action.y)
                     await self._move_pointer(*point)
+                    check()
                 if action.dx is not None or action.dy is not None:
                     if action.amount is not None or action.axis is not None or action.fingers is not None:
                         return ActionResult(False, "Pixel scroll cannot mix notch fields.", code="invalid_action")
@@ -447,25 +521,29 @@ class BrowserRuntime(Runtime):
                     point = self._point(x, y)
                 else:
                     return ActionResult(False, "Missing move coordinates.")
-                await self._move_pointer(*point, speed=action.speed)
+                await self._move_pointer(*point, speed=action.speed, check=check)
             elif t == "drag":
                 start = self._point(action.x, action.y)
                 end = self._point(action.to_x, action.to_y)
                 button = action.button or "left"
+                if button in self._held_mouse:
+                    raise ValueError("Mouse button is already held.")
+                points = [self._point(*pt) for pt in action.path or ()]
+                if points and points[0] == start:
+                    points.pop(0)
+                if not points or points[-1] != end:
+                    points.append(end)
                 await self._move_pointer(*start)
-                await page.mouse.down(button=button)
+                check()
+                self._held_mouse.append(button)
                 try:
-                    points = action.path or [start, end]
-                    for pt in points[1:]:
-                        await page.mouse.move(*self._point(pt[0], pt[1]), steps=6)
-                        self._cursor = (int(pt[0]), int(pt[1]))
-                    if points[-1] != list(end):
-                        await page.mouse.move(*end, steps=6)
-                        self._cursor = end
+                    await page.mouse.down(button=button)
+                    for pt in points:
+                        check()
+                        await page.mouse.move(*pt, steps=6)
+                        self._cursor = pt
                 finally:
-                    await page.mouse.up(button=button)
-            elif t == "release":
-                await self._release_holds()
+                    await self._release_holds(keys=[], buttons=[button])
             elif t == "annotate":
                 self._point(action.x, action.y)
                 return ActionResult(True, "Marked in the console only")
@@ -476,18 +554,11 @@ class BrowserRuntime(Runtime):
         except ValueError as exc:
             return ActionResult(False, str(exc))
 
-        # Wait for a post-dispatch frame. A static page may emit none, so
-        # a timeout requests a fresh observation without repeating the input.
-        after = self.frames.count
-        try:
-            frame = await self.frames.next(after, .14)
-        except asyncio.TimeoutError:
-            frame = await self._refresh(after)
-        self._check()
-        self.last_feedback_ms = round((frame.received - started) * 1000, 2)
-        return ActionResult(True, f"Sent {t} to the page. Observed frame {frame.seq}.")
+        return None
 
     async def aclose(self) -> None:
+        with contextlib.suppress(Exception):
+            await self.release_inputs()
         if self._session is not None:
             with contextlib.suppress(Exception):
                 await self._session.send("Page.stopScreencast")
@@ -503,5 +574,7 @@ class BrowserRuntime(Runtime):
                 await self._driver.stop()
             self._driver = None
         self._page = None
+        self._held_mouse.clear()
+        self._held_keys.clear()
         self._decoded = None
         self.frames = LatestFrame()

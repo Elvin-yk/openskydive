@@ -710,6 +710,39 @@ def test_real_browser_readback_reset_and_a_turns():
 
 
 @pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
+def test_real_browser_interruption_stops_typing_and_lifts_held_modifiers():
+    """The verifier withdraws permission on actual DOM events in the isolated page."""
+    async def run():
+        async with browser_fixture() as form:
+            assert (await form.execute(Action("key", keys="tab"))).ok
+            page = form._page
+            withdrawn = asyncio.Event()
+            await page.expose_function("withdraw", withdrawn.set)
+            await page.evaluate("""() => {
+                window.keys = [];
+                document.addEventListener("input", () => window.withdraw());
+                document.addEventListener("keydown", e => {
+                    window.keys.push(["down", e.key]);
+                    if (e.key === "a") window.withdraw();
+                });
+                document.addEventListener("keyup", e => window.keys.push(["up", e.key]));
+            }""")
+            for action in (Action("type", mode="keystrokes", text="AB", interval_ms=10000),
+                           Action("key", keys="ctrl+a", hold_ms=10000)):
+                withdrawn.clear()
+                result = await asyncio.wait_for(
+                    form.execute(action, dispatch_guard=lambda: not withdrawn.is_set()), 5,
+                )
+                assert withdrawn.is_set() and result.cancelled and not result.ok
+                assert await form.read() == replace(FORM, text="A")
+                await form.release_inputs()
+            assert await page.evaluate("window.keys") == [
+                ["down", "Control"], ["down", "a"], ["up", "a"], ["up", "Control"],
+            ]
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
 @pytest.mark.parametrize("route", ["direct", "step"])
 def test_browser_repaint_after_observation_cannot_receive_the_stale_click(monkeypatch, route):
     @asynccontextmanager

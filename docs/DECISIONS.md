@@ -1640,6 +1640,14 @@ and the matching dataset together.
 - On Windows, serialize cleanup with the input worker. Attempt every owed release even if another fails, keep unsuccessful releases pending and report uncertainty. Withhold further actions on a failed cleanup. Do not inject a generic release of the user's physical modifiers. Exercise interruption, partial failure, implicit Shift and repeated cleanup with fake input sinks. Test a normal matching up between observations.
 - This adds no action type, permission, storage or model field. No migration. Revert the boundary hook and runtime cleanup together if needed and disable physical holds until verified.
 
+## D137 — 2026-12-23 — Check the isolated page between browser input calls
+
+**Accepted.** A single browser action can issue several Playwright calls. The previous loop checked origin once before typing, then could insert further characters after a navigation or correction. Timed holds slept until the end and an interrupted drag or chord could leave a button or modifier held.
+
+- Apply [D135](#d135--2026-12-23--interrupt-windows-actions-between-input-events) and [D136](#d136--2026-12-23--release-owned-input-at-handoff-and-task-boundaries) at the browser command boundary. Check the active task, page origin and top-level navigation generation between calls, including drag waypoints, key presses and wheel movement. Keep single Playwright calls indivisible. Abort on a new document. Release only tracked holds inside the permitted origin. Do not dispatch releases to a destination outside it.
+- Serialize input and cleanup without holding the lock during feedback capture. Keep failed releases pending until acknowledged or the isolated browser closes. Validate the effective shortcut with any already held modifiers so a second action cannot bypass the in-page keyboard allowlist. No DOM data goes to a planner. No action schema, origin permission or route changes.
+- Exercise revoked input, same-origin navigation, outside origins, cancellation and failed releases with a fake page. Rerun the isolated form suite. Revert the browser adapter and withhold compound browser actions if the boundary cannot be enforced.
+
 ## Decision template
 
 ```text
