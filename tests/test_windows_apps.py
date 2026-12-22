@@ -1743,3 +1743,45 @@ def test_private_cli_keeps_file_asr_failure_in_the_paired_denominator(tmp_path, 
         assert compare(run, run)["paired"] == 4
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("silence,revision", [(550, "2384dfe"), (900, "ecb6924")])
+def test_paired_hud_endpoints_distinguish_file_integrity_from_correct_targets(silence, revision):
+    root = Path(__file__).parents[1] / "benchmarks"
+
+    def read(label):
+        return json.loads((root / f"2026-12-23-{label}.json").read_text(encoding="utf-8"))
+
+    baseline = read("hud-binding50")
+    expected = 33 if silence == 550 else 50
+    samples = []
+    for model, correct in (("base", 17), ("small", 16)):
+        data = read(f"whisper-{silence}-{model}")
+        assert data["revision"].startswith(revision) and not data["dirty"]
+        assert data["asr_mode"] == "whisper" and data["mode"] == "check-hud-speech"
+        assert data["cases_sha256"] == baseline["cases_sha256"] and data["planned"] == 50
+        setup = data["setup"]
+        assert setup["backend"] == f"faster-whisper:{model}(cpu/int8)"
+        assert setup["silence_ms"] == silence and setup["manual_stop_after_input"]
+        assert not any(setup[k] for k in ("microphone", "application", "submitted", "language_hint", "prompt"))
+        rows = data["trials"]
+        assert data["summary"] == speech_audit.summarize_speech(rows)
+        for key in ("single_upload", "single_final", "signal_matches", "accepted_drafts"):
+            assert data["summary"][key] == expected
+        for original, row in zip(baseline["trials"], rows, strict=True):
+            assert all(row[key] == original[key] for key in ("app", "case", "pcm_sha256"))
+            assert not set(row) & {"text", "transcript", "draft", "audio", "url", "path", "prompt", "value"}
+            split = silence == 550 and row["app"] == "browser"
+            assert row["uploads"] == row["finals"] == (2 if split else 1)
+            assert row["failure"] == ("upload_count" if split else None)
+            assert row["draft_matches"] is row["signal_matches"] is (not split)
+            if split:
+                assert row["uploaded_sha256"] is row["request_ms"] is row["same_target"] is None
+            else:
+                assert len(row["uploaded_sha256"]) == 64 and row["request_ms"] > 0
+                assert row["pcm_matches"] == (row["uploaded_sha256"] == row["pcm_sha256"])
+        if silence == 900:
+            assert data["summary"]["literal"] == {"measured": 25, "exact": 0}
+            assert sum(r["same_target"] is True for r in rows if r["app"] == "browser") == correct
+        samples.append([(r["case"], r["uploaded_sha256"], r["uploaded_samples"]) for r in rows])
+    assert samples[0] == samples[1]

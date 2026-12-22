@@ -990,6 +990,37 @@ The median paired request time increased by 2887 ms. Order was fixed.
 These synthetic results do not warrant changing a default, granting
 input on an approximate name or skipping review.
 
+#### Paused file commands through the Windows HUD
+
+Use the same files with `--check-speech --asr-mode whisper --hud`.
+The built HUD receives 2,048-sample callbacks at 48 kHz. Stop manually
+at file end. Compare the [base](../benchmarks/2026-12-23-whisper-550-base.json)
+and [small](../benchmarks/2026-12-23-whisper-550-small.json) runs at
+`2384dfe` against [base](../benchmarks/2026-12-23-whisper-900-base.json)
+and [small](../benchmarks/2026-12-23-whisper-900-small.json) at `ecb6924`.
+Each source has the same PCM fingerprint across all four runs. At a
+given endpoint the recognizers also received identical single uploads.
+The split cases have no single upload hash. Count them as failures.
+
+| Silence | Model | Single intact file / 50 | Form targets / 17 | Filenames / 15 | HTTP p50 / p95 on single uploads |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 550 ms | base | 33 | 0 | 5 | 1360 / 1417 ms |
+| 550 ms | small | 33 | 0 | 6 | 4290 / 4544 ms |
+| 900 ms | base | 50 | 17 | 5 | 1347 / 1396 ms |
+| 900 ms | small | 50 | 16 | 6 | 4251 / 4545 ms |
+
+All 17 two-part form requests triggered two HTTP uploads per case
+with the shorter endpoint. At 900 ms, every request produced one
+draft and the non-silent samples matched exactly after trimming only
+leading and trailing digital zeros. Only one file per model retained
+the original byte hash including silence. Neither model preserved
+any of the 25 dictated values exactly. This checks drafts only. No
+task was submitted. The files end before 900 ms of trailing silence,
+so manual stop bypassed part of the wait. An idle endpoint can add
+350 ms. The HTTP times exclude this wait, some tests overlapped on
+the host, and these E1 timings cannot establish microphone latency
+or hands-free task completion.
+
 ### Windows speech handoff checks
 
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff
