@@ -76,8 +76,12 @@ class _Client:
         box = rect.left, rect.top, rect.right, rect.bottom
         if not (0 <= box[0] < box[2] <= size[0] and 0 <= box[1] < box[3] <= size[1]):
             return None
-        name = " ".join((node.CachedName or "").split())
-        if not name or len(name) > 120:
+        # Repeated spaces can distinguish filenames. Do not erase them
+        # before the exact selection and state checks see the label.
+        raw = node.CachedName or ""
+        state_label = _PATTERNS.get(role) in {"SelectionItem", "Toggle"}
+        name = raw.strip() if state_label else " ".join(raw.split())
+        if not name or len(name) > 120 or (state_label and not name.isprintable()):
             return None
         rid = tuple(node.GetCachedPropertyValue(self.u.UIA_RuntimeIdPropertyId) or ())
         if not rid:

@@ -495,6 +495,8 @@ def test_secondary_monitor_order_cannot_redirect_windows_capture(monkeypatch):
 
 @pytest.mark.parametrize("framework,guarded", [(None, True), ("", True), ("Win32", True), ("DirectUI", False)])
 def test_slow_native_list_selection_is_excluded_before_dispatch(framework, guarded):
+    from openskydive.client.control_state import state_request
+
     client = windows_uia._Client.__new__(windows_uia._Client)
     client.u = SimpleNamespace(
         UIA_RuntimeIdPropertyId="id", UIA_IsSelectionItemPatternAvailablePropertyId="pattern",
@@ -504,12 +506,14 @@ def test_slow_native_list_selection_is_excluded_before_dispatch(framework, guard
     node = SimpleNamespace(
         CachedControlType=1, CachedIsOffscreen=False, CachedIsPassword=False, CachedIsEnabled=True,
         CachedBoundingRectangle=SimpleNamespace(left=30, top=80, right=400, bottom=116),
-        CachedName="January", CachedFrameworkId=framework,
+        CachedName="January  Report.txt", CachedFrameworkId=framework,
         GetCachedPropertyValue={"id": (89, 34), "pattern": True, "selected": False}.__getitem__,
     )
     item = client.item(node, SCREEN.size)
     assert item.pattern == "SelectionItem" and item.state == 0 and item.pointer_only is guarded
     snapshot = replace(SCREEN, items=(item,))
+    assert state_request("Select January Report.txt").find(snapshot) is None
+    assert state_request("Select January  Report.txt").find(snapshot) is item
     controls = windows_uia.WindowsControls(lambda: SCREEN.window, lambda *_: SCREEN.window[0])
     handle = Mock()
 
