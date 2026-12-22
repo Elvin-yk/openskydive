@@ -60,7 +60,13 @@ stopped the old task, including 80 late model proposals. A further 160
 interruptions during browser input left no extra characters or held
 keys (p95 37.2 ms including cleanup). Keep physical audio latency separate.
 
-[Holo 4B on local vLLM](VLLM.md) now supports Step and Continuous with independent ASR. Measure the delay on changed frames separately from static-image prefix hits. Check ambiguous short transcripts before enabling hands-free dispatch. Multi-user capacity and a rolling cross-frame cache remain open.
+[Holo 4B on local vLLM](VLLM.md) supports Step and Continuous with independent ASR.
+The [six-hour comparison](EVALUATION.md#holo-scheduling-and-changed-frames-on-23-december-2026)
+covers 40,632 virtual choices at one, two and four clients. Four slots
+reduced queue time under concurrency. The single-client results favor
+keeping one slot. Changing the frame lost all observed pre-roll hits.
+Measure real workloads separately before predicting multi-user capacity.
+Check ambiguous short transcripts before enabling hands-free dispatch.
 
 The [A Direct Flash trial](ARCHITECTURE.md#flash-desktop-turns-on-a-direct) now supports a current view, per-observation control numbers, selective local refinement and per-turn timing. The real daemon can load and release a local Holo child independently of HUD startup. [Paired trials](EVALUATION.md#flash-desktop-comparison) against DeepSeek Harness on authorized, resettable applications remain open. Keep the output opt-in until accuracy, stop behavior and latency have independent evidence.
 

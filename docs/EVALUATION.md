@@ -1064,6 +1064,61 @@ and early completions. The verifier is outside the model path.
   the same route, client count and changed condition within that run.
   Do not add those clients to the totals a second time.
 
+### Holo scheduling and changed frames on 23 December 2026
+
+Two dedicated engine launches on the same RTX 4070 ran the [paired
+panel](../benchmarks/2026-12-23-holo-load.json) at `a0e1d27` (E2). The first used the
+launcher default of one scheduled sequence. The second used
+`HOLO_VLLM_SEQUENCES=4` with decode graph sizes 1, 2 and 4. The order
+of both routes and client counts was reversed. Each row covers at least
+30 minutes, excluding one warmup pair per client. All 40,632 measured tasks
+(17,718 and 22,914) produced the independently checked effect with
+one dispatch, no false completion and no handoff. This small fixed
+visual choice tests scheduling. It cannot establish desktop accuracy.
+
+A uses Step and B uses Continuous. Pairs of numbers are static / changed in ms. Proposal and effect are
+p95 from keyboard submission. Queue is the engine mean per call. Delta
+is the median of paired differences in proposal time, changed minus
+static. Rate is verified completions per wall second across both arms,
+including preparation. The record also contains p50, dispatch, end time,
+pre-roll, input and output tokens and sample counts for each metric.
+
+| Slots | Route | Clients | Per arm | Proposal | Effect | Queue | Delta | Rate |
+| ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | A | 1 | 1,472 | 437 / 437 | 438 / 438 | 0.9 / 0.9 | 0 | 1.64 |
+| 1 | A | 2 | 1,576 | 919 / 919 | 919 / 920 | 118.8 / 118.7 | 20 | 1.75 |
+| 1 | A | 4 | 1,648 | 1723 / 1724 | 1723 / 1724 | 421.8 / 422.1 | -30 | 1.83 |
+| 1 | B | 1 | 1,281 | 415 / 435 | 416 / 436 | 0.8 / 0.8 | 33 | 1.42 |
+| 1 | B | 2 | 1,418 | 786 / 886 | 786 / 886 | 82.6 / 93.3 | 90 | 1.58 |
+| 1 | B | 4 | 1,464 | 1542 / 1711 | 1542 / 1711 | 309.9 / 337.9 | 164 | 1.62 |
+| 4 | B | 4 | 2,244 | 795 / 983 | 795 / 983 | 2.0 / 1.5 | 210 | 2.49 |
+| 4 | B | 2 | 1,788 | 571 / 660 | 572 / 661 | 2.0 / 2.1 | 113 | 1.99 |
+| 4 | B | 1 | 1,274 | 418 / 441 | 419 / 442 | 0.8 / 0.8 | 32 | 1.42 |
+| 4 | A | 4 | 2,656 | 996 / 1000 | 996 / 1000 | 0.7 / 0.7 | 3 | 2.95 |
+| 4 | A | 2 | 2,052 | 675 / 686 | 676 / 686 | 2.6 / 2.5 | -3 | 2.28 |
+| 4 | A | 1 | 1,443 | 477 / 473 | 477 / 474 | 1.1 / 1.2 | 0 | 1.60 |
+
+- First use mattered. Launch to model discovery took 44.64 and 57.73 s.
+  Proposal p95 on the first changed wave was 2048 ms (A, one
+  client) and 2323 ms (B, four clients). The corresponding sustained
+  values were 437 and 983 ms. These are two distinct startup
+  conditions with one wave each.
+- A used three calls per task. B used four, including a task-free
+  pre-roll of the screen. Only B on static frames reused 576 tokens on
+  every first foreground call. Moving the bar lost every such hit.
+  The pre-roll finished before submission. No task or speech was
+  available then. This comparison measures a prepared frame.
+- At four clients A's changed-frame p95 fell from 1724 to
+  1000 ms with four slots. At one client it was 437 and 473 ms.
+  Keep one slot as the local default. Each configuration was run once
+  on a shared workstation. CPU activity and other device allocations
+  varied. Neither this load nor these clients establish service capacity.
+- The device monitor sampled about every two seconds, including startup and
+  shutdown. Peaks were 11,443 and 11,393 MiB out of 12,282 MiB,
+  and 64 and 65 degrees Celsius. These include other applications.
+  Only this driver used the engine. Use the [launcher settings](VLLM.md)
+  and read the record for engine, driver, context and cache parameters.
+
 ## Run records and proposed targets
 
 Record code and model versions, quantization, GPU and driver, engine version, input dimensions, system load, data fingerprint, concurrency, warmup, sample size, failures, aborts, and timing boundaries. Measure monotonic durations per machine. Correlate machines by request ID without subtracting unrelated clock readings.
