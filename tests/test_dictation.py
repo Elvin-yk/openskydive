@@ -106,6 +106,9 @@ def test_dictation_has_one_fixed_destination_and_never_guesses_case(raw, op, lab
     "把记事本当前文档的全部内容替换为“第3版。”", '在记事本中输入"Line 2."',
     "帮我找一下当前文档的全部内容", "将选中文字替换为示例。",
     "Show me how to replace all text in the current document.",
+    "Switch to the active Notepad document.", "Go to the end of the current Notepad document.",
+    "An alternative to the current Notepad document?", "查看當前文章的所有內容。",
+    "请把光标移到当前文档末尾。", "请说明如何把当前文稿的全部内容替换为示例。",
     'Type "Replace all text in the active document with draft".',
 ])
 def test_unrelated_transcripts_are_not_rewritten(text):
@@ -124,6 +127,10 @@ def test_unrelated_transcripts_are_not_rewritten(text):
     "Append Tuesday and press Enter to the current Notepad document.",
     "Append new text to the active Notepad document and send it.",
     "In the currentNoteppa document, typeHello World.",
+    "A pen second line to the active notepad document",
+    "Please an extra note to the end of the current Notepad document.",
+    "將即是本活動文盪的全部內容替換為批准。",
+    "在記事本當前文當的末尾添加藍天。", "请把便笺活动文段的所有文本替换成样本。",
     "Replace al text in the current notepad document with meeting notes",
     "Replace all text in the currentNoteppa document with readyy for review.",
     "In the active Notepad document, type a\nsecond line",

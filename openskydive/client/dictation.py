@@ -26,6 +26,7 @@ _DOCUMENT_LIKE = re.compile(
     rf"{_PREFIX}(?:(?:append\s+[^\r\n]{{0,360}}?\bto\s+(?:the\s+end\s+of\s+)?|"
     r"replace\s+all\s+(?:the\s+)?text\s+in\s+)(?:the\s+)?(?:current|active)[\w -]{0,60}?\s+document\b|"
     r"append\s+[^\r\n]{0,360}?\bto\s+[^\r\n]{0,45}?note[\w-]*\s+document\b|"
+    rf"an?\s+[^\r\n?!]{{1,360}}?\s+to\s+(?:the\s+end\s+of\s+)?{_DOCUMENT}[.!]?$|"
     rf"(?:in|replace\s+.{{0,36}}?\btext\s+in)\s+(?:the\s+)?(?:[\w-]{{1,12}}\s*)?note[\w-]*\s+document"
     rf"(?:\s+with\b|{_TYPE}|[,， ]+type[a-z]{{1,2}}\s+))", re.I,
 )

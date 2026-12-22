@@ -1815,6 +1815,31 @@ The signal and draft checks are unchanged.
 - After the old boundary, renewed activity makes the whole recording review-only. Sustain the existing local onset check so a new task can still be interrupted. Never splice issued files, reconstruct missing words or infer permission to submit a form. A new recording during a pending upload also remains review-only.
 - A silence-terminated instruction costs up to about 350 ms more plus block rounding. An intentional second command can share the draft. A file recognizer has no partial text for semantic endpointing. Explicit stop still exports immediately. Revert the file threshold to 550 ms to remove this hold without changing recognition settings or authorization.
 
+## D158 — 2026-12-23 — Withhold a damaged document operation before planning
+
+**Evidence.** Two synthetic file replays lost parts of otherwise specific
+edits. One final started with an English noun phrase and ended with an
+active Notepad destination. Another retained a whole-document replacement
+and damaged a character in the Chinese word for document. Both bypassed
+the speech parser. Checking foreground applications alone cannot establish
+the intended edit.
+
+**Decision.** Treat a bounded indefinite phrase directed to the current
+Notepad document and a one-character variation after 文 in an explicit
+current-document change as detection signals only. Return the original
+final for correction. Only the existing exact grammar can authorize an
+edit for review. Do not infer a missing verb, app or value. Keep navigation,
+questions, literal text and typed commands out of the new speech checks.
+
+**Trade-offs and alternatives.** An unusual dictated noun phrase can now
+require an extra interaction. Guessing a likely verb or learning corrections
+from test phrases could write the wrong content. Sending every damaged
+phrase to a planner would let a proposal decide the missing intent.
+
+**Migration and rollback.** No saved state or protocol changes. Use a
+complete instruction or keyboard input. Reverting the two recognition
+patterns restores D133 and D153 without changing how valid edits run.
+
 ## Decision template
 
 ```text

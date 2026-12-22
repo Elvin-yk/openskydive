@@ -277,6 +277,8 @@ def test_hud_denied_microphone_preserves_keyboard_input():
     ("只選重計畫點TXT。", "speech_target"),
     ("把計時本當前文檔的所有文字替換成周五件。", "dictation_ambiguous"),
     ("在即時本中輸入,明天開會。", "dictation_ambiguous"),
+    ("A pen second paragraph to the current Notepad document.", "dictation_ambiguous"),
+    ("將計時本活動文盪的全部內容替換為藍天。", "dictation_ambiguous"),
     ("Do not submit the form.", "speech_fragment"),
     ("Do not submit. In the city field, Taipong Kong.", "speech_target"),
 ])

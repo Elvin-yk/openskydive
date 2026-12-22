@@ -211,6 +211,10 @@ unbound selection and no-submit commands. After a fragment, unclear
 destination or ambiguous edit the listening HUD holds the following final
 for review. No control name or literal is transliterated
 ([D153](DECISIONS.md#d153--2026-12-23--withhold-unbound-spoken-edits-and-selections-across-script-variants)).
+A spoken noun phrase ending in the active Notepad destination can
+indicate a lost verb. A damaged Chinese document noun can leave the
+operation intact. Both [detection patterns](DECISIONS.md#d158--2026-12-23--withhold-a-damaged-document-operation-before-planning)
+may withhold an edit. Neither supplies the missing words.
 
 If an assisted check cannot locate a spoken control, or Step or Direct
 abstains before input, the HUD can offer the unchanged request for

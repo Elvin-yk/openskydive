@@ -106,7 +106,7 @@ _NAMED_ENTRY = re.compile(rf"{_POLITE_ZH}在[^，。！？；\n]{{1,60}}?(?:里�
 # editor name. Only the stricter _DOCUMENT_EDIT grammar can bind it.
 _SPOKEN_PREFIX = r"(?:(?:呃+|嗯+)[，, ]*)?(?:(?:[请請]|麻[烦煩]|[帮幫]我)\s*)?"
 NAMED_DOCUMENT_EDIT = re.compile(
-    rf"{_SPOKEN_PREFIX}[在把将將](?P<editor>[^，。！？；\r\n]{{0,40}}?)(?:的)?(?:活[动動]|[当當]前)文[档檔]"
+    rf"{_SPOKEN_PREFIX}[在把将將](?P<editor>[^，。！？；\r\n]{{0,40}}?)(?:的)?(?:活[动動]|[当當]前)文[\u4e00-\u9fff]"
     r"(?:的)?(?:[\u4e00-\u9fff]{0,2}(?:追加|添加|[写寫]入)|(?:全部|所有)(?:[内內]容|文字|文本)替[换換])"
 )
 UNBOUND_SPOKEN_ENTRY = re.compile(
