@@ -247,6 +247,25 @@ Inspect gains, losses, extra input, mismatches, handoffs and completion
 claims separately. Timing differences use only pairs passing on both
 sides. Missing samples have no percentile.
 
+To measure the incremental effect of local proposals, repeat the
+assisted native arm with `--local-shortcuts` at that same commit.
+Keep the model online for unmatched instructions. This option requires
+`--isolated --local-controls`. It enables L0, editor macros and the
+native control setting. The private adapter still forbids UIA
+activation. Every edit and guarded list click must reach its bounded
+fixture dispatcher. Handoffs receive no approval.
+
+```powershell
+python -m benchmarks.windows_apps --isolated --local-controls --local-shortcuts --case notepad-replace --case explorer-roadmap --gateway 127.0.0.1:17884 --out .openskydive/isolated-shortcuts.json
+python -m benchmarks.windows_apps.compare .openskydive/isolated-controls.json .openskydive/isolated-shortcuts.json
+```
+
+The shortcut arm records `shortcut_selected` even when local matching
+stops without input. Separate this count from `proposal_seen` (a model
+proposal) and verified passes. The comparison rejects a simultaneous
+change in observation mode or revision and rows that attribute a model
+proposal or model completion to a shortcut.
+
 Windows CI runs the [E0 controller regressions](../tests/test_windows_apps.py)
 for 18 editor and 15 selection requests on Direct with pixels and Step
 with local control assistance. Both arms exercise keyboard and scripted

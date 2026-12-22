@@ -30,11 +30,13 @@ def fixture(case: Case):
     return browser_fixture() if case.app == "browser" else native_fixture(case.app, case.initial)
 
 
-def check_connection(settings: Settings, speech: bool, *, local_controls: bool = False) -> None:
+def check_connection(settings: Settings, speech: bool, *, local_controls: bool = False,
+                     local_shortcuts: bool = False) -> None:
     """Guard library callers as well as the CLI before opening any application."""
     if (settings.vision_only == local_controls or (local_controls and not settings.grounding_anchor)
-            or settings.share_controls or settings.windows_uia_actions or settings.local_macros
-            or settings.local_fast_commands or settings.record_trajectory
+            or settings.share_controls or settings.record_trajectory
+            or any(option is not local_shortcuts for option in (
+                settings.windows_uia_actions, settings.local_macros, settings.local_fast_commands))
             or settings.memory_enabled or settings.monitor != "off" or settings.policy != "balanced"
             or not settings.focus_guard or not settings.takeover_guard or settings.gateway_profile != "step"
             or settings.provider != "openai" or settings.l2_base_url or settings.grounder_base_url
@@ -181,6 +183,9 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
         kind, data = event["type"], event["data"]
         if kind == "observation":
             trial.observations += 1
+            trial.shortcut_selected |= data.get("planner") == "l0"
+        elif kind == "tier" and data.get("tier") == "L0":
+            trial.shortcut_selected = True
         elif kind == "model_proposal":
             trial.proposal_seen = True
             trial.done_claim |= data.get("kind") == "done"
@@ -294,10 +299,13 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
 
 
 async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, timeout: float = 60,
-                   local_controls: bool = False, private_desktop: int | None = None) -> dict:
+                   local_controls: bool = False, local_shortcuts: bool = False,
+                   private_desktop: int | None = None) -> dict:
+    if local_shortcuts and not (local_controls and private_desktop):
+        raise ValueError("Local shortcuts require private controls")
     if local_controls and case.app not in {"notepad", "explorer"}:
         raise ValueError("Control assistance is only available on native fixtures")
-    check_connection(settings, pcm is not None, local_controls=local_controls)
+    check_connection(settings, pcm is not None, local_controls=local_controls, local_shortcuts=local_shortcuts)
     trial = Trial(case, "keyboard" if pcm is None else "asr")
     status, final, speech, display = "setup_failed", None, {}, {}
     if private_desktop is not None and not private_desktop:
@@ -352,4 +360,6 @@ async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, 
             display["setup_error"] = "fixture_unavailable"
         trial.stop("setup" if status == "setup_failed" else "runtime")
     timing = {k: speech[k] for k in ("replay_ms", "pcm_sha256", "recognition_ms", "finals") if k in speech}
+    if local_shortcuts:
+        display["shortcut_selected"] = trial.shortcut_selected
     return {**trial.result(status, final), "local_controls": local_controls, **display, **timing}

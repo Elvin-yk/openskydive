@@ -209,3 +209,51 @@ def test_holo_recheck_keeps_losses_effects_and_claims_separate():
     for source, n in (("keyboard", 15), ("asr", 7)):
         browser = vision["browser", source]
         assert browser["both"] == n and not browser["left_only"] and not browser["right_only"]
+
+
+def _shortcuts():
+    right = _run(True)
+    right.update(local_fast_commands=True, local_macros=True, windows_uia_actions=True)
+    for row in right["trials"]:
+        row["shortcut_selected"] = row["app"] == "private_list"
+    right["summary"] = summarize(right["trials"])
+    return right
+
+
+def test_shortcut_comparison_requires_the_same_revision_and_assistance():
+    baseline, candidate = _run(True), _shortcuts()
+    result = compare(baseline, candidate)
+    assert result["comparison"] == "shortcuts" and result["paired"] == 6
+    assert result["local_fast_commands"] == [False, True]
+    for group in result["groups"]:
+        assert group["left"]["shortcut_selected"] == 0
+        assert group["right"]["shortcut_selected"] == (2 if group["app"] == "private_list" else 0)
+    with pytest.raises(ValueError):
+        compare(_run(), candidate)
+    with pytest.raises(ValueError):
+        compare(candidate, baseline)
+    candidate["revision"] = "b" * 40
+    with pytest.raises(ValueError):
+        compare(baseline, candidate)
+    assert compare(_shortcuts(), candidate)["comparison"] == "repeat"
+
+
+@pytest.mark.parametrize("defect", ["missing", "double", "proposal", "claim", "grant", "unadvertised"])
+def test_shortcut_comparison_rejects_unknown_attribution_and_conflicting_planners(defect):
+    report = _shortcuts()
+    item = next(row for row in report["trials"] if row["shortcut_selected"])
+    if defect == "missing":
+        item.pop("shortcut_selected")
+    if defect == "double":
+        item["proposal_seen"] = True
+    if defect == "proposal":
+        item["first_proposal"] = "click"
+    if defect == "claim":
+        item["model_done"] = item["model_false_done"] = True
+    if defect == "grant":
+        report["windows_uia_actions"] = False
+    if defect == "unadvertised":
+        report.update(local_fast_commands=False, local_macros=False, windows_uia_actions=False)
+    report["summary"] = summarize(report["trials"])
+    with pytest.raises(ValueError):
+        compare(_run(True), report)

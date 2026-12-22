@@ -75,6 +75,7 @@ class Trial:
     missed_stops: int = 0
     stop_requested: bool = False
     proposal_seen: bool = False
+    shortcut_selected: bool = False
     done_claim: bool = False
     model_done: bool = False
     client_done: bool = False
@@ -190,7 +191,7 @@ def summarize(rows: list[dict]) -> dict:
         }
         # Historical runs predate the two independent completion signals.
         # Do not impute missing fields from an aggregate completion count.
-        for key in ("model_done", "model_false_done", "client_done", "client_false_done"):
+        for key in ("model_done", "model_false_done", "client_done", "client_false_done", "shortcut_selected"):
             if all(key in row for row in subset):
                 result[app][source][key] = sum(row[key] for row in subset)
         if all("failure_stage" in row for row in subset):

@@ -126,7 +126,8 @@ async def service(actions, route="direct", *, speech=False):
     model.router.add_post("/v1/chat/completions", reply)
     async with TestServer(model) as http:
         url = str(http.make_url("/v1"))
-        args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881", local_controls=False)
+        args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881",
+                               local_controls=False, local_shortcuts=False)
         if route == "direct":
             yield cli.connection(args, speech), calls
             return
@@ -385,7 +386,8 @@ def test_timeout_during_inference_retires_the_late_proposal(memory):
         model = web.Application()
         model.router.add_post("/v1/chat/completions", slow)
         async with TestServer(model) as http:
-            args = SimpleNamespace(gateway=None, direct=str(http.make_url("/v1")), model="synthetic", local_controls=False)
+            args = SimpleNamespace(gateway=None, direct=str(http.make_url("/v1")), model="synthetic",
+                                   local_controls=False, local_shortcuts=False)
             try:
                 row = await asyncio.wait_for(run_case(APPEND, cli.connection(args, False), timeout=1), 5)
                 assert requested.is_set()
@@ -1441,3 +1443,58 @@ def test_private_pinned_notepad_insertions_reach_real_richedit_without_a_model(t
              and TaskScope().restrict(case.prompt).document_op == "insert"]
     assert len(cases) == 8
     assert run_isolated(_exercise_pinned_insertions, cases, transport, timeout=80)
+
+
+def test_local_shortcut_comparison_requires_explicit_private_control_trials(monkeypatch):
+    native = ["--case", APPEND.id, "--gateway", "localhost:1", "--local-shortcuts"]
+    with monkeypatch.context() as ctx:
+        ctx.setattr(cli.sys, "platform", "win32")
+        for params in (
+            ["--isolated", *native],
+            ["--live", "--local-controls", *native],
+            ["--check-fixtures", "--local-controls", *native],
+            ["--isolated", "--local-controls", "--case", CHECK.id, *native],
+        ):
+            with pytest.raises(SystemExit):
+                cli.options(params)
+        args, cases, _ = cli.options(["--isolated", "--local-controls", *native])
+    settings = cli.connection(args, False)
+    assert cases == [APPEND] and settings.local_fast_commands and settings.local_macros
+    assert settings.windows_uia_actions and not settings.share_controls
+    for kw in ({}, {"local_shortcuts": True}, {"local_shortcuts": True, "local_controls": True},
+               {"private_desktop": 1, "local_controls": True}):
+        with pytest.raises(ValueError):
+            asyncio.run(run_case(APPEND, settings, **kw))
+    for key in ("local_fast_commands", "local_macros", "windows_uia_actions", "grounding_anchor", "focus_guard"):
+        with pytest.raises(ValueError):
+            asyncio.run(run_case(APPEND, replace(settings, **{key: False}), local_controls=True,
+                                 local_shortcuts=True, private_desktop=1))
+
+
+@private_win32
+@pytest.mark.parametrize("route", ["direct", "step"])
+def test_isolated_shortcuts_measure_local_and_model_proposals_separately(tmp_path, route):
+    async def scenario():
+        path = tmp_path / "isolated.json"
+        async with service([{"type": "key", "keys": "ctrl+end"}, WRITE, DONE], route) as (settings, calls):
+            planner = (["--direct", settings.base_url, "--model", settings.model] if route == "direct"
+                       else ["--gateway", settings.gateway_url])
+            code = await asyncio.to_thread(cli.main, [
+                "--isolated", "--local-controls", "--local-shortcuts", *planner, "--out", str(path),
+                "--case", APPEND.id, "--case", "notepad-type-en", "--case", "explorer-expenses",
+            ])
+            data = json.loads(path.read_text(encoding="utf-8"))
+            assert code == 0 and len(calls) == 2, data["trials"]
+        assert data["local_controls"] and data["local_fast_commands"] and data["local_macros"]
+        assert data["windows_uia_actions"] and not data["vision_only"] and data["planned"] == 3
+        append, insert, select = data["trials"]
+        assert not append["shortcut_selected"] and append["proposal_seen"]
+        assert append["dispatches"] == ["key", "type"]
+        assert insert["dispatches"] == ["type"] and select["dispatches"] == ["click"]
+        for row in [insert, select]:
+            assert row["shortcut_selected"] and row["passed"] and row["verification"] == "matched"
+            assert row["first_effect_ms"] is not None and not row["model_done"] and not row["proposal_seen"]
+            assert row["client_done"] and not row["extra_inputs"] and not row["review"]
+            assert data["summary"][row["app"]]["keyboard"]["shortcut_selected"] == 1
+
+    asyncio.run(scenario())

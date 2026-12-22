@@ -21,6 +21,10 @@ from .win32 import BODY, SIZE, Window, window
 class _PinnedReader(FixtureReader):
     """Bind editor inspection to our specific keyboard-focus HWND, even on a hidden desktop."""
 
+    async def activate(self, snapshot, target, allowed):
+        # All input must pass through PrivateControls.execute and its envelope.
+        return ActionResult(False, "UIA activation is excluded from private trials", cancelled=True)
+
     async def _call(self, func, timeout):
         def invoke(client, valid):
             def focused():

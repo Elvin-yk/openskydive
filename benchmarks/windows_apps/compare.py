@@ -60,10 +60,13 @@ def _validate_row(row: dict, case: Case, local: bool) -> None:
 def _index(report: dict) -> dict:
     _require(isinstance(report, dict), "Expected an isolated report")
     local = report["local_controls"]
+    shortcuts = report["local_fast_commands"]
     _require(report["mode"] == "isolated" and report["dirty"] is False and not report.get("aborted")
              and "in_progress" not in report and bool(re.fullmatch("[0-9a-f]{40}", report["revision"])),
              "Expected a clean, completed isolated run")
-    _require(type(local) is bool and report["vision_only"] is not local and report["local_fast_commands"] is False
+    _require(type(local) is bool and report["vision_only"] is not local and type(shortcuts) is bool
+             and (not shortcuts or local) and report.get("local_macros", False) is shortcuts
+             and report.get("windows_uia_actions", False) is shortcuts
              and report["policy"] == "balanced" and report["route"] in {"step", "direct"}, "Unexpected settings")
     rows = report["trials"]
     _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), "Expected trial records")
@@ -79,7 +82,15 @@ def _index(report: dict) -> dict:
     }, "Duplicate, incomplete or unknown task")
     for case in cases:
         for source in sources:
-            _validate_row(indexed[case.id, source], case, local)
+            row = indexed[case.id, source]
+            _validate_row(row, case, local)
+            if shortcuts:
+                _require(type(row.get("shortcut_selected")) is bool, "Missing shortcut attribution")
+                if row["shortcut_selected"]:
+                    _require(row["proposal_seen"] is False and not row["model_done"]
+                             and row["first_proposal"] is None, "Multiple proposal sources")
+            else:
+                _require("shortcut_selected" not in row, "Unexpected shortcut attribution")
     _require(report["summary"] == summarize(rows), "Inconsistent surface totals")
     return indexed
 
@@ -91,6 +102,7 @@ def _counts(rows: list[dict]) -> dict:
         "mismatch": sum(row["verification"] == "mismatch" for row in rows),
         "unverified": sum(row["verification"] == "unknown" for row in rows),
         "dispatches": sum(len(row["dispatches"]) for row in rows),
+        "shortcut_selected": sum(row.get("shortcut_selected", False) for row in rows),
         **{key: sum(row[key] for row in rows) for key in (*_COUNTERS, "false_done", "model_false_done", "client_false_done")},
     }
 
@@ -127,6 +139,10 @@ def compare(left: dict, right: dict) -> dict:
         _require(left["direct_model_sha256"] == right["direct_model_sha256"]
                  and bool(re.fullmatch("[0-9a-f]{64}", left["direct_model_sha256"])), "Different direct models")
     controls = left["local_controls"] != right["local_controls"]
+    shortcuts = left["local_fast_commands"] != right["local_fast_commands"]
+    if shortcuts:
+        _require(not controls and right["local_fast_commands"] and left["revision"] == right["revision"],
+                 "Compare assisted controls first and shortcuts second at one revision")
     if controls:
         _require(right["local_controls"] and left["revision"] == right["revision"],
                  "Compare vision first and controls second at one revision")
@@ -142,9 +158,10 @@ def compare(left: dict, right: dict) -> dict:
             _require(a.get(field) == b.get(field), "Mismatched frame, browser or speech sample")
         groups[a["app"], a["input"]].append((a, b))
     return {
-        "comparison": "controls" if controls else "repeat",
+        "comparison": "controls" if controls else "shortcuts" if shortcuts else "repeat",
         "revisions": [r["revision"] for r in (left, right)],
         "local_controls": [r["local_controls"] for r in (left, right)],
+        "local_fast_commands": [r["local_fast_commands"] for r in (left, right)],
         "route": left["route"], "mode": "isolated",
         "excluded_browser_trials": len(baseline) - len(retained),
         "paired": len(retained),

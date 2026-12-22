@@ -56,7 +56,9 @@ def options(argv=None):
     parser.add_argument("--speech-dir", type=Path, help="Add a matched ASR trial per case using <case-id>.wav")
     parser.add_argument("--asr", type=endpoint, help="Independent loopback streaming ASR")
     parser.add_argument("--local-controls", action="store_true",
-                        help="Compare local UIA assistance on native cases only. No control sharing or UIA actions.")
+                        help="Compare local UIA checks on native cases only. No control sharing.")
+    parser.add_argument("--local-shortcuts", action="store_true",
+                        help="Add L0 proposals to --isolated --local-controls. No approvals or global input.")
     parser.add_argument("--out", type=Path, help="Write JSON to a new file")
     args = parser.parse_args(argv)
     if args.hud and not args.check_speech:
@@ -67,6 +69,8 @@ def options(argv=None):
     cases = [case for case in suite if not args.case or case.id in args.case]
     if args.isolated and sys.platform != "win32":
         parser.error("--isolated requires Windows")
+    if args.local_shortcuts and not (args.isolated and args.local_controls):
+        parser.error("--local-shortcuts requires --isolated and --local-controls")
     if args.local_controls and (not (args.live or args.isolated) or any(case.app == "browser" for case in cases)):
         parser.error("--local-controls requires --live or --isolated and explicit native --case selections")
     if args.check_speech:
@@ -108,8 +112,9 @@ def connection(args, speech: bool) -> Settings:
         gateway_token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", "") if args.gateway else "",
         openai_tool_calling=False, openai_json_format="norm1000",
         voice_input="stream" if speech else "off", stt_base_url=args.asr if speech else "",
-        policy="balanced", local_fast_commands=False, auto_overlay=False, vision_only=not args.local_controls,
-        grounding_anchor=True, windows_uia_actions=False, share_controls=False,
+        policy="balanced", local_fast_commands=args.local_shortcuts, local_macros=args.local_shortcuts,
+        auto_overlay=False, vision_only=not args.local_controls,
+        grounding_anchor=True, windows_uia_actions=args.local_shortcuts, share_controls=False,
         memory_enabled=False, monitor="off", max_steps=6, record_trajectory=False,
     )
 
@@ -148,6 +153,8 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
         report.update(route="step" if args.gateway else "direct", policy=settings.policy,
                       vision_only=settings.vision_only, max_steps=settings.max_steps,
                       local_fast_commands=settings.local_fast_commands, local_controls=args.local_controls)
+        if args.local_shortcuts:
+            report.update(local_macros=settings.local_macros, windows_uia_actions=settings.windows_uia_actions)
         if args.direct:
             report["direct_model_sha256"] = hashlib.sha256(settings.model.encode()).hexdigest()
     for index, case in enumerate(cases):
@@ -172,6 +179,8 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
                     break
                 continue
             private = {"private_desktop": desktop} if args.isolated else {}
+            if args.local_shortcuts:
+                private["local_shortcuts"] = True
             row = await run_case(case, connection(args, pcm is not None), pcm,
                                  local_controls=args.local_controls, **private)
             rows.append(row)
