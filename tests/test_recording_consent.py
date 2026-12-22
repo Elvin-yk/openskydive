@@ -73,6 +73,7 @@ def test_disabling_during_a_task_never_records_another_step(tmp_path, monkeypatc
                         assert not (await recording_event(socket, "settings"))["data"]["recording_active"]
                 assert not engine.recording_active and not load_settings().record_trajectory
                 assert json.loads(recorder.meta_path.read_text("utf-8"))["status"] == "revoked"
+                assert not recorder.evidence_path.exists()
                 snapshot = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
                 response = await client.post("/api/recording", json={"enabled": True})
                 assert not (await response.json())["recording_active"] and load_settings().record_trajectory

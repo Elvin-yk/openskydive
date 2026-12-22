@@ -14,8 +14,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..config import default_home
+from ..config import default_home, write_private_file
 from ..protocol import ACTIONS_V3_SCHEMA_VERSION as ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE
+from .evidence import ActionEvidence
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 
@@ -40,13 +41,17 @@ class TrajectoryRecorder:
         mode: str,
         screen_size: tuple[int, int],
         root: Path | None = None,
+        source: str = "text",
     ) -> None:
         self.session_id = _safe_session_id(session_id)
         self.root = (root or recordings_root()) / self.session_id
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
         self.frames_dir = self.root / "frames"
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         self.meta_path = self.root / "meta.json"
         self.jsonl_path = self.root / "trajectory.jsonl"
+        self.evidence = ActionEvidence(source)
+        self.evidence_path = self.root / "evidence.json"
         self.started_at_ms = int(time.time() * 1000)
         self.step_count = 0
         self._revoked = threading.Event()
@@ -128,7 +133,13 @@ class TrajectoryRecorder:
                 self._meta["status"] = "revoked" if self._revoked.is_set() else status
                 self._meta["ended_at_ms"] = int(time.time() * 1000)
                 self._meta["steps"] = self.step_count
-                self._write_meta()
+                try:
+                    if not self._revoked.is_set():
+                        report = self.evidence.report(status)
+                        write_private_file(self.evidence_path, json.dumps(report, indent=2).encode("utf-8"))
+                        self._meta["evidence"] = self.evidence_path.name
+                finally:
+                    self._write_meta()
             return self.root
 
 

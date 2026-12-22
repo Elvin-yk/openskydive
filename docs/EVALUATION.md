@@ -12,6 +12,38 @@
 
 For published recordings, identify the evidence level, commit, system, hardware, app version, model and quantization, engine settings, permissions, speech source, scripts or human intervention, retries, and playback speed changes. Retain the original failure count and redacted reproduction instructions. Screenshots and animations cannot replace independent state checks. Publish only authorized material. [Historical assets](../assets/README.md) illustrate the earlier UI.
 
+## Recorded action evidence
+
+An explicitly enabled recording may link `meta.json` to a local
+`evidence.json` with schema `openskydive.recording.evidence.v1`.
+Only examine recordings authorized for the intended use. The surrounding
+directory still contains sensitive content. Do not publish it, import it
+into a training set or infer sharing permissions from the recording flag.
+
+- Match a row by its order, controller step and task revision. A correction
+  records the preceding proposal count. The same step can be proposed again
+  after interruption. A review marker distinguishes acceptance, editing and
+  rejection without storing either literal.
+- Compare `proposal` with `selected` and `attempted` using action kind and
+  available integer coordinates in `0..1000`. Local and Direct proposals
+  are projected from pixels. A guide marker, refusal or pre-existing state
+  need not attempt any application input. The receipt describes the call
+  to the backend. A cancelled call can have partial effects.
+- Resolve `before_frame` and `after_frame` only inside this recording as
+  `frames/frame_NNNNN.jpg`. A later observation is paired only within
+  the same revision. No extra frame is captured for a shortcut or after
+  termination. Visual change can include unrelated motion.
+- Check the specific text or control verdict independently of the receipt.
+  Preserve `unknown` when unavailable. `model_completion` indicates a
+  claim even if the controller refused it. Use an external final-state
+  check for task success. Missing, revoked or interrupted records cannot
+  establish a complete successful demonstration.
+
+[Regression tests](../tests/test_recording_evidence.py) exercise both A
+transports with isolated actions, failures and simulated UIA. The
+[renderer tests](../tests/test_hud_integration.py) cover edited transcripts
+and mid-session revocation. These checks establish E0 data integrity.
+
 ## Flash desktop comparison
 
 Local regression tests use a synthetic desktop and a loopback HTTP stream. They check coordinate conversion, hint isolation, one-action validation, failure handling and result evidence at E0. A 4K crop retaining a 24-pixel target measures image detail only. No measured advantage over [DeepSeek Harness](https://api-docs.deepseek.com/guides/computer_use/) follows from these checks.

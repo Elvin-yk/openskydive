@@ -362,6 +362,8 @@ class AgentEngine:
         event: dict[str, Any] = {"session_id": sid, "ts": ts, "type": type_, "data": data}
         if session is not None:
             progress = None
+            if self._recorder is not None:
+                self._recorder.evidence.event(type_, data, step=session.step, revision=session.revision)
             if type_ in {"action", "usage"}:
                 progress = (session.step, session.input_tokens, session.output_tokens)
             stored = self.store.add_event(sid, type_, data, ts, progress=progress)
@@ -446,6 +448,7 @@ class AgentEngine:
                 mode=self.runtime.mode,
                 screen_size=self.runtime.size,
                 root=self._recordings_dir,
+                source=source,
             )
         if self.using_gateway:
             self._provider = None
@@ -588,6 +591,7 @@ class AgentEngine:
     def _advance_revision(self, session: SessionInfo) -> None:
         session.revision += 1
         session.planner = session.first_proposal = ""
+        session.text_verification = "unknown"
         session.control_verification = "unknown"
         session.prepared_edit = None
         self.last_tier = None
@@ -719,6 +723,8 @@ class AgentEngine:
             self.session.clarifying_target = False
         # Invalidate the old plan before yielding to any event listener.
         self._advance_revision(self.session)
+        if self._recorder is not None:
+            self._recorder.evidence.corrected(self.session.revision, "guidance")
         self.session.control_retry = None
         if scope.editor != self.session.scope.editor:
             self.session.editor_window = None
@@ -1766,6 +1772,8 @@ class AgentEngine:
                 if recorder is self._recorder:
                     self._last_recorded_frame_seq = turn.obs_seq
                     self._last_frame_rel = frame_rel
+                    if frame_rel is not None:
+                        recorder.evidence.observed(turn.obs_seq, turn.revision)
         # Identify the selected adapter separately from a returned proposal.
         # A connection, a screenshot or even an HTTP request can fail before one arrives.
         if isinstance(link, ContinuousTurns):
@@ -2796,6 +2804,13 @@ class AgentEngine:
             return "replan"
         if self.settings.vision_only and ctx is not None and session.step >= ctx.step:
             return "replan"
+        if self._recorder is not None:
+            self._recorder.evidence.proposal(
+                step=session.step + 1, revision=session.revision,
+                frame=self._last_recorded_frame_seq if self._turn else None,
+                planner=session.planner if self._turn else "l0", action=plan.action,
+                size=self.runtime.size, original=norm_action,
+            )
         action = session.scope.propose(plan.action, self.runtime.size)
         flash = ctx.flash if ctx else None
         preview_only = action is not plan.action
@@ -3633,6 +3648,8 @@ class AgentEngine:
                 if alternative == "point":
                     session.scope = TaskScope(read_only=True, single_location=True)
                     self._advance_revision(session)
+                    if self._recorder is not None:
+                        self._recorder.evidence.corrected(session.revision, "point")
                     session.corrections.append(f"Mark the location of “{requested_click}” only. Do not click.")
                     self._interrupt_turn()
                 else:
@@ -3923,6 +3940,8 @@ class AgentEngine:
                 result = ActionResult(False, "UIA effect uncertain. No retry.", cancelled=True) if native else (
                     ActionResult(False, f"{type(exc).__name__}: {exc}"))
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        if self._recorder is not None and focus_blocked_detail is None and action.type in GUIDE_BLOCKED_INPUTS:
+            self._recorder.evidence.receipt(step_no, canonical_action, ok=result.ok, cancelled=result.cancelled)
         if flash:
             flash.metrics.update(execute_ms=latency_ms, receipt_ms=elapsed(flash.started),
                                  receipt_ok=bool(result.ok and not result.cancelled))
@@ -4414,6 +4433,10 @@ class AgentEngine:
                 "reason": "Check spelling, capitalization and punctuation. This reviews the text only.",
             })
             accepted = isinstance(answer, str) and valid_dictation(answer) and not self._interrupted(session)
+            if self._recorder is not None and not self._interrupted(session):
+                self._recorder.evidence.corrected(session.revision, (
+                    "text_declined" if not accepted else "text_accepted" if answer == draft.text else "text_edited"
+                ))
             await self._emit("confirm_result", {
                 "step": 0, "request_id": self._last_confirm_id, "category": "voice_text",
                 "approved": accepted, "superseded": self._interrupted(session),

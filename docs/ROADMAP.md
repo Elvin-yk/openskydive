@@ -56,6 +56,10 @@ Repeat at concurrency 1, 2, and 4 on one GPU with fixed software, data, output c
 
 ## Later milestones
 
+M7 has a [local evidence index](EVALUATION.md#recorded-action-evidence)
+for authorized recordings. Reconcile corrections and unverified inputs
+before comparing failure cases. The index grants no training permission.
+
 The [private Win32 desktop test](EVALUATION.md#windows-control-check) runs
 in Windows CI. Native control checks include independent Win32 readback,
 revocation, stale and hidden targets, plus UTF-16 range replacement.

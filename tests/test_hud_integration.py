@@ -1,6 +1,7 @@
 """Built HUD, real daemon sockets and virtual Notes. No physical audio or desktop input."""
 
 import asyncio
+import json
 import os
 
 import pytest
@@ -12,9 +13,14 @@ pytestmark = pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_HUD") != "1", reason
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("auto", [False, True])
-def test_hud_review_edits_only_the_literal_and_writes_it_once(transport, auto):
+def test_hud_review_edits_only_the_literal_and_writes_it_once(transport, auto, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENSKYDIVE_HOME", str(tmp_path))
+
     async def scenario():
         async with hud(transport, auto=auto) as test:
+            if auto:
+                await test.page.evaluate("rig.toggleRecording()")
+                await test.page.get_by_text("下个任务开始录制轨迹").wait_for()
             await start_speech(test)
             await asyncio.wait_for(test.speech.media.wait(), 3)
             transcript = "在记事本里输入南方82。"
@@ -37,6 +43,16 @@ def test_hud_review_edits_only_the_literal_and_writes_it_once(transport, auto):
             assert test.model.tasks and all("北方  28" in t and "南方" not in t for t in test.model.tasks)
             assert await test.page.evaluate("rig.sent") == ["task", "confirm"]
             assert await test.page.evaluate("rig.actions.filter(x => x !== 'done')") == ["type"]
+            if auto:
+                await test.page.wait_for_function("rig.events.includes('recording_saved')")
+                [file] = tmp_path.glob("recordings/*/evidence.json")
+                report = json.loads(file.read_text("utf-8"))
+                assert report["corrections"] == [{"after": 0, "revision": 0, "kind": "text_edited"}]
+                assert report["steps"][0]["attempted"] == {"type": "type"}
+                assert report["terminal"]["verification"] == "unknown"
+                assert all(t not in json.dumps(report, ensure_ascii=False) for t in ("南方", "北方"))
+            else:
+                assert not (tmp_path / "recordings").exists()
 
     asyncio.run(scenario())
 

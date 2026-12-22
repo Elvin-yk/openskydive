@@ -478,6 +478,13 @@ another opt-in. If the preference cannot be saved, leave recording disabled
 in memory and report the failure. Check the saved configuration before
 restarting the daemon. Neither opting in nor revoking sends data to training.
 
+On normal finalization, the [recorder](../openskydive/client/recorder.py)
+can save an [evidence index](../openskydive/client/evidence.py) next to the
+existing local trajectory. [D117](DECISIONS.md#d117--2026-12-23--link-redacted-action-evidence-without-changing-the-model-contract)
+keeps proposed, selected and attempted actions distinct. A matching
+readback concerns one control or text range. The recorder has no access
+to benchmark answers. See [evidence interpretation](EVALUATION.md#recorded-action-evidence).
+
 ### Outcome checks
 
 This is an M3 acceptance target. The current runtime has no general cross-application outcome verifier.

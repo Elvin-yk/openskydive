@@ -1482,6 +1482,14 @@ and the matching dataset together.
 - Existing records remain local and are not deleted on revocation. Keep the existing recording destination and action schema. Reject ambiguous values on permission-bearing requests. Report the saved preference and active recording separately. A toggle cannot grant microphone access, change the model, upload examples or authorize training.
 - No configuration migration. An older client can still send explicit booleans. Stop recording, finish or stop the task and verify the saved preference before switching back to a client without mid-task revocation.
 
+## D117 — 2026-12-23 — Link redacted action evidence without changing the model contract
+
+**Accepted.** A recorded `result.ok` can describe a dispatched click, a non-input action or a completion claim. The existing row can also describe an adjusted target without the earlier proposal. Treating it as an outcome would train on unresolved or incorrect examples. Extra captures after a stop could expose another application.
+
+- Within an already-authorized local recording, derive a separate evidence index from the controller's existing proposals, actions, receipts, revisions and readbacks. Preserve the canonical trajectory for older readers. Keep normalized action kinds and bounded geometry, reference the corresponding local frame numbers and omit raw text, keystrokes, labels, filenames, screenshots, audio, model reasoning, identifiers and free-form errors from the index. Do not record new media. Missing or superseded observations stay unpaired.
+- Distinguish dispatch attempts, acknowledgements, visual change, checked effects, model completion and the independent terminal verdict. Record corrections as revision links or edited/declined review markers. A local task ends with unknown overall verification unless a separate evaluator measures the final state. Keep that evaluator outside the decision path. A revoked trace cannot be used as a complete example. Recording consent alone grants no training or sharing rights.
+- This is derived data in the same private recording directory. No gateway, actions, dataset, upload, retention or route change. Older clients can ignore the index. Disable recording or omit the derived index on rollback. Retain unresolved failures as diagnostics instead of labeling them as successes.
+
 ## Decision template
 
 ```text
