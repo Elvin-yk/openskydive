@@ -683,6 +683,25 @@ This isolates recognition and parsing before planning. It does not count
 an intended target as a successful click. The high selection mismatch rate
 motivated [D134](DECISIONS.md#d134--2026-12-23--bind-a-spoken-file-selection-to-a-verified-point-or-an-explicit-review).
 
+For the [second arm at c3bb7b9](../benchmarks/2026-12-23-hud-no-itn.json),
+start a separate local recognizer with `OPENSKYDIVE_STT_USE_ITN=0` and
+repeat the same HUD command. The harness checked that flag on the loaded
+engine and included it in the record. Both runs used identical PCM,
+browser version and parsing rules. The second build included the
+post-submission review UI, which neither draft replay entered.
+
+| Inverse text normalization | Single final | Exact value | Exact selection target among bound selections | Same operation and target among all bound requests | Last callback to final P50 / P95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| On | 47/50 | 1/25 | 1/12 | 25/37 | 305 / 533 ms |
+| Off | 47/50 | 5/25 | 0/13 | 31/44 | 314 / 500 ms |
+
+With ITN off, five editor values gained exact agreement and one lost
+it. Neither run recovered an exact value on the seven forms. The three
+rejections were not the same cases. Compare counts as well as ratios
+because the set of bound targets changed. This one synthetic pair does
+not justify switching the default. Restart the recognizer without the
+override to restore the original setting.
+
 ### Windows speech handoff checks
 
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff

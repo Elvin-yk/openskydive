@@ -918,6 +918,26 @@ def test_hud_target_report_retains_the_audio_pairing_and_excludes_missing_target
                for a, b in zip(first["trials"], rows, strict=True)) == 4
 
 
+def test_no_itn_report_recomputes_losses_and_gains_on_matched_audio():
+    root = Path(__file__).parents[1] / "benchmarks"
+    baseline = json.loads((root / "2026-12-23-hud-binding50.json").read_text(encoding="utf-8"))
+    alternate = json.loads((root / "2026-12-23-hud-no-itn.json").read_text(encoding="utf-8"))
+    assert not alternate["dirty"] and alternate["use_itn"] is False
+    assert all(alternate[k] == baseline[k] for k in (
+        "mode", "os", "python", "cases_sha256", "planned", "sample_rate", "block_samples", "physical_microphone",
+    ))
+    rows = alternate["trials"]
+    assert alternate["summary"] == speech_audit.summarize_speech(rows)
+    gains = losses = 0
+    for a, b in zip(baseline["trials"], rows, strict=True):
+        assert a.keys() == b.keys()
+        assert all(a[k] == b[k] for k in ("app", "case", "pcm_sha256", "pcm_matches", "browser"))
+        gains += a["literal_exact"] is False and b["literal_exact"] is True
+        losses += a["literal_exact"] is True and b["literal_exact"] is False
+    assert (gains, losses) == (5, 1)
+    assert [row["same_target"] for row in rows if row["binding"] == "select"] == [False] * 13
+
+
 def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():
     _, baseline, _ = cli.options(["--all"])
     assert tuple(baseline) == CASES == tuple(cli.options([])[1])
