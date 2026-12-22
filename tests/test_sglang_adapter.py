@@ -1090,3 +1090,42 @@ def test_agent_mid_session_guidance_routes_to_l0(tmp_path: Path):
             store.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", [300, 302, 307, 308, 400, 422, 503])
+def test_sglang_requires_success_at_the_selected_endpoint(status, caplog):
+    async def run():
+        paths = []
+        reply = {"choices": [{"message": {"content": json.dumps({
+            "action": {"type": "click", "x": 340, "y": 560, "label": "private response"},
+        })}}]}
+
+        async def endpoint(request):
+            paths.append(request.path)
+            if request.path == "/different":
+                return web.json_response(reply)
+            headers = {"Location": "/different"} if status in {302, 307, 308} else {}
+            return web.json_response(reply, status=status, headers=headers)
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(
+                model="synthetic", base_url=str(server.make_url("/v1")), format="json", api_key="test-credential",
+            )
+            assert not await adapter.check_health()
+            assert not await adapter.async_preload()
+            session = await adapter.open(SessionConfig(session_id="s", mode="realtime", task="Update the view"))
+            try:
+                request = TurnRequest(session_id="s", turn_id="t", obs_seq=1, step=1, frame=_make_frame("s", 1))
+                events = [event async for event in session.infer(request)]
+            finally:
+                await session.close()
+            assert paths == ["/health", "/v1/chat/completions", "/get_model_info", "/v1/chat/completions"]
+            assert not any(event.kind == "action" for event in events)
+            errors = [event.data for event in events if event.kind == "error"]
+            assert len(errors) == 1 and str(status) in errors[0]["message"]
+            for hidden in ("test-credential", "private response"):
+                assert hidden not in str(events) and hidden not in caplog.text
+
+    asyncio.run(run())

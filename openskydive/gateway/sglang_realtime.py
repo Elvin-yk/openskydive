@@ -485,7 +485,8 @@ class _ProfileProbe:
             if self.profile is not None:
                 return self.profile
             try:
-                async with http.get(_model_info_url(base_url), timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
+                async with http.get(_model_info_url(base_url), allow_redirects=False,
+                                    timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
                     if resp.status != 200:
                         return None
                     info = await resp.json(content_type=None)
@@ -1026,10 +1027,15 @@ class SGLangRealtimeSession(AdapterSession):
             if cancel_ev.is_set():
                 raise asyncio.CancelledError()
             payload = self._build_payload(cur_messages, temperature=temperature, compact_regex=compact_regex)
-            async with http.post(url, headers=self._headers(), json=payload) as resp:
+            async with http.post(url, headers=self._headers(), json=payload, allow_redirects=False) as resp:
                 if resp.status in (400, 422):
-                    body = (await resp.text())[:600]
-                    low = body.lower()
+                    # A capability rejection may echo the request. Inspect a
+                    # bounded prefix locally and never forward the error body.
+                    try:
+                        prefix = await resp.content.readexactly(600)
+                    except asyncio.IncompleteReadError as exc:
+                        prefix = exc.partial
+                    low = prefix.decode("utf-8", errors="replace").lower()
                     if self._allow_stream_options and ("stream_options" in low or "include_usage" in low):
                         self._allow_stream_options = False
                         continue
@@ -1044,10 +1050,8 @@ class SGLangRealtimeSession(AdapterSession):
                         self._allow_audio = False
                         cur_messages = [*cur_messages[:-1], self._strip_audio_from_message(cur_messages[-1])]
                         continue
-                    raise RuntimeError(f"SGLang HTTP {resp.status}: {body}")
-                if resp.status >= 400:
-                    body = (await resp.text())[:400]
-                    raise RuntimeError(f"SGLang HTTP {resp.status}: {body}")
+                if not 200 <= resp.status < 300:
+                    raise RuntimeError(f"SGLang HTTP {resp.status}")
 
                 ctype = (resp.content_type or "").lower()
                 if "text/event-stream" not in ctype and "application/json" in ctype:
@@ -1620,7 +1624,7 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         url = _health_url(self.base_url)
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as http:
-                async with http.get(url) as resp:
+                async with http.get(url, allow_redirects=False) as resp:
                     return resp.status == 200
         except Exception:  # noqa: BLE001
             return False
@@ -1655,20 +1659,15 @@ class SGLangRealtimeAdapter(InferenceAdapter):
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=5.0)
             ) as http:
-                async with http.post(url, json=payload) as resp:
-                    body = await resp.text()
-                    if resp.status >= 400:
-                        logger.warning("SGLang warmup failed HTTP %s: %s", resp.status, body[:240])
+                async with http.post(url, json=payload, allow_redirects=False) as resp:
+                    if not 200 <= resp.status < 300:
+                        logger.warning("SGLang warmup failed HTTP %s", resp.status)
                         return False
-                    logger.info(
-                        "SGLang warmup complete in %d ms (%s, model=%s)",
-                        int((time.perf_counter() - t0) * 1000),
-                        url,
-                        self.model,
-                    )
+                    await resp.read()
+                    logger.info("SGLang warmup complete in %d ms", int((time.perf_counter() - t0) * 1000))
                     return True
         except Exception as exc:  # noqa: BLE001
-            logger.warning("SGLang warmup skipped (%s): %s", url, exc)
+            logger.warning("SGLang warmup skipped (%s)", type(exc).__name__)
             return False
 
     def preload(self) -> bool:
