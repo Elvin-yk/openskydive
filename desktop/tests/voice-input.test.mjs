@@ -9,7 +9,9 @@ import {
 } from "../src/shared/connection.ts";
 import { DaemonClient, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
 import { holoFailure, holoSummary } from "../src/shared/holo.ts";
-import { isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, VoiceAudioPipeline } from "../src/shared/audio.ts";
+import {
+  FILE_TRANSCRIPTION_SILENCE_MS, isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, VoiceAudioPipeline,
+} from "../src/shared/audio.ts";
 
 const gateway = { gateway_profile: "realtime", gateway_url: "http://localhost:9000" };
 
@@ -992,6 +994,35 @@ test("native audio starts before pre-roll, ends on media time and never exports 
     assert.equal(events.filter(e => e === "begin").length, 1);
     assert(!events.includes("end") && !events.includes("wav"));
     pipeline.stop();
+    // File transcription can retain both halves of a longer command.
+    // Resumed audio requires review before a sustained new onset fires.
+    for (const silence of [12, 13, 20, 21, 22]) {
+      const sent = [], transitions = [];
+      const recorded = new VoiceAudioPipeline({
+        onSpeechStart: () => transitions.push("begin"),
+        onSpeechResume: () => transitions.push("review"),
+        onUtterance: wav => sent.push(wav),
+      });
+      await recorded.start({ continuous: true, utteranceSilenceMs: FILE_TRANSCRIPTION_SILENCE_MS });
+      feed(0.5, 7);
+      feed(0, silence);
+      assert.equal(sent.length, Number(silence === 22));
+      feed(0.5, 2);
+      const paused = silence >= 13 && silence < 22;
+      assert.deepEqual(transitions, paused ? ["begin", "review"] : ["begin"]);
+      feed(0.5, 5);
+      assert.equal(transitions.filter(x => x === "begin").length, silence < 13 ? 1 : 2);
+      feed(0, 22);
+      assert.equal(sent.length, silence < 22 ? 1 : 2);
+      if (silence < 22) {
+        const actual = new Int16Array(await sent[0].arrayBuffer(), 44);
+        assert.equal(actual.length, Math.ceil((7 + silence + 7 + 22) * 2048 / 3));
+        assert.equal(actual[1000], 16384);
+        assert.equal(actual[6000], 0);
+        assert.equal(actual[Math.ceil((8 + silence) * 2048 / 3)], 16384);
+      }
+      assert.equal(recorded.stopAndExportWav().wav, null);
+    }
     const resample = async (samples, blockSize) => {
       const buffers = [];
       const stream = new VoiceAudioPipeline({ onPcmChunk: b => buffers.push(Buffer.from(b)) });

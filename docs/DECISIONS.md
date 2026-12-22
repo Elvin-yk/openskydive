@@ -1790,6 +1790,9 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 
 ## D155 — 2026-12-23 — Measure file transcription after HUD endpoint detection
 
+The initial file boundary measured here changed in [D157](#d157--2026-12-23--preserve-a-mid-command-pause-on-a-file-transcription).
+The signal and draft checks are unchanged.
+
 **Accepted for the opt-in speech preflight only.** The same 50 generated clips end in at least 665 ms of digital silence. The HUD emits a file after 550 ms of detected silence, so the uploaded file can end before the source. A raw WAV comparison misses this boundary.
 
 - Combine `--hud` and `--asr-mode whisper` only with an explicitly selected loopback HTTP(S) recognizer, synthetic callbacks, a virtual runtime and unsent drafts. Observe the real renderer upload at the daemon. Require one valid mono 16 kHz PCM16 WAV, an unchanged signal, one successful nonempty final and the same text in the draft. Any task submission aborts the run.
@@ -1803,6 +1806,14 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - Keep the latest valid transcript editable when that utterance began during a previous upload. Do not automatically submit it as a task or answer. Preserve local onset cancellation, immediate stop handling, session identity, explicit submission and draft protection. Do not concatenate final messages or replay the earlier reply.
 - Treat a standalone spoken no-submit clause as a fragment, and withhold a damaged field command following such a constraint. A precise single field can still go through ordinary review. Keep keyboard input and B unchanged. No new data recipient or permission.
 - A rapid separate instruction may cost a review. Guessing the boundary could drop a restriction or join two operations. Revert the pending-upload review mark and the form guard to restore the previous behavior. No migration.
+
+## D157 — 2026-12-23 — Preserve a mid-command pause on A file transcription
+
+**Accepted for A transcription from recorded WAVs.** At `2384dfe`, one local base-model run through the built HUD split all 17 synthetic two-clause form commands into two uploads. All other 33 instructions arrived once. An offline capture sweep on the same 50 hashes with 48 kHz callbacks showed 17 splits at 550–800 ms, 16 at 850 ms and none at 900–1100 ms. Varying pre-roll from 350 to 750 ms did not recover the split commands.
+
+- Use 900 ms instead of 550 ms of silence for A file transcription. Preserve 350 ms of pre-roll, the minimum onset, recording limit, explicit stop, microphone choice and recipient. Streaming ASR, native sessions and model audio clips retain their own boundaries. This supplements the [streaming form hold](#d095--2026-12-22--hold-a-possible-form-constraint-before-an-idle-endpoint) and [D156](#d156--2026-12-23--hold-superseding-file-transcripts-and-incomplete-form-constraints).
+- After the old boundary, renewed activity makes the whole recording review-only. Sustain the existing local onset check so a new task can still be interrupted. Never splice issued files, reconstruct missing words or infer permission to submit a form. A new recording during a pending upload also remains review-only.
+- A silence-terminated instruction costs up to about 350 ms more plus block rounding. An intentional second command can share the draft. A file recognizer has no partial text for semantic endpointing. Explicit stop still exports immediately. Revert the file threshold to 550 ms to remove this hold without changing recognition settings or authorization.
 
 ## Decision template
 

@@ -324,7 +324,7 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
             await test.speech.finish(expected)
             await test.speech.peer.send_json({"type": "final", "text": "duplicate stale command"})
         else:
-            await page.evaluate("rig.feed(0.4, 4); rig.feed(0, 15)")
+            await page.evaluate("rig.feed(0.4, 4); rig.feed(0, 23)")
         await page.wait_for_function("t => document.querySelector('.pill-input').value === t", arg=expected)
         await page.wait_for_function("n => rig.interrupts.length === n", arg=index + 1)
         metrics = await page.evaluate("""() => ({

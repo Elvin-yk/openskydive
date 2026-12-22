@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { cancelNarration, isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, speakNarration, VoiceAudioPipeline } from "../shared/audio";
+import {
+  cancelNarration, FILE_TRANSCRIPTION_SILENCE_MS, isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, speakNarration,
+  VoiceAudioPipeline,
+} from "../shared/audio";
 import { localAsrError, resolveRecordedInput, voiceInput } from "../shared/connection";
 import { holoFailure, holoSummary, useHoloWorker } from "../shared/holo";
 import {
@@ -583,6 +586,7 @@ export function HudApp() {
         return;
       }
       const native = input === "native";
+      const transcribeFile = !continuous && input === "transcribe";
       audioKindRef.current = input;
       setVoiceHint(native ? "原生语音 · 音频发送至实时网关" : input === "clip" ? "整段音频 · 断句后发送，限 6 秒" : "断句后转写");
       const pipeline = new VoiceAudioPipeline({
@@ -598,10 +602,14 @@ export function HudApp() {
         },
         onSpeechStart: () => {
           if (continuous && native && !capture.aborted) clientRef.current?.setVoiceState("speaking");
-          if (!continuous && input === "transcribe" && !capture.aborted) beginSpeech();
+          if (transcribeFile && !capture.aborted) beginSpeech();
           cancelNarration();
           setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
         },
+        onSpeechResume: transcribeFile ? () => {
+          const pending = speech.current.origin;
+          if (pending && !capture.aborted) pending.review = true;
+        } : undefined,
         onSpeechEnd: continuous && native ? () => {
           if (!capture.aborted) {
             clientRef.current?.endAudio();
@@ -628,7 +636,7 @@ export function HudApp() {
       audioRef.current = pipeline;
       await pipeline.start({
         continuous: true,
-        utteranceSilenceMs: 550,
+        utteranceSilenceMs: transcribeFile ? FILE_TRANSCRIPTION_SILENCE_MS : undefined,
         preRollMs: 350,
         maxUtteranceMs: input === "clip" ? 6500 : 15000,
       });

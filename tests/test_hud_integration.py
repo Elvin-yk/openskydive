@@ -190,7 +190,7 @@ def test_failed_clip_with_actionable_body_cannot_submit_or_fill_a_draft(transpor
             test.speech.transcript = "在记事本输入不应执行"
             test.speech.http_status = 307
             async with test.page.expect_response(lambda r: "/api/audio/transcribe" in r.url) as reply:
-                await test.page.evaluate("rig.feed(0.4, 7); rig.feed(0, 15)")
+                await test.page.evaluate("rig.feed(0.4, 7); rig.feed(0, 23)")
             response = await reply.value
             assert response.status == 502 and not (await response.json())["text"]
             await test.page.get_by_text("语音识别失败", exact=False).first.wait_for()
@@ -219,7 +219,7 @@ def test_hud_onset_cancels_review_and_keeps_the_next_final_as_a_draft(mode):
                 await test.speech.finish(test.speech.transcript)
                 await test.speech.peer.send_json({"type": "final", "text": "duplicate stale command"})
             else:
-                await test.page.evaluate("rig.feed(0.4, 4); rig.feed(0, 15)")
+                await test.page.evaluate("rig.feed(0.4, 4); rig.feed(0, 23)")
             await test.page.wait_for_function("t => document.querySelector('.pill-input').value === t",
                                               arg=test.speech.transcript)
             assert test.speech.bytes and not test.model.tasks and not test.desktop.notes_text
@@ -395,6 +395,57 @@ def test_whole_file_hud_preflight_checks_uploaded_signal_and_sends_no_task(tmp_p
             assert not row["pcm_matches"] and len(received[0]) < len(pcm)
         output = json.dumps(report, ensure_ascii=False)
         assert not any(s in output for s in ("draft-test-only", "private service detail", "127.0.0.1", task.prompt))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("end", ["explicit", "silence", "transient"])
+def test_whisper_retains_paused_clauses_in_one_unsent_draft(transport, end):
+    async def scenario():
+        async with hud(mode="whisper", transport=transport, auto=True) as test:
+            await start_speech(test)
+            text = "Do not submit the form. In the city field, type North Star."
+            test.speech.transcript = text
+            await test.page.evaluate("rig.feed(.4, 9); rig.feed(0, 20)")
+            assert not test.speech.media.is_set()
+            await test.page.evaluate("n => rig.feed(.4, n)", 1 if end == "transient" else 7)
+            await test.page.evaluate("rig.toggle()" if end == "explicit" else "rig.feed(0, 23)")
+            await test.page.wait_for_function("t => document.querySelector('.pill-input').value === t", arg=text,
+                                              timeout=5000)
+            assert test.speech.bytes > 32000
+            assert await test.page.evaluate("""performance.getEntriesByType('resource').filter(
+                r => new URL(r.name).pathname === '/api/audio/transcribe').length""") == 1
+            assert await test.page.evaluate("rig.sent") == []
+            assert not test.engine.active and not test.desktop.notes_text and not test.model.tasks
+            await test.draft.press("Enter")
+            await test.review.wait_for()
+            assert await test.review.input_value() == "North Star."
+            await test.decline.click()
+            await test.page.wait_for_function("rig.events.includes('session_end')")
+            assert await test.page.evaluate("rig.sent") == ["task", "confirm"]
+            assert not test.model.tasks and not test.desktop.notes_text
+
+    asyncio.run(scenario())
+
+
+def test_a_new_task_during_a_wav_pause_can_still_be_interrupted_on_resumed_speech():
+    async def scenario():
+        async with hud(mode="whisper", auto=True) as test:
+            await start_speech(test)
+            await test.page.evaluate("rig.feed(.4, 7); rig.feed(0, 17)")
+            original = asyncio.create_task(test.engine.run_task("in the team name field type rain", source="voice"))
+            await test.review.wait_for()
+            test.speech.transcript = "Use a different field"
+            await test.page.evaluate("rig.feed(.4, 2)")
+            assert not original.done() and not await test.page.evaluate("rig.sent.length")
+            await test.page.evaluate("rig.feed(.4, 1)")
+            assert (await asyncio.wait_for(original, 4))["stop_reason"] == "speech_onset"
+            await test.page.evaluate("rig.feed(.4, 4); rig.feed(0, 23)")
+            await test.page.wait_for_function("t => document.querySelector('.pill-input').value === t",
+                                              arg=test.speech.transcript, timeout=5000)
+            assert await test.page.evaluate("rig.sent") == ["speech_interrupt"]
+            assert not test.desktop.notes_text and not test.model.tasks
 
     asyncio.run(scenario())
 

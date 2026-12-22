@@ -39,6 +39,8 @@ export interface AudioPipelineCallbacks {
   onLevel?: (level: number, speaking: boolean) => void;
   /** Fired as soon as sustained speech onset is detected (for instant TTS mute / barge-in). */
   onSpeechStart?: () => void;
+  /** Activity after a long pause makes this one file a review-only draft. */
+  onSpeechResume?: () => void;
   /** Native input has already sent the PCM by the time the endpoint arrives. */
   onSpeechEnd?: () => void;
   /** Fired in continuous mode after each finished utterance without closing the microphone. */
@@ -69,6 +71,8 @@ const TARGET_SAMPLE_RATE = 16000;
 const BASE_VAD_THRESHOLD = 0.016;
 const MIN_SPEECH_MS = 120;
 const MIN_VALID_AUDIO_MS = 260;
+const DEFAULT_SILENCE_MS = 550;
+export const FILE_TRANSCRIPTION_SILENCE_MS = 900;
 
 function toPcm16(sample: number): number {
   // Float32 can put a decoded sample just below its original integer.
@@ -153,7 +157,7 @@ export class VoiceAudioPipeline {
   private noiseFloor = 0.008;
   private streamOnly = false;
   private continuous = false;
-  private utteranceSilenceMs = 550;
+  private utteranceSilenceMs = DEFAULT_SILENCE_MS;
   private maxUtteranceMs = 15000;
   private autoStopSilenceMs = 1500;
   private maxDurationMs = 30000;
@@ -174,7 +178,7 @@ export class VoiceAudioPipeline {
     }
     this.streamOnly = Boolean(opts?.streamOnly);
     this.continuous = Boolean(opts?.continuous);
-    this.utteranceSilenceMs = opts?.utteranceSilenceMs ?? 550;
+    this.utteranceSilenceMs = opts?.utteranceSilenceMs ?? DEFAULT_SILENCE_MS;
     this.maxUtteranceMs = opts?.maxUtteranceMs ?? 15000;
     const preRollMs = opts?.preRollMs ?? 350;
     this.maxPreRollBytes = Math.max(0, Math.round((TARGET_SAMPLE_RATE * 2 * preRollMs) / 1000));
@@ -325,6 +329,21 @@ export class VoiceAudioPipeline {
           }
           this.callbacks.onPcmChunk?.(pcm);
           if (!this.running || gen !== this.generation) return;
+          if (this.callbacks.onSpeechResume && this.utteranceSilenceMs > DEFAULT_SILENCE_MS) {
+            // Keep the recording intact while preserving the original onset
+            // detector for tasks that started during the pause. Even one
+            // resumed block is enough to require a review.
+            if (!speaking) {
+              if (now - this.lastVoiceAt >= DEFAULT_SILENCE_MS || this.speechMs < MIN_SPEECH_MS) {
+                this.speechMs = 0;
+              }
+            } else if (this.speechMs < MIN_SPEECH_MS) {
+              if (!this.speechMs) this.callbacks.onSpeechResume();
+              this.speechMs += frameDurationMs;
+              if (this.speechMs >= MIN_SPEECH_MS) this.callbacks.onSpeechStart?.();
+              if (!this.running || gen !== this.generation) return;
+            }
+          }
           if (speaking) {
             this.lastVoiceAt = now;
           }

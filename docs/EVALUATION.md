@@ -548,6 +548,13 @@ inside the signal, or an empty signal, fails the check. Report upload
 count separately from final count. Neither raw audio nor response text
 belongs in the report.
 
+Record the endpoint setting with each file run. At 48 kHz, the first
+2,048-sample block reaching the silence threshold can follow the nominal
+boundary by up to 43 ms. [D157](DECISIONS.md#d157--2026-12-23--preserve-a-mid-command-pause-on-a-file-transcription)
+changed A file transcription from 550 to 900 ms. With trailing silence
+shorter than 900 ms, these replays usually end by explicit stop. Their
+timings cannot estimate the delay during hands-free listening.
+
 In `check-hud-speech` reports, `final_offset_ms` measures final arrival
 relative to the last callback. Negative values mean ASR finished before
 the last block. The file test uses the browser's HTTP response end.

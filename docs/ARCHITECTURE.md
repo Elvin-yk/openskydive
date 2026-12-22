@@ -227,6 +227,13 @@ without joining replies. A no-submit clause alone or an unclear field
 after that clause cannot start general planning
 ([D156](DECISIONS.md#d156--2026-12-23--hold-superseding-file-transcripts-and-incomplete-form-constraints)).
 
+The [A file endpoint](DECISIONS.md#d157--2026-12-23--preserve-a-mid-command-pause-on-a-file-transcription)
+waits 900 ms of silence. If speech resumes after 550 ms in the same
+recording, the complete transcript is a draft even with auto-send on.
+The local interrupt detector still requires sustained activity. A
+manual stop exports the current utterance immediately. Streaming ASR,
+model clips and native continuous input keep their own timing.
+
 In [draft-only file replay](DECISIONS.md#d155--2026-12-23--measure-file-transcription-after-hud-endpoint-detection)
 the built HUD uses the same utterance boundary and upload route as a
 live file-transcription session. The test daemon observes the WAV in
