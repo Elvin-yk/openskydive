@@ -30,10 +30,16 @@ from ..actions import Action
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
+from .permissions import linux_session, mac_access, mac_capture, mac_size
 from .windows_text import NotepadRange, notepad_range, short_document_text
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
+
+
+class _DesktopAccessLost(RuntimeError):
+    """Only fixed, non-sensitive descriptions are suitable for action feedback."""
+
 
 _EDITOR_IMAGES = {
     "notepad": ("notepad.exe",),
@@ -462,6 +468,7 @@ class RealRuntime(Runtime):
         self._held_vks: list[int] = []
         self._held_mouse: list[str] = []
         self._task_states: dict[int, dict[str, Any]] = {}
+        self._linux_session = None if IS_WIN or IS_MAC else linux_session()
         self._size = self._detect_size()
         self._esc_stop: threading.Event | None = None
         self._mouse_hook: _PhysicalMouseHook | None = None
@@ -481,22 +488,10 @@ class RealRuntime(Runtime):
             h = int(_user32.GetSystemMetrics(1)) or 720
             return (w, h)
         if IS_MAC:
-            try:
-                out = subprocess.check_output(
-                    ["osascript", "-e", 'tell application "Finder" to get bounds of window of desktop'],
-                    timeout=5,
-                    text=True,
-                )
-                parts = [int(p.strip()) for p in out.split(",")]
-                if len(parts) == 4:
-                    return (max(1, parts[2]), max(1, parts[3]))
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            img = self._capture_linux() if not IS_MAC else self._capture_mac()
-            return img.size
-        except Exception:  # noqa: BLE001
-            return (1280, 720)
+            return mac_size() or (1280, 720)
+        # Do not take a screenshot to initialize the runtime. The first
+        # requested Linux observation supplies the actual dimensions.
+        return (1280, 720)
 
     @property
     def size(self) -> tuple[int, int]:
@@ -523,7 +518,13 @@ class RealRuntime(Runtime):
             return image
         if IS_MAC:
             return self._capture_mac()
-        return self._capture_linux()
+        if self._linux_session != linux_session():
+            raise RuntimeError("Display session changed. Restart the client before capturing.")
+        image = self._capture_linux()
+        if self._linux_session != linux_session():
+            raise RuntimeError("Display session changed during capture.")
+        self._size = image.size
+        return image
 
     def _shared_hud_bounds(self) -> tuple[int, int, int, int] | None:
         """Find only the launching Electron HUD, in primary-monitor physical pixels."""
@@ -624,17 +625,26 @@ class RealRuntime(Runtime):
             return ImageGrab.grab().convert("RGB")
 
     def _capture_mac(self) -> Image.Image:
+        if not mac_capture():
+            raise RuntimeError("Screen Recording permission is missing or unavailable.")
+        logical = mac_size()
+        if not logical:
+            raise RuntimeError("Cannot verify the main display dimensions.")
         fd, path = tempfile.mkstemp(suffix=".jpg")
         os.close(fd)
         try:
-            subprocess.run(["screencapture", "-x", "-t", "jpg", path], check=True, timeout=10, capture_output=True)
+            subprocess.run(["screencapture", "-m", "-x", "-t", "jpg", path], check=True, timeout=10, capture_output=True)
             with Image.open(path) as im:
                 img = im.convert("RGB")
-            if img.size != self._size and self._size[0] > 0:
-                # Retina captures are 2x logical points; scale to logical coordinates.
-                ratio = self._size[0] / float(img.width)
-                if 0.5 <= ratio <= 1.0:
-                    img = img.resize(self._size, Image.LANCZOS)
+            if not mac_capture() or logical != mac_size():
+                raise RuntimeError("The screen or capture permission changed during observation.")
+            if img.size != logical:
+                # Reject composite displays or a mismatched aspect ratio.
+                scale = img.width / logical[0]
+                if not (1 <= scale <= 3 and abs(img.height - logical[1] * scale) <= 1):
+                    raise RuntimeError("The screenshot does not match the main display.")
+                img = img.resize(logical, Image.Resampling.LANCZOS)
+            self._size = logical
             return img
         except FileNotFoundError as exc:
             raise RuntimeError("screencapture not found — real capture is unavailable on this host.") from exc
@@ -646,19 +656,24 @@ class RealRuntime(Runtime):
 
     def _capture_linux(self) -> Image.Image:
         errors: list[str] = []
-        grim = shutil.which("grim")
+        tools = self._linux_session.capture_tools
+        if not tools:
+            raise RuntimeError("Cannot identify an X11 or Wayland display session.")
+        grim = shutil.which("grim") if "grim" in tools else None
         if grim:
             try:
                 data = subprocess.check_output([grim, "-t", "jpeg", "-"], timeout=10, stderr=subprocess.DEVNULL)
                 with Image.open(BytesIO(data)) as im:
                     return im.convert("RGB")
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"grim: {exc}")
+                errors.append(f"grim: {type(exc).__name__}")
         for tool, args in (
             ("gnome-screenshot", ["-f"]),
-            ("scrot", ["-t", "jpg"]),
+            ("scrot", ["--overwrite"]),
             ("import", ["-window", "root", "jpg:-"]),
         ):
+            if tool not in tools:
+                continue
             exe = shutil.which(tool)
             if not exe:
                 continue
@@ -674,7 +689,7 @@ class RealRuntime(Runtime):
                 with Image.open(tmp) as im:
                     return im.convert("RGB")
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"{tool}: {exc}")
+                errors.append(f"{tool}: {type(exc).__name__}")
             finally:
                 if tmp:
                     try:
@@ -682,7 +697,7 @@ class RealRuntime(Runtime):
                     except OSError:
                         pass
         raise RuntimeError(
-            "No supported screen-capture tool found on Linux (install grim, gnome-screenshot, scrot or ImageMagick import)."
+            f"Screen capture unavailable for {self._linux_session.kind}. Check permissions and {', '.join(tools)}."
             + (f" Tried: {'; '.join(errors)}" if errors else "")
         )
 
@@ -1747,8 +1762,21 @@ class RealRuntime(Runtime):
         return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
     # ------------------------------------------------------- macOS / Linux
-    @staticmethod
-    def _run(cmd: list[str], *, timeout: int = 10) -> subprocess.CompletedProcess:
+    def _check_input(self) -> None:
+        if IS_MAC:
+            if not all(mac_access().values()):
+                raise _DesktopAccessLost("Check Screen Recording and Accessibility permission before continuing.")
+            if mac_size() != self._size:
+                raise _DesktopAccessLost("The main display changed. Observe it again.")
+        else:
+            session = linux_session()
+            if session.kind != "x11" or session != self._linux_session:
+                raise _DesktopAccessLost("Input requires the original X11 display. Check the desktop session.")
+
+    def _run(self, cmd: list[str], *, timeout: int = 10) -> subprocess.CompletedProcess:
+        # Re-check each helper invocation. A move, character or delay may
+        # separate the previous check from the operation that changes state.
+        self._check_input()
         return subprocess.run(cmd, check=True, timeout=timeout, capture_output=True)
 
     @staticmethod
@@ -1770,6 +1798,7 @@ class RealRuntime(Runtime):
     def _execute_mac(self, action: Action, speed: int) -> ActionResult:
         t = action.type
         try:
+            self._check_input()
             if t == "open_app":
                 raw = (action.text or "").strip()
                 if not raw:
@@ -1889,6 +1918,8 @@ class RealRuntime(Runtime):
                 return ActionResult(True, f"Pressed {action.keys}.")
             if t in {"key_down", "key_up"}:
                 return ActionResult(False, f"{t} is unsupported on the macOS backend.", code="unsupported_action")
+        except _DesktopAccessLost as exc:
+            return ActionResult(False, str(exc), cancelled=True, code="permission_denied")
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed ({type(exc).__name__}).", code="input_failed")
         return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
@@ -1915,12 +1946,14 @@ class RealRuntime(Runtime):
     def _execute_linux(self, action: Action, speed: int) -> ActionResult:
         t = action.type
         try:
+            self._check_input()
             if t == "open_app":
                 raw = (action.text or "").strip()
                 if not raw:
                     return ActionResult(False, "Missing app name for open_app.")
                 exe = shutil.which(raw)
                 if exe:
+                    self._check_input()
                     subprocess.Popen([exe], close_fds=True)
                 else:
                     self._run([self._require("xdg-open"), raw])
@@ -2064,6 +2097,8 @@ class RealRuntime(Runtime):
                 else:
                     self._run([xdotool, "key", "--clearmodifiers", combo])
                 return ActionResult(True, f"Pressed {action.keys}.")
+        except _DesktopAccessLost as exc:
+            return ActionResult(False, str(exc), cancelled=True, code="permission_denied")
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed ({type(exc).__name__}).", code="input_failed")
         return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")

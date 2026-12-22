@@ -413,8 +413,8 @@ With control assistance, the [Windows text verifier](../openskydive/backends/win
 | Platform | Available | Gaps and failure handling |
 | --- | --- | --- |
 | Windows | Primary-monitor capture, Win32 input, foreground UIA matching and recheck, opt-in native activation, physical mouse takeover | Validate mixed-DPI setups, additional displays, elevated windows and real application behavior. |
-| macOS | Capture and external input tools | Verify AX permission, controls, state, focus, and takeover. Provide guidance when permission is missing. |
-| Linux | X11 tool path and some capture tools | Test X11 and Wayland independently. Handle AT-SPI, portal permissions, and session revocation separately. Capture permission does not grant input permission. |
+| macOS | Passive screen, AX and event preflights, main display capture, external input tools | Verify actual app controls, focus and takeover on target devices. Native app grants and helper permissions can differ. |
+| Linux | Session-bound X11 input, compositor-specific read-only capture on Wayland | Treat mixed Wayland/X11 sessions as read-only. Keep AT-SPI and any future portal grant separate from capture. |
 
 Report the macOS runner architecture alongside CI results. [D112](DECISIONS.md#d112--2026-12-22--keep-macos-checks-available-during-arm64-capacity-limits)
 separates branch validation on Intel from staged checks on Arm64. Neither
@@ -425,6 +425,14 @@ separates the permissions for observing and acting on a desktop. The
 macOS adapter sends one native double- or triple-click command. Unsupported
 middle clicks fail before moving the pointer. The macOS and Linux adapters
 exclude utility arguments from failure feedback.
+
+The runtime does not capture pixels to initialize display geometry.
+On macOS the current main display bounds and passive OS checks gate
+capture and external helpers. Each macOS helper needs the screen,
+accessibility and post-event checks to pass. On Linux the runtime pins
+the local session type and display binding. A changed session invalidates
+subsequent helpers. A helper already running may complete. Reject input
+when permission is absent or unknown. Do not redirect it to XWayland.
 
 ## 6. Target state machine and success criteria
 

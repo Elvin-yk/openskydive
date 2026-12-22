@@ -366,6 +366,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print(f"  screen capture         : {real.get('capture')}")
         print(f"  input injection        : {real.get('input')}")
         print(f"  overlay                : {real.get('overlay')}")
+        if real.get("session"):
+            print(f"  display session        : {real['session']}")
+        for name, granted in real.get("permissions", {}).items():
+            state = "unknown" if granted is None else "granted" if granted else "denied"
+            print(f"  {name:<23}: {state}")
         for note in real.get("notes", []):
             print(f"  note                   : {note}")
     print("\nModel provider:")

@@ -1641,6 +1641,10 @@ class AgentEngine:
         bounds = self._foreground_bounds() if use_flash and not session.pending_control_retry else None
         start = time.perf_counter()
         frame = await self._capture_observation()
+        if self.runtime.mode == "real" and window_id is None and frame.size == self.runtime.size:
+            # On non-Windows hosts the first requested capture establishes
+            # geometry without probing the screen during client startup.
+            size = frame.size
         if self.settings_in_front() or (live and self._suspend_capture()):
             return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)

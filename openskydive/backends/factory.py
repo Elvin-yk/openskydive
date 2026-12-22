@@ -8,6 +8,7 @@ import shutil
 import sys
 
 from .base import Runtime
+from .permissions import linux_session, mac_access
 from .virtual import VirtualRuntime
 
 
@@ -41,18 +42,26 @@ def runtime_capabilities(mode: str = "real") -> dict:
         if not importlib.util.find_spec("mss"):
             details["notes"].append("Optional: `pip install mss` for lower-latency screen capture on Windows.")
     elif plat == "darwin":
-        has_cliclick = bool(shutil.which("cliclick"))
-        details["capture"] = "screencapture CLI" if shutil.which("screencapture") else None
-        details["input"] = "cliclick + osascript" if has_cliclick else None
-        details["available"] = bool(details["capture"])
-        details["notes"].append("Grant Screen Recording and Accessibility to the terminal/Python app.")
-        if not has_cliclick:
+        rights = details["permissions"] = mac_access()
+        capture = rights["screen"] and shutil.which("screencapture")
+        tools = shutil.which("cliclick") and shutil.which("osascript")
+        details["capture"] = "screencapture CLI" if capture else None
+        details["input"] = "cliclick + osascript" if tools and all(rights.values()) else None
+        details["available"] = bool(details["capture"] and details["input"])
+        if not all(rights.values()):
+            details["notes"].append("Check Screen Recording and Accessibility for the launching app. "
+                                    "A missing or unknown grant prevents control.")
+        if not tools:
             details["notes"].append("Install cliclick (`brew install cliclick`) for pointer/keyboard control.")
     else:
-        has_xdotool = bool(shutil.which("xdotool"))
-        details["capture"] = next((c for c in ("grim", "gnome-screenshot", "scrot", "import") if shutil.which(c)), None)
-        details["input"] = "xdotool" if has_xdotool else None
-        details["available"] = bool(has_xdotool and details["capture"])
-        details["notes"].append("X11 session required; install xdotool plus grim/scrot. Wayland input injection is limited.")
+        session = linux_session()
+        details["session"] = session.kind
+        details["capture"] = next((c for c in session.capture_tools if shutil.which(c)), None)
+        details["input"] = "xdotool" if session.kind == "x11" and shutil.which("xdotool") else None
+        details["available"] = bool(details["input"] and details["capture"])
+        if session.kind == "wayland":
+            details["notes"].append("Wayland input is disabled. Capture depends on compositor permission.")
+        elif not details["available"]:
+            details["notes"].append("Use an X11 session with xdotool and scrot, or run the virtual demo.")
     info["real_desktop"] = details
     return info

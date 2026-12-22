@@ -12,6 +12,7 @@ from openskydive.backends import real
 @pytest.fixture
 def rt():
     runtime = real.RealRuntime.__new__(real.RealRuntime)
+    runtime._check_input = Mock()
     runtime._require = lambda name: name
     runtime._run = Mock()
     return runtime

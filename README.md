@@ -16,6 +16,12 @@ OpenSkydive is a desktop assistant that can run on a personal GPU or a server sh
 
 **Development preview.** Windows has the most complete desktop support. macOS and Linux still have gaps in input, permissions, and takeover detection. Start with the virtual desktop. **A. Turn-based inference** supports existing vision APIs and a local 4B model behind a gateway. **B. Continuous sessions** are experimental.
 
+Run `python -m openskydive doctor` before enabling real input. On macOS,
+check Screen Recording and Accessibility for the launching application.
+On Linux use an X11 session with xdotool and a compatible capture tool.
+Wayland is read-only even when XWayland provides a display. Restart the
+client after switching display sessions. See the [platform checks](docs/ARCHITECTURE.md#5-actions-controls-and-execution).
+
 [Quickstart](QUICKSTART.md) · [Architecture](docs/ARCHITECTURE.md) · [Routes](docs/ROUTES.md) · [Roadmap](docs/ROADMAP.md) · [Release guide](docs/RELEASE.md) · [Development guidelines](AGENTS.md)
 
 ## Choose what to test
