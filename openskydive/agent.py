@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable
 
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
+from .backends.browser import PageChanged
 from .backends.windows_display import DisplayUnavailable
 from .backends.windows_text import SHORT_DOCUMENT_LIMIT, NotepadRange
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
@@ -1331,6 +1332,9 @@ class AgentEngine:
         except asyncio.CancelledError:
             session.status = "stopped"
             self.stop_reason = self.stop_reason or "cancelled"
+        except PageChanged as exc:
+            session.status = "error"
+            await self._emit("error", {"code": "control_changed", "cause": "navigation_changed", "message": str(exc)})
         except DisplayUnavailable as exc:
             session.status = "error"
             await self._emit("error", {"code": "display_unavailable", "message": str(exc)})
@@ -1719,7 +1723,7 @@ class AgentEngine:
         start = time.perf_counter()
         frame = await self._capture_observation()
         if layout is not None and (size != frame.size or not self._same_display(layout)):
-            raise DisplayUnavailable()
+            raise self._observation_error()
         if self.runtime.mode == "real" and window_id is None and frame.size == self.runtime.size:
             # On non-Windows hosts the first requested capture establishes
             # geometry without probing the screen during client startup.
@@ -1794,7 +1798,7 @@ class AgentEngine:
     async def _run_turn(self, session: SessionInfo, turn: Turn, link: GatewayTurns | None) -> str:
         ctx = turn.context
         if not self._same_display(turn.display_layout):
-            raise DisplayUnavailable()
+            raise self._observation_error()
         if ctx.flash and (not self._view_current(ctx) or self.settings_in_front()):
             await self._emit("reobserve", {"reason": "window_geometry_changed"})
             return "stale_observation"
@@ -2998,6 +3002,8 @@ class AgentEngine:
             return "error"
 
         async def changed_display() -> str:
+            if self.runtime.mode == "browser":
+                return await refuse("control_changed", str(PageChanged()), cause="navigation_changed")
             return await refuse("control_changed", "The display or its scaling changed. Inspect the target again.",
                                 cause="display_changed")
 
@@ -4741,6 +4747,9 @@ class AgentEngine:
             except OSError:
                 pass
         return None
+
+    def _observation_error(self) -> RuntimeError:
+        return PageChanged() if self.runtime.mode == "browser" else DisplayUnavailable()
 
     def _display_layout(self) -> object | None:
         query = getattr(self.runtime, "display_layout", None)

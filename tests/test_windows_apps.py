@@ -117,6 +117,8 @@ async def service(actions, route="direct", *, speech=False):
         action = actions[min(len(calls) - 1, len(actions) - 1)]
         if callable(action):
             action = action(calls[-1])
+            if asyncio.iscoroutine(action):
+                action = await action
         msg = {"content": json.dumps({"action": action})}
         return web.json_response({"choices": [{"index": 0, "message": msg}]})
 
@@ -779,6 +781,40 @@ def test_browser_repaint_after_observation_cannot_receive_the_stale_click(monkey
             assert not row["dispatches"] and not row["passed"]
             assert len(calls) == 2
             assert "trapClicked" not in str(calls)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
+@pytest.mark.parametrize("route", ["direct", "step"])
+def test_browser_same_url_reload_during_inference_cannot_receive_a_stale_click(monkeypatch, route):
+    async def scenario():
+        async with browser_fixture() as browser:
+            identical = []
+            proposals = _form_proposals(CHECK.prompt, None)
+
+            @asynccontextmanager
+            async def existing(case):
+                yield browser
+
+            async def reload_page(request):
+                click = proposals[0](request)
+                page = browser._page
+                previous = await page.screenshot()
+                await page.reload(wait_until="load")
+                identical.append((previous == await page.screenshot(), await browser.read()))
+                return click
+
+            monkeypatch.setattr(runner, "fixture", existing)
+            async with service([reload_page, DONE], route) as (settings, calls):
+                row = await run_case(CHECK, settings)
+                assert identical == [(True, FORM)]
+                assert not row["dispatches"] and not row["passed"]
+                assert len(calls) == 1 and row["error_code"] == "control_changed"
+                assert await browser.read() == FORM
+            async with service(proposals, route) as (settings, calls):
+                fresh = await run_case(CHECK, settings)
+                assert fresh["passed"] and fresh["dispatches"] == ["click"], fresh
 
     asyncio.run(scenario())
 

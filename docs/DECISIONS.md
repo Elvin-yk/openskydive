@@ -1686,6 +1686,14 @@ and the matching dataset together.
 - A split drag or implicit modified click now requires a fresh request with a supported gesture. Use a single `drag` or an explicit key chord. Silently releasing before the second action could type an unrelated key. Guessing intent from a hidden combination would change the action the user reviewed.
 - No wire, permission, destination or settings migration. Test stale holds, partial releases, review boundaries and cleanup with virtual, browser and native fixtures. Roll back the check only with multi-action holds disabled.
 
+## D143 — 2026-12-23 — Pin isolated browser observations across navigation
+
+**Accepted.** At `fe047f2` a loopback form reloaded at the same URL during inference. Its before and after screenshots were identical. Both A Direct and Step delivered the old click into the new document. [D137](#d137--2026-12-23--check-the-isolated-page-between-browser-input-calls) bound only events inside an action.
+
+- Bind the viewport and main-frame navigation generation to the existing local observation token. Recheck before dispatch and between events. Invalidate decoded and streamed frames on navigation. Discard a snapshot that spans a navigation and require a fresh still before accepting stream frames for the new document. A late response must end the old request even when the pixels match.
+- Use browser lifecycle events, without URL history, DOM data, new model input, permissions or stored state. A same-document history change may require a new request. Pixel checks still cover repaint without navigation. A renderer event already dispatched cannot be withdrawn.
+- Verify same-URL reload, crossed snapshots, fresh actions and denied origin changes. Revert only with isolated browser input disabled. No protocol migration.
+
 ## Decision template
 
 ```text

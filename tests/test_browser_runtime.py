@@ -1,6 +1,7 @@
 """Run without a browser, network, OS input or Playwright installed."""
 
 import asyncio
+import base64
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,7 @@ from PIL import Image
 from openskydive import cli
 from openskydive.actions import Action
 from openskydive.backends.base import close_runtime, encode_jpeg
-from openskydive.backends.browser import BrowserRuntime, LatestFrame, browser_key, origin, viewport
+from openskydive.backends.browser import BrowserRuntime, LatestFrame, PageChanged, browser_key, origin, viewport
 from openskydive.config import Settings
 
 
@@ -92,6 +93,45 @@ def test_target_check_refreshes_even_a_recent_frame_and_rechecks_the_origin():
         await close_runtime(rt)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_same_url_navigation_discards_a_crossed_snapshot_and_queued_stream(failed):
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        rt, page, _ = input_page()
+        rt.frames = LatestFrame()
+        rt._session = SimpleNamespace(send=AsyncMock())
+        previous = encode_jpeg(Image.new("RGB", rt.size, "black"))
+        fresh = encode_jpeg(Image.new("RGB", rt.size, "white"))
+        old = rt.frames.put(previous)
+        token = rt.display_layout()
+        assert (await rt.capture()).getpixel((1, 1)) == (0, 0, 0)
+
+        async def reload(**options):
+            rt._navigation(page)
+            if failed:
+                raise RuntimeError("browser error with a private URL")
+            return previous
+
+        page.screenshot = reload
+        with pytest.raises(PageChanged, match="browser page changed"):
+            await rt.capture_target()
+        assert rt.display_layout() != token
+        assert rt.frames.current is rt._decoded is None
+        rt._frame({"sessionId": 7, "data": base64.b64encode(previous)})
+        await asyncio.sleep(0)
+        rt._session.send.assert_awaited_once_with("Page.screencastFrameAck", {"sessionId": 7})
+        assert rt.frames.current is None and rt.stills == rt.stream_frames == 0
+        page.screenshot = AsyncMock(return_value=fresh)
+        assert (await rt.capture()).getpixel((1, 1)) == (255, 255, 255)
+        assert rt.frames.count == old.seq + 1 and rt.stills == 1
+        rt._frame({"sessionId": 8, "data": base64.b64encode(fresh)})
+        assert rt.frames.count == old.seq + 2 and rt.stream_frames == 1
+        await close_runtime(rt)
+
+    asyncio.run(scenario())
 
 
 def test_actions_wait_for_fresh_pixels_and_never_control_the_host():

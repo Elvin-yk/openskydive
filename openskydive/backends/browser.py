@@ -111,6 +111,11 @@ class LatestFrame:
         return self.current
 
 
+class PageChanged(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("The browser page changed. Inspect the new page before continuing.")
+
+
 class _PageInterrupted(RuntimeError):
     """A command was withdrawn or its page changed between input events."""
 
@@ -144,6 +149,7 @@ class BrowserRuntime(Runtime):
         self._snapshot_lock = asyncio.Lock()
         self._input_lock = asyncio.Lock()
         self._navigation_id = 0
+        self._needs_still = False
         self._decoded: tuple[int, Image.Image] | None = None
         self.stream_frames = self.stills = 0
         self.browser_name = ""
@@ -153,6 +159,10 @@ class BrowserRuntime(Runtime):
     @property
     def size(self) -> tuple[int, int]:
         return self._size
+
+    def display_layout(self) -> tuple[tuple[int, int], int]:
+        """Local observation binding. A reload can preserve the URL and every pixel."""
+        return self.size, self._navigation_id
 
     async def start(self) -> BrowserRuntime:
         if self._page is not None or self._departed:
@@ -214,6 +224,11 @@ class BrowserRuntime(Runtime):
     def _navigation(self, frame: Any) -> None:
         if self._page is not None and frame == self._page.main_frame:
             self._navigation_id += 1
+            # Keep reader sequence numbers monotonic. A queued screencast event
+            # can still belong to the previous document.
+            self.frames.current = None
+            self._decoded = None
+            self._needs_still = True
             try:
                 if origin(frame.url) == self._origin:
                     return
@@ -239,7 +254,7 @@ class BrowserRuntime(Runtime):
         task = asyncio.create_task(self._ack(event["sessionId"]))
         self._acks.add(task)
         task.add_done_callback(self._acks.discard)
-        if not self._departed:
+        if not self._departed and not self._needs_still:
             self.stream_frames += 1
             self.frames.put(base64.b64decode(event["data"]))
 
@@ -252,8 +267,18 @@ class BrowserRuntime(Runtime):
             self._check()
             if self.frames.current and self.frames.count > after:
                 return self.frames.current
-            data = await self._page.screenshot(type="jpeg", quality=90, timeout=5000)
+            page = self._page
+            navigation = self._navigation_id
+            try:
+                data = await page.screenshot(type="jpeg", quality=90, timeout=5000)
+            except Exception:
+                if page is not self._page or navigation != self._navigation_id:
+                    raise PageChanged() from None
+                raise
             self._check()
+            if page is not self._page or navigation != self._navigation_id:
+                raise PageChanged()
+            self._needs_still = False
             self.stills += 1
             if self.frames.current and self.frames.count > after:
                 return self.frames.current
@@ -577,6 +602,7 @@ class BrowserRuntime(Runtime):
                 await self._driver.stop()
             self._driver = None
         self._page = None
+        self._navigation_id += 1
         self._held_mouse.clear()
         self._held_keys.clear()
         self._decoded = None
