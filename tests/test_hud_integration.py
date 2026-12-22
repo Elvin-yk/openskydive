@@ -428,6 +428,19 @@ def test_missing_assisted_control_offers_the_original_transcript_only_before_inp
     asyncio.run(scenario())
 
 
+def _review_trace(test):
+    """Report only controller state and guard outcomes in the private child."""
+    session = test.engine.session
+    keys = ("code", "cause", "category", "status", "ok", "planner", "step", "approved", "superseded")
+    events = test.engine.store.get_events(session.id)
+    return {
+        "session": session.status, "stop": test.engine.stop_reason, "entry": session.text_verification,
+        "selection": session.control_verification, "lost_focus": test.engine.runtime.lost_focus,
+        "uia": test.engine.runtime.controls.status, "denial": test.engine.runtime.denial_reason,
+        "events": [(e["type"], {k: e["data"][k] for k in keys if k in e["data"]}) for e in events],
+    }
+
+
 async def _private_review(desktop, transport, edit):
     from benchmarks.windows_apps.extended import EXTENDED
 
@@ -446,7 +459,7 @@ async def _private_review(desktop, transport, edit):
             assert await surface.read() == case.initial
             await test.approve.click()
             await test.page.wait_for_function("rig.events.includes('session_end')")
-            assert test.engine.session.text_verification == "matched"
+            assert test.engine.session.text_verification == "matched", _review_trace(test)
             assert await test.page.evaluate("rig.sent") == ["task", "confirm"]
             assert await test.page.evaluate("rig.actions") == ["type"]
         else:
@@ -462,10 +475,10 @@ async def _private_review(desktop, transport, edit):
             assert await test.page.evaluate("rig.sent") == ["task"]
             await test.draft.press("Enter")
             await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length === 2")
-            assert test.engine.session.control_verification == "matched"
+            assert test.engine.session.control_verification == "matched", _review_trace(test)
             assert await test.page.evaluate("rig.sent") == ["task", "task"]
             assert await test.page.evaluate("rig.actions") == ["click"]
-        assert test.engine.session.status == "done" and test.engine.session.source == "voice"
+        assert test.engine.session.status == "done" and test.engine.session.source == "voice", _review_trace(test)
         assert not test.model.tasks and test.engine.session.planner == "l0"
         assert await surface.read() == case.expected
 
@@ -503,10 +516,10 @@ async def _retire_private_review(desktop, reason):
             await test.decline.click()
         await test.page.wait_for_function("rig.events.includes('session_end')")
         await test.review.wait_for(state="hidden")
-        assert test.engine.session.status == "stopped"
+        assert test.engine.session.status == "stopped", _review_trace(test)
         assert test.engine.stop_reason == {
             "speech": "speech_onset", "selection": "dictation_target", "reject": "dictation_declined",
-        }[reason]
+        }[reason], _review_trace(test)
         assert not test.engine.resolve_confirmation(True, pending, voice_text="late")
         assert not test.model.tasks and not await test.page.evaluate("rig.actions.length")
         assert await surface.read() == case.initial
