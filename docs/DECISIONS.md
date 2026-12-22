@@ -1871,6 +1871,40 @@ or the draft-only preflight in [D155](#d155--2026-12-23--measure-file-transcript
 Omit `--hud` for the existing controller-only run. Omit `--isolated` and use
 `--check-speech` to forbid submission.
 
+## D160 — 2026-12-23 — Verify named controls on an isolated browser by explicit opt-in
+
+**Evidence.** A keyboard trial at `6552bf7` correctly entered a value
+containing two spaces. The model abstained on the next view. The fixture
+verifier could read the value, but its reference state is not available
+to the client. An image cannot reliably distinguish spacing, a duplicate
+control or a text field that silently lost focus.
+
+**Decision.** Add per-launch `--browser-form-checks` for A on the isolated
+`--browser` target. Allow the same explicit option in isolated form trials.
+Keep the existing pixel check, task scope, approval and stop policy. For
+an exact named checkbox or plain text entry, inspect only the current
+top document in an isolated script world. Require one visible labelled
+input and a stable document and control identity. A requested click must
+land on that control or its simple label. Recheck at dispatch. Only an
+empty, focused plain text input can receive the single exact insertion.
+Read the resulting checked state or exact text locally before declaring
+success. Stop on missing evidence, disagreement or changed focus. Never
+use page data as a proposal, permission, replacement text or training
+label. No reference task answer enters these checks.
+
+**Trade-offs and alternatives.** Unsupported layouts, nested frames,
+custom controls and populated fields may need a handoff. This adds local
+access to the associated label, geometry, focus and field state. A DOM
+match does not establish submission or a business outcome. Reusing the
+benchmark reader would contaminate the evaluation. Relaxing completion
+criteria or sending field contents to a model would weaken user control.
+
+**Migration and rollback.** No default, persistent setting, action schema
+or provider changes. Reject combinations with vision-only or continuous
+operation. Omit the option to restore screenshot-only browser handling.
+Measure the two paths separately using the same prompts and a separate
+terminal-state reader.
+
 ## Decision template
 
 ```text

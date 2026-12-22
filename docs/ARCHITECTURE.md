@@ -740,6 +740,13 @@ verification. The native evaluator uses its own UIA worker so that sampling
 cannot occupy the controller's single outstanding query slot. The separate
 [local controls arm](DECISIONS.md#d089--2026-12-22--measure-local-windows-controls-as-a-separate-arm)
 allows existing client-side checks while retaining the same terminal checks.
+The [isolated browser reader](../openskydive/backends/browser_forms.py)
+checks a single visible checkbox or plain text input in a separate script
+world. It requires a unique associated label and keeps an opaque control
+identity for the current document. Only the local check compares the
+requested value, after dispatch. It returns no text, labels or coordinates
+from the page. This is separate from the form fixture's full state reader
+([D160](DECISIONS.md#d160--2026-12-23--verify-named-controls-on-an-isolated-browser-by-explicit-opt-in)).
 The [extended suite](DECISIONS.md#d102--2026-12-22--keep-the-ten-windows-tasks-fixed-and-add-an-opt-in-fifty-task-suite)
 adds complete inventories and varied form layouts. Fixtures receive the
 layout and initial state only. The verifier compares both text fields,
