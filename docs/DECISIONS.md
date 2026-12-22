@@ -1388,14 +1388,34 @@ extension. No extra network recipient or stored audio.
 - Preserve the wire protocols, compatibility profiles, permitted non-input plans before the attempt and Guide previews. Do not reject a valid first action solely because additional actions follow it. Dropping the tail may cost an extra inference or require a new prompt on older servers. Previously dispatched inputs must never be replayed to recover that tail.
 - No stored configuration migration. Update legacy providers and fixtures to advance on fresh observations. Roll back to Guide or a one-action Step provider if a legacy service cannot resume. Keep the same target, revocation, duplicate and budget checks.
 
-## D106 — 2026-12-22 — Recheck pointer targets before ordinary input
+## D106 — 2026-12-22 — Recover clipped canvas edges and separate review counts
+
+Under D093 the document detector could stop at a dark tree inside the
+painting. The original Krita frames showed continuous artwork beyond the
+estimated edge and a plain gutter at the true boundary. Lowering the
+global color threshold also merged tool panels into the document.
+
+Keep the original component as the anchor. Extend an edge only across
+continuous, sufficiently detailed artwork ending at plain UI, with
+corroboration from the perpendicular edges. Reuse this geometry in
+extraction and audit, comparing pixels at the exported observation size.
+An adjacent panel with the same extent can still fool this heuristic.
+Preserve manual decisions, quality thresholds and pen direction.
+
+Report exclusions of individual actions separately from their dependent
+rows and sequences. Surface competing changes in a sampled interval for
+inspection without inferring additional actions. Re-extract and review
+affected clips before any promotion. To roll back, use the D093 detector
+and the matching dataset together.
+
+## D107 — 2026-12-22 — Recheck pointer targets before ordinary input
 
 **Accepted.** An unattended Direct or Step click could cross a same-window repaint between observation and input. Previously only approved actions, Flash and live sessions compared pixels. Reuse the local target comparison for ordinary pointer actions on real desktops and isolated browser pages. The browser must obtain an observation newer than its current screencast cache. Include the destination of a drag. Keep screen protection, permission and foreground checks in force.
 
 - Do not send or record the extra frame. A missing or conflicting observation retires the proposal. Reusing the old frame or treating user approval as a guarantee of identity would leave the race open. This adds capture latency and may reject animated targets. A matching patch does not prove a task succeeded.
 - No protocol, permission or preference migration. Guide remains the fallback for unstable targets. Keep local target checks when switching providers.
 
-## D107 — 2026-12-22 — Stop on uncertain input and stalled pointer progress
+## D108 — 2026-12-22 — Stop on uncertain input and stalled pointer progress
 
 **Accepted.** The generic path could ask for another proposal after an executor exception, while single-entry review, local edits and Flash already stopped on uncertainty. A receipt may be lost after a key, paste, send, delete or pointer event took effect. Stop the task after any failed model input attempt. Keep pre-dispatch rejection distinct from a failed attempt, and preserve takeover and explicit stop handling.
 

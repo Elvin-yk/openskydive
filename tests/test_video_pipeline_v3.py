@@ -157,6 +157,8 @@ def test_audit_dataset_quality_flags_overlay_motion_ui_direction_and_eraser(tmp_
     kept, removals, report = prune_records(rows, flags, cfg)
     assert kept == []
     assert report["removed_records"] == 3
+    assert report["input_singles"] == 3 and report["kept_singles"] == 0
+    assert report["removed_singles_by_layer"] == {"flagged_single": 3}
     assert len(removals) == 3
 
 
@@ -204,7 +206,7 @@ def test_quality_separates_moving_border_outside_and_edge_paint(tmp_path, monkey
     monkeypatch.setattr(quality, "estimate_global_motion", lambda *a, **kw: {"flagged": False})
     for frame in frames[1:]:
         frame[30:-25, 22:35] = 232
-    monkeypatch.setattr(quality, "probe_video", lambda _: {"width": 480, "height": 270})
+    monkeypatch.setattr(quality, "probe_video", lambda _: {"width": 1920, "height": 1080})
     monkeypatch.setattr(quality, "iter_rgb_frames", lambda *a, **kw: (
         (i, i / 5, rgb) for i, rgb in enumerate(frames)
     ))
@@ -217,6 +219,7 @@ def test_quality_separates_moving_border_outside_and_edge_paint(tmp_path, monkey
         ("outside", 0.6, [[441, 35], [465, 100], [470, 200]]),
     ):
         row = _single(sid, sid + ".png", ts=t)
+        row["screen_size"] = [480, 270]  # extraction was downscaled from 1080p
         row["meta"]["pixel"] = {"points": points}
         row["target"]["action"] = {"type": "ink", "tool": "pen", "points": [
             [round(x * 1000 / 479), round(y * 1000 / 269)] for x, y in points

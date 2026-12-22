@@ -566,7 +566,9 @@ def audit_dataset_quality(
             reasons.append("canvas_view_change")
         if ui_any:
             reasons.append("ui_panel_or_toolbar_change")
-        issue = _canvas_path_issue(rec, frames, (probe["width"], probe["height"]), det)
+        # Pixel polylines are in the exported observation's coordinate system.
+        w, h = rec.get("screen_size") or (probe["width"], probe["height"])
+        issue = _canvas_path_issue(rec, frames, (w, h), det)
         if issue:
             reasons.append(issue)
         # 3) eraser heuristic is ambiguous for video-only sources
@@ -817,11 +819,15 @@ def prune_records(
             })
         else:
             kept.append(r)
+    removed_singles = [item for item in removals if item["target_kind"] == "single"]
     report = {
+        "input_singles": len(singles),
+        "kept_singles": len(singles) - len(removed_singles),
+        "removed_singles_by_layer": dict(Counter(item["layer"] for item in removed_singles)),
         "input_records": len(rows),
         "kept_records": len(kept),
         "removed_records": len(removals),
-        "removed_singles": sum(1 for x in removals if x["target_kind"] == "single"),
+        "removed_singles": len(removed_singles),
         "removed_chunks": sum(1 for x in removals if x["target_kind"] == "chunk"),
         "by_layer": dict(Counter(x["layer"] for x in removals)),
         "by_reason": dict(Counter(r.split(":", 1)[0] for x in removals for r in x["reasons"])),
