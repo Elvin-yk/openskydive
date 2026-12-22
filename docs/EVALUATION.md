@@ -779,6 +779,20 @@ still end at the renderer's stop acknowledgement, after the input
 worker has yielded and cleanup has run. They do not measure physical
 Win32 input, microphone latency or recognition accuracy.
 
+At `9d3c709` on Windows, all [160 interruptions during input](../benchmarks/2026-12-23-hud-active.json)
+stopped the old action without extra input or a missed stop. Each of the
+eight combinations of two audio transports, Direct or Step and typing
+or holding keys ran 20 times in headless Edge. Page events show exactly
+one character in 80 trials and two keydowns plus the two releases in
+the other 80. The same synthetic 128 ms of audio was fed without pacing.
+The longest callback-to-ack interval was 44.1 ms. These E0 measurements
+include cleanup and message delivery after the dispatch gate closes.
+
+| Start of interval to stop acknowledgement during input | n | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Detecting callback | 160 | 26.0 | 37.2 |
+| WebSocket send | 160 | 25.9 | 37.1 |
+
 Run the [built HUD checks](../tests/test_hud_integration.py) locally in a
 clean checkout with Python's dev and browser extras, Node, and installed
 Edge on Windows. On other platforms install the Playwright Chromium build.

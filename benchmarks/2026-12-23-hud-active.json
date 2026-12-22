@@ -1,0 +1,356 @@
+{
+  "revision": "9d3c709d4429cecaaa8fbd39b01be056fc9caa46",
+  "dirty": false,
+  "level": "E0",
+  "python": "3.12.10",
+  "os": [
+    "Windows",
+    "10.0.22631"
+  ],
+  "sample_rate": 48000,
+  "block_samples": 2048,
+  "detection_blocks": 3,
+  "runtime": "browser",
+  "physical_microphone": false,
+  "previews": false,
+  "recognizer": "scripted",
+  "model": "scripted",
+  "groups": [
+    {
+      "browser": "159.0.4402.72",
+      "mode": "stream",
+      "transport": "direct",
+      "phase": "typing",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 15.6,
+          "p95": 36.1
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 15.6,
+          "p95": 36.1
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 11.2, "send_to_ack_ms": 11, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 1.8, "send_to_ack_ms": 1.7, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 29, "send_to_ack_ms": 28.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 14.2, "send_to_ack_ms": 14.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 15.6, "send_to_ack_ms": 15.6, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 44.1, "send_to_ack_ms": 44.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 36.1, "send_to_ack_ms": 36.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 17.4, "send_to_ack_ms": 17.3, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 32.9, "send_to_ack_ms": 32.8, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 15.2, "send_to_ack_ms": 15.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 17.9, "send_to_ack_ms": 17.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 24.2, "send_to_ack_ms": 24.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 27.5, "send_to_ack_ms": 27.3, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 14.8, "send_to_ack_ms": 14.8, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 11.3, "send_to_ack_ms": 11.3, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 14.4, "send_to_ack_ms": 14.4, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 16.9, "send_to_ack_ms": 16.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 6.1, "send_to_ack_ms": 6.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 2, "send_to_ack_ms": 1.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 29, "send_to_ack_ms": 29, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "stream",
+      "transport": "direct",
+      "phase": "hold",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 27.6,
+          "p95": 34.9
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 27.4,
+          "p95": 34.9
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 40.8, "send_to_ack_ms": 40.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25, "send_to_ack_ms": 24.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 34.5, "send_to_ack_ms": 34.4, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.3, "send_to_ack_ms": 28.3, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 23.9, "send_to_ack_ms": 23.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 3.7, "send_to_ack_ms": 3.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 33.7, "send_to_ack_ms": 33.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 4.5, "send_to_ack_ms": 4.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 27.6, "send_to_ack_ms": 27.4, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 21.9, "send_to_ack_ms": 21.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 31.4, "send_to_ack_ms": 31.2, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 34.9, "send_to_ack_ms": 34.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 22.4, "send_to_ack_ms": 22.4, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.3, "send_to_ack_ms": 28.3, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 3.9, "send_to_ack_ms": 3.8, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 30.7, "send_to_ack_ms": 30.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 3.9, "send_to_ack_ms": 3.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 32.7, "send_to_ack_ms": 32.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26.5, "send_to_ack_ms": 26.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 30.7, "send_to_ack_ms": 30.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "stream",
+      "transport": "gateway",
+      "phase": "typing",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 33.2,
+          "p95": 40.6
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 33.2,
+          "p95": 40.4
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 40.6, "send_to_ack_ms": 40.4, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 6.8, "send_to_ack_ms": 6.6, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 35.8, "send_to_ack_ms": 35.6, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 41.6, "send_to_ack_ms": 41.6, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 39.8, "send_to_ack_ms": 39.7, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 34.5, "send_to_ack_ms": 34.5, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 9.6, "send_to_ack_ms": 9.6, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 2.3, "send_to_ack_ms": 2.3, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 7.2, "send_to_ack_ms": 7.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 2, "send_to_ack_ms": 2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 37.9, "send_to_ack_ms": 37.8, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 38.2, "send_to_ack_ms": 38.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 33.2, "send_to_ack_ms": 33.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 1.8, "send_to_ack_ms": 1.7, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26, "send_to_ack_ms": 25.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 1.9, "send_to_ack_ms": 1.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 33.3, "send_to_ack_ms": 33.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 36.9, "send_to_ack_ms": 36.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 1.9, "send_to_ack_ms": 1.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 34.8, "send_to_ack_ms": 34.8, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "stream",
+      "transport": "gateway",
+      "phase": "hold",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 25.8,
+          "p95": 33
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 25.8,
+          "p95": 32.9
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 32.7, "send_to_ack_ms": 32.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.8, "send_to_ack_ms": 28.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 24.9, "send_to_ack_ms": 24.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25.5, "send_to_ack_ms": 25.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 4.6, "send_to_ack_ms": 4.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 32.6, "send_to_ack_ms": 32.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 23.9, "send_to_ack_ms": 23.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 5.4, "send_to_ack_ms": 5.4, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 23.7, "send_to_ack_ms": 23.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 33, "send_to_ack_ms": 32.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26.6, "send_to_ack_ms": 26.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 27.2, "send_to_ack_ms": 27.2, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25, "send_to_ack_ms": 25, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25.3, "send_to_ack_ms": 25.3, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 32.4, "send_to_ack_ms": 32.4, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 23.5, "send_to_ack_ms": 23.4, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 31.1, "send_to_ack_ms": 31.1, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 36.5, "send_to_ack_ms": 36.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 27, "send_to_ack_ms": 27, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25.8, "send_to_ack_ms": 25.8, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "whisper",
+      "transport": "direct",
+      "phase": "typing",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 16.5,
+          "p95": 37.2
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 16.4,
+          "p95": 37.1
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 28.4, "send_to_ack_ms": 27.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 30.3, "send_to_ack_ms": 30.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 39.8, "send_to_ack_ms": 39.6, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 9.2, "send_to_ack_ms": 9.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 19.5, "send_to_ack_ms": 19.5, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 17.2, "send_to_ack_ms": 17.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 17.8, "send_to_ack_ms": 17.7, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 16.2, "send_to_ack_ms": 16.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 1.6, "send_to_ack_ms": 1.5, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 37.2, "send_to_ack_ms": 37.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 8.5, "send_to_ack_ms": 8.4, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 33, "send_to_ack_ms": 32.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 14.8, "send_to_ack_ms": 14.7, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 22.4, "send_to_ack_ms": 22.4, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 11.2, "send_to_ack_ms": 11.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 16.5, "send_to_ack_ms": 16.4, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 15.1, "send_to_ack_ms": 15, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 19.1, "send_to_ack_ms": 19.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 15.8, "send_to_ack_ms": 15.7, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 15.4, "send_to_ack_ms": 15.3, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "whisper",
+      "transport": "direct",
+      "phase": "hold",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 26.1,
+          "p95": 36.2
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 26.1,
+          "p95": 35.8
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 36.2, "send_to_ack_ms": 35.8, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 12.1, "send_to_ack_ms": 11.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.1, "send_to_ack_ms": 28, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 27.2, "send_to_ack_ms": 27.1, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 35.3, "send_to_ack_ms": 35.2, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26.6, "send_to_ack_ms": 26.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.9, "send_to_ack_ms": 28.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26.1, "send_to_ack_ms": 26, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26.6, "send_to_ack_ms": 26.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 4.1, "send_to_ack_ms": 4, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25.1, "send_to_ack_ms": 25.1, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 3.8, "send_to_ack_ms": 3.8, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 29.3, "send_to_ack_ms": 29.2, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 35.7, "send_to_ack_ms": 35.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 24.8, "send_to_ack_ms": 24.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26.1, "send_to_ack_ms": 26.1, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 23.9, "send_to_ack_ms": 23.8, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 37, "send_to_ack_ms": 37, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 22.7, "send_to_ack_ms": 22.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25.9, "send_to_ack_ms": 25.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "whisper",
+      "transport": "gateway",
+      "phase": "typing",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 27.7,
+          "p95": 36.4
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 27.5,
+          "p95": 36.3
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 11.5, "send_to_ack_ms": 11.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 36.2, "send_to_ack_ms": 36, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 27.7, "send_to_ack_ms": 27.5, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 27.2, "send_to_ack_ms": 27.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.2, "send_to_ack_ms": 28.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 1.9, "send_to_ack_ms": 1.8, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 29.2, "send_to_ack_ms": 29.1, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 8, "send_to_ack_ms": 8, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 29.3, "send_to_ack_ms": 29.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 6.5, "send_to_ack_ms": 6.5, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 33.3, "send_to_ack_ms": 33.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.8, "send_to_ack_ms": 28.7, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 36.4, "send_to_ack_ms": 36.4, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 1.9, "send_to_ack_ms": 1.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 10, "send_to_ack_ms": 9.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 31, "send_to_ack_ms": 30.9, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 8.7, "send_to_ack_ms": 8.6, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 36.4, "send_to_ack_ms": 36.3, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 2.3, "send_to_ack_ms": 2.3, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 29.3, "send_to_ack_ms": 29.2, "late_proposals": 0, "page_events": ["input:A"], "extra_input": 0, "missed_stop": false}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "whisper",
+      "transport": "gateway",
+      "phase": "hold",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 28.2,
+          "p95": 36.1
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 28.2,
+          "p95": 36.1
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 5.9, "send_to_ack_ms": 5.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 31, "send_to_ack_ms": 30.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 4.7, "send_to_ack_ms": 4.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 35.6, "send_to_ack_ms": 35.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26.4, "send_to_ack_ms": 26.3, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 21.6, "send_to_ack_ms": 21.5, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 36.1, "send_to_ack_ms": 36.1, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25.1, "send_to_ack_ms": 25, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.8, "send_to_ack_ms": 28.8, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 26, "send_to_ack_ms": 25.9, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 34.3, "send_to_ack_ms": 34.2, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 24, "send_to_ack_ms": 24, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25.1, "send_to_ack_ms": 25, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.3, "send_to_ack_ms": 28.2, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 36.9, "send_to_ack_ms": 36.8, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 25.8, "send_to_ack_ms": 25.8, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.2, "send_to_ack_ms": 28.2, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.6, "send_to_ack_ms": 28.6, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 28.7, "send_to_ack_ms": 28.7, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false},
+        {"callback_to_ack_ms": 30.2, "send_to_ack_ms": 30.2, "late_proposals": 0, "page_events": ["down:Control", "down:a", "up:a", "up:Control"], "extra_input": 0, "missed_stop": false}
+      ]
+    }
+  ]
+}

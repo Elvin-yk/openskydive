@@ -49,8 +49,10 @@ enabling any planner.
 
 The [Windows interruption replay](EVALUATION.md#windows-speech-handoff-checks)
 measures the interval from the detecting callback through the controller
-stop acknowledgement. All 120 synthetic interruptions stopped the old task,
-including 80 late model proposals. Keep physical audio latency separate.
+stop acknowledgement. All 120 synthetic interruptions before dispatch
+stopped the old task, including 80 late model proposals. A further 160
+interruptions during browser input left no extra characters or held
+keys (p95 37.2 ms including cleanup). Keep physical audio latency separate.
 
 [Holo 4B on local vLLM](VLLM.md) now supports Step and Continuous with independent ASR. Measure the delay on changed frames separately from static-image prefix hits. Check ambiguous short transcripts before enabling hands-free dispatch. Multi-user capacity and a rolling cross-frame cache remain open.
 
