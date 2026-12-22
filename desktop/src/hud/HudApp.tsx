@@ -109,6 +109,7 @@ export function HudApp() {
   const voiceDraft = useRef(false);
   const draftQuestion = useRef<SpeechOrigin | null>(null);
   const [retrySpeech, setRetrySpeech] = useState("");
+  const selectionReview = useRef<string | null>(null);
   const speech = useRef(new SpeechCapture());
   const pendingTypedTask = useRef("");
   const rejectRef = useRef<HTMLButtonElement | null>(null);
@@ -786,6 +787,7 @@ export function HudApp() {
           setConnected(ok);
           if (!ok) {
             pendingTypedTask.current = "";
+            selectionReview.current = null;
             setRetrySpeech("");
             invalidateCapture();
             statusRef.current = null;
@@ -846,6 +848,7 @@ export function HudApp() {
         onStatusPatch: (patch) => {
           if (statusRef.current) statusRef.current = { ...statusRef.current, ...patch };
           if (patch.state === "running" && patch.task) {
+            selectionReview.current = null;
             setRetrySpeech("");
             setLatestNotice(null);
             setDispatchError("");
@@ -859,6 +862,9 @@ export function HudApp() {
           setConfirmReq(req);
           setReviewText(req?.category === "voice_text" ? req.voice_text ?? "" : "");
           if (req) {
+            const current = statusRef.current;
+            selectionReview.current = req.category === "voice_selection" && current?.revision === 0
+              ? current.session_id : null;
             setLatestNotice(null);
             setDispatchError("");
             setToastText("");
@@ -882,6 +888,15 @@ export function HudApp() {
             setShowHistory(false);
             setExpanded(true);
           } else if (item.kind === "done" || item.kind === "safety") {
+            const current = statusRef.current;
+            if (item.code === "action_declined" && selectionReview.current &&
+                selectionReview.current === current?.session_id && current.revision === 0 && current.task) {
+              selectionReview.current = null;
+              setRetrySpeech(current.task);
+              setShowHistory(false);
+              setExpanded(true);
+              return;
+            }
             showBriefToast(item.text.slice(0, 64), 4200);
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);
@@ -1273,6 +1288,7 @@ export function HudApp() {
             <div className={reviewing ? "confirm-box review" : "confirm-box"}>
               <div className="confirm-head">{reviewing ? "核对听写正文" : ["unverified_target", "visual_disagreement"].includes(confirmReq.category)
                 ? "请核对点击位置" : confirmReq.category === "notepad_edit" ? "确认记事本局部编辑"
+                  : confirmReq.category === "voice_selection" ? "核对要选中的项目"
                   : confirmReq.category === "voice_enter" ? "确认回车位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
               <div className="confirm-desc">{reviewing && confirmReq.operation !== "field"
                 ? confirmReq.operation === "replace" ? "替换当前记事本的全部内容"
@@ -1353,7 +1369,8 @@ export function HudApp() {
           {!showHistory && !reviewing && latestNotice && !dispatchError && (
             <div className={`notice-line ${latestNotice.ok === false ? "error" : latestNotice.kind}`}>
               <span className="notice-text">{latestNotice.text}</span>
-              {retrySpeech && !input && !status?.active && latestNotice.kind === "error" && (
+              {retrySpeech && !input && !status?.active &&
+                  (latestNotice.kind === "error" || latestNotice.code === "action_declined") && (
                 <button type="button" className="retry-speech" onClick={() => {
                   if (inputRef.current?.value || statusRef.current?.active) return;
                   voiceDraft.current = true;

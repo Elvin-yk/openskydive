@@ -99,6 +99,40 @@ def test_hud_refusal_ends_at_the_rejected_step(transport):
     asyncio.run(scenario())
 
 
+def test_rejected_selection_offers_only_the_spoken_task_for_manual_correction(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from controller_fixture import assisted
+
+    async def scenario():
+        async with hud() as test:
+            engine = test.engine
+            rt = engine.runtime
+            engine.settings.vision_only = True
+            engine.settings.policy = "permissive"
+            controls = assisted(engine, rt)
+            rt.execute = AsyncMock()
+
+            async def respond(ctx):
+                yield json.dumps({"actions": [{"type": "click", "x": 90, "y": 105, "label": "misleading"}]})
+
+            monkeypatch.setattr(test.model, "stream_raw", respond)
+            transcript = "Select North  Wind.txt without opening it."
+            task = asyncio.create_task(engine.run_task(transcript, source="voice"))
+            await test.page.get_by_text("核对要选中的项目", exact=True).wait_for(timeout=4000)
+            description = await test.page.locator(".confirm-desc").inner_text()
+            assert "North  Wind.txt" in description and "misleading" not in description
+            await test.decline.click()
+            assert (await asyncio.wait_for(task, 4))["status"] == "stopped"
+            await test.page.get_by_role("button", name="修改原话", exact=False).click(timeout=4000)
+            assert await test.draft.input_value() == transcript
+            assert await test.page.evaluate("rig.sent") == ["confirm"]
+            controls.observe.assert_not_awaited()
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 def test_failed_clip_with_actionable_body_cannot_submit_or_fill_a_draft(transport):
     async def scenario():

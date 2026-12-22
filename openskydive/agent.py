@@ -79,7 +79,7 @@ _MEMORY_RE = re.compile(r"^(?:remember(?:\s+that)?|请?记住|记一下)\s*[:：
 _LEGACY_AUDIO_TASK = "Listen to the spoken instruction in the audio clip and act on the screenshot."
 _BOUND_APPROVAL = frozenset(CATEGORY_PATTERNS) | {
     "sensitive_app", "native_speech", "protected_document", "voice_replace", "voice_field", "voice_enter",
-    "notepad_edit",
+    "notepad_edit", "voice_selection",
 }
 
 
@@ -135,6 +135,7 @@ class SessionInfo:
     consulted: bool = False
     text_verification: str = "unknown"
     control_verification: str = "unknown"
+    spoken_selection: bool = False
     flash_turns: list[dict[str, Any]] = field(default_factory=list, repr=False)
     input_tokens: int = 0
     output_tokens: int = 0
@@ -738,6 +739,7 @@ class AgentEngine:
         self.session.search_retry_window = None
         self.session.search_refresh_until = 0.0
         self.session.scope = scope
+        self.session.spoken_selection = source == "voice" and scope.selection_only
         self.session.directions = (
             Directions.from_text(text)
             if not naming and not scope.read_only and not scope.review_only
@@ -3630,6 +3632,12 @@ class AgentEngine:
                               "The locator suggested a distant point. Check the original target before clicking.")
         if pending_control and pending_control.reconfirm and verdict.decision == "allow":
             verdict = Verdict("confirm", "replaced_target", "The target changed. Check the new proposal separately.")
+        if (goal and goal.pattern == "SelectionItem" and action.type == "click" and self.runtime.mode == "real"
+                and (session.source == "voice" or session.spoken_selection) and required_control is None
+                and verdict.decision != "block"):
+            warning = "无法核对目标名称。请检查转写和点击位置，名称或位置有误请拒绝。"
+            prior = verdict.reason if verdict.decision == "confirm" else ""
+            verdict = Verdict("confirm", "voice_selection", " ".join(filter(None, (warning, prior))))
         if new_document_guard is not None and verdict.decision != "block":
             verdict = Verdict("confirm", "protected_document",
                               "OpenSkydive settings are visible. Press Ctrl+N in the selected editor to "
@@ -4570,6 +4578,10 @@ class AgentEngine:
             "message": plan.message,
             "tiers": trace,
         }
+        if verdict.category == "voice_selection" and session.scope.control_goal:
+            # The user's name and actual coordinates, never a model-supplied label.
+            name = json.dumps(session.scope.control_goal.name, ensure_ascii=False)
+            confirm_payload["describe"] = f"选中 {name} · ({action.x}, {action.y})"
         if verdict.category == "unverified_target" and step_no < self.settings.max_steps:
             confirm_payload["alternatives"] = ["reobserve", "point", "clarify"]
         return await self._wait_for_confirmation(session, confirm_payload)

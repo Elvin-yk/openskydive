@@ -1616,6 +1616,14 @@ and the matching dataset together.
 - Preserve ordinary requests such as finding a phrase, replacing a selection or discussing a document. Keep exact keyboard instructions, explicit quotation and existing approval checks. This intentionally sends unsupported editors to manual correction. There is no data, configuration or protocol migration.
 - Exercise Direct and Step with unavailable, matching and conflicting foregrounds, unsafe continuations and explicit literals. Revert the new recognition patterns independently while keeping voice auto-submit off if coverage regresses.
 
+## D134 — 2026-12-23 — Bind a spoken file selection to a verified point or an explicit review
+
+**Accepted.** Replaying the synthetic 50-case HUD audio through the local decoder left 12 instructions with a single recognized selection. Only one of those names matched the reference after case folding. D109 verifies a unique target with local control evidence. A visual-only single click can still select the wrong row if the model guesses which file was intended.
+
+- For a spoken single-item selection on a real desktop, use existing local verification when it is enabled. Deny missing, conflicting or stale controls as before. If there is no inventory, require explicit review of the transcript's name and the actual click point. A model label, a generic spoken reply, a CLI auto-approval or a stale ID cannot substitute. Keep all blocks, focus checks and pixel revalidation. A dispatch is not a verified outcome.
+- Keep keyboard input, unrelated form operations and virtual test policy unchanged. The cost is an additional review for visual-only spoken selections. Do not silently enable accessibility access, normalize extensions or pick a nearby item. Use explicit text input to avoid speech ambiguity.
+- Test both A routes with a misleading label, allowed and denied reviews, a changed image, takeover and an exact local match. No new setting or destination. Roll back the review UI only together with its route guard and keep uncertain selection on manual handoff.
+
 ## Decision template
 
 ```text

@@ -2757,7 +2757,8 @@ def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkey
         assert self.runtime.mode == "virtual"
         session = SessionInfo("test", task, 0)
         action = Action("key", keys="ctrl+a")
-        categories = ("voice_text", "voice_replace", "voice_field", "protected_document", "unverified_target")
+        categories = ("voice_text", "voice_replace", "voice_field", "voice_selection",
+                      "protected_document", "unverified_target")
         for step, category in enumerate(categories, 1):
             verdict = Verdict("confirm", category, "Check this action.")
             answer = await self._ask_confirmation(session, step, action, verdict, ParsedPlan(action), [])
@@ -2773,7 +2774,7 @@ def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkey
 
 @pytest.mark.parametrize("category", [
     "destructive", "financial", "system", "external", "sensitive_app", "protected_document", "native_speech",
-    "voice_replace", "voice_field",
+    "voice_replace", "voice_field", "voice_selection",
 ])
 def test_sensitive_desktop_confirmation_needs_the_visible_request_id(category):
     async def scenario():

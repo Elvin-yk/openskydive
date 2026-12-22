@@ -322,3 +322,78 @@ def test_vision_only_never_inspects_controls_opens_files_or_repeats_clicks(trans
             controls.read_effect.assert_not_awaited()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("answer", ["approve", "decline", "repaint", "takeover", "keyboard"])
+def test_unverified_spoken_selection_reviews_actual_name_and_point(transport, answer):
+    from PIL import Image
+
+    async def scenario():
+        plan = Script([{**CLICK, "label": "Model says verified"}], [DONE])
+        async with desktop(transport, plan, vision_only=True, policy="permissive") as (engine, rt):
+            controls, _ = prepare(engine, rt, REQUESTS[2], native=True)
+            frame = Image.new("RGB", rt.size, "black")
+            rt.capture = AsyncMock(side_effect=frame.copy)
+            rt.capture_target = AsyncMock(side_effect=frame.copy)
+            reviews, responses = [], []
+
+            async def review(event):
+                if event["type"] != "confirm_request":
+                    return
+                data = event["data"]
+                reviews.append(data)
+                responses.extend([await engine.send_message("好"), engine.resolve_confirmation(True),
+                                  engine.resolve_confirmation(True, "older")])
+                if answer == "repaint":
+                    frame.paste("white", (0, 0, *rt.size))
+                if answer == "takeover":
+                    await engine.stop("takeover")
+                responses.append(engine.resolve_confirmation(answer != "decline", data["request_id"]))
+
+            engine.broadcaster = review
+            source = "text" if answer == "keyboard" else "voice"
+            result = await asyncio.wait_for(engine.run_task(REQUESTS[2][0], source=source), 5)
+            assert len(reviews) == int(answer != "keyboard")
+            if reviews:
+                question = reviews[0]
+                assert question["category"] == "voice_selection"
+                point = question["action"]
+                assert f'({point["x"]}, {point["y"]})' in question["describe"]
+                assert "Copy 02.md" in question["describe"] and "Model says" not in question["describe"]
+                assert responses == [False, False, False, answer != "takeover"]
+                assert not engine.resolve_confirmation(True, question["request_id"])
+            assert rt.execute.await_count == int(answer in {"approve", "keyboard"})
+            if answer in {"decline", "takeover"}:
+                assert result["status"] == "stopped" and len(plan.requests) == 1
+            assert result["control_verification"] == "unknown"
+            controls.observe.assert_not_awaited()
+            controls.verify.assert_not_awaited()
+            controls.activate.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_spoken_selection_in_an_answer_retains_voice_protection(transport):
+    async def scenario():
+        plan = Script([{"type": "ask", "text": "Which file?"}], [CLICK], [DONE])
+        async with desktop(transport, plan, vision_only=True, policy="permissive") as (engine, rt):
+            controls, _ = prepare(engine, rt, REQUESTS[2])
+            observed = []
+
+            async def reply(event):
+                if event["type"] == "ask":
+                    observed.append(await engine.send_message(REQUESTS[2][0], source="voice"))
+                if event["type"] == "confirm_request":
+                    observed.append(event["data"]["category"])
+                    engine.resolve_confirmation(False, event["data"]["request_id"])
+
+            engine.broadcaster = reply
+            result = await asyncio.wait_for(engine.run_task("Help with files"), 5)
+            assert observed == [True, "voice_selection"]
+            assert result["status"] == "stopped" and len(plan.requests) == 2
+            rt.execute.assert_not_awaited()
+            controls.observe.assert_not_awaited()
+
+    asyncio.run(scenario())

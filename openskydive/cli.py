@@ -309,7 +309,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     # The headless CLI cannot present the editable transcript.
                     approved = False
                 elif args.yes and ev["data"].get("category") not in {
-                    "protected_document", "voice_replace", "voice_field", "voice_enter", "notepad_edit",
+                    "protected_document", "voice_replace", "voice_field", "voice_enter", "notepad_edit", "voice_selection",
                 }:
                     approved = True
                 elif interactive and not args.json:
@@ -756,7 +756,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--demo", action="store_true", help="Use the virtual demo desktop + scripted planner")
     run.add_argument(
         "--yes", action="store_true",
-        help="Auto-approve ordinary confirmations. Deny protected document requests and spoken whole-document replacements.",
+        help="Auto-approve ordinary confirmations. Deny protected edits and unverified spoken input or selection.",
     )
     run.add_argument("--json", action="store_true", help="Print the session result as JSON")
     _add_common_provider_args(run)

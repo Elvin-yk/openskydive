@@ -445,6 +445,7 @@ body,
 .confirm-desc {
   font-size: 12px;
   color: #f8fafc;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
