@@ -711,14 +711,15 @@ def test_gateway_mode_local_monitor_escalates_confirm(tmp_path: Path, monkeypatc
                     await engine.close()
                     runtime.close()
                     store.close()
-                assert res["status"] == "done"
+                assert res["status"] == "stopped" and engine.stop_reason == "safety_blocked"
+                assert step_idx == 1
                 assert monitor_payloads, "local monitor was not called in gateway mode"
                 safety_events = [e for e in res["events"] if e["type"] == "safety"]
                 assert safety_events
                 first = safety_events[0]["data"]
                 assert first["decision"] == "block"
                 assert len(first["tiers"]) == 2 and first["tiers"][1]["decision"] == "block"
-                # Click never executed; only done action completed.
+                assert not any(e["type"] in {"done", "model_completion"} for e in res["events"])
                 assert not any(
                     e["type"] == "action"
                     and e["data"].get("ok") is True

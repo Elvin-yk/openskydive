@@ -264,13 +264,13 @@ def test_action_chunk_cannot_bypass_safety(tmp_path):
     provider = BlockedChunkProvider()
     engine, rt, store, events, control = make_engine(tmp_path, provider=provider)
     result = asyncio.run(engine.run_task("chunk safety"))
-    assert result["status"] == "done"
-    assert provider.calls == 2
+    assert result["status"] == "stopped" and engine.stop_reason == "safety_blocked"
+    assert provider.calls == 1
     blocked = [e for e in events if e["type"] == "action" and e["data"].get("blocked")]
     assert len(blocked) == 1
     assert blocked[0]["data"]["action"]["type"] == "type"
     assert not any(e["type"] == "confirm_request" for e in events)
-    assert any(e["type"] == "done" and e["data"]["text"] == "safe finish" for e in events)
+    assert not any(e["type"] in {"done", "model_completion"} for e in events)
 
 
 class MalformedActionProvider(Provider):
