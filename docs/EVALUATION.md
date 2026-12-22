@@ -412,6 +412,31 @@ seven common successes, keyboard P50 / P95 were 516 / 672 ms. These small
 samples do not establish a speed improvement. The double-space keyboard
 entry matched the form but still lacked a resolved completion.
 
+### Fifty-instruction speech preflight
+
+The [offline preflight at de2b845](../benchmarks/2026-12-22-speech50.json)
+replayed the 50 instructions at real time through the local recognizer.
+Huihui and Zira supplied the Mandarin and English synthetic recordings.
+The browser audio hashes match the paired trials. No model proposed a
+desktop action. This measures transcription and how the client would
+route a transcript. It cannot establish real application success.
+
+| Source of instructions | Single final | Exact transcript | Only punctuation, spacing or case differed | Other differences | Exact dictated value |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Notepad | 18/18 | 0 | 9 | 9 | 1/18 |
+| Explorer | 15/15 | 1 | 3 | 11 | — |
+| Browser | 15/17 | 0 | 11 | 4 | 0/7 |
+
+Two ambiguous form instructions produced no accepted final. The 48
+single finals took 262 / 450 ms P50 / P95 from the last replayed packet
+to the flushed transcript. The dictation parser marked 19 for review,
+five as ambiguous and 24 as ordinary. One replacement lost its intended
+editor name and was classified as ordinary here. The foreground mismatch
+guard on an actual Notepad window is separate from this preflight.
+Even a formatting difference can change a filename or a dictated number.
+Preserve exact matching in evaluation and keep review distinct from
+application permission and verification.
+
 ### Windows speech handoff checks
 
 Run the [built HUD checks](../tests/test_hud_integration.py) locally in a

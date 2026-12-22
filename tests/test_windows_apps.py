@@ -735,6 +735,25 @@ def test_form_recheck_uses_identical_inputs_and_settings():
     assert inputs("") == inputs("-recheck")
 
 
+def test_redacted_speech_preflight_recomputes_and_matches_browser_audio():
+    root = Path(__file__).parents[1] / "benchmarks"
+    speech = json.loads((root / "2026-12-22-speech50.json").read_text(encoding="utf-8"))
+    forms = json.loads((root / "2026-12-22-forms-recheck.json").read_text(encoding="utf-8"))
+    rows = speech["trials"]
+    frozen = json.dumps([asdict(c) for c in EXTENDED], sort_keys=True).encode()
+    assert hashlib.sha256(frozen).hexdigest() == speech["cases_sha256"]
+    assert speech["mode"] == "check-speech" and speech["dirty"] is False
+    assert [r["case"] for r in rows] == [case.id for case in EXTENDED]
+    assert speech["summary"] == speech_audit.summarize_speech(rows)
+    assert all(set(row) <= {
+        "app", "case", "pcm_sha256", "replay_ms", "recognition_ms", "agreement",
+        "failure", "finals", "dictation", "literal_exact",
+    } for row in rows)
+    assert {r["case"]: r["pcm_sha256"] for r in rows if r["app"] == "browser"} == {
+        r["case"]: r["pcm_sha256"] for r in forms["trials"] if r["input"] == "asr"
+    }
+
+
 def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():
     _, baseline, _ = cli.options(["--all"])
     assert tuple(baseline) == CASES == tuple(cli.options([])[1])
