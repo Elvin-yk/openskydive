@@ -625,6 +625,24 @@ Even a formatting difference can change a filename or a dictated number.
 Preserve exact matching in evaluation and keep review distinct from
 application permission and verification.
 
+The [built HUD replay at c29b00e](../benchmarks/2026-12-23-hud-speech50.json)
+used the same 50 PCM hashes and the local CPU recognizer. Run the command
+above with `--check-speech --hud` after building the renderer. The harness
+repeats each sample three times for 48 kHz input and pads the final
+2,048-sample block with zeros. It feeds the renderer at callback cadence
+and stops capture after the last block. The audio arriving after downsampling
+matched all 50 sources with the allowed final padding. Three ambiguous
+form requests were withheld. Each of the 47 other trials produced one
+matching editable draft. Time from the last callback to the final was
+307 / 532 ms P50 / P95 (n = 47). This excludes the physical microphone.
+
+Of those 47 drafts, one matched the instruction exactly, 22 differed only
+in formatting and 24 had other differences. The parser flagged 18 for
+review, six as ambiguous and 23 as ordinary. Only 1/25 requested literals
+matched exactly. Matching a draft to its transcript checks delivery, not
+recognition accuracy. Auto-submit was off. No desktop agent ran. The two
+preflights used different audio packet boundaries and final padding.
+
 ### Windows speech handoff checks
 
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff

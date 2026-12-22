@@ -785,6 +785,32 @@ def test_redacted_speech_preflight_recomputes_and_matches_browser_audio():
     }
 
 
+def test_redacted_hud_preflight_replays_same_audio_and_recomputes_drafts():
+    root = Path(__file__).parents[1] / "benchmarks"
+    speech = json.loads((root / "2026-12-22-speech50.json").read_text(encoding="utf-8"))
+    hud = json.loads((root / "2026-12-23-hud-speech50.json").read_text(encoding="utf-8"))
+    assert hud["mode"] == "check-hud-speech" and hud["dirty"] is False
+    assert hud["physical_microphone"] is False
+    assert (hud["sample_rate"], hud["block_samples"]) == (48000, 2048)
+    assert hud["cases_sha256"] == speech["cases_sha256"]
+    rows = hud["trials"]
+    assert len(rows) == hud["planned"] == len(EXTENDED)
+    for row, original in zip(rows, speech["trials"], strict=True):
+        assert set(row) == {
+            "app", "case", "pcm_sha256", "browser", "replay_ms", "final_offset_ms",
+            "agreement", "failure", "finals", "dictation", "literal_exact", "flushed",
+            "pcm_matches", "draft_matches",
+        }
+        assert all(row[key] == original[key] for key in ("case", "app", "pcm_sha256"))
+        assert row["pcm_matches"] is True
+        if row["failure"]:
+            assert row["failure"] == "ambiguous_form"
+            assert row["finals"] == 0 and not row["draft_matches"]
+        else:
+            assert row["finals"] == 1 and row["flushed"] and row["draft_matches"]
+    assert hud["summary"] == speech_audit.summarize_speech(rows)
+
+
 def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():
     _, baseline, _ = cli.options(["--all"])
     assert tuple(baseline) == CASES == tuple(cli.options([])[1])
