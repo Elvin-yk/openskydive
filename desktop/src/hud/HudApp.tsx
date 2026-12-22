@@ -403,7 +403,11 @@ export function HudApp() {
         if (sequence !== speech.current.sequence || (!origin &&
             target !== (statusRef.current?.active ? statusRef.current.session_id : null))) return;
         if (!res.ok) {
-          const errMsg = res.error || `语音识别失败 (HTTP ${res.status})`;
+          const reason = res.status === 401 || res.status === 403 ? "请检查转写密钥和访问权限"
+            : res.status === 409 ? "连接已改变，请重新说一次"
+            : res.status === 429 ? "转写服务繁忙，请稍后重试" : "请检查转写地址和服务状态";
+          const errMsg = `语音识别失败（${res.status}），${reason}。`;
+          setRetrySpeech("");
           setLatestNotice({
             id: `stt-err-${Date.now()}`,
             kind: "error",
@@ -411,7 +415,7 @@ export function HudApp() {
             ts: Date.now(),
           });
           setExpanded(true);
-          showBriefToast("语音识别失败，请检查设置中的 API / STT 配置", 4000);
+          showBriefToast(errMsg, 4000);
           return;
         }
         const text = (res.text || "").trim();

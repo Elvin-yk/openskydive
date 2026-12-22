@@ -41,6 +41,25 @@ def test_hud_review_edits_only_the_literal_and_writes_it_once(transport, auto):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_failed_clip_with_actionable_body_cannot_submit_or_fill_a_draft(transport):
+    async def scenario():
+        async with hud(mode="whisper", transport=transport, auto=True) as test:
+            await start_speech(test)
+            test.speech.transcript = "在记事本输入不应执行"
+            test.speech.http_status = 307
+            async with test.page.expect_response(lambda r: "/api/audio/transcribe" in r.url) as reply:
+                await test.page.evaluate("rig.feed(0.4, 7); rig.feed(0, 15)")
+            response = await reply.value
+            assert response.status == 502 and not (await response.json())["text"]
+            await test.page.get_by_text("语音识别失败", exact=False).first.wait_for()
+            assert not await test.draft.input_value() and not await test.review.is_visible()
+            assert not await test.page.evaluate("rig.sent.includes('task') || rig.actions.length")
+            assert not test.model.tasks and not test.engine.active and not test.desktop.notes_text
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("mode", ["stream", "whisper"])
 def test_hud_onset_cancels_review_and_keeps_the_next_final_as_a_draft(mode):
     async def scenario():

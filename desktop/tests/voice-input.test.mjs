@@ -892,3 +892,29 @@ test("native audio starts before pre-roll, ends on media time and never exports 
     globalThis.AudioContext = audio;
   }
 });
+
+
+test("failed, redirected or malformed clip responses cannot become speech commands", async t => {
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {});
+  const audio = new Blob(["fake"], { type: "audio/wav" });
+  const result = { ok: true, text: "open a page", status: 200 };
+  let response;
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    assert.equal(options.redirect, "error");
+    assert.equal(options.body, audio);
+    return response;
+  });
+  for (const [status, body] of [
+    [307, result], [503, result], [200, null], [200, { ...result, status: 503 }],
+    [200, { ...result, ok: 1 }], [200, { ...result, error: "invalid" }], [200, { ...result, text: ["action"] }],
+  ]) {
+    response = Response.json(body, { status });
+    const reply = await client.transcribeAudio(audio);
+    assert.equal(reply.ok, false);
+    assert.equal(reply.text, "");
+  }
+  response = Response.json(result);
+  assert.equal((await client.transcribeAudio(audio)).text, result.text);
+  response = Response.json({}, { status: 307 });
+  await assert.rejects(client.startVoiceClip(audio, 0), /307/);
+});

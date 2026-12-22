@@ -60,6 +60,7 @@ class Speech:
         self.app.router.add_post("/{path:.*}", self.wav)
         self.peer = None
         self.transcript = ""
+        self.http_status = 200
         self.media = asyncio.Event()
         self.bytes = 0
 
@@ -78,7 +79,7 @@ class Speech:
         assert b"RIFF" in data
         self.bytes += len(data)
         self.media.set()
-        return web.json_response({"text": self.transcript})
+        return web.json_response({"text": self.transcript}, status=self.http_status)
 
     async def finish(self, text):
         await self.peer.send_json({"type": "vad", "speaking": True})

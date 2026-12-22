@@ -429,23 +429,22 @@ export class DaemonClient {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const res = await fetch(`${this.httpUrl}/api/audio/transcribe${suffix}`, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": wavBlob.type || "audio/wav" },
       body: wavBlob,
       signal: opts?.signal,
     });
-    const data = (await res.json().catch(() => ({
-      ok: false,
-      status: res.status,
-      latency_ms: 0,
-      text: "",
-      error: res.statusText || "Transcription failed",
-    }))) as TranscribeResult;
+    const data = (await res.json().catch(() => null)) as TranscribeResult | null;
+    if (!res.ok || data?.ok !== true || typeof data.text !== "string" || data.error ||
+        (data.status !== undefined && (!Number.isInteger(data.status) || data.status < 200 || data.status >= 300))) {
+      return { ok: false, status: res.ok ? 502 : res.status, latency_ms: 0, text: "" };
+    }
     return data;
   }
 
   async startVoiceClip(wav: Blob, revision: number, signal?: AbortSignal): Promise<void> {
     const res = await fetch(`${this.httpUrl}/api/session/start?revision=${revision}`, {
-      method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav, signal,
+      method: "POST", redirect: "error", headers: { "Content-Type": "audio/wav" }, body: wav, signal,
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
