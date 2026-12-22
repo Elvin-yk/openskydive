@@ -1,0 +1,272 @@
+{
+  "revision": "f7f9e2f80cab258e47ab6207b8158cdd12cc0460",
+  "dirty": false,
+  "level": "E0",
+  "python": "3.12.10",
+  "os": [
+    "Windows",
+    "10.0.22631"
+  ],
+  "sample_rate": 48000,
+  "block_samples": 2048,
+  "detection_blocks": 3,
+  "runtime": "virtual",
+  "physical_microphone": false,
+  "previews": false,
+  "recognizer": "scripted",
+  "model": "scripted",
+  "groups": [
+    {
+      "browser": "159.0.4402.72",
+      "mode": "stream",
+      "transport": "direct",
+      "phase": "review",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 0.6,
+          "p95": 1.1
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 0.6,
+          "p95": 0.9
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 0.9, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.5, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.5, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 0.9, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.4, "send_to_ack_ms": 1.4, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.5, "send_to_ack_ms": 0.5, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.5, "send_to_ack_ms": 0.4, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.5, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.5, "late_proposals": 0}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "stream",
+      "transport": "direct",
+      "phase": "inference",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 20,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 0.7,
+          "p95": 1.1
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 0.7,
+          "p95": 1
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 1, "send_to_ack_ms": 0.9, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.9, "late_proposals": 1},
+        {"callback_to_ack_ms": 1.5, "send_to_ack_ms": 1.5, "late_proposals": 1},
+        {"callback_to_ack_ms": 1, "send_to_ack_ms": 1, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.9, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.4, "send_to_ack_ms": 0.4, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.5, "send_to_ack_ms": 0.4, "late_proposals": 1}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "stream",
+      "transport": "gateway",
+      "phase": "inference",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 20,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 0.8,
+          "p95": 1
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 0.7,
+          "p95": 0.9
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 1, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 3.2, "send_to_ack_ms": 3.1, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.5, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.9, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.9, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.9, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.9, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.5, "late_proposals": 1}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "whisper",
+      "transport": "direct",
+      "phase": "review",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 0,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 0.9,
+          "p95": 1.5
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 0.8,
+          "p95": 1.4
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 4.5, "send_to_ack_ms": 4.2, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.6, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 1, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.7, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.2, "send_to_ack_ms": 1.2, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 1.1, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 1, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.7, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.5, "send_to_ack_ms": 1.4, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.9, "late_proposals": 0},
+        {"callback_to_ack_ms": 1, "send_to_ack_ms": 0.9, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.2, "send_to_ack_ms": 1.1, "late_proposals": 0},
+        {"callback_to_ack_ms": 1.2, "send_to_ack_ms": 1.2, "late_proposals": 0},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 0}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "whisper",
+      "transport": "direct",
+      "phase": "inference",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 20,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 0.7,
+          "p95": 1.3
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 0.7,
+          "p95": 1.3
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 3.8, "send_to_ack_ms": 3.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 0.9, "late_proposals": 1},
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 1, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.5, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 1.3, "send_to_ack_ms": 1.3, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 1.1, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1}
+      ]
+    },
+    {
+      "browser": "159.0.4402.72",
+      "mode": "whisper",
+      "transport": "gateway",
+      "phase": "inference",
+      "summary": {
+        "interrupts": 20,
+        "late_proposals": 20,
+        "callback_to_ack_ms": {
+          "n": 20,
+          "p50": 0.8,
+          "p95": 1.3
+        },
+        "send_to_ack_ms": {
+          "n": 20,
+          "p50": 0.7,
+          "p95": 1.2
+        }
+      },
+      "trials": [
+        {"callback_to_ack_ms": 3.1, "send_to_ack_ms": 2.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 1.2, "send_to_ack_ms": 1, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.5, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 1.1, "send_to_ack_ms": 1, "late_proposals": 1},
+        {"callback_to_ack_ms": 1.3, "send_to_ack_ms": 1.2, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.6, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.6, "send_to_ack_ms": 0.5, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 1, "send_to_ack_ms": 1, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.7, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.8, "send_to_ack_ms": 0.7, "late_proposals": 1},
+        {"callback_to_ack_ms": 0.9, "send_to_ack_ms": 0.8, "late_proposals": 1}
+      ]
+    }
+  ]
+}

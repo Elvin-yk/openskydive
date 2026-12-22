@@ -39,6 +39,11 @@ The [progress tests](../tests/test_progress.py) cover ambiguous click, type, pas
 
 ## M4 — Responsiveness and cost
 
+The [Windows interruption replay](EVALUATION.md#windows-speech-handoff-checks)
+measures the interval from the detecting callback through the controller
+stop acknowledgement. All 120 synthetic interruptions stopped the old task,
+including 80 late model proposals. Keep physical audio latency separate.
+
 [Holo 4B on local vLLM](VLLM.md) now supports Step and Continuous with independent ASR. Measure the delay on changed frames separately from static-image prefix hits. Check ambiguous short transcripts before enabling hands-free dispatch. Multi-user capacity and a rolling cross-frame cache remain open.
 
 The [A Direct Flash trial](ARCHITECTURE.md#flash-desktop-turns-on-a-direct) now supports a current view, per-observation control numbers, selective local refinement and per-turn timing. The real daemon can load and release a local Holo child independently of HUD startup. [Paired trials](EVALUATION.md#flash-desktop-comparison) against DeepSeek Harness on authorized, resettable applications remain open. Keep the output opt-in until accuracy, stop behavior and latency have independent evidence.

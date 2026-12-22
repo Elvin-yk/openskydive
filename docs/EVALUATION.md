@@ -484,6 +484,22 @@ of audio, delivered without real-time pacing. Neither duration measures
 physical microphone capture, real speech detection accuracy, a native OS
 input already in flight or shutdown of a remote inference service.
 
+On Windows 22631 with Edge 159.0.4402.72, the [22 December E0
+record](../benchmarks/2026-12-22-hud-stop.json) contains 20 trials per
+combination of simulated ASR transport and interruption point. All 120
+returned the correction for review, with no input or completion event.
+All 80 cancelled inference calls returned a late proposal. None reached
+virtual Notes. Timings below are pooled nearest ranks in milliseconds.
+
+| Start of interval to stop acknowledgement | n | p50 | p95 |
+| --- | ---: | ---: | ---: |
+| Detecting callback | 120 | 0.8 | 1.4 |
+| WebSocket send | 120 | 0.7 | 1.4 |
+
+The highest per-group callback p95 was 1.5 ms. These observations
+establish the local cancellation path under scripted load. Do not use
+them to estimate a person's speaking-to-stop delay or impose a CI time limit.
+
 Run the [built HUD checks](../tests/test_hud_integration.py) locally in a
 clean checkout with Python's dev and browser extras, Node, and installed
 Edge on Windows. On other platforms install the Playwright Chromium build.
