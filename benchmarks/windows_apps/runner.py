@@ -15,11 +15,16 @@ from benchmarks.continuous_smoke import loopback
 from benchmarks.voice_replay import InvalidTranscript, recognize
 from . import Case, State
 from .browser import browser_fixture
+from .extended import ExplorerCase, PanelCase
 from .native import SetupInterrupted, native_fixture
 from .score import Trial
 
 
 def fixture(case: Case):
+    if isinstance(case, PanelCase):
+        return browser_fixture(case.panel)
+    if isinstance(case, ExplorerCase):
+        return native_fixture(case.app, case.initial, files=case.files)
     return browser_fixture() if case.app == "browser" else native_fixture(case.app, case.initial)
 
 
@@ -143,7 +148,8 @@ class MeasuredRuntime:
                 trial.dispatched(action.type, started)
                 if action.type == "type" and trial.payload_matches is None:
                     # Diagnostic only, after the receipt. Never send verifier data back.
-                    trial.payload_matches = trial.case.expected.text in (action.text, trial.case.initial.text + action.text)
+                    expected = trial.case.entry(trial.case.expected)
+                    trial.payload_matches = expected in (action.text, trial.case.entry(trial.case.initial) + action.text)
                 self.changed.set()
             elif result.code == "trial_denied":
                 trial.denied += 1

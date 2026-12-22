@@ -404,6 +404,10 @@ verification. The native evaluator uses its own UIA worker so that sampling
 cannot occupy the controller's single outstanding query slot. The separate
 [local controls arm](DECISIONS.md#d089--2026-12-22--measure-local-windows-controls-as-a-separate-arm)
 allows existing client-side checks while retaining the same terminal checks.
+The [extended suite](DECISIONS.md#d102--2026-12-22--keep-the-ten-windows-tasks-fixed-and-add-an-opt-in-fifty-task-suite)
+adds complete inventories and varied form layouts. Fixtures receive the
+layout and initial state only. The verifier compares both text fields,
+all checkboxes and submission state, or the full selection and file inventory.
 
 ```text
 Receive → Observe → Goal already satisfied? → Yes → Finish

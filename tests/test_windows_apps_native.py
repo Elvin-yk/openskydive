@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 
 from benchmarks.windows_apps import CASES, FILES, State, native
+from benchmarks.windows_apps.extended import EXTENDED, FOLDERS, ExplorerCase
 from benchmarks.windows_apps.native import Native, document_sample, file_rows, seed
 from openskydive.actions import Action
 from openskydive.backends.base import ActionResult
@@ -17,9 +18,9 @@ from openskydive.backends.real import RealRuntime
 from openskydive.ui_elements import Control, ControlSnapshot
 
 
-def listing():
+def listing(files=FILES):
     rows = tuple(Control((i,), "ListItem", Path(name).stem, (10, i * 40, 200, i * 40 + 30),
-                         True, "SelectionItem", 0) for i, name in enumerate(FILES))
+                         True, "SelectionItem", 0) for i, name in enumerate(files))
     return ControlSnapshot((1, 2), (800, 600), rows)
 
 
@@ -66,6 +67,35 @@ def test_selection_requires_complete_unambiguous_rows():
     assert not file_rows(replace(snapshot, items=items + (replace(items[0], name=FILES[0]),)))
     for change in (dict(state=None), dict(enabled=False), dict(pattern=""), dict(role="Button")):
         assert not file_rows(replace(snapshot, items=(*items[1:], replace(items[0], **change))))
+
+
+@pytest.mark.parametrize("files", FOLDERS)
+def test_extended_explorer_checks_every_selected_row_and_file(tmp_path, monkeypatch, files):
+    runtime = desktop("explorer")
+    runtime.files = files
+    monkeypatch.setattr(Native, "size", (800, 600))
+    runtime.path = seed(tmp_path, "explorer", State(), files=files)
+    runtime.foreground_window_title.return_value = runtime.path.name
+    snapshot = listing(files)
+    assert len({Path(name).stem.casefold() for name in files}) == len(files)
+    assert set(file_rows(snapshot, files)) == set(files)
+    for case in (c for c in EXTENDED if isinstance(c, ExplorerCase) and c.files == files):
+        items = tuple(replace(row, state=int(name in case.expected.selected)) for row, name in zip(snapshot.items, files))
+        runtime._verifier = SimpleNamespace(observe=AsyncMock(return_value=replace(snapshot, items=items)))
+        assert asyncio.run(runtime.read()) == case.expected
+    (runtime.path / "additional.txt").touch()
+    assert not asyncio.run(runtime.read()).files_intact
+    with pytest.raises(ValueError):
+        seed(tmp_path, "explorer", State(), files=("../invalid",))
+
+
+@pytest.mark.parametrize("actual,expected,suffix", [
+    ("First\r\nSecond\r", "First\nSecond", "\r"), ("First\rSecond", "First\nSecond", ""),
+    ("First\r\n\r\n", "First\n", "\r\n"), ("First\r\nSecond ", "First\nSecond", None),
+    ("First\r\nSecond\r\n\r\n", "First\nSecond", None),
+])
+def test_multiline_fixture_keeps_user_paragraphs_and_spaces(actual, expected, suffix):
+    assert native.paragraph_suffix(actual, expected) == suffix
 
 
 def test_selection_checks_all_files_and_keeps_hidden_extensions_local(tmp_path, monkeypatch):

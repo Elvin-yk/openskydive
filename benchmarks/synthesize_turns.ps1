@@ -3,13 +3,18 @@
 param(
     [string]$Python = "python",
     [string]$Output = ".openskydive\turn-voice",
-    [switch]$WindowsApps
+    [switch]$WindowsApps,
+    [switch]$Extended
 )
 
 $ErrorActionPreference = "Stop"
 Push-Location (Join-Path $PSScriptRoot "..")
 try {
-    if ($WindowsApps) {
+    if ($Extended -and -not $WindowsApps) { throw "-Extended requires -WindowsApps" }
+    if ($Extended) {
+        if (-not $PSBoundParameters.ContainsKey("Output")) { $Output = ".openskydive\windows-voice-extended" }
+        $text = & $Python -B -c "import json; from benchmarks.windows_apps.extended import EXTENDED; print(json.dumps([[c.id, c.prompt] for c in EXTENDED], ensure_ascii=True))"
+    } elseif ($WindowsApps) {
         if (-not $PSBoundParameters.ContainsKey("Output")) { $Output = ".openskydive\windows-voice" }
         $text = & $Python -B -c "import json; from benchmarks.windows_apps import CASES; print(json.dumps([[c.id, c.prompt] for c in CASES], ensure_ascii=True))"
     } else {

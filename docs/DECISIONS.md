@@ -1314,6 +1314,26 @@ destination changes. Cover shell IPC and Win32 calls with isolated tests.
 Rollback by disabling targeted restoration and requiring manual focus
 with the daemon checks intact.
 
+## D102 — 2026-12-22 — Keep the ten Windows tasks fixed and add an opt-in fifty-task suite
+
+**Accepted for evaluation.** Ten tasks with one set of filenames and one
+form layout cannot distinguish generalization from memorized positions.
+Add forty disjoint instructions with mixed case, punctuation, numerals,
+two languages, similar file stems and reordered forms with a second field.
+Select fifty only with an explicit extended run or name individual cases.
+Keep the original ten cases, hashes, default listing and scope of live
+`--all` unchanged. Include layout and file inventory in extended case hashes.
+
+Use the existing input budgets, complete initial and terminal readbacks,
+paired keyboard and ASR ordering, and refusal to retry uncertain input.
+Changing any other field, submitting a form, or altering an Explorer
+fixture fails verification. Keep setup and independent state out of
+inference. Scripted tests demonstrate coverage and verifier behavior only.
+This adds fixture costs and exposes more ambiguous speech without changing
+product defaults, permissions, protocols, or acceptance thresholds.
+Rollback by selecting the ten-case suite. Do not pool runs from different
+task sets or report unrun trials as model successes.
+
 ## Decision template
 
 ```text

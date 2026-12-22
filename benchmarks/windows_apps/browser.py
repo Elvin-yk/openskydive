@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from html import escape
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -10,14 +11,15 @@ from aiohttp.test_utils import TestServer
 from openskydive.backends.browser import BrowserRuntime
 
 from . import State
+from .extended import Panel, PanelState
 
 
-PAGE = """<!doctype html>
+TEMPLATE = """<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
-<title>Notification preferences</title>
+<title>{title}</title>
 <style>
   body { background: #eef2f6; font: 20px system-ui; color: #182532 }
   form { margin: 10vh auto; padding: 36px 48px; width: 460px; background: white; border-radius: 16px }
@@ -27,11 +29,9 @@ PAGE = """<!doctype html>
   input[type=checkbox] { width: 22px; height: 22px; vertical-align: bottom; margin-right: 8px }
   button { font: inherit; background: #195ca4; color: white; padding: 10px 24px; border: 0; border-radius: 6px }
 </style>
-<form autocomplete="off">
-  <h1>Notification preferences</h1>
-  <label>Display name<input type="text" id="name"></label>
-  <label><input type="checkbox" id="weekly" checked>Weekly digest</label>
-  <label><input type="checkbox" id="alerts">Release alerts</label>
+<form autocomplete="off"{position}>
+  <h1>{title}</h1>
+  {controls}
   <button type="submit">Submit</button>
   <output></output>
 </form>
@@ -43,6 +43,28 @@ PAGE = """<!doctype html>
 </script>
 </html>"""
 
+PAGE = (TEMPLATE.replace("{title}", "Notification preferences").replace("{position}", "")
+        .replace("{controls}", """<label>Display name<input type="text" id="name"></label>
+  <label><input type="checkbox" id="weekly" checked>Weekly digest</label>
+  <label><input type="checkbox" id="alerts">Release alerts</label>"""))
+
+
+def render_panel(panel: Panel) -> str:
+    """Build the same page for every goal on this layout. No prompt or answer is available."""
+    names = dict(zip(("name", "secondary", "weekly", "alerts"), panel.labels))
+    controls = []
+    for key in panel.order:
+        label = escape(names[key])
+        if key in {"name", "secondary"}:
+            controls.append(f'<label>{label}<input type="text" id="{key}"></label>')
+        else:
+            checked = " checked" if key in panel.initial_checks else ""
+            controls.append(f'<label><input type="checkbox" id="{key}"{checked}>{label}</label>')
+    margins = {"left": "4vh auto 0 6vw", "center": "8vh auto", "right": "6vh 8vw 0 auto"}
+    position = f' style="margin: {margins[panel.position]}"'
+    return (TEMPLATE.replace("{title}", escape(panel.title)).replace("{position}", position)
+            .replace("{controls}", "\n  ".join(controls)))
+
 
 class Form(BrowserRuntime):
     async def read(self) -> State | None:
@@ -50,18 +72,23 @@ class Form(BrowserRuntime):
         if self._page.url != self._url:
             return None
         values = await self._page.evaluate("""() => {
-            const {name, weekly, alerts} = document.forms[0].elements;
-            return [name.value, weekly.checked, alerts.checked, document.querySelector('output').value];
+            const {name, weekly, alerts, secondary} = document.forms[0].elements;
+            return [name.value, weekly.checked, alerts.checked, document.querySelector('output').value,
+                    secondary?.value ?? null];
         }""")
-        text, weekly, alerts, submitted = values
-        return State(text=text, checked=tuple(k for k, v in (("weekly", weekly), ("alerts", alerts)) if v),
-                     submitted=bool(submitted))
+        text, weekly, alerts, submitted, secondary = values
+        checked = tuple(k for k, v in (("weekly", weekly), ("alerts", alerts)) if v)
+        if secondary is not None:
+            return PanelState(text=text, secondary=secondary, checked=checked, submitted=bool(submitted))
+        return State(text=text, checked=checked, submitted=bool(submitted))
 
 
 @asynccontextmanager
-async def browser_fixture():
+async def browser_fixture(panel: Panel | None = None):
+    markup = render_panel(panel) if panel else PAGE
+
     async def page(request):
-        return web.Response(text=PAGE, content_type="text/html", headers={"Cache-Control": "no-store"})
+        return web.Response(text=markup, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     app = web.Application()
     app.router.add_get("/", page)

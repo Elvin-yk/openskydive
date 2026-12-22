@@ -1,11 +1,12 @@
 """E0 trials. No native window, microphone, recording, or external model."""
 
 import asyncio
+import hashlib
 import json
 import os
 import wave
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,6 +18,7 @@ from PIL import Image
 
 from benchmarks.windows_apps import CASES, FORM, State
 from benchmarks.windows_apps.browser import browser_fixture
+from benchmarks.windows_apps.extended import EXTENDED, PANELS, PanelCase, PanelState
 from benchmarks.windows_apps import __main__ as cli
 from benchmarks.windows_apps import runner, score
 from benchmarks.windows_apps.runner import MeasuredRuntime, permitted, run_case
@@ -616,3 +618,76 @@ def test_real_browser_readback_reset_and_a_turns():
             assert len(calls) == 3 and "document.forms" not in str(calls)
 
     asyncio.run(run())
+
+
+def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():
+    _, baseline, _ = cli.options(["--all"])
+    assert tuple(baseline) == CASES == tuple(cli.options([])[1])
+    frozen = json.dumps([asdict(case) for case in baseline], sort_keys=True).encode()
+    assert hashlib.sha256(frozen).hexdigest() == "ea11cd47c780e916564f7a12b94ad5502c6684f28cf5ebb68f9d5e96baae7643"
+    args, selected, recordings = cli.options(["--list", "--extended"])
+    assert tuple(selected) == EXTENDED and selected[:10] == baseline
+    assert len({c.prompt for c in selected}) == len({c.id for c in selected}) == len(selected) == 50
+    assert [sum(c.app == app for c in selected) for app in ("notepad", "explorer", "browser")] == [18, 15, 17]
+    public, passed = asyncio.run(cli.evaluate(args, selected, recordings))
+    assert passed and public["cases"] == [
+        {"id": c.id, "app": c.app, "instruction": c.prompt} for c in selected
+    ]
+    with pytest.raises(SystemExit):
+        cli.options(["--extended", "--all"])
+    with pytest.raises(SystemExit):
+        cli.options(["--case", selected[-1].id, "--extended"])
+
+
+@pytest.mark.parametrize("case", EXTENDED, ids=lambda case: case.id)
+def test_fresh_instruction_is_scoped_and_cannot_pass_without_effect(case):
+    scope = TaskScope().restrict(case.prompt)
+    assert case.initial != case.expected
+    assert cli.options(["--case", case.id])[1] == [case]
+    if case.app == "notepad":
+        assert scope.document_op and scope.literal
+        start = case.initial.text if scope.document_op == "append" else ""
+        assert start + scope.literal == case.expected.text
+    elif case.app == "explorer":
+        assert scope.selection_only
+        assert len(case.expected.selected) == 1 and case.expected.selected[0] in case.prompt
+    elif case.entry(case.expected):
+        assert scope.literal == case.entry(case.expected)
+    for source in ("keyboard", "asr"):
+        wrong = Trial(case, source, done_claim=True)
+        assert wrong.result("done", case.initial)["false_done"]
+        assert not wrong.result("done", None)["passed"]
+        assert not wrong.result("done", case.expected)["passed"]
+        after = Trial(case, source, done_claim=True, dispatches=["click"])
+        assert not after.result("done", replace(case.expected, submitted=True))["passed"]
+        if isinstance(case, PanelCase):
+            extra = "text" if case.expected.secondary else "secondary"
+            assert not after.result("done", replace(case.expected, **{extra: "unintended"}))["passed"]
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
+@pytest.mark.parametrize("panel", PANELS, ids=lambda panel: panel.title)
+def test_each_extended_form_reads_both_fields_and_every_checkbox(panel):
+    """Exercise the fixture separately from inference. No DOM state is passed to a provider."""
+    async def scenario():
+        async with browser_fixture(panel) as browser:
+            for case in (c for c in EXTENDED if isinstance(c, PanelCase) and c.panel == panel):
+                await browser._page.reload()
+                assert await browser.read() == case.initial
+                value = case.entry(case.expected)
+                if value:
+                    key = "secondary" if case.expected.secondary else "name"
+                else:
+                    key, = set(case.initial.checked) ^ set(case.expected.checked)
+                box = await browser._page.locator("#" + key).bounding_box()
+                x, y = (int(box[a] + box[b] / 2) for a, b in (("x", "width"), ("y", "height")))
+                assert (await browser.execute(Action("click", x=x, y=y))).ok
+                if value:
+                    assert (await browser.execute(Action("type", text=value))).ok
+                assert await browser.read() == case.expected
+                await browser._page.locator("button").click()
+                assert await browser.read() == replace(case.expected, submitted=True)
+            await browser._page.reload()
+            assert await browser.read() == PanelState(checked=panel.initial_checks)
+
+    asyncio.run(scenario())

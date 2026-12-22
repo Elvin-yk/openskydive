@@ -73,8 +73,8 @@ class Trial:
         verdict = ("unknown" if final is None else "matched" if final == self.case.expected
                    else "unchanged" if final == self.case.initial else "mismatch")
         text_difference = None
-        if final and self.case.expected.text and final.text != self.case.expected.text:
-            expected, actual = self.case.expected.text, final.text
+        expected = self.case.entry(self.case.expected)
+        if final and expected and (actual := self.case.entry(final)) != expected:
             text_difference = ("case" if expected.casefold() == actual.casefold()
                                else "whitespace" if expected.split() == actual.split()
                                else "punctuation" if expected.rstrip(".。!?！？") == actual.rstrip(".。!?！？")

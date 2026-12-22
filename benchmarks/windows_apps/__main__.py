@@ -19,6 +19,7 @@ from openskydive.config import Settings, normalize_gateway_url
 
 from benchmarks.continuous_smoke import load_pcm, loopback
 from . import CASES, Case
+from .extended import EXTENDED
 from .native import SetupInterrupted
 from .runner import fixture, initial_problem, run_case
 from .score import summarize
@@ -40,8 +41,9 @@ def options(argv=None):
     mode.add_argument("--check-fixtures", action="store_true", help="Open fresh fixtures and check initial state only")
     mode.add_argument("--live", action="store_true", help="Authorize capture and application input in an isolated session")
     tasks = parser.add_mutually_exclusive_group()
-    tasks.add_argument("--case", action="append", choices=[case.id for case in CASES], help="Repeat to select cases")
-    tasks.add_argument("--all", action="store_true", help="Select all fixtures")
+    tasks.add_argument("--case", action="append", choices=[case.id for case in EXTENDED], help="Repeat to select cases")
+    tasks.add_argument("--all", action="store_true", help="Select the original ten fixtures")
+    tasks.add_argument("--extended", action="store_true", help="Select all fifty fixtures including the original ten")
     route = parser.add_mutually_exclusive_group()
     route.add_argument("--gateway", type=endpoint, help="Local A Step gateway")
     route.add_argument("--direct", type=endpoint, help="Local OpenAI-compatible vision API base URL")
@@ -54,12 +56,13 @@ def options(argv=None):
     args = parser.parse_args(argv)
     if args.case and len(set(args.case)) != len(args.case):
         parser.error("Select each case once")
-    cases = [case for case in CASES if not args.case or case.id in args.case]
+    suite = EXTENDED if args.extended or args.case else CASES
+    cases = [case for case in suite if not args.case or case.id in args.case]
     if args.local_controls and (not args.live or any(case.app == "browser" for case in cases)):
         parser.error("--local-controls requires --live and explicit native --case selections")
     if args.live or args.check_fixtures:
-        if not args.all and not args.case:
-            parser.error("Choose --case or --all before opening applications")
+        if not args.all and not args.case and not args.extended:
+            parser.error("Choose --case, --all or --extended before opening applications")
         if sys.platform != "win32" and any(c.app != "browser" for c in cases):
             parser.error("Native trials require Windows")
     if args.live:

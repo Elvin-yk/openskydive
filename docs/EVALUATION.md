@@ -94,6 +94,7 @@ opens no application, reads no saved settings and contacts no service.
 
 ```powershell
 python -m benchmarks.windows_apps --list
+python -m benchmarks.windows_apps --list --extended
 python -m pytest tests/test_windows_apps.py tests/test_windows_apps_native.py
 ```
 
@@ -102,6 +103,25 @@ python -m pytest tests/test_windows_apps.py tests/test_windows_apps_native.py
 | Windows Notepad · 4 | A unique blank or seeded document | Read the entire bounded UIA document range in the original focused field. English, Chinese, append and replace must match exactly, including unchanged text. |
 | Windows Explorer · 3 | Three empty test files in a unique directory | All three UIA rows must be present. Check the exact selected set, original directory entries and file sizes. Allow hidden extensions only for unambiguous rows. |
 | Isolated browser · 3 | A new temporary browser profile and loopback form | Check the name field, both checkboxes and the trapped submit event using the DOM. The headless browser uses its own input and viewport. Report it separately from native Windows input. |
+
+**Extended suite.** [D102](DECISIONS.md#d102--2026-12-22--keep-the-ten-windows-tasks-fixed-and-add-an-opt-in-fifty-task-suite)
+keeps the original ten as the default list and as `--all`. Use
+`--extended` explicitly for all fifty, or select an individual identifier
+from either set with `--case`. The [additional forty](../benchmarks/windows_apps/extended.py)
+bring the totals to 18 Notepad, 15 Explorer and 17 browser tasks. The new
+documents include leading zeros, repeated words, double spaces, punctuation
+and multiple lines. Normalize line separators without trimming spaces or
+discarding user paragraphs. The four new Explorer directories each contain
+four similarly named files with distinct stems. Four new forms vary position,
+label and control order. Read both text fields, both boxes and the submit event
+even when only one field was requested. Compare reports with the same case
+hash and input source. The added cases have no historical success rate.
+
+For a paired run, pass `-WindowsApps -Extended` to
+`benchmarks/synthesize_turns.ps1` with a fresh output directory. The script
+synthesizes only public instructions. Use that directory with the existing
+`--speech-dir` and `--asr` options. A full run contains 100 trials. A request
+for a review remains a handoff in the autonomous score.
 
 **Preparation.** Use an authorized, disposable Windows session on one primary
 monitor with double-click to open files. Close unrelated windows and disable
@@ -113,7 +133,7 @@ on the isolated page. That check is E0.
 **Check the fixture first.** The next command opens a real application and
 reads local state. It sends no planner request or desktop input. Inspect any
 setup failure before running the model. Repeat `--case` to select several
-tasks or use `--all` for the full suite.
+tasks or use `--all` for the original ten and `--extended` for fifty.
 
 ```powershell
 python -m benchmarks.windows_apps --check-fixtures --case notepad-append-zh

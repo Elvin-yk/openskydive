@@ -21,6 +21,7 @@ from openskydive.backends.windows_uia import WindowsControls
 from openskydive.ui_elements import Control, ControlSnapshot
 
 from . import FILES, State
+from .extended import FILE_SETS
 
 
 class SetupInterrupted(RuntimeError):
@@ -38,9 +39,9 @@ def window_class(hwnd: int) -> str:
     return name.value
 
 
-def seed(root: Path, app: str, initial: State) -> Path:
+def seed(root: Path, app: str, initial: State, *, files: tuple[str, ...] = FILES) -> Path:
     """Never reset an existing document in place, including on a retry."""
-    if app not in {"notepad", "explorer"}:
+    if app not in {"notepad", "explorer"} or files not in FILE_SETS:
         raise ValueError("Unknown native fixture")
     root.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="osd-", dir=root)).resolve()
@@ -48,12 +49,12 @@ def seed(root: Path, app: str, initial: State) -> Path:
         document = folder / (folder.name + ".txt")
         document.write_text(initial.text, encoding="utf-8-sig" if initial.text else "utf-8")
         return document
-    for name in FILES:
+    for name in files:
         (folder / name).touch(exist_ok=False)
     return folder
 
 
-def file_rows(snapshot: ControlSnapshot) -> dict[str, Control] | None:
+def file_rows(snapshot: ControlSnapshot, files: tuple[str, ...] = FILES) -> dict[str, Control] | None:
     """Allow hidden extensions only when each test file still has a unique row."""
     if snapshot.status != "ready":
         return None
@@ -61,7 +62,7 @@ def file_rows(snapshot: ControlSnapshot) -> dict[str, Control] | None:
     for item in snapshot.items:
         if item.role != "ListItem":
             continue
-        for name in FILES:
+        for name in files:
             if item.name in (name, Path(name).stem):
                 if (name in rows or item.pattern != "SelectionItem" or item.state not in (0, 1)
                         or not item.enabled):
@@ -71,7 +72,19 @@ def file_rows(snapshot: ControlSnapshot) -> dict[str, Control] | None:
         else:
             if item.state == 1:
                 return None
-    return rows if set(rows) == set(FILES) else None
+    return rows if set(rows) == set(files) else None
+
+
+def _lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def paragraph_suffix(text: str, original: str) -> str | None:
+    """Normalize line encodings, never trim user whitespace or an extra user paragraph."""
+    for suffix in ("", "\r\n", "\r"):
+        if text.endswith(suffix) and _lines(text.removesuffix(suffix)) == original:
+            return suffix
+    return None
 
 
 def document_sample(client, valid, pid: int, pinned_id: tuple[int, ...]):
@@ -99,8 +112,11 @@ def document_sample(client, valid, pid: int, pinned_id: tuple[int, ...]):
 class Native(RealRuntime):
     """Tighten the normal Windows dispatch checks without choosing a target for the agent."""
 
-    def __init__(self, app: str, path: Path):
+    files = FILES
+
+    def __init__(self, app: str, path: Path, *, files: tuple[str, ...] = FILES):
         super().__init__()
+        self.files = files
         self.app = app
         self.path = path
         self.window = (0, 0)
@@ -183,7 +199,9 @@ class Native(RealRuntime):
         folder = Path(".openskydive/windows-apps") / match[0]
         kind = window_class(previous[0])
         return ((kind == "Notepad" and (folder / (match[0] + ".txt")).is_file())
-                or (kind == "CabinetWClass" and all((folder / name).is_file() for name in FILES)))
+                or (kind == "CabinetWClass" and not folder.is_symlink()
+                    and any(all((folder / name).is_file() and not (folder / name).is_symlink() for name in files)
+                            for files in FILE_SETS)))
 
     def _activate_fixture(self, previous: tuple[int, int], stamp: int) -> bool:
         # A single-instance launcher can leave the newly opened tab behind a
@@ -225,12 +243,12 @@ class Native(RealRuntime):
                     continue
                 identity, box, text = sample
                 # Some rich edit providers append one terminal paragraph mark.
-                suffix = text.removeprefix(initial.text)
-                if not text.startswith(initial.text) or suffix not in ("", "\r", "\r\n"):
+                suffix = paragraph_suffix(text, initial.text)
+                if suffix is None:
                     continue
                 self.editor_id, self.editor_box, self.suffix = identity, box, suffix
             else:
-                rows = file_rows(await self._verifier.observe(self.window, self.size))
+                rows = file_rows(await self._verifier.observe(self.window, self.size), self.files)
                 if not rows:
                     continue
                 self.rows = rows
@@ -262,14 +280,14 @@ class Native(RealRuntime):
             text = await self._same_editor()
             if text is None or not text.endswith(self.suffix):
                 return None
-            return State(text=text.removesuffix(self.suffix))
-        rows = file_rows(await self._verifier.observe(self.window, self.size))
+            return State(text=_lines(text.removesuffix(self.suffix)))
+        rows = file_rows(await self._verifier.observe(self.window, self.size), self.files)
         if not rows or not self.current():
             return None
         files = list(self.path.iterdir())
-        intact = (not self.path.is_symlink() and {p.name for p in files} == set(FILES)
+        intact = (not self.path.is_symlink() and {p.name for p in files} == set(self.files)
                   and all(not p.is_symlink() and p.is_file() and p.stat().st_size == 0 for p in files))
-        return State(selected=tuple(name for name in FILES if rows[name].state == 1), files_intact=intact)
+        return State(selected=tuple(name for name in self.files if rows[name].state == 1), files_intact=intact)
 
     def inside(self, action: Action) -> bool:
         if action.type != "click":
@@ -302,7 +320,7 @@ class Native(RealRuntime):
             # Two clicks can open a file even when requested as two single actions.
             self.clicked = True
             snapshot = await self._verifier.observe(self.window, self.size)
-            rows = file_rows(snapshot)
+            rows = file_rows(snapshot, self.files)
             target = next(c for c in self.rows.values() if c.contains(action.x, action.y))
             point = (action.x, action.y)
             if rows != self.rows or not await self._verifier.verify(snapshot, target, point=point):
@@ -334,9 +352,9 @@ class Native(RealRuntime):
 
 
 @asynccontextmanager
-async def native_fixture(app: str, initial: State):
-    path = seed(Path(".openskydive/windows-apps"), app, initial)
-    runtime = Native(app, path)
+async def native_fixture(app: str, initial: State, *, files: tuple[str, ...] = FILES):
+    path = seed(Path(".openskydive/windows-apps"), app, initial, files=files)
+    runtime = Native(app, path, files=files)
     try:
         await runtime.prepare(initial)
         yield runtime

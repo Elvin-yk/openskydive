@@ -25,6 +25,10 @@ class Case:
     expected: State
     input_budget: int
 
+    def entry(self, state: State) -> str:
+        """Text diagnostics after dispatch. The verdict still compares the entire state."""
+        return state.text
+
 
 FILES = ("expenses.csv", "roadmap.md", "计划.txt")
 FORM = State(checked=("weekly",))
