@@ -238,6 +238,11 @@ The local interrupt detector still requires sustained activity. A
 manual stop exports the current utterance immediately. Streaming ASR,
 model clips and native continuous input keep their own timing.
 
+The [isolated HUD evaluation](DECISIONS.md#d159--2026-12-23--exercise-an-unchanged-hud-draft-on-isolated-fixtures)
+submits one intact draft through the renderer and daemon to a private
+fixture. It cannot answer a confirmation. The draft-only speech check
+continues to prohibit task submission. Both use synthetic audio inputs.
+
 In [draft-only file replay](DECISIONS.md#d155--2026-12-23--measure-file-transcription-after-hud-endpoint-detection)
 the built HUD uses the same utterance boundary and upload route as a
 live file-transcription session. The test daemon observes the WAV in

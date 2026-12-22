@@ -127,7 +127,7 @@ async def service(actions, route="direct", *, speech=False):
     async with TestServer(model) as http:
         url = str(http.make_url("/v1"))
         args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881", asr_mode="stream",
-                               local_controls=False, local_shortcuts=False)
+                               local_controls=False, local_shortcuts=False, hud=False)
         if route == "direct":
             yield cli.connection(args, speech), calls
             return
@@ -1530,7 +1530,8 @@ def test_whole_clip_preflight_is_explicit_redacted_and_uses_one_unmodified_uploa
 
     async def clip(request):
         data = await request.post()
-        received.append((request.path, request.headers.get("Authorization"), set(data), data["file"].file.read()))
+        with data["file"].file as upload:
+            received.append((request.path, request.headers.get("Authorization"), set(data), upload.read()))
         text = CHECK.prompt if fault != "empty" else " "
         if fault == "malformed":
             return web.json_response({"text": [text]})
@@ -1659,7 +1660,8 @@ def test_isolated_file_transcript_reaches_one_controller_or_stops_before_input(m
 
     async def clip(request):
         data = await request.post()
-        uploads.append((request.path, request.headers.get("Authorization"), set(data), data["file"].file.read()))
+        with data["file"].file as upload:
+            uploads.append((request.path, request.headers.get("Authorization"), set(data), upload.read()))
         if fault == "timeout":
             await asyncio.sleep(.5)
         if fault == "redirect":
@@ -1785,3 +1787,119 @@ def test_paired_hud_endpoints_distinguish_file_integrity_from_correct_targets(si
             assert sum(r["same_target"] is True for r in rows if r["app"] == "browser") == correct
         samples.append([(r["case"], r["uploaded_sha256"], r["uploaded_samples"]) for r in rows])
     assert samples[0] == samples[1]
+
+
+def test_hud_submission_rejects_live_surfaces_and_automatic_submission(memory):
+    url = "http://localhost:1234"
+    with pytest.raises(SystemExit):
+        cli.options(["--hud", "--live", "--case", CHECK.id, "--gateway", url])
+    args, _, _ = cli.options(["--live", "--case", CHECK.id, "--gateway", url])
+    settings = cli.connection(args, False)
+    with pytest.raises(ValueError, match="isolated fixtures"):
+        asyncio.run(run_case(APPEND, replace(settings, voice_auto_send=False), hud=True))
+    with pytest.raises(ValueError, match="automatic submission off"):
+        asyncio.run(run_case(APPEND, replace(settings, voice_auto_send=True), private_desktop=1, hud=True))
+    assert not memory.actions
+
+
+@private_win32
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_HUD") != "1", reason="Opt-in compiled HUD")
+@pytest.mark.parametrize("route,mode", [("direct", "whisper"), ("step", "stream")])
+def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_path, monkeypatch, route, mode):
+    monkeypatch.setenv("OPENSKYDIVE_ASR_TOKEN", "local-asr-only")
+    cases = [next(c for c in CASES if c.id == name)
+             for name in ("notepad-type-en", "explorer-expenses", "explorer-roadmap")]
+    pcm = b"\x00\x40\x00\xc0" * 8192
+    for case in cases:
+        with wave.open(str(tmp_path / (case.id + ".wav")), "wb") as out:
+            out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            out.writeframes(pcm)
+    requests = []
+    transcripts = ["In the active Notepad document, type Original private note.", cases[1].prompt, cases[2].prompt]
+
+    async def clip(request):
+        requests.append(request.headers.get("Authorization"))
+        data = await request.post()
+        with data["file"].file as upload, wave.open(upload, "rb") as wav:
+            assert wav.readframes(wav.getnframes()).rstrip(b"\0") == pcm
+        return web.json_response({"text": transcripts[len(requests) - 1]}, status=429 if len(requests) == 3 else 200)
+
+    async def stream(request):
+        requests.append(request.headers.get("Authorization"))
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type": "ready", "sample_rate": 16000})
+        received = bytearray()
+        async for msg in ws:
+            if msg.type == web.WSMsgType.BINARY:
+                received.extend(msg.data)
+            elif msg.type == web.WSMsgType.TEXT and msg.json()["type"] == "flush":
+                assert bytes(received) == pcm
+                await ws.send_json({"type": "final", "text": transcripts[len(requests) - 1]})
+                if len(requests) == 3:
+                    await ws.send_json({"type": "final", "text": "another private task"})
+                await ws.send_json({"type": "flushed"})
+        return ws
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_post("/v1/audio/transcriptions", clip)
+        app.router.add_get("/gateway/v1/audio/stream", stream)
+        path = tmp_path / "paired.json"
+        async with TestServer(app) as server, service([DONE], route) as (settings, calls):
+            planner = (["--direct", settings.base_url, "--model", settings.model] if route == "direct"
+                       else ["--gateway", settings.gateway_url])
+            argv = ["--isolated", "--hud", "--local-controls", "--local-shortcuts", *planner,
+                    "--asr-mode", mode, "--asr", str(server.make_url("/")),
+                    "--speech-dir", str(tmp_path), "--out", str(path)]
+            for case in cases:
+                argv += ["--case", case.id]
+            code = await asyncio.to_thread(cli.main, argv)
+            assert code == 1 and not calls
+        raw = path.read_text(encoding="utf-8")
+        assert not any(s in raw for s in (*transcripts, "local-asr-only", "127.0.0.1", "another private task"))
+        data = json.loads(raw)
+        assert data["hud"] and not data["physical_microphone"] and not data["voice_auto_send"]
+        assert data["effect_origin"] == "submit" and data["planned"] == len(data["trials"]) == 6
+        typed, review, exact, select, again, invalid = data["trials"]
+        assert requests == ["Bearer local-asr-only"] * 3, data["trials"]
+        for row in (typed, select, again, exact):
+            assert row["passed"] and row["verification"] == "matched" and row["shortcut_selected"], row
+            assert len(row["dispatches"]) == 1 and row["hud"]["submitted"] and row["first_effect_ms"] >= 0
+        assert review["review"] == "voice_text" and review["handoffs"] == 1 and review["hud"]["submitted"], review
+        assert review["transcript_exact"] is False and exact["transcript_exact"] is True
+        assert invalid["failure"] == "transcription" and not invalid["hud"]["submitted"], invalid
+        assert invalid["hud"]["failure"] == ("recognizer" if mode == "whisper" else "final_count")
+        for row in (invalid, review):
+            assert not row["passed"] and not row["dispatches"] and row["verification"] == "unchanged"
+        for row in (review, exact, invalid):
+            assert row["pcm_sha256"] == hashlib.sha256(pcm).hexdigest()
+            assert row["hud"]["replay_ms"] > 0 and not set(row) & {"replay_ms", "recognition_ms"}
+        from benchmarks.windows_apps.compare import compare
+
+        run = {**data, "dirty": False, "revision": "a" * 40}
+        assert compare(run, run)["paired"] == 6
+        assert compare(run, run)["effect_origin"] == "submit"
+
+    asyncio.run(scenario())
+
+
+@private_win32
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_HUD") != "1", reason="Opt-in compiled HUD")
+@pytest.mark.parametrize("route", ["direct", "step"])
+def test_isolated_hud_cannot_close_the_form_before_independent_final_readback(tmp_path, route):
+    async def scenario():
+        path = tmp_path / "hud-form.json"
+        async with service(_form_proposals(CHECK.prompt, None), route) as (settings, calls):
+            planner = (["--direct", settings.base_url, "--model", settings.model] if route == "direct"
+                       else ["--gateway", settings.gateway_url])
+            code = await asyncio.to_thread(cli.main, [
+                "--isolated", "--hud", "--case", CHECK.id, *planner, "--out", str(path),
+            ])
+            data = json.loads(path.read_text(encoding="utf-8"))
+            row, = data["trials"]
+            assert code == 0 and row["passed"] and row["verification"] == "matched", row
+            assert row["hud"]["submitted"] and row["runtime"] == "browser" and row["dispatches"] == ["click"]
+            assert calls and CHECK.prompt in json.dumps(calls, ensure_ascii=False)
+
+    asyncio.run(scenario())

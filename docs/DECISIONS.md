@@ -1791,6 +1791,8 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 ## D155 — 2026-12-23 — Measure file transcription after HUD endpoint detection
 
 The initial file boundary measured here changed in [D157](#d157--2026-12-23--preserve-a-mid-command-pause-on-a-file-transcription).
+The draft-only preflight remains unchanged. [D159](#d159--2026-12-23--exercise-an-unchanged-hud-draft-on-isolated-fixtures)
+introduces a separate isolated submission test.
 The signal and draft checks are unchanged.
 
 **Accepted for the opt-in speech preflight only.** The same 50 generated clips end in at least 665 ms of digital silence. The HUD emits a file after 550 ms of detected silence, so the uploaded file can end before the source. A raw WAV comparison misses this boundary.
@@ -1839,6 +1841,35 @@ phrase to a planner would let a proposal decide the missing intent.
 **Migration and rollback.** No saved state or protocol changes. Use a
 complete instruction or keyboard input. Reverting the two recognition
 patterns restores D133 and D153 without changing how valid edits run.
+
+## D159 — 2026-12-23 — Exercise an unchanged HUD draft on isolated fixtures
+
+**Evidence.** At `ecb6924` both local file recognizers delivered 50
+unsplit drafts. Neither produced an exact dictated value. The isolated
+controller evaluation at `6552bf7` bypasses rendering and capture. Neither
+test can tell whether a submitted draft retains voice safeguards, reaches
+the right controller and leaves the expected application state.
+
+**Decision.** Combine `--isolated` and `--hud` only for private Windows
+controls or headless form fixtures. Use the built renderer and daemon
+with a synthetic audio source, explicit loopback endpoints, automatic
+submission disabled and no persistent store. Withhold missing, split,
+altered or unflushed drafts. Submit a single unchanged draft as speech
+through the normal input box. For the typed pair use the same control.
+Never approve a review. Preserve the existing input envelope, independent
+verifier and failure criteria. Measure post-submit effects separately
+from delivery to the draft. Exclude mixed delivery paths from comparisons.
+
+**Alternatives and trade-offs.** Injecting the final at the controller
+misses client routing. Automatic submission could send the first half of
+a split command. A separate browser per task costs time but prevents
+state leakage. This does not measure hands-free completion or physical
+microphone, keyboard, focus transfer or takeover.
+
+**Migration and rollback.** No changes to settings, policies, live runs
+or the draft-only preflight in [D155](#d155--2026-12-23--measure-file-transcription-after-hud-endpoint-detection).
+Omit `--hud` for the existing controller-only run. Omit `--isolated` and use
+`--check-speech` to forbid submission.
 
 ## Decision template
 

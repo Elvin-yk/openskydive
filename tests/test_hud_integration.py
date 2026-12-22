@@ -362,7 +362,7 @@ def test_whole_file_hud_preflight_checks_uploaded_signal_and_sends_no_task(tmp_p
             assert request.headers["Authorization"] == "Bearer draft-test-only"
             data = await request.post()
             assert set(data) == {"model", "file"} and data["model"] == "whisper-1"
-            with wave.open(io.BytesIO(data["file"].file.read()), "rb") as audio:
+            with data["file"].file as upload, wave.open(io.BytesIO(upload.read()), "rb") as audio:
                 received.append(audio.readframes(audio.getnframes()))
             if case == "redirect":
                 return web.Response(status=307, headers={"Location": "/different"})

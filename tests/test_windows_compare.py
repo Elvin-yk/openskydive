@@ -46,6 +46,29 @@ def _run(local=False):
     }
 
 
+def test_hud_comparison_requires_matching_draft_delivery_paths_and_evidence():
+    hud = _run()
+    hud.update(hud=True, effect_origin="submit", sample_rate=48000, block_samples=2048,
+               physical_microphone=False, voice_auto_send=False, asr_mode="stream")
+    for row in hud["trials"]:
+        row["hud"] = {"version": "128", "submitted": True}
+        if row["input"] == "asr":
+            row["finals"] = 1
+            row["hud"].update(failure=None, pcm_matches=True, flushed=True, finals=1, draft_matches=True)
+    assert compare(hud, hud)["paired"] == 8
+    with pytest.raises(ValueError, match="Different HUD paths"):
+        compare(hud, _run())
+    for change in ({"submitted": False}, {"version": "129"}, {"failure": "draft"}, {"finals": 2},
+                   {"draft_matches": False}, {"flushed": False}, {"pcm_matches": False}):
+        candidate = copy.deepcopy(hud)
+        candidate["trials"][1]["hud"].update(change)
+        with pytest.raises(ValueError):
+            compare(hud, candidate)
+    for change in ({"voice_auto_send": True}, {"effect_origin": "upload"}, {"physical_microphone": True}):
+        with pytest.raises(ValueError):
+            compare(hud, {**hud, **change})
+
+
 def test_comparison_keeps_stream_and_file_clocks_distinct():
     stream, file = _run(), _run()
     stream["asr_mode"] = "stream"

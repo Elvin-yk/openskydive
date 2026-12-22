@@ -224,6 +224,35 @@ caret placement, Select All and movement to either document boundary.
 Unsupported input is denied. Interrupt the private process from the
 terminal. It never hooks the user's Escape key.
 
+#### Isolated HUD submission
+
+On Windows, compile the renderer and add `--hud` to `--isolated`. Use a
+fresh report path and an explicit local service. For example, to test
+keyboard and streaming speech through both the client and daemon, run
+
+~~~powershell
+npm --prefix desktop run build:web
+python -m benchmarks.windows_apps --isolated --hud --local-controls --local-shortcuts --case notepad-type-en --case explorer-expenses --gateway 127.0.0.1:17884 --speech-dir .openskydive/windows-voice-extended --asr http://127.0.0.1:17881 --out .openskydive/hud-isolated.json
+~~~
+
+For whole files use `--asr-mode whisper` and the HTTP transcription base.
+For keyboard alone omit both speech options. Use the same isolated form
+cases without the native control options. The separate
+`--check-speech --hud` command never submits a task. Neither combination enables a live
+application or a physical microphone.
+
+Each input uses a fresh headless renderer. Speech plays in real time and
+stops at file end. The runner checks the audio, final count and draft
+without the reference prompt. Press Enter in the synthetic HUD once with
+the unchanged draft or typed instruction. Check that the controller saw
+the same source and text. Never edit or approve a confirmation. Include
+rejected drafts and unapproved requests in the denominator. For a speech
+row, `hud.submitted` records observed task delivery. The nested `hud` fields
+record transport evidence separately. Post-submit effect latency starts
+at Enter, excluding recognition, review time and startup. Compare only
+matching delivery paths with the same browser version. Keep this
+separate from hands-free input or a live user trial.
+
 For a paired control comparison, repeat **all native cases** on the
 same clean revision with `--local-controls` and the same recordings.
 Use the same model, recognition settings, desktop and service for both.

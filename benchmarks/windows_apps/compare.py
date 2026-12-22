@@ -57,6 +57,29 @@ def _validate_row(row: dict, case: Case, local: bool) -> None:
                  "Unverified pass")
 
 
+def _validate_hud(row: dict, mode: str) -> None:
+    delivery = row.get("hud")
+    _require(isinstance(delivery, dict) and bool(delivery.get("version"))
+             and type(delivery.get("submitted")) is bool and "recognition_ms" not in row and "replay_ms" not in row,
+             "Missing or inconsistent HUD delivery")
+    if not delivery["submitted"]:
+        _require(not row["dispatches"] and not row["passed"] and not row["proposal_seen"],
+                 "Unexpected action before HUD submission")
+    if row["input"] != "asr":
+        return
+    _require(row.get("finals") == delivery.get("finals"), "Inconsistent HUD final count")
+    if not delivery["submitted"]:
+        return
+    _require(delivery.get("failure") is None and delivery.get("finals") == 1
+             and delivery.get("draft_matches") is True, "Invalid submitted draft")
+    if mode == "whisper":
+        _require(delivery.get("uploads") == 1 and delivery.get("signal_matches") is True
+                 and bool(re.fullmatch("[0-9a-f]{64}", delivery.get("uploaded_sha256", ""))),
+                 "Invalid HUD file")
+    else:
+        _require(delivery.get("flushed") is True and delivery.get("pcm_matches") is True, "Invalid HUD stream")
+
+
 def _index(report: dict) -> dict:
     _require(isinstance(report, dict), "Expected an isolated report")
     local = report["local_controls"]
@@ -81,6 +104,11 @@ def _index(report: dict) -> dict:
     audio = report.get("asr_mode", "stream")
     _require(audio in ("stream", "whisper") and ("asr" in sources or "asr_mode" not in report),
              "Invalid speech mode")
+    hud = report.get("hud", False)
+    _require(type(hud) is bool and (not hud or (
+        report.get("physical_microphone") is False and report.get("voice_auto_send") is False
+        and report.get("effect_origin") == "submit" and report.get("sample_rate") == 48000
+        and report.get("block_samples") == 2048)), "Unexpected HUD configuration")
     indexed = {(r["case"], r["input"]): r for r in rows}
     _require(report["planned"] == len(rows) == len(indexed) and set(indexed) == {
         (case.id, source) for case in cases for source in sources
@@ -89,7 +117,10 @@ def _index(report: dict) -> dict:
         for source in sources:
             row = indexed[case.id, source]
             _validate_row(row, case, local)
-            if source == "asr" and audio == "whisper":
+            _require(("hud" in row) is hud, "Unexpected HUD evidence")
+            if hud:
+                _validate_hud(row, audio)
+            elif source == "asr" and audio == "whisper":
                 ms = row.get("recognition_ms")
                 _require("replay_ms" not in row and type(ms) in (int, float) and math.isfinite(ms) and ms >= 0,
                          "Invalid file recognition timing")
@@ -142,6 +173,7 @@ def _paired(pairs: list[tuple[dict, dict]]) -> dict:
 def compare(left: dict, right: dict) -> dict:
     """Pair a vision run with local controls or compare the same arm across revisions."""
     baseline, candidate = _index(left), _index(right)
+    _require(left.get("hud", False) == right.get("hud", False), "Different HUD paths")
     _require(left.get("asr_mode", "stream") == right.get("asr_mode", "stream"), "Different speech modes")
     for key in ("os", "python", "route", "max_steps"):
         _require(left[key] == right[key], "Inconsistent environment or route")
@@ -166,6 +198,8 @@ def compare(left: dict, right: dict) -> dict:
         a, b = retained[key], candidate[key]
         for field in ("size", "browser", "browser_version", "pcm_sha256"):
             _require(a.get(field) == b.get(field), "Mismatched frame, browser or speech sample")
+        if left.get("hud"):
+            _require(a["hud"]["version"] == b["hud"]["version"], "Different HUD browsers")
         groups[a["app"], a["input"]].append((a, b))
     return {
         "comparison": "controls" if controls else "shortcuts" if shortcuts else "repeat",
@@ -173,6 +207,7 @@ def compare(left: dict, right: dict) -> dict:
         "local_controls": [r["local_controls"] for r in (left, right)],
         "local_fast_commands": [r["local_fast_commands"] for r in (left, right)],
         "route": left["route"], "mode": "isolated",
+        **({"hud": True, "effect_origin": "submit"} if left.get("hud") else {}),
         "excluded_browser_trials": len(baseline) - len(retained),
         "paired": len(retained),
         "groups": [

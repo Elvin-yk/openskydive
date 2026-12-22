@@ -42,7 +42,7 @@ def options(argv=None):
     mode.add_argument("--check-fixtures", action="store_true", help="Open fresh fixtures and check initial state only")
     mode.add_argument("--check-speech", action="store_true", help="Replay speech to loopback ASR without any application")
     parser.add_argument("--hud", action="store_true",
-                        help="With --check-speech, replay through the built headless HUD in draft-only mode")
+                        help="Check unsent drafts with --check-speech or submit once to fixtures with --isolated")
     mode.add_argument("--live", action="store_true", help="Authorize capture and application input in an isolated session")
     mode.add_argument("--isolated", action="store_true",
                       help="Run on fixture-owned Win32 controls and headless pages without live desktop input")
@@ -64,8 +64,8 @@ def options(argv=None):
                         help="Add L0 proposals to --isolated --local-controls. No approvals or global input.")
     parser.add_argument("--out", type=Path, help="Write JSON to a new file")
     args = parser.parse_args(argv)
-    if args.hud and not args.check_speech:
-        parser.error("--hud requires --check-speech")
+    if args.hud and not (args.check_speech or args.isolated):
+        parser.error("--hud requires --check-speech or --isolated")
     if args.asr_mode == "whisper":
         if not (args.check_speech or args.isolated) or not args.asr:
             parser.error("--asr-mode whisper requires --check-speech or --isolated and an explicit HTTP --asr endpoint")
@@ -79,6 +79,11 @@ def options(argv=None):
     cases = [case for case in suite if not args.case or case.id in args.case]
     if args.isolated and sys.platform != "win32":
         parser.error("--isolated requires Windows")
+    if args.hud and args.isolated:
+        from benchmarks.hud_replay import DESKTOP
+
+        if not (DESKTOP / "dist" / "hud.html").is_file():
+            parser.error("Build the HUD first with npm --prefix desktop run build:web")
     if args.local_shortcuts and not (args.isolated and args.local_controls):
         parser.error("--local-shortcuts requires --isolated and --local-controls")
     if args.local_controls and (not (args.live or args.isolated) or any(case.app == "browser" for case in cases)):
@@ -122,6 +127,7 @@ def connection(args, speech: bool) -> Settings:
         gateway_token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", "") if args.gateway else "",
         openai_tool_calling=False, openai_json_format="norm1000",
         voice_input=args.asr_mode if speech else "off", stt_base_url=args.asr if speech else "",
+        voice_auto_send=not args.hud, stt_api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", "") if speech and args.hud else "",
         policy="balanced", local_fast_commands=args.local_shortcuts, local_macros=args.local_shortcuts,
         auto_overlay=False, vision_only=not args.local_controls,
         grounding_anchor=True, windows_uia_actions=args.local_shortcuts, share_controls=False,
@@ -161,6 +167,9 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
         return report, all(row["agreement"] == "exact" for row in rows)
     if args.live or args.isolated:
         settings = connection(args, False)
+        if args.hud:
+            report.update(hud=True, effect_origin="submit", sample_rate=48000,
+                          block_samples=2048, physical_microphone=False, voice_auto_send=False)
         if recordings:
             report["asr_mode"] = args.asr_mode
         report.update(route="step" if args.gateway else "direct", policy=settings.policy,
@@ -192,6 +201,8 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
                     break
                 continue
             private = {"private_desktop": desktop} if args.isolated else {}
+            if args.hud:
+                private["hud"] = True
             if args.local_shortcuts:
                 private["local_shortcuts"] = True
             row = await run_case(case, connection(args, pcm is not None), pcm,

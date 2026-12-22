@@ -33,6 +33,11 @@ single insertions in both A configurations and [replays HUD corrections](EVALUAT
 through the daemon to isolated native controls. These scripted checks
 are separate from the unassisted model trials.
 
+The [isolated HUD path](EVALUATION.md#isolated-hud-submission) exercises
+the built input box, speech transport and independent control readback.
+CI covers intact and duplicate finals, HTTP errors, withheld text review,
+and the post-submit state of a headless form on both A routes.
+
 The [paired shortcut run](EVALUATION.md#local-shortcuts-against-assisted-step)
 gained nine verified keyboard completions on 33 private controls. Speech
 remained at 1/33, with every other request withheld before input.

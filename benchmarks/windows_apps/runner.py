@@ -101,6 +101,9 @@ class MeasuredRuntime:
         # No backend titles, control labels or verifier state in either arm.
         return {"mode": self.surface.mode}
 
+    async def aclose(self):
+        """The outer fixture owns the surface through both final reads, even after daemon shutdown."""
+
     def stop(self, reason: str) -> None:
         self.trial.stop(reason)
         self.abort.set()
@@ -179,7 +182,7 @@ class MeasuredRuntime:
 
 
 async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, speech: dict,
-                *, timeout: float) -> str:
+                *, timeout: float, hud: bool = False) -> str:
     runtime = MeasuredRuntime(surface, trial)
     store = Store(":memory:")
 
@@ -269,9 +272,30 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
             if pcm is not None:
                 trial.asr_check = agreement(trial.case, instruction)
 
-    loop = asyncio.get_running_loop()
-    if surface.mode == "real":
-        surface.start_esc_watcher(lambda: loop.call_soon_threadsafe(runtime.stop, "interrupted"))
+    if hud:
+        from .hud import hud_submission
+
+        try:
+            async with hud_submission(engine, runtime, store, pcm, speech) as submit_draft:
+                return await _supervise(runtime, engine, submit_draft, timeout)
+        finally:
+            # Opening the renderer can fail before the daemon takes ownership.
+            store.close()
+    try:
+        loop = asyncio.get_running_loop()
+        if surface.mode == "real":
+            surface.start_esc_watcher(lambda: loop.call_soon_threadsafe(runtime.stop, "interrupted"))
+        return await _supervise(runtime, engine, submit, timeout)
+    finally:
+        try:
+            await engine.close()
+        finally:
+            store.close()
+
+
+async def _supervise(runtime: MeasuredRuntime, engine: AgentEngine, submit, timeout: float) -> str:
+    """Use the same observer and stop precedence for controller and renderer submissions."""
+    trial = runtime.trial
     observer = asyncio.create_task(runtime.watch())
     request = asyncio.create_task(submit())
     abort = asyncio.create_task(runtime.abort.wait())
@@ -297,15 +321,13 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
         for task in (abort, request):
             task.cancel()
         await asyncio.gather(observer, abort, request, return_exceptions=True)
-        try:
-            await engine.close()
-        finally:
-            store.close()
 
 
 async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, timeout: float = 60,
                    local_controls: bool = False, local_shortcuts: bool = False,
-                   private_desktop: int | None = None) -> dict:
+                   private_desktop: int | None = None, hud: bool = False) -> dict:
+    if hud and (not private_desktop or settings.voice_auto_send):
+        raise ValueError("HUD submission requires isolated fixtures and automatic submission off")
     if local_shortcuts and not (local_controls and private_desktop):
         raise ValueError("Local shortcuts require private controls")
     if local_controls and case.app not in {"notepad", "explorer"}:
@@ -346,7 +368,7 @@ async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, 
             else:
                 status = "error"
                 try:
-                    status = await drive(surface, trial, settings, pcm, speech, timeout=timeout)
+                    status = await drive(surface, trial, settings, pcm, speech, timeout=timeout, hud=hud)
                 finally:
                     # Require a stable final sample even after an apparent success.
                     await asyncio.sleep(.1)
@@ -365,7 +387,7 @@ async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, 
         if status == "setup_failed":
             display["setup_error"] = "fixture_unavailable"
         trial.stop("setup" if status == "setup_failed" else "runtime")
-    timing = {k: speech[k] for k in ("replay_ms", "pcm_sha256", "recognition_ms", "finals") if k in speech}
+    timing = {k: speech[k] for k in ("replay_ms", "pcm_sha256", "recognition_ms", "finals", "hud") if k in speech}
     if local_shortcuts:
         display["shortcut_selected"] = trial.shortcut_selected
     return {**trial.result(status, final), "local_controls": local_controls, **display, **timing}
