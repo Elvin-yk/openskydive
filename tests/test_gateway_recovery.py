@@ -1,15 +1,20 @@
 """Offline gateway tests with synthetic tasks, delayed events and no external providers."""
 
 import asyncio
+import threading
 from collections import deque
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp.test_utils import TestServer
+from PIL import Image
 
 from openskydive.client import GatewayClient
+from openskydive.client import gateway_client
+from openskydive.client.gateway_client import GatewayConnectionError
 from openskydive.config import Settings
-from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
+from openskydive.gateway import AdapterEvent, AdapterRegistry, StepProviderAdapter, create_gateway_app
 from openskydive.gateway.server import GATEWAY_APP_KEY
 from openskydive.gateway.stt import GatewaySTT
 
@@ -96,6 +101,34 @@ def test_incomplete_replay_requires_a_fresh_task(case):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("case", ["start", "append", "end", "continuous"])
+@pytest.mark.parametrize("transition", ["task", "socket"])
+def test_queued_audio_cannot_join_or_finalize_a_different_stream(case, transition):
+    async def scenario():
+        client = GatewayClient("http://127.0.0.1:1")
+        client.connected = True
+        client.session_id = "original"
+        client.session_capabilities = {"audio": True, "continuous": case == "continuous"}
+        client._audio_started = case != "start"
+        socket = client._ws = AsyncMock(closed=False)
+        async with client._send_lock:
+            queued = asyncio.create_task(client.end_audio() if case == "end" else client.send_audio(b"ab"))
+            await asyncio.sleep(0)
+            assert not queued.done()
+            if transition == "task":
+                client.session_id = "replacement"
+            else:
+                client._ws = AsyncMock(closed=False)
+        with pytest.raises(GatewayConnectionError):
+            await queued
+        for ws in (socket, client._ws):
+            ws.send_str.assert_not_called()
+            ws.send_bytes.assert_not_called()
+        assert client._samples == 0 and client._audio_started == (case != "start")
+
+    asyncio.run(scenario())
+
+
 def test_detached_session_expires_without_new_traffic_or_a_second_handshake():
     async def scenario():
         async with peer(0.1) as (gateway, client, session):
@@ -146,5 +179,85 @@ def test_reattachment_preserves_unrelated_sessions_on_the_same_transport():
                 assert not sibling.closed and not original.closed
             finally:
                 await second.close()
+
+    asyncio.run(scenario())
+
+
+def test_cancel_of_previous_turn_cannot_stop_the_next_one():
+    async def scenario():
+        async with peer() as (_, client, session):
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def delayed(req):
+                started.set()
+                await release.wait()
+                yield AdapterEvent("turn_completed", {"finish_reason": "stop", "action_count": 0})
+
+            session.adapter_session.infer = delayed
+            seq, _, _ = await client.send_frame(Image.new("RGB", (100, 80)), screen_size=(100, 80))
+            await client.request_turn(obs_seq=seq, step=2, turn_id="current")
+            await asyncio.wait_for(started.wait(), 2)
+            assert (await client.next_event(timeout=2))["type"] == "turn.started"
+            await client.cancel_turn("previous")
+            await client.ping()
+            assert (await client.next_event(timeout=2))["type"] == "pong"
+            assert session.active_turn_id == "current" and not session.cancel_reasons
+            release.set()
+            result = await client.next_event(timeout=2)
+            assert result["type"] == "turn.completed" and result["turn_id"] == "current"
+            session.adapter_session.cancel = AsyncMock()
+            await client.cancel_turn("current")
+            await client.cancel_turn("current")
+            await client.ping()
+            assert (await client.next_event(timeout=2))["type"] == "pong"
+            session.adapter_session.cancel.assert_awaited_once_with("current")
+
+    asyncio.run(scenario())
+
+
+def test_cancel_before_the_first_scheduler_tick_has_one_terminal_event():
+    async def scenario():
+        async with peer() as (gateway, client, session):
+            seq, _, _ = await client.send_frame(Image.new("RGB", (100, 80)), screen_size=(100, 80))
+            await until(lambda: seq in session.frames)
+            await gateway._handle_turn_request(session, {"turn_id": "current", "obs_seq": seq})
+            await gateway._handle_turn_cancel(session, {"turn_id": "current"})
+            await gateway._handle_turn_cancel(session, {"turn_id": "current"})
+            assert session.active_turn_task is session.active_turn_id is None and not session.cancel_reasons
+            await session.emit_event({"type": "barrier"}, window_s=10)
+            assert (await client.next_event(timeout=2))["type"] == "turn.cancelled"
+            assert (await client.next_event(timeout=2))["type"] == "barrier"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transition", ["next_task", "resume"])
+def test_encoding_a_frame_cannot_follow_a_replaced_session_or_socket(monkeypatch, transition):
+    async def scenario():
+        async with peer() as (_, client, original):
+            encode = gateway_client.encode_frame_message
+            blocked, release = threading.Event(), threading.Event()
+
+            def delayed(*args, **kwargs):
+                blocked.set()
+                assert release.wait(5)
+                return encode(*args, **kwargs)
+
+            monkeypatch.setattr(gateway_client, "encode_frame_message", delayed)
+            old = asyncio.create_task(client.send_frame(Image.new("RGB", (100, 80)), screen_size=(100, 80)))
+            try:
+                await until(blocked.is_set)
+                if transition == "resume":
+                    assert (await client.reconnect_and_resume())["type"] == "welcome.resume"
+                else:
+                    await client.close_session()
+                    await client.create_session(task="Replacement task")
+            finally:
+                release.set()
+            with pytest.raises(GatewayConnectionError):
+                await old
+            assert client.frame_seq == 0 and not original.frames
+            await client.ping()
+            assert (await client.next_event(timeout=2))["type"] == "pong"
 
     asyncio.run(scenario())

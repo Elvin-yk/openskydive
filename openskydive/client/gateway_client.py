@@ -291,8 +291,14 @@ class GatewayClient:
             # Drop non-critical event when backpressured.
             pass
 
+    def _require_binding(self, ws: aiohttp.ClientWebSocketResponse | None, session_id: str | None) -> None:
+        if ws is not self._ws or session_id != self.session_id:
+            raise GatewayConnectionError("Gateway session changed during transmission")
+
     async def _send_json(self, payload: dict[str, Any]) -> None:
+        expected_ws, expected_id = self._ws, self.session_id
         async with self._send_lock:
+            self._require_binding(expected_ws, expected_id)
             ws = self._ws
             if ws is None or ws.closed:
                 raise GatewayConnectionError("Gateway WebSocket is not connected")
@@ -438,11 +444,12 @@ class GatewayClient:
         if advertised <= 0:
             raise GatewayConnectionError("Invalid negotiated frame width")
         max_w = min(self.max_width, advertised) if self.max_width > 0 else advertised
+        expected_ws, expected_id = self._ws, self.session_id
         # Encode off-loop first, then assign monotonic frame_seq and transmit atomically under _send_lock.
         msg, raw_jpeg = await asyncio.to_thread(
             encode_frame_message,
             image,
-            session_id=self.session_id,
+            session_id=expected_id,
             frame_seq=0,
             screen_size=screen_size,
             capture_ts_ms=ts_ms,
@@ -452,6 +459,7 @@ class GatewayClient:
             telemetry=telemetry,
         )
         async with self._send_lock:
+            self._require_binding(expected_ws, expected_id)
             ws = self._ws
             if ws is None or ws.closed:
                 raise GatewayConnectionError("Gateway WebSocket is not connected")
@@ -542,6 +550,7 @@ class GatewayClient:
         await self._send_json(msg)
 
     async def send_audio(self, pcm16: bytes) -> None:
+        expected_ws, expected_id = self._ws, self.session_id
         if self.session_capabilities.get("continuous"):
             if (not self._audio_started or not pcm16 or len(pcm16) % 2 or len(pcm16) > 32000
                     or self._samples + len(pcm16) // 2 > MAX_SPEECH_SAMPLES or self.media_error):
@@ -550,6 +559,7 @@ class GatewayClient:
             await self._send_json({"type": "media.append", "session_id": self.session_id,
                                    "utterance": self._utterance, "offset": self._samples,
                                    "pcm": base64.b64encode(pcm16).decode("ascii")})
+            self._require_binding(expected_ws, expected_id)
             self._samples += len(pcm16) // 2
             self._has_signal = self._has_signal or any(pcm16)
             return
@@ -559,10 +569,12 @@ class GatewayClient:
             return
         async with self._send_lock:
             ws = self._ws
+            self._require_binding(expected_ws, expected_id)
             if ws is None or ws.closed or not self.connected:
                 return
             if not self._audio_started:
                 await ws.send_str(json.dumps(audio_start_message(self.session_id), ensure_ascii=False))
+                self._require_binding(expected_ws, expected_id)
                 self._audio_started = True
             await ws.send_bytes(pcm16)
 
@@ -576,7 +588,9 @@ class GatewayClient:
                 raise GatewayConnectionError(self.media_error)
             await self.media_control("media.end", utterance=self._utterance, offset=self._samples)
             return
+        expected_ws, expected_id = self._ws, self.session_id
         async with self._send_lock:
+            self._require_binding(expected_ws, expected_id)
             if not self.session_id or not self._audio_started:
                 return
             self._audio_started = False

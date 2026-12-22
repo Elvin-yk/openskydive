@@ -95,6 +95,7 @@ class GatewaySessionState:
 
     # Turn / history / audio state
     active_turn_id: str | None = None
+    completed_turn_id: str | None = None
     active_turn_task: asyncio.Task | None = None
     cancel_reasons: dict[str, str] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -757,6 +758,7 @@ class GatewayServer:
             metadata=metadata,
         )
         sess.active_turn_id = turn_id
+        sess.completed_turn_id = None
         sess.active_turn_task = asyncio.create_task(
             self._run_turn(sess, req),
             name=f"openskydive-gw-turn-{sess.session_id}-{turn_id}",
@@ -923,6 +925,7 @@ class GatewayServer:
                     },
                     window_s=self.resume_window_s,
                 )
+                sess.completed_turn_id = req.turn_id
                 return
         except asyncio.CancelledError:
             reason = sess.cancel_reasons.pop(req.turn_id, CANCELLED)
@@ -976,24 +979,32 @@ class GatewayServer:
             sess.history = sess.history[-18:]
         sess.last_activity = time.monotonic()
 
+    async def _notify_cancel(self, sess: GatewaySessionState, turn_id: str) -> None:
+        if sess.adapter_session is not None and turn_id:
+            try:
+                await sess.adapter_session.cancel(turn_id)
+            except Exception:  # noqa: BLE001
+                pass
+
     async def _cancel_active_turn(self, sess: GatewaySessionState, turn_id: str, reason: str) -> None:
         if turn_id:
             sess.cancel_reasons[turn_id] = reason
         task = sess.active_turn_task
         if task is not None and not task.done():
             task.cancel()
-        if sess.adapter_session is not None and turn_id:
-            try:
-                await sess.adapter_session.cancel(turn_id)
-            except Exception:  # noqa: BLE001
-                pass
+        await self._notify_cancel(sess, turn_id)
         if task is not None and not task.done():
             try:
                 await task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
-        elif turn_id and turn_id in sess.cancel_reasons:
+        # Cancellation can win before _run_turn enters its try/finally.
+        # Only the still-pending reason permits a second code path to report it.
+        if turn_id and turn_id in sess.cancel_reasons:
             sess.cancel_reasons.pop(turn_id, None)
+            if sess.active_turn_id == turn_id:
+                sess.active_turn_id = None
+                sess.active_turn_task = None
             await sess.emit_event(
                 {"type": "turn.cancelled", "turn_id": turn_id, "reason": reason},
                 window_s=self.resume_window_s,
@@ -1001,7 +1012,16 @@ class GatewayServer:
 
     async def _handle_turn_cancel(self, sess: GatewaySessionState, data: dict[str, Any]) -> None:
         turn_id = str(data.get("turn_id") or sess.active_turn_id or "")
-        if sess.live and turn_id != sess.active_turn_id:
+        if not turn_id:
+            return
+        if turn_id != sess.active_turn_id:
+            # A safety denial can arrive just after the adapter finished a
+            # batch. Notify it once, without cancelling a later turn or
+            # appending a second terminal event to the replay stream.
+            if (not sess.live and sess.active_turn_id is None and sess.completed_turn_id == turn_id
+                    and sess.adapter_session is not None):
+                sess.completed_turn_id = None
+                await self._notify_cancel(sess, turn_id)
             return
         reason = str(data.get("reason") or "user")
         await self._cancel_active_turn(sess, turn_id, reason)
