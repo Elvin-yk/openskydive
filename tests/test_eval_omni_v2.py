@@ -1791,3 +1791,42 @@ def test_eval_report_records_model_family(tmp_path: Path, capsys):
     capsys.readouterr()
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["model_family"] == "tlive_omni"
+
+
+def test_osworldg_polygon_normalization_and_point_in_polygon_hit(tmp_path: Path):
+    images = tmp_path / "bench" / "images"
+    image_path = _make_image(images / "poly.png", (101, 101))
+    manifest = tmp_path / "bench" / "osworldg100.jsonl"
+    row = {
+        "id": "poly-triangle",
+        "image": "images/poly.png",
+        "prompt": "Click inside the triangle",
+        "instruction": "Click inside the triangle",
+        "image_size": [101, 101],
+        "box_type": "polygon",
+        "box_coordinates": [10, 10, 90, 10, 10, 90],
+        "GUI_types": ["Button"],
+    }
+    normalized = normalize_gui_row(
+        row, manifest_path=manifest, benchmark="osworldg", index=0
+    )
+    meta = normalized["meta"]
+    assert Path(normalized["record"]["image"]) == image_path.resolve()
+    assert meta["bbox"] == pytest.approx([10.0, 10.0, 90.0, 90.0])
+    assert meta["polygon"] == [[10.0, 10.0], [90.0, 10.0], [10.0, 90.0]]
+    assert meta["has_polygon"] is True
+    # Pixel (30, 30) is inside the triangle; pixel (80, 80) is inside the bbox
+    # but outside the triangle and must not count as a polygon hit.
+    inside = evaluate_gui_prediction(meta, _generate_result([_click_norm(303, 303)]))
+    outside = evaluate_gui_prediction(meta, _generate_result([_click_norm(808, 808)]))
+    assert inside["bbox_hit"] is True
+    assert outside["bbox_hit"] is False
+    with pytest.raises(RowError):
+        normalize_gui_row(
+            {
+                **row,
+                "box_coordinates": [1, 2, 3, 4, 5],
+            },
+            manifest_path=manifest,
+            benchmark="osworldg",
+        )

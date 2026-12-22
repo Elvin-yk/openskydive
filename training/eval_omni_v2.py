@@ -395,8 +395,39 @@ def _sort_box_xyxy(values: Sequence[float]) -> list[float]:
     return [x1, y1, x2, y2]
 
 
+def _polygon_points(value: Any, field: str = "box_coordinates") -> list[list[float]]:
+    if not isinstance(value, (list, tuple)) or len(value) < 6 or len(value) % 2:
+        raise RowError(f"{field} polygon must contain an even number (>= 6) of coordinates")
+    if any(not _is_number(item) for item in value):
+        raise RowError(f"{field} polygon must contain finite numbers")
+    return [[float(value[i]), float(value[i + 1])] for i in range(0, len(value), 2)]
+
+
+def _polygon_bbox(points: Sequence[Sequence[float]]) -> list[float]:
+    xs = [float(p[0]) for p in points]
+    ys = [float(p[1]) for p in points]
+    return _sort_box_xyxy([min(xs), min(ys), max(xs), max(ys)])
+
+
+def _point_in_polygon(px: float, py: float, points: Sequence[Sequence[float]]) -> bool:
+    inside = False
+    j = len(points) - 1
+    for i in range(len(points)):
+        xi, yi = float(points[i][0]), float(points[i][1])
+        xj, yj = float(points[j][0]), float(points[j][1])
+        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
 def extract_bbox_xyxy(row: Mapping[str, Any]) -> list[float] | None:
-    """Extract a pixel xyxy bbox from known benchmark schemas."""
+    """Extract a pixel xyxy bbox from known benchmark schemas.
+
+    OSWorld-G ``polygon`` boxes are represented by the polygon's bounding box
+    for generic metrics; :func:`normalize_gui_row` also preserves the actual
+    polygon for exact point-in-polygon scoring.
+    """
     if row.get("bbox") is not None:
         values = _four_numbers(row["bbox"], "bbox")
         fmt = str(row.get("bbox_format") or row.get("box_format") or "").lower()
@@ -407,8 +438,10 @@ def extract_bbox_xyxy(row: Mapping[str, Any]) -> list[float] | None:
             values = [x, y, x + width, y + height]
         return _sort_box_xyxy(values)
     if row.get("box_coordinates") is not None:
-        values = _four_numbers(row["box_coordinates"], "box_coordinates")
         box_type = str(row.get("box_type") or "").lower()
+        if box_type == "polygon":
+            return _polygon_bbox(_polygon_points(row["box_coordinates"]))
+        values = _four_numbers(row["box_coordinates"], "box_coordinates")
         if box_type in {"xyxy", "box_xyxy"}:
             return _sort_box_xyxy(values)
         # OSWorld-G dev100 schema: box_type="bbox", box_coordinates=[x, y, w, h].
@@ -507,6 +540,9 @@ def normalize_gui_row(
         raise RowError(f"row {row_id}: missing task/prompt/instruction")
 
     bbox = extract_bbox_xyxy(row)
+    polygon: list[list[float]] | None = None
+    if str(row.get("box_type") or "").lower() == "polygon" and row.get("box_coordinates") is not None:
+        polygon = _polygon_points(row["box_coordinates"])
     explicit_point: list[float] | None = None
     for key in ("point", "target_point"):
         if row.get(key) is not None:
@@ -619,10 +655,12 @@ def normalize_gui_row(
         "screen_size": [int(width), int(height)],
         "expected_action_type": expected_type,
         "bbox": bbox,
+        "polygon": polygon,
         "point": point,
         "center": center,
         "reference_point": reference_point,
         "has_bbox": bbox is not None,
+        "has_polygon": polygon is not None,
         "has_point": point is not None,
         "platform": row.get("platform"),
         "row": row,
@@ -828,7 +866,10 @@ def evaluate_gui_prediction(
             if center is not None
             else None
         )
-        if bbox is not None:
+        polygon = meta.get("polygon")
+        if polygon:
+            bbox_hit = _point_in_polygon(px, py, polygon)
+        elif bbox is not None:
             x1, y1, x2, y2 = (float(value) for value in bbox)
             bbox_hit = x1 <= px <= x2 and y1 <= py <= y2
         if point is not None and dist_point is not None:

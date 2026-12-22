@@ -12,6 +12,17 @@ EXTRACTION_SCORE_KEYS = (
     "shape_kind",
     "extraction_score",
     "extract_score",
+    "ocr_score",
+    "ocr_conf",
+    "ocr_confidence",
+    "ocr_hit",
+    "teacher_score",
+    "teacher_confidence",
+    "model_score",
+    "model_confidence",
+    "vlm_score",
+    "vlm_confidence",
+    "reward_model_score",
 )
 DEFAULT_ALLOWED_LABEL_SOURCES = (
     "human_verified",

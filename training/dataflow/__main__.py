@@ -24,7 +24,8 @@ def pin(config, manifest):
     return {"items": len(data["items"]), "sha256": digest(manifest)}
 
 
-def run_pipeline(manifest, run, dest, approvals=None):
+def run_pipeline(manifest, run, dest, approvals=None, review_mode="line_by_line",
+                 sample_review=None, sample_pass_rate_threshold=None):
     if not (run / "plan.json").exists():
         jobs.prepare(manifest, run)
     plan = jobs.read(run / "plan.json")
@@ -34,7 +35,15 @@ def run_pipeline(manifest, run, dest, approvals=None):
                    if not (run / "results" / (jobs.sha(jobs.packed(j)) + ".zip")).exists()]
     if outstanding:
         return dict(stats, waiting={k: outstanding.count(k) for k in set(outstanding)})
-    return dict(stats, **build.build(manifest, run, dest, approvals))
+    return dict(stats, **build.build(
+        manifest,
+        run,
+        dest,
+        approvals,
+        review_mode=review_mode,
+        sample_review=sample_review,
+        sample_pass_rate_threshold=sample_pass_rate_threshold,
+    ))
 
 
 def import_video(folder, config, manifest, domain, source, kind):
@@ -87,6 +96,16 @@ def main():
             cmd.add_argument(arg, type=Path)
         if name in ("build", "run"):
             cmd.add_argument("--approvals", type=Path)
+            cmd.add_argument("--review-mode", choices=["line_by_line", "batch_sampled"],
+                             default="line_by_line")
+            cmd.add_argument(
+                "--sample-review",
+                "--sample-review-file",
+                "--batch-sample-review",
+                dest="sample_review",
+                type=Path,
+            )
+            cmd.add_argument("--sample-pass-rate-threshold", type=float, default=None)
         if name == "receive":
             cmd.add_argument("--backend", required=True, choices=jobs.REMOTE)
         if name == "import-video":

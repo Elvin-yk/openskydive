@@ -94,6 +94,19 @@ Each non-empty line in ``evidence/reviewed_rows.jsonl`` must contain::
      "prev_image_sha256": null, "decision": "approved",
      "row_sha256": "<canonical row sha256, recommended>"}
 
+For controlled batch admission, ``row_review.method`` may instead be
+``batch_sampled_operator_review``.  In that mode every manifest entry must
+carry matching per-row ``row_sha256`` and ``image_sha256`` bindings, the spec
+must bind ``operator_audit_file``/``operator_audit_sha256`` plus
+``sample_review_file``/``sample_review_sha256`` (or inline ``sample_review``),
+and sample sign-off records must cover every enabled source, meet the
+configured ``sample_pass_rate_threshold`` (default 0.95), and be human
+sign-offs rather than OCR/extraction/model scores.  The strict line-by-line
+mode remains unchanged.  S2 rows may omit response confidence only when
+``policy.allow_unlabeled_confidence_for_s2`` is true and
+``min_confidence_coverage`` is 0.0; non-null values still need a valid 0..100
+scalar and approved source.
+
 The row review manifest must bind the train file either by the global
 ``train_sha256`` or by per-row canonical ``row_sha256`` (recommended both).
 Canonical JSON hashing uses UTF-8, sorted keys, and compact separators
@@ -174,12 +187,44 @@ ALLOWED_HUMAN_METHODS = {
     "manual_review",
     "human_audit",
 }
-ALLOWED_ROW_REVIEW_METHODS = {
+ALLOWED_LINE_BY_LINE_ROW_REVIEW_METHODS = {
     "line_by_line_human_review",
     "manual_line_by_line",
     "human_line_by_line",
     "line_by_line_review",
 }
+BATCH_SAMPLED_ROW_REVIEW_METHOD = "batch_sampled_operator_review"
+ALLOWED_BATCH_ROW_REVIEW_METHODS = {BATCH_SAMPLED_ROW_REVIEW_METHOD}
+ALLOWED_ROW_REVIEW_METHODS = (
+    ALLOWED_LINE_BY_LINE_ROW_REVIEW_METHODS | ALLOWED_BATCH_ROW_REVIEW_METHODS
+)
+ALLOWED_PRIVATE_USE_SCOPES = {"private_training_use", "private_research_training"}
+BATCH_ONLY_LABEL_SOURCES = {"operator_verified_source_log", "grounding_bbox_verified"}
+ALLOWED_SAMPLE_REVIEW_METHODS = {
+    "human_sample_review",
+    "human_batch_sample_review",
+    "human_batch_review",
+    "human_visual_review",
+    "manual_sample_review",
+    "manual_visual_review",
+    "batch_sampled_human_review",
+    "human_review",
+    "human_reviewed",
+    "manual_review",
+}
+DEFAULT_SAMPLE_PASS_RATE_THRESHOLD = 0.95
+AUTOMATED_SUCCESS_TOKENS = (
+    "ocr",
+    "extract",
+    "extraction",
+    "heuristic",
+    "model",
+    "teacher",
+    "clip",
+    "vlm",
+    "llm",
+    "reward_model",
+)
 BANNED_LICENSE_VALUES = {
     "",
     "not-declared",
@@ -228,12 +273,16 @@ BANNED_APPROVAL_TOKENS = (
     "fit",
     "clip",
     "rule",
+    "ocr",
+    "teacher",
+    "vlm",
     "synthetic",
     "mock",
     "pending",
     "candidate",
     "quarantine",
 )
+AD
 DEFAULT_POLICY = {
     "min_single_rows": 1,
     "min_three_action_rows": 1,
@@ -242,6 +291,7 @@ DEFAULT_POLICY = {
     "max_duplicate_input_share": 0.25,
     "max_conflicting_inputs": 0,
     "min_confidence_coverage": 1.0,
+    "allow_unlabeled_confidence_for_s2": False,
     "require_label_source": True,
     "require_rlcd": True,
     "min_rlcd_pairs": 1,
@@ -421,6 +471,449 @@ def _load_review_manifest(path: Path) -> tuple[list[Mapping[str, Any]], dict[str
     return _load_jsonl_objects(path), {}
 
 
+def _load_sample_review_file(path: Path) -> tuple[list[Any], dict[str, Any]]:
+    if path.suffix.lower() == ".json":
+        doc = _safe_load_json(path)
+        if isinstance(doc, list):
+            return list(doc), {}
+        if not isinstance(doc, Mapping):
+            raise ValueError("sample review JSON must be an object or array")
+        for key in ("sample_reviews", "sample_review", "samples", "batches", "records", "rows"):
+            if key in doc:
+                raw = doc.get(key)
+                if isinstance(raw, list):
+                    metadata = {k: v for k, v in doc.items() if k != key}
+                    return list(raw), metadata
+                if isinstance(raw, Mapping):
+                    metadata = {k: v for k, v in doc.items() if k != key}
+                    return [raw], metadata
+                raise ValueError(f"sample review JSON {key} must be an array or object")
+        if any(k in doc for k in ("reviewer", "source_id", "source_ids", "sample_size", "passed_count", "pass_rate")):
+            return [dict(doc)], {}
+        raise ValueError("sample review JSON needs a records/samples/batches array")
+    return [dict(r) for r in _load_jsonl_objects(path)], {}
+
+
+def _reviewer_issue(value: Any, code: str, label: str) -> tuple[str, str, str | None] | None:
+    text = _normalise_scalar_text(value) if value is not None else ""
+    if len(text) < 2:
+        return (code, f"{label} must name a human reviewer", text or None)
+    low = text.lower()
+    if any(tok in low for tok in BANNED_APPROVAL_TOKENS):
+        return (code, f"{label} looks automated/model-generated, not human review", text)
+    return None
+
+
+def _record_source_ids(record: Mapping[str, Any]) -> list[str]:
+    raw: list[Any] = []
+    for key in ("source_id", "source"):
+        value = record.get(key)
+        if isinstance(value, str) and value.strip():
+            raw.append(value)
+    multi = record.get("source_ids")
+    if isinstance(multi, list):
+        raw.extend(multi)
+    elif isinstance(multi, str) and multi.strip():
+        raw.append(multi)
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            norm = _normalise_scalar_text(item)
+            if norm not in out:
+                out.append(norm)
+    return out
+
+
+def _int_value(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _automated_success_issues(obj: Any, path: str = "audit") -> list[tuple[str, str, str]]:
+    issues: list[tuple[str, str, str]] = []
+    if isinstance(obj, Mapping):
+        value_key_tokens = (
+            "outcome_source",
+            "execution_source",
+            "success_source",
+            "label_source",
+            "confidence_source",
+            "pass_basis",
+            "sample_basis",
+            "execution_basis",
+            "approval_method",
+            "verification_source",
+            "evidence_source",
+            "method",
+            "review_method",
+            "operator_method",
+            "verification_method",
+            "basis",
+            "signal",
+            "metric",
+        )
+        for key, value in obj.items():
+            key_text = re.sub(r"[\s\-]+", "_", str(key).strip().lower())
+            child = f"{path}.{key}"
+            if key_text in value_key_tokens and isinstance(value, str):
+                low = value.lower()
+                if any(tok in low for tok in AUTOMATED_SUCCESS_TOKENS + ("score",)):
+                    issues.append(
+                        (
+                            "automated_metric_masquerading_as_execution_success",
+                            "operator audit cannot use OCR/extraction/model scores as execution success evidence",
+                            f"{child}={value}",
+                        )
+                    )
+            auto_key = any(
+                tok in key_text for tok in ("ocr", "extract", "model", "teacher", "clip", "vlm", "llm")
+            )
+            outcome_key = any(
+                tok in key_text for tok in ("success", "outcome", "pass_basis", "execution_result", "approved_by")
+            )
+            if auto_key and outcome_key:
+                truthy = (
+                    value is True
+                    or (
+                        isinstance(value, str)
+                        and value.strip().lower()
+                        not in {"", "false", "no", "0", "none", "not_used", "disabled"}
+                    )
+                    or (isinstance(value, (int, float)) and not isinstance(value, bool) and value != 0)
+                )
+                if truthy:
+                    issues.append(
+                        (
+                            "automated_metric_masquerading_as_execution_success",
+                            "operator audit cannot derive execution success from OCR/extraction/model scores",
+                            f"{child}={value}",
+                        )
+                    )
+            issues.extend(_automated_success_issues(value, child))
+    elif isinstance(obj, (list, tuple)):
+        for idx, value in enumerate(obj):
+            issues.extend(_automated_success_issues(value, f"{path}[{idx}]"))
+    return issues
+
+
+def validate_sample_review_records(
+    records: Any,
+    required_sources: Sequence[str] | set[str],
+    *,
+    pass_rate_threshold: float = DEFAULT_SAMPLE_PASS_RATE_THRESHOLD,
+    row_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+    row_source_ids: Mapping[str, str] | None = None,
+    source_row_counts: Mapping[str, int] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Validate batch-sampled human sign-off records without trusting OCR/model scores."""
+    errors: list[dict[str, Any]] = []
+    required = sorted({str(s) for s in required_sources})
+    required_set = set(required)
+
+    def err(code: str, message: str, example: Any = None) -> None:
+        errors.append({"code": code, "message": message, "example": None if example is None else str(example)})
+
+    thr = _number(pass_rate_threshold)
+    if thr is None or thr < 0.0 or thr > 1.0:
+        err("invalid_sample_review_threshold", "sample pass-rate threshold must be a number in [0, 1]", pass_rate_threshold)
+        thr = DEFAULT_SAMPLE_PASS_RATE_THRESHOLD
+
+    if not isinstance(records, (list, tuple)) or not records:
+        err("sample_review_empty", "batch-sampled admission requires non-empty human sample sign-off records")
+        records_list: list[Any] = []
+    else:
+        records_list = list(records)
+
+    covered: set[str] = set()
+    unknown: set[str] = set()
+    per_record: list[dict[str, Any]] = []
+    by_source: dict[str, dict[str, Any]] = {}
+    total_sample_size = 0
+    total_passed = 0.0
+    min_rate: float | None = None
+
+    for idx, raw in enumerate(records_list, 1):
+        if not isinstance(raw, Mapping):
+            err("sample_review_record_invalid", "sample review record must be an object", f"record {idx}")
+            continue
+        prefix = f"record {idx}"
+        source_ids = _record_source_ids(raw)
+        if not source_ids:
+            err("sample_review_source_missing", "sample review record must declare source_id/source_ids", prefix)
+        for sid in source_ids:
+            if sid not in required_set:
+                unknown.add(sid)
+                err("sample_review_unknown_source", "sample review names an unknown or disabled source", f"{prefix}:{sid}")
+            else:
+                covered.add(sid)
+
+        reviewer_issue = _reviewer_issue(raw.get("reviewer"), "sample_review_reviewer_not_human", "sample review reviewer")
+        if reviewer_issue:
+            err(*reviewer_issue)
+
+        reviewed_at = raw.get("reviewed_at", raw.get("date"))
+        if not _parse_date(reviewed_at):
+            err("sample_review_date_invalid", "sample review reviewed_at must be an ISO date/datetime", prefix)
+
+        decision_raw = raw.get("decision", raw.get("review_status", raw.get("status")))
+        decision = _normalise_scalar_text(decision_raw).lower() if decision_raw is not None else ""
+        approved_flag = raw.get("approved") is True or raw.get("signed_off") is True
+        if decision not in APPROVED_STATUSES and not approved_flag:
+            err("sample_review_not_approved", "sample review record needs an explicit human approved sign-off", prefix)
+
+        for key in ("steps_verified", "outcome_verified", "privacy_verified", "training_rights_verified", "human_verified"):
+            if key in raw and raw.get(key) is not True:
+                err("sample_review_not_approved", f"sample review flag {key} must be true when present", prefix)
+
+        method_raw = None
+        method_values: list[str] = []
+        for key in ("method", "review_method", "approval_method"):
+            value = raw.get(key)
+            if value is None or not _normalise_scalar_text(value):
+                continue
+            if method_raw is None:
+                method_raw = value
+            method = re.sub(r"[\s\-]+", "_", _normalise_scalar_text(value).lower())
+            method_values.append(method)
+            low_method = method.lower()
+            if any(tok in low_method for tok in AUTOMATED_SUCCESS_TOKENS + ("score", "format", "schema", "auto", "script")):
+                err(
+                    "sample_review_method_not_human",
+                    "sample review must be human sample review, not OCR/extraction/model/format sign-off",
+                    f"{prefix}.{key}={value}",
+                )
+            elif method not in ALLOWED_SAMPLE_REVIEW_METHODS:
+                err(
+                    "sample_review_method_not_human",
+                    "sample review method must be an approved human sample-review method",
+                    f"{prefix}.{key}={value}",
+                )
+        if len(set(method_values)) > 1:
+            err(
+                "sample_review_method_conflict",
+                "sample review method fields disagree",
+                f"{prefix}:{','.join(sorted(set(method_values)))}",
+            )
+        for field in (
+            "outcome_source",
+            "execution_source",
+            "success_source",
+            "label_source",
+            "confidence_source",
+            "pass_basis",
+            "sample_basis",
+            "verification_source",
+            "evidence_source",
+            "basis",
+            "metric",
+            "signal",
+            "source",
+        ):
+            if field in raw and isinstance(raw.get(field), str):
+                low_val = raw[field].lower()
+                if any(tok in low_val for tok in AUTOMATED_SUCCESS_TOKENS + ("score",)):
+                    err(
+                        "sample_review_automated_metric_not_execution_success",
+                        "sample sign-off cannot use OCR/extraction/model scores as execution success",
+                        f"{prefix}.{field}={raw[field]}",
+                    )
+        for key in raw:
+            low_key = re.sub(r"[\s\-]+", "_", str(key).strip().lower())
+            if any(tok in low_key for tok in ("ocr", "extract", "model", "teacher", "clip", "vlm", "llm")) and any(
+                metric in low_key for metric in ("score", "confidence", "pass", "success", "rate", "outcome")
+            ):
+                err(
+                    "sample_review_automated_metric_not_execution_success",
+                    "sample sign-off record must not carry OCR/extraction/model score fields as success evidence",
+                    f"{prefix}.{key}",
+                )
+
+        sample_ids_raw = raw.get("sample_ids", raw.get("row_ids"))
+        sample_ids: list[str] | None = None
+        if sample_ids_raw is not None:
+            if not isinstance(sample_ids_raw, list) or not sample_ids_raw or any(
+                not isinstance(item, str) or not item.strip() for item in sample_ids_raw
+            ):
+                err("sample_review_sample_ids_invalid", "sample_ids must be a non-empty list of row ids", prefix)
+                sample_ids = []
+            else:
+                sample_ids = [_normalise_scalar_text(item) for item in sample_ids_raw]
+                if len(set(sample_ids)) != len(sample_ids):
+                    err("sample_review_sample_ids_duplicate", "sample_ids contains duplicate row ids", prefix)
+                if row_by_id is not None:
+                    for rid in sample_ids:
+                        if rid not in row_by_id:
+                            err("sample_review_unknown_row", "sample_ids references a row not in train", f"{prefix}:{rid}")
+                        elif row_source_ids is not None and row_source_ids.get(rid) not in source_ids:
+                            err(
+                                "sample_review_sample_row_source_mismatch",
+                                "sampled row does not belong to the record's source_id",
+                                f"{prefix}:{rid}",
+                            )
+
+        size_raw = raw.get("sample_size", raw.get("sample_count", raw.get("n_samples", raw.get("reviewed_count"))))
+        sample_size = _int_value(size_raw)
+        if size_raw is None and sample_ids is not None and sample_ids:
+            sample_size = len(sample_ids)
+        if sample_size is None:
+            err("sample_review_sample_size_invalid", "sample_size must be a positive integer", f"{prefix}:{size_raw}")
+        elif sample_size <= 0:
+            err("sample_review_sample_size_invalid", "sample_size must be a positive integer", f"{prefix}:{sample_size}")
+        elif sample_ids is not None and sample_ids and sample_size != len(sample_ids):
+            err(
+                "sample_review_sample_size_mismatch",
+                "sample_size must match the number of declared sample_ids",
+                f"{prefix}:{sample_size}!={len(sample_ids)}",
+            )
+
+        passed_raw = None
+        for key in ("passed_count", "pass_count", "approved_count", "passed", "passed_samples"):
+            if key in raw and raw.get(key) is not None:
+                passed_raw = raw.get(key)
+                break
+        failed_raw = None
+        for key in ("failed_count", "fail_count", "failed"):
+            if key in raw and raw.get(key) is not None:
+                failed_raw = raw.get(key)
+                break
+        passed_count: int | None = None
+        if isinstance(passed_raw, list):
+            passed_count = len(passed_raw)
+        elif passed_raw is not None:
+            passed_count = _int_value(passed_raw)
+            if passed_count is None:
+                err("sample_review_passed_count_invalid", "passed_count must be an integer or list", prefix)
+        failed_count: int | None = None
+        if isinstance(failed_raw, list):
+            failed_count = len(failed_raw)
+        elif failed_raw is not None:
+            failed_count = _int_value(failed_raw)
+            if failed_count is None:
+                err("sample_review_passed_count_invalid", "failed_count must be an integer or list", prefix)
+
+        if passed_count is not None and sample_size is not None and sample_size > 0:
+            if passed_count < 0 or passed_count > sample_size:
+                err(
+                    "sample_review_passed_count_invalid",
+                    "passed_count must be in [0, sample_size]",
+                    f"{prefix}:{passed_count}/{sample_size}",
+                )
+                passed_count = None
+        if failed_count is not None and sample_size is not None and sample_size > 0:
+            if failed_count < 0 or failed_count > sample_size:
+                err(
+                    "sample_review_passed_count_invalid",
+                    "failed_count must be in [0, sample_size]",
+                    f"{prefix}:{failed_count}/{sample_size}",
+                )
+                failed_count = None
+        if passed_count is not None and failed_count is not None and sample_size is not None:
+            if passed_count + failed_count != sample_size:
+                err(
+                    "sample_review_counts_mismatch",
+                    "passed_count + failed_count must equal sample_size",
+                    f"{prefix}:{passed_count}+{failed_count}!={sample_size}",
+                )
+        if passed_count is None and failed_count is not None and sample_size is not None and sample_size > 0:
+            passed_count = sample_size - failed_count
+
+        rate_raw = None
+        for key in ("pass_rate", "pass_ratio", "success_rate", "approved_rate"):
+            if key in raw and raw.get(key) is not None:
+                rate_raw = raw.get(key)
+                break
+        declared_rate = _number(rate_raw)
+        if rate_raw is not None and (declared_rate is None or declared_rate < 0.0 or declared_rate > 1.0):
+            err("sample_review_pass_rate_invalid", "pass_rate must be a number in [0, 1]", f"{prefix}:{rate_raw}")
+            declared_rate = None
+
+        rate: float | None = None
+        if passed_count is not None and sample_size is not None and sample_size > 0:
+            rate = passed_count / sample_size
+            if declared_rate is not None and abs(declared_rate - rate) > 1e-6:
+                err(
+                    "sample_review_pass_rate_mismatch",
+                    "declared pass_rate does not match passed_count / sample_size",
+                    f"{prefix}:{declared_rate}!={rate}",
+                )
+        elif declared_rate is not None:
+            rate = declared_rate
+        else:
+            err("sample_review_pass_rate_missing", "sample review record needs passed_count/failed_count or pass_rate", prefix)
+
+        if sample_size is not None and sample_size > 0 and source_row_counts is not None:
+            for sid in source_ids:
+                if sid in source_row_counts and sample_size > int(source_row_counts[sid]):
+                    err(
+                        "sample_review_size_exceeds_source_rows",
+                        "sample_size exceeds the number of train rows for the source",
+                        f"{prefix}:{sid}:{sample_size}>{source_row_counts[sid]}",
+                    )
+
+        if rate is not None:
+            if rate + 1e-9 < float(thr):
+                err(
+                    "sample_review_pass_rate_below_threshold",
+                    f"sample review pass rate {rate:.4f} is below required threshold {thr:.4f}",
+                    prefix,
+                )
+            if min_rate is None or rate < min_rate:
+                min_rate = rate
+            total_sample_size += int(sample_size or 0)
+            total_passed += rate * float(sample_size or 0)
+            for sid in source_ids:
+                bucket = by_source.setdefault(
+                    sid,
+                    {"records": 0, "sample_size": 0, "passed_equivalent": 0.0, "pass_rates": []},
+                )
+                bucket["records"] += 1
+                bucket["sample_size"] += int(sample_size or 0)
+                bucket["passed_equivalent"] += rate * float(sample_size or 0)
+                bucket["pass_rates"].append(round(rate, 6))
+
+        per_record.append(
+            {
+                "record_index": idx,
+                "source_ids": source_ids,
+                "reviewer": _normalise_scalar_text(raw.get("reviewer")),
+                "reviewed_at": reviewed_at if isinstance(reviewed_at, str) else None,
+                "decision": decision or ("approved" if approved_flag else ""),
+                "sample_size": sample_size,
+                "passed_count": passed_count,
+                "pass_rate": round(rate, 6) if rate is not None else None,
+                "method": _normalise_scalar_text(method_raw) if method_raw is not None else None,
+            }
+        )
+
+    if records_list:
+        for sid in required:
+            if sid not in covered:
+                err("sample_review_source_missing", "batch sample review does not cover every enabled source", sid)
+
+    for sid, bucket in list(by_source.items()):
+        bucket["pass_rate_mean_of_rates"] = (
+            sum(bucket["pass_rates"]) / len(bucket["pass_rates"]) if bucket["pass_rates"] else None
+        )
+        bucket["pass_rates"] = bucket["pass_rates"][:10]
+
+    stats = {
+        "records": len(per_record),
+        "required_sources": required,
+        "covered_sources": sorted(covered),
+        "unknown_sources": sorted(unknown),
+        "pass_rate_threshold": thr,
+        "min_record_pass_rate": round(min_rate, 6) if min_rate is not None else None,
+        "aggregate_pass_rate": (
+            round(total_passed / total_sample_size, 6) if total_sample_size > 0 else None
+        ),
+        "total_sample_size": total_sample_size,
+        "by_source": by_source,
+        "record_summaries": per_record,
+    }
+    return errors, stats
+
+
 class _BlockerLog:
     def __init__(self) -> None:
         self._items: dict[str, dict[str, Any]] = {}
@@ -484,6 +977,7 @@ class ReleaseVerifier:
         self.row_prev_hashes: dict[str, str] = {}
         self.row_actions: dict[str, list[dict[str, Any]]] = {}
         self.row_action_sigs: dict[str, str] = {}
+        self.review_mode: str = "line_by_line_human_review"
         self.metrics: dict[str, Any] | None = None
         self._metrics_cache: dict[str, Any] | None = None
         self.report: dict[str, Any] = {
@@ -755,7 +1249,7 @@ class ReleaseVerifier:
                 out[key] = DEFAULT_POLICY[key]
             else:
                 out[key] = v
-        for key in ("require_label_source", "require_rlcd"):
+        for key in ("require_label_source", "require_rlcd", "allow_unlabeled_confidence_for_s2"):
             if not isinstance(out.get(key), bool):
                 self.log.add("invalid_policy", f"policy.{key} must be boolean", example=key)
                 out[key] = DEFAULT_POLICY[key]
@@ -935,10 +1429,10 @@ class ReleaseVerifier:
                 if ptu.get("approved") is not True:
                     self.log.add("private_training_use_not_approved", "private training use must be explicitly approved", example=sid)
                 scopes = _normalise_scope(ptu.get("scope"))
-                if "private_training_use" not in scopes:
+                if not (scopes & ALLOWED_PRIVATE_USE_SCOPES):
                     self.log.add(
                         "private_training_use_scope_missing",
-                        "private_training_use.scope must explicitly include private_training_use",
+                        "private_training_use.scope must explicitly include private_training_use or private_research_training",
                         example=sid,
                     )
                 method_raw = ptu.get("method", ptu.get("review_method"))
@@ -1426,10 +1920,157 @@ class ReleaseVerifier:
         self.report["checks"]["rlcd"] = rlcd_report
 
     # --------------------------------------------------------- row review
+    def _validate_operator_audit(self, cfg: Mapping[str, Any], section: dict[str, Any]) -> None:
+        raw = cfg.get("operator_audit_file", cfg.get("operator_audit"))
+        expected_sha = cfg.get("operator_audit_sha256")
+        if isinstance(raw, Mapping):
+            expected_sha = raw.get("sha256") or raw.get("file_sha256") or expected_sha
+            raw = raw.get("file", raw.get("path"))
+        rec = self.verify_evidence_file(
+            role="row_review:operator_audit",
+            path_value=raw,
+            expected_sha=expected_sha,
+            code_prefix="row_review_operator_audit",
+            label="row review operator audit",
+        )
+        info: dict[str, Any] = {
+            "bound": rec is not None,
+            "path": rec.get("path") if rec else None,
+            "sha256": rec.get("sha256") if rec else None,
+            "valid_json": False,
+        }
+        section["operator_audit"] = info
+        if rec is None:
+            return
+        path = Path(str(rec["path"]))
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except OSError:
+            self.log.add("row_review_operator_audit_invalid", "operator audit file cannot be read as UTF-8")
+            return
+        if not text.strip():
+            self.log.add("row_review_operator_audit_invalid", "operator audit file is empty")
+            return
+        doc: Any = None
+        if path.suffix.lower() == ".json":
+            try:
+                doc = json.loads(text)
+            except json.JSONDecodeError as exc:
+                self.log.add("row_review_operator_audit_invalid", f"operator audit file is invalid JSON: {exc}")
+                return
+        else:
+            stripped = text.strip()
+            if stripped.startswith(("{", "[")):
+                try:
+                    doc = json.loads(stripped)
+                except json.JSONDecodeError:
+                    doc = None
+        if doc is not None:
+            if not isinstance(doc, (Mapping, list)) or (isinstance(doc, Mapping) and not doc) or (isinstance(doc, list) and not doc):
+                self.log.add("row_review_operator_audit_invalid", "operator audit JSON must be a non-empty object or array")
+                return
+            info["valid_json"] = True
+            for code, message, example in _automated_success_issues(doc):
+                self.log.add(
+                    "row_review_operator_audit_masquerades_execution_success",
+                    message,
+                    example=example,
+                )
+
+    def _validate_sample_review(self, cfg: Mapping[str, Any], section: dict[str, Any]) -> None:
+        raw_sr = cfg.get("sample_review")
+        sr_file: Any = cfg.get("sample_review_file")
+        sr_sha: Any = cfg.get("sample_review_sha256", cfg.get("sample_review_file_sha256"))
+        threshold: Any = None
+        for key in (
+            "sample_pass_rate_threshold",
+            "sample_review_pass_rate_threshold",
+            "min_sample_pass_rate",
+            "sample_review_threshold",
+            "pass_rate_threshold",
+            "min_pass_rate",
+            "sample_pass_rate",
+        ):
+            if key in cfg and cfg.get(key) is not None:
+                threshold = cfg.get(key)
+                break
+        inline_records: Any = None
+        if isinstance(raw_sr, Mapping):
+            file_val = raw_sr.get("file", raw_sr.get("path", raw_sr.get("manifest_file")))
+            if file_val is not None:
+                if sr_file is None:
+                    sr_file = file_val
+                if sr_sha is None:
+                    sr_sha = raw_sr.get("sha256", raw_sr.get("file_sha256"))
+            if threshold is None:
+                for key in (
+                    "pass_rate_threshold",
+                    "min_pass_rate",
+                    "sample_pass_rate_threshold",
+                    "sample_pass_rate",
+                    "threshold",
+                ):
+                    if key in raw_sr and raw_sr.get(key) is not None:
+                        threshold = raw_sr.get(key)
+                        break
+            for key in ("records", "samples", "sample_reviews", "batches"):
+                if key in raw_sr:
+                    inline_records = raw_sr.get(key)
+                    break
+        elif isinstance(raw_sr, (str, os.PathLike)) and str(raw_sr).strip():
+            if sr_file is None:
+                sr_file = raw_sr
+        elif isinstance(raw_sr, (list, tuple)):
+            inline_records = list(raw_sr)
+        if threshold is None:
+            threshold = DEFAULT_SAMPLE_PASS_RATE_THRESHOLD
+        sr_rec: dict[str, Any] | None = None
+        records: Any = inline_records
+        metadata: dict[str, Any] = {}
+        if sr_file is not None and str(sr_file).strip():
+            sr_rec = self.verify_evidence_file(
+                role="row_review:sample_review",
+                path_value=sr_file,
+                expected_sha=sr_sha,
+                code_prefix="row_review_sample_review",
+                label="row review sample review",
+            )
+            if sr_rec is not None:
+                try:
+                    records, metadata = _load_sample_review_file(Path(str(sr_rec["path"])))
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    self.log.add("row_review_sample_review_invalid", f"cannot parse sample review file: {exc}")
+                    records = []
+        if records is None:
+            self.log.add("row_review_sample_review_missing", "batch-sampled admission requires sample_review sign-off records")
+            records = []
+        required_sources = [str(s["id"]) for s in self.sources]
+        source_row_counts = Counter(self.row_source_ids.values())
+        errors, stats = validate_sample_review_records(
+            records,
+            required_sources,
+            pass_rate_threshold=threshold,
+            row_by_id=self.row_by_id,
+            row_source_ids=self.row_source_ids,
+            source_row_counts=dict(source_row_counts),
+        )
+        for item in errors:
+            self.log.add(item["code"], item["message"], example=item.get("example"))
+        section["sample_review"] = {
+            **stats,
+            "bound": sr_rec is not None or inline_records is not None,
+            "path": sr_rec.get("path") if sr_rec else None,
+            "sha256": sr_rec.get("sha256") if sr_rec else None,
+            "file_metadata_keys": sorted(metadata.keys()),
+        }
+
     def validate_row_review(self) -> None:
         cfg = self.spec.get("row_review")
         section: dict[str, Any] = {
             "configured": bool(cfg),
+            "mode": None,
+            "method": None,
+            "batch_sampled": False,
             "manifest_rows": 0,
             "matched_rows": 0,
             "missing_review_ids": 0,
@@ -1446,12 +2087,20 @@ class ReleaseVerifier:
             return
         method_raw = cfg.get("method", cfg.get("review_method"))
         method = _normalise_scalar_text(method_raw).lower()
-        if method not in ALLOWED_ROW_REVIEW_METHODS:
+        if method in ALLOWED_LINE_BY_LINE_ROW_REVIEW_METHODS:
+            self.review_mode = "line_by_line_human_review"
+        elif method in ALLOWED_BATCH_ROW_REVIEW_METHODS:
+            self.review_mode = BATCH_SAMPLED_ROW_REVIEW_METHOD
+        else:
+            self.review_mode = "invalid"
             self.log.add(
                 "row_review_method_not_human",
-                "row review must be human line-by-line review, not format/model approval",
+                "row review must be approved human line-by-line or batch-sampled operator admission, not format/model approval",
                 example=str(method_raw),
             )
+        section["method"] = method
+        section["mode"] = self.review_mode
+        section["batch_sampled"] = self.review_mode == BATCH_SAMPLED_ROW_REVIEW_METHOD
         self.check_reviewer(cfg.get("reviewer"), "row_review_reviewer_not_human", "row_review.reviewer")
         self.check_date(cfg.get("reviewed_at"), "row_review_date_invalid", "row_review.reviewed_at")
         self.verify_evidence_file(
@@ -1461,6 +2110,9 @@ class ReleaseVerifier:
             code_prefix="row_review:evidence",
             label="row review",
         )
+        if self.review_mode == BATCH_SAMPLED_ROW_REVIEW_METHOD:
+            self._validate_operator_audit(cfg, section)
+            self._validate_sample_review(cfg, section)
         manifest_path = cfg.get("manifest_file", cfg.get("manifest"))
         if manifest_path is None or not str(manifest_path).strip():
             self.log.add("row_review_manifest_missing", "row review manifest_file is required")
@@ -1489,7 +2141,7 @@ class ReleaseVerifier:
             ("review_method", ALLOWED_ROW_REVIEW_METHODS),
         ):
             if key in metadata and _normalise_scalar_text(metadata.get(key)).lower() not in allowed:
-                self.log.add("row_review_manifest_method_not_human", "manifest metadata method is not human line-by-line review")
+                self.log.add("row_review_manifest_method_not_human", "manifest metadata method is not an approved human/operator review method")
         if "reviewer" in metadata:
             self.check_reviewer(metadata.get("reviewer"), "row_review_reviewer_not_human", "row review metadata reviewer")
         if "reviewed_at" in metadata:
@@ -1582,7 +2234,7 @@ class ReleaseVerifier:
                 )
             for key, allowed in (("method", ALLOWED_ROW_REVIEW_METHODS), ("review_method", ALLOWED_ROW_REVIEW_METHODS)):
                 if key in entry and _normalise_scalar_text(entry.get(key)).lower() not in allowed:
-                    self.log.add("row_review_entry_method_not_human", "row review entry method is not human line-by-line review", example=rid)
+                    self.log.add("row_review_entry_method_not_human", "row review entry method is not an approved human/operator review method", example=rid)
             if "reviewer" in entry:
                 self.check_reviewer(entry.get("reviewer"), "row_review_reviewer_not_human", "row review entry reviewer")
             if "reviewed_at" in entry:
@@ -1647,7 +2299,15 @@ class ReleaseVerifier:
                 section["prev_image_hash_mismatches"] += 1
 
             row_sha_expected = entry.get("row_sha256")
-            if row_sha_expected is not None:
+            batch_mode = self.review_mode == BATCH_SAMPLED_ROW_REVIEW_METHOD
+            if row_sha_expected is None and batch_mode:
+                self.log.add(
+                    "row_review_row_hash_missing",
+                    "batch-sampled operator review requires per-row row_sha256 anti-tamper binding",
+                    example=rid,
+                )
+                section["row_hash_mismatches"] += 1
+            elif row_sha_expected is not None:
                 if not _is_hex64(row_sha_expected):
                     self.log.add("row_review_row_hash_invalid", "row_sha256 must be a 64-hex digest", example=rid)
                     section["row_hash_mismatches"] += 1
@@ -2278,7 +2938,12 @@ class ReleaseVerifier:
                 return "out_of_range", f
             return "value", f
 
-        allowed_label_sources = {str(x).lower() for x in self.policy.get("allowed_label_sources", DEFAULT_ALLOWED_LABEL_SOURCES)}
+        allowed_label_sources = {
+            str(x).lower() for x in self.policy.get("allowed_label_sources", DEFAULT_ALLOWED_LABEL_SOURCES)
+        }
+        if self.review_mode != BATCH_SAMPLED_ROW_REVIEW_METHOD:
+            allowed_label_sources -= BATCH_ONLY_LABEL_SOURCES
+        confidence_without_source_ids: list[str] = []
 
         for row in rows:
             rid = _normalise_scalar_text(row.get("id", ""))
@@ -2455,6 +3120,7 @@ class ReleaseVerifier:
                     )
             if has_conf and not chosen_source:
                 maybe_confidence_issues.append(rid)
+                confidence_without_source_ids.append(rid)
 
         # Duplicate/conflict inputs.
         conflicting_groups = 0
@@ -2537,6 +3203,8 @@ class ReleaseVerifier:
             "missing_ids_sample": missing_label_ids[:10],
             "invalid_count": len(invalid_label_ids),
             "invalid_ids_sample": invalid_label_ids[:10],
+            "confidence_without_source_count": len(confidence_without_source_ids),
+            "confidence_without_source_ids_sample": confidence_without_source_ids[:10],
             "extraction_score_rows": len(extraction_rows),
             "extraction_score_ids_sample": extraction_rows[:10],
         }
@@ -2598,12 +3266,43 @@ class ReleaseVerifier:
                 example=",".join(conf["missing_ids_sample"][:3]),
                 count=max(1, conf["missing"]),
             )
+        allow_unlabeled = bool(p.get("allow_unlabeled_confidence_for_s2"))
+        min_cov = float(p["min_confidence_coverage"])
+        if allow_unlabeled and abs(min_cov) > 1e-12:
+            self.log.add(
+                "unlabeled_confidence_requires_zero_coverage",
+                "policy.allow_unlabeled_confidence_for_s2=true is only valid when min_confidence_coverage == 0.0",
+                example=str(min_cov),
+            )
+        if conf["missing"] > 0 and not allow_unlabeled:
+            self.log.add(
+                "unlabeled_confidence_not_allowed",
+                "confidence:null requires explicit policy.allow_unlabeled_confidence_for_s2=true and min_confidence_coverage=0.0",
+                example=",".join(conf["missing_ids_sample"][:3]),
+                count=max(1, conf["missing"]),
+            )
+        if labels.get("confidence_without_source_count", 0):
+            self.log.add(
+                "confidence_missing_label_source",
+                "non-null response confidence requires an explicit approved label/confidence source",
+                example=",".join(labels.get("confidence_without_source_ids_sample", [])[:3]),
+                count=labels["confidence_without_source_count"],
+            )
         if p.get("require_label_source") and labels["missing_count"]:
             self.log.add(
                 "missing_label_source",
                 "every response needs an explicit approved label/confidence source",
                 example=",".join(labels["missing_ids_sample"][:3]),
                 count=labels["missing_count"],
+            )
+        restricted_active = sorted(
+            {str(x).lower() for x in p.get("allowed_label_sources", [])} & BATCH_ONLY_LABEL_SOURCES
+        )
+        if restricted_active and self.review_mode != BATCH_SAMPLED_ROW_REVIEW_METHOD:
+            self.log.add(
+                "batch_only_label_source_not_active",
+                "operator_verified_source_log/grounding_bbox_verified label sources are only active in batch_sampled_operator_review",
+                example=",".join(restricted_active),
             )
         if metrics["conflicting_input_groups"] > int(p["max_conflicting_inputs"]):
             self.log.add(
@@ -2700,10 +3399,21 @@ class ReleaseVerifier:
             "labels": labels,
             "response_level_scalar_only": True,
             "missing_confidence_not_imputed": True,
+            "allow_unlabeled_confidence_for_s2": allow_unlabeled,
         }
+        raw_allowed_sources = {str(x).lower() for x in p.get("allowed_label_sources", [])}
+        if self.review_mode == BATCH_SAMPLED_ROW_REVIEW_METHOD:
+            effective_allowed = sorted(raw_allowed_sources)
+        else:
+            effective_allowed = sorted(raw_allowed_sources - BATCH_ONLY_LABEL_SOURCES)
         self.report["checks"]["policy"] = {
             "applied": dict(p),
             "allowed_label_sources": p.get("allowed_label_sources"),
+            "effective_allowed_label_sources": effective_allowed,
+            "batch_only_label_sources_active": bool(
+                restricted_active and self.review_mode == BATCH_SAMPLED_ROW_REVIEW_METHOD
+            ),
+            "review_mode": self.review_mode,
         }
         self.report["summary"] = {
             "rows": n,

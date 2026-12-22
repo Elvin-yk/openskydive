@@ -1,5 +1,5 @@
 """Local-only reconciliation, review, strict evaluation isolation and release."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import shutil
@@ -114,6 +114,56 @@ def approval(path, entry):
     return r
 
 
+def _normalise_review_mode(review_mode):
+    mode = str(review_mode or "line_by_line").strip().lower()
+    if mode in ("line_by_line", "line_by_line_human_review"):
+        return "line_by_line"
+    if mode in (
+        "batch_sampled",
+        "batch_sampled_operator_review",
+        gate.BATCH_SAMPLED_ROW_REVIEW_METHOD,
+    ):
+        return "batch_sampled"
+    raise ValueError(f"unsupported review mode: {review_mode!r}")
+
+
+def _batch_label_source(domain):
+    return "grounding_bbox_verified" if str(domain or "").strip().lower() == "grounding" else "operator_verified_source_log"
+
+
+def _batch_evidence_names(sample_path):
+    suffix = sample_path.suffix.lower()
+    return ("batch_sample_review.json" if suffix == ".json" else "batch_sample_review.jsonl",
+            "operator_audit.json")
+
+
+def _resolve_batch_sample_review(approvals, sample_review):
+    if sample_review is not None:
+        path = Path(sample_review)
+        if approvals is not None:
+            app = Path(approvals)
+            if app.is_file() and app.resolve() != path.resolve():
+                raise ValueError("conflicting --approvals and --sample-review paths")
+            if app.is_dir():
+                raise ValueError("use --sample-review with --review-mode batch_sampled")
+    elif approvals is not None:
+        app = Path(approvals)
+        if app.is_file():
+            path = app
+        elif app.is_dir():
+            choices = [app / name for name in ("sample_review.jsonl", "sample_review.json",
+                                               "batch_sample_review.jsonl", "batch_sample_review.json")
+                       if (app / name).is_file()]
+            require(len(choices) == 1, "batch_sampled approvals directory needs one sample_review file")
+            path = choices[0]
+        else:
+            raise FileNotFoundError(f"batch sample review file not found: {app}")
+    else:
+        raise ValueError("batch_sampled review mode requires --sample-review sign-off records")
+    require(path.is_file(), f"batch sample review file not found: {path}")
+    return path
+
+
 def portable(folder, row, fields):
     for k in fields:
         if row.get(k):
@@ -126,13 +176,59 @@ def portable(folder, row, fields):
             row[k] = target.relative_to(folder).as_posix()
 
 
-def build(manifest, run, dest, approvals=None):
-    """Without approvals, exercise the same mixer in a non-releasable preview."""
+def build(manifest, run, dest, approvals=None, review_mode="line_by_line",
+          sample_review=None, sample_pass_rate_threshold=None):
+    """Without approvals/sample-signoff, exercise the mixer as a non-releasable preview."""
+    mode = _normalise_review_mode(review_mode)
+    is_batch = mode == "batch_sampled"
+    sample_path = None
+    if is_batch:
+        sample_path = _resolve_batch_sample_review(approvals, sample_review)
+    else:
+        require(sample_review is None, "sample_review is only valid with review_mode=batch_sampled")
+        if approvals is not None:
+            approvals = Path(approvals)
     require(not dest.exists(), "use a fresh build path")
     review, rows = collect(manifest, run)
     cfg = read(manifest)
     index = {e["id"]: e for e in review}
     decisions = {}
+    batch_info = None
+    if is_batch:
+        try:
+            records, _sample_meta = gate._load_sample_review_file(sample_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f"cannot parse batch sample review file: {exc}") from exc
+        required_sources = sorted({row["source_dataset"] for row in rows})
+        row_by_id = {row["id"]: row for row in rows}
+        row_source_ids = {row["id"]: row["source_dataset"] for row in rows}
+        source_row_counts = defaultdict(int)
+        for row in rows:
+            source_row_counts[row["source_dataset"]] += 1
+        threshold = (
+            gate.DEFAULT_SAMPLE_PASS_RATE_THRESHOLD
+            if sample_pass_rate_threshold is None
+            else sample_pass_rate_threshold
+        )
+        errors, stats = gate.validate_sample_review_records(
+            records,
+            required_sources,
+            pass_rate_threshold=threshold,
+            row_by_id=row_by_id,
+            row_source_ids=row_source_ids,
+            source_row_counts=dict(source_row_counts),
+        )
+        if errors:
+            detail = "; ".join(
+                f"{item['code']}:{item.get('example')}" for item in errors[:8]
+            )
+            raise ValueError(f"batch sample review rejected: {detail}")
+        batch_info = {
+            "sample_path": sample_path,
+            "sha256": digest(sample_path),
+            "stats": stats,
+            "threshold": threshold,
+        }
     frozen = [checked(manifest.parent, f) for f in cfg["frozen"]]
     require(frozen and len(set(frozen)) == len(frozen), "missing or duplicate frozen evaluation")
     roots = [(manifest.parent / p).resolve() for p in cfg.get("eval_image_roots", [])]
@@ -163,7 +259,15 @@ def build(manifest, run, dest, approvals=None):
         members[key].add(episode)
         signatures[key].add(sha(packed(row["target"]["actions"])))
         unique[row["id"]] = key
-        if approvals is not None:
+        if is_batch:
+            label_source = _batch_label_source(row.get("domain"))
+            decisions[row["id"]] = dict(
+                review_mode=gate.BATCH_SAMPLED_ROW_REVIEW_METHOD,
+                source=label_source,
+                confidence=None,
+                sample_review_sha256=batch_info["sha256"],
+            )
+        elif approvals is not None:
             path = approvals / (entry["binding"] + ".json")
             if not path.is_file():
                 blocked[episode].add("missing review")
@@ -185,10 +289,18 @@ def build(manifest, run, dest, approvals=None):
         if previous is not row:
             duplicates[row["id"]] = previous["id"]
     rows = list(representatives.values())
-    summary = dict(mode="preview" if approvals is None else "staging",
-                   manifest=digest(manifest), excluded={k: sorted(v) for k, v in blocked.items() if v},
-                   frozen=[f["sha256"] for f in cfg["frozen"]], decisions=decisions,
-                   eligible_for_mixing=len(rows), duplicate_of=duplicates)
+    staging = is_batch or approvals is not None
+    summary = dict(
+        mode="staging" if staging else "preview",
+        review_mode=gate.BATCH_SAMPLED_ROW_REVIEW_METHOD if is_batch else "line_by_line_human_review",
+        manifest=digest(manifest), excluded={k: sorted(v) for k, v in blocked.items() if v},
+        frozen=[f["sha256"] for f in cfg["frozen"]], decisions=decisions,
+        eligible_for_mixing=len(rows), duplicate_of=duplicates,
+    )
+    if is_batch:
+        summary["batch_sample_review_sha256"] = batch_info["sha256"]
+        summary["batch_sample_review_summary"] = batch_info["stats"]
+        summary["sample_pass_rate_threshold"] = batch_info["threshold"]
     dest.mkdir(parents=True)
     save(dest / "intake.json", summary)
     if not rows:
@@ -211,8 +323,18 @@ def build(manifest, run, dest, approvals=None):
         actual = row["target"].get("actions") or [row["target"].get("action")]
         require(actual == raw["target"]["actions"] and
                 row["confidence"] == raw["target"].get("confidence"), "unreviewed target")
-        if approvals is not None:
+        if staging:
             row["label_source"] = decisions[row["source_id"]]["source"]
+        if is_batch:
+            # S2 pre-calibration admission: no response confidence or synthetic positive labels.
+            row["confidence"] = None
+            if isinstance(row.get("target"), dict):
+                row["target"]["confidence"] = None
+            if isinstance(row.get("target_structured"), dict):
+                row["target_structured"]["confidence"] = None
+            row["quality"] = None
+            row["reward"] = None
+            row["is_positive"] = None
         portable(dest, row, ("image", "prev_image"))
         for k in ("source_file", "source_path", "source_root"):
             row["meta"].pop(k, None)
@@ -229,9 +351,46 @@ def build(manifest, run, dest, approvals=None):
     write_rows(dest / "rlcd_pairs.jsonl", pairs)
     files = ["train.jsonl", "eval.jsonl", "rlcd_pairs.jsonl", "mix_report.json",
              "isolation_report.json", "intake.json"]
+    if is_batch:
+        sample_name, audit_name = _batch_evidence_names(batch_info["sample_path"])
+        shutil.copyfile(batch_info["sample_path"], dest / sample_name)
+        require(digest(dest / sample_name) == batch_info["sha256"], "sample review copy changed")
+        operator_audit = {
+            "schema": "openskydive.operator_audit.v1",
+            "review_mode": gate.BATCH_SAMPLED_ROW_REVIEW_METHOD,
+            "manifest_sha256": digest(manifest),
+            "review_jsonl_sha256": digest(run / "review.jsonl"),
+            "candidates_jsonl_sha256": digest(run / "candidates.jsonl"),
+            "train_jsonl_sha256": digest(dest / "train.jsonl"),
+            "batch_sample_review_sha256": batch_info["sha256"],
+            "rows": len(train),
+            "sources": sorted({str(r.get("source_dataset") or "") for r in train}),
+            "label_sources": sorted({str(r.get("label_source") or "") for r in train}),
+            "confidence": {
+                "present": sum(1 for r in train if r.get("confidence") is not None),
+                "missing": sum(1 for r in train if r.get("confidence") is None),
+                "imputed": False,
+            },
+            "checks": {
+                "manifest_bound": True,
+                "strict_frozen_isolation": True,
+                "frozen_eval_sets": len(frozen),
+                "source_actions_verified": True,
+                "targets_unmodified": True,
+                "confidence_labels_not_fabricated": True,
+            },
+        }
+        save(dest / audit_name, operator_audit)
+        summary["batch_sample_review_file"] = sample_name
+        summary["batch_sample_review_sha256"] = batch_info["sha256"]
+        summary["operator_audit_file"] = audit_name
+        summary["operator_audit_sha256"] = digest(dest / audit_name)
+        save(dest / "intake.json", summary)
+        files.extend([sample_name, audit_name])
     save(dest / "build.json", dict(mode=summary["mode"], hashes={k: digest(dest/k) for k in files},
                                    frozen=summary["frozen"], size=options.mixture_size,
-                                   targets=mixer.parse_domain_targets(options.domain_targets)))
+                                   targets=mixer.parse_domain_targets(options.domain_targets),
+                                   review_mode=summary["review_mode"]))
     return dict(mode=summary["mode"], mixed=len(train), excluded=len(summary["excluded"]),
                 rlcd=len(pairs), frozen=len(frozen))
 

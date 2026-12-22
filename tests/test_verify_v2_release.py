@@ -677,3 +677,353 @@ def test_empty_rlcd_is_blocked(tmp_path: Path):
     (spec.parent / "rlcd_pairs.jsonl").write_text("", encoding="utf-8")
     report = v.verify_release(spec)
     _assert_fails(report, "rlcd_empty", "rlcd_pairs_below_min")
+
+
+# --------------------------------------- batch-sampled operator admission
+def _make_batch_pkg(tmp_path: Path, name: str = "pkg_batch") -> Path:
+    spec_path = _make_pkg(tmp_path, mock=False, name=name)
+    pkg = spec_path.parent
+    rows = _load_jsonl(pkg / "train.jsonl")
+    for row in rows:
+        row["confidence"] = None
+        if isinstance(row.get("target"), dict):
+            row["target"]["confidence"] = None
+        row["label_source"] = (
+            "grounding_bbox_verified"
+            if row.get("domain") == "grounding"
+            else "operator_verified_source_log"
+        )
+    _save_jsonl(pkg / "train.jsonl", rows)
+    manifest_path = pkg / "evidence" / "reviewed_rows.jsonl"
+    by_id = {row["id"]: row for row in rows}
+    entries = _load_jsonl(manifest_path)
+    for entry in entries:
+        entry["decision"] = "approved"
+        entry["row_sha256"] = v.canonical_row_sha256(by_id[entry["id"]])
+    _save_jsonl(manifest_path, entries)
+
+    audit_path = pkg / "evidence" / "operator_audit.json"
+    _save_json(
+        audit_path,
+        {
+            "schema": "openskydive.operator_audit.v1",
+            "review_mode": "batch_sampled_operator_review",
+            "method": "deterministic_source_log_and_bbox_operator_audit",
+            "checks": {
+                "manifest_bound": True,
+                "strict_frozen_isolation": True,
+                "source_actions_verified": True,
+            },
+        },
+    )
+    sample_path = pkg / "evidence" / "sample_review.jsonl"
+    _save_jsonl(
+        sample_path,
+        [
+            {
+                "batch_id": "batch-1",
+                "source_id": "fixture_public_source",
+                "sample_ids": [rows[0]["id"], rows[1]["id"]],
+                "sample_size": 2,
+                "passed_count": 2,
+                "reviewer": "human reviewer",
+                "reviewed_at": "2026-12-22",
+                "decision": "approved",
+                "method": "human_visual_review",
+            }
+        ],
+    )
+    spec = _load_json(spec_path)
+    spec["sources"][0]["private_training_use"]["scope"] = ["private_research_training"]
+    spec["row_review"].update(
+        {
+            "method": "batch_sampled_operator_review",
+            "operator_audit_file": "evidence/operator_audit.json",
+            "operator_audit_sha256": v.file_sha256(audit_path),
+            "sample_review_file": "evidence/sample_review.jsonl",
+            "sample_review_sha256": v.file_sha256(sample_path),
+            "sample_pass_rate_threshold": 0.95,
+            "manifest_sha256": v.file_sha256(manifest_path),
+            "train_sha256": v.file_sha256(pkg / "train.jsonl"),
+        }
+    )
+    spec["policy"] = {
+        "min_confidence_coverage": 0.0,
+        "allow_unlabeled_confidence_for_s2": True,
+        "require_label_source": True,
+        "require_rlcd": True,
+        "min_rlcd_pairs": 1,
+        "allowed_label_sources": [
+            "human_verified",
+            "operator_verified_source_log",
+            "grounding_bbox_verified",
+        ],
+    }
+    _save_json(spec_path, spec)
+    return spec_path
+
+
+def _refresh_batch_hashes(spec_path: Path) -> None:
+    pkg = spec_path.parent
+    spec = _load_json(spec_path)
+    rr = spec["row_review"]
+    if rr.get("manifest_file") and (pkg / rr["manifest_file"]).is_file():
+        rr["manifest_sha256"] = v.file_sha256(pkg / rr["manifest_file"])
+    if rr.get("operator_audit_file") and (pkg / rr["operator_audit_file"]).is_file():
+        rr["operator_audit_sha256"] = v.file_sha256(pkg / rr["operator_audit_file"])
+    if rr.get("sample_review_file") and (pkg / rr["sample_review_file"]).is_file():
+        rr["sample_review_sha256"] = v.file_sha256(pkg / rr["sample_review_file"])
+    _save_json(spec_path, spec)
+
+
+def test_batch_sampled_operator_review_pass_with_null_s2_confidence(tmp_path: Path):
+    spec = _make_batch_pkg(tmp_path)
+    report = v.verify_release(spec)
+    assert report["ok"] is True, report.get("blockers")
+    assert report["delivery_eligible"] is True
+    rr = report["checks"]["row_review"]
+    assert rr["mode"] == "batch_sampled_operator_review"
+    assert rr["batch_sampled"] is True
+    assert rr["operator_audit"]["bound"] is True
+    assert rr["sample_review"]["covered_sources"] == ["fixture_public_source"]
+    assert rr["sample_review"]["records"] == 1
+    assert report["summary"]["confidence_present"] == 0
+    assert report["summary"]["confidence_missing"] == 7
+    conf = report["checks"]["confidence_labels"]["confidence"]
+    assert conf["present"] == 0 and conf["missing"] == 7
+    assert conf["missing_confidence_never_imputed"] is True
+    assert report["checks"]["confidence_labels"]["allow_unlabeled_confidence_for_s2"] is True
+    labels = report["checks"]["confidence_labels"]["labels"]
+    assert labels["invalid_count"] == 0
+    assert set(labels["source_counts"]) == {
+        "grounding_bbox_verified",
+        "operator_verified_source_log",
+    }
+    pol = report["checks"]["policy"]
+    assert pol["batch_only_label_sources_active"] is True
+    assert "grounding_bbox_verified" in pol["effective_allowed_label_sources"]
+    assert "operator_verified_source_log" in pol["effective_allowed_label_sources"]
+
+
+def test_batch_private_research_scope_only(tmp_path: Path):
+    spec = _make_batch_pkg(tmp_path, name="pkg_batch_scope_bad")
+    _mutate_spec(
+        spec,
+        lambda s: s["sources"][0]["private_training_use"].__setitem__("scope", ["research_only"]),
+    )
+    report = v.verify_release(spec)
+    _assert_fails(report, "private_training_use_scope_missing")
+
+
+def test_batch_operator_audit_missing_and_tamper_blocked(tmp_path: Path):
+    spec = _make_batch_pkg(tmp_path, name="pkg_batch_audit_missing")
+    _mutate_spec(spec, lambda s: s["row_review"].pop("operator_audit_file", None))
+    report = v.verify_release(spec)
+    _assert_fails(report, "row_review_operator_audit_missing")
+
+    spec2 = _make_batch_pkg(tmp_path, name="pkg_batch_audit_bad_sha")
+    _mutate_spec(
+        spec2,
+        lambda s: s["row_review"].__setitem__("operator_audit_sha256", "0" * 64),
+    )
+    report2 = v.verify_release(spec2)
+    _assert_fails(report2, "row_review_operator_audit_hash_mismatch")
+
+    spec3 = _make_batch_pkg(tmp_path, name="pkg_batch_audit_tamper")
+    audit = spec3.parent / "evidence" / "operator_audit.json"
+    doc = _load_json(audit)
+    doc["extra"] = "changed after signing"
+    _save_json(audit, doc)
+    report3 = v.verify_release(spec3)
+    _assert_fails(report3, "row_review_operator_audit_hash_mismatch")
+
+
+def test_batch_sample_review_missing_source_signature_and_tamper(tmp_path: Path):
+    spec = _make_batch_pkg(tmp_path, name="pkg_batch_sr_missing_source")
+    sample = spec.parent / "evidence" / "sample_review.jsonl"
+    records = _load_jsonl(sample)
+    records[0]["source_id"] = "some_unknown_source"
+    _save_jsonl(sample, records)
+    _refresh_batch_hashes(spec)
+    report = v.verify_release(spec)
+    _assert_fails(report, "sample_review_source_missing", "sample_review_unknown_source")
+
+    spec2 = _make_batch_pkg(tmp_path, name="pkg_batch_sr_no_reviewer")
+    sample2 = spec2.parent / "evidence" / "sample_review.jsonl"
+    records2 = _load_jsonl(sample2)
+    records2[0].pop("reviewer")
+    _save_jsonl(sample2, records2)
+    _refresh_batch_hashes(spec2)
+    report2 = v.verify_release(spec2)
+    _assert_fails(report2, "sample_review_reviewer_not_human")
+
+    spec3 = _make_batch_pkg(tmp_path, name="pkg_batch_sr_no_decision")
+    sample3 = spec3.parent / "evidence" / "sample_review.jsonl"
+    records3 = _load_jsonl(sample3)
+    records3[0]["decision"] = "pending"
+    _save_jsonl(sample3, records3)
+    _refresh_batch_hashes(spec3)
+    report3 = v.verify_release(spec3)
+    _assert_fails(report3, "sample_review_not_approved")
+
+    spec4 = _make_batch_pkg(tmp_path, name="pkg_batch_sr_tamper")
+    sample4 = spec4.parent / "evidence" / "sample_review.jsonl"
+    records4 = _load_jsonl(sample4)
+    records4[0]["passed_count"] = 2
+    records4[0]["note"] = "changed after sign-off"
+    _save_jsonl(sample4, records4)
+    report4 = v.verify_release(spec4)
+    _assert_fails(report4, "row_review_sample_review_hash_mismatch")
+
+
+def test_batch_sample_review_threshold_and_automated_scores_rejected(tmp_path: Path):
+    spec = _make_batch_pkg(tmp_path, name="pkg_batch_sr_low_rate")
+    sample = spec.parent / "evidence" / "sample_review.jsonl"
+    records = _load_jsonl(sample)
+    records[0]["passed_count"] = 1
+    _save_jsonl(sample, records)
+    _refresh_batch_hashes(spec)
+    report = v.verify_release(spec)
+    _assert_fails(report, "sample_review_pass_rate_below_threshold")
+
+    spec2 = _make_batch_pkg(tmp_path, name="pkg_batch_sr_ocr")
+    sample2 = spec2.parent / "evidence" / "sample_review.jsonl"
+    records2 = _load_jsonl(sample2)
+    records2[0]["outcome_source"] = "ocr_score"
+    records2[0]["ocr_score"] = 0.99
+    _save_jsonl(sample2, records2)
+    _refresh_batch_hashes(spec2)
+    report2 = v.verify_release(spec2)
+    _assert_fails(
+        report2,
+        "sample_review_automated_metric_not_execution_success",
+    )
+
+    spec3 = _make_batch_pkg(tmp_path, name="pkg_batch_sr_model_reviewer")
+    sample3 = spec3.parent / "evidence" / "sample_review.jsonl"
+    records3 = _load_jsonl(sample3)
+    records3[0]["reviewer"] = "model teacher score reviewer"
+    records3[0]["review_method"] = "extraction_model_score"
+    _save_jsonl(sample3, records3)
+    _refresh_batch_hashes(spec3)
+    report3 = v.verify_release(spec3)
+    _assert_fails(
+        report3,
+        "sample_review_reviewer_not_human",
+        "sample_review_method_not_human",
+    )
+
+    spec4 = _make_batch_pkg(tmp_path, name="pkg_batch_audit_ocr")
+    audit4 = spec4.parent / "evidence" / "operator_audit.json"
+    _save_json(audit4, {"execution_success_from_ocr": True})
+    _refresh_batch_hashes(spec4)
+    report4 = v.verify_release(spec4)
+    _assert_fails(report4, "row_review_operator_audit_masquerades_execution_success")
+
+
+def test_batch_row_manifest_full_binding_required(tmp_path: Path):
+    spec = _make_batch_pkg(tmp_path, name="pkg_batch_rowhash_missing")
+    manifest = spec.parent / "evidence" / "reviewed_rows.jsonl"
+    entries = _load_jsonl(manifest)
+    entries[0].pop("row_sha256")
+    _save_jsonl(manifest, entries)
+    _refresh_batch_hashes(spec)
+    report = v.verify_release(spec)
+    _assert_fails(report, "row_review_row_hash_missing")
+
+    spec2 = _make_batch_pkg(tmp_path, name="pkg_batch_imagehash_missing")
+    manifest2 = spec2.parent / "evidence" / "reviewed_rows.jsonl"
+    entries2 = _load_jsonl(manifest2)
+    entries2[0].pop("image_sha256")
+    _save_jsonl(manifest2, entries2)
+    _refresh_batch_hashes(spec2)
+    report2 = v.verify_release(spec2)
+    _assert_fails(report2, "row_review_image_hash_missing")
+
+    spec3 = _make_batch_pkg(tmp_path, name="pkg_batch_row_tamper")
+    rows = _load_jsonl(spec3.parent / "train.jsonl")
+    rows[0]["target"]["action"]["x"] = 321
+    _save_jsonl(spec3.parent / "train.jsonl", rows)
+    report3 = v.verify_release(spec3)
+    _assert_fails(report3, "row_review_row_hash_mismatch")
+
+
+def test_unlabeled_s2_confidence_policy_gates(tmp_path: Path):
+    spec = _make_batch_pkg(tmp_path, name="pkg_s2_no_optin")
+    _mutate_spec(
+        spec,
+        lambda s: s["policy"].__setitem__("allow_unlabeled_confidence_for_s2", False),
+    )
+    report = v.verify_release(spec)
+    _assert_fails(report, "unlabeled_confidence_not_allowed")
+
+    spec2 = _make_batch_pkg(tmp_path, name="pkg_s2_bad_coverage")
+    _mutate_spec(
+        spec2,
+        lambda s: s["policy"].__setitem__("min_confidence_coverage", 1.0),
+    )
+    report2 = v.verify_release(spec2)
+    _assert_fails(
+        report2,
+        "unlabeled_confidence_requires_zero_coverage",
+        "confidence_coverage_below_min",
+    )
+
+    spec3 = _make_batch_pkg(tmp_path, name="pkg_s2_invalid_value")
+    rows = _load_jsonl(spec3.parent / "train.jsonl")
+    rows[0]["confidence"] = 101.0
+    rows[0]["target"]["confidence"] = 101.0
+    _save_jsonl(spec3.parent / "train.jsonl", rows)
+    report3 = v.verify_release(spec3)
+    _assert_fails(report3, "invalid_confidence_value")
+
+    spec4 = _make_batch_pkg(tmp_path, name="pkg_s2_conf_no_source")
+    rows4 = _load_jsonl(spec4.parent / "train.jsonl")
+    rows4[0]["confidence"] = 88.0
+    rows4[0]["target"]["confidence"] = 88.0
+    rows4[0].pop("label_source", None)
+    _save_jsonl(spec4.parent / "train.jsonl", rows4)
+    report4 = v.verify_release(spec4)
+    _assert_fails(report4, "confidence_missing_label_source")
+
+
+def test_batch_only_label_sources_inactive_in_strict_review(tmp_path: Path):
+    spec = _make_pkg(tmp_path, mock=False, name="pkg_strict_restricted_listed")
+    _mutate_spec(
+        spec,
+        lambda s: s["policy"].update(
+            {
+                "allowed_label_sources": ["human_verified", "grounding_bbox_verified"],
+            }
+        ),
+    )
+    report = v.verify_release(spec)
+    _assert_fails(report, "batch_only_label_source_not_active")
+    assert "grounding_bbox_verified" not in report["checks"]["policy"]["effective_allowed_label_sources"]
+
+    spec2 = _make_pkg(tmp_path, mock=False, name="pkg_strict_restricted_row")
+    rows = _load_jsonl(spec2.parent / "train.jsonl")
+    rows[0]["label_source"] = "grounding_bbox_verified"
+    _save_jsonl(spec2.parent / "train.jsonl", rows)
+    report2 = v.verify_release(spec2)
+    _assert_fails(report2, "label_source_not_verified")
+
+
+def test_batch_sampled_package_supports_all_ten_frozen_style_sets_zero_overlap(tmp_path: Path):
+    spec = _make_batch_pkg(tmp_path, name="pkg_batch_frozen_zero")
+    report = v.verify_release(spec)
+    assert report["ok"] is True, report.get("blockers")
+    frozen = report["checks"]["frozen_evals"]["sets"]
+    assert frozen
+    for item in frozen:
+        assert item["overlap_counts"] == {
+            "image": 0,
+            "id": 0,
+            "base_task_id": 0,
+            "task_text": 0,
+        }
+        audit = item["audit"]
+        assert audit["ignore_task_text"] is False
+        assert audit["ok"] is True
+        assert audit["train_missing_image_count"] == 0
+        assert audit["eval_missing_image_count"] == 0

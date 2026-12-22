@@ -190,3 +190,164 @@ def test_reviewed_build_and_gate(tmp_path):
     assert not build.gate.verify_release_manifest(dest / "release.json")["ok"]
     with pytest.raises(ValueError):
         build.export(dest, tmp_path / "swapped.zip")
+
+
+def _batch_sample_review(path, **overrides):
+    record = {
+        "batch_id": "batch-1",
+        "source_id": "fixture_public_source",
+        "sample_size": 2,
+        "passed_count": 2,
+        "reviewer": "human reviewer",
+        "reviewed_at": "2026-12-22",
+        "decision": "approved",
+        "method": "human_visual_review",
+    }
+    record.update(overrides)
+    build.write_rows(path, [record])
+    return path
+
+
+def test_batch_sampled_staging_release_export_and_tamper(tmp_path):
+    cfg = fixture(tmp_path)
+    m, out = run(tmp_path, cfg)
+    sample = _batch_sample_review(tmp_path / "sample_review.jsonl")
+    dest = tmp_path / "batch_staging"
+    result = build.build(
+        m, out, dest, review_mode="batch_sampled", sample_review=sample
+    )
+    assert result["mixed"] == 2
+    assert jobs.read(dest / "build.json")["review_mode"] == "batch_sampled_operator_review"
+    intake = jobs.read(dest / "intake.json")
+    assert intake["mode"] == "staging"
+    assert intake["review_mode"] == "batch_sampled_operator_review"
+    assert intake["batch_sample_review_summary"]["covered_sources"] == ["fixture_public_source"]
+    assert (dest / "batch_sample_review.jsonl").is_file()
+    assert (dest / "operator_audit.json").is_file()
+    assert jobs.read(dest / "operator_audit.json")["confidence"]["missing"] == 2
+    rows = list(build.lines(dest / "train.jsonl"))
+    assert len(rows) == 2
+    assert all(r["confidence"] is None for r in rows)
+    assert all(r["target"]["confidence"] is None for r in rows)
+    assert all(r["quality"] is None and r["reward"] is None and r["is_positive"] is None for r in rows)
+    assert all(r["label_source"] == "operator_verified_source_log" for r in rows)
+
+    mock = tmp_path / "fixture"
+    spec = jobs.read(build.gate.build_mock_release_package(mock, mock=False))
+    shutil.copytree(mock / "evidence", dest / "evidence")
+    frozen = tmp_path / "heldout.jsonl"
+    spec["frozen_evals"] = [
+        dict(
+            id="heldout",
+            path=str(frozen),
+            sha256=worker.digest(frozen),
+            rows=1,
+            image_roots=[str(tmp_path)],
+        )
+    ]
+    reviews = dest / "evidence/reviewed_rows.jsonl"
+    build.write_rows(
+        reviews,
+        [
+            dict(r, decision="approved")
+            for r in build.lines(dest / "review-template.jsonl")
+        ],
+    )
+    spec["row_review"].update(
+        {
+            "method": "batch_sampled_operator_review",
+            "manifest_sha256": worker.digest(reviews),
+            "train_sha256": worker.digest(dest / "train.jsonl"),
+            "operator_audit_file": "operator_audit.json",
+            "operator_audit_sha256": worker.digest(dest / "operator_audit.json"),
+            "sample_review_file": "batch_sample_review.jsonl",
+            "sample_review_sha256": worker.digest(dest / "batch_sample_review.jsonl"),
+            "sample_pass_rate_threshold": 0.95,
+        }
+    )
+    spec["sources"][0]["private_training_use"]["scope"] = ["private_research_training"]
+    spec["policy"] = {
+        "min_confidence_coverage": 0.0,
+        "allow_unlabeled_confidence_for_s2": True,
+        "require_label_source": True,
+        "require_rlcd": True,
+        "min_rlcd_pairs": 1,
+        "allowed_label_sources": [
+            "human_verified",
+            "operator_verified_source_log",
+            "grounding_bbox_verified",
+        ],
+    }
+    spec_path = dest / "spec.json"
+    jobs.save(spec_path, spec)
+    assert build.release(dest, spec_path)["verified"] is True
+    assert build.gate.verify_release_manifest(dest / "release.json")["ok"] is True
+    exported = build.export(dest, tmp_path / "batch-out.zip")
+    assert exported["sha256"]
+
+    sample2 = _batch_sample_review(tmp_path / "tamper_sample.jsonl")
+    dest2 = tmp_path / "batch_tamper"
+    build.build(m, out, dest2, review_mode="batch_sampled", sample_review=sample2)
+    (dest2 / "batch_sample_review.jsonl").write_text("tampered\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="changed batch_sample_review"):
+        build.release(dest2, dest2 / "spec.json")
+
+
+def test_batch_sampled_rejects_missing_source_signature_and_ocr_scores(tmp_path):
+    cfg = fixture(tmp_path)
+    m, out = run(tmp_path, cfg)
+    with pytest.raises(ValueError, match="requires --sample-review"):
+        build.build(m, out, tmp_path / "no_sample", review_mode="batch_sampled")
+
+    bad_source = _batch_sample_review(tmp_path / "bad_source.jsonl", source_id="other_source")
+    with pytest.raises(ValueError, match="sample_review_source_missing"):
+        build.build(m, out, tmp_path / "bad_source_out", review_mode="batch_sampled",
+                    sample_review=bad_source)
+
+    low_rate = _batch_sample_review(tmp_path / "low_rate.jsonl", passed_count=1)
+    with pytest.raises(ValueError, match="sample_review_pass_rate_below_threshold"):
+        build.build(m, out, tmp_path / "low_rate_out", review_mode="batch_sampled",
+                    sample_review=low_rate)
+
+    no_reviewer = _batch_sample_review(tmp_path / "no_reviewer.jsonl")
+    recs = list(build.lines(no_reviewer))
+    recs[0].pop("reviewer")
+    build.write_rows(no_reviewer, recs)
+    with pytest.raises(ValueError, match="sample_review_reviewer_not_human"):
+        build.build(m, out, tmp_path / "no_reviewer_out", review_mode="batch_sampled",
+                    sample_review=no_reviewer)
+
+    ocr_basis = _batch_sample_review(
+        tmp_path / "ocr_basis.jsonl",
+        outcome_source="ocr_score",
+        ocr_score=0.99,
+    )
+    with pytest.raises(ValueError, match="sample_review_automated_metric_not_execution_success"):
+        build.build(m, out, tmp_path / "ocr_out", review_mode="batch_sampled",
+                    sample_review=ocr_basis)
+
+    # CLI batch mode is wired through the same entry point arguments.
+    good = _batch_sample_review(tmp_path / "good_cli.jsonl")
+    cli_dest = tmp_path / "cli_batch"
+    from training.dataflow import __main__ as cli
+
+    monkey_argv = [
+        "dataflow",
+        "build",
+        str(m),
+        str(out),
+        str(cli_dest),
+        "--review-mode",
+        "batch_sampled",
+        "--sample-review",
+        str(good),
+    ]
+    import sys
+
+    old_argv = sys.argv
+    try:
+        sys.argv = monkey_argv
+        cli.main()
+    finally:
+        sys.argv = old_argv
+    assert jobs.read(cli_dest / "intake.json")["review_mode"] == "batch_sampled_operator_review"

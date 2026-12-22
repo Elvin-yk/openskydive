@@ -306,6 +306,46 @@ def test_confidence_head_shapes_roundtrip_and_label_priority(tmp_path):
     assert trainer.confidence_target({"target": {"verifier_success": True}}) == 1.0
 
 
+def test_unlabeled_sft_masks_confidence_loss_and_gradients():
+    torch = pytest.importorskip("torch")
+    head = trainer.ResponseConfidenceHead(8)
+    hidden = torch.arange(3 * 8, dtype=torch.float32).reshape(1, 3, 8)
+    hidden.requires_grad_(True)
+    labels = torch.tensor([[-100, 11, 0]])
+
+    unlabeled = {
+        "confidence": None,
+        "quality": None,
+        "reward": None,
+        "is_positive": None,
+        "target": {"confidence": None},
+    }
+    loss, labeled = trainer._confidence_loss_for_record(
+        head, hidden, labels, unlabeled, eos_token_id=0
+    )
+    assert labeled is False
+    assert float(loss.detach()) == 0.0
+    assert not loss.requires_grad
+    action_loss = hidden.sum() * 0.1
+    (action_loss + loss).backward()
+    assert all(p.grad is None or float(p.grad.abs().sum()) == 0.0 for p in head.parameters())
+
+    head.zero_grad(set_to_none=True)
+    labeled_loss, labeled_flag = trainer._confidence_loss_for_record(
+        head, hidden, labels, {"target_success": True}, eos_token_id=0
+    )
+    assert labeled_flag is True
+    assert labeled_loss.requires_grad
+    assert float(labeled_loss.detach()) > 0.0
+    labeled_loss.backward()
+    assert any(
+        p.grad is not None and float(p.grad.abs().sum()) > 0.0
+        for p in head.parameters()
+    )
+
+
+
+
 def test_confidence_loss_excludes_trailing_eos_from_hidden_point():
     torch = pytest.importorskip("torch")
     captured: dict = {}
@@ -713,6 +753,86 @@ def test_sft_compact_mock_rlcd_off_and_stdout_logging(fixture_data, tmp_path, ca
     assert off_steps[0]["total_loss"] == pytest.approx(
         off_steps[0]["action_loss"] + off_steps[0]["conf_loss"], rel=1e-4, abs=1e-4
     )
+
+
+def test_sft_mixed_labeled_and_unlabeled_confidence_stats(tmp_path, capsys):
+    torch = pytest.importorskip("torch")
+    from PIL import Image
+
+    img = tmp_path / "mixed.png"
+    Image.new("RGB", (8, 8), "white").save(img)
+    labeled = _make_record(
+        rid="mixed-labeled",
+        task="Click labeled",
+        image=str(img),
+        actions=[{"type": "click", "x": 322, "y": 634}],
+        target_kind="single",
+        confidence=80.0,
+        reward=1.0,
+        compact_v2="click 322 634",
+    )
+    unlabeled = _make_record(
+        rid="mixed-unlabeled",
+        task="Click unlabeled",
+        image=str(img),
+        actions=[{"type": "click", "x": 322, "y": 634}],
+        target_kind="single",
+        confidence=None,
+        reward=None,
+        compact_v2="click 322 634",
+    )
+    unlabeled["confidence"] = None
+    unlabeled["target"]["confidence"] = None
+    unlabeled["reward"] = None
+    unlabeled["is_positive"] = None
+    data = tmp_path / "mixed.jsonl"
+    data.write_text(
+        "\n".join(json.dumps(r) for r in (labeled, unlabeled)) + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "sft-mixed-conf"
+    rc = trainer.main(
+        [
+            "--data",
+            str(data),
+            "--model",
+            "mock-tiny",
+            "--output",
+            str(out),
+            "--stage",
+            "sft",
+            "--output-format",
+            "action_tokens",
+            "--epochs",
+            "1",
+            "--max-steps",
+            "2",
+            "--grad-accum",
+            "1",
+            "--lr",
+            "1e-3",
+            "--rlcd-weight",
+            "0",
+            "--device",
+            "cpu",
+            "--dtype",
+            "fp32",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+    capsys.readouterr()
+    steps = _read_steps(out / "train_steps.jsonl")
+    assert len(steps) == 2
+    assert sum(1 for row in steps if row["conf_loss"] == 0.0) == 1
+    assert sum(1 for row in steps if row["conf_loss"] > 0.0) == 1
+    report = json.loads((out / "train_report.json").read_text(encoding="utf-8"))
+    assert report["conf_labeled_steps"] == 1
+    assert report["conf_masked_steps"] == 1
+    meta = json.loads((out / "model_meta.json").read_text(encoding="utf-8"))
+    assert meta["conf_labeled_steps"] == 1
+    assert meta["conf_masked_steps"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1689,3 +1809,225 @@ def test_tlive_generate_failure_does_not_fall_back_to_text(tmp_path, monkeypatch
     bundle.model.generate = None
     with pytest.raises(RuntimeError, match="no generate"):
         bundle.generate(record, max_new_tokens=4)
+
+
+def test_gradient_checkpointing_flag_disables_cache_and_records_memory_options(
+    fixture_data, tmp_path, capsys
+):
+    pytest.importorskip("torch")
+    out = tmp_path / "sft-grad-ckpt"
+    rc = trainer.main(
+        [
+            "--data",
+            str(fixture_data["jsonl"]),
+            "--model",
+            "mock-tiny",
+            "--output",
+            str(out),
+            "--stage",
+            "sft",
+            "--output-format",
+            "compact",
+            "--epochs",
+            "1",
+            "--max-steps",
+            "1",
+            "--device",
+            "cpu",
+            "--dtype",
+            "fp32",
+            "--gradient-checkpointing",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+    meta = json.loads((out / "model_meta.json").read_text(encoding="utf-8"))
+    assert meta["gradient_checkpointing_requested"] is True
+    assert meta["gradient_checkpointing_enabled"] is True
+    assert meta["gradient_checkpointing"]["use_cache_false"] is True
+    assert meta["gradient_checkpointing"]["input_require_grads_enabled"] is True
+    assert meta["use_cache_during_training"] is False
+    report = json.loads((out / "train_report.json").read_text(encoding="utf-8"))
+    assert report["gradient_checkpointing"]["gradient_checkpointing_enabled"] is True
+
+
+def test_checkpoint_head_and_mtp_loading_fails_closed_on_missing_or_corrupt(
+    fixture_data, tmp_path, capsys
+):
+    torch = pytest.importorskip("torch")
+    import shutil
+
+    sft_dir = tmp_path / "sft"
+    rc = trainer.main(
+        [
+            "--data",
+            str(fixture_data["jsonl"]),
+            "--model",
+            "mock-tiny",
+            "--output",
+            str(sft_dir),
+            "--stage",
+            "sft",
+            "--output-format",
+            "compact",
+            "--epochs",
+            "1",
+            "--max-steps",
+            "1",
+            "--device",
+            "cpu",
+            "--dtype",
+            "fp32",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+    mtp1_dir = tmp_path / "mtp1"
+    rc = trainer.main(
+        [
+            "--data",
+            str(fixture_data["jsonl"]),
+            "--model",
+            "mock-tiny",
+            "--output",
+            str(mtp1_dir),
+            "--stage",
+            "mtp1",
+            "--init-from",
+            str(sft_dir),
+            "--output-format",
+            "compact",
+            "--epochs",
+            "1",
+            "--max-steps",
+            "1",
+            "--device",
+            "cpu",
+            "--dtype",
+            "fp32",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+
+    loaded = trainer.load_v2_bundle(
+        "mock-tiny", adapter=mtp1_dir, output_format="compact", device="cpu", dtype="fp32"
+    )
+    assert loaded.confidence_head is not None
+    assert loaded.mtp_stack is not None
+    assert len(loaded.mtp_stack.mtp_layers) == 1
+
+    # Confidence head declared but missing must fail closed.
+    sft_missing = tmp_path / "sft_missing_head"
+    shutil.copytree(sft_dir, sft_missing)
+    (sft_missing / "confidence_head.pt").unlink()
+    with pytest.raises(FileNotFoundError, match="confidence"):
+        trainer.load_v2_bundle(
+            "mock-tiny", adapter=sft_missing, output_format="compact", device="cpu", dtype="fp32"
+        )
+
+    # Hidden-size mismatch on the confidence head must fail clearly.
+    with pytest.raises(ValueError, match="hidden_size mismatch"):
+        trainer.load_confidence_head(sft_dir / "confidence_head.pt", 64, device="cpu")
+
+    # MTP stack declared but missing must fail closed.
+    mtp_missing = tmp_path / "mtp1_missing_stack"
+    shutil.copytree(mtp1_dir, mtp_missing)
+    (mtp_missing / "mtp_stack.pt").unlink()
+    with pytest.raises(FileNotFoundError, match="mtp_stack"):
+        trainer.load_v2_bundle(
+            "mock-tiny", adapter=mtp_missing, output_format="compact", device="cpu", dtype="fp32"
+        )
+
+    # Partial/corrupt MTP state must not be loaded silently.
+    payload = torch.load(mtp1_dir / "mtp_stack.pt", map_location="cpu", weights_only=False)
+    corrupt_payload = dict(payload)
+    corrupt_state = dict(payload["state_dict"])
+    removed_key = next(iter(corrupt_state))
+    corrupt_state.pop(removed_key)
+    corrupt_payload["state_dict"] = corrupt_state
+    corrupt_dir = tmp_path / "mtp1_corrupt"
+    shutil.copytree(mtp1_dir, corrupt_dir)
+    torch.save(corrupt_payload, str(corrupt_dir / "mtp_stack.pt"))
+    with pytest.raises(ValueError, match="do not match model"):
+        trainer.load_v2_bundle(
+            "mock-tiny", adapter=corrupt_dir, output_format="compact", device="cpu", dtype="fp32"
+        )
+
+    # Unknown/mismatched base layer metadata is rejected as well.
+    bad_index_payload = dict(payload)
+    bad_index_payload["base_decoder_layer_index"] = 99
+    bad_index_dir = tmp_path / "mtp1_bad_index"
+    shutil.copytree(mtp1_dir, bad_index_dir)
+    torch.save(bad_index_payload, str(bad_index_dir / "mtp_stack.pt"))
+    with pytest.raises(ValueError, match="base_decoder_layer_index mismatch"):
+        trainer.load_v2_bundle(
+            "mock-tiny", adapter=bad_index_dir, output_format="compact", device="cpu", dtype="fp32"
+        )
+
+
+def test_mtp_stage_inherits_sft_include_confidence_text(fixture_data, tmp_path, capsys):
+    pytest.importorskip("torch")
+    sft_dir = tmp_path / "sft-conftext"
+    rc = trainer.main(
+        [
+            "--data",
+            str(fixture_data["jsonl"]),
+            "--model",
+            "mock-tiny",
+            "--output",
+            str(sft_dir),
+            "--stage",
+            "sft",
+            "--output-format",
+            "compact",
+            "--include-confidence-text",
+            "--epochs",
+            "1",
+            "--max-steps",
+            "1",
+            "--device",
+            "cpu",
+            "--dtype",
+            "fp32",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+    capsys.readouterr()
+    mtp_dir = tmp_path / "mtp1-conftext"
+    rc = trainer.main(
+        [
+            "--data",
+            str(fixture_data["jsonl"]),
+            "--model",
+            "mock-tiny",
+            "--output",
+            str(mtp_dir),
+            "--stage",
+            "mtp1",
+            "--init-from",
+            str(sft_dir),
+            "--output-format",
+            "compact",
+            "--epochs",
+            "1",
+            "--max-steps",
+            "1",
+            "--device",
+            "cpu",
+            "--dtype",
+            "fp32",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "include_confidence_text=True" in captured.out
+    meta = json.loads((mtp_dir / "model_meta.json").read_text(encoding="utf-8"))
+    assert meta["include_confidence_text"] is True

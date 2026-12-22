@@ -813,6 +813,15 @@ if torch is not None:
         def tie_weights(self) -> None:
             return None
 
+        def gradient_checkpointing_enable(self, **kwargs: Any) -> None:
+            self.gradient_checkpointing_enabled = True
+
+        def activation_checkpointing_enable(self, **kwargs: Any) -> None:
+            self.gradient_checkpointing_enabled = True
+
+        def enable_input_require_grads(self) -> None:
+            self.input_require_grads_enabled = True
+
         def prepare_inputs_for_generation(
             self, input_ids: Any, **kwargs: Any
         ) -> dict[str, Any]:
@@ -986,8 +995,17 @@ def load_confidence_head(
     payload = _torch_load(path)
     if not isinstance(payload, Mapping):
         raise ValueError(f"invalid confidence head checkpoint at {path}")
-    saved_hidden = int(payload.get("hidden_size", hidden_size))
-    hidden = int(hidden_size) if hidden_size else saved_hidden
+    saved_hidden_raw = payload.get("hidden_size")
+    saved_hidden = int(saved_hidden_raw) if saved_hidden_raw is not None else 0
+    requested_hidden = int(hidden_size) if hidden_size else 0
+    if saved_hidden and requested_hidden and saved_hidden != requested_hidden:
+        raise ValueError(
+            f"confidence head hidden_size mismatch at {path}: checkpoint={saved_hidden}, "
+            f"model={requested_hidden}"
+        )
+    hidden = requested_hidden or saved_hidden
+    if hidden <= 0:
+        raise ValueError(f"cannot determine confidence head hidden size for {path}")
     intermediate = int(payload.get("intermediate_size", max(1, hidden // 4)))
     head = ResponseConfidenceHead(hidden, intermediate_size=intermediate)
     state = payload.get("state_dict", {})
@@ -2467,6 +2485,17 @@ def _forward_with_hidden(
             handles.append(norm.register_forward_hook(_norm_post))
     try:
         filtered = _filter_model_inputs(model, inputs)
+        if "use_cache" not in filtered:
+            forward_fn = getattr(model, "forward", model)
+            try:
+                params = inspect.signature(forward_fn).parameters
+            except (TypeError, ValueError):
+                params = {}
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if "use_cache" in params or has_var_kw:
+                filtered["use_cache"] = False
         image_keys = [
             str(key)
             for key, value in inputs.items()
@@ -2636,6 +2665,30 @@ def _confidence_loss(
     logits = head.forward_logits(last_hidden.unsqueeze(0)).reshape(-1).float()
     target_tensor = torch.tensor([float(target)], dtype=torch.float32, device=logits.device)
     return F.binary_cross_entropy_with_logits(logits, target_tensor)
+
+
+def _confidence_loss_for_record(
+    head: Any,
+    hidden: Any,
+    labels: Any,
+    record: Mapping[str, Any],
+    *,
+    eos_token_id: int | None = None,
+) -> tuple[Any, bool]:
+    """Return ``(conf_loss, labeled)``; unlabeled records are masked with a detached 0."""
+    _require_torch()
+    target = confidence_target(record)
+    if target is None:
+        zero = torch.zeros((), dtype=torch.float32, device=labels.device)
+        return zero, False
+    loss = _confidence_loss(
+        head,
+        hidden,
+        labels,
+        target,
+        eos_token_id=eos_token_id,
+    )
+    return loss, True
 
 
 def _rlcd_loss_for_record(
@@ -3105,6 +3158,23 @@ def _load_mock_from_meta(
     return base, tokenizer, processor, old_vocab, vocab_size, special_added, model_seed
 
 
+def _checkpoint_member_path(root: Path, meta: Mapping[str, Any] | None, key: str, default: str) -> Path:
+    raw = meta.get(key) if isinstance(meta, Mapping) else None
+    rel = str(raw).strip() if isinstance(raw, str) and raw.strip() else default
+    rel_path = Path(rel)
+    if rel_path.is_absolute():
+        raise ValueError(f"checkpoint member {key} must be a relative path, got {rel!r}")
+    root_resolved = root.resolve()
+    candidate = (root / rel_path).resolve()
+    try:
+        within = candidate.is_relative_to(root_resolved)
+    except AttributeError:  # pragma: no cover - Python < 3.9
+        within = str(candidate).startswith(str(root_resolved))
+    if not within:
+        raise ValueError(f"checkpoint member {key} escapes checkpoint root: {rel!r}")
+    return candidate
+
+
 def load_mtp_stack(
     path_or_dir: str | Path | None,
     bundle_or_model: Any,
@@ -3112,7 +3182,11 @@ def load_mtp_stack(
     num_layers: int = 3,
     device: str | Path | Any = "cpu",
 ) -> Any:
-    """Load trained MTP layers from ``mtp_stack.pt`` onto a fresh frozen stack."""
+    """Load trained MTP layers from ``mtp_stack.pt`` onto a fresh frozen stack.
+
+    Fails closed on missing/corrupted/partial state: the payload must contain
+    every parameter of every trained MTP layer with matching shapes.
+    """
     if path_or_dir is None:
         return None
     _require_torch()
@@ -3124,6 +3198,28 @@ def load_mtp_stack(
     payload = _torch_load(path)
     if not isinstance(payload, Mapping):
         raise ValueError(f"invalid mtp stack checkpoint at {path}")
+    state = payload.get("state_dict")
+    if not isinstance(state, Mapping) or not state:
+        raise ValueError(f"mtp stack checkpoint lacks state_dict parameters: {path}")
+    trained_raw = payload.get("trained_layers")
+    if trained_raw is None:
+        raw = payload.get("num_layers", num_layers)
+    else:
+        raw = trained_raw
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= 3:
+        raise ValueError(f"invalid mtp stack layer count in {path}: {raw!r}")
+    saved_layers = int(raw)
+    # Also ensure all state tensors belong to declared layers.
+    layer_indices = set()
+    for key in state:
+        m = _MTP_STAGE_RE.match(str(key))
+        if m is not None:
+            layer_indices.add(int(m.group(1)))
+    if layer_indices and max(layer_indices) >= saved_layers:
+        raise ValueError(
+            f"mtp stack checkpoint contains layer index {max(layer_indices)} beyond "
+            f"declared trained_layers={saved_layers}: {path}"
+        )
     base = _unwrap_peft_base(bundle_or_model)
     # Stage 1 and 2 checkpoints declare the eventual depth in num_layers.
     # Evaluating random layers would inflate the reported stack depth.
@@ -3131,14 +3227,48 @@ def load_mtp_stack(
     depth = int(payload.get("trained_layers", capacity))
     if not 1 <= depth <= capacity:
         raise ValueError(f"invalid trained MTP depth {depth} for capacity {capacity}")
-    state = payload.get("state_dict")
-    if not isinstance(state, Mapping) or not state:
-        raise ValueError(f"missing MTP layer weights in {path}")
+    if depth != saved_layers:
+        raise ValueError(
+            f"inconsistent MTP depth at {path}: trained_layers={saved_layers}, depth={depth}"
+        )
     stack = MTPStack.from_base(base, num_layers=depth)
-    try:
-        stack.load_state_dict(state, strict=True)
-    except RuntimeError as exc:
-        raise ValueError(f"incompatible MTP layer weights in {path}: {exc}") from exc
+    hidden_raw = payload.get("hidden_size")
+    if hidden_raw is not None:
+        try:
+            hidden_saved = int(hidden_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid mtp stack hidden_size in {path}: {hidden_raw!r}") from exc
+        if hidden_saved != int(stack.hidden_size):
+            raise ValueError(
+                f"mtp stack hidden_size mismatch at {path}: checkpoint={hidden_saved}, "
+                f"model={stack.hidden_size}"
+            )
+    for key, attr in (
+        ("base_decoder_layer_index", "base_decoder_layer_index"),
+        ("base_decoder_layers_path", "base_decoder_layers_path"),
+    ):
+        if payload.get(key) is not None and getattr(stack, attr, None) is not None:
+            if payload.get(key) != getattr(stack, attr):
+                raise ValueError(
+                    f"mtp stack {key} mismatch at {path}: checkpoint={payload.get(key)!r}, "
+                    f"model={getattr(stack, attr)!r}"
+                )
+    expected = stack.state_dict()
+    missing = sorted(k for k in expected if k not in state)
+    unexpected = sorted(k for k in state if k not in expected)
+    shape_mismatch = sorted(
+        k
+        for k in expected
+        if k in state and tuple(getattr(state[k], "shape", ())) != tuple(expected[k].shape)
+    )
+    if missing or unexpected or shape_mismatch:
+        raise ValueError(
+            f"mtp stack checkpoint keys/shapes do not match model "
+            f"(incompatible MTP layer weights) at {path}: "
+            f"missing={missing[:6]} unexpected={unexpected[:6]} "
+            f"shape_mismatch={shape_mismatch[:6]}"
+        )
+    stack.load_state_dict({k: state[k] for k in expected}, strict=True)
     stack.freeze_all()
     stack.eval()
     try:
@@ -3294,13 +3424,36 @@ def load_v2_bundle(
         model_family=model_family,
     )
     if root is not None:
-        bundle.confidence_head = load_confidence_head(
-            root, hidden_size, device=dev
+        meta_map = meta if isinstance(meta, Mapping) else {}
+        head_path = _checkpoint_member_path(
+            root, meta_map, "confidence_head_file", "confidence_head.pt"
         )
-        if _load_mtp and (root / "mtp_stack.pt").is_file():
-            bundle.mtp_stack = load_mtp_stack(
-                root, bundle, num_layers=3, device=dev
+        head_declared = bool(meta_map.get("has_confidence_head"))
+        if head_declared or head_path.is_file():
+            if not head_path.is_file():
+                raise FileNotFoundError(
+                    f"checkpoint declares has_confidence_head=true but confidence head is missing: {head_path}"
+                )
+            bundle.confidence_head = load_confidence_head(
+                head_path, hidden_size, device=dev
             )
+            if bundle.confidence_head is None:
+                raise RuntimeError(f"failed to load confidence head from {head_path}")
+        mtp_path = _checkpoint_member_path(
+            root, meta_map, "mtp_stack_file", "mtp_stack.pt"
+        )
+        mtp_declared = bool(meta_map.get("has_mtp_stack"))
+        if _load_mtp and (mtp_declared or mtp_path.is_file()):
+            if not mtp_path.is_file():
+                raise FileNotFoundError(
+                    f"checkpoint declares has_mtp_stack=true but mtp_stack.pt is missing: {mtp_path}"
+                )
+            mtp_layers = int(meta_map.get("mtp_num_layers", 3) or 3)
+            bundle.mtp_stack = load_mtp_stack(
+                mtp_path, bundle, num_layers=mtp_layers, device=dev
+            )
+            if bundle.mtp_stack is None:
+                raise RuntimeError(f"failed to load mtp stack from {mtp_path}")
     return bundle
 
 
@@ -3472,6 +3625,99 @@ def _load_records(
     if not records:
         raise ValueError(f"no training records found in {jsonl}")
     return records, jsonl, root
+
+
+def _force_config_use_cache_false(target: Any) -> None:
+    """Set use_cache=False on any nested config object/mapping without failing."""
+    seen: set[int] = set()
+    queue: list[Any] = [target]
+    while queue:
+        obj = queue.pop(0)
+        if obj is None or isinstance(obj, (str, bytes, int, float, bool)):
+            continue
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        try:
+            if isinstance(obj, dict):
+                obj["use_cache"] = False
+            elif hasattr(obj, "use_cache"):
+                setattr(obj, "use_cache", False)
+            elif hasattr(obj, "config"):
+                cfg = getattr(obj, "config", None)
+                if cfg is not None and cfg is not obj:
+                    queue.append(cfg)
+        except Exception:
+            pass
+        for key in ("text_config", "thinker_config", "language_config", "llm_config", "config"):
+            try:
+                child = obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+            except Exception:
+                child = None
+            if child is not None and child is not obj:
+                queue.append(child)
+        if len(seen) > 64:
+            break
+
+
+def _enable_training_memory_options(
+    wrapped: Any,
+    base_model: Any,
+    *,
+    gradient_checkpointing: bool,
+    is_mock: bool = False,
+) -> dict[str, Any]:
+    """Disable KV cache during training and optionally enable checkpointing."""
+    info: dict[str, Any] = {
+        "use_cache_false": True,
+        "gradient_checkpointing_requested": bool(gradient_checkpointing),
+        "gradient_checkpointing_enabled": False,
+        "gradient_checkpointing_method": None,
+        "input_require_grads_enabled": False,
+    }
+    _force_config_use_cache_false(base_model)
+    _force_config_use_cache_false(wrapped)
+    if not gradient_checkpointing:
+        return info
+    targets: list[Any] = []
+    for target in (base_model, wrapped):
+        if target is not None and all(id(target) != id(item) for item in targets):
+            targets.append(target)
+    for target in targets:
+        for name in ("activation_checkpointing_enable", "gradient_checkpointing_enable"):
+            fn = getattr(target, name, None)
+            if not callable(fn):
+                continue
+            try:
+                try:
+                    fn(gradient_checkpointing_kwargs={"use_reentrant": False})
+                except TypeError:
+                    try:
+                        fn(use_reentrant=False)
+                    except TypeError:
+                        fn()
+                info["gradient_checkpointing_enabled"] = True
+                info["gradient_checkpointing_method"] = f"{type(target).__name__}.{name}"
+                break
+            except Exception:
+                continue
+        if info["gradient_checkpointing_enabled"]:
+            break
+    for target in targets:
+        fn = getattr(target, "enable_input_require_grads", None)
+        if callable(fn):
+            try:
+                fn()
+                info["input_require_grads_enabled"] = True
+                break
+            except Exception:
+                continue
+    if gradient_checkpointing and not info["gradient_checkpointing_enabled"] and not is_mock:
+        raise RuntimeError(
+            "gradient checkpointing was requested but the loaded model exposes no "
+            "activation_checkpointing_enable/gradient_checkpointing_enable method"
+        )
+    return info
 
 
 def _build_base_for_training(
@@ -3665,6 +3911,12 @@ def _train_sft(
         task_type="CAUSAL_LM",
     )
     wrapped = get_peft_model(base_model, lora_cfg)
+    memory_info = _enable_training_memory_options(
+        wrapped,
+        base_model,
+        gradient_checkpointing=bool(getattr(args, "gradient_checkpointing", False)),
+        is_mock=is_mock,
+    )
     if not (args.load_in_4bit and not is_mock):
         wrapped = wrapped.to(device=device)
     wrapped.train()
@@ -3716,7 +3968,10 @@ def _train_sft(
         "vision_lora": bool(args.vision_lora),
         "trainable_by_branch": branch_counts,
     }
-    log(f"trainable params: {trainable_total:,} by branch: {branch_counts}")
+    log(
+        f"trainable params: {trainable_total:,} by branch: {branch_counts} "
+        f"use_cache=False gradient_checkpointing={memory_info.get('gradient_checkpointing_enabled')}"
+    )
 
     model_family = (
         "mock_tiny"
@@ -3765,6 +4020,8 @@ def _train_sft(
     step = 0
     global_elapsed = 0.0
     new_row_grad_max = 0.0
+    conf_labeled_steps = 0
+    conf_masked_steps = 0
     losses_seen: list[dict[str, float]] = []
     stop = False
     for epoch in range(int(args.epochs)):
@@ -3798,13 +4055,17 @@ def _train_sft(
                     token_weights,
                     sample_weight=_record_reward_weight(record),
                 )
-                conf_loss = _confidence_loss(
+                conf_loss, conf_labeled = _confidence_loss_for_record(
                     confidence_head,
                     hidden,
                     labels,
-                    confidence_target(record),
+                    record,
                     eos_token_id=_eos_token_id(tokenizer),
                 )
+                if conf_labeled:
+                    conf_labeled_steps += 1
+                else:
+                    conf_masked_steps += 1
                 if args.rlcd_weight > 0:
                     rlcd_loss, neg_tokens = _rlcd_loss_for_record(
                         model=wrapped,
@@ -3975,12 +4236,18 @@ def _train_sft(
         "rlcd_weight": float(args.rlcd_weight),
         "rlcd_margin": float(args.rlcd_margin),
         "conf_weight": float(args.conf_weight),
+        "conf_labeled_steps": int(conf_labeled_steps),
+        "conf_masked_steps": int(conf_masked_steps),
         "include_confidence_text": bool(args.include_confidence_text),
         "image_max_pixels": int(args.image_max_pixels),
         "load_in_4bit": bool(args.load_in_4bit and not is_mock),
         "load_in_4bit_requested": bool(args.load_in_4bit),
         "trust_remote_code": bool(args.trust_remote_code),
         "vision_lora": bool(args.vision_lora),
+        "gradient_checkpointing_requested": bool(getattr(args, "gradient_checkpointing", False)),
+        "gradient_checkpointing_enabled": bool(memory_info.get("gradient_checkpointing_enabled")),
+        "gradient_checkpointing": memory_info,
+        "use_cache_during_training": False,
         "num_records": len(records),
         "data": str(data_path),
         "created": now_iso(),
@@ -4000,7 +4267,11 @@ def _train_sft(
         "elapsed_s": round(time.time() - t0, 3),
         "trainable_params": int(trainable_total),
         "trainable_by_branch": branch_counts,
+        "use_cache_during_training": False,
+        "gradient_checkpointing": memory_info,
         "new_token_rows_grad_norm_max": float(new_row_grad_max),
+        "conf_labeled_steps": int(conf_labeled_steps),
+        "conf_masked_steps": int(conf_masked_steps),
         "losses": losses_seen,
         "final_step": int(final_step),
         "output_dir": str(out_dir),
@@ -4087,6 +4358,14 @@ def _train_mtp(
             f"instead of --output-format={args.output_format!r}"
         )
         args.output_format = effective_format
+    if "include_confidence_text" in init_meta:
+        effective_conf_text = bool(init_meta.get("include_confidence_text"))
+        if effective_conf_text != bool(getattr(args, "include_confidence_text", False)):
+            log(
+                f"warning: using init_from include_confidence_text={effective_conf_text!r} "
+                f"instead of --include-confidence-text={bool(getattr(args, 'include_confidence_text', False))!r}"
+            )
+        args.include_confidence_text = effective_conf_text
     if args.output_format not in {"compact", "action_tokens"}:
         log(f"ERROR: unsupported output format {args.output_format!r}")
         return 2
@@ -4302,13 +4581,14 @@ def _train_mtp(
                     for k, v in enc.items()
                     if k not in {"input_ids", "attention_mask", "labels"}
                 }
-                context = extract_base_mtp_context(
-                    unwrapped,
-                    input_ids=input_ids,
-                    attention_mask=attention_mask,
-                    detach=True,
-                    **extras,
-                )
+                with torch.no_grad():
+                    context = extract_base_mtp_context(
+                        unwrapped,
+                        input_ids=input_ids,
+                        attention_mask=attention_mask,
+                        detach=True,
+                        **extras,
+                    )
                 res = mtp_chunk_loss(
                     stack,
                     context.hidden_states,
@@ -4533,6 +4813,7 @@ def _train_mtp(
             "grad_accum": int(args.grad_accum),
             "lr": float(args.lr),
             "include_confidence_text": bool(args.include_confidence_text),
+            "use_cache_during_mtp_training": False,
             "new_token_rows_file": "new_token_rows.pt" if rows_copied else None,
             "confidence_head_file": "confidence_head.pt" if conf_copied else None,
             "created": now_iso(),
@@ -4593,6 +4874,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-format", choices=["compact", "action_tokens"], default="action_tokens"
     )
     parser.add_argument("--vision-lora", action="store_true", help="Also add LoRA targets on visual tower projections")
+    parser.add_argument(
+        "--gradient-checkpointing",
+        action="store_true",
+        help="Enable non-reentrant gradient checkpointing during SFT (recommended for 96GB runs)",
+    )
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
