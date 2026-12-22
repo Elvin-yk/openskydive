@@ -193,6 +193,19 @@ def test_hud_interruption_retires_late_model_output_and_rearms(mode, transport):
         assert row["callback_to_ack_ms"] >= row["send_to_ack_ms"] >= 0
 
 
+@pytest.mark.parametrize("mode", ["stream", "whisper"])
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("phase", ["typing", "hold"])
+def test_hud_interrupts_dispatched_input_in_a_real_page(mode, transport, phase):
+    group = asyncio.run(measure(mode, transport, phase, 2))
+    assert group["summary"]["interrupts"] == 2 and not group["summary"]["late_proposals"]
+    for row in group["trials"]:
+        assert row["callback_to_ack_ms"] >= row["send_to_ack_ms"] >= 0
+        assert not row["extra_input"] and not row["missed_stop"]
+        assert row["page_events"] == (["input:A"] if phase == "typing" else
+                                      ["down:Control", "down:a", "up:a", "up:Control"])
+
+
 def test_hud_denied_microphone_preserves_keyboard_input():
     async def scenario():
         async with hud() as test:

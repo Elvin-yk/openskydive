@@ -762,6 +762,23 @@ The highest per-group callback p95 was 1.5 ms. These observations
 establish the local cancellation path under scripted load. Do not use
 them to estimate a person's speaking-to-stop delay or impose a CI time limit.
 
+To exercise a gesture that has already begun, use the local browser fixture.
+
+```powershell
+python -m benchmarks.hud_replay --active-input --repetitions 20 --out .openskydive/hud-active.json
+```
+
+Each group uses a fresh HUD and a second isolated headless browser.
+The script proposes either typing two characters a second apart or
+holding Ctrl+A for ten seconds. The verifier observes the first input
+or both keydowns in the page before the detecting block. It requires
+one interrupted action, no second character, both matching keyups
+in reverse order for the chord, the expected form state and an unsent
+correction. The harness aborts on a failed check. The intervals above
+still end at the renderer's stop acknowledgement, after the input
+worker has yielded and cleanup has run. They do not measure physical
+Win32 input, microphone latency or recognition accuracy.
+
 Run the [built HUD checks](../tests/test_hud_integration.py) locally in a
 clean checkout with Python's dev and browser extras, Node, and installed
 Edge on Windows. On other platforms install the Playwright Chromium build.

@@ -1,4 +1,4 @@
-"""Built HUD, real daemon sockets and virtual Notes. No physical audio or desktop input."""
+"""Built HUD, real daemon sockets and isolated apps. No physical audio or desktop input."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ class Script(Provider):
         self.hold = False
         self.inference = asyncio.Event()
         self.late = 0
+        self.gesture = None
 
     async def stream_raw(self, ctx):
         self.tasks.append(ctx.task)
@@ -53,6 +54,8 @@ class Script(Provider):
                 self.late += 1
         literal = TaskScope().restrict(ctx.task).literal
         action = {"type": "type", "text": literal} if literal and not ctx.history else {"type": "done"}
+        if self.gesture and not ctx.history:
+            action = self.gesture
         yield json.dumps({"actions": [action]})
 
 
@@ -132,7 +135,7 @@ async def isolated_renderer(app, name="hud", width=421, height=540):
 
 
 @asynccontextmanager
-async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = ""):
+async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = "", active_input=False):
     async with AsyncExitStack() as stack:
         if draft_asr:
             if auto or mode != "stream":
@@ -157,7 +160,12 @@ async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = 
             api = await stack.enter_async_context(TestServer(gateway))
             settings.update({"gateway_url": str(api.make_url("/")), "gateway_profile": "step"})
         desktop = VirtualDesktop(active_app="notes", focus="notes:editor")
-        runtime = VirtualRuntime(desktop)
+        if active_input:
+            from benchmarks.windows_apps.browser import browser_fixture
+
+            runtime = await stack.enter_async_context(browser_fixture())
+        else:
+            runtime = VirtualRuntime(desktop)
         store = Store(":memory:")
         engine = AgentEngine(settings, runtime, store, provider=script if transport == "direct" else None)
         app = create_app(settings, runtime=runtime, store=store, engine=engine, persist_settings=False)
@@ -203,7 +211,19 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
     script.hold = phase == "inference"
     script.inference.clear()
     before = script.late
-    if script.hold:
+    active = phase in {"typing", "hold"}
+    if active:
+        target = engine.runtime._page
+        await target.evaluate("""() => {
+            document.forms[0].reset();
+            document.forms[0].elements.name.focus();
+            window.received = [];
+        }""")
+        typing = phase == "typing"
+        script.gesture = ({"type": "type", "text": "AB", "mode": "keystrokes", "interval_ms": 1000}
+                          if typing else {"type": "key", "keys": "ctrl+a", "hold_ms": 10000})
+        original = asyncio.create_task(engine.run_task('Type "AB"' if typing else "Press Ctrl+A"))
+    elif script.hold:
         original = asyncio.create_task(engine.run_task('Type "retired"'))
         await asyncio.wait_for(script.inference.wait(), 4)
         await page.wait_for_function(
@@ -216,6 +236,9 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
     test.speech.transcript = expected
     try:
         await page.evaluate("rig.feed(0, 14); rig.feed(0.4, 2)")
+        if active:
+            await target.wait_for_function("n => window.received.length >= n", arg=1 if typing else 2, timeout=6000)
+            await page.wait_for_function("n => rig.events.filter(e => e === 'task').length === n", arg=index + 1)
         assert not original.done() and await page.evaluate("rig.sent.length") == index
         await page.evaluate("rig.feed(0.4, 1)")
         result = await asyncio.wait_for(asyncio.shield(original), 4)
@@ -234,11 +257,26 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
             messages: rig.sent.length, actions: rig.actions.length
         })""")
         assert metrics["sends"] == metrics["messages"] == index + 1
-        assert metrics["actions"] == 0 and not test.desktop.notes_text and not test.desktop.messages
+        assert not test.desktop.notes_text and not test.desktop.messages
         assert not engine.active and test.speech.bytes
-        assert not any(e["type"] in {"done", "action"} for e in result["events"])
+        assert not any(e["type"] == "done" for e in result["events"])
+        extra = {}
+        if active:
+            from dataclasses import replace
+            from benchmarks.windows_apps import FORM
+
+            received = await target.evaluate("window.received")
+            expected_input = ["input:A"] if typing else ["down:Control", "down:a", "up:a", "up:Control"]
+            assert received == expected_input, received
+            assert await engine.runtime.read() == replace(FORM, text="A" if typing else "")
+            actions = [e["data"] for e in result["events"] if e["type"] == "action"]
+            assert len(actions) == 1 and not actions[0]["ok"]
+            assert len(script.tasks) == index + 1
+            extra = {"page_events": received, "extra_input": 0, "missed_stop": False}
+        else:
+            assert metrics["actions"] == 0 and not any(e["type"] == "action" for e in result["events"])
         assert script.late - before == int(script.hold)
-        if not script.hold:
+        if not script.hold and not active:
             assert not script.tasks
         assert metrics["callback"] >= metrics["send"] >= 0
         await test.draft.fill("")
@@ -246,6 +284,7 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
             "callback_to_ack_ms": round(metrics["callback"], 3),
             "send_to_ack_ms": round(metrics["send"], 3),
             "late_proposals": script.late - before,
+            **extra,
         }
     finally:
         if not original.done():
@@ -262,7 +301,17 @@ def summary(rows: list[dict]) -> dict:
 
 
 async def measure(mode: str, transport: str, phase: str, repetitions: int) -> dict:
-    async with hud(transport, mode) as test:
+    active = phase in {"typing", "hold"}
+    async with hud(transport, mode, active_input=active) as test:
+        if active:
+            # This independent event log is solely for the verifier. The model
+            # receives the browser's normal pixel observations.
+            await test.engine.runtime._page.evaluate("""() => {
+                window.received = [];
+                document.addEventListener("input", e => received.push("input:" + e.target.value));
+                document.addEventListener("keydown", e => received.push("down:" + e.key));
+                document.addEventListener("keyup", e => received.push("up:" + e.key));
+            }""")
         await start_speech(test)
         if mode == "stream":
             await asyncio.wait_for(test.speech.media.wait(), 3)
@@ -273,15 +322,17 @@ async def measure(mode: str, transport: str, phase: str, repetitions: int) -> di
         }
 
 
-async def evaluate(repetitions: int) -> dict:
+async def evaluate(repetitions: int, active_input: bool = False) -> dict:
     report = {
         **revision(), "level": "E0", "python": platform.python_version(),
         "os": [platform.system(), platform.version()], "sample_rate": 48000, "block_samples": 2048,
-        "detection_blocks": 3, "runtime": "virtual", "physical_microphone": False,
+        "detection_blocks": 3, "runtime": "browser" if active_input else "virtual", "physical_microphone": False,
         "previews": False, "recognizer": "scripted", "model": "scripted", "groups": [],
     }
+    cases = ([(t, p) for t in ("direct", "gateway") for p in ("typing", "hold")] if active_input else
+             [("direct", "review"), ("direct", "inference"), ("gateway", "inference")])
     for mode in ("stream", "whisper"):
-        for transport, phase in (("direct", "review"), ("direct", "inference"), ("gateway", "inference")):
+        for transport, phase in cases:
             group = await measure(mode, transport, phase, repetitions)
             report["groups"].append(group)
             print(mode, transport, phase, group["summary"], flush=True)
@@ -290,6 +341,8 @@ async def evaluate(repetitions: int) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--active-input", action="store_true",
+                        help="Interrupt ongoing page typing or a held chord in a local headless browser")
     parser.add_argument("--repetitions", type=int, default=20, help="Interruptions per group")
     parser.add_argument("--out", type=Path, required=True, help="New JSON file for all timing samples")
     args = parser.parse_args()
@@ -299,7 +352,7 @@ def main():
         parser.error("Use between one and 200 repetitions.")
     if args.out.exists():
         parser.error("Choose a fresh output file.")
-    report = asyncio.run(evaluate(args.repetitions))
+    report = asyncio.run(evaluate(args.repetitions, active_input=args.active_input))
     with args.out.open("x", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2)
         handle.write("\n")
