@@ -45,10 +45,13 @@ _CHINESE_COMMAND = {
 }
 _NO_SUBMIT = r"(?:do not|don't|never) submit(?: the form)?"
 _FIELD_KIND = r"(?:(?:text\s+)?field|text\s*box|(?:text\s+)?input)"
-_FIELD = re.compile(
-    rf"(?:{_NO_SUBMIT}[.!;,]?\s+)?{_PREFIX}in\s+(?:the\s+)?"
-    rf"(?P<label>[\w][\w -]{{0,59}}?)\s+{_FIELD_KIND}{_TYPE}(?P<value>.+)", re.I,
+_FIELD_NAME = rf"{_PREFIX}in\s+(?:the\s+)?(?P<label>[\w][\w -]{{0,59}}?)\s+{_FIELD_KIND}"
+_FIELD = re.compile(rf"(?:{_NO_SUBMIT}[.!;,]?\s+)?{_FIELD_NAME}{_TYPE}(?P<value>.+)", re.I)
+_PENDING_FIELD = re.compile(
+    rf"(?P<constraint>{_NO_SUBMIT})[.!;,]?\s+{_FIELD_NAME}[\s,，]+(?:type(?:\s+exactly)?|write|enter)[:：]?", re.I,
 )
+_PASSIVE_CHECK = re.compile(r"(?:checked|unchecked)\s+[\w][\w -]{0,59}", re.I)
+_DOUBLED_END = re.compile(r"([a-z]{3,12})\1\b", re.I)
 _UNSAFE_LABEL = re.compile(
     r"\b(?:and|then|or|if|both|all|password|passcode|pin|secret|token|submit|click|press|delete|send|not)\b", re.I,
 )
@@ -69,7 +72,7 @@ _CHECK = re.compile(
 def speech_handoff(text: str) -> str:
     """Detect an incomplete request without turning a fragment into an instruction."""
     value = text.strip().rstrip("。.!！?？…").strip()
-    if _FRAGMENT.fullmatch(value):
+    if _FRAGMENT.fullmatch(value) or _PASSIVE_CHECK.fullmatch(value) or _PENDING_FIELD.fullmatch(value):
         return "speech_fragment"
     if ("复制" in value and _COPY_UNSPECIFIED.fullmatch(value)) or re.fullmatch(
         r"(?:please )?copy(?: (?:this|the|all|that))?(?: text)?[ ,]*(?:and |then )?paste(?: it)?", value, re.I,
@@ -127,13 +130,48 @@ def form_clause(text: str) -> str:
     value = text.strip().rstrip(".,;!?").casefold()
     if re.fullmatch(_NO_SUBMIT, value):
         return value
+    if _PASSIVE_CHECK.fullmatch(value):
+        return value
+    if (field := _PENDING_FIELD.fullmatch(value)) and not _UNSAFE_LABEL.search(field["label"]):
+        return value
     if _CHECK.fullmatch(value) and not _UNSAFE_LABEL.search(value) and not _FOLLOWUP.search(value):
         return value
     return ""
 
 
+def pending_field_after(prefix: str, partial: str) -> str:
+    """Only the same no-submit instruction can be held again at an empty field verb."""
+    value = form_clause(partial)
+    field = _PENDING_FIELD.fullmatch(value)
+    return value if field and field["constraint"] == prefix else ""
+
+
+def pending_field(prefix: str) -> bool:
+    return bool(_PENDING_FIELD.fullmatch(prefix))
+
+
+def repeated_form_suffix(prefix: str, final: str) -> bool:
+    """Allow a new acoustic decode, never emit the string used to check the disagreement."""
+    if not _CHECK.fullmatch(prefix) or len(final) > 200:
+        return False
+    for match in _DOUBLED_END.finditer(final):
+        if preserves_form_clause(prefix, final[:match.start()] + final[match.end(1):]):
+            return True
+    return False
+
+
 def preserves_form_clause(prefix: str, final: str) -> bool:
     """After a longer pause, accept just one form goal with its no-submit constraint."""
+    if _PASSIVE_CHECK.fullmatch(prefix):
+        return False
+    if field := _PENDING_FIELD.fullmatch(prefix):
+        if not re.match(re.escape(field["constraint"]) + r"[.!;,]?\s+", final, re.I):
+            return False
+        try:
+            draft = parse_dictation(final)
+        except ValueError:
+            return False
+        return bool(draft and draft.review and draft.label.casefold() == field["label"].casefold())
     first = re.match(re.escape(prefix) + r"[.!;,]?\s+", final, re.I)
     if not first:
         return False

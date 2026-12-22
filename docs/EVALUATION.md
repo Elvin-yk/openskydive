@@ -399,6 +399,19 @@ required confirmation in both arms. Six of seven dictated fields reached
 text review. One field instruction split during ASR. These are local web
 results, independent of physical keyboard, microphone or Windows focus.
 
+The [paired recheck at 7cb217c](../benchmarks/2026-12-22-forms-recheck.json)
+used the same setup and audio hashes after speech boundary fixes. Startup
+took 44.58 s and the probe took 1.75 s. The keyboard arm again passed
+15/17 with 16 effects (623 / 1149 ms). Synthetic speech passed 7/17 with
+seven effects (1130 / 1405 ms). All five previous speech passes held.
+Two more checkbox requests succeeded. One previously split field request
+now reached review. Seven dictated fields and one email setting required
+confirmation. Two transcriptions were rejected. No additional input,
+false completion or takeover occurred. No stop was requested. On the
+seven common successes, keyboard P50 / P95 were 516 / 672 ms. These small
+samples do not establish a speed improvement. The double-space keyboard
+entry matched the form but still lacked a resolved completion.
+
 ### Windows speech handoff checks
 
 Run the [built HUD checks](../tests/test_hud_integration.py) locally in a

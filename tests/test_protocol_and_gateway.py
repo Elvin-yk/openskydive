@@ -672,7 +672,7 @@ def test_deepseek_simulated_realtime_streaming_audio_and_interrupt(tmp_path: Pat
         assert "done" in etypes
         # Second DeepSeek prompt should reflect streamed frames, audio bytes, and the interruption text (deduplicated).
         assert len(seen_requests) >= 2
-        second_blocks = seen_requests[-1]["messages"][-1]["content"]
+        second_blocks = seen_requests[1]["messages"][-1]["content"]
         second_prompt = "".join(b.get("text", "") for b in second_blocks if b.get("type") == "text")
         assert second_prompt.count("interrupt now and click Notes") == 1
         assert "mic_audio_bytes=640" in second_prompt

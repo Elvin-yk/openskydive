@@ -48,7 +48,8 @@ def test_gateway_registry_wires_local_and_native_realtime_adapters():
     assert auto and auto[0].route == "primary-gemini"
 
 
-def test_local_realtime_gateway_full_duplex_audio_and_interruption():
+@pytest.mark.parametrize("profile", ["realtime", "local-realtime"])
+def test_local_realtime_gateway_full_duplex_audio_and_interruption(profile):
     async def scenario():
         seen_requests: list[dict] = []
         call_no = 0
@@ -75,12 +76,13 @@ def test_local_realtime_gateway_full_duplex_audio_and_interruption():
                     await asyncio.sleep(1.5)
                     await send('{"action":{"type":"noop","text":"late"}}\n')
                 else:
-                    # Compact DSL stream: click Notes icon, type the note, done.
-                    for piece in (
-                        "click 76 124 Notes app icon\n",
-                        "type duplex ok\n",
-                        "done Saved the note.\n",
-                    ):
+                    # Stale tails must never type or claim completion on the old frame.
+                    replies = {
+                        2: ("click 76 124 Notes app icon\n", "type obsolete\n"),
+                        3: ("type duplex ok\n", "done premature\n"),
+                        4: ("done Saved the note.\n",),
+                    }
+                    for piece in replies[my_call]:
                         await send(piece)
                         await asyncio.sleep(0.01)
                     await send("", usage={"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132})
@@ -111,7 +113,7 @@ def test_local_realtime_gateway_full_duplex_audio_and_interruption():
                 gw_url = str(gw_server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
                 settings = Settings(
                     gateway_url=gw_url,
-                    gateway_profile="realtime",
+                    gateway_profile=profile,
                     realtime=True,
                     fps=5,
                     cursor_speed=0,
@@ -147,11 +149,18 @@ def test_local_realtime_gateway_full_duplex_audio_and_interruption():
         assert "gateway_session" in etypes
         assert "interrupted" in etypes
         assert "done" in etypes
-        assert [e["data"]["total_tokens"] for e in events if e["type"] == "usage"] == [132]
-        assert len(seen_requests) >= 2
+        assert [e["data"]["text"] for e in events if e["type"] == "done"] == ["Saved the note."]
+        assert [e["data"]["reason"] for e in events if e["type"] == "reobserve"] == ["input_already_sent"] * 2
+        usage = [e["data"]["total_tokens"] for e in events if e["type"] == "usage"]
+        # Cancelled streams may already have supplied their usage.
+        assert 1 <= len(usage) <= 3
+        assert usage == [132 * (i + 1) for i in range(len(usage))]
+        assert len(seen_requests) == 4
         first_blocks = seen_requests[0]["messages"][1]["content"]
         assert any(b.get("type") == "image_url" for b in first_blocks)
-        second_blocks = seen_requests[-1]["messages"][1]["content"]
+        second_blocks = seen_requests[1]["messages"][1]["content"]
+        for request in seen_requests[2:]:
+            assert all(b.get("type") != "input_audio" for b in request["messages"][1]["content"])
         types = [b.get("type") for b in second_blocks]
         assert "input_audio" in types
         assert "image_url" in types
@@ -310,10 +319,14 @@ def test_native_gemini_live_gateway_full_duplex_actions():
                             "thought": "native duplex plan",
                             "actions": [
                                 {"type": "click", "x": 76, "y": 124, "label": "Notes app icon"},
-                                {"type": "type", "text": "gemini ok"},
-                                {"type": "done", "text": "Saved the note."},
+                                {"type": "type", "text": "obsolete"},
                             ],
                         }
+                    elif turn == 2:
+                        payload = {"actions": [
+                            {"type": "type", "text": "gemini ok"},
+                            {"type": "done", "text": "premature"},
+                        ]}
                     else:
                         payload = {"thought": "already done", "action": {"type": "done", "text": "Saved the note."}}
                     raw = json.dumps(payload, ensure_ascii=False)
@@ -410,7 +423,9 @@ def test_native_gemini_live_gateway_full_duplex_actions():
 
         assert state["setup"]["model"] == "models/gemini-2.5-flash"
         assert "Reply with ONE JSON action object" in state["setup"]["systemInstruction"]["parts"][0]["text"]
-        assert state["video"] >= 1
+        assert state["video"] >= 3
+        assert len(state["texts"]) == 3
+        assert [e["data"]["text"] for e in events if e["type"] == "done"] == ["Saved the note."]
         assert state["audio"] >= 1
         assert any("Write a note: gemini ok" in t for t in state["texts"])
         etypes = [e["type"] for e in events]

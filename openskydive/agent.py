@@ -2704,6 +2704,11 @@ class AgentEngine:
         # A single model response or gateway turn can contain multiple plans.
         if self._interrupted(session) or session.step >= self.settings.max_steps:
             return "replan"
+        if self._turn is not None and self._turn.sent_input:
+            # Even a trailing completion or marker was proposed before the
+            # input took effect. Never apply it to the resulting desktop.
+            await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
+            return "replan"
         if self.settings.vision_only and ctx is not None and session.step >= ctx.step:
             return "replan"
         action = session.scope.propose(plan.action, self.runtime.size)
@@ -2712,18 +2717,6 @@ class AgentEngine:
         if preview_only:
             # A provider's original wire coordinates and action type no longer apply.
             norm_action = None
-        # Only the pre-preset realtime protocols retain their documented batch
-        # contract. The two A presets and native B require re-observation.
-        legacy_batch = self._gateway_turns is not None and self._gateway_turns.plan.profile in {
-            "realtime", "local-realtime",
-        }
-        if (self._turn is not None and self._turn.sent_input and not legacy_batch
-                and (session.scope.review_only or action.type in GUIDE_BLOCKED_INPUTS)
-                and self.settings.policy != "guide"):
-            # A second real input based on the same frame may target the wrong
-            # app. Discard the rest of the batch and ask with fresh evidence.
-            await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
-            return "replan"
         canonical_action = norm_action
         turn = self._turn
         if turn is not None and not session.first_proposal:

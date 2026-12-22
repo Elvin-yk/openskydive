@@ -59,7 +59,7 @@ Choose the model, engine, hosting location, speech recognizer, input protocol, a
 
 1. Establish the task scope. When enabled, L0 can handle a standalone command or an enabled editor macro with a checked destination. A request that specifies an icon or combines a launch with a search goes to the planner. During A tasks with L0 enabled, only explicit arrow guidance can supersede an active goal locally. If a macro partially executes and fails, stop instead of repeating the sequence through a model. Send whole clips only to audio-capable step gateways. Without text the client cannot infer read-only intent from wording. Select Guide before speaking if you need annotations only.
 2. Bind the observation to the current `revision`, image, screen size, window, and history. In `vision_only` mode, disable L0, native launchers, and control assistance. Keep internal runtime state out of the decision path. Discard frames captured across a correction. Store the actual gateway frame sequence or direct local sequence in `obs_seq`.
-3. For the new presets, dispatch at most one state-changing model action per observation. Observe again before another input. Stop, corrections, and takeover invalidate old proposals and pending confirmations. On real desktops, recheck the window and size. After human approval, also check the pointer target region. These checks cannot detect every scene change.
+3. Dispatch at most one state-changing model action per observation, including legacy Realtime. Discard subsequent proposals from that observation, including `done`, and observe again ([D105](DECISIONS.md#d105--2026-12-22--retire-every-proposal-after-an-input-on-one-observation)). Stop, corrections, and takeover invalidate old proposals and pending confirmations. On real desktops, recheck the window and size. After human approval, also check the pointer target region. These checks cannot detect every scene change.
 4. For an explicit single-target annotation, display one marker or ask for clarification. Empty completion is an error. Location questions can still receive text answers. For selection-only tasks, block recognized deletion and external-send risks. After dispatching a recognized single text entry, allow only review, clarification, or termination. End an assisted Windows single-click request on its first dispatch receipt and leave the effect unverified. See [safety limits](SAFETY.md).
 5. Keep overall `verification=unknown` separate from the local `text_verification` result for a single Windows insertion. The test process can check final state independently. General application verification, automatic handoff and cross-platform control readback remain open.
 
@@ -196,6 +196,13 @@ also binds English append dictation to a single end-of-document move
 followed by the reviewed literal. An unclear document name never selects
 the current editor by similarity.
 
+The [idle form hold](DECISIONS.md#d104--2026-12-22--preserve-an-unfinished-form-command-across-a-second-pause)
+can span a no-submit constraint and an incomplete named field. A continued
+final must retain the label. For a rejected checkbox with one repeated
+suffix, the local recognizer can decode the same speech with a shorter
+digital silence. An exact match to the full held goal plus the no-submit
+constraint is required. No partial text is sent as a new command.
+
 - The daemon's `connection_revision` protects settings and audio destinations. A route change stops existing capture. Requests issued for an old endpoint cannot use a new one.
 - Emergency stop invalidates pending speech separately. The HUD cancels requests and clears its queue. The daemon uses an in-memory `voice_generation` to reject incomplete uploads and late transcripts. All connected interfaces receive the stop. Reopening the microphone does not replay old input.
 - Under [D073](DECISIONS.md#d073--2026-12-17--preserve-spoken-tasks-and-literal-payloads), the HUD checks partial and final transcripts for an urgent stop separately from commands about a Cancel or Pause button. The recognizer keeps repeated direction words and avoids replacing app names in arbitrary text or dictation. Phonetic app aliases apply only to a standalone spoken launch matched by L0. The local Stop control remains available even when transcription fails.
@@ -295,7 +302,7 @@ video quality review checks canvas boundaries before mixing. Retain review
 and sequence provenance, isolate all referenced observations, and recheck
 the release manifest against the actual V2 training input before loading
 model weights. Local mock-tiny smoke tests can use unbundled fixtures.
-The [D104 canvas check](DECISIONS.md#d104--2026-12-22--recover-clipped-canvas-edges-and-separate-review-counts)
+The [D106 canvas check](DECISIONS.md#d106--2026-12-22--recover-clipped-canvas-edges-and-separate-review-counts)
 uses the same boundary estimator for extraction and review. Count unique
 single-action candidates separately from derived sequences and approvals.
 

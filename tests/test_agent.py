@@ -299,6 +299,10 @@ class ChunkProvider(Provider):
     streaming = True
 
     async def stream_raw(self, ctx: PlanContext):
+        if ctx.history:
+            assert ctx.history[-1]["action"]["type"] == "click"
+            yield json.dumps({"action": {"type": "done", "text": "fresh finish"}})
+            return
         yield json.dumps(
             {
                 "thought": "batched two-step plan",
@@ -311,13 +315,14 @@ class ChunkProvider(Provider):
         )
 
 
-def test_action_chunk_executes_sequentially(tmp_path):
+def test_action_chunk_reobserves_before_accepting_completion(tmp_path):
     engine, rt, store, events, control, result = run(tmp_path, "chunk test", provider=ChunkProvider())
     assert result["status"] == "done"
     assert rt.desktop.active_app == "notes"
     kinds = [e["data"]["action"]["type"] for e in events if e["type"] == "action"]
     assert kinds == ["click", "done"]
-    assert any(e["type"] == "done" and e["data"]["text"] == "chunk done" for e in events)
+    assert [e["data"]["text"] for e in events if e["type"] == "done"] == ["fresh finish"]
+    assert len([e for e in events if e["type"] == "observation"]) == 2
 
 
 class PrevFrameProvider(Provider):

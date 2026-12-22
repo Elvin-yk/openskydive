@@ -5,7 +5,7 @@ import pytest
 from openskydive.actions import Action
 from openskydive.client.dictation import (
     bare_notepad_dictation, completes_entry, form_clause, incomplete_entry, parse_dictation,
-    preserves_form_clause, speech_handoff, valid_dictation,
+    pending_field_after, preserves_form_clause, repeated_form_suffix, speech_handoff, valid_dictation,
 )
 from openskydive.client.scope import TaskScope, conflicting_notepad_entry
 
@@ -207,3 +207,26 @@ def test_append_cannot_select_or_replace_the_document(text):
 def test_a_pause_can_keep_one_single_form_constraint(prefix, final, ok):
     clause = form_clause(prefix)
     assert clause and preserves_form_clause(clause, final) is ok
+
+
+def test_field_pause_binds_the_no_submit_constraint_and_the_field():
+    partial = "Do not submit the form. In the contact field, type."
+    field = pending_field_after("do not submit the form", partial)
+    assert field and speech_handoff(partial) == "speech_fragment"
+    assert not pending_field_after("never submit", partial)
+    assert not pending_field_after("do not submit the form", partial.replace("contact", "password"))
+    assert preserves_form_clause(field, "Do not submit the form in the Contact field type North Sea.")
+    for text in ("In the contact field, type rain", "Do not submit the form in the Contacts field type rain",
+                 "Do not submit the form. In the contact field, type rain and send", "Do not submit the form"):
+        assert not preserves_form_clause(field, text)
+    assert not preserves_form_clause("unchecked contact info", "Uncheck contact info. Never submit.")
+    assert speech_handoff("Checked contact info.") == "speech_fragment"
+
+
+def test_repeated_word_ending_must_be_the_only_disagreement():
+    intent = "uncheck daily notices"
+    assert repeated_form_suffix(intent, "Uncheck daily noticesices. Do not submit.")
+    for text in ("Uncheck daily notices", "Uncheck daily noticesices",
+                 "Uncheck daily news. Do not submit.", "Check daily noticesices. Never submit.",
+                 "Uncheck daily noticesices. Do not submit. Open another tab."):
+        assert not repeated_form_suffix(intent, text)

@@ -25,7 +25,10 @@ try:
 except ImportError:  # Base installations can still use the gateway without local speech.
     np = None
 
-from ..client.dictation import completes_entry, form_clause, incomplete_entry, preserves_form_clause
+from ..client.dictation import (
+    completes_entry, form_clause, incomplete_entry, pending_field, pending_field_after,
+    preserves_form_clause, repeated_form_suffix,
+)
 from ..config import default_home
 
 logger = logging.getLogger("openskydive.gateway.streaming_asr")
@@ -374,6 +377,7 @@ class SenseVoiceVadSession:
         self._semantic_endpoint = bool(semantic_endpoint)
         self._held_clause = ""
         self._continued = False
+        self._field_pause = False
         self._last_partial_text = ""
         self._last_partial_at = 0.0
 
@@ -390,6 +394,7 @@ class SenseVoiceVadSession:
             self._in_speech = False
             self._held_clause = ""
             self._continued = False
+            self._field_pause = False
             self._last_partial_text = ""
             self._last_partial_at = 0.0
 
@@ -415,11 +420,36 @@ class SenseVoiceVadSession:
         # command is complete, especially before a spoken correction.
         return text.strip().lower().rstrip("。！？!?.") in self._STOP_WORDS
 
+    def _form_audio(self, audio: np.ndarray, *, gaps: int) -> np.ndarray:
+        """Shorten only long digital silences. The final decoder supplies its own 250 ms tail."""
+        voiced = np.flatnonzero(audio)
+        pauses = np.flatnonzero(np.diff(voiced) > SAMPLE_RATE * 0.30)
+        if not 1 <= len(pauses) <= gaps:
+            return audio
+        pieces = []
+        start = 0
+        for index in pauses:
+            pieces.append(audio[start:voiced[index] + 1 + len(self._tail_pad)])
+            start = voiced[index + 1]
+        pieces.append(audio[start:voiced[-1] + 1])
+        return np.concatenate(pieces)
+
+    def _retry_checkbox(self, audio: np.ndarray, prefix: str, text: str) -> str:
+        """Retry only an acoustic stutter on an idle, held checkbox."""
+        if self._agent_active or not repeated_form_suffix(prefix, text):
+            return ""
+        adjusted = self._form_audio(audio, gaps=1)
+        if adjusted is audio:
+            return ""
+        candidate = self._transcribe_samples(adjusted)
+        return candidate if self._is_semantic_endpoint(candidate) or preserves_form_clause(prefix, candidate) else ""
+
     def _finalize_locked(self, reason: str = "silence") -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
         prefix = self._held_clause if self._continued else ""
         self._held_clause = ""
         self._continued = False
+        self._field_pause = False
         was_speaking = self._in_speech
         frames = self._speech_frames
         self._speech_frames = []
@@ -443,8 +473,9 @@ class SenseVoiceVadSession:
             return events
 
         t0 = time.monotonic()
+        if prefix and not self._agent_active and pending_field(prefix):
+            audio = self._form_audio(audio, gaps=2)
         text = self._transcribe_samples(audio)
-        latency_ms = int(round((time.monotonic() - t0) * 1000))
         if prefix and not self._is_semantic_endpoint(text):
             if incomplete_entry(prefix):
                 if not completes_entry(text):
@@ -452,9 +483,12 @@ class SenseVoiceVadSession:
                                    "error": "没有听清记事本正文，请重新说一条完整指令。"})
                     return events
             elif not preserves_form_clause(prefix, text):
-                events.append({"type": "error", "code": "ambiguous_form",
-                               "error": "Unclear form instruction. Repeat one request at a time."})
-                return events
+                text = self._retry_checkbox(audio, prefix, text)
+                if not text:
+                    events.append({"type": "error", "code": "ambiguous_form",
+                                   "error": "Unclear form instruction. Repeat one request at a time."})
+                    return events
+        latency_ms = int(round((time.monotonic() - t0) * 1000))
         if text and (reason != "semantic" or self._is_semantic_endpoint(text)):
             events.append(
                 {
@@ -491,6 +525,7 @@ class SenseVoiceVadSession:
                 self._last_speech_at = now
                 if self._held_clause:
                     self._continued = True
+                    self._field_pause = False
             target_silence = self._active_silence_s if self._agent_active else self._idle_silence_s
             silent_for = now - self._last_speech_at
             utt_len = now - self._speech_started_at
@@ -501,11 +536,15 @@ class SenseVoiceVadSession:
             if not speaking and silent_for >= target_silence:
                 # Keep one waveform for a form constraint or missing Notepad value.
                 # Never concatenate transcripts or hold an active interruption.
-                if (not self._agent_active and self._semantic_endpoint and self._idle_silence_s == .45
-                        and not self._held_clause):
+                if not self._agent_active and self._semantic_endpoint and self._idle_silence_s == .45:
                     partial = self._last_partial_text
-                    self._held_clause = partial if incomplete_entry(partial) else form_clause(partial)
-                if not self._held_clause or self._continued or self._agent_active or silent_for >= 1:
+                    if not self._held_clause:
+                        self._held_clause = partial if incomplete_entry(partial) else form_clause(partial)
+                    elif self._continued and (field := pending_field_after(self._held_clause, partial)):
+                        self._held_clause = field
+                        self._field_pause = True
+                if (not self._held_clause or (self._continued and not self._field_pause)
+                        or self._agent_active or silent_for >= 1):
                     events.extend(self._finalize_locked(reason="silence"))
                     continue
             if (
