@@ -11,7 +11,7 @@ from openskydive.config import Settings
 from openskydive.providers.anthropic import AnthropicProvider
 from openskydive.providers.base import PlanContext, ProviderError, image_data_url
 from openskydive.providers.factory import create_provider
-from openskydive.providers.gemini import GeminiProvider, _stream_url
+from openskydive.providers.gemini import GeminiProvider, _generation_url
 from openskydive.providers.openai_compat import OpenAICompatProvider, _is_local
 from openskydive.providers.sse import iter_sse_data
 
@@ -235,6 +235,8 @@ def test_openai_consume_ignores_malformed_choices():
 
 def test_gemini_json_array_response_and_error_shape_and_url_quoting():
     async def handler(request: web.Request) -> web.Response:
+        assert request.headers["x-goog-api-key"] == "a b&c"
+        assert dict(request.query) == {"alt": "sse"}
         return web.json_response(
             [
                 {"candidates": [{"content": {"parts": [{"text": "a"}]}}]},
@@ -260,9 +262,8 @@ def test_gemini_json_array_response_and_error_shape_and_url_quoting():
                 pass
 
     asyncio.run(main())
-    url = _stream_url("https://example.invalid", "models/gemini-x", "a b&c")
-    assert "/models/gemini-x:streamGenerateContent" in url
-    assert "key=a%20b%26c" in url
+    url = _generation_url("https://example.invalid", "models/gemini-x?", stream=True)
+    assert url.endswith("/models/gemini-x%3F:streamGenerateContent?alt=sse")
 
 
 def test_anthropic_complete_text():
@@ -353,5 +354,43 @@ def test_openai_transcribe_and_server_stt_api(tmp_path):
                 assert payload["text"] == "打开记事本写一段测试"
                 assert captured[-1]["auth"] == "Bearer dedicated-stt-key"
                 assert captured[-1]["model"] == "gpt-4o-mini-transcribe"
+
+    asyncio.run(main())
+
+
+
+@pytest.mark.parametrize("name", ["openai", "deepseek", "gemini", "anthropic"])
+@pytest.mark.parametrize("status", [307, 401, 503])
+def test_http_error_body_never_becomes_an_action_or_diagnostic(name, status):
+    from openskydive.providers.factory import _create_external
+
+    async def main():
+        paths = []
+
+        async def reply(request):
+            paths.append(request.path)
+            await request.read()
+            assert "private-test" not in request.path_qs
+            if name == "gemini":
+                assert request.headers["x-goog-api-key"] == "private-test"
+            return web.json_response({
+                "choices": [{"message": {"content": "private-test"}}],
+                "content": [{"type": "text", "text": "private-test"}],
+                "candidates": [{"content": {"parts": [{"text": "private-test"}]}}],
+            }, status=status, headers={"Location": "/redirected"})
+
+        async with local_app([("POST", "/{path:.*}", reply)]) as port:
+            provider = _create_external(Settings(
+                provider=name, model="test", base_url=f"http://127.0.0.1:{port}", api_key="private-test",
+            ))
+            try:
+                for operation in (lambda: collect(provider, make_ctx()), lambda: provider.complete_text("a", "b")):
+                    with pytest.raises(ProviderError) as error:
+                        await operation()
+                    assert error.value.status == status
+                    assert "private-test" not in str(error.value)
+                assert len(paths) == 2 and "/redirected" not in paths
+            finally:
+                await provider.aclose()
 
     asyncio.run(main())

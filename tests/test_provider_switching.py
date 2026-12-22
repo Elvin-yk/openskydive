@@ -234,7 +234,7 @@ def test_switch_protocols_list_models_and_send_images(tmp_path):
                 assert req.headers["x-api-key"] == "a"
                 assert msg["messages"][0]["content"][0]["type"] == "image"
                 return web.json_response({"content": [{"type": "text", "text": "ok"}]})
-            assert req.query["key"] == "g"
+            assert "key" not in req.query and req.headers["x-goog-api-key"] == "g"
             assert "inlineData" in msg["contents"][0]["parts"][0]
             return web.json_response({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
 

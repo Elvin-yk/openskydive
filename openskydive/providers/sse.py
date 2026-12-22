@@ -53,14 +53,13 @@ async def iter_sse_data(resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
 
 
 async def raise_for_status(resp: aiohttp.ClientResponse, provider: str, hint: str = "") -> None:
-    if resp.status < 400:
+    if 200 <= resp.status < 300:
         return
-    body = ""
-    try:
-        body = (await resp.text())[:600]
-    except Exception:  # noqa: BLE001
-        pass
-    msg = f"{provider} API error {resp.status}: {body or resp.reason}"
+    # Redirect bodies can contain valid-looking proposals. Failure bodies and
+    # status phrases are controlled by the remote endpoint and may echo requests.
+    msg = f"{provider} API error {resp.status}"
+    if 300 <= resp.status < 400:
+        hint = hint or "Redirect refused. Configure the final API endpoint in Settings."
     if resp.status in (401, 403):
         hint = hint or "Check the API key (environment variable or Settings → API key)."
     elif resp.status == 404:

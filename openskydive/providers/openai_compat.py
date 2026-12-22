@@ -26,6 +26,7 @@ from .desktop_stream import (
     MAX_ARGUMENT_CHARS, DesktopCall, UnexpectedDesktopFields, load_desktop_json, validate_desktop_step,
 )
 from .sse import iter_sse_data, raise_for_status
+from .transcription import read_transcription
 
 
 def _chat_url(base_url: str) -> str:
@@ -421,46 +422,8 @@ async def transcribe_openai_compat(
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=8)) as session:
             async with session.post(url, allow_redirects=False, headers=headers, data=form) as resp:
                 ms = round((time.perf_counter() - t0) * 1000, 1)
-                if resp.status == 401:
-                    return {
-                        "ok": False,
-                        "status": 401,
-                        "latency_ms": ms,
-                        "text": "",
-                        "error": "STT API key invalid (HTTP 401).",
-                        "url": url,
-                    }
-                if resp.status == 404:
-                    return {
-                        "ok": False,
-                        "status": 404,
-                        "latency_ms": ms,
-                        "text": "",
-                        "error": f"Endpoint {url} not found (HTTP 404). Set a dedicated Whisper/STT Base URL in Settings.",
-                        "url": url,
-                    }
-                if resp.status >= 400:
-                    body = (await resp.text(errors="replace"))[:260]
-                    return {
-                        "ok": False,
-                        "status": resp.status,
-                        "latency_ms": ms,
-                        "text": "",
-                        "error": f"STT HTTP {resp.status}: {body}",
-                        "url": url,
-                    }
-                ct = (resp.content_type or "").lower()
-                if "application/json" in ct:
-                    data = await resp.json(content_type=None)
-                    text = str(data.get("text") or "").strip() if isinstance(data, dict) else ""
-                else:
-                    raw = (await resp.text(errors="replace")).strip()
-                    try:
-                        parsed = json.loads(raw)
-                        text = str(parsed.get("text") or "").strip() if isinstance(parsed, dict) else raw
-                    except ValueError:
-                        text = raw
-                return {"ok": True, "status": resp.status, "latency_ms": ms, "text": text, "url": url}
+                result = await read_transcription(resp, gateway=False)
+                return {**result, "latency_ms": ms, "url": url}
     except Exception as exc:  # noqa: BLE001
         ms = round((time.perf_counter() - t0) * 1000, 1)
         return {
@@ -468,7 +431,7 @@ async def transcribe_openai_compat(
             "status": 0,
             "latency_ms": ms,
             "text": "",
-            "error": f"Could not reach STT endpoint {url}: {exc}",
+            "error": f"Could not reach STT endpoint ({type(exc).__name__}).",
             "url": url,
         }
 

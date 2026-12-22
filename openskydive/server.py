@@ -29,6 +29,7 @@ from .config import (
     normalize_gateway_url, save_settings,
 )
 from .gateway import GatewayServer, build_default_registry, mount_gateway
+from .providers.transcription import read_transcription
 from .routing import VOICE_INPUTS, resolve_connection
 from .settings_import import ImportPreview, StaleImport, import_patch
 from .store import Store
@@ -865,18 +866,13 @@ def create_app(
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as sess:
                     async with sess.post(gw_stt, allow_redirects=False, data=form, headers=headers) as resp:
-                        data = await resp.json(content_type=None)
+                        data = await read_transcription(resp, gateway=True)
                         if revision != connection_revision or generation != voice_generation:
                             return web.json_response({"ok": False, "error": "Transcription expired. Record the command again."}, status=409)
-                        if isinstance(data, dict):
-                            return web.json_response(data, status=resp.status)
-                        return web.json_response(
-                            {"ok": False, "error": f"Gateway STT returned HTTP {resp.status}", "status": resp.status},
-                            status=resp.status,
-                        )
+                        return web.json_response(data, status=data["status"])
             except Exception as exc:  # noqa: BLE001
                 return web.json_response(
-                    {"ok": False, "status": 502, "text": "", "error": f"Could not reach gateway STT {gw_stt}: {exc}"},
+                    {"ok": False, "status": 502, "text": "", "error": f"Could not reach gateway STT ({type(exc).__name__})."},
                     status=502,
                 )
 

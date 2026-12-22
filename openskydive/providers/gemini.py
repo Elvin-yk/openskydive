@@ -14,22 +14,13 @@ from .base import PlanContext, Provider, ProviderError, Usage, _to_int, build_hi
 from .sse import iter_sse_data, raise_for_status
 
 
-def _model_path(model: str) -> str:
-    return model[7:] if model.startswith("models/") else model
-
-
-def _stream_url(base_url: str, model: str, key: str) -> str:
+def _generation_url(base_url: str, model: str, *, stream: bool) -> str:
     base = (base_url or "https://generativelanguage.googleapis.com").rstrip("/")
     if not base.endswith("/v1beta") and not base.endswith("/v1"):
         base += "/v1beta"
-    return f"{base}/models/{_model_path(model)}:streamGenerateContent?alt=sse&key={quote(str(key), safe='')}"
-
-
-def _non_stream_url(base_url: str, model: str, key: str) -> str:
-    base = (base_url or "https://generativelanguage.googleapis.com").rstrip("/")
-    if not base.endswith("/v1beta") and not base.endswith("/v1"):
-        base += "/v1beta"
-    return f"{base}/models/{_model_path(model)}:generateContent?key={quote(str(key), safe='')}"
+    method = "streamGenerateContent?alt=sse" if stream else "generateContent"
+    model_id = quote(model.removeprefix("models/"), safe="")
+    return f"{base}/models/{model_id}:{method}"
 
 
 class GeminiProvider(Provider):
@@ -73,10 +64,11 @@ class GeminiProvider(Provider):
         self.last_usage = Usage()
         if not self.api_key:
             raise ProviderError("No API key configured for Gemini.", hint="Set GEMINI_API_KEY or paste a key in Settings.")
-        url = _stream_url(self.base_url, self.model, self.api_key)
+        url = _generation_url(self.base_url, self.model, stream=True)
         try:
             session = self._ensure_session()
-            async with session.post(url, allow_redirects=False, json=self._payload(ctx)) as resp:
+            async with session.post(url, allow_redirects=False, headers={"x-goog-api-key": self.api_key},
+                                    json=self._payload(ctx)) as resp:
                 await raise_for_status(resp, "Gemini")
                 content_type = (resp.content_type or "").lower()
                 if "application/json" in content_type:
@@ -151,10 +143,11 @@ class GeminiProvider(Provider):
             "generationConfig": {"maxOutputTokens": max_tokens},
         }
         timeout = aiohttp.ClientTimeout(total=20, sock_connect=8)
-        url = _non_stream_url(self.base_url, self.model, self.api_key)
+        url = _generation_url(self.base_url, self.model, stream=False)
         try:
             session = self._ensure_session()
-            async with session.post(url, allow_redirects=False, json=payload, timeout=timeout) as resp:
+            async with session.post(url, allow_redirects=False, headers={"x-goog-api-key": self.api_key},
+                                    json=payload, timeout=timeout) as resp:
                 await raise_for_status(resp, "Gemini")
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

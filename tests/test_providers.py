@@ -150,7 +150,7 @@ def test_anthropic_streaming():
 def test_gemini_streaming():
     async def handler(request: web.Request) -> web.StreamResponse:
         body = await request.json()
-        assert request.query["key"] == "gk"
+        assert "key" not in request.query and request.headers["x-goog-api-key"] == "gk"
         assert body["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "image/jpeg"
         resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
         await resp.prepare(request)

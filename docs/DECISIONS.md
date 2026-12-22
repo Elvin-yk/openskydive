@@ -1466,6 +1466,14 @@ and the matching dataset together.
 - Show both resolved destinations and any credential removal or control sharing change. Only explicit approval of that short-lived preview can replace the local configuration. Reject stale previews, concurrent changes and active tasks or voice sessions. Retain the ordinary credential binding and permission checks. No credential from one address can move to another.
 - Keep the previous on-disk settings in a private sibling file, `config.before-import.json`. It can contain local secrets. Explain that another approved import replaces that backup. With no previous file, back up an empty object for the defaults. Stop the daemon and restore this file as `config.json` to roll back. Keep both out of source control. Do not upload either file. No schema migration or automatic import on upgrade.
 
+## D115 — 2026-12-22 — Require a successful response before accepting model or speech content
+
+**Accepted.** Disabling HTTP redirect following did not prevent the original 3xx body from entering the generation and transcription parsers. The gateway transcription proxy also relayed top-level success claims on failed responses. A speech result can start a desktop task. An error page or an intermediate redirect cannot supply it.
+
+- Require 2xx transport success before parsing direct proposals or transcripts. Keep the existing bounded capability negotiation for rejected optional request fields. Reject malformed speech payloads and negative application acknowledgements. Never follow a redirect, resubmit audio or accept a different route to recover. Return an empty transcript with a failure status and a local explanation. Keep explicit service-unavailable signaling distinct.
+- Bind Gemini inference and catalog credentials to the same [API key header](https://ai.google.dev/gemini-api/docs/api-key). Avoid recording keys in request URLs. Retain the selected provider, endpoint and model. Suppress untrusted HTTP error bodies that can echo keys, utterances or image contents.
+- No new client setting, media destination or protocol version. URL-only proxies must support header authentication. Roll back to the last known compatible server or use keyboard input while correcting the endpoint. Keep existing profiles, refuse invalid acknowledgements and test with synthetic loopback responses.
+
 ## Decision template
 
 ```text

@@ -64,6 +64,16 @@ when the file was absent. A subsequent approved import replaces the backup.
 To roll back, stop the daemon, replace `config.json` with the backup and
 restart. Keep both files private. A session-only daemon does not import.
 
+**Response handling.** [D115](DECISIONS.md#d115--2026-12-22--require-a-successful-response-before-accepting-model-or-speech-content)
+requires a successful HTTP status before parsing any direct proposal or
+whole-clip transcript. A redirect never authorizes a new recipient. The
+[shared response parser](../openskydive/providers/transcription.py) checks
+the gateway acknowledgement, rejects contradictory status or malformed
+text, and caps the reply at 1 MiB. A direct Whisper service can also return
+an explicit plain-text transcript. The client keeps any failure separate
+from empty speech. Gemini generation uses the same API key header as its
+model list. HTTP error bodies stay out of desktop diagnostics.
+
 | Stage | Implementation | Responsibility |
 | --- | --- | --- |
 | 1. Configure | [Settings](../desktop/src/settings/SettingsApp.tsx), [connection form](../desktop/src/settings/ConnectionForm.tsx), [presets](../desktop/src/shared/connection.ts) | Switch drafts without connecting or saving. Submit only active modules and show the first recipient and optional review endpoint. |
