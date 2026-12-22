@@ -1429,6 +1429,13 @@ and the matching dataset together.
 - On assisted Windows observations, require a unique enabled control of the right pattern and exact name. Verify its window and identity, skip a redundant click when the requested state is already present, then read the same control after a permitted operation. Hand off on mismatch or uncertainty. The current observation, proposed point, existing safety policy and input permissions still apply. A control check cannot prove that the rest of the document or application is correct.
 - Keep the state check local and separate from overall task verification. With control assistance off, retain visual review, one-attempt limits and the existing observation permissions. Do not infer state from a screenshot change. Broad requests, multi-step tasks and generic navigation stay on their existing path. No protocol or settings migration. Use Guide or a new explicit task to recover from a mistaken restriction.
 
+## D110 — 2026-12-22 — Scope SGLang capability detection to active sessions
+
+**Accepted.** A sequential loopback reproduction exposed the same URL first as a vision-only normalized-coordinate model and then as a pixel-coordinate audio model. The process-wide URL cache made one probe. The second adapter incorrectly inherited both the first model's coordinates and its audio rejection. This can also affect tests when a port is reused.
+
+- Share a successful, bounded profile only among overlapping non-clip sessions on the same configured adapter. Probe every required clip independently once per goal. Keep explicit coordinate overrides, the existing probe deadline, and the prohibition on text fallback. Failed probes leave no negative cache entry. Never retain audio, responses or prompts in a capability record.
+- A new independent task can cost one extra local HTTP probe. A per-process expiry alone would still permit immediate endpoint reuse. No setting or wire migration. Pin coordinates when a model cannot advertise them. Close existing sessions after an endpoint change. Roll back to one fresh gateway process per deployment if needed.
+
 ## Decision template
 
 ```text

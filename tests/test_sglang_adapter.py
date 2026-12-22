@@ -33,6 +33,86 @@ def _make_frame(session_id: str, seq: int, color: tuple[int, int, int] = (20, 30
     return validate_frame_message(msg, expected_session_id=session_id)
 
 
+@pytest.mark.parametrize("next_task", ["new_adapter", "after_close", "required_clip", "missing_profile"])
+def test_port_reuse_cannot_inherit_the_previous_models_audio_or_coordinates(next_task):
+    async def scenario():
+        hits, messages = [], []
+
+        async def info(request):
+            hits.append(request.path)
+            if len(hits) == 1:
+                return web.json_response({"model_path": "qwen3-vl", "has_audio_understanding": False})
+            if next_task == "missing_profile":
+                raise web.HTTPNotFound()
+            return web.json_response({"model_path": "speech", "has_audio_understanding": True})
+
+        async def chat(request):
+            messages.append((await request.json())["messages"][-1]["content"])
+            return web.Response(body=_sse_line("done Checked\n") + b"data: [DONE]\n\n", content_type="text/event-stream")
+
+        app = web.Application()
+        app.router.add_get("/get_model_info", info)
+        app.router.add_post("/v1/chat/completions", chat)
+        async with TestServer(app) as server:
+            url = str(server.make_url("/v1"))
+            adapter = SGLangRealtimeAdapter(model="same-alias", base_url=url, format="compact")
+            old = await adapter.open(SessionConfig(session_id="first"))
+            try:
+                assert await old._resolve_server_profile() == "norm1000"
+                assert not old._allow_audio
+                if next_task == "after_close":
+                    await old.close()
+                if next_task in {"new_adapter", "missing_profile"}:
+                    adapter = SGLangRealtimeAdapter(model="same-alias", base_url=url, format="compact")
+                needs_clip = next_task in {"required_clip", "missing_profile"}
+                cfg = SessionConfig(session_id="second", task="Inspect", requirements={"audio": needs_clip})
+                new = await adapter.open(cfg)
+                try:
+                    if needs_clip:
+                        await new.push_audio(b"\x00\x10\x00\xf0" * 1600)
+                    for index in (1, 2):
+                        turn = TurnRequest(session_id="second", turn_id=f"t{index}", step=index,
+                                           obs_seq=index, frame=_make_frame("second", index))
+                        events = [event async for event in new.infer(turn)]
+                        assert events[-1].kind == "turn_completed", events
+                    assert new._allow_audio and new._resolved_coord_space == "pixels"
+                    assert len(messages) == len(hits) == 2
+                    assert all(any(x["type"] == "input_audio" for x in msg) == needs_clip for msg in messages)
+                finally:
+                    await new.close()
+            finally:
+                await old.close()
+
+    asyncio.run(scenario())
+
+
+def test_overlapping_probe_shares_success_but_does_not_cache_an_outage():
+    async def scenario():
+        hits = []
+
+        async def info(request):
+            hits.append(request.path)
+            if len(hits) == 1:
+                raise web.HTTPServiceUnavailable()
+            await asyncio.sleep(.01)
+            return web.json_response({"model_path": "qwen3-vl"})
+
+        app = web.Application()
+        app.router.add_get("/get_model_info", info)
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(model="generic", base_url=str(server.make_url("/v1")))
+            sessions = [await adapter.open(SessionConfig(session_id=f"s{i}")) for i in range(5)]
+            try:
+                assert await sessions[0]._resolve_server_profile() == "pixels"
+                profiles = await asyncio.gather(*(s._resolve_server_profile() for s in sessions[1:]))
+                assert profiles == ["norm1000"] * 4 and len(hits) == 2
+            finally:
+                await asyncio.gather(*(s.close() for s in sessions))
+            assert not adapter._profiles
+
+    asyncio.run(scenario())
+
+
 def _sse_line(content: str | None = None, usage: dict[str, int] | None = None) -> bytes:
     payload: dict[str, Any] = {"id": "chatcmpl-sglang", "object": "chat.completion.chunk"}
     if content is not None:

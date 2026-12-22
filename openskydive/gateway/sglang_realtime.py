@@ -38,6 +38,7 @@ import asyncio
 import base64
 from collections import deque
 import concurrent.futures
+from dataclasses import dataclass
 import io
 import json
 import logging
@@ -45,11 +46,10 @@ import math
 import os
 import re
 import time
-
-
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 import wave
+from weakref import WeakValueDictionary
 
 import aiohttp
 
@@ -84,9 +84,6 @@ DEFAULT_SGLANG_BASE_URL = "http://127.0.0.1:30000/v1"
 DEFAULT_SGLANG_MODEL = "local-omni"
 VALID_SGLANG_KV_MODES = ("auto", "stateful", "single")
 VALID_SGLANG_COORD_SPACES = ("auto", "norm1000", "pixels")
-# Cache /get_model_info per base_url so every new task/session does not re-probe
-# (and so coord-space detection is stable even under slow SGLang restarts).
-_SERVER_INFO_CACHE: dict[str, dict[str, Any]] = {}
 _NORM_HINT = "Coordinate space: normalized integers in [0, 1000] on each axis, origin top-left."
 _COMPACT_NORM_PROMPT = SYSTEM_PROMPT_COMPACT.replace(
     "Coordinates are screen pixels in the screenshot resolution stated in the user message.",
@@ -469,6 +466,41 @@ def _extract_delta_text(event: dict[str, Any]) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class _ServerProfile:
+    coordinates: str
+    ui_tars: bool
+    audio_disabled: bool
+
+
+class _ProfileProbe:
+    """Share only derived capabilities while sessions using the same adapter overlap."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.profile: _ServerProfile | None = None
+
+    async def read(self, http: aiohttp.ClientSession, base_url: str, model: str) -> _ServerProfile | None:
+        async with self.lock:
+            if self.profile is not None:
+                return self.profile
+            try:
+                async with http.get(_model_info_url(base_url), timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
+                    if resp.status != 200:
+                        return None
+                    info = await resp.json(content_type=None)
+                if not isinstance(info, dict):
+                    return None
+                path = str(info.get("model_path") or model).lower()
+                self.profile = _ServerProfile(
+                    _infer_coord_space_from_model_info({**info, "model_path": path}),
+                    "ui-tars" in path, info.get("has_audio_understanding") is False,
+                )
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, OSError):
+                return None
+            return self.profile
+
+
 class SGLangRealtimeSession(AdapterSession):
     """Per-session SGLang client maintaining RadixAttention prefix history & keep-alive HTTP."""
 
@@ -488,6 +520,7 @@ class SGLangRealtimeSession(AdapterSession):
         timeout: float = 30.0,
         max_audio_seconds: float = 6.0,
         audio_rms_threshold: float = 0.005,
+        profile_probe: _ProfileProbe | None = None,
         json_max_tokens: int = 128,
         compact_max_tokens: int = 32,
         early_abort_json: bool = True,
@@ -510,6 +543,7 @@ class SGLangRealtimeSession(AdapterSession):
         self._resolved_coord_space: str | None = None if self._coord_space_cfg == "auto" else self._coord_space_cfg
         self.coord_space_source = "explicit" if self._resolved_coord_space is not None else "auto"
         self._profile_probed = False
+        self._profile_probe = _ProfileProbe() if cfg.requires_clip or profile_probe is None else profile_probe
         self.timeout = float(timeout)
         self.audio_rms_threshold = float(audio_rms_threshold)
 
@@ -606,6 +640,7 @@ class SGLangRealtimeSession(AdapterSession):
         self._active_cancel_events.clear()
         self._audio_buf.clear()
         self._goal_clip = None
+        self._profile_probe = None
         self._messages = [{"role": "system", "content": self._system_prompt}]
         self._text_turn_history.clear()
         self._session_user_messages.clear()
@@ -643,27 +678,16 @@ class SGLangRealtimeSession(AdapterSession):
         if self._profile_probed and self._resolved_coord_space is not None:
             return self._resolved_coord_space
         self._profile_probed = True
-        info: dict[str, Any] | None = _SERVER_INFO_CACHE.get(self.base_url)
-        if info is None:
-            http = self._ensure_http()
-            try:
-                async with http.get(_model_info_url(self.base_url), timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
-                    if resp.status == 200:
-                        raw = await resp.json(content_type=None)
-                        if isinstance(raw, dict):
-                            info = raw
-                            _SERVER_INFO_CACHE[self.base_url] = raw
-            except Exception:  # noqa: BLE001
-                pass
-        if isinstance(info, dict):
-            if info.get("has_audio_understanding") is False:
+        probe = self._profile_probe
+        profile = await probe.read(self._ensure_http(), self.base_url, self.model) if probe else None
+        if profile is not None:
+            if profile.audio_disabled:
                 self._allow_audio = False
-            model_path = str(info.get("model_path") or self.model).lower()
-            if self.fmt == "json" and "ui-tars" in model_path:
+            if self.fmt == "json" and profile.ui_tars:
                 self.fmt = "ui-tars"
                 self._allow_constrained = False
             if self._resolved_coord_space is None:
-                self._resolved_coord_space = _infer_coord_space_from_model_info({**info, "model_path": model_path})
+                self._resolved_coord_space = profile.coordinates
                 self.coord_space_source = "model_info"
         if self._resolved_coord_space is None:
             self._resolved_coord_space = _infer_coord_space_from_model_info({"model_path": self.model})
@@ -1570,6 +1594,9 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         self.route = route
         self.profiles = profiles
         self.priority = priority
+        # Closing the last user drops the cached profile, including when the
+        # next deployment reuses the same port and configured model alias.
+        self._profiles: WeakValueDictionary[tuple[str, str], _ProfileProbe] = WeakValueDictionary()
         max_w_env = (os.environ.get("OPENSKYDIVE_SGLANG_MAX_FRAME_WIDTH") or "").strip()
         default_max_w = 1280
         if max_w_env.isdigit() and 640 <= int(max_w_env) <= 2560:
@@ -1654,8 +1681,15 @@ class SGLangRealtimeAdapter(InferenceAdapter):
             return pool.submit(lambda: asyncio.run(self.async_preload())).result()
 
     async def open(self, cfg: SessionConfig) -> AdapterSession:
+        probe = None
+        if not cfg.requires_clip:
+            key = (self.base_url, self.model)
+            probe = self._profiles.get(key)
+            if probe is None:
+                self._profiles[key] = probe = _ProfileProbe()
         return SGLangRealtimeSession(
             cfg,
+            profile_probe=probe,
             model=self.model,
             base_url=self.base_url,
             api_key=self.api_key,

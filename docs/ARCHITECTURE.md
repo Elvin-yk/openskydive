@@ -42,6 +42,8 @@ flowchart TB
 
 Choose the model, engine, hosting location, speech recognizer, input protocol, action encoding, cache strategy, and observation permissions independently. The same Qwen-VL model can run directly or behind a gateway. vLLM, SGLang, Whisper, and tool calls all use the shared execution loop. The fast model proposes one step. An optional slower planner may decompose goals. For now, the controller returns ambiguous tasks to the user. Automated planning is part of [milestone M3](ROADMAP.md).
 
+SGLang shares only derived model capabilities within overlapping non-clip sessions of a single adapter. Required audio clips probe independently once per task. A service that reuses a port after the previous sessions close cannot inherit an earlier deployment's audio rejection or coordinate system ([D110](DECISIONS.md#d110--2026-12-22--scope-sglang-capability-detection-to-active-sessions)).
+
 ## 2. Turn-based implementation
 
 | Stage | Implementation | Responsibility |

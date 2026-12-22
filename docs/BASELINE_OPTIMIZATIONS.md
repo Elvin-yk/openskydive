@@ -11,8 +11,10 @@ Target baseline: **SGLang + Qwen3-VL-4B-Instruct-FP8** with CPU
 ### SGLang / Qwen3-VL inference path
 
 - Explicit coordinate contract: `--sglang-coord-space {auto,norm1000,pixels}`
-  (or `OPENSKYDIVE_SGLANG_COORD_SPACE`), `GET /get_model_info` results cached
-  per `base_url`, resolved `coord_space/fmt/kv/max_tokens` logged per session
+  (or `OPENSKYDIVE_SGLANG_COORD_SPACE`). Overlapping non-clip sessions on
+  the same adapter share the derived `GET /get_model_info` capabilities
+  ([D110](DECISIONS.md#d110--2026-12-22--scope-sglang-capability-detection-to-active-sessions)).
+  Required clips probe independently. Resolved `coord_space/fmt/kv/max_tokens` logged per session
   and printed at gateway startup. Qwen3-VL deployments should pin `norm1000`.
 - JSON output capped: `--sglang-max-tokens` (default **128**, down from 320;
   compact default 32) with XGrammar `json_schema` constrained decoding.
