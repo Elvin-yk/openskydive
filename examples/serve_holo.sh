@@ -34,6 +34,16 @@ case "${1:-}" in
     echo "Holo $name not managed here"
     exit 0 ;;
 esac
+if [[ "$engine" == vllm ]]; then
+  # Optional local load experiment. Cap graph sizes with the scheduler.
+  sequences=${HOLO_VLLM_SEQUENCES:-1}
+  case "$sequences" in
+    1) graphs='[1]' ;;
+    2) graphs='[1,2]' ;;
+    4) graphs='[1,2,4]' ;;
+    *) echo "HOLO_VLLM_SEQUENCES must be 1, 2, or 4" >&2; exit 2 ;;
+  esac
+fi
 model=${1:-"$HOME/models/Holo-3.1-4B-openskydive-1080"}
 [[ -x "$bin" ]] || { echo "Missing $name executable at $bin" >&2; exit 1; }
 [[ -f "$model/config.json" && -f "$model/chat_template.jinja" ]] || {
@@ -73,8 +83,8 @@ fi
 exec "$bin" serve "$model" \
   --served-model-name holo-3.1-4b --host 127.0.0.1 --port 8000 \
   --dtype bfloat16 --quantization fp8_per_channel --load-format safetensors \
-  --gpu-memory-utilization 0.67 --max-model-len 4096 --max-num-seqs 1 \
-  --compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1]}' \
+  --gpu-memory-utilization 0.67 --max-model-len 4096 --max-num-seqs "$sequences" \
+  --compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":'"$graphs"'}' \
   --enable-prefix-caching --enable-chunked-prefill \
   --enable-prompt-tokens-details --max-num-batched-tokens 3072 \
   --limit-mm-per-prompt '{"image":1,"video":0}' \

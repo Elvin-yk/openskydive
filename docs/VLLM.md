@@ -114,6 +114,18 @@ If managing services separately, run the engine in an Ubuntu terminal. Set `VLLM
 bash examples/serve_holo_vllm.sh
 ```
 
+To evaluate scheduler contention on a dedicated machine, use
+`HOLO_VLLM_SEQUENCES=4 bash examples/serve_holo_vllm.sh` for one launch.
+Allowed counts are 1 (default), 2 and 4. Graph sizes follow the selected
+upper bound. Neither the context nor the memory budget increases. The
+hypothesis is that batching reduces wait time with multiple clients.
+Compare the [paired load test](EVALUATION.md#paired-local-holo-load)
+against a one-sequence run on the same model and hardware. Include cache
+misses, prefill, memory pressure, individual latency tails and failures.
+Reject an arm with lower accuracy, unauthorized inputs or missed stops.
+Restart without the variable for the single-user configuration. This
+experiment does not change SGLang or authorize external access.
+
 In separate Windows terminals, run the gateway and optionally start the recognizer. Use this instead of the combined Start command. Stop a foreground gateway with Ctrl+C. The WSL script also accepts `--status` and `--stop`.
 
 ```powershell
