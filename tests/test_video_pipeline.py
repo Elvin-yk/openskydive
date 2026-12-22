@@ -404,6 +404,14 @@ def test_build_dataset_history_causality_chunks_confidence_and_validators(tmp_pa
     rows_eval = [json.loads(l) for l in (cfg.out_dir / "eval.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     singles = [r for r in rows_train if r["target_kind"] == "single"]
     assert len(singles) == 6
+    assert all(row["meta"]["chunk_policy_applied"] for row in singles)
+    assert singles[3]["meta"]["history_ids"] == [s["id"] for s in singles[1:3]]
+    sequences = [r for r in rows_train if r.get("chunk_kind") == "next_actions"]
+    assert sequences[1]["meta"]["member_single_ids"] == [s["id"] for s in singles[3:]]
+    assert sequences[1]["meta"]["history_ids"] == singles[3]["meta"]["history_ids"]
+    from training.video_pipeline.quality import prune_records
+
+    assert prune_records(rows_train, {}, cfg)[1] == []
     assert singles[0]["meta"]["canvas_box_px"] == [10, 10, 50, 40]
     assert singles[0]["meta"]["outside_canvas_point_indices"] == [2, 3]
     assert singles[1]["meta"]["outside_canvas_point_indices"] == []

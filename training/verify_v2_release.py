@@ -129,7 +129,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from openskydive.protocol.actions_v3 import validate_v3_action
-from training.v2_labels import DEFAULT_ALLOWED_LABEL_SOURCES, EXTRACTION_SCORE_KEYS, SOURCE_KEYS
+from openskydive.compact_v2 import parse_compact_plans_v2
+from training.v2_labels import DEFAULT_ALLOWED_LABEL_SOURCES, EXTRACTION_SCORE_KEYS, SOURCE_KEYS, has_review_blocker
 from training.check_eval_isolation import (
     audit_isolation,
     load_dataset,
@@ -1160,6 +1161,8 @@ class ReleaseVerifier:
     def extract_target_actions(target: Any, target_kind: Any, chunk_len: Any) -> tuple[list[dict[str, Any]], str | None]:
         if not isinstance(target, Mapping):
             return [], "target must be an object"
+        if target.get("action") is not None and target.get("actions") is not None:
+            return [], "target cannot supply both action and actions"
         kind = str(target_kind or "").strip()
         if kind == "single":
             action = target.get("action")
@@ -1207,6 +1210,8 @@ class ReleaseVerifier:
             else:
                 self.row_by_id[rid] = row
 
+            if has_review_blocker(row):
+                self.log.add("row_review_not_approved", "train row has a blocked review decision", example=rid)
             task_raw = row.get("task")
             if not isinstance(task_raw, str) or not normalize_task_text(task_raw).strip():
                 self.log.add("missing_task_text", "every train row must include strict non-empty task text", example=rid)
@@ -1294,6 +1299,20 @@ class ReleaseVerifier:
                                     example=rid,
                                 )
 
+            obs_images = _get_dotted(row, "meta.obs_images")
+            if obs_images is not _MISSING:
+                if not isinstance(obs_images, list):
+                    self.log.add("invalid_chunk_observations", "meta.obs_images must be a list", example=rid)
+                else:
+                    for ref in obs_images:
+                        path, _ = self.resolve_image_ref(
+                            ref, base_dir=self.package_dir, roots=root,
+                            missing_code="missing_chunk_observation",
+                            outside_code="chunk_observation_outside_allowed_roots",
+                            label="chunk observation",
+                        )
+                        if path is not None:
+                            self.record_image(path, "train:chunk")
             target_kind = row.get("target_kind")
             chunk_len = row.get("chunk_len")
             actions, err = self.extract_target_actions(row.get("target"), target_kind, chunk_len)
@@ -1312,6 +1331,19 @@ class ReleaseVerifier:
                     break
             if invalid_action:
                 continue
+            try:
+                if "action_tokens" in row or "compact_v2" in row:
+                    from training.v2_data_mixer import validate_roundtrips
+
+                    validate_roundtrips(row)
+                elif row["target"].get("compact"):
+                    # Older records can supply the trainer's text fallback directly.
+                    plans = parse_compact_plans_v2(row["target"]["compact"], 1001, 1001)
+                    if [validate_v3_action(p.action.to_dict()) for p in plans] != actions:
+                        raise ValueError("target.compact does not match actions")
+            except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
+                self.log.add("inconsistent_training_target", f"inconsistent action encodings: {exc}", example=rid)
+            # Keep checking the structured actions for conflicts even on a text mismatch.
             self.row_actions[rid] = actions
             self.row_action_sigs[rid] = self.row_action_signature(actions)
         self.report["checks"]["paths"] = path_report
@@ -1670,6 +1702,10 @@ class ReleaseVerifier:
         digest = canonical_json_sha256(hashes)
         return hashes, digest, missing
 
+    def _train_image_paths(self, row: Mapping[str, Any]) -> list[Path]:
+        """Use the exact same package-relative paths as verification and training."""
+        return [_resolve_relative(self.package_dir, ref) for ref in row_image_refs(row)]
+
     def validate_frozen_evals(self) -> None:
         raw = self.spec.get("frozen_evals")
         section: dict[str, Any] = {"configured": 0, "sets": []}
@@ -1708,6 +1744,9 @@ class ReleaseVerifier:
                 continue
             if not isinstance(rows, list) or any(not isinstance(r, Mapping) for r in rows):
                 self.log.add("frozen_eval_invalid_rows", f"frozen eval {eid} rows must be objects", example=str(path_raw))
+                continue
+            if not rows:
+                self.log.add("frozen_eval_empty", "frozen eval must contain records", example=eid)
                 continue
             expected_rows = entry.get("rows")
             if expected_rows is not None and (
@@ -1753,6 +1792,7 @@ class ReleaseVerifier:
                 audit = audit_isolation(
                     self.train_rows,
                     rows,
+                    resolve_images=self._train_image_paths,
                     resolve_eval_images=resolver,
                     ignore_task_text=False,
                 )
@@ -1825,6 +1865,7 @@ class ReleaseVerifier:
             audit = audit_isolation(
                 self.train_rows,
                 self.eval_rows,
+                resolve_images=self._train_image_paths,
                 resolve_eval_images=resolver,
                 ignore_task_text=False,
             )
@@ -2810,7 +2851,9 @@ def write_release_manifest(report: Mapping[str, Any], manifest_path: Path | str)
     return target
 
 
-def verify_release_manifest(manifest_path: Path | str) -> dict[str, Any]:
+def verify_release_manifest(
+    manifest_path: Path | str, *, training_path: Path | str | None = None,
+) -> dict[str, Any]:
     """Recompute all file/image hashes recorded in a formal manifest."""
     log = _BlockerLog()
     path = Path(manifest_path)
@@ -2915,6 +2958,30 @@ def verify_release_manifest(manifest_path: Path | str) -> dict[str, Any]:
             log.add("manifest_report_hash_mismatch", "embedded verification report hash mismatch")
         if embedded.get("ok") is not True or embedded.get("delivery_eligible") is not True or embedded.get("mock") is not False:
             log.add("manifest_embedded_report_invalid", "embedded verification report is not a formal passing report")
+        bound = embedded.get("files")
+        if (
+            not isinstance(bound, Mapping)
+            or len(files) != len(bound)
+            or len(seen_roles) != len(files)
+            or any(not isinstance(item, Mapping) or bound.get(str(item.get("role"))) != item for item in files)
+            or images != embedded.get("image_files")
+            or manifest.get("image_merkle_root") != embedded.get("image_merkle_root")
+        ):
+            log.add("manifest_bindings_mismatch", "manifest and verification report bind different files")
+        if training_path is not None and not log.to_list():
+            if Path(training_path).resolve() != Path(bound["train"]["path"]).resolve():
+                log.add("manifest_train_path_mismatch", "training input is not the released train file")
+            else:
+                # Reapply current checks even when an older manifest still hashes correctly.
+                current = verify_release(bound["spec"]["path"], package_dir=embedded.get("package_dir"))
+                if not current["ok"] or not current["delivery_eligible"] or current["mock"]:
+                    codes = ", ".join(b["code"] for b in current["blockers"])
+                    log.add("release_recheck_failed", f"current release checks failed: {codes}")
+                elif current["files"] != bound or current["image_files"] != images:
+                    log.add("release_recheck_changed", "current release binds different files or images")
+                else:
+                    result["package_dir"] = current["package_dir"]
+                    result["train_sha256"] = bound["train"]["sha256"]
     else:
         log.add("manifest_embedded_report_missing", "manifest verification report is missing")
     blockers = log.to_list()
@@ -3020,13 +3087,13 @@ def build_mock_release_package(root: Path | str, *, mock: bool = True) -> Path:
         image_key = f"image_{idx}"
         image_path = images_dir / f"{image_key}.png"
         actions = [_mock_action(100 * idx + j * 10, 200 + j * 20) for j in range(1 if kind == "single" else clen)]
-        target: dict[str, Any] = {"confidence": conf, "compact_v2": ""}
+        target: dict[str, Any] = {
+            "confidence": conf, "compact": "\n".join(json.dumps(a) for a in actions),
+        }
         if kind == "single":
             target["action"] = actions[0]
-            target["compact"] = f"click({actions[0]['x']},{actions[0]['y']})"
         else:
             target["actions"] = actions
-            target["compact"] = "; ".join(f"click({a['x']},{a['y']})" for a in actions)
         meta: dict[str, Any] = {
             "image_sha256": image_hashes[image_key],
             "source_label": "fixture_public_source",

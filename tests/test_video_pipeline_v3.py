@@ -197,6 +197,58 @@ def _chunk(cid: str, member_ids: list[str], lines: list[str], images: list[str],
     }
 
 
+def test_quality_separates_moving_border_outside_and_edge_paint(tmp_path, monkeypatch):
+    (tmp_path / "source.json").write_text("{}", encoding="utf-8")
+    frames = [_canvas_frame() for _ in range(6)]
+    # Isolate edge evidence from the existing feature-flow detector.
+    monkeypatch.setattr(quality, "estimate_global_motion", lambda *a, **kw: {"flagged": False})
+    for frame in frames[1:]:
+        frame[30:-25, 22:35] = 232
+    monkeypatch.setattr(quality, "probe_video", lambda _: {"width": 480, "height": 270})
+    monkeypatch.setattr(quality, "iter_rgb_frames", lambda *a, **kw: (
+        (i, i / 5, rgb) for i, rgb in enumerate(frames)
+    ))
+    rows = []
+    for sid, t, points in (
+        ("moving", 0.2, [[70, 35], [35, 35], [34, 190]]),
+        ("inside", 0.2, [[85, 35], [85, 190]]),
+        ("edge", 0.6, [[24, 35], [24, 190]]),
+        ("tip", 0.6, [[350, 35], [450, 190]]),
+        ("outside", 0.6, [[441, 35], [465, 100], [470, 200]]),
+    ):
+        row = _single(sid, sid + ".png", ts=t)
+        row["meta"]["pixel"] = {"points": points}
+        row["target"]["action"] = {"type": "ink", "tool": "pen", "points": [
+            [round(x * 1000 / 479), round(y * 1000 / 269)] for x, y in points
+        ]}
+        rows.append(row)
+    del rows[-1]["meta"]["pixel"]  # old exports may have only norm1000 points
+    (tmp_path / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    cfg = PipelineConfig(video=tmp_path / "fake.mp4", out_dir=tmp_path)
+    result = audit_dataset_quality(tmp_path, cfg)
+    assert result["flags"] == {
+        "moving": ["stroke_tracks_moving_canvas_border"],
+        "outside": ["stroke_outside_canvas"],
+    }
+    assert result["details"]["moving"]["canvas"]["moving_edge"] == "left"
+    kept, removed, _ = prune_records(rows, result["flags"], cfg, details=result["details"])
+    assert {r["id"] for r in kept} == {"inside", "edge", "tip"}
+    assert all("canvas" in r["details"] for r in removed)
+
+
+def test_history_resolves_nearest_repeated_action_and_validates_ids(tmp_path):
+    cfg = PipelineConfig(video=tmp_path / "fake.mp4", out_dir=tmp_path)
+    cmd = "move 10 20"
+    old = _single("old", "1.jpg", step=1, ts=1, compact=cmd)
+    new = _single("new", "2.jpg", step=2, ts=2, compact=cmd)
+    after = _single("after", "3.jpg", step=3, ts=3, history=[cmd])
+    for ids in (None, ["new"], ["old"], ["after"], []):
+        if ids is not None:
+            after["meta"]["history_ids"] = ids
+        kept, _, _ = prune_records([old, new, after], {"old": ["bad"]}, cfg)
+        assert (after in kept) == (ids is None or ids == ["new"])
+
+
 def test_prune_records_dependency_layers_and_shared_prev():
     c1 = "move 10 20"
     c2 = "click 30 40"
@@ -249,8 +301,14 @@ def test_prune_structural_prev_equals_image_and_write_pruned(tmp_path):
     kept, removals, _ = prune_records(rows, {}, cfg)
     assert [r["id"] for r in kept] == ["s2"]
     assert removals[0]["reasons"] == ["prev_image_equals_image"]
+    (ds / "meta.json").write_text(json.dumps({
+        "pipeline": "openskydive.video_pipeline", "counts": {"records": 2, "dropped_same_obs": 3}
+    }), encoding="utf-8")
     out = tmp_path / "out"
     write_pruned_dataset(ds, kept, removals, {"audit": 1}, {"prune": 1}, out)
+    meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+    assert meta["counts"]["records"] == meta["tasks"][0]["singles"] == 1
+    assert meta["counts"]["dropped_same_obs"] == 3
     assert (out / "train.jsonl").is_file() and (out / "images" / "b.jpg").is_file()
     assert not (out / "images" / "a.jpg").exists()
     assert len((out / "quality" / "removals.jsonl").read_text(encoding="utf-8").splitlines()) == 1

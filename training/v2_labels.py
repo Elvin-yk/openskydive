@@ -26,6 +26,22 @@ DEFAULT_ALLOWED_LABEL_SOURCES = (
 )
 
 
+def has_review_blocker(record: Mapping[str, Any]) -> bool:
+    """Explicit exclusions win over any positive marker in another container."""
+    for part in (record, record.get("meta"), record.get("target"), record.get("review")):
+        if not isinstance(part, Mapping):
+            continue
+        if any(part.get(k) is True for k in ("not_approved", "pending_review", "rejected", "quarantined")):
+            return True
+        if part.get("approved") is False or part.get("formal_corpus") is False:
+            return True
+        for key in ("status", "review_status", "decision"):
+            status = str(part.get(key) or "").lower().strip().replace("-", "_").replace(" ", "_")
+            if status.startswith(("pending", "reject", "quarantin", "unreviewed", "not_approved", "needs_review")):
+                return True
+    return False
+
+
 def usable_confidence_score(record: Mapping[str, Any]) -> bool:
     """Exclude proxy scores from both confidence-head and text targets."""
     meta = record.get("meta") if isinstance(record.get("meta"), Mapping) else {}

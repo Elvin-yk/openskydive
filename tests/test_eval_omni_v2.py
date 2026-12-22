@@ -932,6 +932,21 @@ def _synthetic_calibration_samples() -> list[CalibrationSample]:
     return samples
 
 
+def test_calibration_detects_shared_task_and_middle_frame(tmp_path):
+    from training.eval_omni_v2 import _split_keys
+
+    def keys(row):
+        return _split_keys(row, tmp_path / "input.jsonl", [], {})
+
+    frame = tmp_path / "second.png"
+    frame.write_bytes(b"shared frame content")
+    held_out = keys({"id": "drawing-s0010", "task": "Draw it", "image": str(frame)})
+    assert ("task_text", "Draw it") in held_out & keys({"instruction": "Draw  it\nPrevious actions: click"})
+    assert ("base_task_id", "drawing") in held_out & keys({"id": "drawing-c0001"})
+    assert held_out & keys({"meta": {"obs_images": ["other.png", str(frame)]}})
+    assert not held_out & keys({"id": "other-s0010", "task": "Save it"})
+
+
 def test_fit_export_calibrator_and_report_per_length_metrics(tmp_path: Path):
     samples = _synthetic_calibration_samples()
     path = tmp_path / "length_calibrator.json"

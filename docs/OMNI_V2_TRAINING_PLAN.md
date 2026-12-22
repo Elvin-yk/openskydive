@@ -175,6 +175,33 @@ original observation in full-frame pixels, with right and bottom edges excluded.
 `meta.pixel.points`. An empty list means all sampled points fell within
 the estimate. A null value means no rectangle or path was available.
 Inspect the original frames before deciding whether to keep a border stroke.
+The quality audit samples the path at equal distances. It quarantines a
+stroke when most of its length lies outside all three estimated document
+positions, allowing one detector cell for rounding. It also checks whether
+most of a path follows a moving document edge. The removal log records
+the boxes, estimated outside fraction and moving edge when applicable.
+An absent estimate or a clean geometry check confers no approval.
+
+Each line of `train.jsonl` is one example. For instance, with a screenshot,
+an optional earlier screenshot, recent actions and the instruction “Draw a
+horizontal line”, a possible single target is
+`{"type":"ink","tool":"pen","points":[[100,200],[300,200]]}`.
+The mixer emits `target.action` (or `target.actions` for a sequence),
+`compact_v2` (`pen 100,200 300,200` here) and `action_tokens`. The default
+trainer learns the tokens. All three representations encode the same
+answer. The 0–1000 coordinates refer to the whole observation. Intermediate
+frames in `meta.obs_images` support review and isolation, never the prompt.
+
+New video exports identify preceding actions in `meta.history_ids` and
+sequence members in `meta.member_single_ids`. The mixer respects
+`meta.chunk_policy_applied` even when extraction deliberately produced no
+sequence. Keep rejected and pending decisions on the source rows until
+filtering. Use an independent, populated `--frozen-eval` when the video
+export has no held-out tasks. A successful mix still requires release
+review. After approval, run `training/verify_v2_release.py --spec <spec>`.
+The real-model trainer expects `release_manifest.json` beside the data or
+an explicit `--release-manifest <path>`. Startup rechecks the package and
+the exact train file. Only `mock-tiny` can omit the manifest for smoke tests.
 
 - Canonical 3-action chunk target: `<|chunk_bos|> a1 <|act_sep|> a2 <|act_sep|> a3 <|chunk_eos|>`
   (shorter 1–2 action chunks only for short/terminal tasks).

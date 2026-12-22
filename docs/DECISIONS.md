@@ -1046,6 +1046,28 @@ Existing artifacts stay unchanged. Omit the fitting flag for evaluation alone.
 Keep earlier data, prompt and model versions together for rollback. The
 wire protocol, permission checks and default route are unchanged.
 
+## D093 — 2026-12-22 — Carry video review and isolation checks through V2 training
+
+Replaying the Krita review set showed that a moving document border could
+pass the component-centroid filter. Check paths against the unpadded
+observation and adjacent frames during quality review. Quarantine paths
+confidently outside the document and changes tracking a moving border.
+Keep ambiguous edge points visible for review as in D092. Do not infer
+approval or change pen direction from these checks.
+
+Mixing could lose a pending verdict, rebuild a sequence across a cut and
+miss held-out intermediate frames. An empty evaluation file also counted
+as isolation evidence. Carry source identities through review, respect
+upstream sequence boundaries, and require populated frozen evaluation
+data. Bind real training to the verified release and its actual files.
+Relying only on a separate preflight leaves room to train a different file.
+Rechecking costs startup time and older datasets may need rebuilding.
+
+Regenerate affected videos and mixtures, review them and issue fresh
+manifests. Keep mock-tiny available for local smoke tests. For rollback,
+restore the previous code and matching data together. No change to the
+action protocol or runtime routes.
+
 ## Decision template
 
 ```text

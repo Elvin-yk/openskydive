@@ -98,11 +98,15 @@ def detect_canvas_rect(
         return None
     if area / float(bw * bh) < 0.55:
         return None
-    x0 = max(0.0, bx / sw - margin)
-    y0 = max(0.0, by / sh - margin)
-    x1 = min(1.0, (bx + bw) / sw + margin)
-    y1 = min(1.0, (by + bh) / sh + margin)
-    return (x0, y0, x1, y1)
+    return pad_canvas_rect((bx / sw, by / sh, (bx + bw) / sw, (by + bh) / sh), margin)
+
+
+def pad_canvas_rect(
+    rect: tuple[float, float, float, float], margin: float = 0.015,
+) -> tuple[float, float, float, float]:
+    x0, y0, x1, y1 = rect
+    return (max(0.0, x0 - margin), max(0.0, y0 - margin),
+            min(1.0, x1 + margin), min(1.0, y1 + margin))
 
 
 def canvas_contains(box: tuple[int, int, int, int] | list[int], x: float, y: float) -> bool:

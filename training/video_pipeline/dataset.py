@@ -29,6 +29,7 @@ from openskydive.protocol.actions_v3 import validate_v3_action
 
 from .clean import canvas_contains
 from .config import PipelineConfig
+from .temporal import can_chain as _can_chain
 from .labels import (
     compact_line,
     compact_with_confidence,
@@ -137,28 +138,6 @@ def _primary_events(events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]],
             dropped += len(group) - 1
         out.append(group[0])
     return out, dropped
-
-
-def _centroid(ev_or_record: dict[str, Any], *, record: bool = False) -> tuple[float, float] | None:
-    if record:
-        pix = ((ev_or_record.get("meta") or {}).get("pixel")) or {}
-        frame_size = ev_or_record.get("screen_size") or [1280, 720]
-    else:
-        pix = ev_or_record.get("pixel") or {}
-        frame_size = ev_or_record.get("frame_size") or [1280, 720]
-    kind = pix.get("kind")
-    if kind == "box" and pix.get("box"):
-        b = pix["box"]
-        return ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
-    if kind == "circle" and pix.get("circle"):
-        c = pix["circle"]
-        return (float(c[0]), float(c[1]))
-    pts = pix.get("points") or []
-    if not pts:
-        return None
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    return (sum(xs) / len(xs), sum(ys) / len(ys))
 
 
 def _split_sessions(
@@ -285,6 +264,7 @@ def _chunk_record(
         "chunk_kind": chunk_kind,
         "timestamps_s": [r["meta"]["timestamp_s"] for r in [first]],
         "obs_images": [first["image"]],
+        "history_ids": first["meta"]["history_ids"],
         "compacts": lines,
         "confidence": confidence,
     }
@@ -334,29 +314,6 @@ def _chunk_record(
     }
 
 
-def _can_chain(cfg: PipelineConfig, prev: dict[str, Any], cur: dict[str, Any]) -> bool:
-    """Causal adjacency gate for cross-frame MTP chunks."""
-    try:
-        t_prev, t_cur = float(prev["meta"]["timestamp_s"]), float(cur["meta"]["timestamp_s"])
-        f_prev = int(prev["meta"].get("obs_frame_index") or 0)
-        f_cur = int(cur["meta"].get("obs_frame_index") or 0)
-    except Exception:
-        return False
-    dt = t_cur - t_prev
-    if dt <= 0 or dt > cfg.chunk_max_dt_s:
-        return False
-    if f_cur <= f_prev or (f_cur - f_prev) > cfg.chunk_max_frame_gap:
-        return False
-    c1 = _centroid(prev, record=True)
-    c2 = _centroid(cur, record=True)
-    if c1 is not None and c2 is not None:
-        w, h = cur.get("screen_size") or [1280, 720]
-        diag = math.hypot(float(w), float(h))
-        if math.hypot(c2[0] - c1[0], c2[1] - c1[1]) > cfg.chunk_max_shift_frac * diag:
-            return False
-    return True
-
-
 def _low_level_ink_actions(action: dict[str, Any]) -> list[dict[str, Any]] | None:
     """Split one atomic pen stroke into ink_down -> append -> ink_up."""
     if action.get("type") != "ink" or action.get("tool") != "pen":
@@ -376,6 +333,61 @@ def _low_level_ink_actions(action: dict[str, Any]) -> list[dict[str, Any]] | Non
         return [validate_v3_action(a) for a in (down, append_action, up)]
     except Exception:
         return None
+
+
+def update_dataset_counts(meta: dict[str, Any], records: list[dict[str, Any]]) -> None:
+    """Derive both task summaries and counts from the rows actually exported."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in records:
+        grouped.setdefault(row["task_id"], []).append(row)
+    task_summaries = []
+    for task_id, group in grouped.items():
+        singles = [r for r in group if r["target_kind"] == "single"]
+        chunks = [r for r in group if r["target_kind"] == "chunk"]
+        if not singles:
+            continue
+        first = singles[0]
+        times = [float(r["meta"]["timestamp_s"]) for r in singles]
+        task_summaries.append({
+            "task_id": task_id,
+            "segment_id": first.get("segment_id"),
+            "split": first["split"],
+            "t0": round(min(times), 3),
+            "t1": round(max(times), 3),
+            "duration_s": round(max(times) - min(times), 3),
+            "tags": first.get("segment_tags", []),
+            "instruction": first["task"],
+            "singles": len(singles),
+            "chunks": len(chunks),
+            "chunk_kinds": dict(Counter(r["chunk_kind"] for r in chunks)),
+            "by_kind": dict(Counter(r["meta"].get("shape_kind") for r in singles)),
+            "by_tool": dict(Counter(r["meta"].get("tool", "pen") for r in singles)),
+        })
+    meta["tasks"] = task_summaries
+    meta["counts"] = {
+        "records": len(records),
+        "train": sum(r["split"] == "train" for r in records),
+        "eval": sum(r["split"] == "eval" for r in records),
+        "singles": sum(1 for r in records if r["target_kind"] == "single"),
+        "chunks": sum(1 for r in records if r["target_kind"] == "chunk"),
+        "chunks_next_actions": sum(1 for r in records if r.get("chunk_kind") == "next_actions"),
+        "chunks_low_level_ink": sum(1 for r in records if r.get("chunk_kind") == "low_level_ink"),
+        "tasks": len(task_summaries),
+        "segments": len({s["segment_id"] for s in task_summaries}),
+        "dropped_same_obs": meta.get("counts", {}).get("dropped_same_obs", 0),
+        "by_action_type": dict(Counter(
+            a["type"]
+            for r in records
+            for a in (r["target"].get("actions") if isinstance(r["target"].get("actions"), list) else [r["target"].get("action")])
+            if isinstance(a, dict)
+        )),
+        "by_shape_kind": dict(Counter(
+            r["meta"].get("shape_kind") for r in records if r["target_kind"] == "single"
+        )),
+        "by_tool": dict(Counter(
+            r["meta"].get("tool", "pen") for r in records if r["target_kind"] == "single"
+        )),
+    }
 
 
 def build_dataset(
@@ -423,7 +435,6 @@ def build_dataset(
                 break
 
     records: list[dict[str, Any]] = []
-    task_summaries: list[dict[str, Any]] = []
     k = max(1, int(cfg.chunk_size))
     h_len = max(0, int(cfg.history_len))
 
@@ -457,6 +468,8 @@ def build_dataset(
                 prev_image if prev_image != ev["obs_image"] else None,
                 history_window[-h_len:] if h_len else [],
             )
+            rec["meta"]["history_ids"] = [r["id"] for r in singles[-h_len:]] if h_len else []
+            rec["meta"]["chunk_policy_applied"] = True
             singles.append(rec)
             prev_image = ev["obs_image"]
             prev_key = obs_key
@@ -490,6 +503,7 @@ def build_dataset(
                         extra_meta={
                             "timestamps_s": [r["meta"]["timestamp_s"] for r in group],
                             "obs_images": [r["image"] for r in group],
+                            "member_single_ids": [r["id"] for r in group],
                             "chunk_span_s": round(group[-1]["meta"]["timestamp_s"] - group[0]["meta"]["timestamp_s"], 3),
                             "frame_gaps": [
                                 int(b["meta"]["obs_frame_index"]) - int(a["meta"]["obs_frame_index"])
@@ -521,22 +535,6 @@ def build_dataset(
                 ))
         records.extend(singles)
         records.extend(chunks)
-        times = [float(e["t"]) for e in seg_events]
-        task_summaries.append({
-            "task_id": task_id,
-            "segment_id": seg_id,
-            "split": split,
-            "t0": round(min(times), 3),
-            "t1": round(max(times), 3),
-            "duration_s": round(max(times) - min(times), 3),
-            "tags": tags,
-            "instruction": task,
-            "singles": len(singles),
-            "chunks": len(chunks),
-            "chunk_kinds": dict(Counter(r["chunk_kind"] for r in chunks)),
-            "by_kind": dict(Counter(r["meta"]["shape_kind"] for r in singles)),
-            "by_tool": dict(Counter(r["meta"].get("tool", "pen") for r in singles)),
-        })
 
     train = [r for r in records if r["split"] == "train"]
     evaluation = [r for r in records if r["split"] == "eval"]
@@ -559,38 +557,15 @@ def build_dataset(
             "video": source.get("video"),
             "provenance": source.get("provenance") or {},
         },
-        "counts": {
-            "records": len(records),
-            "train": len(train),
-            "eval": len(evaluation),
-            "singles": sum(1 for r in records if r["target_kind"] == "single"),
-            "chunks": sum(1 for r in records if r["target_kind"] == "chunk"),
-            "chunks_next_actions": sum(1 for r in records if r.get("chunk_kind") == "next_actions"),
-            "chunks_low_level_ink": sum(1 for r in records if r.get("chunk_kind") == "low_level_ink"),
-            "tasks": len(task_summaries),
-            "segments": len({s["segment_id"] for s in task_summaries}),
-            "dropped_same_obs": dropped_same_obs,
-            "by_action_type": dict(Counter(
-                a["type"]
-                for r in records
-                for a in (r["target"].get("actions") if isinstance(r["target"].get("actions"), list) else [r["target"].get("action")])
-                if isinstance(a, dict)
-            )),
-            "by_shape_kind": dict(Counter(
-                r["meta"]["shape_kind"] for r in records if r["target_kind"] == "single"
-            )),
-            "by_tool": dict(Counter(
-                r["meta"].get("tool", "pen") for r in records if r["target_kind"] == "single"
-            )),
-        },
-        "tasks": task_summaries,
+        "counts": {"dropped_same_obs": dropped_same_obs},
         "config": cfg.to_dict(),
     }
+    update_dataset_counts(meta, records)
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     elapsed = round(time.time() - t0, 2)
     _log(logger, f"  [dataset] {len(records)} records ({len(train)} train / {len(evaluation)} eval, "
                  f"{meta['counts']['chunks']} chunks: {meta['counts']['chunks_next_actions']} next_actions + "
-                 f"{meta['counts']['chunks_low_level_ink']} low_level_ink, {len(task_summaries)} tasks, "
+                 f"{meta['counts']['chunks_low_level_ink']} low_level_ink, {len(meta['tasks'])} tasks, "
                  f"dropped_same_obs={dropped_same_obs}) in {elapsed}s")
     return meta
 

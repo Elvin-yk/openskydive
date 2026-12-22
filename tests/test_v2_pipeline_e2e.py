@@ -189,8 +189,9 @@ def _make_video_dataset(root: Path) -> Path:
                 action=ink_action,
                 confidence=70.0 + step * 5.0,
                 domain="drawing",
-                ts=float(step),
-                frame=step * 10,
+                # Contiguous video observations at 5 fps.
+                ts=step / 5,
+                frame=step,
                 history=[],
             )
         )

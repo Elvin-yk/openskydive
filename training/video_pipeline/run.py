@@ -386,6 +386,7 @@ def run(cfg: PipelineConfig) -> dict[str, Any]:
                 all_rows, audit["flags"], cfg, details=audit["details"],
             )
             write_pruned_dataset(out_dir, kept_rows, removals, audit["report"], prune_report, out_dir)
+            meta = json.loads((out_dir / "meta.json").read_text(encoding="utf-8"))
             log(f"  [quality] kept {prune_report['kept_records']}/{prune_report['input_records']} records; "
                 f"removed {prune_report['removed_records']} ({prune_report['by_reason']})")
             val_report, errors = validate_dataset(out_dir)

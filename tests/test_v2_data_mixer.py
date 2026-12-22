@@ -61,9 +61,10 @@ def _make_image(
     return path
 
 
-def _empty_frozen(tmp_path: Path, name: str = "empty_frozen.json") -> Path:
-    path = tmp_path / name
-    path.write_text("[]", encoding="utf-8")
+def _unrelated_frozen(tmp_path: Path) -> Path:
+    path = tmp_path / "reserved.json"
+    image = _make_image(tmp_path / "reserved.png", size=(19, 23), color=(133, 89, 72))
+    path.write_text(json.dumps([{"id": "reserved-external", "task": "Reserved external task", "image": str(image)}]), encoding="utf-8")
     return path
 
 
@@ -301,7 +302,7 @@ def test_legacy_pixel_conversion_diverse_actions(tmp_path):
             )
         )
     legacy_file = _write_jsonl(dataset / "legacy.jsonl", rows)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out"
     assert _run(tmp_path, "--legacy-dataset", legacy_file, "--frozen-eval", frozen, "--out", out) == 0
     out_rows = _read_jsonl(out / "train.jsonl")
@@ -405,7 +406,7 @@ def test_legacy_filtering_drops_reasons(tmp_path):
         },
     ]
     legacy_file = _write_jsonl(dataset / "legacy.jsonl", rows)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out"
     assert _run(tmp_path, "--legacy-dataset", legacy_file, "--frozen-eval", frozen, "--out", out) == 0
     out_rows = _read_jsonl(out / "train.jsonl")
@@ -466,7 +467,7 @@ def test_domain_classification_v6_mopd_and_overrides(tmp_path):
         ),
     ]
     legacy_file = _write_jsonl(dataset / "legacy.jsonl", rows)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out_override"
     assert (
         _run(
@@ -562,7 +563,7 @@ def test_osworld_raw_xywh_click_center_and_size_mismatch(tmp_path):
         },
     ]
     legacy_file = _write_jsonl(tmp_path / "dataset" / "osworld.jsonl", rows)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out"
     assert (
         _run(
@@ -895,7 +896,7 @@ def test_dedup_conflicts_quality_and_intentional_variants(tmp_path):
         ),
     ]
     legacy_file = _write_jsonl(dataset / "legacy.jsonl", rows)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out"
     assert _run(tmp_path, "--legacy-dataset", legacy_file, "--frozen-eval", frozen, "--out", out) == 0
     out_rows = _read_jsonl(out / "train.jsonl")
@@ -1076,7 +1077,7 @@ def test_mtp_chunk_generation_trajectory_and_short_terminal(tmp_path):
     )
     rows.append(existing_chunk)
     legacy_file = _write_jsonl(dataset / "legacy.jsonl", rows)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out"
     assert _run(tmp_path, "--legacy-dataset", legacy_file, "--frozen-eval", frozen, "--out", out) == 0
     out_rows = _read_jsonl(out / "train.jsonl")
@@ -1152,6 +1153,34 @@ def test_mtp_chunk_generation_trajectory_and_short_terminal(tmp_path):
     assert report["mtp_stats"]["generated_by_len"]["3"] == 3
 
 
+def test_video_review_exclusions_and_held_out_middle_frame(tmp_path):
+    root = tmp_path / "video"
+    images = [_make_image(root / f"{i}.png", color=(i * 30, 10, 20)) for i in range(6)]
+    action = {"type": "click", "x": 100, "y": 200}
+    def single(i, **fields):
+        return _norm_legacy_row(rid=f"r{i}", task=f"Task {i}", image=f"{i}.png", action=action, **fields)
+
+    chunk = _norm_legacy_row(
+        rid="chunk", image="0.png", task="Next three", actions=[action] * 3,
+        meta={"obs_images": ["0.png", "1.png", "2.png"]},
+    )
+    rows = [
+        chunk, single(3, meta={"review_status": "pending_human_review"}),
+        single(4, meta={"history_ids": ["r3"]}), single(5),
+        dict(chunk, id="dependent", meta={"member_single_ids": ["r0", "r3", "r2"]}),
+    ]
+    _write_jsonl(root / "train.jsonl", rows)
+    _write_jsonl(root / "eval.jsonl", [])
+    out = tmp_path / "out"
+    assert _run(tmp_path, "--video-dataset", root, "--out", out) == 2
+    frozen = _write_jsonl(tmp_path / "frozen.jsonl", [
+        {"id": "holdout", "task": "Reserved", "image": str(images[1])}
+    ])
+    assert _run(tmp_path, "--video-dataset", root, "--frozen-eval", frozen, "--out", out) == 0
+    assert {r["source_id"] for r in _read_jsonl(out / "train.jsonl")} == {"r5"}
+    assert all("r3" not in r["positive_id"] for r in _read_jsonl(out / "rlcd_pairs.jsonl"))
+
+
 def test_mtp_video_causal_metadata_chain(tmp_path):
     dataset = tmp_path / "video_causal"
     _make_image(dataset / "images" / "f1.png", size=(120, 80), color=(1, 2, 3))
@@ -1188,7 +1217,7 @@ def test_mtp_video_causal_metadata_chain(tmp_path):
         )
     _write_jsonl(dataset / "train.jsonl", rows)
     _write_jsonl(dataset / "eval.jsonl", [])
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out"
     assert _run(tmp_path, "--video-dataset", dataset, "--frozen-eval", frozen, "--out", out) == 0
     out_rows = _read_jsonl(out / "train.jsonl")
@@ -1202,6 +1231,16 @@ def test_mtp_video_causal_metadata_chain(tmp_path):
     assert chunk["meta"]["min_step_confidence"] == 88.0
     assert chunk["meta"]["obs_images"] == [str((dataset / "images" / f"f{i}.png").resolve()) for i in (1, 2, 3)]
     assert mixer.validate_roundtrips(chunk) is True
+
+    singles = sorted((r for r in out_rows if r["target_kind"] == "single"), key=mixer._row_timestamp)
+    for field, value in (("timestamp_s", 2.2), ("obs_frame_index", 6)):
+        changed = dict(singles[1], meta={**singles[1]["meta"], field: value})
+        assert not mixer._can_chain([singles[0]], changed)
+    far = dict(singles[1], target={"action": {"type": "click", "x": 999, "y": 999}})
+    assert not mixer._can_chain([singles[0]], far)
+    for row in singles:
+        row["meta"]["chunk_policy_applied"] = True
+    assert mixer.generate_mtp_chunks(singles)[0] == []
 
 
 # ---------------------------------------------------------------------------
@@ -1232,7 +1271,7 @@ def _mixture_dataset(tmp_path: Path) -> Path:
 
 def test_mixture_targets_temperature_and_determinism(tmp_path):
     source = _mixture_dataset(tmp_path)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out1 = tmp_path / "out1"
     args_common = [
         "--legacy-dataset",
@@ -1346,7 +1385,7 @@ def test_mixture_targets_temperature_and_determinism(tmp_path):
 
 def test_domain_targets_validation_errors(tmp_path):
     source = _mixture_dataset(tmp_path)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out"
     assert (
         _run(
@@ -1411,7 +1450,7 @@ def test_rlcd_negatives_and_pairs(tmp_path):
         )
     )
     legacy_file = _write_jsonl(dataset / "legacy.jsonl", rows)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     out = tmp_path / "out"
     assert _run(tmp_path, "--legacy-dataset", legacy_file, "--frozen-eval", frozen, "--out", out) == 0
     out_rows = _read_jsonl(out / "train.jsonl")
@@ -1665,15 +1704,16 @@ def test_strict_eval_filter_removes_all_dimensions_before_mix(tmp_path):
     assert isolation["eval_sets"] == []
     assert isolation["error"]
 
-    # 9) Explicit empty frozen eval manifest is configured and passes.
-    empty_manifest = _empty_frozen(tmp_path, "empty_manifest.json")
+    # 9) An explicit empty manifest supplies no isolation evidence.
+    empty_manifest = tmp_path / "empty_manifest.json"
+    empty_manifest.write_text("[]", encoding="utf-8")
     out = tmp_path / "out_empty_eval"
-    assert _run(tmp_path, "--legacy-dataset", fresh_file, "--frozen-eval", empty_manifest, "--out", out) == 0
+    assert _run(tmp_path, "--legacy-dataset", fresh_file, "--frozen-eval", empty_manifest, "--out", out) == 2
     isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
-    assert isolation["ok"] is True
+    assert isolation["ok"] is False
     assert len(isolation["eval_sets"]) == 1
     assert isolation["eval_sets"][0]["rows"] == 0
-    assert isolation["eval_sets"][0]["ok"] is True
+    assert isolation["eval_sets"][0]["ok"] is False
     assert len(_read_jsonl(out / "train.jsonl")) == 1
 
 
@@ -1893,7 +1933,7 @@ def test_filtered_middle_step_breaks_chunk_chain(tmp_path):
 
 def test_upsample_cap_prevents_runaway_reuse(tmp_path):
     source = _mixture_dataset(tmp_path)
-    frozen = _empty_frozen(tmp_path)
+    frozen = _unrelated_frozen(tmp_path)
     common = [
         "--legacy-dataset",
         source,

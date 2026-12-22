@@ -81,7 +81,9 @@ from openskydive.protocol.actions_v3 import (  # noqa: E402
     validate_v3_action,
 )
 from openskydive.protocol.errors import ProtocolError  # noqa: E402
-from training.v2_labels import OUTCOME_KEYS, SOURCE_KEYS, usable_confidence_score  # noqa: E402
+from training.v2_labels import OUTCOME_KEYS, SOURCE_KEYS, has_review_blocker, usable_confidence_score  # noqa: E402
+from training.video_pipeline.config import PipelineConfig  # noqa: E402
+from training.video_pipeline.temporal import can_chain as can_chain_video  # noqa: E402
 from training.check_eval_isolation import (  # noqa: E402
     audit_isolation,
     base_task_id,
@@ -90,6 +92,8 @@ from training.check_eval_isolation import (  # noqa: E402
     normalize_task_text,
     resolve_image_path,
     resolve_row_images,
+    row_dependency_ids,
+    row_image_refs,
 )
 
 PROTOCOL_ID = "openskydive.model_output.v2"
@@ -1286,6 +1290,15 @@ def _build_canonical_row(
     row["target_structured"] = structured
     source_meta = record.get("meta") if isinstance(record.get("meta"), Mapping) else {}
     meta: dict[str, Any] = copy.deepcopy(dict(source_meta))
+    if meta.get("obs_images") is not None:
+        refs = meta["obs_images"]
+        if not isinstance(refs, list) or not all(isinstance(ref, str) and ref for ref in refs):
+            raise DropRow("invalid_chunk_observations")
+        meta["obs_images"] = [
+            _resolve_existing_image(
+                ref, roots=roots, source_file=source_file, inspector=inspector, what="image"
+            )[0] for ref in refs
+        ]
     if proxy_score is not None:
         meta["proxy_confidence"] = proxy_score
         meta.pop("confidence", None)
@@ -1461,6 +1474,24 @@ def _convert_osworld_raw(
     )
 
 
+def _review_exclusions(rows: Sequence[Mapping[str, Any]]) -> set[int]:
+    """Apply explicit review decisions before canonicalization loses raw fields."""
+    excluded = {i for i, row in enumerate(rows) if has_review_blocker(row)}
+    if not excluded:
+        return excluded
+    blocked_ids: set[str] = set()
+    blocked_frames: set[str] = set()
+    for i in excluded:
+        row = rows[i]
+        blocked_ids.update(str(row[k]) for k in ("id", "source_id") if row.get(k))
+        if row.get("target_kind", "single") == "single" and row.get("image"):
+            blocked_frames.add(str(row["image"]))
+    for i, row in enumerate(rows):
+        if blocked_ids.intersection(row_dependency_ids(row)) or blocked_frames.intersection(row_image_refs(row)):
+            excluded.add(i)
+    return excluded
+
+
 def convert_record(
     record: Mapping[str, Any],
     *,
@@ -1477,6 +1508,8 @@ def convert_record(
     """Clean/convert one source record into a canonical output row or raise DropRow."""
     if not isinstance(record, Mapping):
         raise DropRow("invalid_record")
+    if has_review_blocker(record):
+        raise DropRow("review_not_approved")
     if _looks_like_osworld_raw(record):
         override = _effective_domain_override(
             source_ctx.spec_domain, source_overrides, source_label, source_path, record
@@ -1883,6 +1916,12 @@ def _can_chain(
     if not run:
         return False
     prev = run[-1]
+    prev_meta, cur_meta = prev.get("meta") or {}, cur.get("meta") or {}
+    if any(m.get("source_type") == "video_dataset" or m.get("source_video") for m in (prev_meta, cur_meta)):
+        if prev_meta.get("source_video") != cur_meta.get("source_video"):
+            return False
+        if not can_chain_video(PipelineConfig, prev, cur):
+            return False
     prev_sha = _row_image_sha(prev, inspector)
     cur_sha = _row_image_sha(cur, inspector)
     if not prev_sha or not cur_sha or prev_sha == cur_sha:
@@ -1942,6 +1981,8 @@ def generate_mtp_chunks(
         if row.get("target_kind") != "single":
             continue
         meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+        if meta.get("chunk_policy_applied"):
+            continue
         key = (
             meta.get("source_label"),
             row.get("task_id"),
@@ -2865,7 +2906,9 @@ def collect_eval_sets(options: MixOptions, legacy_roots: Sequence[Path]) -> list
                 load_error=err,
             )
         )
-    return eval_sets
+    # A default video export may have a zero-row sidecar. It supplies no
+    # isolation evidence. Explicit frozen inputs must always be populated.
+    return [item for item in eval_sets if item.raw_rows or item.load_error or item.kind == "frozen_eval"]
 
 
 def build_eval_filter_index(eval_sets: Sequence[EvalSet]) -> EvalIndex:
@@ -2921,6 +2964,7 @@ def _row_id_variants(row: Mapping[str, Any]) -> set[str]:
         meta.get("original_id"),
         row.get("task_id"),
         row.get("id"),
+        *row_dependency_ids(row),
     ]
     variants: set[str] = set()
     for value in values:
@@ -2954,6 +2998,8 @@ def match_eval_filter(
     meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
     image_sha = _row_image_sha(row, inspector)
     if image_sha and image_sha in eval_index.images:
+        reasons.append("image")
+    elif any(_row_image_sha({"image": ref}, inspector) in eval_index.images for ref in meta.get("obs_images") or []):
         reasons.append("image")
     prev_sha = meta.get("prev_image_sha256")
     if not prev_sha and row.get("prev_image"):
@@ -3032,6 +3078,10 @@ def build_isolation_report(
         }
         if eval_set.load_error is not None:
             base_entry["error"] = eval_set.load_error
+            per_set.append(base_entry)
+            continue
+        if not eval_set.raw_rows:
+            base_entry["error"] = "empty evaluation dataset"
             per_set.append(base_entry)
             continue
         eval_view = [_audit_identity_view(row) for row in eval_set.raw_rows]
@@ -3236,6 +3286,7 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
         for split_name, file_path in files:
             stats["files"].append(str(file_path))
             rows = load_json_records(file_path)
+            excluded = _review_exclusions(rows)
             for row_index, record in enumerate(rows):
                 stats["raw"] += 1
                 split = "eval" if split_name == "eval" or record.get("split") == "eval" else "train"
@@ -3250,6 +3301,8 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                     row_index=row_index,
                 )
                 try:
+                    if row_index in excluded:
+                        raise DropRow("review_not_approved")
                     row = convert_record(
                         record,
                         source_ctx=ctx,
@@ -3294,6 +3347,7 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
             for split_name, file_path in files:
                 stats["files"].append(str(file_path))
                 rows = load_json_records(file_path)
+                excluded = _review_exclusions(rows)
                 for row_index, record in enumerate(rows):
                     stats["raw"] += 1
                     split = "eval" if split_name == "eval" or record.get("split") == "eval" else "train"
@@ -3309,6 +3363,8 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                         row_index=row_index,
                     )
                     try:
+                        if row_index in excluded:
+                            raise DropRow("review_not_approved")
                         row = convert_record(
                             record,
                             source_ctx=ctx,
@@ -3340,6 +3396,7 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
             }
             roots = legacy_roots
             rows = load_json_records(legacy_path)
+            excluded = _review_exclusions(rows)
             for row_index, record in enumerate(rows):
                 stats["raw"] += 1
                 split = "eval" if record.get("split") == "eval" else "train"
@@ -3355,6 +3412,8 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                     row_index=row_index,
                 )
                 try:
+                    if row_index in excluded:
+                        raise DropRow("review_not_approved")
                     row = convert_record(
                         record,
                         source_ctx=ctx,

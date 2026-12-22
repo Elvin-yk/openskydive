@@ -22,6 +22,7 @@ checkpoints are auto-detected when ``--model`` points at a real model.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import copy
 import importlib.util
 import inspect
@@ -98,7 +99,7 @@ from training.mtp_stages import (  # noqa: E402
     staged_mtp_schedule,
 )
 from training.omni_lora import lora_targets  # noqa: E402
-from training.v2_labels import OUTCOME_KEYS, usable_confidence_score  # noqa: E402
+from training.v2_labels import OUTCOME_KEYS, has_review_blocker, usable_confidence_score  # noqa: E402
 
 MOCK_MODEL_NAME = "mock-tiny"
 MOCK_BASE_VOCAB_SIZE = 256
@@ -3432,22 +3433,45 @@ class StepLogger:
 # Base model construction and data loading
 
 
-def _load_records(data_path: str | Path, max_records: int = 0) -> tuple[list[dict[str, Any]], Path, Path]:
+def _load_records(
+    data_path: str | Path, max_records: int = 0, *, release_manifest: str | Path | None = None,
+) -> tuple[list[dict[str, Any]], Path, Path]:
     path = Path(data_path)
     jsonl = path / "train.jsonl" if path.is_dir() else path
     if not jsonl.is_file():
         raise FileNotFoundError(f"training data not found: {jsonl}")
+    root = jsonl.parent
+    expected_sha = None
+    if release_manifest is not None:
+        from training.verify_v2_release import verify_release_manifest
+
+        check = verify_release_manifest(release_manifest, training_path=jsonl)
+        if not check["ok"]:
+            codes = ", ".join(b["code"] for b in check["blockers"])
+            raise ValueError(f"release verification failed for {release_manifest}: {codes}")
+        root = Path(check["package_dir"])
+        expected_sha = check["train_sha256"]
     records: list[dict[str, Any]] = []
     limit = int(max_records) if max_records and max_records > 0 else 0
-    with jsonl.open("r", encoding="utf-8") as fh:
-        for line in fh:
+    digest = hashlib.sha256()
+    with jsonl.open("rb") as fh:
+        for index, line in enumerate(fh, 1):
+            if expected_sha:
+                digest.update(line)
+            if limit and len(records) >= limit:
+                if expected_sha:
+                    continue
+                break
             if line.strip():
-                records.append(json.loads(line))
-                if limit and len(records) >= limit:
-                    break
+                row = json.loads(line)
+                if not isinstance(row, dict) or has_review_blocker(row):
+                    raise ValueError(f"invalid or unapproved training row at {jsonl}:{index}")
+                records.append(row)
+    if expected_sha and digest.hexdigest() != expected_sha:
+        raise ValueError("training data changed during release verification")
     if not records:
         raise ValueError(f"no training records found in {jsonl}")
-    return records, jsonl, jsonl.parent
+    return records, jsonl, root
 
 
 def _build_base_for_training(
@@ -4558,6 +4582,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--data", default="", help="JSONL file or directory containing train.jsonl")
+    parser.add_argument("--release-manifest", help="Verified release manifest, defaults to release_manifest.json beside training data for real models")
     parser.add_argument("--model", default=MOCK_MODEL_NAME, help="Model path/HF id or mock-tiny")
     parser.add_argument("--output", default="", help="Output directory")
     parser.add_argument(
@@ -4677,8 +4702,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     dtype_name = resolve_dtype_name(args.dtype, device)
 
     try:
-        records, data_path, data_root = _load_records(args.data, int(args.max_records))
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        manifest = args.release_manifest
+        if args.model != MOCK_MODEL_NAME and not manifest:
+            data = Path(args.data)
+            manifest = (data if data.is_dir() else data.parent) / "release_manifest.json"
+        records, data_path, data_root = _load_records(args.data, int(args.max_records), release_manifest=manifest)
+    except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

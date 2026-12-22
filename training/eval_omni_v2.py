@@ -76,7 +76,10 @@ from openskydive.confidence import (  # noqa: E402
     decide_route,
 )
 from openskydive.protocol.actions_v3 import validate_v3_action  # noqa: E402
-from training.v2_labels import usable_confidence_score  # noqa: E402
+from training.v2_labels import has_review_blocker, usable_confidence_score  # noqa: E402
+from training.check_eval_isolation import (  # noqa: E402
+    base_task_id, normalize_task_text, row_dependency_ids, row_image_refs,
+)
 
 TOLERANCE_PX = 24.0
 CLICK_LIKE_TYPES = {"click", "double_click", "right_click", "middle_click"}
@@ -2320,13 +2323,17 @@ def _split_keys(
         if row.get(field) is not None and str(row[field]).strip()
     }
     meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+    identities = [row.get(k) for k in ("id", "source_id", "task_id")] + list(row_dependency_ids(row))
+    keys.update(("base_task_id", base_task_id(value)) for value in identities if value and base_task_id(value))
+    for field in ("task", "instruction", "prompt"):
+        text = normalize_task_text(row.get(field))
+        if text:
+            keys.add(("task_text", text))
     for field in ("image", "prev_image"):
         declared = row.get(f"{field}_sha256") or meta.get(f"{field}_sha256")
         if declared:
             keys.add(("frame", str(declared).lower()))
-        ref = row.get(field) or row.get(f"{field}_path")
-        if not isinstance(ref, (str, os.PathLike)) or not ref:
-            continue
+    for ref in row_image_refs(row):
         path = resolve_image_reference(ref, manifest_path=manifest, image_roots=roots)
         if path is not None:
             if path not in hashes:
@@ -2729,6 +2736,8 @@ def run_evaluation(
                 )
                 continue
             if fit_requested:
+                if has_review_blocker(row):
+                    raise CalibrationSplitError(f"{cal_file}[{index}] has a blocked review decision")
                 overlap = eval_keys & _split_keys(row, cal_file, image_roots, frame_hashes)
                 if overlap:
                     field, _ = min(overlap)

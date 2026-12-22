@@ -22,6 +22,20 @@ def test_normalize_and_base_id():
     assert base_task_id("x-s1-chunk2") == "x"
 
 
+def test_empty_eval_and_chunk_dependencies_are_blocking(tmp_path):
+    frames = [tmp_path / f"{i}.png" for i in range(3)]
+    for i, frame in enumerate(frames):
+        frame.write_bytes(bytes([i]))
+    train = [{"id": "new", "image": frames[0], "meta": {
+        "obs_images": [frames[0], frames[1]], "member_single_ids": ["held-s0002"]
+    }}]
+    assert not audit_isolation(train, [])["ok"]
+    held = [{"id": "other", "image": frames[1]}, {"id": "held-l0001", "image": frames[2]}]
+    report = audit_isolation(train, held)
+    assert not report["ok"]
+    assert report["overlap_counts"]["image"] == report["overlap_counts"]["base_task_id"] == 1
+
+
 def test_audit_isolation_detects_all_four_leak_dimensions(tmp_path: Path):
     (tmp_path / "a.png").write_bytes(b"same image bytes")
     (tmp_path / "b.png").write_bytes(b"different bytes")

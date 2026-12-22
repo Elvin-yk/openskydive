@@ -103,6 +103,7 @@ isolation and the manifest builder live in `corpus.py` and
 | tiny-component burst gate (`overlay_max_tiny_components`) | burned-in captions/subtitles create dozens of letter-sized components at once → skip interval |
 | minimum colour delta (`min_color_delta`) | rejects codec re-encoding / gradient-banding noise |
 | **per-frame canvas rectangle** (`detect_canvas_rect`) | modal dark UI-gray background → largest compact non-background component = current canvas; rejects tool-panel/dialog/caption changes when the canvas is zoomed/panned |
+| **stroke and canvas boundary** (quality audit) | quarantine paths predominantly outside the observed document or following a moving edge. Keep borderline endpoints for review. See the [V2 data and release checks](../../docs/OMNI_V2_TRAINING_PLAN.md#22-mtp-target-format-and-chunk-loss). |
 | **one primary action per observation frame** (`max_actions_per_frame=1`; dataset layer also dedupes per `obs_frame_index`) | guarantees no 1-to-many same-image single-step label conflicts |
 | connected-component area / bbox caps, top-K per interval | suppress specks and noise bursts |
 | skeleton → oriented simplified polyline (≤ `max_points`) | start→end direction: endpoint nearer next-interval paint growth is the end; else nearer previous stroke end; else deterministic lexicographic start (never set-iteration order) |

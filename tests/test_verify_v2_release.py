@@ -114,6 +114,57 @@ def test_mock_spec_rejected_in_formal_mode(tmp_path: Path):
     assert not manifest.exists()
 
 
+def test_training_uses_released_file_and_current_rules(tmp_path, monkeypatch):
+    from training import train_omni_v2 as trainer
+
+    spec = _make_pkg(tmp_path)
+    path = spec.parent / "train.jsonl"
+    manifest = v.write_release_manifest(v.verify_release(spec), spec.parent / "release_manifest.json")
+    records, _, root = trainer._load_records(path, 1, release_manifest=manifest)
+    assert len(records) == 1 and root == spec.parent
+    other = tmp_path / "copy.jsonl"
+    other.write_bytes(path.read_bytes())
+    with pytest.raises(ValueError, match="manifest_train_path_mismatch"):
+        trainer._load_records(other, release_manifest=manifest)
+    data = _load_json(manifest)
+    next(f for f in data["files"] if f["role"] == "train")["path"] = str(other)
+    edited = tmp_path / "substituted.json"
+    _save_json(edited, data)
+    assert "manifest_bindings_mismatch" in _codes(v.verify_release_manifest(edited))
+    monkeypatch.setattr(v, "verify_release", lambda *a, **kw: {"ok": False, "blockers": [{"code": "new_rule"}]})
+    with pytest.raises(ValueError, match="release_recheck_failed"):
+        trainer._load_records(path, release_manifest=manifest)
+
+
+def test_training_blocks_unreleased_real_input_before_model_load(tmp_path, capsys):
+    from training import train_omni_v2 as trainer
+
+    _save_jsonl(tmp_path / "train.jsonl", [{"id": "pending", "not_approved": True}])
+    with pytest.raises(ValueError, match="unapproved"):
+        trainer._load_records(tmp_path)
+    out = tmp_path / "output"
+    code = trainer.main(["--data", str(tmp_path), "--model", "unreleased", "--device", "cpu", "--output", str(out)])
+    assert code == 2 and not out.exists()
+    assert "manifest_missing" in capsys.readouterr().err
+
+
+def test_formal_gate_blocks_exclusions_empty_eval_and_inconsistent_tokens(tmp_path):
+    spec_path = _make_pkg(tmp_path)
+    spec = _load_json(spec_path)
+    entry = spec["frozen_evals"][0]
+    frozen = spec_path.parent / entry["path"]
+    frozen.write_text("[]" if frozen.suffix == ".json" else "", encoding="utf-8")
+    entry.update(sha256=v.file_sha256(frozen), rows=0)
+    _save_json(spec_path, spec)
+    rows = _load_jsonl(spec_path.parent / "train.jsonl")
+    rows[0]["formal_corpus"] = False
+    rows[1]["meta"]["obs_images"] = [rows[1]["image"], "missing-middle.png"]
+    rows[2]["action_tokens"] = ["<|act_key|>"]
+    _refresh_train_sha(spec_path, rows)
+    _assert_fails(v.verify_release(spec_path), "row_review_not_approved", "frozen_eval_empty",
+                  "missing_chunk_observation", "inconsistent_training_target")
+
+
 def test_formal_pass_writes_hashed_manifest_and_detects_post_audit_swap(tmp_path: Path):
     spec = _make_pkg(tmp_path, mock=False)
     pkg = spec.parent
@@ -361,6 +412,7 @@ def test_train_content_change_after_row_review_is_blocked(tmp_path: Path):
     report = v.verify_release(spec)
     _assert_fails(report, "row_review_row_hash_mismatch")
     assert "row_review_train_hash_mismatch" in _codes(report)
+    assert "inconsistent_training_target" in _codes(report)
 
 
 # ------------------------------------------------------------------ paths

@@ -30,7 +30,7 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
-from .clean import detect_canvas_rect
+from .clean import detect_canvas_rect, pad_canvas_rect
 from .config import PipelineConfig
 from .video_io import iter_rgb_frames, probe_video
 
@@ -388,6 +388,62 @@ def _single_compact(rec: dict[str, Any]) -> str:
     return compact
 
 
+def _canvas_path_issue(
+    rec: dict[str, Any], frames: dict[str, Any], size: tuple[int, int], details: dict[str, Any],
+) -> str | None:
+    """Compare path length, not vertex counts, with unpadded document edges."""
+    meta = rec.get("meta") or {}
+    action = (rec.get("target") or {}).get("action") or {}
+    if action.get("type") != "ink" or meta.get("action_source") == "input_log":
+        return None
+    obs, act, after = [(frames.get(k) or {}).get("document") for k in ("i_obs", "i_act", "i_next")]
+    if obs is None or act is None:
+        return None
+    # Prefer the original polyline. Older datasets retain only norm1000.
+    points = (meta.get("pixel") or {}).get("points")
+    w, h = size
+    if not points:
+        if rec.get("coord_space", "norm1000") != "norm1000":
+            return None
+        points = action.get("points")
+        if not points:
+            return None
+        points = np.asarray(points, dtype=float) * [(w - 1) / 1000, (h - 1) / 1000]
+    path = np.asarray(points, dtype=float)
+    if len(path) < 2:
+        return None
+    # One detector cell covers rounding and downsampling at the source scale.
+    cell = max(1.0, w / 320)
+    lengths = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
+    if lengths[-1] < cell:
+        return None
+    samples = np.linspace(0, lengths[-1], max(2, int(np.ceil(lengths[-1] * 2 / cell))))
+    xy = np.column_stack([np.interp(samples, lengths, axis) for axis in path.T])
+    boxes = np.asarray([box for box in (obs, act, after) if box is not None]) * [w, h, w, h]
+    # A stray endpoint is not enough. Require most of the path to be
+    # outside even the union of the plausible document positions.
+    lo, hi = boxes[:, :2].min(axis=0), boxes[:, 2:].max(axis=0)
+    outside = ((xy < lo - cell) | (xy >= hi + cell)).any(axis=1)
+    details["canvas"] = {
+        "boxes_px": np.rint(boxes).astype(int).tolist(),
+        "outside_length_fraction": round(float(outside.mean()), 3),
+    }
+    if after is not None and outside.mean() > 0.5:
+        return "stroke_outside_canvas"
+    # A narrow moving edge barely changes whole-document IoU. Check if
+    # the path follows that same edge during the observation-to-action pair.
+    for edge, name in enumerate(("left", "top", "right", "bottom")):
+        a, b = boxes[:2, edge]
+        if abs(b - a) < 2 * cell:
+            continue
+        axis = edge % 2
+        near = (xy[:, axis] >= min(a, b) - 2 * cell) & (xy[:, axis] <= max(a, b) + 2 * cell)
+        if near.mean() > 0.5 and np.ptp(xy[near, 1 - axis]) >= 4 * cell:
+            details["canvas"]["moving_edge"] = name
+            return "stroke_tracks_moving_canvas_border"
+    return None
+
+
 def audit_dataset_quality(
     dataset_dir: Path,
     cfg: PipelineConfig,
@@ -433,11 +489,13 @@ def audit_dataset_quality(
     last_needed = max(needed) if needed else -1
     for idx, _ts, rgb in iter_rgb_frames(video, fps, width, height, max_frames=cfg.max_frames):
         if idx in needed:
-            rect = detect_canvas_rect(rgb, work_width=320)
+            document = detect_canvas_rect(rgb, work_width=320, margin=0.0)
+            rect = pad_canvas_rect(document) if document is not None else None
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
             overlays = detect_overlays(rgb, rect)
             feats[idx] = {
                 "rect": rect,
+                "document": document if cfg.per_frame_canvas_filter else None,
                 "overlays": overlays,
                 "gray": cv2.resize(gray, (240, max(2, int(round(240 * height / float(width))))),
                                    interpolation=cv2.INTER_AREA),
@@ -508,6 +566,9 @@ def audit_dataset_quality(
             reasons.append("canvas_view_change")
         if ui_any:
             reasons.append("ui_panel_or_toolbar_change")
+        issue = _canvas_path_issue(rec, frames, (probe["width"], probe["height"]), det)
+        if issue:
+            reasons.append(issue)
         # 3) eraser heuristic is ambiguous for video-only sources
         if cfg.drop_ambiguous_eraser and meta.get("tool") == "eraser":
             reasons.append("ambiguous_eraser_tool_video_heuristic")
@@ -564,6 +625,7 @@ def _chunk_member_ids(
     task_id = str(rec.get("task_id") or "")
     if meta.get("source_single_id"):
         return [str(meta["source_single_id"])]
+    declared = meta.get("source_single_ids", meta.get("member_single_ids"))
     lines = meta.get("compacts")
     if not isinstance(lines, list):
         target = rec.get("target") or {}
@@ -579,6 +641,10 @@ def _chunk_member_ids(
         cands = by_task_compact.get((task_id, str(line)), [])
         img = images[i] if i < len(images) else None
         matches = [c for c in cands if not img or c.get("image") == img]
+        if declared is not None:
+            if not isinstance(declared, list) or len(declared) != len(lines):
+                return []
+            matches = [c for c in matches if c["id"] == declared[i]]
         if len(matches) != 1:
             return []
         members.append(str(matches[0]["id"]))
@@ -613,28 +679,43 @@ def prune_records(
         else:
             members_by_record[rid] = [rid]
 
+    invalid_history: set[str] = set()
+
     def history_ids(rec: dict[str, Any]) -> list[str]:
         task_id = str(rec.get("task_id"))
         hist = rec.get("history") or []
-        if not isinstance(hist, list) or not hist:
+        declared = (rec.get("meta") or {}).get("history_ids")
+        if not isinstance(hist, list) or (
+            declared is not None and (not isinstance(declared, list) or len(declared) != len(hist))
+        ):
+            invalid_history.add(str(rec["id"]))
             return []
         rec_ts = _record_timestamp(rec)
         start_step = int(rec.get("step") or 0)
         out: list[str] = []
-        for item in hist:
-            cands = by_task_compact.get((task_id, str(item)), [])
-            for c in cands:
-                if c is rec:
+        # Walk backwards so repeated commands bind to distinct, nearest
+        # earlier occurrences in legacy exports without history ids.
+        for i in reversed(range(len(hist))):
+            cands = by_task_compact.get((task_id, str(hist[i])), [])
+            for c in reversed(cands):
+                if declared is not None and declared[i] != c["id"]:
                     continue
-                if int(c.get("step") or 0) < start_step and _record_timestamp(c) <= rec_ts + 1e-6:
+                step, ts = int(c.get("step") or 0), _record_timestamp(c)
+                if (step < start_step and ts <= rec_ts + 1e-6) or (not start_step and ts < rec_ts):
                     out.append(str(c["id"]))
-                elif _record_timestamp(c) < rec_ts:
-                    out.append(str(c["id"]))
-        return list(dict.fromkeys(out))
+                    start_step, rec_ts = step, ts
+                    break
+            else:
+                if declared is not None:
+                    invalid_history.add(str(rec["id"]))
+        return out[::-1]
 
     history_by_record = {str(r["id"]): history_ids(r) for r in rows}
     rejections: dict[str, list[str]] = {}
     layers: dict[str, str] = {}
+    for rid in invalid_history:
+        rejections[rid] = ["invalid_history_ids"]
+        layers[rid] = "structural"
     for sid, rs in flags.items():
         if sid in single_by_id:
             rejections[sid] = list(rs)
@@ -643,7 +724,7 @@ def prune_records(
         if sid in single_by_id:
             rejections.setdefault(sid, []).extend(rs)
             layers.setdefault(sid, "flagged_single")
-    initial_flagged = set(rejections)
+    initial_flagged = set(rejections).intersection(single_by_id)
     suspect_obs_images: set[str] = set()
     for sid in initial_flagged:
         flagged = single_by_id[sid]
@@ -798,6 +879,14 @@ def write_pruned_dataset(
         (out_dir / f"{split}.jsonl").write_text(
             "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
         )
+    meta_file = src_dir / "meta.json"
+    if meta_file.is_file():
+        from .dataset import update_dataset_counts
+
+        meta = _load_json(meta_file)
+        if meta.get("pipeline") == "openskydive.video_pipeline":
+            update_dataset_counts(meta, rows_kept)
+            (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     (out_dir / "quality" / "removals.jsonl").write_text(
         "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in removals), encoding="utf-8"
     )

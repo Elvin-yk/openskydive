@@ -217,6 +217,12 @@ prompts request the three phases of one pen stroke or three successive actions.
 The evaluator reports first-action and whole-response matches separately.
 See the [training plan](OMNI_V2_TRAINING_PLAN.md) for calibration data splits.
 
+Under [D093](DECISIONS.md#d093--2026-12-22--carry-video-review-and-isolation-checks-through-v2-training),
+video quality review checks canvas boundaries before mixing. Retain review
+and sequence provenance, isolate all referenced observations, and recheck
+the release manifest against the actual V2 training input before loading
+model weights. Local mock-tiny smoke tests can use unbundled fixtures.
+
 [D076](DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) defines how to label individual desktop actions for Windows. Pair each instruction and pre-action observation with the demonstrated action. For first-party models, construct the required three-action prediction windows from consecutive steps in the same trajectory, respecting the [model output protocol](protocols/model-output-v1.md). A short or terminal sequence can end early. The controller checks each proposal against the current observation, task revision and permissions, then observes again after input.
 
 | Model action | Required meaning |

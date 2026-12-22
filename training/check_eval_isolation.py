@@ -43,7 +43,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-_SUFFIX_RE = re.compile(r"(?:-chunk\d+|-s\d+)+$", re.I)
+_SUFFIX_RE = re.compile(r"(?:-chunk\d+|-s\d+|-[cl]\d{4,})+$", re.I)
 _IMAGE_REF_KEYS = ("image", "image_path", "prev_image", "prev_image_path")
 _IMAGE_ENTRY_KEYS = ("path", "image", "image_path", "file")
 _ANCESTOR_LEVELS = 3
@@ -59,7 +59,7 @@ def normalize_task_text(value: Any) -> str:
 
 
 def base_task_id(value: Any) -> str:
-    """Strip trailing ``-sN`` and ``-chunkN`` suffixes from a record id/task id."""
+    """Strip single, sequence and low-level ink suffixes from a task id."""
     return _SUFFIX_RE.sub("", str(value or "").strip())
 
 
@@ -100,11 +100,26 @@ def _image_refs_from_value(value: Any) -> list[str]:
     return []
 
 
+def row_dependency_ids(row: Mapping[str, Any]) -> set[str]:
+    """Original actions referenced by a chunk or its input history."""
+    meta = row.get("meta")
+    if not isinstance(meta, Mapping):
+        return set()
+    ids = {str(meta["source_single_id"])} if meta.get("source_single_id") else set()
+    for key in ("source_single_ids", "member_single_ids", "history_ids"):
+        if isinstance(meta.get(key), list):
+            ids.update(str(value) for value in meta[key] if value)
+    return ids
+
+
 def row_image_refs(row: Mapping[str, Any]) -> list[str]:
     """Return all unique image references in a row, preserving field order."""
     refs: list[str] = []
     for key in (*_IMAGE_REF_KEYS, "images"):
         refs.extend(_image_refs_from_value(row.get(key)))
+    meta = row.get("meta")
+    if isinstance(meta, Mapping):
+        refs.extend(_image_refs_from_value(meta.get("obs_images")))
     deduped: list[str] = []
     seen: set[str] = set()
     for ref in refs:
@@ -265,6 +280,9 @@ def _iter_row_features(
             task_id = str(row.get("task_id"))
             if task_id:
                 base_ids.add(base_task_id(task_id))
+        base_ids.update(base_task_id(value) for value in row_dependency_ids(row))
+        if row.get("source_id"):
+            base_ids.add(base_task_id(row["source_id"]))
         text = _row_task_text(row)
 
         raw_refs = row_image_refs(row)
@@ -390,7 +408,7 @@ def audit_isolation(
 ) -> dict[str, Any]:
     """Return overlap counts and offending ids; ``ok`` requires zero leaks.
 
-    ``ok`` is False whenever any train or eval image is missing/unreadable,
+    ``ok`` is False when eval is empty, any train or eval image is missing/unreadable,
     any row has no image reference, or any blocking overlap exists.  Task-text
     overlaps are blocking unless ``ignore_task_text=True``; they are still
     counted and reported in ``overlap_counts`` / ``overlap_ids``.
@@ -470,7 +488,8 @@ def audit_isolation(
 
     return {
         "ok": (
-            not train_missing_unique
+            bool(eval_list)
+            and not train_missing_unique
             and not eval_missing
             and not has_blocking_overlap
         ),
