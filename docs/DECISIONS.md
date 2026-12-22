@@ -1521,6 +1521,14 @@ and the matching dataset together.
 - Retain the diagnostic interval and use pytest's exit-on-timeout option in CI. Print case names as they start and include the slowest completed cases. Install a suitable pytest only in CI. Fail the affected job, preserving the remaining matrix jobs and the original failure. Avoid a blind retry or a larger job budget.
 - This is a test harness watchdog. It sets no desktop performance target and does not apply to sustained inference trials or change local pytest defaults. Remove the extra pytest options and CI minimum to restore diagnostic-only behavior.
 
+## D122 — 2026-12-23 — Verify package replacement using revisions at the same version
+
+**Accepted for distribution tests.** Development continues at the existing package version. A version printout cannot tell whether an in-place installation loaded the new code, retained a newer module on rollback or imported from the checkout.
+
+- Compare the committed Python sources with the pinned v0.1.0 source revision in a disposable environment. Build local wheels, install the baseline, replace it, restore the baseline and uninstall. Check installed payload bytes, CLI, public settings, protected defaults and the original synthetic user profile after each transition. Run the same sequence on Windows, Linux and macOS. Never use a personal profile, grant OS permissions or launch a real desktop.
+- This tests same-version replacement and removal. It does not validate a later version's database migrations, code signing or OS permission prompts. Continue checking the Windows portable client separately. No user package, tag, default, deployment or publishing permission changes.
+- If the reference must change, pin a reviewed commit and document the new comparison. To roll back the test, remove its CI steps without changing the package or publishing jobs.
+
 ## Decision template
 
 ```text

@@ -179,14 +179,14 @@ def smoke_environment(work: Path) -> dict[str, str]:
     return env
 
 
-def smoke_cli(work: Path, command: list[str | Path], version: str) -> None:
+def smoke_cli(work: Path, command: list[str | Path], version: str, *,
+              task: str = "Write a note: release smoke test") -> None:
     env = smoke_environment(work)
     output = subprocess.check_output([*command, "--version"], cwd=work, env=env, text=True)
     if output.strip() != f"openskydive {version}":
         raise ValueError(f"Unexpected installed version: {output!r}")
     run(*command, "doctor", "--demo", cwd=work, env=env, timeout=60)
-    run(*command, "run", "Write a note: release smoke test", "--demo", "--yes",
-        cwd=work, env=env, timeout=60)
+    run(*command, "run", task, "--demo", "--yes", cwd=work, env=env, timeout=60)
 
 
 def smoke_distribution(work: Path, archive: Path, version: str) -> None:

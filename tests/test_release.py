@@ -15,7 +15,7 @@ import zipfile
 import pytest
 import yaml
 
-from scripts import release
+from scripts import check_install, release
 
 
 def write_versions(root, python, desktop):
@@ -111,6 +111,41 @@ def test_ci_identifies_the_stalled_case_and_exits_after_a_traceback(name):
     [suite] = [line for line in commands.splitlines() if "-m pytest " in line]
     assert "pytest>=9.2" in commands and "-vv" in suite
     assert "faulthandler_timeout=90" in suite and "faulthandler_exit_on_timeout=true" in suite
+
+
+def test_cross_platform_install_check_uses_a_pinned_baseline_without_staging_packages():
+    job = workflow("ci")["jobs"]["test"]
+    [baseline] = [s for s in job["steps"] if s.get("with", {}).get("path") == ".openskydive/install-baseline"]
+    [probe] = [s for s in job["steps"] if "scripts/check_install.py" in s.get("run", "")]
+    assert baseline["with"]["ref"] == check_install.BASELINE
+    assert baseline["with"]["persist-credentials"] == "false"
+    assert baseline["if"] == probe["if"] == "matrix.python == '3.12'"
+    assert job["steps"].index(baseline) < job["steps"].index(probe)
+    assert "--baseline-repo " + baseline["with"]["path"] in probe["run"]
+    assert "permissions" not in job and all("upload-artifact" not in s.get("uses", "") for s in job["steps"])
+
+
+@pytest.mark.parametrize("defect", ["missing", "changed", "stale"])
+def test_wheel_rollback_requires_exact_payload_even_at_the_same_version(tmp_path, defect):
+    archive = tmp_path / "fixture.whl"
+    package = tmp_path / "openskydive"
+    package.mkdir()
+    with zipfile.ZipFile(archive, "w") as wheel:
+        wheel.writestr("openskydive/__init__.py", b"stable")
+        wheel.writestr("openskydive/web/index.html", b"page")
+    (package / "__init__.py").write_bytes(b"stable")
+    (package / "web").mkdir()
+    page = package / "web/index.html"
+    page.write_bytes(b"page")
+    check_install.check_payload(archive, package)
+    if defect == "missing":
+        page.unlink()
+    elif defect == "changed":
+        page.write_bytes(b"different")
+    else:
+        (package / "later.py").write_bytes(b"newer revision")
+    with pytest.raises(ValueError, match="differs"):
+        check_install.check_payload(archive, package)
 
 
 def test_only_the_tag_job_can_publish():

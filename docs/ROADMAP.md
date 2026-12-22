@@ -67,6 +67,11 @@ hold a model open, reject simultaneous launches, restore failed reservations
 and check the independent speech pool. These are loopback E0 tests.
 Measure deployment-specific concurrency before enabling server limits.
 
+M8 includes a [wheel lifecycle check](RELEASE.md#test-installation-without-publishing)
+on all three CI platforms. It uses commits at the same version, an
+isolated environment and a saved read-only fixture. Windows portable
+package checks remain separate. No release is needed for either check.
+
 The [private Win32 desktop test](EVALUATION.md#windows-control-check) runs
 in Windows CI. Native control checks include independent Win32 readback,
 revocation, stale and hidden targets, plus UTF-16 range replacement.

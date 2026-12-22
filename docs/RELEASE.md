@@ -14,6 +14,30 @@ Download the archive for your platform and **SHA256SUMS** from the same release.
 
 The ZIP includes Electron, the compiled HUD, overlay and settings windows, an isolated Python runtime and the core wheel dependencies. Local model inference, browser automation and local speech recognition require additional dependencies. For an existing configured environment, set `OPENSKYDIVE_PYTHON` to its Python executable with a matching OpenSkydive version. No credentials, training data or model weights belong in these files.
 
+## Test installation without publishing
+
+Run `python scripts/check_install.py` in a clone containing commit
+`522bb2af998b8b4f79ad8883d92f8b3f8d4d28e8` (v0.1.0). If history is
+shallow, pass `--baseline-repo PATH` for a checkout containing that object.
+Use a trusted checkout. The script runs the build backend for each revision.
+It uses `HEAD` for the candidate, including only committed package sources.
+Wheel building can download dependencies. The three installation steps
+use local wheels in the same temporary environment outside the checkout.
+
+The [install check](../scripts/check_install.py) compares actual package
+files after baseline installation, replacement and rollback. It exercises
+the installed CLI in Guide with a virtual Photos marker task supported
+by the reference build. This checks CLI flow only. The reference mock
+also marks Photos on a Notes request, so a clean exit cannot establish
+target accuracy. The installation check also verifies
+masked configuration, takeover and recording preferences, retained profile
+bytes and removal of the package, metadata and launcher on uninstall.
+The test needs no version change, tag, desktop capture or release workflow.
+CI runs it on Python 3.12 on all three systems under
+[D122](DECISIONS.md#d122--2026-12-23--verify-package-replacement-using-revisions-at-the-same-version).
+This does not test signing, shell integration, OS prompts or a future
+database migration. Keep an independent profile backup before any rollback.
+
 ## Rehearse before tagging
 
 1. Keep the version in [pyproject.toml](../pyproject.toml) and [the runtime](../openskydive/__init__.py) synchronized with [desktop/package.json](../desktop/package.json) and both root version entries in [desktop/package-lock.json](../desktop/package-lock.json). Use the following spellings.
