@@ -6,6 +6,7 @@ import os
 import pytest
 
 from benchmarks.windows_apps.browser import browser_fixture
+from openskydive.actions import Action
 from openskydive.backends.browser_forms import FormChecks, FormRequest
 
 headless = pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
@@ -95,5 +96,69 @@ def test_exclude_sensitive_hidden_disabled_or_conflicting_fields_and_lost_contex
             assert await checks.inspect(request)
             await surface._page.close()
             assert await checks.inspect(request) is None
+
+    asyncio.run(scenario())
+
+
+async def _point(surface, selector):
+    box = await surface._page.locator(selector).bounding_box()
+    return Action(type="click", x=int(box["x"] + box["width"] / 2), y=int(box["y"] + box["height"] / 2))
+
+
+@headless
+def test_checked_browser_click_then_one_exact_paste_and_no_repeated_dispatch():
+    async def scenario():
+        async with browser_fixture(form_checks=True) as surface:
+            controls = surface.form_checks
+            request = FormRequest("Display name", "Sky  Team")
+            target = (await controls.inspect(request)).target
+            click = await _point(surface, "#name")
+            paste = Action(type="type", text=request.desired)
+            assert not (await surface.execute(paste, form_target=target)).ok
+            assert (await surface.execute(click, form_target=target)).ok
+            assert await controls.result(target, click) == "focused"
+            for other in (Action(type="type", text="Sky Team"), Action(type="key", keys="enter"),
+                          Action(type="type", mode="keystrokes", text=request.desired),
+                          await _point(surface, "#weekly")):
+                assert not (await surface.execute(other, form_target=target)).ok
+            assert (await surface.execute(paste, form_target=target)).ok
+            assert await controls.result(target, paste) == "matched"
+            assert not (await surface.execute(paste, form_target=target)).ok
+            state = await surface.read()
+            assert state.text == request.desired and state.checked == ("weekly",) and not state.submitted
+            await surface._page.locator("#name").fill("Sky Team")
+            assert await controls.result(target, paste) == "mismatch"
+            await surface._page.locator("#alerts").focus()
+            assert await controls.result(target, paste) == "unknown"
+
+    asyncio.run(scenario())
+
+
+@headless
+@pytest.mark.parametrize("change", ["hover", "stop", "done", "none"])
+def test_checked_click_validates_again_after_motion_and_closes_held_input(change):
+    async def scenario():
+        async with browser_fixture(form_checks=True) as surface:
+            controls = surface.form_checks
+            request = FormRequest("Release alerts", True)
+            target = (await controls.inspect(request)).target
+            click = await _point(surface, "#alerts")
+            if change == "hover":
+                await surface._page.locator("#alerts").evaluate("""el => {
+                    el.addEventListener("mouseover", () => el.replaceWith(el.cloneNode(true)), {once:true});
+                }""")
+            if change == "done":
+                await surface._page.locator("#alerts").check()
+            before = await surface.read()
+            initial = surface._cursor
+            result = await surface.execute(click, form_target=target,
+                                           dispatch_guard=lambda: change != "stop" or surface._cursor == initial)
+            assert surface.held_inputs() == ((), False)
+            if change == "none":
+                assert result.ok and await controls.result(target, click) == "matched"
+                assert not (await surface.execute(click, form_target=target)).ok
+                assert "alerts" in (await surface.read()).checked
+            else:
+                assert not result.ok and result.cancelled and await surface.read() == before
 
     asyncio.run(scenario())

@@ -6,6 +6,8 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ..actions import Action
+
 if TYPE_CHECKING:
     from .browser import BrowserRuntime
 
@@ -34,6 +36,15 @@ class FormSample:
     focused: bool
     empty: bool
     matched: bool
+
+    def permits(self, action: Action) -> bool:
+        """An additional restriction on a proposed click or one exact paste."""
+        if self.target.request.checkbox:
+            return action.single_left_click and not self.matched
+        return self.empty and (action.single_left_click or (
+            action.type == "type" and self.focused and action.text == self.target.request.desired
+            and action.mode != "keystrokes" and not action.interval_ms
+        ))
 
 
 # Run in a separate JS world so page scripts do not supply our DOM methods
@@ -89,6 +100,28 @@ class FormChecks:
     def __init__(self, runtime: BrowserRuntime):
         self.runtime = runtime
         self._world: tuple[int, int] | None = None
+
+    async def ready(self, target: FormTarget, action: Action) -> bool:
+        point = self.runtime._point(action.x, action.y) if action.single_left_click else None
+        sample = await self.inspect(target.request, target=target, point=point)
+        return bool(sample and sample.permits(action))
+
+    async def result(self, target: FormTarget, action: Action) -> str:
+        """Require two consistent checks. A focus click alone cannot verify the requested text."""
+        entry = action.type == "type"
+        first = await self.inspect(target.request, target=target, after=entry)
+        if first is None:
+            return "unknown"
+        await asyncio.sleep(.08)
+        last = await self.inspect(target.request, target=target, after=entry)
+        if last != first:
+            return "unknown"
+        if not target.request.checkbox:
+            if not first.focused:
+                return "unknown"
+            if not entry:
+                return "focused" if first.empty else "mismatch"
+        return "matched" if first.matched else "mismatch"
 
     async def inspect(self, request: FormRequest, *, target: FormTarget | None = None,
                       point: tuple[int, int] | None = None, after: bool = False) -> FormSample | None:

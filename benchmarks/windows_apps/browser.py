@@ -1,4 +1,4 @@
-"""An isolated preferences page. Only the verifier reads the DOM."""
+"""An isolated preferences page. Keep the complete terminal-state reader separate."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ class Form(BrowserRuntime):
 
 
 @asynccontextmanager
-async def browser_fixture(panel: Panel | None = None):
+async def browser_fixture(panel: Panel | None = None, *, form_checks: bool = False):
     markup = render_panel(panel) if panel else PAGE
 
     async def page(request):
@@ -93,7 +93,7 @@ async def browser_fixture(panel: Panel | None = None):
     app = web.Application()
     app.router.add_get("/", page)
     async with browser_origin(app) as origin:
-        runtime = Form(origin + "/")
+        runtime = Form(origin + "/", form_checks=form_checks)
         try:
             await runtime.start()
             yield runtime

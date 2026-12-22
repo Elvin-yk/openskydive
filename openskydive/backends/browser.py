@@ -1,4 +1,4 @@
-"""Pixel-only control of an isolated browser, shared by all model providers.
+"""Screenshot-based control of an isolated browser, shared by all model providers.
 
 This runtime observes a live JPEG stream and accepts normal desktop actions.
 No DOM, accessibility tree, cookies or page scripts are passed to the planner.
@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from .base import ActionResult, Runtime
+from .browser_forms import FormChecks, FormTarget
 from ..actions import Action
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 
@@ -132,8 +133,9 @@ class BrowserRuntime(Runtime):
         "hangup", "task_activate", "task_dismiss", "task_finish", "ask", "done", "noop",
     })
 
-    def __init__(self, url: str, size: tuple[int, int] = (1280, 800)) -> None:
+    def __init__(self, url: str, size: tuple[int, int] = (1280, 800), *, form_checks: bool = False) -> None:
         self._origin = origin(url)
+        self.form_checks = FormChecks(self) if form_checks is True else None
         self._cursor = (0, 0)
         self._held_mouse: list[str] = []
         self._held_keys: list[str] = []
@@ -428,8 +430,29 @@ class BrowserRuntime(Runtime):
             if not keep:
                 await self._release_holds(keys=pressed, buttons=[])
 
+    async def _checked_input(self, action: Action, target: FormTarget, check: Callable[[], None]) -> None:
+        async def validate():
+            check()
+            if (self._held_keys or self._held_mouse or not self.form_checks
+                    or not await self.form_checks.ready(target, action)):
+                raise _PageInterrupted("Form target changed. Check the page before trying again.")
+            check()
+
+        await validate()
+        if action.single_left_click:
+            await self._move_pointer(*self._point(action.x, action.y))
+            await validate()
+            # Do not issue another move after the post-hover check.
+            self._held_mouse.append("left")
+            try:
+                await self._page.mouse.down(button="left")
+            finally:
+                await self._release_holds(keys=[], buttons=["left"])
+        else:
+            await self._page.keyboard.insert_text(action.text)
+
     async def execute(self, action: Action, *, cursor_speed: int = 0, annotate_ttl_ms: int = 4000,
-                      dispatch_guard: Callable[[], bool] | None = None) -> ActionResult:
+                      dispatch_guard: Callable[[], bool] | None = None, form_target: FormTarget | None = None) -> ActionResult:
         self._check()
         page = self._page
         navigation = self._navigation_id
@@ -444,7 +467,11 @@ class BrowserRuntime(Runtime):
         async with self._input_lock:
             try:
                 check()
-                result = await self._dispatch(action, check)
+                if form_target is not None:
+                    await self._checked_input(action, form_target, check)
+                    result = None
+                else:
+                    result = await self._dispatch(action, check)
             except _PageInterrupted as exc:
                 return ActionResult(False, str(exc), cancelled=True)
         if result is not None:
