@@ -855,8 +855,15 @@ async function testProvider() {
     if (epoch !== probeEpoch) return;
     if (!data.ok) throw new Error(data.error || "Model list unavailable");
     $("model-list").replaceChildren(...data.models.map((id) => new Option(id, id)));
-    status.textContent = "Connected in " + data.latency_ms + " ms · " + data.models.length +
-      " models listed. Choose a model that accepts screenshots.";
+    const selected = $("set-model").value.trim();
+    const name = body.provider === "gemini" ? selected.replace(/^models\//, "") : selected;
+    const flags = data.advertised?.[name];
+    const detail = name && !data.models.includes(name) ? "Selected ID absent from this page."
+      : flags?.generation === false ? "No generateContent capability listed."
+      : flags?.vision === false ? "Image input is not listed."
+      : flags?.vision === true ? "Image input advertised." : "Image input unconfirmed.";
+    status.textContent = data.latency_ms + " ms · " + data.models.length +
+      " models listed. " + detail + " No image sent or generation tested.";
   } catch (err) {
     if (epoch === probeEpoch) status.textContent = err.message + " You can also enter a model ID manually.";
   } finally {

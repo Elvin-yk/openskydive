@@ -43,12 +43,21 @@ async function readRoute(file: File) {
   return { provider, model, base_url: address(base_url) };
 }
 
-function DestinationCard({ title, route }: { title: string; route: Destination }) {
+function DestinationCard({ title, route, saved }: { title: string; route: Destination; saved: ClientSettings }) {
+  const gateway = route.transport === "gateway";
+  const codex = !gateway && route.service === "codex";
+  const tier = !gateway && !codex && route.service !== "mock" && saved.tier_mode !== "L3" && saved.l2_base_url;
+  const monitor = saved.monitor === "auto" && (gateway ? saved.gateway_monitor_origin : tier && route.url);
   return <article>
     <h3>{title}</h3>
     <div>{route.architecture} · {route.transport === "gateway" ? "网关" : "直连"} · {route.service}</div>
     {route.url && <div>{route.url}</div>}
+    {codex && <div>Codex CLI → OpenAI</div>}
     {route.model && <div>{route.model}</div>}
+    {tier && <p>{saved.tier_mode === "L1" ? "截图只发至" : "截图也可能发至"} {tier}</p>}
+    {monitor && <p>文字复核 · {monitor}</p>}
+    {!codex && saved.grounder_base_url && saved.grounder_model &&
+      <p>定位截图 · {saved.grounder_base_url === "local://holo" ? "本机 Holo" : saved.grounder_base_url}</p>}
     <p>{voiceLabels[route.voice]}</p>
     <p>{route.controls_shared ? "共享控件提示" : "不共享控件提示"} · {route.has_key ? "已绑定密钥" : "未绑定密钥"}</p>
   </article>;
@@ -108,8 +117,8 @@ export function SettingsImport({ http, saved, dirty, onApplied }: {
         }} />
       {preview && <>
         <div className="fields">
-          <DestinationCard title="当前连接" route={preview.before} />
-          <DestinationCard title="导入后" route={preview.after} />
+          <DestinationCard title="当前连接" route={preview.before} saved={saved} />
+          <DestinationCard title="导入后" route={preview.after} saved={saved} />
         </div>
         {preview.cleared.length > 0 &&
           <p className="error">将清除{preview.cleared.map(key => credential[key]).join("、")}，需要时请重新填写。</p>}

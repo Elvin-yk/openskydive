@@ -182,6 +182,7 @@ export interface ProviderTestResult {
   status: number;
   latency_ms: number;
   models: string[];
+  advertised?: Record<string, Partial<Record<"vision" | "generation" | "tools" | "response_format", boolean>>>;
   error?: string;
   url?: string;
 }

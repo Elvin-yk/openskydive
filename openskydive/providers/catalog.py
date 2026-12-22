@@ -19,6 +19,25 @@ def _models_url(base_url: str, provider: str = "openai") -> str:
     return base + "/models"
 
 
+def _advertised(item: dict[str, Any], provider: str) -> dict[str, bool]:
+    """Keep explicit declarations only. Absence is unknown, including on a partial catalog."""
+    flags: dict[str, bool] = {}
+
+    def record(field: str, values: object, required: str) -> None:
+        if isinstance(values, list) and values and all(isinstance(v, str) and v for v in values):
+            flags[field] = required in values
+
+    if provider == "gemini":
+        record("generation", item.get("supportedGenerationMethods"), "generateContent")
+    elif provider in {"openai", "deepseek"}:
+        architecture = item.get("architecture")
+        if isinstance(architecture, dict):
+            record("vision", architecture.get("input_modalities"), "image")
+        record("tools", item.get("supported_parameters"), "tools")
+        record("response_format", item.get("supported_parameters"), "response_format")
+    return flags
+
+
 async def probe_provider(
     *, provider: str, base_url: str, api_key: str = "", timeout: float = 12.0,
 ) -> dict[str, Any]:
@@ -57,9 +76,23 @@ async def probe_provider(
     if not isinstance(raw_list, list):
         return result(False, 200, error="Unexpected model list. Check the API protocol and base URL.")
     models = set()
+    advertised: dict[str, dict[str, bool]] = {}
     for item in raw_list:
+        flags = {}
         if isinstance(item, dict):
+            flags = _advertised(item, provider)
             item = item.get("name" if provider == "gemini" else "id")
-        if isinstance(item, str) and item:
-            models.add(item.removeprefix("models/") if provider == "gemini" else item)
-    return result(True, 200, models=sorted(models), url=url)
+        if not isinstance(item, str) or not item.isprintable() or len(item) > 512:
+            continue
+        name = item.removeprefix("models/") if provider == "gemini" else item
+        if not name or name != name.strip():
+            continue
+        if name in models:
+            # Different deployments can reuse an ID. Do not combine their claims.
+            advertised.pop(name, None)
+        elif flags:
+            advertised[name] = flags
+        models.add(name)
+    if raw_list and not models:
+        return result(False, 200, error="No recognizable model IDs. Check the API protocol.")
+    return result(True, 200, models=sorted(models), advertised=advertised, url=url)

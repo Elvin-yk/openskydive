@@ -109,40 +109,45 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
             </label>
             <Secret label="API Key" value={d.apiKey} saved={same && saved.has_api_key} change={apiKey => update({ apiKey })} />
           </div>
-          {isFlashEndpoint(d) && d.output !== "flash" && <div className="shortcuts">
-            <button type="button" onClick={() => update({ model: "deepseek-flash", output: "flash" })}>
-              {d.model.trim() === "deepseek-flash" ? "启用 Flash 电脑操作（实验）" : "改用 deepseek-flash · 电脑操作（实验）"}
-            </button>
-          </div>}
-          {["openai", "deepseek"].includes(d.provider) && <label className="field">
-            动作输出
-            <select value={d.output} onChange={e => update({ output: e.target.value })}>
-              <option value="tools">优先工具调用 · 归一化 0–1000</option>
-              <option value="normalized">JSON · 归一化 0–1000</option>
-              {isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
-                <option value="flash">Flash 电脑操作 · 实验</option>}
-              <option value="pixel">JSON · 截图像素</option>
-              <option value="norm1000">JSON Schema · 归一化 0–1000</option>
-            </select>
-            {d.output === "tools" && isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
-              <small>当前使用标准工具调用。选择「Flash 电脑操作」可启用按需裁剪和选择性精定位。</small>}
-            {d.output === "norm1000" && <small>每轮一个动作。服务需支持 JSON Schema，失败时停止。</small>}
-            {d.output === "normalized" && <small>每轮一个动作。需要支持 JSON Object 的视觉模型，可用于 DeepSeek Flash。</small>}
-          </label>}
-          {d.output === "flash" && isFlashEndpoint(d) && <label className="field">
-            Flash 思考
-            <select value={d.flashThinking} onChange={e => update({ flashThinking: e.target.value as ConnectionDraft["flashThinking"] })}>
-              <option value="auto">自动 · 难题或结果异常时轻量思考</option>
-              <option value="off">关闭 · 优先响应速度</option>
-              <option value="low">每步轻量思考</option>
-            </select>
-            <small>仅直连上方视觉 API，每次请求一个动作。按任务选择整屏、窗口或局部截图。思考可能增加用时和费用。</small>
-            {!d.visionOnly && saved.windows_uia && <small>若要使用控件编号，请先保存连接，再开启控件辅助和控件摘要共享。</small>}
-          </label>}
-          {["openai", "deepseek"].includes(d.provider) && !["pixel", "flash"].includes(d.output) && <>
-            <Toggle label="高清单点标注" checked={d.hdPoints} change={hdPoints => update({ hdPoints })} />
-            <small>仅限真实桌面的单目标标注。向上方视觉 API 发送最高 1920 像素宽的当前截图，可能增加耗时和费用。</small>
-          </>}
+          {["openai", "deepseek"].includes(d.provider) && <details open={d.output === "flash" || d.hdPoints}>
+            <summary>输出与兼容设置 · {d.output === "tools" ? "工具调用" : d.output}</summary>
+            <div className="stack">
+              {isFlashEndpoint(d) && d.output !== "flash" && <div className="shortcuts">
+                <button type="button" onClick={() => update({ model: "deepseek-flash", output: "flash" })}>
+                  {d.model.trim() === "deepseek-flash" ? "启用 Flash 电脑操作（实验）" : "改用 deepseek-flash · 电脑操作（实验）"}
+                </button>
+              </div>}
+              <label className="field">
+                动作输出
+                <select value={d.output} onChange={e => update({ output: e.target.value })}>
+                  <option value="tools">优先工具调用 · 归一化 0–1000</option>
+                  <option value="normalized">JSON · 归一化 0–1000</option>
+                  {isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
+                    <option value="flash">Flash 电脑操作 · 实验</option>}
+                  <option value="pixel">JSON · 截图像素</option>
+                  <option value="norm1000">JSON Schema · 归一化 0–1000</option>
+                </select>
+                {d.output === "tools" && isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
+                  <small>当前使用标准工具调用。选择「Flash 电脑操作」可启用按需裁剪和选择性精定位。</small>}
+                {d.output === "norm1000" && <small>每轮一个动作。服务需支持 JSON Schema，失败时停止。</small>}
+                {d.output === "normalized" && <small>每轮一个动作。需要支持 JSON Object 的视觉模型，可用于 DeepSeek Flash。</small>}
+              </label>
+              {d.output === "flash" && isFlashEndpoint(d) && <label className="field">
+                Flash 思考
+                <select value={d.flashThinking} onChange={e => update({ flashThinking: e.target.value as ConnectionDraft["flashThinking"] })}>
+                  <option value="auto">自动 · 难题或结果异常时轻量思考</option>
+                  <option value="off">关闭 · 优先响应速度</option>
+                  <option value="low">每步轻量思考</option>
+                </select>
+                <small>仅直连上方视觉 API，每次请求一个动作。按任务选择整屏、窗口或局部截图。思考可能增加用时和费用。</small>
+                {!d.visionOnly && saved.windows_uia && <small>若要使用控件编号，请先保存连接，再开启控件辅助和控件摘要共享。</small>}
+              </label>}
+              {!["pixel", "flash"].includes(d.output) && <>
+                <Toggle label="高清单点标注" checked={d.hdPoints} change={hdPoints => update({ hdPoints })} />
+                <small>仅限真实桌面的单目标标注。向上方视觉 API 发送最高 1920 像素宽的当前截图，可能增加耗时和费用。</small>
+              </>}
+            </div>
+          </details>}
           {saved.l2_base_url && d.output !== "flash" && <label className="field">
             已有分层配置
             <select value={d.tier} onChange={e => update({ tier: e.target.value })}>

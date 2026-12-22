@@ -300,3 +300,51 @@ def test_probe_never_forwards_old_key_or_gateway_token(tmp_path, monkeypatch):
             assert settings.api_key == "old" and settings.gateway_token == "saved"
 
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("name", ["openai", "deepseek", "gemini", "anthropic"])
+def test_catalog_advertises_only_explicit_capabilities_without_inference(tmp_path, name):
+    async def scenario():
+        calls = []
+        service = web.Application()
+
+        async def catalog(request):
+            calls.append((request.method, request.path_qs, await request.read()))
+            if name == "gemini":
+                return web.json_response({"models": [
+                    {"name": "models/first", "supportedGenerationMethods": ["embedContent"]},
+                    {"name": "models/second", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/unknown"},
+                ]})
+            return web.json_response({"data": [
+                {"id": "first", "architecture": {"input_modalities": ["text"]},
+                 "supported_parameters": ["tools"]},
+                {"id": "second", "architecture": {"input_modalities": ["text", "image"]},
+                 "supported_parameters": ["response_format"]},
+                {"id": "unknown", "architecture": {"input_modalities": "image"}},
+                {"id": "unknown", "supported_parameters": ["tools"]},
+                {"id": "invalid\nname"},
+            ]})
+
+        service.router.add_route("*", "/{path:.*}", catalog)
+        settings = Settings(provider="mock", voice_input="off")
+        async with TestServer(service) as api, TestClient(TestServer(_app(settings, tmp_path))) as client:
+            reply = await (await client.post("/api/provider/test", json={
+                "provider": name, "base_url": str(api.make_url("/")), "api_key": "private-test",
+            })).json()
+            assert reply["ok"] and "private-test" not in str(reply)
+            assert reply["models"] == ["first", "second", "unknown"]
+            assert calls == [("GET", "/v1beta/models" if name == "gemini" else "/v1/models", b"")]
+            assert settings.provider == "mock" and not settings.api_key
+            if name == "gemini":
+                assert reply["advertised"] == {"first": {"generation": False}, "second": {"generation": True}}
+            elif name == "anthropic":
+                assert reply["advertised"] == {}
+            else:
+                assert reply["advertised"] == {
+                    "first": {"vision": False, "tools": True, "response_format": False},
+                    "second": {"vision": True, "tools": False, "response_format": True},
+                }
+
+    asyncio.run(scenario())

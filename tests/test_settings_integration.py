@@ -26,7 +26,8 @@ async def select(page, data):
 def test_settings_import_filters_file_before_review_and_reload(tmp_path, monkeypatch, gateway, width):
     monkeypatch.setenv("OPENSKYDIVE_HOME", str(tmp_path))
     settings = Settings(api_key="original-key", gateway_url="ws://localhost:8002", gateway_profile="step",
-                        gateway_token="original-token", policy="strict", voice_input="gateway")
+                        gateway_token="original-token", policy="strict", voice_input="gateway",
+                        l2_base_url="http://localhost:8087/v1", l2_model="fallback", tier_mode="auto")
     source = save_settings(settings)
     original = source.read_bytes()
     direct = {"provider": "openai", "base_url": "http://localhost:8088/v1", "model": "local"}
@@ -56,6 +57,7 @@ def test_settings_import_filters_file_before_review_and_reload(tmp_path, monkeyp
             await approve.wait_for()
             assert posts == [("settings/import", {"route": expected, "connection_revision": 0})]
             assert destination in await dialog.inner_text()
+            assert ("localhost:8087" in await dialog.inner_text()) is not gateway
             assert "original-" not in await dialog.inner_text()
             assert await dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
             await dialog.get_by_role("button", name="取消").click()
@@ -103,5 +105,39 @@ def test_unsaved_edits_guarded_and_disk_change_invalidates_dialog(tmp_path, monk
             assert not await approve.is_visible()
             assert not settings.gateway_url and not (tmp_path / BACKUP).exists()
             assert load_settings().policy == "strict"
+
+    asyncio.run(scenario())
+
+
+
+def test_catalog_changes_with_draft_without_sending_media_or_saving():
+    from aiohttp import web
+
+    async def scenario():
+        settings = Settings(model="first", base_url="http://localhost:8122/v1", voice_input="off")
+        app = create_app(settings, runtime=VirtualRuntime(), store=Store(":memory:"), persist_settings=False)
+        requests = []
+
+        async def catalog(request):
+            requests.append((request.method, request.path, await request.read()))
+            return web.json_response({"data": [
+                {"id": "first", "architecture": {"input_modalities": ["text"]}},
+                {"id": "second", "architecture": {"input_modalities": ["text", "image"]}},
+            ]})
+
+        app.router.add_get("/v1/models", catalog)
+        async with isolated_renderer(app, "settings", 860, 685) as (page, _):
+            await page.get_by_label("API 地址", exact=True).fill(await page.evaluate("location.origin + '/v1'"))
+            await page.get_by_role("button", name="测试连接并获取模型").click()
+            await page.get_by_text("所选模型未列出图片输入", exact=False).wait_for()
+            await page.get_by_label("视觉模型", exact=True).fill("second")
+            await page.get_by_text("目录声明支持图片", exact=False).wait_for()
+            assert "未发送截图或测试推理" in await page.locator(".test").first.inner_text()
+            assert not await page.get_by_text("高清单点标注", exact=True).is_visible()
+            await page.get_by_text("输出与兼容设置", exact=False).click()
+            await page.get_by_text("高清单点标注", exact=True).wait_for()
+            assert requests == [("GET", "/v1/models", b"")]
+            assert settings.model == "first" and settings.base_url == "http://localhost:8122/v1"
+            assert await page.evaluate("rig.mediaRequests") == 0
 
     asyncio.run(scenario())

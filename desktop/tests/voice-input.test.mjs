@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, architectureFor, changeProfile, connectionDraft, connectionFields,
   canShareControls, draftVoice, editConnection, isFlashEndpoint, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
-  localAsrError, speechEndpoint, usesLocalAsr,
+  catalogNotice, localAsrError, speechEndpoint, usesLocalAsr,
 } from "../src/shared/connection.ts";
 import { DaemonClient, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
 import { holoFailure, holoSummary } from "../src/shared/holo.ts";
@@ -893,6 +893,22 @@ test("native audio starts before pre-roll, ends on media time and never exports 
   }
 });
 
+
+test("model list checks reflect the current protocol and never claim an inference", () => {
+  const catalog = {
+    models: ["first", "second", "third", "unknown"], latency_ms: 4,
+    advertised: { first: { vision: false }, second: { vision: true, tools: false, response_format: false },
+      third: { generation: false } },
+  };
+  const check = (model, output = "tools", provider = "openai") => catalogNotice({ model, output, provider }, catalog);
+  assert.match(check("first").text, /图片输入/);
+  assert.equal(check("second").ok, false);
+  assert.match(check("second", "norm1000", "deepseek").text, /结构化输出/);
+  assert.match(check("second", "pixel").text, /未发送截图或测试推理/);
+  assert.match(check("models/third", "tools", "gemini").text, /generateContent/);
+  assert.match(check("unknown", "tools", "anthropic").text, /未说明图片能力/);
+  assert.equal(check("other").ok, false);
+});
 
 test("failed, redirected or malformed clip responses cannot become speech commands", async t => {
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {});

@@ -4,7 +4,7 @@ import { LocalAsrPanel } from "./LocalAsrPanel";
 import { FlashDiagnostics } from "./FlashDiagnostics";
 import { SettingsImport } from "./SettingsImport";
 import {
-  activeGateway, architectureFor, canShareControls, changeProfile, CONNECTION_PRESETS, connectionDraft,
+  activeGateway, architectureFor, canShareControls, catalogNotice, changeProfile, CONNECTION_PRESETS, connectionDraft,
   draftVoice, editConnection, localAsrError, settingsPatch, speechEndpoint, usesLocalAsr, type ConnectionDraft,
 } from "../shared/connection";
 import type { ClientSettings, GatewayTestResult, ProviderTestResult } from "../shared/types";
@@ -112,18 +112,19 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
   const previousA = useRef(architectureFor(draft.profile) === "B" ? null : draft.profile);
   const previousB = useRef(architectureFor(draft.profile) === "B" ? draft.profile : "continuous");
   const [busy, setBusy] = useState<"test" | "voice" | "save" | null>(null);
-  const [test, setTest] = useState<Notice | null>(null);
+  const [probeResult, setTest] = useState<Notice | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [models, setModels] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<ProviderTestResult | null>(null);
   const [dirty, setDirty] = useState(false);
   const live = architectureFor(draft.profile) === "B";
   const direct = draft.profile === null;
+  const test = direct && catalog ? catalogNotice(draft, catalog) : probeResult;
   const legacy = !live && !direct && draft.profile !== "step";
   const voice = draftVoice(draft, saved);
   const [speechTest, setSpeechTest] = useState<Notice | null>(null);
 
   function clearTest() {
-    setModels([]);
+    setCatalog(null);
     setTest(null);
     setSpeechTest(null);
   }
@@ -226,8 +227,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
           setTest({ ok: true, text: `握手成功 · ${result.latency_ms} ms。需另行验证模型能力。` });
         }
       } else {
-        setModels(result.models || []);
-        setTest({ ok: true, text: `连接成功 · ${result.latency_ms} ms · ${result.models?.length || 0} 个模型` });
+        setCatalog(result);
       }
     } catch (err) {
       setTest({ ok: false, text: err instanceof Error ? err.message : "连接失败。" });
@@ -292,7 +292,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
                     <button type="button" key={p.name} aria-pressed={p.profile === draft.profile || (legacy && p.profile === "step")}
                       onClick={() => choose(p.profile)}>{p.name}</button>)}
                 </div>
-                {direct ? <ApiFields {...editor} protocols={protocols} models={models} /> : <GatewayFields {...editor} />}
+                {direct ? <ApiFields {...editor} protocols={protocols} models={catalog?.models || []} /> : <GatewayFields {...editor} />}
                 {direct && draft.output === "flash" && saved.openai_json_format === "flash" &&
                   !saved.openai_tool_calling && !saved.gateway_url && !dirty &&
                   <FlashDiagnostics http={http} revision={saved.connection_revision} />}

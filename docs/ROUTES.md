@@ -21,6 +21,25 @@ local control assistance also supports [confirmed short Notepad edits](DECISIONS
 Disable macros to keep standalone shortcuts only. Neither the short edit
 nor its document readback goes to a model.
 
+### Direct protocol checks
+
+The desktop and web console request a model list from the selected endpoint
+only. The desktop compares the draft to that response locally. Changing a
+model ID or output format does not start inference. The catalog can expose
+[OpenRouter input modalities and supported parameters](https://openrouter.ai/docs/guides/overview/models)
+or [Gemini generation methods](https://ai.google.dev/api/models).
+Report missing declarations as unknown. An ID can be absent from one page of
+a longer list. Neither those hints nor a matching ID prove that a screenshot,
+a tool call or a schema will work. A probe cannot change the saved route.
+
+The [loopback protocol tests](../tests/test_provider_switching.py) exercise
+OpenAI-compatible, DeepSeek, Anthropic and Gemini catalogs. Separate
+[generation tests](../tests/test_provider_fixes.py) reject redirects and
+failed responses before reading proposals. The [tool tests](../tests/test_openai_tool_client.py)
+also check optional field negotiation and history. Codex uses its own
+[initialization and response tests](../tests/test_codex_provider.py).
+Keep legacy transports available pending validation with each deployment.
+
 ### Direct Codex CLI (experimental)
 
 Choose A → Direct API → Codex CLI. The CLI must already be on PATH and signed in. OpenSkydive starts the [App Server](https://developers.openai.com/codex/app-server/) over private stdio after saving this connection or starting its daemon. Editing the draft does not launch a process. A task sends instructions, enabled memories, execution history and screenshots to OpenAI through the CLI login. Assisted requests can include the active window title. User and system configuration of the installed CLI is part of the trust boundary.

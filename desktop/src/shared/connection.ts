@@ -1,4 +1,4 @@
-import type { ClientSettings, VoiceInput, VoiceRoute } from "./types";
+import type { ClientSettings, ProviderTestResult, VoiceInput, VoiceRoute } from "./types";
 
 // Recipes only. The saved connection fields remain the single source of truth.
 export const CONNECTION_PRESETS = [
@@ -141,6 +141,27 @@ export function connectionDraft(s: ClientSettings) {
 }
 
 export type ConnectionDraft = ReturnType<typeof connectionDraft>;
+
+/** Compare the current selection to the saved probe without sending an inference request. */
+export function catalogNotice(draft: ConnectionDraft, catalog: ProviderTestResult) {
+  const raw = draft.model.trim();
+  const name = draft.provider === "gemini" ? raw.replace(/^models\//, "") : raw;
+  const prefix = `已读取 ${catalog.models.length} 个模型 · ${catalog.latency_ms} ms。`;
+  if (!name) return { ok: true, text: prefix + "请选择接受截图的模型。" };
+  if (!catalog.models.includes(name)) return { ok: false, text: prefix + "这页列表中没有所选模型，请核对模型 ID。" };
+  const flags = catalog.advertised?.[name];
+  const api = draft.provider === "openai" || draft.provider === "deepseek";
+  let issue = "";
+  if (flags?.generation === false) issue = "未列出 generateContent，无法确认能否生成动作。";
+  else if (flags?.vision === false) issue = "所选模型未列出图片输入，请选择视觉模型。";
+  else if (api && draft.output === "tools" && flags?.tools === false) issue = "所选模型未列出工具调用。";
+  else if (api && ["normalized", "norm1000", "flash"].includes(draft.output) && flags?.response_format === false)
+    issue = "所选模型未列出结构化输出。";
+  return {
+    ok: !issue,
+    text: prefix + (issue || (flags?.vision ? "目录声明支持图片。" : "目录未说明图片能力。")) + "未发送截图或测试推理。",
+  };
+}
 
 export function activeGateway(draft: ConnectionDraft) {
   return architectureFor(draft.profile) === "B" ? draft.live : draft.gateway;
