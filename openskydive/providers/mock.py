@@ -85,6 +85,28 @@ class MockProvider(Provider):
         active = state.get("active_app")
         focus = state.get("focus")
 
+        icons = re.fullmatch(
+            r"(?:please )?(?:point (?:out|to)|circle|show(?: me)?|highlight|annotate|mark|locate|where (?:is|are)) "
+            r"(?:the )?(.+?) (?:app )?icons?[?.!]?", t,
+        ) or re.fullmatch(r"请?(?:圈出|指出|高亮|标注|标记|定位)\s*(.+?)(?:的)?(?:应用)?图标[。！]?", t)
+        if icons:
+            # Resolve the complete list before drawing. Never substitute the photo exercise.
+            by_title = {title.lower(): name for name, title in APP_TITLES.items()}
+            names = [by_title.get(word.strip()) for word in re.split(r"\band\b|[,，、和]", icons[1])]
+            if any(not name or not targets.get(f"icon:{name}") for name in names):
+                return done("I could not locate the requested app icons.", "Missing virtual target.")
+            for name in names:
+                x, y = targets[f"icon:{name}"]
+                if ok_actions("annotate", lambda a: abs(a["x"] - x) <= 2 and abs(a["y"] - y) <= 2):
+                    continue
+                title = APP_TITLES[name]
+                return {
+                    "thought": f"Mark the {title} icon.", "message": "",
+                    "action": {"type": "annotate", "shape": "circle", "x": x, "y": y,
+                               "to_x": x + 32, "to_y": y, "text": title, "ttl_ms": 6000},
+                }
+            return done("Marked the requested app icons.")
+
         for app, title in APP_TITLES.items():
             ttl = title.lower()
             if (

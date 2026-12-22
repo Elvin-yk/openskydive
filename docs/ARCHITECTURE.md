@@ -94,6 +94,13 @@ model list. HTTP error bodies stay out of desktop diagnostics.
 5. Keep overall `verification=unknown` separate from local `text_verification` and `control_verification`. The test process checks final state independently. A local state check cannot certify the rest of the application.
 6. A failed input receipt ends autonomous execution. An unchanged repeated click is blocked. With settling and loop protection on, two settled pointer attempts without change return control before another action, including when proposed locations differ. A local control readback takes priority over a visual change ([D108](DECISIONS.md#d108--2026-12-22--stop-on-uncertain-input-and-stalled-pointer-progress)).
 
+With loop protection enabled, the controller also compares a read-only
+marker to those shown in this revision on the same window and screen size.
+A repeated shape within three pixels of the same endpoints stops the task.
+Text markers also compare their text. A correction clears the comparison.
+This check follows grounding and precedes dispatch. It grants no permission
+to change the application ([D123](DECISIONS.md#d123--2026-12-23--stop-repeated-read-only-markers-and-check-virtual-icon-requests)).
+
 [D109](DECISIONS.md#d109--2026-12-22--bind-single-selection-and-checkbox-requests-to-the-intended-state) restricts explicit single-file selections and named checkbox state changes to one proposed click. The [local state check](../openskydive/client/control_state.py) accepts English and Mandarin commands. Assisted Windows turns require a complete inventory, a unique name and pattern, the observed identity and a matching hit. The client verifies an existing match without operating the control. After a permitted click, it compares the requested state with a fresh read of that same control. Only a match can finish locally. Keep this evidence out of model history unless sharing is enabled. Visual-only turns use no control tree and cannot claim local control verification.
 
 [D072](DECISIONS.md#d072--2026-12-17--make-command-routing-observable) separates shortcut selection from task restrictions. With L0 off, initial commands and guidance skip the local command router. The client still enforces withdrawals, read-only requests, single entries, explicit key sequences, task scope, and destination checks. A stopped or protected task can end before inference. The protected document exception below always requires approval. A verb in a control title cannot authorize keyboard input. A relative location in an open request does not require a matching launch label. The latest user correction remains authoritative after the gateway drains its send queue.

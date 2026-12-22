@@ -89,6 +89,15 @@ One client ran both paths sequentially against a 1280×800 virtual desktop in vi
 - A single annotation must leave the app closed. The circle center must fall inside the icon, or the rectangle must have at least 0.5 intersection over union with it.
 - Confirmation requests, clarification questions, and errors count as failures.
 
+**Guide regression (E0).** In [the scripted suite](../tests/test_guide_markers.py),
+28 of the first 38 cases failed before D123. The demo could substitute
+the Photos icon for an unrelated request or keep drawing where it
+could not click. Direct and Step now test both languages across the five
+virtual applications. Hit-test the actual marker against the virtual layout.
+Check the target app stays closed, missing targets get no substitute and a
+repeated marker ends without a completion claim. These tests measure the
+controller and demo. They do not measure a vision model.
+
 **Development failures.** Pixel JSON missed a target. Single-target requests repeatedly drew markers or reported empty completion. Compact emitted repeated spaces. The model entered Chinese text five times and requested high-risk clicks after selecting a file. The harness rejected both original confirmation requests. The last two cases passed after tightening single-entry and selection scope. Do not generalize these results to unrecognized wording, other languages, or arbitrary applications.
 
 **Synthetic speech.** Four 16 kHz mono utterances synthesized on Windows were tested with local SenseVoice. Streaming “Open Notes” opened Notes. The [Chinese command for scrolling down](../benchmarks/2026-12-16-architecture-a.json#L222) matched L0 without calling the vision model. The scroll effect was not verified. A Chinese annotation request sent for file transcription displayed one marker. The English “Open Files” became “Open Fi.” and led to two clicks followed by a question. That trial failed. Streaming wall time includes real-time replay. The file path measures upload and processing only. These timings are not directly comparable. No real microphone input was collected or audio published.

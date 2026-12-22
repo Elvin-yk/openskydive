@@ -376,6 +376,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     ["input_uncertain", /避免重复操作/], ["native_input_uncertain", /避免重复操作/],
     ["gateway_lost", /网关连接中断.*先检查/],
     ["rate_limited", /服务繁忙.*稍后再试/],
+    ["guide_repeated", /重复标注.*未操作应用/],
     ["no_progress", /连续两次/], ["repeated_click", /拦截重复点击/],
     ["control_state_target", /未点击/], ["control_state_missing", /未点击/],
     ["control_state_unknown", /避免重复点击/], ["control_state_mismatch", /状态与要求不符/],

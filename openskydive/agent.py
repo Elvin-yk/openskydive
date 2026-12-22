@@ -37,7 +37,7 @@ from .client.documents import capture_block_reason, client_settings_visible, ext
 from .client.continuous import ContinuousTurns
 from .client.holo import HoloWorker
 from .client.notepad_edit import EditStep, NotepadEdit, parse_notepad_edit, plan_edit
-from .client.progress import CLICKS, PointerProgress
+from .client.progress import CLICKS, GuideMarker, PointerProgress
 from .client.scope import BARE_ENTRY, STEP_ABSTENTION, TaskScope, conflicting_notepad_entry
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .confidence import LengthCalibrator, decide_route
@@ -117,6 +117,7 @@ class SessionInfo:
     scope: TaskScope = field(default_factory=TaskScope)
     directions: Directions = field(default_factory=Directions)
     progress: PointerProgress = field(default_factory=PointerProgress)
+    guide_markers: list[GuideMarker] = field(default_factory=list, repr=False)
     editor_window: WindowId | None = None
     prepared_edit: NotepadRange | None = field(default=None, repr=False)
     dictation: Dictation | None = field(default=None, repr=False)
@@ -593,6 +594,7 @@ class AgentEngine:
         session.planner = session.first_proposal = ""
         session.text_verification = "unknown"
         session.control_verification = "unknown"
+        session.guide_markers.clear()
         session.prepared_edit = None
         self.last_tier = None
 
@@ -3486,6 +3488,18 @@ class AgentEngine:
                 )
 
         # ---- Safety review ------------------------------------------------
+        marker = None
+        if self.settings.loop_guard and session.scope.read_only and action.type == "annotate":
+            surface = (turn.window_id, turn.window, turn.context.screen_size) if turn else (self.runtime.size,)
+            marker = GuideMarker.from_action(action, surface)
+            if any(previous.matches(marker) for previous in session.guide_markers):
+                if self._interrupted(session):
+                    return "replan"
+                detail = "This marker was already shown. Check the location or give a new instruction."
+                self.stop_reason = "guide_repeated"
+                await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
+                await refuse("guide_repeated", detail)
+                return "stopped"
         if self.runtime.input_obscured(action, ctx.screen if ctx else None):
             return await refuse("client_obscured", "The refined point is covered by the floating controller.")
         if (flash and action.x is not None and action.y is not None
@@ -3954,6 +3968,8 @@ class AgentEngine:
                 result = ActionResult(False, "UIA effect uncertain. No retry.", cancelled=True) if native else (
                     ActionResult(False, f"{type(exc).__name__}: {exc}"))
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        if marker is not None and result.ok and not result.cancelled and not self._interrupted(session):
+            session.guide_markers.append(marker)
         if self._recorder is not None and focus_blocked_detail is None and action.type in GUIDE_BLOCKED_INPUTS:
             self._recorder.evidence.receipt(step_no, canonical_action, ok=result.ok, cancelled=result.cancelled)
         if flash:

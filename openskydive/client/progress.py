@@ -4,8 +4,30 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..actions import Action
+
 CLICKS = frozenset({"click", "double_click", "right_click", "middle_click"})
 _POINTER_CHANGES = CLICKS | {"drag", "scroll"}
+
+
+@dataclass(frozen=True)
+class GuideMarker:
+    """Local identity after grounding. Ignore label and TTL churn for a drawn shape."""
+
+    surface: tuple
+    shape: str | None
+    points: tuple[int | None, ...]
+    literal: str | None
+
+    @classmethod
+    def from_action(cls, action: Action, surface: tuple) -> GuideMarker:
+        literal = action.text if action.shape in ("text", "label") else None
+        return cls(surface, action.shape, (action.x, action.y, action.to_x, action.to_y), literal)
+
+    def matches(self, other: GuideMarker) -> bool:
+        return (self.surface == other.surface and self.shape == other.shape and self.literal == other.literal
+                and all(a == b or (a is not None and b is not None and abs(a - b) <= 3)
+                        for a, b in zip(self.points, other.points)))
 
 
 @dataclass

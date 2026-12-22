@@ -45,7 +45,7 @@ def _stage(code: object) -> str:
         return "confirmation"
     if code in ("model_unavailable", "unauthorized", "timeout", "rate_limited", "unsupported_capability", "gateway_lost"):
         return "service"
-    if code in ("invalid_action", "step_abstained", "unverified_result", "premature_done"):
+    if code in ("invalid_action", "step_abstained", "unverified_result", "premature_done", "guide_repeated"):
         return "decision"
     return "unknown"
 

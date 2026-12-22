@@ -1529,6 +1529,14 @@ and the matching dataset together.
 - This tests same-version replacement and removal. It does not validate a later version's database migrations, code signing or OS permission prompts. Continue checking the Windows portable client separately. No user package, tag, default, deployment or publishing permission changes.
 - If the reference must change, pin a reviewed commit and document the new comparison. To roll back the test, remove its CI steps without changing the package or publishing jobs.
 
+## D123 — 2026-12-23 — Stop repeated read-only markers and check virtual icon requests
+
+**Accepted.** A same-version installation check with Guide saved in the profile received forty identical circles for a write request. Each intended click became a marker. No application state changed, so the scripted planner repeated its click. A separate request for a Notes icon also selected Photos because the scripted provider treated all annotations as the photo exercise.
+
+- With the loop guard enabled, remember successful read-only markers locally for the current revision. After grounding, withhold a repeated shape and position on the same surface, including small coordinate jitter. Compare the literal for text markers. Hand the request back without another drawing or a model completion claim. Preserve distinct targets, user corrections and the existing single-marker completion behavior. Do not grant input permission or turn an app request into a successful edit.
+- The demo may resolve an explicit app icon from the available virtual layout and displayed titles. Do not guess an unknown icon or substitute the photo exercise. Keep this rule inside the mock provider. Evaluate the delivered position against independent virtual hit testing. This gives E0 evidence only.
+- No action wire format, deployment, version or setting change. Roll back the repeat check independently of the mock resolver. Prefer a single explicit location query if assistance is uncertain.
+
 ## Decision template
 
 ```text
