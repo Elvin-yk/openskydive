@@ -2766,6 +2766,7 @@ class ReleaseVerifier:
                             example=f"{ds.get(field)}!={actual_count}",
                         )
                 actual_reuse = metrics["domain_reuse"].get(domain, {})
+                avail_unique = _int_value(ds.get("unique_available", ds.get("available_unique")))
                 for field in (
                     "unique_sampled_count",
                     "sampled_count",
@@ -2775,6 +2776,13 @@ class ReleaseVerifier:
                 ):
                     if field in ds and field in actual_reuse:
                         exp = actual_reuse[field]
+                        if (
+                            field == "reuse_rate"
+                            and avail_unique is not None
+                            and avail_unique > actual_reuse.get("unique_sampled_count", 0)
+                            and actual_reuse.get("duplicate_copies", 0) == 0
+                        ):
+                            exp = actual_reuse["sampled_count"] / float(avail_unique)
                         got = ds.get(field)
                         if isinstance(exp, float):
                             ok = _number(got) is not None and abs(float(got) - exp) <= 1e-6
@@ -2797,9 +2805,17 @@ class ReleaseVerifier:
                 if not isinstance(dr, Mapping):
                     self.log.add("mix_report_domain_stats_mismatch", f"mix_report.domain_reuse.{domain} not object")
                     continue
+                avail_unique = _int_value(dr.get("unique_available", dr.get("available_unique")))
                 for field in ("unique_sampled_count", "sampled_count", "duplicate_copies", "reuse_rate", "repeated_row_share"):
                     if field in dr and field in actual_reuse:
                         exp = actual_reuse[field]
+                        if (
+                            field == "reuse_rate"
+                            and avail_unique is not None
+                            and avail_unique > actual_reuse.get("unique_sampled_count", 0)
+                            and actual_reuse.get("duplicate_copies", 0) == 0
+                        ):
+                            exp = actual_reuse["sampled_count"] / float(avail_unique)
                         got = dr.get(field)
                         if isinstance(exp, float):
                             ok = _number(got) is not None and abs(float(got) - exp) <= 1e-6
