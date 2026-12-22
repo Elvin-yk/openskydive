@@ -138,6 +138,12 @@ one matching click receipt the adapter reads the highlighted name on a
 fresh image without the reference text. This is a model check only.
 The client rules above still apply if the model returns a match.
 
+[D150](DECISIONS.md#d150--2026-12-23--enlarge-small-holo-step-frames-for-named-row-localization)
+uses a 1.5× full-frame image only for that initial point request on small
+frames. Keep both edges in 128–1024 and the source area at or below
+524,288 pixels. The model still returns absolute normalized coordinates
+over the same view. The original observation drives change detection.
+
 On A, [D147](DECISIONS.md#d147--2026-12-23--propose-an-exact-foreground-state-locally-with-native-activation-enabled)
 allows a local proposal when both L0 and Windows native activation are
 enabled. An explicit name and desired state must match one enabled

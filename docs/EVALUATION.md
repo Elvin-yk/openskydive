@@ -1094,6 +1094,31 @@ All 12 trials returned a single proposal for the active request. At 1080p the mo
 
 In the speech run, a truncated application name triggered clarification with zero actions. One English and two Chinese text entries differed from the exact references in case or punctuation. All three model completion claims failed the independent check. These are familiar development tasks. The earlier PyTorch experiment used a different action selector. Neither comparison isolates the engine's effect or establishes real desktop accuracy.
 
+### Holo point size diagnostic
+
+On 23 December 2026, rerendering the five private list layouts at
+`214c3f1` produced 15 E1 instructions on 768×416 images. Each replay
+used the same local FP8 Step engine as the private runs. Ask for the
+point of the named item with `location_prompt`, independent of action
+selection. Decode the original JPEG at quality 72, resize with Lanczos,
+and encode at the same quality. Use the original frame for 1×. Map
+normalized coordinates onto the original bitmap and compare against
+Win32 row rectangles. Check the complete task separately.
+
+| Linear scale | Row hits | Median prompt tokens | Point p50 / p95 (ms) |
+| ---: | ---: | ---: | ---: |
+| 1 | 5/15 | 489 | 243 / 254 |
+| 1.5 | 14/15 | 897 | 357 / 374 |
+| 2 | 14/15 | 1425 | 482 / 497 |
+| 2.5 | 14/15 | 2097 | 663 / 686 |
+
+Every scale missed the same Mandarin item. The original frame could
+reuse an earlier prompt prefix in the session. The sequence was fixed
+and each request ran once. A separate check read the selected text
+on all 19 individually highlighted states without the target in the
+question. This does not test blank or ambiguous selections. Keep the
+control proof independent of the model.
+
 ### Paired local Holo load
 
 Start a dedicated [loopback vLLM engine](VLLM.md). Do not share it with

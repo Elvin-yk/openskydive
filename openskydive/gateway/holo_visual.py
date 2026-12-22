@@ -114,6 +114,16 @@ class HoloFrame:
         image = frame.to_pil().resize((96, 60), Image.Resampling.BILINEAR)
         return cls(image.tobytes(), f"data:{frame.mime};base64,{frame.to_base64()}")
 
+    def enlarge(self, frame: FramePacket) -> HoloFrame:
+        """Keep the full image and its original change detector for a denser point request."""
+        image = frame.to_pil()
+        size = tuple(round(n * 1.5) for n in image.size)
+        packet, _ = encode_frame_message(
+            image.resize(size, Image.Resampling.LANCZOS), session_id=frame.session_id,
+            frame_seq=frame.frame_seq, screen_size=image.size, max_width=0,
+        )
+        return HoloFrame(self.thumbnail, f"data:{packet['mime']};base64,{packet['data']}")
+
 
 @dataclass
 class Completion:
@@ -286,9 +296,9 @@ class HoloSession(VisualSession[HoloFrame]):
         def decision(action: dict[str, Any]) -> Decision:
             return Decision(action, inputs, outputs, frozenset())
 
-        async def predict(prompt: str, choices: str = "") -> str:
+        async def predict(prompt: str, choices: str = "", *, image: HoloFrame = block) -> str:
             nonlocal inputs, outputs
-            result = await self._complete(block, prompt, 32, choices)
+            result = await self._complete(image, prompt, 32, choices)
             if inputs == 0 and self.cfg.media and self._turn == req.turn_id:
                 details = {} if result.cached is None else {"cached_tokens": result.cached, "reused": result.cached > 0}
                 await self.cfg.media.report({"stage": "bind", "frame_seq": req.obs_seq, "samples": 0,
@@ -404,7 +414,13 @@ class HoloSession(VisualSession[HoloFrame]):
         if self._closed or self._turn != req.turn_id:
             return decision(_ASK)
         point_prompt = (observation + "\n" if observation else "") + location_prompt(target)
-        point = parse_location(await predict(point_prompt))
+        image = block
+        w, h = req.frame.width, req.frame.height
+        if step and selection and 128 <= min(w, h) and max(w, h) <= 1024 and w * h <= 512 * 1024:
+            image = await asyncio.to_thread(block.enlarge, req.frame)
+            if self._closed or self._turn != req.turn_id:
+                return decision(_ASK)
+        point = parse_location(await predict(point_prompt, image=image))
         if point is None:
             raise _invalid()
         x, y = point

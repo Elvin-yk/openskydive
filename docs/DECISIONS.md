@@ -1749,6 +1749,14 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - A generic yes/no question with the desired filename risks echoing the goal. This change can withhold good proposals, especially when the extension is hidden. Keep [D146](#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion), the user approval, foreground and local state checks independent. No new service, permission, callback, protocol or extra model call. Keep B and other tasks separate.
 - Test conflicting names, multiple and failed receipts, changed input, blind review and both loopback engines. Restore generic abstention after selection to roll back. Do not authorize an unverified desktop completion.
 
+## D150 — 2026-12-23 — Enlarge small Holo Step frames for named row localization
+
+**Accepted for the local Step adapter.** On the same 15 fixed, 768×416 Windows list images at `214c3f1`, the Holo point request hit the intended row on 5 original frames and 14 each at 1.5×, 2× and 2.5×. Median request times were 243, 357, 482 and 663 ms in that order. This E1 diagnostic used the target from the instruction. It did not measure the controller or include the initial label decision. The 1× request may have benefited from an earlier identical image.
+
+- After an exact label agreement under [D149](#d149--2026-12-23--reject-conflicting-holo-row-labels-and-read-selected-text-without-the-goal), scale the full frame by 1.5 for the first Holo Step selection point only. Limit the source to at most 1024 pixels on either edge and 524,288 pixels in total. Skip degenerate inputs and keep full frame geometry. Do not synthesize hidden detail or infer a point from the reference. Preserve the original snapshot for state review, cancellation and dispatch. Retain the same normalized coordinate system and loopback model.
+- Keep other operations, later reviews, larger images, B and client routing unchanged. The larger image may miss a prefix cache hit. The other scales cost more without increasing this sample's hit count. No new data destination, setting, action field or permission.
+- Recheck the source bounds, stale frames during scaling, first proposal, effects and wrong inputs separately. Repeat the paired controller trials with the same fixtures. Roll back just the adapter's enlargement if the improvement fails to reproduce or other tasks regress.
+
 ## Decision template
 
 ```text

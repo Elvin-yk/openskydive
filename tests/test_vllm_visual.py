@@ -242,6 +242,86 @@ def test_foreground_supersedes_a_blocked_prefetch_without_replacing_pixels():
     asyncio.run(scenario())
 
 
+def _sized_frame(size):
+    buf = io.BytesIO()
+    image = Image.new("RGB", size, "white")
+    image.paste("black", (0, 0, 24, 24))
+    image.paste("red", (size[0] - 24, size[1] - 24, *size))
+    image.save(buf, "PNG")
+    return FramePacket("s", 1, 1, "image/png", *size, *size, buf.getvalue())
+
+
+@pytest.mark.parametrize("provider", ["vllm", "sglang"])
+@pytest.mark.parametrize("task,mode,size,point_size", [
+    ("Select Day.txt", "step", (768, 416), (1152, 624)),
+    ("Select Day.txt", "step", (1024, 512), (1536, 768)),
+    ("Select Day.txt", "step", (641, 353), (962, 530)),
+    ("Select Day.txt", "step", (1024, 513), None),
+    ("Select Day.txt", "step", (1025, 280), None),
+    ("Select Day.txt", "step", (128, 64), None),
+    ("Select Day.txt", "realtime", (768, 416), None),
+    ("Click Day.txt", "step", (768, 416), None),
+])
+def test_only_the_small_step_selection_point_uses_the_enlarged_image(provider, task, mode, size, point_size):
+    import base64
+
+    async def scenario():
+        async with engine("Click: Day.txt", '{"x":0,"y":1000}', provider=provider) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task=task, mode=mode))
+            try:
+                original = _sized_frame(size)
+                events = await turn(session, original)
+                action = events[0].data["action"]
+                assert (action["type"], action["x"], action["y"]) == ("click", 0, 1000)
+                assert len(calls) == 2
+                urls = [call["messages"][0]["content"][0]["image_url"]["url"] for call in calls]
+                assert urls[0].endswith(original.to_base64())
+                if point_size is None:
+                    assert urls[0] == urls[1]
+                else:
+                    assert urls[1].startswith("data:image/jpeg;base64,")
+                    with Image.open(io.BytesIO(base64.b64decode(urls[1].split(",")[1]))) as enlarged:
+                        assert enlarged.size == point_size
+                        assert max(enlarged.getpixel((4, 4))) < 15
+                        r, g, b = enlarged.getpixel((enlarged.width - 5, enlarged.height - 5))
+                        assert r > 235 and max(g, b) < 30
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
+def test_cancellation_during_small_selection_resize_cannot_start_a_point_call(monkeypatch):
+    import threading
+    from openskydive.gateway.holo_visual import HoloFrame
+
+    entered, release = threading.Event(), threading.Event()
+    original = HoloFrame.enlarge
+
+    def blocked(self, packet):
+        entered.set()
+        assert release.wait(3)
+        return original(self, packet)
+
+    monkeypatch.setattr(HoloFrame, "enlarge", blocked)
+
+    async def scenario():
+        async with engine("Click: Day.txt", '{"x":400,"y":300}') as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task="Select Day.txt"))
+            try:
+                pending = asyncio.create_task(turn(session, _sized_frame((768, 416))))
+                assert await asyncio.to_thread(entered.wait, 2)
+                await session.cancel("t")
+                release.set()
+                assert not await asyncio.wait_for(pending, 2)
+                assert len(calls) == 1
+            finally:
+                release.set()
+                await session.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("provider", ["vllm", "sglang"])
 @pytest.mark.parametrize("label", ["Budget.txt", "Budget  01.txt", "Budget 01.csv", "预算.txt", "Report.txt"])
 def test_holo_step_drops_conflicting_single_selection_before_point_request(provider, label):

@@ -12,6 +12,14 @@ This optional visual gateway serves **A → Step** and **B → Continuous stream
 
 Holo has no native audio input. Choose keyboard input or **Separate streaming ASR**. Choosing raw audio or a clip fails at session negotiation. The legacy `--l2-base-url` adapter has different input semantics. Keep model and speech endpoints separate from the desktop's policy URL.
 
+When Step identifies one named selection, a conflicting model label
+stops the request before the point call. On small frames it enlarges
+the full view for the initial localization call only. See the
+[bounds and coordinate rules](ARCHITECTURE.md#2-turn-based-implementation).
+Following a matching click, the visual review asks for the selected
+text without the reference. A model match alone cannot confirm a
+selection in a native application.
+
 ## SGLang with separate ASR on Windows
 
 Use the [merged checkpoint](#prepare-a-new-installation) in Ubuntu WSL2 and install the [desktop prerequisites](../QUICKSTART.md). The launcher expects `~/.venv-sglang/bin/python`. Stop other GPU workers first. To switch from the managed vLLM deployment, close its client and run `.\examples\holo.ps1 -Action Stop`. The shared recognizer stays available.
