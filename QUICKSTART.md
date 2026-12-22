@@ -1,6 +1,6 @@
 # Quickstart for turn-based inference
 
-Run these commands from the repository root in an activated Python 3.10+ virtual environment. The desktop HUD also requires Node.js and npm. Saved settings can affect model connections, memory, and recording. For an isolated trial, use a fresh terminal with a separate `OPENSKYDIVE_HOME`.
+Run these commands from the repository root in an activated Python 3.10+ virtual environment. The desktop HUD built from source requires Node.js 22.12+ and npm. The [Windows portable client](docs/RELEASE.md) includes its runtimes. Saved settings can affect model connections, memory, and recording. For an isolated trial, use a fresh terminal with a separate `OPENSKYDIVE_HOME`.
 
 ```bash
 python -m pip install -e ".[dev]"
@@ -114,7 +114,7 @@ For a fresh install, run `npm --prefix desktop ci` once from the repository root
 npm --prefix desktop run start:virtual
 ```
 
-If startup reports `Electron failed to install correctly`, the npm package may be present without its executable. Check that `ELECTRON_SKIP_BINARY_DOWNLOAD` is unset and installation scripts are enabled. Run `npm --prefix desktop rebuild electron --foreground-scripts` to retry the Electron installer, then start the HUD again. If the download fails, check access to the release host or use your trusted Electron mirror. The installer looks up cached archives by download URL.
+Electron downloads its executable on first use. To prepare it before launch or retry a failed download, run `node desktop/node_modules/electron/install.js` after installing the desktop dependencies. If the download fails, check access to the release host or use your trusted Electron mirror. The installer looks up cached archives by download URL.
 
 For the local gateway, select **A → Step gateway** in desktop settings. Enter `127.0.0.1:18780`, choose keyboard-only input, and save. Alternatively, set `OPENSKYDIVE_GATEWAY_URL` to the same address before launch and verify the preset.
 

@@ -900,7 +900,8 @@ def test_mtp_chain_mock_copies_freezes_and_loads(fixture_data, tmp_path, capsys)
     assert generated["confidence"] is not None
 
 
-def test_missing_init_from_and_stage_errors(fixture_data, tmp_path, capsys):
+def test_missing_init_from_and_stage_errors(fixture_data, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(trainer, "_TORCH_IMPORT_ERROR", "PyTorch unavailable")
     rc = trainer.main(
         [
             "--data",
@@ -946,6 +947,7 @@ def test_missing_init_from_and_stage_errors(fixture_data, tmp_path, capsys):
         ]
     )
     assert rc == 2
+    assert "model_meta.json" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -953,6 +955,8 @@ def test_missing_init_from_and_stage_errors(fixture_data, tmp_path, capsys):
 
 
 def test_vision_lora_and_4bit_mock_accepted(fixture_data, tmp_path, capsys):
+    pytest.importorskip("torch")
+    pytest.importorskip("peft")
     out = tmp_path / "vision"
     rc = trainer.main(
         [

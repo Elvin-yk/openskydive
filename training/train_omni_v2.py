@@ -4627,19 +4627,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.environ["PYTHONUNBUFFERED"] = "1"
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    error = _validate_args(args)
+    if error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if args.stage != "sft" and not (Path(args.init_from) / "model_meta.json").is_file():
+        print(f"error: --init-from must contain model_meta.json: {args.init_from}", file=sys.stderr)
+        return 2
     if _TORCH_IMPORT_ERROR is not None:
         print(
             "error: training dependencies are missing (torch/peft/transformers): "
             f"{_TORCH_IMPORT_ERROR}",
             file=sys.stderr,
         )
-        return 2
-    error = _validate_args(args)
-    if error:
-        print(f"error: {error}", file=sys.stderr)
-        return 2
-    if args.stage != "sft" and args.init_from and not Path(args.init_from).is_dir():
-        print(f"error: --init-from directory does not exist: {args.init_from}", file=sys.stderr)
         return 2
     if args.model != MOCK_MODEL_NAME and args.load_in_4bit:
         if importlib.util.find_spec("bitsandbytes") is None:

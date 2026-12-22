@@ -809,6 +809,41 @@ Python + desktop overlay tests cover deterministic multi-layer glass rendering,
 core-pixel preservation, Tk layered drawing, `move` trail conversion/animation
 and the virtual/Tk demo pixel checks.
 
+## D083 — 2026-12-22 — Gate GitHub Releases on tested Python and Windows packages
+
+**Accepted.** M8 needs a way to test the files a user downloads. The existing
+[CI run](https://github.com/wr-web/openskydive/actions/runs/50954131259)
+failed during test collection on all three platforms because the video tests
+import OpenCV without a declared test dependency. CI also omitted the desktop
+build and never installed an archive outside the checkout.
+
+Keep OpenCV in the development extra. Reuse the full CI matrix for releases,
+check the source and desktop versions against the tag, and smoke-test the
+wheel, source distribution and portable Windows x64 app before publication.
+Windows is the first desktop target. Separate macOS and Linux bundles need
+their own installation and permissions checks. A portable preview avoids an
+installer and system-wide changes, at the cost of shipping two runtimes.
+
+Use the same locked Electron 45 runtime for source development and the
+portable client. [Electron 35 reached end of support](https://releases.electronjs.org/schedule)
+in September 2025. Distributing that binary would freeze an unsupported
+browser engine into each download. Source developers need Node.js 22.12+
+and a fresh desktop dependency install. The portable client needs neither
+Node.js nor Python on PATH. It serves the built UI locally and ignores the
+Vite development URL.
+
+Manual runs produce test artifacts only. Only the final job for a matching
+version tag may write repository contents. It publishes the verified files
+and checksums to GitHub Releases. No registry credentials, training data,
+model weights, recordings or real desktop input are required. Existing source
+launches, settings and permissions remain unchanged.
+
+Adopt this for new tags. Verify installation and virtual operation from clean
+directories and reject missing, mismatched or corrupted files. Real desktop
+coverage remains a separate M8 requirement. To stop publication, disable the
+release workflow. Withdraw a faulty release, retain the previous build and
+issue a corrected version under a fresh tag.
+
 ## Decision template
 
 ```text

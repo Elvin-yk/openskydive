@@ -2,6 +2,8 @@
 
 **A. Turn-based inference** is the default. The direct API and step gateway share a task loop with **B. Continuous sessions**, an opt-in local streaming experiment. The desktop resolves the preset and audio destination before connecting. The older task-bound Realtime connection remains available for compatibility. See the [capability matrix](ROUTES.md) and [decisions D032–D034](DECISIONS.md).
 
+The [Windows portable build](RELEASE.md) runs the same desktop shell and controller from a verified bundle. Unless the user explicitly selects a Python executable, the packaged shell starts its bundled interpreter and stops if that file is missing. Source launches retain their existing environment lookup.
+
 ## 1. How the model consumes input
 
 | | A. Turn-based inference | B. Continuous sessions |

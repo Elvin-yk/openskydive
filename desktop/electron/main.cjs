@@ -63,7 +63,7 @@ const GATEWAY_TOKEN = process.env.OPENSKYDIVE_GATEWAY_TOKEN || "";
 const REALTIME_MODE = (process.env.OPENSKYDIVE_REALTIME || "0") === "1";
 const EMBEDDED_PROVIDER = RUN_MODE === "demo" ? "mock" : process.env.OPENSKYDIVE_PROVIDER || "";
 const AUTO_SPAWN = (process.env.OPENSKYDIVE_AUTO_SPAWN || "1") !== "0";
-const VITE_DEV_URL = process.env.VITE_DEV_SERVER_URL || "";
+const VITE_DEV_URL = app.isPackaged ? "" : process.env.VITE_DEV_SERVER_URL || "";
 
 const SHARE_HUD = RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE === "1";
 const SHARE_SETTINGS = SHARE_HUD && process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
@@ -268,6 +268,13 @@ function startDistStaticServer() {
 function resolvePythonExecutable() {
   if (process.env.OPENSKYDIVE_PYTHON && fs.existsSync(process.env.OPENSKYDIVE_PYTHON)) {
     return process.env.OPENSKYDIVE_PYTHON;
+  }
+  if (app.isPackaged && process.platform === "win32") {
+    const bundled = path.join(process.resourcesPath, "python", "python.exe");
+    if (!fs.existsSync(bundled)) {
+      throw new Error("Bundled Python is missing. Extract the complete OpenSkydive archive again.");
+    }
+    return bundled;
   }
   const repoRoot = path.resolve(__dirname, "..", "..");
   const candidates =

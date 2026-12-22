@@ -1,0 +1,182 @@
+"""Offline release contracts, including the real Bash gate with a fake GitHub CLI."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+
+import pytest
+import yaml
+
+from scripts import release
+
+
+def write_versions(root, python, desktop):
+    (root / "openskydive").mkdir()
+    (root / "desktop").mkdir()
+    (root / "pyproject.toml").write_text(f'[project]\nversion = "{python}"\n')
+    (root / "openskydive/__init__.py").write_text(f'__version__ = "{python}"\n')
+    package = {"version": desktop}
+    (root / "desktop/package.json").write_text(json.dumps(package))
+    (root / "desktop/package-lock.json").write_text(json.dumps({**package, "packages": {"": package}}))
+
+
+def test_repository_release_versions_agree():
+    release.versions(release.ROOT, "")
+
+
+def test_desktop_lock_has_no_local_paths_or_unverified_packages():
+    packages = release.read_json(release.DESKTOP / "package-lock.json")["packages"]
+    for name, package in packages.items():
+        if name:
+            assert name.startswith("node_modules/"), name
+            assert package.get("resolved", "").startswith("https://"), name
+            assert package.get("integrity") and not package.get("link"), name
+
+
+@pytest.mark.parametrize(("desktop", "python"), [
+    ("0.1.0", "0.1.0"), ("1.2.3-alpha.1", "1.2.3a1"),
+    ("1.2.3-beta.0", "1.2.3b0"), ("20.0.2-rc.10", "20.0.2rc10"),
+])
+def test_release_tag_and_python_normalization(tmp_path, desktop, python):
+    write_versions(tmp_path, python, desktop)
+    assert release.versions(tmp_path, "v" + desktop) == (python, desktop)
+    assert release.versions(tmp_path, "") == (python, desktop)
+
+
+@pytest.mark.parametrize("tag", ["v1.2.4", "1.2.3", "v01.2.3", "v1.2.3-rc.01", "v1.2.3+local", "v1.2.3\n"])
+def test_tag_must_match_and_have_a_canonical_spelling(tmp_path, tag):
+    write_versions(tmp_path, "1.2.3", "1.2.3" if tag == "v1.2.4" else tag.removeprefix("v"))
+    with pytest.raises(ValueError):
+        release.versions(tmp_path, tag)
+
+
+@pytest.mark.parametrize("path", [
+    "pyproject.toml", "openskydive/__init__.py", "desktop/package.json", "desktop/package-lock.json",
+])
+def test_version_drift_fails_before_build(tmp_path, path):
+    write_versions(tmp_path, "1.2.3", "1.2.3")
+    file = tmp_path / path
+    file.write_text(file.read_text().replace("1.2.3", "1.2.4", 1))
+    with pytest.raises(ValueError):
+        release.versions(tmp_path, "v1.2.3")
+
+
+@pytest.mark.parametrize("bad", ["missing", "openskydive/web/.env", "training/recording.wav", "model.safetensors"])
+def test_packaging_rejects_missing_assets_and_unexpected_files(tmp_path, bad):
+    files = [f"openskydive/web/{name}" for name in release.WEB]
+    wheel = tmp_path / "runtime.whl"
+    source = tmp_path / "runtime.tar.gz"
+    with zipfile.ZipFile(wheel, "w") as package:
+        for file in files:
+            package.writestr(file, b"fixture")
+    with tarfile.open(source, "w:gz") as package:
+        for file in (files[1:] if bad == "missing" else files + [bad]):
+            package.addfile(tarfile.TarInfo(f"runtime/{file}"), io.BytesIO())
+    with pytest.raises(ValueError, match="runtime.tar.gz"):
+        release.verify_sources(wheel, source)
+
+
+def workflow(name):
+    path = release.ROOT / ".github/workflows" / f"{name}.yml"
+    # BaseLoader preserves the GitHub Actions key "on" as a string.
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def test_only_the_tag_job_can_publish():
+    ci, release_workflow = workflow("ci"), workflow("release")
+    for document in (ci, release_workflow):
+        assert document["permissions"] == {"contents": "read"}
+    assert "workflow_call" in ci["on"]
+    assert "workflow_dispatch" in release_workflow["on"]
+    assert release_workflow["on"]["push"] == {"tags": ["v*"]}
+    jobs = release_workflow["jobs"]
+    assert jobs["verify"]["uses"] == "./.github/workflows/ci.yml"
+    assert jobs["verify"]["with"]["stage-release"] == "true"
+    publish = jobs["publish"]
+    assert jobs["preview"]["if"] == "github.event_name == 'workflow_dispatch'"
+    assert jobs["preview"]["steps"] == publish["steps"][:-1]
+    assert "permissions" not in jobs["preview"]
+    assert publish["needs"] == "verify"
+    assert publish["if"] == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+    assert publish["permissions"] == {"contents": "write"}
+    assert all("checkout" not in step.get("uses", "") for step in publish["steps"])
+    download = next(step for step in publish["steps"] if "download-artifact" in step.get("uses", ""))
+    assert "needs.verify.outputs.artifact-id" in download["with"]["artifact-ids"]
+    assert download["with"]["digest-mismatch"] == "error"
+
+
+@pytest.mark.parametrize("case", ["stable", "prerelease", "missing", "changed", "extra", "manifest", "moved"])
+def test_publisher_runs_only_for_the_verified_bytes_and_commit(tmp_path, case):
+    if sys.platform == "win32":
+        bash = Path(shutil.which("git") or "").parent.parent / "bin/bash.exe"
+        if not bash.is_file():
+            pytest.skip("Git Bash is not installed")
+    elif sys.platform == "linux":
+        bash = "bash"
+    else:
+        pytest.skip("The publisher runs on Linux and requires GNU coreutils")
+
+    prerelease = case == "prerelease"
+    tag = "v1.2.3-rc.1" if prerelease else "v1.2.3"
+    python = "1.2.3rc1" if prerelease else "1.2.3"
+    names = [
+        f"openskydive-{python}-py3-none-any.whl", f"openskydive-{python}.tar.gz",
+        f"OpenSkydive-{tag[1:]}-windows-x64.zip",
+    ]
+    manifest = tmp_path / "SHA256SUMS"
+    for name in names:
+        (tmp_path / name).write_bytes(name.encode())
+    release.write_checksums(tmp_path, [tmp_path / name for name in names])
+    expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    if case == "changed":
+        (tmp_path / names[0]).write_bytes(b"tampered")
+    elif case == "missing":
+        (tmp_path / names[2]).unlink()
+    elif case == "extra":
+        (tmp_path / "openskydive-extra-py3-none-any.whl").touch()
+    elif case == "manifest":
+        manifest.write_bytes(b"")
+
+    # Override gh before running the workflow commands. No GitHub token or network is needed.
+    script = """
+set -euo pipefail
+gh() {
+  if [[ "$1" == api ]]; then
+    echo commit
+  elif [[ "$1" == release && "$2" == create ]]; then
+    printf '%s\\n' "$@" > published
+  else
+    return 1
+  fi
+}
+"""
+    steps = workflow("release")["jobs"]["publish"]["steps"]
+    script += "\n".join(step["run"] for step in steps if "run" in step)
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", "-c", script], cwd=tmp_path, capture_output=True,
+        env={
+            "EXPECTED_SHA256": expected, "ARTIFACT_ID": "123", "GITHUB_REF_NAME": tag,
+            "GITHUB_STEP_SUMMARY": "summary",
+            "GITHUB_REF": f"refs/tags/{tag}", "GITHUB_REPOSITORY": "test/repo",
+            "GITHUB_SHA": "old-commit" if case == "moved" else "commit",
+        },
+        timeout=20,
+    )
+    published = tmp_path / "published"
+    if case not in ("stable", "prerelease"):
+        assert result.returncode != 0 and not published.exists()
+        return
+    assert result.returncode == 0, result.stderr
+    args = published.read_text().splitlines()
+    assert args[:3] == ["release", "create", tag]
+    assert args[-4:] == ["SHA256SUMS", *names]
+    assert "--verify-tag" in args
+    assert ("--prerelease" in args) == ("--latest=false" in args) == prerelease

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import { DaemonClient } from "../src/shared/client.ts";
@@ -13,7 +14,7 @@ const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const noop = () => {};
 
 // Exercise the actual IPC handlers without starting Electron or capturing pixels.
-function desktop(hud, settings, { env: overrides, localFile } = {}) {
+function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [] } = {}) {
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => { ipcMain[name] = handler; };
   class Window extends EventEmitter {
@@ -39,7 +40,7 @@ function desktop(hud, settings, { env: overrides, localFile } = {}) {
     loadURL = () => { this.emit("ready-to-show"); };
   }
   const electron = {
-    app: { requestSingleInstanceLock: () => false, quit: noop },
+    app: { isPackaged: packaged, requestSingleInstanceLock: () => false, quit: noop },
     BrowserWindow: Window, ipcMain, nativeImage: { createFromBuffer: noop },
     screen: { getPrimaryDisplay: () => ({ bounds, workArea: { ...bounds, height: 1032 } }) },
   };
@@ -49,13 +50,14 @@ function desktop(hud, settings, { env: overrides, localFile } = {}) {
     setupIpc();
     createOverlayWindow(uiBaseUrl);
     createHudWindow(uiBaseUrl);
-    ({ hudWin, overlayWin, get settingsWin() { return settingsWin; } });
+    ({ hudWin, overlayWin, resolvePythonExecutable, VITE_DEV_URL, get settingsWin() { return settingsWin; } });
   `, {
-    process: { platform: "win32", env }, Buffer, __dirname: ".", setTimeout, clearTimeout,
+    process: { platform: "win32", resourcesPath: "App Files", env }, Buffer, __dirname: ".", setTimeout, clearTimeout,
     require: (name) => {
       if (name === "electron") return electron;
       if (name === "node:fs") return {
         ...require(name),
+        existsSync: (file) => files.includes(file),
         readFileSync(file) {
           assert.match(file, /[\\/]\.env\.local$/);
           if (localFile === undefined) throw Object.assign(new Error("No local profile"), { code: "ENOENT" });
@@ -74,6 +76,21 @@ function desktop(hud, settings, { env: overrides, localFile } = {}) {
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
   return { windows, ipcMain, client, event, timeline, env };
 }
+
+test("packaged windows ignore an inherited Vite URL and serve the built UI", () => {
+  const env = { VITE_DEV_SERVER_URL: "http://127.0.0.1:5173" };
+  assert.equal(desktop(undefined, undefined, { env, packaged: true }).windows.VITE_DEV_URL, "");
+  assert.equal(desktop(undefined, undefined, { env }).windows.VITE_DEV_URL, env.VITE_DEV_SERVER_URL);
+});
+
+test("Windows packages use the embedded interpreter and never fall through to PATH", () => {
+  const bundled = join("App Files", "python", "python.exe");
+  const python = (options) => desktop(undefined, undefined, options).windows.resolvePythonExecutable();
+  assert.equal(python({ packaged: true, files: [bundled] }), bundled);
+  assert.throws(() => python({ packaged: true }), /Bundled Python is missing/);
+  assert.equal(python({ packaged: true, env: { OPENSKYDIVE_PYTHON: "custom.exe" }, files: ["custom.exe"] }), "custom.exe");
+  assert.equal(python({ files: [bundled] }), "python");
+});
 
 const localFile = [
   "OPENSKYDIVE_HUD_ALLOW_CAPTURE=1", "OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE=1",

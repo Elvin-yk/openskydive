@@ -16,7 +16,7 @@ OpenSkydive is a desktop assistant that can run on a personal GPU or a server sh
 
 **Development preview.** Windows has the most complete desktop support. macOS and Linux still have gaps in input, permissions, and takeover detection. Start with the virtual desktop. **A. Turn-based inference** supports existing vision APIs and a local 4B model behind a gateway. **B. Continuous sessions** are experimental.
 
-[Quickstart](QUICKSTART.md) · [Architecture](docs/ARCHITECTURE.md) · [Routes](docs/ROUTES.md) · [Roadmap](docs/ROADMAP.md) · [Development guidelines](AGENTS.md)
+[Quickstart](QUICKSTART.md) · [Architecture](docs/ARCHITECTURE.md) · [Routes](docs/ROUTES.md) · [Roadmap](docs/ROADMAP.md) · [Release guide](docs/RELEASE.md) · [Development guidelines](AGENTS.md)
 
 ## Choose what to test
 

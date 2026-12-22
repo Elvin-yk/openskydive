@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "openskydive"
 version = "0.1.0"
 description = "Open-source real-time computer-use agent for your desktop — watch, talk, and let an AI operate your computer with an always-on safety layer."
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "wr-web" }]
 keywords = ["computer-use", "desktop-agent", "ai", "gui-automation", "safety", "openskydive"]
@@ -15,7 +16,6 @@ classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: Apache Software License",
   "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS",
@@ -24,6 +24,7 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Desktop Environment",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
@@ -35,7 +36,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "numpy>=1.23"]
+dev = [
+  "pytest>=8", "numpy>=1.23", "opencv-python-headless>=4.10,<5", "PyYAML>=6.0.2",
+  "tomli>=2; python_version < '3.11'",
+]
 browser = ["playwright>=1.53,<2"]
 qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors", "peft>=0.17"]
 asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
