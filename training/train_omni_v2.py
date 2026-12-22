@@ -4012,9 +4012,13 @@ def _train_sft(
     )
     if args.max_steps and args.max_steps > 0:
         planned_steps = min(planned_steps, int(args.max_steps))
+    lr_schedule = str(getattr(args, "lr_schedule", "constant") or "constant")
+    warmup_ratio = float(getattr(args, "warmup_ratio", 0.05) or 0.0)
+    min_lr_ratio = float(getattr(args, "min_lr_ratio", 0.1) or 0.0)
     log(
         f"SFT start: records={len(records)} format={args.output_format} "
-        f"vocab={old_vocab_size}->{vocab_size} hidden={hidden_size} planned_steps={planned_steps}"
+        f"vocab={old_vocab_size}->{vocab_size} hidden={hidden_size} planned_steps={planned_steps} "
+        f"lr_schedule={lr_schedule}"
     )
 
     step = 0
@@ -4111,6 +4115,16 @@ def _train_sft(
                 row_norm = max(norms.values()) if norms else 0.0
                 metrics.new_row_grad_norm_max = row_norm
                 new_row_grad_max = max(new_row_grad_max, row_norm)
+            if lr_schedule == "cosine" and planned_steps > 1:
+                warmup_steps = max(1, int(round(planned_steps * warmup_ratio))) if warmup_ratio > 0 else 0
+                if step < warmup_steps:
+                    mult = float(step + 1) / float(max(1, warmup_steps))
+                else:
+                    prog = float(step - warmup_steps) / float(max(1, planned_steps - warmup_steps))
+                    prog = min(1.0, max(0.0, prog))
+                    mult = min_lr_ratio + (1.0 - min_lr_ratio) * 0.5 * (1.0 + math.cos(math.pi * prog))
+                for pg in optimizer.param_groups:
+                    pg["lr"] = float(args.lr) * mult
             lr_now = float(optimizer.param_groups[0]["lr"]) if optimizer.param_groups else float(args.lr)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
@@ -4542,6 +4556,9 @@ def _train_mtp(
     )
     if args.max_steps and args.max_steps > 0:
         planned_steps = min(planned_steps, int(args.max_steps))
+    lr_schedule = str(getattr(args, "lr_schedule", "constant") or "constant")
+    warmup_ratio = float(getattr(args, "warmup_ratio", 0.05) or 0.0)
+    min_lr_ratio = float(getattr(args, "min_lr_ratio", 0.1) or 0.0)
     step = 0
     tokens_seen = 0
     mtp_tokens_seen = 0
@@ -4626,6 +4643,16 @@ def _train_mtp(
                 log("warning: MTP group had no valid records; skipping optimizer step")
                 continue
             grad_norm = _clip_grad_norm_after(params, float(args.max_grad_norm))
+            if lr_schedule == "cosine" and planned_steps > 1:
+                warmup_steps = max(1, int(round(planned_steps * warmup_ratio))) if warmup_ratio > 0 else 0
+                if step < warmup_steps:
+                    mult = float(step + 1) / float(max(1, warmup_steps))
+                else:
+                    prog = float(step - warmup_steps) / float(max(1, planned_steps - warmup_steps))
+                    prog = min(1.0, max(0.0, prog))
+                    mult = min_lr_ratio + (1.0 - min_lr_ratio) * 0.5 * (1.0 + math.cos(math.pi * prog))
+                for pg in optimizer.param_groups:
+                    pg["lr"] = float(args.lr) * mult
             lr_now = float(optimizer.param_groups[0]["lr"]) if optimizer.param_groups else float(args.lr)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
@@ -4905,6 +4932,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-every", type=int, default=1)
     parser.add_argument("--include-confidence-text", action="store_true")
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
+    parser.add_argument("--lr-schedule", choices=["constant", "cosine"], default="constant")
+    parser.add_argument("--warmup-ratio", type=float, default=0.05)
+    parser.add_argument("--min-lr-ratio", type=float, default=0.1)
     return parser
 
 
