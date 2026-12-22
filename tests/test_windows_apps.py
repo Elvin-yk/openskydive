@@ -376,20 +376,14 @@ def test_timeout_during_inference_retires_the_late_proposal(memory):
     async def run():
         requested, release = asyncio.Event(), asyncio.Event()
 
-        async def slow(request):
-            await request.json()
+        async def slow(_payload):
             requested.set()
             await release.wait()
-            message = {"content": json.dumps({"action": WRITE})}
-            return web.json_response({"choices": [{"index": 0, "message": message}]})
+            return WRITE
 
-        model = web.Application()
-        model.router.add_post("/v1/chat/completions", slow)
-        async with TestServer(model) as http:
-            args = SimpleNamespace(gateway=None, direct=str(http.make_url("/v1")), model="synthetic",
-                                   local_controls=False, local_shortcuts=False)
+        async with service([slow]) as (settings, _):
             try:
-                row = await asyncio.wait_for(run_case(APPEND, cli.connection(args, False), timeout=1), 5)
+                row = await asyncio.wait_for(run_case(APPEND, settings, timeout=1), 5)
                 assert requested.is_set()
                 assert row["status"] == "timeout" and row["stop_requested"]
             finally:
