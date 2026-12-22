@@ -379,6 +379,38 @@ desktop or microphone was involved.
   The [subsequent macro](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros)
   was absent here. Do not count scripted corrections as model passes.
 
+#### Local shortcuts against assisted Step
+
+At `bd41327`, run the same 33 private controls with keyboard and synthetic
+speech, first with [local checks](../benchmarks/2026-12-23-isolated-fast-local.json)
+and then with [local shortcuts](../benchmarks/2026-12-23-isolated-fast-shortcuts.json).
+The controller, Holo server, balanced policy, case digests, recognizer and
+PCM digests match. The second run enables L0, editor macros and the UIA
+action setting as a group. Both fixtures exclude native activation and
+deliver only bounded control messages on the private desktop. No one
+approved a review. Each timing covers verified successes in its own row.
+
+| E2 group | Local checks | With shortcuts | First correct effect p50 / p95 in ms, checks → shortcuts |
+| --- | ---: | ---: | --- |
+| RichEdit, keyboard | 10/18 | 18/18 | 664 / 815 → 316 / 801 |
+| ListBox, keyboard | 14/15 | 15/15 | 710 / 829 → 66 / 92 |
+| RichEdit, ASR | 0/18 | 0/18 | No verified effect |
+| ListBox, ASR | 1/15 | 1/15 | One sample per arm, 1087 → 294 |
+
+All eight new editor passes took one local insertion. The ten other
+keyboard edits still used the model. All 15 typed selections used a
+guarded pointer proposal. Across the 14 common ListBox successes the
+median paired change was −655 ms. Order was fixed and other CPU tests
+overlapped part of the first run. Treat timing as descriptive.
+
+Both arms withheld the same 32 speech requests without input. Twelve
+edits needed review, six had an unclear instruction or destination, and
+three selection commands were malformed. Eleven other selections changed
+from model abstention to a local target mismatch. Neither arm incurred a
+false completion, extra input or takeover. No stop was injected. These
+are isolated controls, with no evidence of performance in Explorer,
+Notepad or a live microphone session.
+
 ## macOS control check
 
 The macOS Python 3.12 job verifies passive screen, AX and event probes.

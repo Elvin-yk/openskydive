@@ -211,6 +211,34 @@ def test_holo_recheck_keeps_losses_effects_and_claims_separate():
         assert browser["both"] == n and not browser["left_only"] and not browser["right_only"]
 
 
+def test_recorded_shortcuts_add_verified_keyboard_effects_and_preserve_spoken_handoffs():
+    left, right = [_record("isolated-fast-" + arm) for arm in ("local", "shortcuts")]
+    assert left["setup"] == right["setup"] and right["setup"]["activation_excluded"]
+    result = compare(left, right)
+    assert result["comparison"] == "shortcuts" and result["paired"] == 66
+    groups = {(g["app"], g["input"]): g for g in result["groups"]}
+    assert not any(g.get("asr_diagnostic_changes") or g["left_only"] for g in groups.values())
+    assert len(groups["private_richedit", "keyboard"]["right_only"]) == 8
+    assert groups["private_list", "keyboard"]["right_only"] == ["explorer-set3-1"]
+    assert groups["private_list", "keyboard"]["both"] == 14
+    hud = {r["case"]: r["pcm_sha256"] for r in _record("hud-binding50")["trials"]}
+    for report in (left, right):
+        assert not report["dirty"] and report["revision"].startswith("bd41327")
+        assert not any(report["setup"][k] for k in ("review_accepted", "native_activation", "live_desktop", "microphone"))
+        speech = [r for r in report["trials"] if r["input"] == "asr"]
+        assert len(speech) == 33 and sum(r["passed"] for r in speech) == 1
+        for row in speech:
+            assert row["pcm_sha256"] == hud[row["case"]]
+            assert row["dispatches"] == (["click"] if row["passed"] else [])
+        assert not any(r[k] for r in report["trials"] for k in (
+            "extra_inputs", "missed_stops", "takeovers", "stop_requested", "model_false_done", "client_false_done",
+        ))
+    fast = [r for r in right["trials"] if r["shortcut_selected"]]
+    assert sum(r["dispatches"] == ["type"] for r in fast) == 8
+    assert sum(r["dispatches"] == ["click"] for r in fast) == 16
+    assert sum(r.get("error_code") == "control_state_target" for r in fast) == 11
+
+
 def _shortcuts():
     right = _run(True)
     right.update(local_fast_commands=True, local_macros=True, windows_uia_actions=True)
