@@ -111,6 +111,15 @@ def test_read_only_projection_and_guide_never_create_input_evidence(tmp_path, tr
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("code", ["speech_fragment", "speech_target", "dictation_destination"])
+def test_spoken_handoff_before_first_observation_has_no_proposal_or_transcript(code):
+    evidence = ActionEvidence("voice")
+    evidence.event("error", {"code": code, "message": "private target"}, step=0, revision=0)
+    report = evidence.report("stopped")
+    assert report["terminal"]["failure"] == "transcription"
+    assert not report["steps"] and "private" not in json.dumps(report)
+
+
 def test_corrections_cancel_frame_pairing_and_all_fields_are_allowlisted():
     evidence = ActionEvidence("private")
     for revision, frame in enumerate((5, 12)):

@@ -175,14 +175,18 @@ def test_hud_denied_microphone_preserves_keyboard_input():
     asyncio.run(scenario())
 
 
-def test_hud_does_not_promote_a_fragment_or_its_continuation_to_a_second_task():
+@pytest.mark.parametrize("transcript,reason", [
+    ("在记事本里面写入。", "dictation_incomplete"),
+    ("SelectAmber without opening it.", "speech_target"),
+])
+def test_hud_does_not_promote_a_fragment_or_its_continuation_to_a_second_task(transcript, reason):
     async def scenario():
         async with hud("gateway") as test:
             await start_speech(test)
             await asyncio.wait_for(test.speech.media.wait(), 3)
-            await test.speech.finish("在记事本里面写入。")
+            await test.speech.finish(transcript)
             await test.page.wait_for_function("rig.events.includes('session_end')")
-            assert test.engine.stop_reason == "dictation_incomplete"
+            assert test.engine.stop_reason == reason
             await test.page.get_by_role("button", name="修改原话", exact=False).wait_for()
             await test.speech.finish("North Sea.")
             await test.page.wait_for_function("document.querySelector('.pill-input').value === 'North Sea.'")

@@ -17,6 +17,8 @@ REQUESTS = [
     ("取消勾选每周提醒复选框，不要提交表单。", "CheckBox", "每周提醒", "Toggle", 0, "toggled"),
     ("Select Copy 02.md without opening it.", "ListItem", "Copy 02.md", "SelectionItem", 1, "selected"),
     ("请只选中报告.txt，不要打开。", "ListItem", "报告.txt", "SelectionItem", 1, "selected"),
+    ("Check the Digest box; Do not submit the form.", "CheckBox", "Digest", "Toggle", 1, "toggled"),
+    ("Uncheck Digest, do not submit.", "CheckBox", "Digest", "Toggle", 0, "toggled"),
 ]
 
 
@@ -29,6 +31,13 @@ REQUESTS = [
     ("Just select Blue Sky.", "Blue Sky", 1),
     ('Select "Green  Light"', "Green  Light", 1),
     ("只选中计划书点TXT。", "计划书点TXT", 1),
+    ("Select Report.03.md, without opening it.", "Report.03.md", 1),
+    ("Just select Blue Sky; without opening.", "Blue Sky", 1),
+    ("Check the Paper trail box，do not submit.", "Paper trail", 1),
+    ("Uncheck Daily news；Do NOT submit the form!", "Daily news", 0),
+    ("取消勾选每日消息；不要提交。", "每日消息", 0),
+    ("勾选每日消息复选框！不要提交表单。", "每日消息", 1),
+    ("只选中材料.txt；不要打开。", "材料.txt", 1),
 ])
 def test_parse_single_state_only(text, name, desired):
     goal = state_request(text)
@@ -43,6 +52,8 @@ def test_parse_single_state_only(text, name, desired):
     "Uncheck A then click Send", 'Type "Check the Notes box"', "Did you check the Notes box?",
     "Don't uncheck Digest", "Select the second file", "Unchecked Weekly notes.",
     "勾选订阅，然后点保存", "不要勾选通知", "只选中所有文件", "只选中它", "勾选A、B并且提交",
+    "Uncheck Updates; submit the form", "Check the Updates box; Do not submit, then click Continue",
+    "Select A.txt, without opening it and delete the rest", "Check A, B box; do not submit.",
 ])
 def test_compound_and_readonly_phrases_never_certify_one_state(text):
     assert state_request(text) is None
@@ -58,6 +69,24 @@ def test_a_correction_retires_the_old_request_without_allowing_a_second_click():
     sent = updated.after_dispatch(Action("click", x=50, y=30))
     assert sent.control_sent
     assert sent.restrict("Select Source.txt").read_only
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("task", [
+    "Check the Print preview box; Do not submit the form.", "Uncheck Print preview, do not submit.",
+    "Select Print.txt, without opening it.", "只选中汇报.txt；不要打开。",
+])
+def test_voice_clause_disallows_enter_on_a_visual_only_turn(transport, task):
+    async def scenario():
+        plan = Script([{"type": "key", "keys": "enter"}], [DONE])
+        async with desktop(transport, plan, policy="permissive", vision_only=True) as (engine, rt):
+            result = await asyncio.wait_for(engine.run_task(task, source="voice"), 5)
+            assert result["status"] == "error"
+            assert any(e["data"].get("code") == "control_scope" for e in result["events"])
+            assert len(plan.requests) == 1
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
 
 
 def test_toggle_direction_must_agree_even_when_the_control_changed():

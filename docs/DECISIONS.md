@@ -1600,6 +1600,14 @@ and the matching dataset together.
 - Advertise no audio for this adapter and reject sessions that require audio. Remove the microphone counters from its prompts. Legacy clients may still negotiate a keyboard task without optional audio. Preserve the existing independent transcription and keyboard paths. Keep Direct Flash and continuous audiovisual sessions separate.
 - Existing configurations stay readable. Configure a vision-capable endpoint and use text or explicitly selected ASR. Older clients requiring raw PCM must choose an audio-capable adapter. Revert to another explicitly selected vision route if this deployment cannot accept images. Do not recover by stripping a required input.
 
+## D132 — 2026-12-23 — Preserve explicit control constraints in final transcripts
+
+**Accepted.** The 50-case built HUD replay produced comma and semicolon boundaries before a no-submit clause. D109 only recognized a space or period. Recognition also joined a selection verb to the target or damaged the word preceding a Mandarin selection. These lost the control restriction before planning.
+
+- Extend [D109](#d109--2026-12-22--bind-single-selection-and-checkbox-requests-to-the-intended-state) to single punctuation boundaries before explicit no-submit or no-open clauses. Preserve label spelling and the same one-click and readback checks. This can restrict an existing keyboard request as well. Do not normalize names, fuzzy-match filenames, or treat a passive checkbox description as a command.
+- If a final transcript for A still has a constrained selection or checkbox shape but no single safe binding, stop before a model request and let the user edit the transcript. Retire ambiguous replies. Require a fresh request for compound instructions. An extra handoff is preferable to silently dropping the last clause.
+- No setting, destination, permission or protocol changes. Verify negative cases on Direct and Step and the existing local and visual-only paths. To roll back the grammar extension, keep ambiguous forms on manual handoff or use explicit keyboard instructions.
+
 ## Decision template
 
 ```text

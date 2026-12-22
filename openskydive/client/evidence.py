@@ -34,7 +34,8 @@ def _stage(code: object) -> str:
     if code in ("focus", "focus_guard", "foreground_changed", "editor_timeout", "dictation_target",
                 "settings_in_front", "document_changed", "window_changed"):
         return "focus"
-    if code in ("speech_incomplete", "speech_ambiguous", "dictation_incomplete", "dictation_ambiguous"):
+    if code in ("speech_incomplete", "speech_ambiguous", "speech_fragment", "speech_target",
+                "dictation_incomplete", "dictation_ambiguous", "dictation_destination"):
         return "transcription"
     if code in ("control_changed", "target_changed", "control_unverified", "stale_observation", "client_obscured"):
         return "target"

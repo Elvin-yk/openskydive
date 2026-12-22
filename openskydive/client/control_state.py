@@ -10,20 +10,27 @@ from ..ui_elements import Control, ControlSnapshot
 
 # Require a checkbox noun for "check" to exclude requests such as checking
 # the weather. Do not guess what a compound command, ordinal or pronoun names.
+_BREAK = r"(?:\s*[,;，；。.!！]\s*|\s+)"
 _BOX = re.compile(
     r"(?:please\s+)?(?P<verb>check|uncheck)\s+(?:the\s+)?(?P<name>.+?)"
-    r"(?P<noun>\s+(?:check\s*)?box)?[.!]?(?:\s+do not submit(?: the form)?[.!]?)?", re.I,
+    rf"(?P<noun>\s+(?:check\s*)?box)?(?:{_BREAK}do not submit(?: the form)?)?[.!。！]?", re.I,
 )
 _BOX_ZH = re.compile(
-    r"(?:请|帮我)?(?P<verb>取消勾选|勾选)(?P<name>.+?)(?:的?复选框)?[。！]?"
-    r"(?:[，, ]*(?:不要|别)提交(?:表单)?[。！]?)?"
+    r"(?:请|帮我)?(?P<verb>取消勾选|勾选)(?P<name>.+?)(?:的?复选框)?"
+    rf"(?:{_BREAK}?(?:不要|别)提交(?:表单)?)?[。！]?"
 )
 _SELECT = re.compile(
     r"(?:please\s+)?(?P<only>(?:only|just)\s+)?select\s+(?P<name>.+?)"
-    r"(?P<keep>\s+without opening(?: it)?)?[.!]?", re.I,
+    rf"(?P<keep>{_BREAK}without opening(?: it)?)?[.!。！]?", re.I,
 )
 _SELECT_ZH = re.compile(
-    r"(?:请|帮我)?(?P<only>只(?:需|要)?)?选中(?P<name>.+?)(?P<keep>[，, ]*(?:不要|别)打开)?[。！]?"
+    r"(?:请|帮我)?(?P<only>只(?:需|要)?)?选中(?P<name>.+?)"
+    rf"(?P<keep>{_BREAK}?(?:不要|别)打开)?[。！]?"
+)
+_CONSTRAINED_SPEECH = re.compile(
+    r"(?:please\s+)?(?:(?:(?:only|just)\s+)?select.*\bwithout\s+opening\b|"
+    r"(?:un)?check.*\b(?:do not|don't|never)\s+submit\b)|"
+    r"(?:请|帮我)?(?:[\u4e00-\u9fff]?选中|只(?:要|需)选中|(?:取消)?勾选.*(?:别|不要)提交)", re.I,
 )
 _FOLLOWUP = re.compile(
     r"[,，。！？?！;；\n\r]|\b(?:and|or|then|also|except|instead|but|first|next|last|all|each|both|every|"
@@ -98,3 +105,8 @@ def state_request(text: str) -> StateRequest | None:
             or _name(name) in {"this", "that", "it", "item", "them", "one", "this item", "这个", "它", "全部"}):
         return None
     return StateRequest(name, pattern, desired)
+
+
+def unclear_spoken_control(text: str) -> bool:
+    """Keep a damaged selection or no-submit clause out of unrestricted planning."""
+    return bool(_CONSTRAINED_SPEECH.match(text) and state_request(text) is None)

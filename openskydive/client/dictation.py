@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from ..actions import Action
 from ..local_commands import single_argument
+from .control_state import unclear_spoken_control
 from .scope import BARE_ENTRY, NOTEPAD_ENTRY, document_edit
 
 # Recognizers may omit a comma, join "currentNotepad", or attach the first
@@ -74,6 +75,8 @@ def speech_handoff(text: str) -> str:
     value = text.strip().rstrip("。.!！?？…").strip()
     if _FRAGMENT.fullmatch(value) or _PASSIVE_CHECK.fullmatch(value) or _PENDING_FIELD.fullmatch(value):
         return "speech_fragment"
+    if unclear_spoken_control(text.strip()):
+        return "speech_target"
     if ("复制" in value and _COPY_UNSPECIFIED.fullmatch(value)) or re.fullmatch(
         r"(?:please )?copy(?: (?:this|the|all|that))?(?: text)?[ ,]*(?:and |then )?paste(?: it)?", value, re.I,
     ):
