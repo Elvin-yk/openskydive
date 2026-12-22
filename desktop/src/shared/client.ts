@@ -565,7 +565,7 @@ export class DaemonClient {
     }
     if (mtype !== "event") return;
 
-    const event = msg.event as { type: string; data: Record<string, unknown>; ts?: number };
+    const event = msg.event as { type: string; data: Record<string, unknown>; ts?: number; session_id?: string };
     if (!event) return;
     const etype = event.type;
     const data = event.data || {};
@@ -930,6 +930,8 @@ export class DaemonClient {
         id: `e-${now}-${Math.random()}`,
         kind: "error",
         code,
+        ...((code === "control_state_target" || code === "control_state_missing") &&
+          data.cause === "spoken_target" && typeof event.session_id === "string" && { retrySession: event.session_id }),
         text: protection || String(data.message || "Error"),
         detail: String(data.hint || ((code === "control_conflict" || code === "control_changed") && data.message) || ""),
         ts: now,

@@ -374,6 +374,22 @@ test("a refusal ends with a safety notice without replaying model text or announ
   assert.deepEqual(speech, []);
 });
 
+test("only a pre-click target handoff can offer the current spoken command for editing", () => {
+  const timeline = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item), onOverlay: () => {},
+  });
+  for (const code of ["control_state_missing", "control_state_target", "control_state_mismatch",
+      "control_state_unknown", "input_uncertain", "control_changed"]) {
+    for (const cause of ["spoken_target", "", "control_mismatch"]) {
+      const event = { type: "error", session_id: "current", data: { code, cause } };
+      client.handleMessage({ type: "event", event });
+      const canEdit = cause === "spoken_target" && ["control_state_missing", "control_state_target"].includes(code);
+      assert.equal(timeline.at(-1).retrySession, canEdit ? "current" : undefined);
+    }
+  }
+});
+
 test("HUD distinguishes an abstention before input from an uncertain result after input", () => {
   const timeline = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {

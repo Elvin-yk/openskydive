@@ -331,6 +331,7 @@ export interface FrameMessage {
 export interface TimelineItem {
   id: string;
   code?: string;
+  retrySession?: string;
   kind: "thought" | "message" | "action" | "safety" | "error" | "done" | "ask" | "recording";
   text: string;
   detail?: string;

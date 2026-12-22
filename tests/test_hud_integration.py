@@ -390,3 +390,38 @@ def test_pcm_to_unsent_draft_through_built_hud_and_real_asr_proxy(monkeypatch, f
         assert not any(s in output for s in ("test-session-only", "private", "localhost", "127.0.0.1", case.prompt))
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("source", ["text", "voice"])
+def test_missing_assisted_control_offers_the_original_transcript_only_before_input(monkeypatch, source):
+    from unittest.mock import AsyncMock
+
+    from controller_fixture import assisted
+
+    async def scenario():
+        async with hud() as test:
+            engine = test.engine
+            rt = engine.runtime
+            controls = assisted(engine, rt)
+            engine.settings.vision_only = False
+            rt.execute = AsyncMock()
+
+            async def respond(ctx):
+                yield json.dumps({"actions": [{"type": "click", "x": 90, "y": 105, "label": "Notes"}]})
+
+            monkeypatch.setattr(test.model, "stream_raw", respond)
+            transcript = "Select report 11 dot text without opening it."
+            result = await asyncio.wait_for(engine.run_task(transcript, source=source), 6)
+            assert result["status"] == "error"
+            await test.page.get_by_text("没能核对目标名称或状态", exact=False).first.wait_for(timeout=4500)
+            retry = test.page.get_by_role("button", name="修改原话", exact=False)
+            if source == "voice":
+                await retry.click(timeout=4000)
+                assert await test.draft.input_value() == transcript
+                assert not await retry.count()
+            else:
+                assert not await retry.count()
+            assert await test.page.evaluate("rig.sent") == []
+            controls.observe.assert_awaited()
+            rt.execute.assert_not_awaited()
+    asyncio.run(scenario())

@@ -907,10 +907,17 @@ export function HudApp() {
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
+            const current = statusRef.current;
+            if (item.retrySession && item.retrySession === current?.session_id &&
+                current.revision === 0 && current.task) {
+              setRetrySpeech(current.task);
+              setShowHistory(false);
+              setExpanded(true);
+              return;
+            }
             if (["dictation_incomplete", "dictation_destination", "dictation_ambiguous", "dictation_target",
                  "speech_fragment", "speech_target", "edit_needs_phrase"].includes(item.code ?? "")) {
               // The next final may contain just the missing value.
-              const current = statusRef.current;
               if (["dictation_incomplete", "speech_fragment", "speech_target"].includes(item.code ?? "") &&
                   micOnRef.current && current?.session_id &&
                   settingsRef.current?.connection?.mode === "step") {

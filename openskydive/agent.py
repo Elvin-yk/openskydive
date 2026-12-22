@@ -1307,6 +1307,7 @@ class AgentEngine:
                     "state": "running",
                     "session_id": session.id,
                     "task": session.task,
+                    "revision": session.revision,
                     "runtime": self.runtime.mode,
                     "provider": "gateway" if self._gateway is not None else (self._provider.name if self._provider else self.settings.provider),
                     "model": self.settings.gateway_profile if self._gateway is not None else self.settings.effective_model,
@@ -3012,6 +3013,11 @@ class AgentEngine:
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "decision": "block", "category": "task_scope", "reason": detail,
             })
+            if (not cause and code in {"control_state_target", "control_state_missing"}
+                    and session.source == "voice" and not session.spoken and session.revision == 0
+                    and session.scope.control_goal and not session.scope.control_sent and not self._interrupted(session)):
+                # Keep the original command editable without attaching any UIA name.
+                cause = "spoken_target"
             await self._emit("error", {"code": code, "message": detail, **({"cause": cause} if cause else {})})
             return "error"
 
