@@ -68,7 +68,7 @@ class PipelineConfig:
     roi_margin: float = 0.01
     roi_min_area_frac: float = 0.18
     per_frame_canvas_filter: bool = True
-    canvas_margin: float = 0.015
+    canvas_margin: float = 0.0
 
     # Rule stage: stroke / primitive extraction. Pixel thresholds are defined
     # at a 1280-wide reference frame and scaled by frame_width / 1280.
@@ -117,6 +117,8 @@ class PipelineConfig:
     audit_min_confidence: float = 50.0
     drop_ambiguous_eraser: bool = True
     drop_unobserved_direction: bool = True
+    drop_layer_visibility_change: bool = True
+    layer_change_min_frac: float = 0.03
     isolation_gap_s: float = 3.0
     min_actions_per_split: int = 1
 

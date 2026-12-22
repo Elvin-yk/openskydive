@@ -194,7 +194,13 @@ def extract_actions(
 
         prev_g = prev.gray.astype(np.int16)
         cur_g = cur.gray.astype(np.int16)
-        d1 = np.abs(cur_g - prev_g) > thr
+        # Use RGB max-channel difference for motion/persistence: a chromatic
+        # stroke on a similar-luminance background can be invisible in
+        # grayscale, splitting one continuous stroke into fragments that fall
+        # below the component area gate (and truncating the recorded path).
+        prev_rgb16 = prev.rgb.astype(np.int16)
+        cur_rgb16 = cur.rgb.astype(np.int16)
+        d1 = np.max(np.abs(cur_rgb16 - prev_rgb16), axis=2) > thr
         frac = float(d1.mean())
         if frac < cfg.min_change_frac:
             stats["skipped"]["no_motion"] += 1
@@ -207,13 +213,32 @@ def extract_actions(
             stats["skipped"]["camera_shift"] += 1
             return
 
-        # Persistence mask restricted to the canvas ROI.
-        prev_r = prev_g[ry0:ry1, rx0:rx1]
-        cur_r = cur_g[ry0:ry1, rx0:rx1]
-        persist = np.abs(cur_r - prev_r) > thr
-        future_rs = [f.gray[ry0:ry1, rx0:rx1].astype(np.int16) for f in futures]
+        # Prefer the refined per-frame canvas box for the persistence crop; the
+        # motion-heat ROI can be much narrower than the real canvas (dropping
+        # genuine strokes near canvas edges as "outside"). Fall back to ROI when
+        # the canvas box is unavailable or changes shape across the window.
+        bx0, by0, bx1, by1 = rx0, ry0, rx1, ry1
+        if canvas_box is not None:
+            cx0, cy0, cx1, cy1 = canvas_box
+            if cx1 - cx0 >= 8 and cy1 - cy0 >= 8:
+                cshape = cur_rgb16[cy0:cy1, cx0:cx1].shape
+                try:
+                    shapes_ok = (
+                        prev_rgb16[cy0:cy1, cx0:cx1].shape == cshape
+                        and all(f.rgb[cy0:cy1, cx0:cx1].shape == cshape for f in futures)
+                    )
+                except Exception:
+                    shapes_ok = False
+                if shapes_ok:
+                    bx0, by0, bx1, by1 = cx0, cy0, cx1, cy1
+        # Persistence mask restricted to the crop box (RGB max-channel diff
+        # keeps chromatic strokes connected across similar-luminance paint).
+        prev_r = prev_rgb16[by0:by1, bx0:bx1]
+        cur_r = cur_rgb16[by0:by1, bx0:bx1]
+        persist = np.max(np.abs(cur_r - prev_r), axis=2) > thr
+        future_rs = [f.rgb[by0:by1, bx0:bx1].astype(np.int16) for f in futures]
         for fut_r in future_rs:
-            persist &= np.abs(fut_r - prev_r) > thr
+            persist &= np.max(np.abs(fut_r - prev_r), axis=2) > thr
         # Keep the raw persistence mask: a 3x3 morphological opening would
         # erase thin 1-2 px annotation lines. Small specks are removed by the
         # component area gate instead.
@@ -232,10 +257,10 @@ def extract_actions(
 
         # Future-growth mask relative to cur: guides stroke direction (head = end).
         growth = np.zeros_like(mask, dtype=bool)
-        cur_r16 = cur_r.astype(np.int16)
+        cur_r16 = cur_r
         for fut_r in future_rs:
-            growth |= np.abs(fut_r - cur_r16) > thr
-        growth_pts = _growth_points(growth, rx0, ry0) if growth.any() else None
+            growth |= np.max(np.abs(fut_r - cur_r16), axis=2) > thr
+        growth_pts = _growth_points(growth, bx0, by0) if growth.any() else None
 
         candidates: list[tuple[int, str, Any]] = []
         for k in range(1, n):
@@ -253,7 +278,7 @@ def extract_actions(
                 stats["components_rejected"]["bbox"] += 1
                 continue
             crop = (labels_img[cy:cy + ch, cx:cx + cw] == k).astype(np.uint8)
-            ox, oy = rx0 + cx, ry0 + cy
+            ox, oy = bx0 + cx, by0 + cy
             if canvas_box is not None:
                 ys_c, xs_c = np.nonzero(crop)
                 gx = ox + float(xs_c.mean())

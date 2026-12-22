@@ -135,6 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--isolation-gap-s", type=float, default=3.0)
     p.add_argument("--no-ambiguous-eraser-drop", action="store_true")
     p.add_argument("--no-direction-drop", action="store_true")
+    p.add_argument("--no-layer-visibility-drop", action="store_true")
+    p.add_argument("--layer-change-min-frac", type=float, default=0.03)
     return p
 
 
@@ -227,6 +229,8 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
         isolation_gap_s=args.isolation_gap_s,
         drop_ambiguous_eraser=not args.no_ambiguous_eraser_drop,
         drop_unobserved_direction=not args.no_direction_drop,
+        drop_layer_visibility_change=not args.no_layer_visibility_drop,
+        layer_change_min_frac=args.layer_change_min_frac,
     )
 
 

@@ -8,6 +8,7 @@ timestamps):
 * large tutorial-style graphics overlaid on the canvas (e.g. stylus + arrow);
 * global canvas zoom/pan via robust feature-tracked affine motion;
 * canvas-rectangle jumps and UI-panel changes outside the canvas;
+* layer visibility show/hide or whole-canvas content jumps outside the action bbox;
 * grey/ambiguous video-heuristic eraser labels;
 * unobserved stroke direction (no temporal direction cue);
 * low confidence.
@@ -368,6 +369,102 @@ def ui_change_frac(
     return float(changed.mean())
 
 
+def _action_bbox_small(
+    rec: dict[str, Any],
+    w: int,
+    h: int,
+    *,
+    native_width: int,
+    pad_extra: float = 4.0,
+) -> tuple[int, int, int, int] | None:
+    """Approximate action region in the small audit frame (norm1000 input)."""
+    action = ((rec.get("target") or {}).get("action") or {})
+    meta = rec.get("meta") or {}
+    pts: list[tuple[float, float]] = []
+
+    def _norm(x: Any, y: Any) -> tuple[float, float]:
+        return float(x) / 1000.0 * (w - 1), float(y) / 1000.0 * (h - 1)
+
+    raw_pts = action.get("points") or (meta.get("pixel") or {}).get("points") or []
+    if raw_pts:
+        pts = [_norm(p[0], p[1]) for p in raw_pts if len(p) >= 2]
+    elif action.get("type") == "annotate":
+        shape = str(action.get("shape") or "")
+        if shape in {"rect", "box", "line", "arrow"} and "x" in action and "to_x" in action:
+            pts = [_norm(action["x"], action["y"]), _norm(action["to_x"], action["to_y"])]
+        elif "x" in action and "y" in action and "radius" in action:
+            cx, cy = _norm(action["x"], action["y"])
+            r = float(action["radius"]) / 1000.0 * max(w, h)
+            pts = [(cx - r, cy - r), (cx + r, cy + r)]
+        elif "x" in action and "y" in action and "to_x" in action:
+            pts = [_norm(action["x"], action["y"]), _norm(action["to_x"], action["to_y"])]
+    if not pts:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    thick_full = float(action.get("width") or 0.0)
+    thick_small = thick_full * (w / float(max(1, native_width)))
+    pad = max(3.0, thick_small * 2.0 + 3.0) + pad_extra
+    return (
+        max(0, int(min(xs) - pad)),
+        max(0, int(min(ys) - pad)),
+        min(w, int(max(xs) + pad + 1)),
+        min(h, int(max(ys) + pad + 1)),
+    )
+
+
+def layer_change_metrics(
+    rgb_obs: np.ndarray,
+    rgb_act: np.ndarray,
+    rgb_next: np.ndarray,
+    rec: dict[str, Any],
+    *,
+    native_width: int,
+    diff_threshold: int = 24,
+    pad_extra: float = 4.0,
+) -> dict[str, Any] | None:
+    """Detect a layer show/hide / whole-canvas change outside the action region.
+
+    A layer visibility toggle changes a large coherent part of the canvas while
+    the recorded single-action path only covers a small bbox. Compare the
+    observation/action/next frames and measure RGB-max-channel change outside
+    an action-bbox allowance. Ordinary strokes/fills stay inside the allowance;
+    a layer toggle (or canvas-content jump) leaves a large outside fraction.
+    """
+    if rgb_obs.shape != rgb_act.shape or rgb_obs.shape != rgb_next.shape:
+        return None
+    h, w = rgb_obs.shape[:2]
+    bbox = _action_bbox_small(rec, w, h, native_width=native_width, pad_extra=pad_extra)
+    if bbox is None:
+        return None
+    allow = np.zeros((h, w), dtype=bool)
+    x0, y0, x1, y1 = bbox
+    allow[y0:y1, x0:x1] = True
+    pairs = {
+        "obs_to_act": (rgb_obs, rgb_act),
+        "act_to_next": (rgb_act, rgb_next),
+        "obs_to_next": (rgb_obs, rgb_next),
+    }
+    metrics: dict[str, Any] = {"action_bbox_small": list(bbox), "pairs": {}, "max_outside_action_frac": 0.0}
+    best_pair = None
+    for name, (fa, fb) in pairs.items():
+        diff = np.max(np.abs(fa.astype(np.int16) - fb.astype(np.int16)), axis=2) > int(diff_threshold)
+        total_frac = float(diff.mean())
+        outside = diff & ~allow
+        outside_frac = float(outside.mean())
+        outside_px = int(outside.sum())
+        metrics["pairs"][name] = {
+            "total_changed_frac": round(total_frac, 5),
+            "outside_action_frac": round(outside_frac, 5),
+            "outside_action_px": outside_px,
+        }
+        if outside_frac > metrics["max_outside_action_frac"]:
+            metrics["max_outside_action_frac"] = round(outside_frac, 5)
+            best_pair = name
+    metrics["max_pair"] = best_pair
+    return metrics
+
+
 # ---------------------------------------------------------------------------
 # Dataset-level audit (streams the source video once at audit_fps)
 # ---------------------------------------------------------------------------
@@ -493,12 +590,13 @@ def audit_dataset_quality(
             rect = pad_canvas_rect(document) if document is not None else None
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
             overlays = detect_overlays(rgb, rect)
+            small_h = max(2, int(round(240 * height / float(width))))
             feats[idx] = {
                 "rect": rect,
                 "document": document if cfg.per_frame_canvas_filter else None,
                 "overlays": overlays,
-                "gray": cv2.resize(gray, (240, max(2, int(round(240 * height / float(width))))),
-                                   interpolation=cv2.INTER_AREA),
+                "gray": cv2.resize(gray, (240, small_h), interpolation=cv2.INTER_AREA),
+                "rgb": cv2.resize(rgb, (240, small_h), interpolation=cv2.INTER_AREA),
             }
         if idx > last_needed + 2:
             break
@@ -571,6 +669,18 @@ def audit_dataset_quality(
         issue = _canvas_path_issue(rec, frames, (w, h), det)
         if issue:
             reasons.append(issue)
+        # 2b) layer visibility toggle / whole-canvas content jump outside action
+        if cfg.drop_layer_visibility_change:
+            rf = [frames.get(k) for k in ("i_obs", "i_act", "i_next")]
+            if all(f is not None for f in rf):
+                lc = layer_change_metrics(
+                    rf[0]["rgb"], rf[1]["rgb"], rf[2]["rgb"], rec,
+                    native_width=int(probe["width"]),
+                )
+                if lc is not None:
+                    det["layer_change"] = lc
+                    if lc["max_outside_action_frac"] >= float(cfg.layer_change_min_frac):
+                        reasons.append("layer_visibility_change_suspected")
         # 3) eraser heuristic is ambiguous for video-only sources
         if cfg.drop_ambiguous_eraser and meta.get("tool") == "eraser":
             reasons.append("ambiguous_eraser_tool_video_heuristic")

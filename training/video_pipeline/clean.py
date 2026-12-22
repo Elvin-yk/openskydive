@@ -135,7 +135,79 @@ def detect_canvas_rect(
     bottom = _recover_edge(dist.T, bx, x1, y1, bh)
     bx, bw = bx - left, bw + left + right
     by, bh = by - top, bh + top + bottom
-    return pad_canvas_rect((bx / sw, by / sh, (bx + bw) / sw, (by + bh) / sh), margin)
+    # Refine the coarse 320px component bbox on the native frame. Downsampling
+    # bleeds a bright canvas edge into neighbouring toolbar/UI pixels; without
+    # this trim the detected canvas includes part of the left toolbar/UI border
+    # (which can later be mistaken for an ink region or file edge noise).
+    px0 = max(0, int(round(bx / float(sw) * w)))
+    py0 = max(0, int(round(by / float(sh) * h)))
+    px1 = min(w, int(round((bx + bw) / float(sw) * w)))
+    py1 = min(h, int(round((by + bh) / float(sh) * h)))
+    band_x = max(8, int(round(2.0 * w / float(sw))))
+    band_y = max(8, int(round(2.0 * h / float(sh))))
+
+    def _edge_fracs(y0: int, y1: int, x0: int, x1: int, along_x: bool) -> np.ndarray:
+        strip = rgb[y0:y1, x0:x1]
+        if strip.size == 0:
+            return np.zeros(0, dtype=np.float32)
+        fg = np.abs(strip.astype(np.float32) - bg).mean(axis=2) > 32.0
+        return fg.mean(axis=0 if along_x else 1)
+
+    def _trim_low_frac(vals: np.ndarray, start: int, want_first: bool) -> int | None:
+        if vals.size == 0:
+            return None
+        high = vals >= 0.60
+        # The canvas is the wide high-occupancy band; ignore sparse toolbar/icons.
+        if want_first:
+            for i in range(1, len(high)):
+                if high[i] and not high[i - 1]:
+                    # require the next few columns stay foreground (canvas interior)
+                    if bool(high[i: min(len(high), i + 4)].all()):
+                        return start + i
+            return None
+        for i in range(len(high) - 2, -1, -1):
+            if high[i] and not high[i + 1]:
+                return start + i + 1
+        return None
+
+    iy0 = max(py0, py0 + int(0.06 * max(1, py1 - py0)))
+    iy1 = min(py1, py1 - int(0.06 * max(1, py1 - py0)))
+    ix0 = max(px0, px0 + int(0.06 * max(1, px1 - px0)))
+    ix1 = min(px1, px1 - int(0.06 * max(1, px1 - px0)))
+    # left edge: scan band left of coarse edge for the low->high occupancy jump
+    lx0 = max(0, px0 - band_x); lx1 = min(w, px0 + band_x)
+    if ix1 > ix0 + 8 and lx1 > lx0:
+        vals = _edge_fracs(iy0, iy1, lx0, lx1, True)
+        hit = _trim_low_frac(vals, lx0, True)
+        if hit is not None and hit < px1:
+            px0 = hit
+    # right edge: scan band right of coarse edge for the high->low jump
+    rx1a = max(0, px1 - band_x); rx1b = min(w, px1 + band_x)
+    if iy1 > iy0 + 8 and rx1b > rx1a:
+        vals = _edge_fracs(iy0, iy1, rx1a, rx1b, True)
+        hit = _trim_low_frac(vals, rx1a, False)
+        if hit is not None and hit > px0:
+            px1 = hit
+    # top/bottom on the refined x-span
+    tx0 = max(px0, px0 + int(0.05 * max(1, px1 - px0)))
+    tx1 = min(px1, px1 - int(0.05 * max(1, px1 - px0)))
+    ty0 = max(0, py0 - band_y); ty1 = min(h, py0 + band_y)
+    if tx1 > tx0 + 8 and ty1 > ty0:
+        vals = _edge_fracs(ty0, ty1, tx0, tx1, False)
+        hit = _trim_low_frac(vals, ty0, True)
+        if hit is not None and hit < py1:
+            py0 = hit
+    by1a = max(0, py1 - band_y); by1b = min(h, py1 + band_y)
+    if tx1 > tx0 + 8 and by1b > by1a:
+        vals = _edge_fracs(by1a, by1b, tx0, tx1, False)
+        hit = _trim_low_frac(vals, by1a, False)
+        if hit is not None and hit > py0:
+            py1 = hit
+    x0 = max(0.0, px0 / float(w) - margin)
+    y0 = max(0.0, py0 / float(h) - margin)
+    x1 = min(1.0, px1 / float(w) + margin)
+    y1 = min(1.0, py1 / float(h) + margin)
+    return (x0, y0, x1, y1)
 
 
 def pad_canvas_rect(
