@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 
 from .actions import Action
+from .protocol.actions_v2 import KEY_ALIASES, MODIFIER_ALIASES
 
 # Categories of risky operations ------------------------------------------------
 CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -95,7 +96,19 @@ def _rm_commands(text: str) -> list[tuple[bool, bool, list[str]]]:
     return out
 
 
-KEY_RISK = re.compile(r"^(alt\+f4|(?:ctrl|control)\+alt\+(?:delete|del)|win\+l|cmd\+q|super\+l|win\+r)$", re.I)
+def shortcut_keys(chord: str | None) -> set[str]:
+    """Use the keys a proposal can press, even for legacy unordered or space-separated chords."""
+    tokens = re.split(r"[+\s]+", (chord or "").strip().lower())
+    return {MODIFIER_ALIASES.get(t, KEY_ALIASES.get(t, t)) for t in tokens if t}
+
+
+def system_shortcut(keys: set[str]) -> bool:
+    return (
+        {"alt", "f4"} <= keys
+        or {"ctrl", "alt", "delete"} <= keys
+        or ("meta" in keys and not keys.isdisjoint({"l", "q", "r"}))
+    )
+
 
 NEVER_ASK = {
     "move", "scroll", "wait", "annotate", "ink", "ink_move", "ink_down", "ink_up",
@@ -275,11 +288,10 @@ class SafetyPolicy:
             return Verdict("allow")
 
         if t in {"key", "key_down"}:
-            combo = (action.keys or "").replace(" ", "").lower()
-            if KEY_RISK.match(combo):
+            if system_shortcut(shortcut_keys(action.keys)):
                 if self.policy == "permissive":
                     return Verdict("allow")
-                return Verdict("confirm", "system", f"Key combo {action.keys} can close or lock apps; confirm.")
+                return Verdict("confirm", "system", f"Confirm the system shortcut {action.keys}.")
             if self.policy == "strict":
                 return Verdict("confirm", "strict", "Strict policy: every key press needs confirmation.")
             return Verdict("allow")

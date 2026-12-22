@@ -9,7 +9,7 @@ from ..actions import Action
 from ..grounding import single_click_request
 from ..local_commands import editor_entry, editor_name, single_argument
 from ..ui_elements import taskbar_target
-from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for_guide
+from ..safety import CATEGORY_PATTERNS, POINTER_ACTIONS, downgrade_for_guide, shortcut_keys, system_shortcut
 from .control_state import StateRequest, state_request
 
 # The stock A abstention carries no question a user can answer in scope.
@@ -344,9 +344,12 @@ class TaskScope:
         if not self.selection_only:
             return False
         if action.type in {"key", "key_down"}:
-            keys = (action.keys or "").replace(" ", "").lower()
-            return bool(KEY_RISK.match(keys) or set(keys.split("+")) & {"backspace", "delete", "del"}
-                        or keys in {"ctrl+x", "cmd+x", "ctrl+v", "cmd+v"})
+            keys = shortcut_keys(action.keys)
+            return bool(
+                system_shortcut(keys) or keys & {"backspace", "delete"}
+                or (keys & {"ctrl", "meta"} and keys & {"x", "v"})
+                or {"shift", "insert"} <= keys
+            )
         if action.type in POINTER_ACTIONS:
             labels = f"{point or ''} {action.label or ''}"
             return any(pattern.search(labels) for pattern in CATEGORY_PATTERNS.values())

@@ -584,6 +584,12 @@ holds. Cleanup targets only the tracked button or key and repeats the
 display and permission checks before releasing it
 ([D138](DECISIONS.md#d138--2026-12-23--scope-macos-and-x11-holds-to-the-originating-runtime)).
 
+System shortcuts and selection scope compare the set of keys in a
+proposal using the protocol alias tables. Canonical Meta, Windows and
+Command spellings receive the same checks. Extra modifiers cannot
+conceal a restricted shortcut. The original action remains visible
+for review ([D141](DECISIONS.md#d141--2026-12-23--review-equivalent-keyboard-shortcuts-consistently)).
+
 ## 6. Target state machine and success criteria
 
 ### Local recording consent

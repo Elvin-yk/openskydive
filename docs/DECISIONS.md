@@ -1671,6 +1671,13 @@ and the matching dataset together.
 - Bind readiness to the settings and status snapshot of the current control socket. Clear the previous route on disconnect. Withhold task, recording, resume and microphone starts when state is unavailable. Preserve emergency stop. Do not buffer a hotkey or start listening automatically when the route arrives.
 - No new network request, audio destination, permission or persisted state. Exercise delayed snapshots on startup and reconnect with the built HUD, real control socket and synthetic audio. Verify zero capture and task submission while waiting, then explicitly start the selected input once. Roll back the readiness change only with voice disabled until the connection is current.
 
+## D141 — 2026-12-23 — Review equivalent keyboard shortcuts consistently
+
+**Accepted.** At `2b77633` balanced policy asked for `win+r` but accepted protocol-canonical `meta+r`, `meta+l` and `meta+q` without a question. Alternate separators and modifier order also bypassed the check. Selection-only scope did not reject `control+x`, `meta+v` or `ctrl+shift+v`.
+
+- Compare the full set of chord tokens using the existing protocol alias maps. Apply the system shortcut policy to equivalent keys and combinations containing those keys, including key-down. Reject cut, paste, delete and system shortcuts during selection-only tasks. A conservative match may ask about an additional modifier that changes a shortcut on one platform. Listing only surface spellings risks different protection for the same key events.
+- Preserve policy levels, the displayed proposal, execution spelling and wire validators. No settings migration or extra data. Check aliases, canonical wire forms, selection and ordinary navigation in local tests. Revert the comparison together with its scope checks only while system key proposals are held for review.
+
 ## Decision template
 
 ```text
