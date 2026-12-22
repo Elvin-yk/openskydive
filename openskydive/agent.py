@@ -1850,6 +1850,19 @@ class AgentEngine:
         last_event_at = time.monotonic()
         reconnect_attempts = 0
 
+        async def mouse_takeover() -> bool:
+            if not self._watch_mouse():
+                return False
+            position = self._detect_mouse_takeover(baseline)
+            if position is None:
+                return False
+            if pump_allowed is not None:
+                pump_allowed.clear()
+            self._cancel_stream()
+            await gateway.cancel_turn(turn_id, reason="mouse_takeover")
+            await self._wait_for_mouse_idle(session, position)
+            return True
+
         while True:
             if self._cancel.is_set():
                 await self._stop_gateway_turn()
@@ -1857,37 +1870,42 @@ class AgentEngine:
             if session.corrections:
                 return "guidance"
 
-            watch_mouse = self._watch_mouse()
-            if watch_mouse:
-                pos = self._detect_mouse_takeover(baseline)
-                if pos is not None:
-                    if pump_allowed is not None:
-                        pump_allowed.clear()
-                    await gateway.cancel_turn(turn_id, reason="mouse_takeover")
-                    await self._wait_for_mouse_idle(session, pos)
-                    return "replan"
+            if await mouse_takeover():
+                return "replan"
 
             # Stop and guidance cancel just the pending read, never the
             # WebSocket reader or an action that's already being dispatched.
             read = asyncio.create_task(gateway.next_event(), name="openskydive-gateway-event")
             self._stream_task = read
             try:
-                ev = await asyncio.wait_for(read, timeout=0.05 if watch_mouse else idle_timeout_s)
+                # A mouse poll is not a read timeout. Cancelling the await on the
+                # same tick as a queue pop can lose an action or its completion.
+                while not read.done():
+                    poll = min(0.05, idle_timeout_s) if self._watch_mouse() else idle_timeout_s
+                    await asyncio.wait({read}, timeout=poll)
+                    if read.done():
+                        break
+                    if time.monotonic() - last_event_at >= idle_timeout_s:
+                        self._cancel_stream()
+                        await gateway.cancel_turn(turn_id, reason="timeout")
+                        await self._emit("error", {
+                            "message": f"Gateway turn '{turn_id}' timed out after {int(idle_timeout_s)}s.",
+                            "code": "timeout",
+                        })
+                        return "error"
+                    if await mouse_takeover():
+                        return "replan"
+                ev = read.result()
             except asyncio.CancelledError:
                 if self._interrupted(session):
                     continue
                 raise
-            except asyncio.TimeoutError:
-                if not watch_mouse or time.monotonic() - last_event_at >= idle_timeout_s:
-                    await gateway.cancel_turn(turn_id, reason="timeout")
-                    await self._emit(
-                        "error",
-                        {"message": f"Gateway turn '{turn_id}' timed out after {int(idle_timeout_s)}s.", "code": "timeout"},
-                    )
-                    return "error"
-                continue
             finally:
-                self._stream_task = None
+                if self._stream_task is read:
+                    self._stream_task = None
+                if not read.done():
+                    read.cancel()
+                    await asyncio.gather(read, return_exceptions=True)
 
             if ev is None:
                 # Attempt bounded reconnect & event_seq resume before failing the session.
@@ -2017,14 +2035,8 @@ class AgentEngine:
                 norm_action = ev.get("action")
                 assert self._turn is not None
                 pixel_action = action_v3_to_pixel(norm_action, *self._turn.context.screen_size)
-                if self._watch_mouse():
-                    takeover_pos = self._detect_mouse_takeover(baseline)
-                    if takeover_pos is not None:
-                        if pump_allowed is not None:
-                            pump_allowed.clear()
-                        await gateway.cancel_turn(turn_id, reason="mouse_takeover")
-                        await self._wait_for_mouse_idle(session, takeover_pos)
-                        return "replan"
+                if await mouse_takeover():
+                    return "replan"
                 raw_conf = ev.get("confidence")
                 confidence = (
                     float(raw_conf)

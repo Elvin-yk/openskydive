@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
@@ -15,6 +16,7 @@ from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
 from openskydive.providers.base import Provider, Usage
 from openskydive.store import Store
+from tests.controller_fixture import CLICK, DONE, Script, desktop
 
 
 @asynccontextmanager
@@ -57,6 +59,77 @@ class Batch(Provider):
             ]}
         for char in json.dumps(reply, ensure_ascii=False):
             yield char
+
+
+@pytest.mark.parametrize("kind", ["action", "turn.completed"])
+def test_gateway_event_arriving_on_mouse_poll_deadline_is_never_dropped(monkeypatch, kind):
+    original = GatewayClient.next_event
+    delayed = []
+
+    async def delayed_read(self, *args, **kwargs):
+        event = await original(self, *args, **kwargs)
+        if event and event.get("type") == kind and not delayed:
+            delayed.append(event["turn_id"])
+            # Simulate a busy event loop. Deliver the completed socket read and
+            # the overdue mouse poll on the same loop iteration.
+            asyncio.get_running_loop().call_soon(time.sleep, 0.075)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        return event
+
+    monkeypatch.setattr(GatewayClient, "next_event", delayed_read)
+
+    async def scenario():
+        model = Script([CLICK], [DONE])
+        async with desktop("gateway", model, policy="permissive") as (engine, runtime):
+            runtime.mode = "real"
+            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), timeout=5)
+            assert delayed and result["status"] == "done", result["events"]
+            assert [c.args[0].type for c in runtime.execute.await_args_list] == ["click"]
+            assert len(model.requests) == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_mouse_polls_do_not_restart_a_pending_gateway_read(monkeypatch, timeout):
+    original = GatewayClient.next_event
+    reads = []
+
+    async def delayed_read(self, *args, **kwargs):
+        event = await original(self, *args, **kwargs)
+        if event and event.get("type") == "action" and not reads:
+            reads.append("waiting")
+            try:
+                await asyncio.sleep(1 if timeout else 0.14)
+                reads.append("returned")
+            finally:
+                reads.append("closed")
+        return event
+
+    monkeypatch.setattr(GatewayClient, "next_event", delayed_read)
+
+    async def scenario():
+        model = Script([CLICK], [DONE])
+        async with desktop("gateway", model, policy="permissive") as (engine, runtime):
+            runtime.mode = "real"
+            consume = engine._consume_gateway_turn
+
+            async def bounded(*args, **kwargs):
+                return await consume(*args, **kwargs, idle_timeout_s=0.3 if timeout else 2.0)
+
+            monkeypatch.setattr(engine, "_consume_gateway_turn", bounded)
+            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), timeout=5)
+            assert engine._stream_task is None
+            if timeout:
+                assert reads == ["waiting", "closed"] and result["status"] == "error"
+                assert any(e["data"].get("code") == "timeout" for e in result["events"])
+                runtime.execute.assert_not_awaited()
+            else:
+                assert reads == ["waiting", "returned", "closed"] and result["status"] == "done"
+                runtime.execute.assert_awaited_once()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("interrupt_at", ["action", "confirm_request", "auto_overlay"])
