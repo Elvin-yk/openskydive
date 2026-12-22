@@ -14,6 +14,7 @@ from functools import lru_cache
 from PIL import Image, ImageChops
 
 from openskydive.backends.real import RealRuntime, _GUITHREADINFO, _enable_dpi_awareness
+from openskydive.backends.windows_text import notepad_range
 from benchmarks.windows_private import FixtureReader, attach, run_isolated
 
 
@@ -259,6 +260,23 @@ async def check(desktop):
         assert editor.text() == "First\n中文🐦"
         diff = ImageChops.difference(before, editor.render()).getbbox()
         assert diff and diff[1] >= BODY[1], diff
+
+    for sample in ("Draft", "A\n", "A\nB\nC", "汉字🐦\nEnglish", "word " * 28):
+        with window(desktop, text=sample) as editor:
+            def selection():
+                return notepad_range(ctypes.windll.user32, editor.identity, editor.body, "Fixture")
+
+            before = selection()
+            assert before and before.length == len(sample.encode("utf-16-le")) // 2
+            editor.send(0x00B1, 0x7FFFFFFF, 0x7FFFFFFF)
+            assert selection() == before.prepared("ctrl+end")
+            editor.send(0x00B1, 0, -1)
+            selected = selection()
+            assert selected == before.prepared("ctrl+a")
+            value = ctypes.create_unicode_buffer("After🐦")
+            editor.send(0x00C2, 0, ctypes.addressof(value))
+            assert selected.accepts_insertion(selection(), value.value)
+            assert editor.text() == value.value
 
     names = ("team.md", "team 2.md", "计划.txt", "team 12.md")
     with window(desktop, items=names) as listing:

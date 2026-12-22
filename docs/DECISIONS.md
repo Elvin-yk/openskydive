@@ -1568,6 +1568,14 @@ and the matching dataset together.
 - Use E0 for scripted checks. A model using these rendered controls is a controlled E2 experiment. The fixture is neither stock Notepad nor Explorer. Never combine it with the authorized live application denominator. Keep interventions and host audio measurement separate. A local service is optional and must be chosen explicitly. Use the same input and action checks for both visual and assisted comparisons.
 - No change to user-facing routes, permissions, telemetry or acceptance thresholds. Keep the live suite available separately. Remove the fixture check to revert.
 
+## D128 — 2026-12-23 — Verify RichEdit selections in native character positions
+
+**Accepted for RICHEDIT50W.** In the D127 private fixture a five-unit document selected with `EM_SETSEL(0, -1)` returned an end offset of six. A three-line document returned seven units via `WM_GETTEXTLENGTH`, five at the end caret and six on full selection. Both observation arms rejected a legitimate replacement. Comparing only the serialized length also risks accepting an incomplete selection on other layouts.
+
+- Derive the native end from the final [line index](https://learn.microsoft.com/en-us/windows/win32/controls/em-lineindex) plus its [length](https://learn.microsoft.com/en-us/windows/win32/controls/em-linelength). Check the serialized length and line count for consistency. Accept one extra terminal position only for a nonempty, complete selection from zero. Recheck adjusted samples under the same deadline. Never round an arbitrary overrun or read text to obtain a length.
+- Keep the prior limits, unsupported-field rejection and exact matching for `RichEditD2DPT`, whose terminal behavior was not reproduced by this fixture. Check blank and partial ranges, selections crossing line breaks, soft wrapping, supplementary Unicode, stale observations and failed reads. Compare final text through the separate fixture reader.
+- No action, data destination or permission changes. Revert to stopping on a mismatch if the control cannot corroborate its positions. Do not retry the write.
+
 ## Decision template
 
 ```text

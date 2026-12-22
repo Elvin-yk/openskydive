@@ -474,6 +474,14 @@ actionable control invalidates the hit.
 
 **Windows editor entry.** For a recognized one-time request naming Notepad, Sublime Text, Visual Studio Code or Word, the local dispatcher distinguishes a search query from the requested text. A matching app name can go to Windows search. The requested text requires the editor's foreground process. This focus check works independently of UI Automation. It supplies no process or control data to the model.
 
+The [native range probe](../openskydive/backends/windows_text.py)
+uses character positions for document edits. For `RICHEDIT50W`, two
+samples check the last line and serialized size under one deadline.
+Only a full nonempty selection can include the final paragraph mark.
+Partial, contradictory or changed evidence cannot establish a successful
+select-all. See [D128](DECISIONS.md#d128--2026-12-23--verify-richedit-selections-in-native-character-positions).
+The other supported host, `RichEditD2DPT`, keeps its exact size check.
+
 An explicit request to click a named editor on the taskbar and enter a literal has two stages in assisted A. Before activation, request one named click or a question. A point on the primary taskbar can move farther than the usual 10% per-axis limit only if the requested name, proposal label and exactly one enabled button agree in a complete shell snapshot. A conflict stops input. After activation, a focused untitled document with no known text narrows the next proposal to the literal or a question. The adapter refreshes the tool prompt at each stage. The client still checks every proposal. This works with L0 off.
 
 **Protected settings.** Direct and Step check the foreground title before and after observation and discard a frame if the [local document check](../openskydive/client/documents.py) recognizes the client configuration. Pause web previews, clear cached frames and withhold the observation from inference and trajectory recording. This check also applies in vision-only mode. See [limitations](SAFETY.md#turn-based-task-safeguards).

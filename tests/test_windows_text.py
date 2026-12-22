@@ -22,6 +22,66 @@ U = SimpleNamespace(
 )
 
 
+@pytest.mark.parametrize("serialized,lines,offset,tail,span,expected", [
+    (5, 1, 0, 5, (0, 6), (5, 0, 5)),  # select all including the terminal paragraph
+    (2, 1, 0, 2, (0, 3), (2, 0, 2)),  # one UTF-16 surrogate pair
+    (3, 2, 2, 0, (2, 2), (2, 2, 2)),  # trailing newline
+    (7, 3, 4, 1, (0, 6), (5, 0, 5)),  # two CRLFs, both native breaks have one position
+    (7, 3, 4, 1, (2, 5), (5, 2, 5)),
+    (7, 3, 4, 1, (0, 4), (5, 0, 4)),  # preserve a partial range
+    (7, 3, 4, 1, (1, 6), None),
+    (7, 3, 4, 1, (0, 7), None),
+    (5, 1, 0, 5, (6, 6), None),
+    (5, 1, 0, 5, (0, 7), None),
+    (0, 1, 0, 0, (0, 0), (0, 0, 0)),
+    (0, 1, 0, 0, (0, 1), None),
+    (9, 3, 7, 2, (9, 9), (9, 9, 9)),  # wrapping does not imply a CRLF
+    (9, 2, 4, 1, (5, 5), None),
+    (9, 1, 0, 10, (5, 5), None),
+    (9, 2, -1, 1, (5, 5), None),
+    (9, 0, 4, 5, (5, 5), None),
+    (4097, 2, 100, 3996, (0, 4097), None),
+])
+def test_richedit_positions_are_checked_against_the_last_line(serialized, lines, offset, tail, span, expected):
+    user = rich_edit_api(serialized, lines, offset, tail, span)
+    actual = notepad_range(user, WINDOW, 9, "test")
+    assert actual == (NotepadRange(WINDOW, 9, "test", *expected) if expected else None)
+
+
+def rich_edit_api(serialized, lines, offset, tail, span, fail=0):
+    user = Mock()
+    user.GetWindowLongW.return_value = 0
+    user.GetClassNameW.side_effect = lambda _, buf, size: setattr(buf, "value", "RICHEDIT50W")
+    calls = []
+
+    def send(hwnd, message, left, right, flags, limit, result):
+        assert 0 < limit <= 100
+        calls.append(message)
+        if len(calls) == fail:
+            return False
+        if message == 0x00B0:
+            left._obj.value, right._obj.value = span
+            if fail == "changed" and calls.count(message) > 1:
+                right._obj.value -= 1
+        else:
+            if message == 0x00BB:
+                assert left == lines - 1
+            if message == 0x00C1:
+                assert left == offset
+            # Never read text or move the caret.
+            result._obj.value = {0x000E: serialized, 0x00BA: lines, 0x00BB: offset, 0x00C1: tail}[message]
+        return True
+
+    user.SendMessageTimeoutW.side_effect = send
+    return user
+
+
+@pytest.mark.parametrize("fail", [*range(1, 11), "changed"])
+def test_adjusted_offsets_require_two_complete_matching_observations(fail):
+    user = rich_edit_api(7, 3, 4, 1, (0, 6), fail=fail)
+    assert notepad_range(user, WINDOW, 9, "test") is None
+
+
 def document():
     node = Mock(CurrentProcessId=80, CurrentHasKeyboardFocus=True, CurrentIsPassword=False,
                 CurrentIsEnabled=True, CurrentIsOffscreen=False, CurrentControlType=1,

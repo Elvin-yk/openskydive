@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import re
+import time
 import unicodedata
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
@@ -87,17 +88,51 @@ def notepad_range(user32: Any, window: WindowId, handle: int, title: str) -> Not
             or not user32.IsWindowVisible(hwnd) or not user32.IsWindowEnabled(hwnd)
             or user32.GetWindowLongW(hwnd, -16) & (0x20 | 0x800)):  # ES_PASSWORD | ES_READONLY
         return None
-    length = ctypes.c_size_t()
-    start, end = ctypes.c_uint32(0xFFFFFFFF), ctypes.c_uint32(0xFFFFFFFF)
-    result = ctypes.c_size_t()
-    # WM_GETTEXTLENGTH and EM_GETSEL. Use both out parameters to distinguish a
-    # collapsed selection at zero from an unsupported or undelivered message.
-    if (not user32.SendMessageTimeoutW(hwnd, 0x000E, None, None, 2, 100, ctypes.byref(length))
-            or not user32.SendMessageTimeoutW(hwnd, 0x00B0, ctypes.byref(start), ctypes.byref(end),
-                                             2, 100, ctypes.byref(result))
-            or not 0 <= start.value <= end.value <= length.value <= _MAX_UNITS):
+    classic = name.value == "RICHEDIT50W"
+    deadline = time.monotonic() + .1
+
+    def send(message, first=None, last=None):
+        result = ctypes.c_size_t()
+        remaining = min(100, int((deadline - time.monotonic()) * 1000))
+        if remaining < 1 or not user32.SendMessageTimeoutW(
+            hwnd, message, first, last, 2, remaining, ctypes.byref(result),
+        ):
+            return None
+        return result.value
+
+    def sample():
+        serialized = send(0x000E)  # WM_GETTEXTLENGTH
+        if serialized is None or serialized > _MAX_UNITS:
+            return None
+        start, end = ctypes.c_uint32(0xFFFFFFFF), ctypes.c_uint32(0xFFFFFFFF)
+        if (send(0x00B0, ctypes.byref(start), ctypes.byref(end)) is None  # EM_GETSEL
+                or not 0 <= start.value <= end.value <= serialized + int(classic)):
+            return None
+        if not classic:
+            return serialized, start.value, end.value
+
+        # RichEdit can serialize CRLF as two units but count the break as
+        # one caret position. A wrapped line need not contain any break.
+        lines = send(0x00BA)  # EM_GETLINECOUNT
+        if lines is None or not 1 <= lines <= serialized + 1:
+            return None
+        offset = send(0x00BB, lines - 1)  # EM_LINEINDEX
+        if offset is None or not lines - 1 <= offset <= serialized:
+            return None
+        tail = send(0x00C1, offset)  # EM_LINELENGTH
+        if tail is None or not 0 <= serialized - (offset + tail) < lines:
+            return None
+        length = offset + tail
+        # Only a complete selection can include the terminal paragraph.
+        terminal = length > 0 and start.value == 0 and end.value == length + 1
+        if not terminal and end.value > length:
+            return None
+        return length, start.value, min(end.value, length), serialized, lines, offset, end.value
+
+    observed = sample()
+    if observed is None or (classic and observed != sample()) or time.monotonic() >= deadline:
         return None
-    return NotepadRange(window, handle, title.removeprefix("*"), length.value, start.value, end.value,
+    return NotepadRange(window, handle, title.removeprefix("*"), *observed[:3],
                         dirty=title.startswith("*"))
 
 
