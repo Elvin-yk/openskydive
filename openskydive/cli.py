@@ -305,7 +305,12 @@ async def _run_headless(args: argparse.Namespace) -> int:
                 if rid in handled:
                     continue
                 handled.add(rid)
-                if args.yes and ev["data"].get("category") not in {"protected_document", "voice_replace"}:
+                if ev["data"].get("category") == "voice_text":
+                    # The headless CLI cannot present the editable transcript.
+                    approved = False
+                elif args.yes and ev["data"].get("category") not in {
+                    "protected_document", "voice_replace", "voice_field", "voice_enter", "notepad_edit",
+                }:
                     approved = True
                 elif interactive and not args.json:
                     prompt = f"  Approve this action? [y/N] "

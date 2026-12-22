@@ -145,6 +145,7 @@ class WsClient:
         self._frame_pending = False
         self._closing = False
         self.audio_revision: int | None = None
+        self.step_listening = False
         self.asr_utterance: str | None = None
         self.asr_speaking = False
 
@@ -353,6 +354,7 @@ def create_app(
         streams = tuple(speech_streams)
         for client in hub.clients:
             client.audio_revision = None
+            client.step_listening = False
             client.asr_utterance = None
             client.asr_speaking = False
         await hub.publish({"type": "voice_state", "data": {"state": "stopped", "client": False}})
@@ -848,6 +850,7 @@ def create_app(
             _parse_bool(body.get("approved"), False),
             str(request_id) if request_id is not None else None,
             alternative=body.get("alternative", ""),
+            voice_text=body.get("voice_text"),
         )
         return web.json_response({"ok": ok})
 
@@ -1058,6 +1061,13 @@ def create_app(
                 if not client.asr_speaking:
                     client.asr_utterance = None
                 await engine.stop("speech_onset", keep_listening=True)
+            elif (route.mode == "step" and route.voice in {"stream", "gateway", "whisper", "shared"}
+                  and client.step_listening and client.audio_revision == connection_revision
+                  and msg.get("revision") == connection_revision and engine.active and engine.session
+                  and msg.get("session_id") == engine.session.id):
+                # Cancel before waiting for the recognizer. A missing or stale
+                # final must never release a proposal or a pending approval.
+                await engine.stop("speech_onset", keep_listening=True)
             return
         if route.continuous and mtype in {"voice_state", "audio_end"}:
             if msg.get("revision") != connection_revision:
@@ -1104,6 +1114,10 @@ def create_app(
         if mtype == "task":
             text = str(msg.get("text") or "").strip()
             source = str(msg.get("source") or "text")
+            if (source == "voice" and "previous_session" in msg
+                    and msg["previous_session"] != (engine.session.id if engine.session else None)):
+                client.enqueue({"type": "error", "message": "Task changed. Repeat the voice command."})
+                return
             if not text:
                 client.enqueue({"type": "error", "message": "Task text is empty"})
                 return
@@ -1125,7 +1139,16 @@ def create_app(
             text = str(msg.get("text") or "").strip()
             if not text:
                 return
-            ok = await engine.send_message(text)
+            voice_reply = msg.get("source") == "voice"
+            if (voice_reply or "reply_to" in msg) and (
+                not engine.session or msg.get("reply_to") != engine.session.id or engine.state != "waiting_user"
+                or (voice_reply and (type(msg.get("reply_revision")) is not int
+                                    or msg["reply_revision"] != engine.session.revision
+                                    or msg.get("revision") != connection_revision or route.mode != "step"))
+            ):
+                client.enqueue({"type": "error", "message": "The question changed. Repeat the answer."})
+                return
+            ok = await engine.send_message(text, source="voice" if voice_reply else "text")
             if not ok:
                 client.enqueue({"type": "error", "message": "No active task to guide.", "code": "no_task"})
             return
@@ -1144,6 +1167,7 @@ def create_app(
                 str(request_id) if request_id is not None else None,
                 hud_click=msg.get("hud_click") is True,
                 alternative=msg.get("alternative", ""),
+                voice_text=msg.get("voice_text"),
             )
             if not ok:
                 client.enqueue({"type": "error", "message": "No pending confirmation."})
@@ -1159,8 +1183,10 @@ def create_app(
         if mtype == "voice_state":
             if msg.get("state") == "listening" and msg.get("revision") == connection_revision:
                 client.audio_revision = connection_revision
+                client.step_listening = route.mode == "step"
             elif msg.get("state") in {"idle", "stopped"}:
                 client.audio_revision = None
+                client.step_listening = False
             # Background-listening indicator from the console; metered visually in the UI.
             await hub.publish({"type": "voice_state", "data": {"state": msg.get("state"), "client": True}})
             return

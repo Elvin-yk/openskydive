@@ -17,7 +17,7 @@ from openskydive.backends.base import ActionResult
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.backends.windows_text import NotepadRange
 from openskydive.backends.windows_uia import WindowsControls
-from openskydive.client.scope import TaskScope
+from openskydive.client.scope import STEP_ABSTENTION, TaskScope
 from openskydive.client.turns import changed_tiles, wait_for_editor
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
@@ -2124,6 +2124,503 @@ def test_delayed_reply_cannot_resolve_a_different_confirmation(reply):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_a_speech_onset_rejects_late_proposals_without_waiting_for_a_final(transport):
+    async def scenario():
+        started, release, late = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        class Delayed(Provider):
+            async def stream_raw(self, ctx):
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    pass  # A provider can still deliver a buffered proposal.
+                late.set()
+                yield json.dumps({"actions": [CLICK]})
+
+        async with desktop(transport, Delayed(), vision_only=True) as (engine, rt):
+            task = asyncio.create_task(engine.run_task("Click Notes"))
+            try:
+                await asyncio.wait_for(started.wait(), 4)
+                cancel = asyncio.create_task(engine.stop("speech_onset", keep_listening=True))
+                await asyncio.wait_for(engine._cancel.wait(), 1)
+                release.set()
+                await asyncio.wait_for(late.wait(), 3)
+                assert await asyncio.wait_for(cancel, 4)
+                result = await asyncio.wait_for(task, 4)
+                assert result["status"] == "stopped" and result["stop_reason"] == "speech_onset"
+                assert not await engine.send_message("yes")
+                rt.execute.assert_not_awaited()
+            finally:
+                release.set()
+                if not task.done():
+                    await engine.stop()
+                    await task
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("source", ["text", "voice"])
+@pytest.mark.parametrize("case", [
+    "remove", "duplicate", "no_match", "repeat", "changed_tab", "denied", "correction", "stop",
+    "late_key", "partial", "changed_value", "unknown", "after_approval", "opt_out", "disabled", "cancelled_key",
+])
+def test_notepad_fragment_edit_is_local_bound_and_verified(transport, source, case):
+    async def scenario():
+        plan = Script([CLICK])
+        async with desktop(transport, plan, local_macros=case != "disabled") as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.keyboard_focus = lambda win: 71
+            engine.settings.grounding_anchor = case != "opt_out"
+            engine.settings.local_fast_commands = True
+            rt.foreground_window_title = lambda: "Fixture - Notepad"
+            rt.editor_window_role = lambda win, app: "editor"
+            rt.capture = AsyncMock(side_effect=AssertionError("No screenshot"))
+            text = {"no_match": "River draft。", "repeat": "Blue Blue draft。"}.get(case, "Blue draft。")
+            start = text
+            state = NotepadRange((123, 12), 71, "Fixture - Notepad", len(text), len(text), len(text))
+            rt.notepad_selection = lambda win: state
+            rt.checked_notepad_text = Mock(side_effect=lambda expected: text if state == expected else None)
+            prompts, rejected, sent, dispatched = [], [], [], []
+            duplicate = case in {"duplicate", "partial"}
+            command = "记事本里面把那个Blue draft再复制一遍。" if duplicate else "记事本里面的Blue去掉。"
+
+            async def collect(event):
+                nonlocal state, text
+                data = event["data"]
+                if event["type"] == "confirm_request":
+                    prompts.append((data["category"], rt.checked_notepad_text.call_count, len(sent)))
+                    rejected.extend([await engine.send_message("好"), engine.resolve_confirmation(True),
+                                     engine.resolve_confirmation(True, "other")])
+                    if case == "changed_tab":
+                        state = replace(state, handle=105)
+                    if case == "correction":
+                        await engine.send_message("只标记位置")
+                    if case == "stop":
+                        await engine.stop("speech_onset")
+                    engine.resolve_confirmation(case != "denied", data["request_id"])
+                elif event["type"] == "safety" and data["action"].get("keys") == "delete":
+                    if case == "changed_value":
+                        text = "Grey draft。"
+                    if case == "late_key":
+                        await engine.stop("speech_onset")
+                elif event["type"] == "action" and case == "after_approval":
+                    engine.settings.local_macros = False
+
+            async def send(action, *, target_guard, **kwargs):
+                nonlocal state, text
+                dispatched.append(action.type)
+                if not target_guard():
+                    return ActionResult(False, "changed", cancelled=True)
+                a, b = state.start, state.end
+                key = action.keys
+                sent.append(key or action.type)
+                if key == "ctrl+home":
+                    a = b = 0
+                elif key == "left":
+                    a = b = a - 1
+                elif key == "shift+right":
+                    b += 1
+                elif key == "delete":
+                    text = text[:a] + text[b:]
+                    b = a
+                    if case == "unknown":
+                        text = text.replace("d", "g")
+                elif action.type == "type":
+                    assert kwargs["document_range"] == state
+                    literal = action.text[:1] if case == "partial" else action.text
+                    text = text[:a] + literal + text[b:]
+                    a = b = a + len(literal)
+                else:
+                    return ActionResult(False, "Unexpected key")
+                state = replace(state, length=len(text), start=a, end=b)
+                return ActionResult(True, cancelled=case == "cancelled_key")
+
+            rt.execute = AsyncMock(side_effect=send)
+            engine.broadcaster = collect
+            result = await asyncio.wait_for(engine.run_task(command, source=source), 4)
+            assert not plan.requests and not rt.capture.await_count
+            assert not any(rejected)
+            assert prompts == ([] if case in {"disabled", "opt_out"} else [("notepad_edit", 0, 0)])
+            if case == "denied":
+                assert result["stop_reason"] == "edit_declined"
+            if case in {"late_key", "stop"}:
+                assert result["stop_reason"] == "speech_onset"
+            if case in {"disabled", "opt_out", "denied", "stop", "correction"}:
+                assert rt.checked_notepad_text.call_count == 0
+            assert start not in json.dumps(result["events"], ensure_ascii=False)
+            success = case in {"remove", "duplicate"}
+            assert (result["text_verification"] == "matched") == success
+            assert (result["status"] == "done") == success, (result["stop_reason"], sent, dispatched)
+            assert sent.count("delete") + sent.count("type") == int(success or case in {"partial", "unknown"})
+            if case == "remove":
+                assert text == " draft。"
+            elif case == "duplicate":
+                assert text == "Blue draftBlue draft。"
+            elif case not in {"partial", "unknown", "changed_value"}:
+                assert text == start
+            if case in {"changed_tab", "denied", "stop", "correction", "repeat", "no_match", "disabled", "opt_out"}:
+                assert not dispatched
+            if case in {"after_approval", "cancelled_key"}:
+                assert len(sent) == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("transcript,code", [
+    ("在示例视频里面输入Green Valley。", "dictation_destination"),
+    ("呃，记事本里面输入。", "dictation_incomplete"),
+    ("鄂记事本里面输入。", "dictation_incomplete"),
+    ("2记事本里面输入蓝天。", "dictation_ambiguous"),
+    ("记事本里面输入底稿并发送", "dictation_ambiguous"),
+])
+def test_spoken_entry_does_not_guess_or_plan_before_the_destination_is_clear(transport, transcript, code):
+    async def scenario():
+        plan = Script([CLICK])
+        async with desktop(transport, plan) as (engine, rt):
+            assisted(engine, rt)
+            engine.settings.local_fast_commands = True
+            rt.foreground_window_title = lambda: "Untitled - Notepad"
+            rt.editor_window_role = lambda win, app: "editor"
+            rt.capture = AsyncMock(side_effect=AssertionError("No screenshot"))
+            result = await engine.run_task(transcript, source="voice")
+            assert result["status"] == "stopped"
+            assert result["stop_reason"] == code
+            assert [e["data"]["code"] for e in result["events"] if e["type"] == "error"] == [code]
+            assert not plan.requests and not rt.capture.await_count and not rt.execute.await_count
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("source", ["voice", "text"])
+@pytest.mark.parametrize("task", ["操作那个项目", "只读，只用文字描述当前窗口，不要操作。"])
+def test_step_abstention_ends_before_next_independent_shortcut(source, task):
+    async def scenario():
+        plan = Script([{"type": "ask", "text": STEP_ABSTENTION}])
+        async with desktop("gateway", plan) as (engine, rt):
+            engine.settings.local_fast_commands = True
+            result = await asyncio.wait_for(engine.run_task(task, source=source), 3)
+            assert result["status"] == "stopped" and result["stop_reason"] == "step_abstained"
+            assert not engine.active and not rt.execute.await_count
+            assert all(e["type"] not in ("ask", "done") for e in result["events"])
+            rt.execute.return_value = ActionResult(True)
+            next_task = await engine.run_task("按下回车。", source=source)
+            assert next_task["status"] == "done" and next_task["session_id"] != result["session_id"]
+            assert len(plan.requests) == rt.execute.await_count == 1
+            assert rt.execute.await_args.args[0].keys == "enter"
+    asyncio.run(scenario())
+
+
+def test_step_abstention_after_input_hands_off_without_repeating_the_operation():
+    async def scenario():
+        plan = Script([CLICK], [{"type": "ask", "text": STEP_ABSTENTION}])
+        async with desktop("gateway", plan) as (engine, rt):
+            rt.execute.return_value = ActionResult(True)
+            result = await asyncio.wait_for(engine.run_task("Work with the selected item"), 3)
+            assert result["status"] == "stopped" and result["stop_reason"] == "unverified_result"
+            assert rt.execute.await_count == 1
+            assert all(e["type"] not in ("ask", "done") for e in result["events"])
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["caret", "selected", "other", "strict", "changed", "stopped", "tab", "approved", "no_title"])
+def test_enter_shortcut_preserves_focus_and_does_not_auto_submit(transport, case):
+    async def scenario():
+        plan = Script([DONE])
+        async with desktop(transport, plan, policy="strict" if case == "strict" else "balanced") as (engine, rt):
+            controls = assisted(engine, rt)
+            engine.settings.local_fast_commands = True
+            controls.keyboard_focus = lambda win: 71
+            state = NotepadRange((123, 12), 71, "Notes", 7, 3, 5 if case == "selected" else 3)
+            other_app = case in {"other", "strict", "tab", "approved"}
+            rt.notepad_selection = lambda win: None if other_app else state
+            rt.foreground_window_title = lambda: "" if case == "no_title" else "Notes"
+            keys, prompts, denied = [], [], []
+
+            async def collect(event):
+                if event["type"] == "confirm_request":
+                    prompts.append(event["data"]["category"])
+                    denied.extend([await engine.send_message("好"), engine.resolve_confirmation(True)])
+                    if case == "tab":
+                        rt.foreground_window_title = lambda: "Another tab"
+                    engine.resolve_confirmation(case in {"approved", "tab"}, event["data"]["request_id"])
+                if event["type"] == "safety" and case == "stopped":
+                    await engine.stop("speech_onset")
+
+            async def send(action, *, target_guard, **kwargs):
+                nonlocal state
+                if case == "changed":
+                    state = replace(state, handle=72)
+                if not target_guard():
+                    return ActionResult(False, "Focus changed")
+                keys.append(action.keys)
+                return ActionResult(True)
+
+            engine.broadcaster = collect
+            rt.execute = AsyncMock(side_effect=send)
+            await engine.run_task("按下回车键。", source="voice")
+            assert keys == (["enter"] if case in {"caret", "approved"} else [])
+            assert prompts == (["voice_enter"] if other_app else [])
+            assert not any(denied) and not plan.requests
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["insert", "field", "decline", "cancel", "correction", "second",
+                                  "wrong", "submit", "label", "target", "changed", "reject", "unsafe",
+                                  "caret", "tab", "selection", "stale", "after_review", "no_probe", "at_dispatch"])
+def test_a_transcript_review_before_planning_and_exact_single_dispatch(transport, case):
+    async def scenario():
+        field = case in {"field", "submit", "label", "second"}
+        transcript = ("do not submit the form in the favorite color field type silva" if field
+                      else "in the active notepad document type in title case silva")
+        if case == "unsafe":
+            transcript += " and press enter"
+        corrected = "Silver  Moon"
+        write = {"type": "type", "text": "silva" if case == "wrong" else corrected}
+        click = dict(CLICK, label="Submit" if case == "label" else "Favorite color")
+        actions = ([click] if field else []) + [write]
+        if case == "submit":
+            actions.append({"type": "key", "keys": "enter"})
+        if case == "second":
+            actions.append(write)
+        if case == "reject":
+            actions = [DONE]
+        plan = Script(*([a] for a in actions), [DONE])
+        async with desktop(transport, plan, vision_only=True) as (engine, rt):
+            rt.execute.return_value = ActionResult(True)
+            rt.capture = AsyncMock(wraps=rt.capture)
+            requests, refused = [], []
+            engine.settings.local_fast_commands = True
+            if case in {"target", "changed", "caret", "tab", "selection", "stale", "no_probe", "at_dispatch"}:
+                controls = assisted(engine, rt)
+                controls.keyboard_focus = lambda win: 71
+                controls._call = AsyncMock(side_effect=AssertionError("No UIA"))
+                rt.editor_window_role = lambda win, app: "editor"
+                rt.foreground_window_title = lambda: "Original tab"
+                state = NotepadRange((123, 12), 71, "Original tab", 10, 3, 4 if case == "selection" else 3)
+                if case != "no_probe":
+                    rt.notepad_selection = lambda win: state
+                if case == "stale":
+                    capture = rt.capture
+
+                    async def change_then_capture(*args, **kwargs):
+                        nonlocal state
+                        state = replace(state, start=7, end=7)
+                        return await capture(*args, **kwargs)
+
+                    rt.capture = AsyncMock(side_effect=change_then_capture)
+                if case == "at_dispatch":
+                    blocked = []
+
+                    async def dispatch(action, *, target_guard, **kwargs):
+                        blocked.append(not target_guard())
+                        return ActionResult(False, "guard failed", cancelled=True)
+
+                    rt.execute.side_effect = dispatch
+
+            async def collect(event):
+                nonlocal state
+                if event["type"] == "confirm_request":
+                    data = event["data"]
+                    rid = data["request_id"]
+                    requests.append(data["category"])
+                    assert not plan.requests and not rt.capture.await_count and not rt.execute.await_count
+                    assert data["voice_text"] == ("silva" if field else "Silva")
+                    refused.extend([await engine.send_message("好"), engine.resolve_confirmation(True, rid),
+                                    engine.resolve_confirmation(True, "stale", voice_text=corrected),
+                                    engine.resolve_confirmation(True, voice_text=corrected),
+                                    engine.resolve_confirmation(True, rid, voice_text="line\nenter"),
+                                    engine.resolve_confirmation(False, rid, voice_text=corrected)])
+                    if case == "target":
+                        rt.foreground_window_title = lambda: "Other tab"
+                    if case == "caret":
+                        state = replace(state, start=2, end=2)
+                    if case == "tab":
+                        state = replace(state, handle=72)
+                    if case == "cancel":
+                        await engine.stop()
+                    elif case == "correction":
+                        await engine.send_message("Only point, do not type")
+                    elif case == "decline":
+                        engine.resolve_confirmation(False, rid)
+                    else:
+                        engine.resolve_confirmation(True, rid, voice_text=corrected)
+                    refused.append(engine.resolve_confirmation(True, rid, voice_text="late"))
+                elif event["type"] == "observation" and case == "changed":
+                    rt.foreground_window_title = lambda: "Other tab"
+                elif event["type"] == "confirm_result" and case == "after_review":
+                    await engine.send_message("Stop typing and only point")
+                elif event["type"] == "observation" and case == "at_dispatch":
+                    state = replace(state, start=7, end=7)
+
+            engine.broadcaster = collect
+            result = await asyncio.wait_for(engine.run_task(transcript, source="voice"), timeout=5)
+            assert requests == ([] if case in {"unsafe", "no_probe", "selection"} else ["voice_text"])
+            if case in {"target", "tab", "selection", "no_probe", "caret"}:
+                assert result["stop_reason"] == "dictation_target"
+            if case == "decline":
+                assert result["stop_reason"] == "dictation_declined"
+            if case == "cancel":
+                assert result["stop_reason"] == "user"
+            if case == "unsafe":
+                assert result["stop_reason"] == "dictation_ambiguous"
+            assert not any(refused)
+            assert not engine.resolve_confirmation(True, engine._last_confirm_id, voice_text="later")
+            if case in {"decline", "correction", "cancel", "target", "unsafe", "tab", "caret", "selection",
+                        "no_probe", "after_review"}:
+                assert result["status"] == "stopped" and not plan.requests and not rt.execute.await_count
+                return
+            if case == "stale":
+                assert result["status"] == "error" and not plan.requests and not rt.execute.await_count
+                return
+            assert plan.requests and all(corrected in ctx.task and "silva" not in ctx.task.lower()
+                                         for ctx in plan.requests)
+            assert engine.session.task == transcript
+            if field:
+                assert "Do not submit" in plan.requests[0].task
+            sent = [call.args[0] for call in rt.execute.await_args_list]
+            if case == "at_dispatch":
+                assert blocked == [True] and result["status"] == "error"
+                return
+            if case in {"label", "wrong", "changed", "reject"}:
+                assert not sent and result["status"] != "done"
+                return
+            assert [a.type for a in sent] == (["click", "type"] if field else ["type"])
+            assert sent[-1].text == corrected
+            assert (result["status"] == "done") is (case not in {"submit", "second"})
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("decision", ["accept", "deny", "changed", "append", "wrong_key"])
+def test_correcting_voice_text_scopes_preparation_and_never_approves_a_replacement(transport, decision):
+    async def scenario():
+        append = decision in {"append", "wrong_key"}
+        corrected = "下午三点评审" if append else "River Valley"
+        key = "ctrl+end" if decision == "append" else "ctrl+a"
+        plan = Script([{"type": "key", "keys": key}], [{"type": "type", "text": corrected}], [DONE])
+        async with desktop(transport, plan, vision_only=True) as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.keyboard_focus = lambda win: 71
+            controls._call = AsyncMock(side_effect=AssertionError("No UIA"))
+            rt.editor_window_role = lambda win, app: "editor"
+            rt.foreground_window_title = lambda: "Private tab"
+            state = NotepadRange((123, 12), 71, "Private tab", 5, 0, 0)
+            rt.notepad_selection = lambda win: state
+            inputs, requests, invalid = [], [], []
+
+            async def collect(event):
+                nonlocal state
+                if event["type"] != "confirm_request":
+                    return
+                data = event["data"]
+                rid = data["request_id"]
+                requests.append((data["category"], rid, list(inputs), data["reason"]))
+                if data["category"] == "voice_text":
+                    assert data["operation"] == ("append" if append else "replace")
+                    engine.resolve_confirmation(True, rid, voice_text=corrected)
+                else:
+                    invalid.extend([engine.resolve_confirmation(True, requests[0][1]),
+                                    engine.resolve_confirmation(True, rid, voice_text="Other"),
+                                    await engine.send_message("行")])
+                    if decision == "changed":
+                        state = replace(state, title="Another tab")
+                    engine.resolve_confirmation(decision != "deny", rid)
+
+            async def execute(action, *, target_guard, **kwargs):
+                nonlocal state
+                if not target_guard():
+                    return ActionResult(False, "changed", cancelled=True)
+                inputs.append(action.type)
+                state = state.prepared(action.keys) if action.type == "key" else state.inserted(action.text)
+                return ActionResult(True)
+
+            rt.execute.side_effect = execute
+            engine.broadcaster = collect
+            task = ("在记事本当前文档末尾追加下午3点评审。" if append
+                    else "replace all text in the current notepad document with river vally")
+            result = await asyncio.wait_for(engine.run_task(task, source="voice"), 6)
+            if append:
+                assert [r[0] for r in requests] == ["voice_text"]
+                assert inputs == (["key", "type"] if decision == "append" else [])
+                assert (result["status"] == "done") is (decision == "append")
+                return
+            assert [r[0] for r in requests] == ["voice_text", "voice_replace"]
+            assert requests[0][1] != requests[1][1] and not any(r[2] for r in requests)
+            assert '"River Valley"' in requests[1][3] and not any(invalid)
+            assert inputs == (["key", "type"] if decision == "accept" else [])
+            assert (result["status"] == "done") is (decision == "accept")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["verified", "control_changed", "not_edit", "wrong_name", "no_focus", "occupied",
+                                  "unknown_extent", "duplicate",
+                                  "pixels", "decline_click", "decline_write", "focus_changed"])
+def test_spoken_field_checks_the_real_destination_independently_of_the_label(transport, case):
+    async def scenario():
+        click = dict(CLICK, label="Team name")
+        plan = Script([click], [{"type": "type", "text": "Lake"}], [DONE])
+        pixels = case in {"pixels", "decline_click", "decline_write", "focus_changed"}
+        async with desktop(transport, plan, vision_only=pixels) as (engine, rt):
+            controls = assisted(engine, rt)
+            rt.foreground_window_title = lambda: "Profile"
+            rt.execute.return_value = ActionResult(True)
+            target = Control((1, 2), "Button" if case == "not_edit" else "Edit",
+                             "Other" if case == "wrong_name" else "Team name", (70, 70, 140, 140), True)
+            items = (target, replace(target, runtime_id=(8, 9))) if case == "duplicate" else (target,)
+            controls.observe.return_value = ControlSnapshot((123, 12), rt.size, items)
+            controls._call = AsyncMock(side_effect=AssertionError("No implicit UIA"))
+            controls.keyboard_focus = lambda win: 0 if case == "no_focus" else 71
+            if not pixels and case != "no_focus":
+                extent = {"occupied": (3, 2), "unknown_extent": None}.get(case, (0, 0))
+                focus = EditorFocus(71, (1, 3) if case == "control_changed" else target.runtime_id, extent)
+                controls.editor_focus = AsyncMock(return_value=focus)
+                controls.verify_insertion = AsyncMock(return_value="matched")
+            requests, invalid = [], []
+
+            async def collect(event):
+                if event["type"] != "confirm_request":
+                    return
+                data = event["data"]
+                rid = data["request_id"]
+                requests.append(data["category"])
+                if data["category"] == "voice_text":
+                    engine.resolve_confirmation(True, rid, voice_text="Lake")
+                    return
+                invalid.extend([await engine.send_message("yes"), engine.resolve_confirmation(True)])
+                kind = data["action"]["type"]
+                if case == "focus_changed" and kind == "type":
+                    controls.keyboard_focus = lambda win: 72
+                reject = (case == "decline_click" and kind == "click") or (case == "decline_write" and kind == "type")
+                engine.resolve_confirmation(not reject, rid)
+
+            engine.broadcaster = collect
+            result = await asyncio.wait_for(engine.run_task("In the team name field type lake", source="voice"), 6)
+            inputs = [call.args[0].type for call in rt.execute.await_args_list]
+            assert not any(invalid)
+            if pixels:
+                controls.observe.assert_not_awaited()
+                assert requests == ["voice_text"] + ["voice_field"] * (1 if case == "decline_click" else 2)
+            elif case == "unknown_extent":
+                assert requests == ["voice_text", "voice_field"]
+            else:
+                assert requests == ["voice_text"]
+            if case in {"verified", "pixels", "unknown_extent"}:
+                assert inputs == ["click", "type"] and result["status"] == "done"
+            elif case in {"not_edit", "wrong_name", "decline_click", "duplicate"}:
+                assert not inputs and result["status"] != "done"
+            else:
+                assert inputs == ["click"] and result["status"] != "done"
+
+    asyncio.run(scenario())
+
+
 def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkeypatch, tmp_path):
     from openskydive import cli
     from openskydive.safety import Verdict
@@ -2132,7 +2629,8 @@ def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkey
         assert self.runtime.mode == "virtual"
         session = SessionInfo("test", task, 0)
         action = Action("key", keys="ctrl+a")
-        for step, category in enumerate(("voice_replace", "protected_document", "unverified_target"), 1):
+        categories = ("voice_text", "voice_replace", "voice_field", "protected_document", "unverified_target")
+        for step, category in enumerate(categories, 1):
             verdict = Verdict("confirm", category, "Check this action.")
             answer = await self._ask_confirmation(session, step, action, verdict, ParsedPlan(action), [])
             assert answer is (category == "unverified_target")
@@ -2147,7 +2645,7 @@ def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkey
 
 @pytest.mark.parametrize("category", [
     "destructive", "financial", "system", "external", "sensitive_app", "protected_document", "native_speech",
-    "voice_replace",
+    "voice_replace", "voice_field",
 ])
 def test_sensitive_desktop_confirmation_needs_the_visible_request_id(category):
     async def scenario():
