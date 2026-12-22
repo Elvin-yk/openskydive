@@ -25,6 +25,12 @@ checks. Isolated Windows tests run 30 selections and 30 already-selected
 requests without a model. A [classic list limitation](DECISIONS.md#d148--2026-12-23--choose-a-guarded-pointer-before-activating-classic-windows-list-items)
 was exposed by native testing. Keep the guarded click for these controls.
 
+The [local Notepad insertion](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros)
+uses existing editor macro settings. Windows CI exercises the eight
+single insertions in both A configurations and [replays HUD corrections](EVALUATION.md#windows-speech-handoff-checks)
+through the daemon to isolated native controls. These scripted checks
+are separate from the unassisted model trials.
+
 - **Implemented.** [AgentEngine](../openskydive/agent.py) schedules tasks. The [turn transport](../openskydive/client/turns.py) manages gateway connections. [Task scope](../openskydive/client/scope.py) restricts explicit read-only, selection-only, and single-entry commands. New presets observe again after each state-changing model action. Corrections and takeover invalidate old proposals. After confirmation, the client rechecks the target region. Model completion remains unverified.
 - **Verified.** [Turn tests](../tests/test_snapshot_turns.py) cover stale frames, corrections, foreground replacement, changes during confirmation, repeated writes, and missing markers. [Output tests](../tests/test_turn_outputs.py) cover resized 4K images, tools, JSON, annotations, and coordinate bounds. Other suites exercise [interrupts](../tests/test_gateway_interrupts.py), [vision-only isolation](../tests/test_vision_only.py), and the [action protocol](../tests/test_protocol_and_gateway.py).
 - **Windows controls.** [D060](DECISIONS.md#d060--2026-12-17--share-bounded-foreground-control-hints-by-consent) and [D061](DECISIONS.md#d061--2026-12-17--bind-unique-hits-and-recover-before-dispatch) cover optional model hints, local hit binding and a bounded fresh observation. Offline tests cover duplicate and stale controls, denied or uncertain dispatch and user alternatives in Direct, Step and Continuous.

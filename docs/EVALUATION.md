@@ -929,6 +929,17 @@ The [Win32 helper](../tests/test_hud_focus.py) and
 [Electron IPC](../desktop/tests/remote-visibility.test.mjs) tests exercise
 foreground transfer and target changes without affecting the host desktop.
 
+With both test flags enabled on Windows, the same built renderer and
+daemon can also control a disposable RichEdit or ListBox on a private
+desktop. In these scripted A runs, edit an uncertain literal or submit
+a corrected selection as a new voice-origin task. Require exactly one
+input and compare the full native state independently. Change the
+selection during a review, interrupt or refuse it and check for zero
+input even with a late answer. This uses a scripted recognizer and
+local shortcuts. It tests the correction workflow, not the accuracy of
+a recognizer or a model, physical focus transfer, or input delivery to a
+user's foreground application.
+
 For [D097](DECISIONS.md#d097--2026-12-22--separate-an-incomplete-instruction-from-a-clarification)
 and [D098](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document),
 keep the following cases separate from the scored runs above.

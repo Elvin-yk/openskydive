@@ -1,8 +1,9 @@
-"""Built HUD, real daemon sockets and virtual Notes. No physical audio or desktop input."""
+"""Built HUD, daemon sockets and isolated applications. No physical audio or global input."""
 
 import asyncio
 import json
 import os
+import sys
 
 import pytest
 
@@ -425,3 +426,96 @@ def test_missing_assisted_control_offers_the_original_transcript_only_before_inp
             controls.observe.assert_awaited()
             rt.execute.assert_not_awaited()
     asyncio.run(scenario())
+
+
+async def _private_review(desktop, transport, edit):
+    from benchmarks.windows_apps.extended import EXTENDED
+
+    name = "notepad-mixed" if edit else "explorer-set2-4"
+    case = next(case for case in EXTENDED if case.id == name)
+    async with hud(transport, private_case=(desktop, case)) as test:
+        surface = test.engine.runtime
+        assert await surface.read() == case.initial
+        await start_speech(test)
+        await asyncio.wait_for(test.speech.media.wait(), 4)
+        if edit:
+            await test.speech.finish("In the current Notepad document, type North star five.")
+            await test.review.wait_for()
+            assert await test.review.input_value() == "North star five."
+            await test.review.fill("North  Star 5")
+            assert await surface.read() == case.initial
+            await test.approve.click()
+            await test.page.wait_for_function("rig.events.includes('session_end')")
+            assert test.engine.session.text_verification == "matched"
+            assert await test.page.evaluate("rig.sent") == ["task", "confirm"]
+            assert await test.page.evaluate("rig.actions") == ["type"]
+        else:
+            damaged = "Select report 11 dot text without opening it."
+            await test.speech.finish(damaged)
+            await test.page.wait_for_function("rig.events.includes('session_end')")
+            assert test.engine.session.status == "stopped"
+            assert not test.model.tasks and not surface.clicked
+            await test.page.get_by_role("button", name="修改原话", exact=False).click()
+            assert await test.draft.input_value() == damaged
+            assert await surface.read() == case.initial
+            await test.draft.fill("Select report 11.txt without opening it.")
+            assert await test.page.evaluate("rig.sent") == ["task"]
+            await test.draft.press("Enter")
+            await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length === 2")
+            assert test.engine.session.control_verification == "matched"
+            assert await test.page.evaluate("rig.sent") == ["task", "task"]
+            assert await test.page.evaluate("rig.actions") == ["click"]
+        assert test.engine.session.status == "done" and test.engine.session.source == "voice"
+        assert not test.model.tasks and test.engine.session.planner == "l0"
+        assert await surface.read() == case.expected
+
+
+@pytest.mark.skipif(sys.platform != "win32" or os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1",
+                    reason="Opt-in Windows private desktop")
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("edit", [True, False], ids=["insert", "select"])
+def test_built_hud_corrections_reach_private_windows_controls(transport, edit):
+    from benchmarks.windows_private import run_isolated
+
+    assert run_isolated(_private_review, transport, edit, timeout=58)
+
+
+async def _retire_private_review(desktop, reason):
+    from benchmarks.windows_apps import CASES
+
+    case = next(c for c in CASES if c.app == "notepad" and c.initial.text)
+    async with hud("gateway", private_case=(desktop, case)) as test:
+        surface = test.engine.runtime
+        assert await surface.read() == case.initial
+        await start_speech(test)
+        await asyncio.wait_for(test.speech.media.wait(), 4)
+        await test.speech.finish("在记事本里输入北方28。")
+        await test.review.wait_for()
+        await test.review.fill("南方 82")
+        pending = test.engine._confirm_id
+        assert pending
+        if reason == "selection":
+            surface.window.send(0x00B1, 0, 1)  # EM_SETSEL in this private fixture only.
+            await test.approve.click()
+        elif reason == "speech":
+            await test.page.evaluate("rig.feed(0.4, 3)")
+        else:
+            await test.decline.click()
+        await test.page.wait_for_function("rig.events.includes('session_end')")
+        await test.review.wait_for(state="hidden")
+        assert test.engine.session.status == "stopped"
+        assert test.engine.stop_reason == {
+            "speech": "speech_onset", "selection": "dictation_target", "reject": "dictation_declined",
+        }[reason]
+        assert not test.engine.resolve_confirmation(True, pending, voice_text="late")
+        assert not test.model.tasks and not await test.page.evaluate("rig.actions.length")
+        assert await surface.read() == case.initial
+
+
+@pytest.mark.skipif(sys.platform != "win32" or os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1",
+                    reason="Opt-in Windows private desktop")
+@pytest.mark.parametrize("reason", ["selection", "speech", "reject"])
+def test_hud_review_cannot_overwrite_a_changed_or_retired_target(reason):
+    from benchmarks.windows_private import run_isolated
+
+    assert run_isolated(_retire_private_review, reason, timeout=58)

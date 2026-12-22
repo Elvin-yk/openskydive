@@ -136,7 +136,9 @@ async def isolated_renderer(app, name="hud", width=421, height=540):
 
 @asynccontextmanager
 async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = "", active_input=False,
-              wait_ready=True):
+              wait_ready=True, private_case=None):
+    if private_case is not None and (active_input or draft_asr or sys.platform != "win32"):
+        raise ValueError("Private control replays require Windows and the scripted recognizer")
     async with AsyncExitStack() as stack:
         if draft_asr:
             if auto or mode != "stream":
@@ -161,7 +163,20 @@ async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = 
             api = await stack.enter_async_context(TestServer(gateway))
             settings.update({"gateway_url": str(api.make_url("/")), "gateway_profile": "step"})
         desktop = VirtualDesktop(active_app="notes", focus="notes:editor")
-        if active_input:
+        if private_case is not None:
+            from benchmarks.windows_apps import FILES
+            from benchmarks.windows_apps.isolated import controls_fixture
+            from openskydive.backends.real import _enable_dpi_awareness
+
+            handle, case = private_case
+            _enable_dpi_awareness()
+            runtime = await stack.enter_async_context(controls_fixture(
+                handle, case.app, case.initial, assisted=True, files=getattr(case, "files", FILES),
+            ))
+            desktop = None
+            settings.update({"local_fast_commands": True, "local_macros": True, "grounding_anchor": True,
+                             "vision_only": False, "windows_uia_actions": True})
+        elif active_input:
             from benchmarks.windows_apps.browser import browser_fixture
 
             runtime = await stack.enter_async_context(browser_fixture())
