@@ -336,3 +336,74 @@ def test_gateway_mid_session_l0_guidance_bypasses_vlm():
             assert any(ev["type"] == "tier" and ev["data"].get("tier") == "L0" for ev in result["events"])
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phase", ["confirm_request", "auto_overlay", "action"])
+def test_loss_during_a_gateway_proposal_retires_the_entire_batch(phase):
+    async def scenario():
+        click = {**CLICK, "label": "Send message"} if phase == "confirm_request" else CLICK
+        model = Script([click, CLICK], [DONE])
+        async with desktop("gateway", model, policy="balanced") as (engine, rt):
+            requests, lost = [], asyncio.Event()
+
+            async def drop(event):
+                if event["type"] != phase or lost.is_set():
+                    return
+                if phase == "confirm_request":
+                    requests.append(event["data"]["request_id"])
+                client = engine._gateway
+                await client._ws.close()
+                await asyncio.wait_for(client._reader_task, 2)
+                lost.set()
+
+            engine.broadcaster = drop
+            task = asyncio.create_task(engine.run_task("Inspect the toolbar"))
+            await asyncio.wait_for(lost.wait(), 3)
+            result = await asyncio.wait_for(task, 2)
+            assert result["status"] == "stopped" and result["stop_reason"] == "gateway_lost"
+            assert len(model.requests) == 1 and rt.execute.await_count == int(phase == "action")
+            assert any(e["type"] == "error" and e["data"].get("code") == "gateway_lost" for e in result["events"])
+            assert not any(e["type"] == "done" for e in result["events"])
+            assert not engine._pending_confirm_payload and not engine.active
+            if requests:
+                assert not engine.resolve_confirmation(True, requests[0], hud_click=True)
+
+    asyncio.run(scenario())
+
+
+def test_loss_before_any_proposal_can_resume_the_pending_turn_once():
+    async def scenario():
+        ready, resume = asyncio.Event(), asyncio.Event()
+
+        class Delayed(Script):
+            async def stream_raw(self, ctx):
+                if not self.requests:
+                    ready.set()
+                    await resume.wait()
+                async for part in super().stream_raw(ctx):
+                    yield part
+
+        plan = Delayed([CLICK], [DONE])
+        async with desktop("gateway", plan, policy="permissive") as (engine, rt):
+            task = asyncio.create_task(engine.run_task("Inspect the toolbar"))
+            await asyncio.wait_for(ready.wait(), 3)
+            gateway = engine._gateway
+            sid = gateway.session_id
+            reconnected = asyncio.Event()
+            reconnect = gateway.reconnect_and_resume
+
+            async def observe():
+                result = await reconnect()
+                if result["type"] == "welcome.resume" and gateway.session_id == sid:
+                    reconnected.set()
+                return result
+
+            gateway.reconnect_and_resume = observe
+            await gateway._ws.close()
+            await asyncio.wait_for(reconnected.wait(), 3)
+            resume.set()
+            result = await asyncio.wait_for(task, 4)
+            assert result["status"] == "done" and len(plan.requests) == 2
+            rt.execute.assert_awaited_once()
+
+    asyncio.run(scenario())

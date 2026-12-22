@@ -1880,6 +1880,12 @@ class AgentEngine:
         last_event_at = time.monotonic()
         reconnect_attempts = 0
 
+        def withdraw() -> None:
+            if self.session is session and not self._interrupted(session):
+                self.stop_reason = "gateway_lost"
+                self._cancel.set()
+                self._interrupt_turn()
+
         async def mouse_takeover() -> bool:
             if not self._watch_mouse():
                 return False
@@ -2087,15 +2093,21 @@ class AgentEngine:
                     confidence=confidence,
                     response_action_count=response_count,
                 )
-                res_outcome = await self._handle_plan(
-                    session,
-                    None,
-                    plan,
-                    norm_action=norm_action,
-                    gateway_action_id=action_id,
-                    gateway_turn_id=turn_id,
-                    emit_thought_message=False,
-                )
+                with gateway.guard_proposal(withdraw):
+                    res_outcome = await self._handle_plan(
+                        session,
+                        None,
+                        plan,
+                        norm_action=norm_action,
+                        gateway_action_id=action_id,
+                        gateway_turn_id=turn_id,
+                        emit_thought_message=False,
+                    )
+                if self.stop_reason == "gateway_lost":
+                    await self._emit("error", {
+                        "code": "gateway_lost", "message": "Gateway disconnected. Check the target before retrying.",
+                    })
+                    return "stopped"
                 if action_id:
                     executed_action_ids.add(action_id)
                 if res_outcome == "takeover":

@@ -1498,6 +1498,14 @@ and the matching dataset together.
 - Resume only under the same principal and with a contiguous event history after the client's consumed cursor. Use the existing `session.expired` response for an unavailable prefix or a cursor beyond the latest event. Detach prior socket queues before replay and discard session state on a fresh connection. Never automatically restart an action or send a second request to recover an uncertain outcome.
 - No settings or stored session migration. Clients that cannot handle expiration can close the connection and request a new task. On rollback, drain existing sessions first. Reconnect explicitly and check the desktop before resubmitting.
 
+## D119 — 2026-12-23 — Withdraw gateway proposals on lost delivery
+
+**Accepted.** The controller can wait indefinitely at a confirmation after the gateway disconnects. An overflowing queue previously evicted an arbitrary earlier event. A later action or completion could then be processed without an earlier cancellation or error.
+
+- Retire active proposals synchronously on local detection of a lost transport, session invalidation or an overflowing event queue. Withdraw the associated question or approval, inhibit new input and request inspection of any partial outcome. Preserve an earlier stop or correction. Do not infer rollback of input already delivered to the OS.
+- Keep [D118](#d118--2026-12-23--expire-incomplete-gateway-replays-and-detached-media) for an ordinary disconnect while awaiting a proposal. With no proposal under review and an intact event stream, the existing bounded reconnection may request a contiguous suffix. A failed queue has no safe cursor. Use existing gateway error codes and require a new task after checking the target. Keep Continuous non-resumable. Never send the task to an alternate model as recovery.
+- No configuration migration, new wire format or permission. Prefer pausing to relying on the last buffered action. Close existing tasks before switching clients. Older deployments should keep uncertain operations under manual supervision.
+
 ## Decision template
 
 ```text

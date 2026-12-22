@@ -13,7 +13,8 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, AsyncIterator
+from contextlib import contextmanager
+from typing import Any, AsyncIterator, Callable, Iterator
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -110,6 +111,8 @@ class GatewayClient:
         self.frame_seq: int = 0
         self.last_event_seq: int = 0
         self.connected: bool = False
+        self._session_lost = False
+        self._withdraw: Callable[[], None] | None = None
         self._audio_started: bool = False
         self.media_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=8)
         self.media_error = ""
@@ -118,6 +121,25 @@ class GatewayClient:
         self._media_closed = asyncio.Event()
         self._utterance = self._samples = 0
         self._has_signal = False
+
+    def _invalidate_session(self) -> None:
+        self._session_lost = True
+        withdraw, self._withdraw = self._withdraw, None
+        if withdraw is not None:
+            withdraw()
+
+    @contextmanager
+    def guard_proposal(self, withdraw: Callable[[], None]) -> Iterator[None]:
+        """Retire one pending proposal synchronously when its reader disconnects."""
+        if self._withdraw is not None:
+            raise GatewayConnectionError("Another gateway proposal is already pending")
+        self._withdraw = withdraw
+        try:
+            if not self.connected or self._session_lost or not self.session_id:
+                self._invalidate_session()
+            yield
+        finally:
+            self._withdraw = None
 
     def _forget_session(self) -> None:
         self.session_id = None
@@ -197,6 +219,7 @@ class GatewayClient:
             self.welcome_capabilities = dict(welcome.get("capabilities") or {})
             self.limits = dict(welcome.get("limits") or {})
             self.connected = True
+            self._session_lost = False
             self._audio_started = False
             if expired:
                 welcome["session_expired"] = True
@@ -223,6 +246,9 @@ class GatewayClient:
                     except ValueError:
                         continue
                     if isinstance(data, dict):
+                        if (data.get("type") in ("session.closed", "session.expired")
+                                and self.session_id and data.get("session_id") == self.session_id):
+                            self._invalidate_session()
                         if self._receive_media(data):
                             continue
                         await self._push_event(data)
@@ -236,6 +262,7 @@ class GatewayClient:
             await self._push_event({"type": "transport.closed", "error": str(exc)})
         finally:
             self.connected = False
+            self._invalidate_session()
             self._media_closed.set()
             self._fail_media("Gateway disconnected")
             await self._push_event(None)
@@ -243,6 +270,7 @@ class GatewayClient:
     def _fail_media(self, message: str) -> None:
         if self.session_capabilities.get("continuous") and self.session_id:
             self.media_error = message
+            self._invalidate_session()
         for waiter in self._media_waiters.values():
             if not waiter.done():
                 waiter.set_exception(GatewayConnectionError(message))
@@ -360,6 +388,7 @@ class GatewayClient:
             etype = ev.get("type")
             if etype == "session.created" and ev.get("request_id") == req_id:
                 self.session_id = str(ev["session_id"])
+                self._session_lost = False
                 seq = ev.get("event_seq")
                 self.last_event_seq = seq if type(seq) is int and seq > 0 else 0
                 self.session_capabilities = dict(ev.get("capabilities") or {})

@@ -374,6 +374,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   assert.match(timeline[5].text, /未读写剪贴板/);
   for (const [code, hint] of [
     ["input_uncertain", /避免重复操作/], ["native_input_uncertain", /避免重复操作/],
+    ["gateway_lost", /网关连接中断.*先检查/],
     ["no_progress", /连续两次/], ["repeated_click", /拦截重复点击/],
     ["control_state_target", /未点击/], ["control_state_missing", /未点击/],
     ["control_state_unknown", /避免重复点击/], ["control_state_mismatch", /状态与要求不符/],

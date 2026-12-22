@@ -254,6 +254,14 @@ connection may continue. [Loopback tests](../tests/test_gateway_recovery.py)
 exercise recovery with local fixtures. Continuous media never resumes.
 The controller cannot infer execution from a replayed event.
 
+While waiting for a proposal, the existing bounded reconnect may continue
+the same pending inference. Under [D119](DECISIONS.md#d119--2026-12-23--withdraw-gateway-proposals-on-lost-delivery)
+a proposal already in client review has a different lifetime. The socket
+reader retires it synchronously on loss, wakes any confirmation or question
+and inhibits further dispatch. The controller reports `gateway_lost`.
+Review the application before submitting another request. A backend call
+already in progress may have taken effect.
+
 ## 3. Continuous sessions
 
 [ContinuousTurns](../openskydive/client/continuous.py) owns the frame pump. The [agent](../openskydive/agent.py) owns task scope, approvals, corrections and dispatch for both architectures. A typed request or final transcript can withdraw an action and ask for a marker in one utterance. [Task scope](../openskydive/client/scope.py) retains the original request for display and safety checks while directing the planner to the explicit read-only replacement. A listening session may outlive several goals. No session is opened by merely saving settings. A connection test negotiates capabilities with an empty session and sends no pixels or PCM.
