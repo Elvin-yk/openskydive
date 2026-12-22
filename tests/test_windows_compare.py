@@ -328,3 +328,48 @@ def test_shortcut_comparison_rejects_unknown_attribution_and_conflicting_planner
     report["summary"] = summarize(report["trials"])
     with pytest.raises(ValueError):
         compare(_run(True), report)
+
+
+def _isolated_speech_pair(mode, prefix="isolated"):
+    pcm = {r["case"]: r["pcm_sha256"] for r in _record("hud-binding50")["trials"]}
+    controls, forms = [_record(f"{prefix}-{mode}-{arm}") for arm in ("shortcuts", "forms")]
+    assert controls["revision"] == forms["revision"] and controls["setup"] == forms["setup"]
+    assert controls["local_fast_commands"] and forms["vision_only"]
+    assert not any(controls["setup"][k] for k in ("review_accepted", "native_activation", "live_desktop", "microphone"))
+    rows = {}
+    for report in (controls, forms):
+        assert report["asr_mode"] == mode and compare(report, report)["paired"] == report["planned"]
+        for row in report["trials"]:
+            assert (row["case"], row["input"]) not in rows
+            rows[row["case"], row["input"]] = row
+            assert not set(row) & {"path", "transcript", "audio", "prompt", "frame", "url", "text", "value"}
+            if row["input"] == "asr":
+                assert row["pcm_sha256"] == pcm[row["case"]]
+    assert set(rows) == {(case, source) for case in pcm for source in ("keyboard", "asr")}
+    return rows
+
+
+def test_isolated_speech_systems_compare_outcomes_but_keep_recognition_clocks_apart():
+    matched = {}
+    for mode, files, boxes in (("stream", 1, 7), ("whisper", 8, 9)):
+        assert _record(f"isolated-{mode}-forms")["revision"].startswith("6552bf7")
+        rows = _isolated_speech_pair(mode)
+        for source in ("keyboard", "asr"):
+            matched[mode, source] = {name for (name, s), r in rows.items() if s == source and r["passed"]}
+        assert len(matched[mode, "keyboard"]) == 48
+        for app, expected in (("private_richedit", 0), ("private_list", files), ("browser", boxes)):
+            spoken = [r for r in rows.values() if r["input"] == "asr" and r["app"] == app]
+            assert sum(r["passed"] for r in spoken) == expected
+            for row in spoken:
+                assert row["dispatches"] == (["click"] if row["passed"] else [])
+                assert row["verification"] == ("matched" if row["passed"] else "unchanged")
+        withheld = rows["browser-panel3-secondary", "keyboard"]
+        assert not withheld["passed"] and withheld["verification"] == "matched"
+        assert withheld["error_code"] == "unverified_result" and withheld["dispatches"] == ["click", "type"]
+        assert not any(r[k] for r in rows.values() for k in (
+            "extra_inputs", "missed_stops", "takeovers", "failed_inputs", "model_false_done", "client_false_done",
+        ))
+    assert matched["stream", "keyboard"] == matched["whisper", "keyboard"]
+    assert matched["stream", "asr"] < matched["whisper", "asr"]
+    with pytest.raises(ValueError, match="Different speech modes"):
+        compare(_record("isolated-stream-forms"), _record("isolated-whisper-forms"))

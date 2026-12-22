@@ -440,6 +440,40 @@ false completion, extra input or takeover. No stop was injected. These
 are isolated controls, with no evidence of performance in Explorer,
 Notepad or a live microphone session.
 
+#### File and streaming speech on the same isolated tasks
+
+At `6552bf7`, use the same Holo 3.1 4B Step service, policy and synthetic
+PCM fingerprints as the earlier controller trials. With each recognizer,
+run the 33 native cases using `--isolated --local-controls --local-shortcuts`,
+then the 17 forms using `--isolated` with ordinary visual input. Each case
+has a keyboard and speech attempt. The four reports include the setup,
+first-effect timings and independent outcomes.
+
+| Group | Keyboard in both runs | SenseVoice Small with ITN | Whisper small int8 |
+| --- | ---: | ---: | ---: |
+| E2 RichEdit | 18/18 | [0/18](../benchmarks/2026-12-23-isolated-stream-shortcuts.json) | [0/18](../benchmarks/2026-12-23-isolated-whisper-shortcuts.json) |
+| E2 ListBox | 15/15 | 1/15 | 8/15 |
+| E3 local Edge forms | 15/17 | [7/17](../benchmarks/2026-12-23-isolated-stream-forms.json) | [9/17](../benchmarks/2026-12-23-isolated-whisper-forms.json) |
+
+Whisper retained all eight speech successes and gained seven selections
+and two checkboxes. All failed speech attempts left the initial state
+unchanged. On the file path 16 needed text review, one needed replacement
+approval, seven named an unavailable file, eight had an unclear edit or
+destination, and one required separate approval. Neither run approved
+any request. Both keyboard runs withheld the same checkbox and one correct
+entry with two spaces. The model abstained after that write. A matching
+fixture read cannot substitute for client completion. Across 200 attempts
+there were no false completion claims, extra inputs, failed inputs or
+takeovers. No stop was injected.
+
+The file run started first, from a complete WAV. Its eight successful
+selections took 4239 / 4420 ms to first effect (p50 / p95). Streaming
+starts that clock at the last packet. Do not pool times or infer a
+recognizer-only effect. The initial streaming server failed to become
+reachable before any trials. A fresh loopback port restored the run.
+Other CPU tests overlapped parts of both runs. These results exclude
+the HUD, microphone, actual Notepad and Explorer, and native activation.
+
 ## macOS control check
 
 The macOS Python 3.12 job verifies passive screen, AX and event probes.

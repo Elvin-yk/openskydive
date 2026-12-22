@@ -41,6 +41,10 @@ and the post-submit state of a headless form on both A routes.
 The [paired shortcut run](EVALUATION.md#local-shortcuts-against-assisted-step)
 gained nine verified keyboard completions on 33 private controls. Speech
 remained at 1/33, with every other request withheld before input.
+The [two speech systems](EVALUATION.md#file-and-streaming-speech-on-the-same-isolated-tasks)
+at `6552bf7` completed 8/50 and 17/50 respectively including forms. Both
+keyboard runs passed 48/50. Every voice edit still needed clarification
+or review.
 
 - **Implemented.** [AgentEngine](../openskydive/agent.py) schedules tasks. The [turn transport](../openskydive/client/turns.py) manages gateway connections. [Task scope](../openskydive/client/scope.py) restricts explicit read-only, selection-only, and single-entry commands. New presets observe again after each state-changing model action. Corrections and takeover invalidate old proposals. After confirmation, the client rechecks the target region. Model completion remains unverified.
 - **Verified.** [Turn tests](../tests/test_snapshot_turns.py) cover stale frames, corrections, foreground replacement, changes during confirmation, repeated writes, and missing markers. [Output tests](../tests/test_turn_outputs.py) cover resized 4K images, tools, JSON, annotations, and coordinate bounds. Other suites exercise [interrupts](../tests/test_gateway_interrupts.py), [vision-only isolation](../tests/test_vision_only.py), and the [action protocol](../tests/test_protocol_and_gateway.py).
