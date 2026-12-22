@@ -14,9 +14,10 @@ Both A presets share one desktop task loop and have been tested on a virtual des
 ## M2 — Shared observation, proposals, and execution
 
 The [built HUD](../tests/test_hud_integration.py) offers the original
-spoken request for editing after a missing control or state check before
-the first click. This requires the current unrevised task. It never
-inserts a model or control label or resubmits a failed request.
+spoken request for editing after a missing control, state check or
+[pre-input abstention](DECISIONS.md#d154--2026-12-23--offer-a-draft-on-pre-input-spoken-target-abstention).
+This requires the current unrevised task. It selects the original name
+when unambiguous. It never inserts a model or control label or resubmits a failed request.
 Uncertain input still requires checking the application first.
 
 The [opt-in L0 state path](DECISIONS.md#d147--2026-12-23--propose-an-exact-foreground-state-locally-with-native-activation-enabled)

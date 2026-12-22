@@ -1508,6 +1508,20 @@ class AgentEngine:
             return "insert"
         return ""
 
+    def _spoken_target_edit(self, session: SessionInfo) -> dict[str, Any]:
+        """Return a display hint derived only from the original spoken command."""
+        goal = session.scope.control_goal
+        if (not goal or self.session is not session or session.source != "voice" or session.spoken
+                or session.revision or session.scope.control_sent or self._interrupted(session)
+                or (self._gateway_turns and self._gateway_turns.mode != "step")
+                or any(row.get("action", {}).get("type") in GUIDE_BLOCKED_INPUTS for row in session.history)):
+            return {}
+        hint: dict[str, Any] = {"cause": "spoken_target"}
+        start = session.task.find(goal.name)
+        if start >= 0 and start == session.task.rfind(goal.name):
+            hint["edit_range"] = [start, start + len(goal.name)]
+        return hint
+
     async def _local_turn(self, session: SessionInfo, turn: Turn, kind: str) -> str:
         if self._interrupted(session) or kind != self._local_turn_kind(session) or self._suspend_capture():
             return "stopped"
@@ -1523,9 +1537,10 @@ class AgentEngine:
         snapshot = turn.controls
         item = goal.find(snapshot) if goal and snapshot else None
         if not item or snapshot.window != turn.window_id or snapshot.size != self.runtime.size:
+            self.stop_reason = "control_state_target"
             await self._emit("error", {
                 "code": "control_state_target", "message": "Cannot identify one matching foreground control.",
-                **({"cause": "spoken_target"} if session.source == "voice" else {}),
+                **self._spoken_target_edit(session),
             })
             return "stopped"
         x, y = item.center
@@ -3092,12 +3107,10 @@ class AgentEngine:
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "decision": "block", "category": "task_scope", "reason": detail,
             })
-            if (not cause and code in {"control_state_target", "control_state_missing"}
-                    and session.source == "voice" and not session.spoken and session.revision == 0
-                    and session.scope.control_goal and not session.scope.control_sent and not self._interrupted(session)):
-                # Keep the original command editable without attaching any UIA name.
-                cause = "spoken_target"
-            await self._emit("error", {"code": code, "message": detail, **({"cause": cause} if cause else {})})
+            hint = {"cause": cause} if cause else {}
+            if not cause and code in {"control_state_target", "control_state_missing"}:
+                hint = self._spoken_target_edit(session)
+            await self._emit("error", {"code": code, "message": detail, **hint})
             return "error"
 
         async def changed_display() -> str:
@@ -3614,6 +3627,7 @@ class AgentEngine:
                 await self._emit("error", {
                     "code": self.stop_reason,
                     **({"clarification": suggestion} if suggestion else {}),
+                    **({} if attempted else self._spoken_target_edit(session)),
                     "message": QUESTIONS[suggestion] if suggestion else detail,
                 })
                 return "stopped"

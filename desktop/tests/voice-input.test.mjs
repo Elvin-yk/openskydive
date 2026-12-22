@@ -380,13 +380,21 @@ test("only a pre-click target handoff can offer the current spoken command for e
     onTimeline: item => timeline.push(item), onOverlay: () => {},
   });
   for (const code of ["control_state_missing", "control_state_target", "control_state_mismatch",
-      "control_state_unknown", "input_uncertain", "control_changed"]) {
+      "control_state_unknown", "input_uncertain", "control_changed", "step_abstained", "unverified_result"]) {
     for (const cause of ["spoken_target", "", "control_mismatch"]) {
-      const event = { type: "error", session_id: "current", data: { code, cause } };
+      const event = { type: "error", session_id: "current", data: { code, cause, edit_range: [7, 15] } };
       client.handleMessage({ type: "event", event });
-      const canEdit = cause === "spoken_target" && ["control_state_missing", "control_state_target"].includes(code);
+      const canEdit = cause === "spoken_target" &&
+        ["control_state_missing", "control_state_target", "step_abstained"].includes(code);
       assert.equal(timeline.at(-1).retrySession, canEdit ? "current" : undefined);
+      assert.deepEqual(timeline.at(-1).retryRange, canEdit ? [7, 15] : undefined);
     }
+  }
+  for (const span of [undefined, null, 5, "1,3", [3], [1, 2, 3], [1, 1], [2, 1], [-1, 8], [1, 2.5], ["1", 2]]) {
+    client.handleMessage({ type: "event", event: { type: "error", session_id: "current",
+      data: { code: "step_abstained", cause: "spoken_target", edit_range: span } } });
+    assert.equal(timeline.at(-1).retrySession, "current");
+    assert.equal(timeline.at(-1).retryRange, undefined);
   }
 });
 

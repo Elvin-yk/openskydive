@@ -332,6 +332,7 @@ export interface TimelineItem {
   id: string;
   code?: string;
   retrySession?: string;
+  retryRange?: [number, number];
   kind: "thought" | "message" | "action" | "safety" | "error" | "done" | "ask" | "recording";
   text: string;
   detail?: string;

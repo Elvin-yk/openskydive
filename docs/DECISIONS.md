@@ -1780,6 +1780,14 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - Withhold ambiguous spoken selection and no-submit prefixes, explicit whole-document changes and unbound Traditional Chinese entry commands. Keep the original available for manual correction. A fresh utterance immediately after one of these errors requires review in the listening HUD.
 - Manual correction costs a turn. Sending the transcript unbounded or transliterating it into an executable request risks changing the destination or operation. Revert the detection-only patterns and review change together if necessary. No data or settings migration.
 
+## D154 — 2026-12-23 — Offer a draft on pre-input spoken target abstention
+
+**Accepted for A.** In the [assisted Step sample](EVALUATION.md#local-shortcuts-against-assisted-step) eleven filename transcripts resulted in an abstention before input. Only a locally rejected target already had a path back to the original words. Extend that path to a Step or Direct abstention for a single explicit spoken control, with the same voice review and approval rules.
+
+- Only a current, unrevised transcript before any attempted input can offer the draft. Preserve the whole user instruction and original source on click. Hold a following final for review. A model suggestion, visible name or later result cannot replace the request. A human must submit any edited draft as a new turn.
+- The daemon may include a display-only `edit_range` in its existing `error` event when `cause` is `spoken_target`. It is a pair of zero-based Unicode code point offsets into the original task, end exclusive. Supply it only for one unambiguous occurrence. It never crosses the model or gateway action protocol, grants no authority and contains no extra names. Older renderers ignore the optional range. New renderers accept a missing or invalid range and show the full editable task.
+- Asking for a complete new utterance repeats recognition errors. Guessing from nearby filenames can select a different item. Revert the display hint and retry affordance together to restore the earlier manual re-entry path. No persisted setting, action or protocol version changes.
+
 ## Decision template
 
 ```text

@@ -109,6 +109,7 @@ export function HudApp() {
   const voiceDraft = useRef(false);
   const draftQuestion = useRef<SpeechOrigin | null>(null);
   const [retrySpeech, setRetrySpeech] = useState("");
+  const selectOnEdit = useRef<{ text: string; range: [number, number] } | null>(null);
   const selectionReview = useRef<string | null>(null);
   const speech = useRef(new SpeechCapture());
   const pendingTypedTask = useRef("");
@@ -125,6 +126,19 @@ export function HudApp() {
 
   settingsRef.current = settings;
   draftValue.current = input;
+
+  useLayoutEffect(() => {
+    const pending = selectOnEdit.current;
+    selectOnEdit.current = null;
+    if (!pending || pending.text !== input || inputRef.current?.value !== input) return;
+    // The controller sends code points. DOM selections use UTF-16 offsets.
+    const [start, end] = pending.range;
+    const chars = Array.from(input);
+    if (end <= chars.length) {
+      const offset = (i: number) => chars.slice(0, i).join("").length;
+      inputRef.current.setSelectionRange(offset(start), offset(end));
+    }
+  }, [input]);
   statusRef.current = status;
   expandedRef.current = expanded;
   micOnRef.current = micOn;
@@ -910,6 +924,9 @@ export function HudApp() {
             const current = statusRef.current;
             if (item.retrySession && item.retrySession === current?.session_id &&
                 current.revision === 0 && current.task) {
+              if (micOnRef.current && settingsRef.current?.connection?.mode === "step") {
+                speech.current.requireReview(item.retrySession);
+              }
               setRetrySpeech(current.task);
               setShowHistory(false);
               setExpanded(true);
@@ -1387,7 +1404,12 @@ export function HudApp() {
               {retrySpeech && !input && !status?.active &&
                   (latestNotice.kind === "error" || latestNotice.code === "action_declined") && (
                 <button type="button" className="retry-speech" onClick={() => {
-                  if (inputRef.current?.value || statusRef.current?.active) return;
+                  const current = statusRef.current;
+                  if (inputRef.current?.value || current?.active) return;
+                  if (latestNotice.retrySession && (latestNotice.retrySession !== current?.session_id ||
+                      current.revision !== 0 || current.task !== retrySpeech)) return;
+                  selectOnEdit.current = latestNotice.retryRange
+                    ? { text: retrySpeech, range: latestNotice.retryRange } : null;
                   voiceDraft.current = true;
                   draftQuestion.current = null;
                   setInput(retrySpeech);

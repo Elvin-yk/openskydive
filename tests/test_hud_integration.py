@@ -431,6 +431,41 @@ def test_missing_assisted_control_offers_the_original_transcript_only_before_inp
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("edit", [False, True], ids=["continuation", "manual"])
+def test_hud_abstention_holds_continuations_and_selects_only_the_original_name(transport, edit):
+    from openskydive.client.scope import STEP_ABSTENTION
+
+    async def scenario():
+        async with hud(transport) as test:
+            test.model.gesture = {"type": "ask", "text": STEP_ABSTENTION}
+            await start_speech(test)
+            await asyncio.wait_for(test.speech.media.wait(), 4)
+            request = 'Select "初稿📄.txt" without opening it.'
+            await test.speech.finish(request)
+            await test.page.wait_for_function("rig.events.includes('session_end')")
+            assert test.engine.stop_reason == "step_abstained"
+            retry = test.page.get_by_role("button", name="修改原话", exact=False)
+            await retry.wait_for(timeout=4000)
+            if edit:
+                await retry.click()
+                assert await test.draft.input_value() == request
+                assert await test.draft.evaluate("e => e.value.slice(e.selectionStart, e.selectionEnd)") == "初稿📄.txt"
+                await test.page.keyboard.insert_text("June.txt")
+                assert await test.draft.input_value() == 'Select "June.txt" without opening it.'
+            await test.speech.finish("press Enter")
+            if edit:
+                await test.page.get_by_text("已保留草稿", exact=False).first.wait_for(timeout=3500)
+                assert await test.draft.input_value() == 'Select "June.txt" without opening it.'
+            else:
+                await test.page.wait_for_function("document.querySelector('.pill-input').value === 'press Enter'")
+            assert await test.page.evaluate("rig.sent") == ["task"]
+            assert await test.page.evaluate("rig.actions") == []
+            assert len(test.model.tasks) == 1 and not test.desktop.notes_text
+
+    asyncio.run(scenario())
+
+
 def _review_trace(test):
     """Report only controller state and guard outcomes in the private child."""
     session = test.engine.session
@@ -474,7 +509,8 @@ async def _private_review(desktop, transport, edit):
             await test.page.get_by_role("button", name="修改原话", exact=False).click()
             assert await test.draft.input_value() == damaged
             assert await surface.read() == case.initial
-            await test.draft.fill("Select report 11.txt without opening it.")
+            await test.page.keyboard.insert_text("report 11.txt")
+            assert await test.draft.input_value() == "Select report 11.txt without opening it."
             assert await test.page.evaluate("rig.sent") == ["task"]
             await test.draft.press("Enter")
             await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length === 2")

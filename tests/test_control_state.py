@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from openskydive.client.control_state import StateRequest, state_request
-from openskydive.client.scope import TaskScope
+from openskydive.client.scope import STEP_ABSTENTION, TaskScope
 from openskydive.ui_elements import Control, ControlSnapshot
 
 from controller_fixture import CLICK, DONE, Script, assisted, desktop
@@ -20,6 +20,52 @@ REQUESTS = [
     ("Check the Digest box; Do not submit the form.", "CheckBox", "Digest", "Toggle", 1, "toggled"),
     ("Uncheck Digest, do not submit.", "CheckBox", "Digest", "Toggle", 0, "toggled"),
 ]
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["original", "duplicate", "keyboard", "other", "revised", "clip", "sent",
+                                  "failed", "stale", "interrupted"])
+def test_abstention_can_only_offer_the_original_target_before_input(transport, case):
+    async def scenario():
+        prompt = 'Select "初稿📄.txt" without opening it.'
+        if case == "duplicate":
+            prompt = "Select Select without opening it."
+        if case == "other":
+            prompt = "Describe this photo only."
+        source = "text" if case == "keyboard" else "voice"
+        script = Script([{"type": "ask", "text": STEP_ABSTENTION}])
+        async with desktop(transport, script) as (engine, rt):
+            result = await asyncio.wait_for(engine.run_task(prompt, source=source), 4)
+            assert result["stop_reason"] == "step_abstained"
+            error, = [e["data"] for e in result["events"] if e["type"] == "error"]
+            if case in {"keyboard", "other"}:
+                assert "cause" not in error and "edit_range" not in error
+            else:
+                assert error["cause"] == "spoken_target"
+                if case == "duplicate":
+                    assert "edit_range" not in error
+                else:
+                    start, end = error["edit_range"]
+                    assert prompt[start:end] == "初稿📄.txt" and "初稿" not in str(error)
+            rt.execute.assert_not_awaited()
+            session = engine.session
+            if case not in {"keyboard", "other"}:
+                assert engine._spoken_target_edit(session).get("cause") == "spoken_target"
+            if case == "revised":
+                session.revision += 1
+            if case == "clip":
+                session.spoken = True
+            if case == "sent":
+                session.scope = replace(session.scope, control_sent=True)
+            if case == "failed":
+                session.history.append({"action": {"type": "click"}, "ok": False})
+            if case == "stale":
+                session = replace(session, id="old")
+            if case == "interrupted":
+                engine._cancel.set()
+            if case not in {"original", "duplicate"}:
+                assert not engine._spoken_target_edit(session)
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("text,name,desired", [

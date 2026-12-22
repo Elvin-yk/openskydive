@@ -212,6 +212,14 @@ destination or ambiguous edit the listening HUD holds the following final
 for review. No control name or literal is transliterated
 ([D153](DECISIONS.md#d153--2026-12-23--withhold-unbound-spoken-edits-and-selections-across-script-variants)).
 
+If an assisted check cannot locate a spoken control, or Step or Direct
+abstains before input, the HUD can offer the unchanged request for
+manual correction. The [optional display range](DECISIONS.md#d154--2026-12-23--offer-a-draft-on-pre-input-spoken-target-abstention)
+highlights the original name only on an explicit edit. It comes from a
+unique substring of the user's words. The controller never substitutes
+a model or application label. The next final stays a draft. Failed or
+uncertain input never gets a retry button.
+
 **Holo Step review.** After a successful click on a single named checkbox,
 the visual adapter can classify the current state. After a short literal
 entry, a separate question can read the visible value of a named field or

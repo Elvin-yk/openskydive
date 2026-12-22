@@ -865,7 +865,9 @@ export class DaemonClient {
       } else if (code === "edit_changed" || code === "edit_uncertain") {
         protection = "无法核实记事本变化，已停止。请先检查选区和正文。";
       } else if (code === "step_abstained") {
-        if (data.clarification === "target") {
+        if (data.cause === "spoken_target") {
+          protection = "没能核对目标名称，未点击。请修改原话中的名称，核对后再提交。";
+        } else if (data.clarification === "target") {
           protection = "已停止。要操作哪个项目？请在新指令中说出屏幕上显示的完整名称。";
         } else if (data.clarification === "state") {
           protection = "已停止。需要改成什么状态？请在新指令中说出项目名称和目标状态。";
@@ -926,12 +928,16 @@ export class DaemonClient {
         }
       }
       this.handlers.onOverlay({ kind: "clear" });
+      const editable = ["control_state_target", "control_state_missing", "step_abstained"].includes(code)
+        && data.cause === "spoken_target" && typeof event.session_id === "string" && event.session_id;
+      const span = data.edit_range;
       this.handlers.onTimeline({
         id: `e-${now}-${Math.random()}`,
         kind: "error",
         code,
-        ...((code === "control_state_target" || code === "control_state_missing") &&
-          data.cause === "spoken_target" && typeof event.session_id === "string" && { retrySession: event.session_id }),
+        ...(editable && { retrySession: editable }),
+        ...(editable && Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger)
+          && span[0] >= 0 && span[0] < span[1] && { retryRange: [span[0], span[1]] as [number, number] }),
         text: protection || String(data.message || "Error"),
         detail: String(data.hint || ((code === "control_conflict" || code === "control_changed") && data.message) || ""),
         ts: now,
