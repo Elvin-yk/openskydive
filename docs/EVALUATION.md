@@ -367,6 +367,38 @@ drafts. The synthetic local onset took three 2,048-sample blocks at 48 kHz
 (128 ms of audio). These measurements cannot establish live microphone
 latency, remote cancellation time or interruption of an OS call in progress.
 
+### Extended browser comparison on 22 December 2026
+
+The [34 redacted trials](../benchmarks/2026-12-22-forms.json) at `591c243`
+cover all 17 browser instructions from the extended set. E3 uses isolated
+Microsoft Edge 159.0.4402.72 at 1280 × 800 on Windows 11 build 22631.
+The Step gateway ran Holo 3.1 4B with the repository vLLM FP8 launcher on
+an RTX 4070 under WSL2. The engine was ready after 47.2 s, then the decoder
+probe took 1.73 s. Start inference after the probe. A preliminary attempt
+using a lower GPU reservation failed before serving any requests.
+
+Select the 17 browser IDs in suite order, with the vision-only settings,
+default six-step limit, no shortcuts and no control sharing. Supply paired
+16 kHz PCM16 Zira audio from the synthesis script at original speed to
+local CPU SenseVoice Small int8 with ITN. Alternate input order by case.
+Each case starts on a new page. No approvals, retries or manual corrections.
+Read the form after every dispatch and twice at the end. Each value and
+submission state must match, with no extra input or handoff.
+
+| Input | Autonomous passes | First correct effect P50 / P95 (ms) | Outcomes outside the pass count |
+| --- | ---: | ---: | --- |
+| Keyboard | 15/17 | 650 / 1160 (16 measured) | One confirmation and one correct field value with an unresolved completion |
+| Synthetic ASR | 5/17 | 1047 / 1373 (5 measured) | Five recognition failures and seven confirmations |
+
+The five pairs with effects in both arms measured 510 / 666 ms for
+keyboard and 1047 / 1373 ms for speech. Some keyboard trials used a
+different number of actions. Do not interpret timing differences as ASR
+cost alone. No extra inputs, false completions or takeovers were observed.
+There were no stop requests to measure. The form with an email setting
+required confirmation in both arms. Six of seven dictated fields reached
+text review. One field instruction split during ASR. These are local web
+results, independent of physical keyboard, microphone or Windows focus.
+
 ### Windows speech handoff checks
 
 Run the [built HUD checks](../tests/test_hud_integration.py) locally in a

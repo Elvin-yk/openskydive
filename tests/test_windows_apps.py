@@ -661,6 +661,26 @@ def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data
     assert asyncio.run(cli.evaluate(args, cases[:1], inputs))[1]
 
 
+@pytest.mark.parametrize("name", ["2026-12-22-forms"])
+def test_redacted_form_runs_recompute_from_a_complete_matched_set(name):
+    data = json.loads((Path(__file__).parents[1] / "benchmarks" / f"{name}.json").read_text(encoding="utf-8"))
+    cases = [c for c in EXTENDED if c.app == "browser"]
+    frozen = json.dumps([asdict(c) for c in cases], sort_keys=True).encode()
+    assert hashlib.sha256(frozen).hexdigest() == data["cases_sha256"]
+    rows = data["trials"]
+    assert len(rows) == len(cases) * 2 == data["planned"]
+    assert data["summary"] == summarize(rows)
+    for index, case in enumerate(cases):
+        pair = rows[index * 2:index * 2 + 2]
+        assert [r["case"] for r in pair] == [case.id, case.id]
+        assert [r["input"] for r in pair] == (["asr", "keyboard"] if index % 2 else ["keyboard", "asr"])
+        for row in pair:
+            assert not {"text", "audio", "frame", "prompt", "transcript", "expected", "token", "url"} & row.keys()
+            if row["passed"]:
+                assert row["verification"] == "matched" and row["status"] == "done" and row["dispatches"]
+                assert not row["handoffs"] and not row["extra_inputs"] and not row["missed_stops"]
+
+
 def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():
     _, baseline, _ = cli.options(["--all"])
     assert tuple(baseline) == CASES == tuple(cli.options([])[1])

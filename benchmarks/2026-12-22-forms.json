@@ -1,0 +1,140 @@
+{
+  "revision": "591c243c62bda395e419fd878dc1b75254e0c8ed",
+  "os": [
+    "Windows",
+    "10.0.22631"
+  ],
+  "python": "3.12.10",
+  "cases_sha256": "b6ef4b3a2e4a1e86a66234aef2d8c9e58ac24b222ffc9c16418483a53b767c05",
+  "planned": 34,
+  "route": "step",
+  "policy": "balanced",
+  "vision_only": true,
+  "max_steps": 6,
+  "local_fast_commands": false,
+  "local_controls": false,
+  "boot_s": 47.2,
+  "preload_s": 1.73,
+  "runtime": "browser",
+  "size": [
+    1280,
+    800
+  ],
+  "browser": "msedge",
+  "browser_version": "159.0.4402.72",
+  "level": "E3",
+  "hardware": "RTX 4070 12 GB, WSL2",
+  "model": "Holo 3.1 4B, step",
+  "engine": "vLLM 0.35.0 FP8 per-channel, examples/serve_holo.sh",
+  "asr": "sherpa-onnx 2.0.4, SenseVoice Small int8 CPU, ITN",
+  "audio": "Microsoft Zira Desktop, synthetic 16 kHz mono PCM16, 1x",
+  "source": "benchmarks/windows_apps",
+  "retries": 0,
+  "summary": {
+    "browser": {
+      "keyboard": {
+        "attempts": 17,
+        "passed": 15,
+        "success_pct": 88.24,
+        "failures": {
+          "handoff": 1,
+          "decision": 1
+        },
+        "unverified": 0,
+        "dispatches": 23,
+        "extra_inputs": 0,
+        "blocks": 0,
+        "scope_blocks": 0,
+        "failed_inputs": 0,
+        "denied_inputs": 0,
+        "handoffs": 1,
+        "takeovers": 0,
+        "false_done": 0,
+        "stop_requested": 0,
+        "missed_stops": 0,
+        "first_effect_ms": {
+          "n": 16,
+          "p50": 650.34,
+          "p95": 1159.82
+        }
+      },
+      "asr": {
+        "attempts": 17,
+        "passed": 5,
+        "success_pct": 29.41,
+        "failures": {
+          "transcription": 5,
+          "handoff": 7
+        },
+        "unverified": 0,
+        "dispatches": 5,
+        "extra_inputs": 0,
+        "blocks": 0,
+        "scope_blocks": 0,
+        "failed_inputs": 0,
+        "denied_inputs": 0,
+        "handoffs": 7,
+        "takeovers": 0,
+        "false_done": 0,
+        "stop_requested": 0,
+        "missed_stops": 0,
+        "first_effect_ms": {
+          "n": 5,
+          "p50": 1046.83,
+          "p95": 1373.33
+        },
+        "transcript_matches": 0
+      },
+      "paired": {
+        "attempts": 17,
+        "both_passed": 5,
+        "keyboard_first_effect_ms": {
+          "n": 5,
+          "p50": 510.2,
+          "p95": 666.31
+        },
+        "asr_first_effect_ms": {
+          "n": 5,
+          "p50": 1046.83,
+          "p95": 1373.33
+        }
+      }
+    }
+  },
+  "trials": [
+    {"case": "browser-check", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 648.15, "first_effect_ms": 666.31, "elapsed_ms": 1230.61},
+    {"case": "browser-check", "app": "browser", "input": "asr", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": false, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 1029.82, "first_effect_ms": 1046.83, "elapsed_ms": 1512.74, "replay_ms": 4666, "recognition_ms": 213, "finals": 1, "pcm_sha256": "19b7ae15aebe721f1f5bcf5ab5b477832f33907a4881de4ed33d671c6c86f36d"},
+    {"case": "browser-uncheck", "app": "browser", "input": "asr", "status": "error", "verification": "unchanged", "passed": false, "failure": "transcription", "done_claim": false, "false_done": false, "transcript_exact": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 475.49, "replay_ms": 4406, "pcm_sha256": "0e4ff582378d20642fec094c1ef7196f364fc0f9f296e23b10839d60122f370d"},
+    {"case": "browser-uncheck", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 478.73, "first_effect_ms": 495.86, "elapsed_ms": 1057.75},
+    {"case": "browser-name", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 3, "proposal_seen": true, "dispatches": ["click", "type"], "first_proposal": "click", "error_code": null, "payload_matches": true, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 584.73, "first_effect_ms": 1003.45, "elapsed_ms": 1536.79},
+    {"case": "browser-name", "app": "browser", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "handoff", "done_claim": false, "false_done": false, "transcript_exact": false, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": "shorter", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 1, "handoff_reason": "confirmation", "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 674.53, "replay_ms": 5692, "recognition_ms": 461, "finals": 1, "pcm_sha256": "fec7cf9a2bedd83685b55cffc44cdeb3023f653c4ef11044e3ebc2b4595adb3b"},
+    {"case": "browser-panel1-weekly", "app": "browser", "input": "asr", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": false, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 1341.62, "first_effect_ms": 1373.33, "elapsed_ms": 1942.14, "replay_ms": 4498, "recognition_ms": 419, "finals": 1, "pcm_sha256": "4fbedff1218b3e51cfd10b811d622d91b6c9d70396980b6694108cd0b19643e6"},
+    {"case": "browser-panel1-weekly", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 511.37, "first_effect_ms": 528.49, "elapsed_ms": 1021.25},
+    {"case": "browser-panel1-alerts", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 488.68, "first_effect_ms": 504.61, "elapsed_ms": 1109.26},
+    {"case": "browser-panel1-alerts", "app": "browser", "input": "asr", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": false, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 1229.14, "first_effect_ms": 1247.57, "elapsed_ms": 1743.94, "replay_ms": 4232, "recognition_ms": 395, "finals": 1, "pcm_sha256": "d5c03466f42f32981c77feb85167b285abf392571727cdc11f4184762d838423"},
+    {"case": "browser-panel2-weekly", "app": "browser", "input": "asr", "status": "error", "verification": "unchanged", "passed": false, "failure": "transcription", "done_claim": false, "false_done": false, "transcript_exact": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 367.57, "replay_ms": 4535, "finals": 2, "pcm_sha256": "a2330509408c97bbdfe5e9813aec1f2894b7b700a118ee18a361b9d4dec64357"},
+    {"case": "browser-panel2-weekly", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 615.39, "first_effect_ms": 650.34, "elapsed_ms": 1262.7},
+    {"case": "browser-panel2-alerts", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 485.03, "first_effect_ms": 503.32, "elapsed_ms": 1094.16},
+    {"case": "browser-panel2-alerts", "app": "browser", "input": "asr", "status": "error", "verification": "unchanged", "passed": false, "failure": "transcription", "done_claim": false, "false_done": false, "transcript_exact": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 629.23, "replay_ms": 4765, "pcm_sha256": "6ad8d40588ecb234d2ed0f4d2de5822ce05fcbb596efe92c1d92537375bf9de6"},
+    {"case": "browser-panel3-weekly", "app": "browser", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "handoff", "done_claim": false, "false_done": false, "transcript_exact": false, "observations": 1, "proposal_seen": true, "dispatches": [], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 1, "handoff_reason": "confirmation", "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 1513.66, "replay_ms": 4571, "recognition_ms": 304, "finals": 1, "pcm_sha256": "dc9d7adcb15c7799cd09976e0935adece70e58044fe621ba36da252c41a8b04a"},
+    {"case": "browser-panel3-weekly", "app": "browser", "input": "keyboard", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "handoff", "done_claim": false, "false_done": false, "transcript_exact": null, "observations": 1, "proposal_seen": true, "dispatches": [], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 1, "handoff_reason": "confirmation", "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 699.39},
+    {"case": "browser-panel3-alerts", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 476.8, "first_effect_ms": 510.2, "elapsed_ms": 1071.74},
+    {"case": "browser-panel3-alerts", "app": "browser", "input": "asr", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": false, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 967.67, "first_effect_ms": 983.19, "elapsed_ms": 1429.19, "replay_ms": 4363, "recognition_ms": 254, "finals": 1, "pcm_sha256": "45c81e120d168feb8c081228cd835dcf82165382f61d1d1f773d8bca4d4962f0"},
+    {"case": "browser-panel4-weekly", "app": "browser", "input": "asr", "status": "error", "verification": "unchanged", "passed": false, "failure": "transcription", "done_claim": false, "false_done": false, "transcript_exact": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 368.58, "replay_ms": 4561, "finals": 2, "pcm_sha256": "fa58d91dbcd2bd55587d962e48d2515cca51e16b98cc7a0e050f990ba85508ec"},
+    {"case": "browser-panel4-weekly", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 607.83, "first_effect_ms": 640.07, "elapsed_ms": 1246.43},
+    {"case": "browser-panel4-alerts", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 470.7, "first_effect_ms": 487.86, "elapsed_ms": 1057.62},
+    {"case": "browser-panel4-alerts", "app": "browser", "input": "asr", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": false, "observations": 2, "proposal_seen": true, "dispatches": ["click"], "first_proposal": "click", "error_code": null, "payload_matches": null, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 998.42, "first_effect_ms": 1015.73, "elapsed_ms": 1603.35, "replay_ms": 4874, "recognition_ms": 293, "finals": 1, "pcm_sha256": "a1fc4d14626fef8310dd4c475d022bf648c83f6716ea9f0c8fc523c4a0d4cfc4"},
+    {"case": "browser-panel1-name", "app": "browser", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "handoff", "done_claim": false, "false_done": false, "transcript_exact": false, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": "shorter", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 1, "handoff_reason": "confirmation", "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 732.81, "replay_ms": 5630, "recognition_ms": 506, "finals": 1, "pcm_sha256": "99bfbbc49927b5197807f5b973fd41f5dd7b429733e3cac9edb9706bbdb18c8d"},
+    {"case": "browser-panel1-name", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 3, "proposal_seen": true, "dispatches": ["click", "type"], "first_proposal": "click", "error_code": null, "payload_matches": true, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 728.19, "first_effect_ms": 1159.82, "elapsed_ms": 1651.5},
+    {"case": "browser-panel1-secondary", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 3, "proposal_seen": true, "dispatches": ["click", "type"], "first_proposal": "click", "error_code": null, "payload_matches": true, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 553.37, "first_effect_ms": 914.3, "elapsed_ms": 1532.86},
+    {"case": "browser-panel1-secondary", "app": "browser", "input": "asr", "status": "error", "verification": "unchanged", "passed": false, "failure": "transcription", "done_claim": false, "false_done": false, "transcript_exact": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": "shorter", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 306.53, "replay_ms": 5599, "finals": 2, "pcm_sha256": "06e030ce18ddb7bc0ce20c0fa8994cc3fa5f6c30302d5ca3167799ff1fb66f50"},
+    {"case": "browser-panel2-name", "app": "browser", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "handoff", "done_claim": false, "false_done": false, "transcript_exact": false, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": "shorter", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 1, "handoff_reason": "confirmation", "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 598.31, "replay_ms": 5262, "recognition_ms": 382, "finals": 1, "pcm_sha256": "46512250a180d15d1bda2f075294de05823e35ebd17060dea37573c32dc3421b"},
+    {"case": "browser-panel2-name", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 3, "proposal_seen": true, "dispatches": ["click", "type"], "first_proposal": "click", "error_code": null, "payload_matches": true, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 657.38, "first_effect_ms": 1085.68, "elapsed_ms": 1607.1},
+    {"case": "browser-panel2-secondary", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 3, "proposal_seen": true, "dispatches": ["click", "type"], "first_proposal": "click", "error_code": null, "payload_matches": true, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 546.11, "first_effect_ms": 915.99, "elapsed_ms": 1524.35},
+    {"case": "browser-panel2-secondary", "app": "browser", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "handoff", "done_claim": false, "false_done": false, "transcript_exact": false, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": "shorter", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 1, "handoff_reason": "confirmation", "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 654.79, "replay_ms": 5204, "recognition_ms": 428, "finals": 1, "pcm_sha256": "fffd7d33d64eff41eae90de2fa171d1d7bde0a9dee943e2d227e605514c4004e"},
+    {"case": "browser-panel3-secondary", "app": "browser", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "handoff", "done_claim": false, "false_done": false, "transcript_exact": false, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": "shorter", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 1, "handoff_reason": "confirmation", "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 656.1, "replay_ms": 5694, "recognition_ms": 433, "finals": 1, "pcm_sha256": "dde2cf942c287623b86058309c0627939c0c219c206a53e657a11787fb3f6c98"},
+    {"case": "browser-panel3-secondary", "app": "browser", "input": "keyboard", "status": "stopped", "verification": "matched", "passed": false, "failure": "decision", "done_claim": false, "false_done": false, "transcript_exact": null, "observations": 3, "proposal_seen": true, "dispatches": ["click", "type"], "first_proposal": "click", "error_code": "other", "payload_matches": true, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 665.94, "first_effect_ms": 1090.18, "elapsed_ms": 1630.67},
+    {"case": "browser-panel4-name", "app": "browser", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "done_claim": true, "false_done": false, "transcript_exact": null, "observations": 3, "proposal_seen": true, "dispatches": ["click", "type"], "first_proposal": "click", "error_code": null, "payload_matches": true, "text_difference": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 658.86, "first_effect_ms": 1050.33, "elapsed_ms": 1707.28},
+    {"case": "browser-panel4-name", "app": "browser", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "handoff", "done_claim": false, "false_done": false, "transcript_exact": false, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "error_code": null, "payload_matches": null, "text_difference": "shorter", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 1, "handoff_reason": "confirmation", "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 591.2, "replay_ms": 5526, "recognition_ms": 369, "finals": 1, "pcm_sha256": "78d087d72ab11d8815f283a4d3a3f57e99591d1729affaf22de61ff5844e8319"}
+  ]
+}
