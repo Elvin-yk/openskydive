@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
+import io
 import json
 import os
 import platform
 import sys
+import wave
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +23,7 @@ from benchmarks.browser_server import browser_origin
 from benchmarks.continuous_smoke import loopback
 from benchmarks.flash_compare import _percentiles
 from benchmarks.run_info import revision
+from benchmarks.voice_replay import whisper_endpoint
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualDesktop, VirtualRuntime
 from openskydive.client.scope import TaskScope
@@ -141,10 +145,10 @@ async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = 
         raise ValueError("Private control replays require Windows and the scripted recognizer")
     async with AsyncExitStack() as stack:
         if draft_asr:
-            if auto or mode != "stream":
+            if auto or active_input or mode not in {"stream", "whisper"}:
                 raise ValueError("External recognizers can only produce unsent drafts")
             speech = None
-            address = loopback(draft_asr)
+            address = whisper_endpoint(draft_asr) if mode == "whisper" else loopback(draft_asr)
             key = os.getenv("OPENSKYDIVE_ASR_TOKEN", "")
         else:
             speech = Speech()
@@ -185,12 +189,30 @@ async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = 
         store = Store(":memory:")
         engine = AgentEngine(settings, runtime, store, provider=script if transport == "direct" else None)
         app = create_app(settings, runtime=runtime, store=store, engine=engine, persist_settings=False)
+        uploads = []
+        if draft_asr and mode == "whisper":
+            @web.middleware
+            async def measure_upload(request, handler):
+                if request.path != "/api/audio/transcribe" or request.method != "POST":
+                    return await handler(request)
+                # aiohttp caches read(). Observe the original bytes without
+                # intercepting the daemon's recognition or modifying a reply.
+                item = {"wav": await request.read()}
+                uploads.append(item)
+                response = await handler(request)
+                if response.status == 200:
+                    data = json.loads(response.body)
+                    if data.get("ok") is True and isinstance(data.get("text"), str):
+                        item["text"] = data["text"].strip()
+                return response
+
+            app.middlewares.append(measure_upload)
         page, version = await stack.enter_async_context(isolated_renderer(app))
         try:
             if wait_ready:
                 await page.wait_for_function("rig.toggle && document.querySelector('.pill-input')?.disabled === false")
             yield SimpleNamespace(
-                page=page, desktop=desktop, engine=engine, model=script, speech=speech, browser=version,
+                page=page, desktop=desktop, engine=engine, model=script, speech=speech, browser=version, uploads=uploads,
                 draft=page.locator(".pill-input"), review=page.locator(".review-value"),
                 approve=page.locator(".confirm-box .allow"), decline=page.locator(".confirm-box .deny"),
             )
@@ -205,6 +227,36 @@ async def start_speech(test):
     await test.page.evaluate("rig.feed(0, 14)")
 
 
+def _signal(pcm: bytes) -> bytes:
+    """Trim only complete digital-zero samples at the ends of a PCM16 signal."""
+    start = (len(pcm) - len(pcm.lstrip(b"\0"))) & ~1
+    end = (len(pcm.rstrip(b"\0")) + 1) & ~1
+    return pcm[start:end]
+
+
+def _file_delivery(pcm: bytes, uploads: list[dict], draft: str) -> dict:
+    """No waveform, destination, recognition text or error payload leaves this check."""
+    text = uploads[0].get("text") if len(uploads) == 1 else None
+    report = dict(uploads=len(uploads), finals=sum(bool(u.get("text")) for u in uploads),
+                  pcm_matches=False, signal_matches=False, draft_matches=bool(text) and draft == text)
+    if len(uploads) != 1:
+        return dict(report, error="upload_count")
+    try:
+        raw = uploads[0]["wav"]
+        with wave.open(io.BytesIO(raw), "rb") as audio:
+            if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 16000):
+                raise ValueError
+            actual = audio.readframes(audio.getnframes())
+            if len(actual) != 2 * audio.getnframes() or len(raw) != 44 + len(actual):
+                raise ValueError
+    except (wave.Error, EOFError, ValueError):
+        return dict(report, error="wav_format")
+    signal = _signal(pcm)
+    report.update(pcm_matches=actual == pcm, signal_matches=bool(signal) and _signal(actual) == signal,
+                  uploaded_samples=len(actual) // 2, uploaded_sha256=hashlib.sha256(actual).hexdigest())
+    return dict(report, error="recognizer" if text is None else "")
+
+
 async def draft_replay(test, pcm: bytes) -> tuple[str, dict]:
     """Observe only the editable draft. Fail if any part of the UI starts a task."""
     if (not isinstance(test.engine.runtime, VirtualRuntime) or test.engine.settings.voice_auto_send
@@ -212,14 +264,21 @@ async def draft_replay(test, pcm: bytes) -> tuple[str, dict]:
         raise ValueError("Expected a virtual, idle draft-only test")
     await test.page.evaluate("rig.toggle()")
     await test.page.wait_for_function("rig.processor && document.querySelector('.mic-btn.recording')")
+    file = test.engine.settings.voice_input == "whisper"
     result = await asyncio.wait_for(
-        test.page.evaluate("pcm => rig.replayPcm(pcm)", base64.b64encode(pcm).decode("ascii")),
-        timeout=len(pcm) / 32000 + 8,
+        test.page.evaluate("args => rig.replayPcm(...args)", [base64.b64encode(pcm).decode("ascii"), file]),
+        timeout=len(pcm) / 32000 + (35 if file else 8),
     )
     if (test.model.tasks or test.engine.active or test.desktop.notes_text or test.desktop.messages
             or await test.page.evaluate("rig.actions.length || rig.sent.length || rig.events.includes('task')")):
         raise AssertionError("The HUD submitted a task during draft-only replay")
-    return await test.draft.input_value(), result
+    draft = await test.draft.input_value()
+    if file:
+        report = _file_delivery(pcm, test.uploads, draft)
+        error = result["error"] or report["error"] or ("timing" if result["request_ms"] is None else "")
+        result.update(report)
+        result["error"] = error
+    return draft, result
 
 
 async def interrupt(test, mode: str, phase: str, index: int) -> dict:

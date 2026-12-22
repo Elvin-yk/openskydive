@@ -67,7 +67,7 @@ def options(argv=None):
     if args.hud and not args.check_speech:
         parser.error("--hud requires --check-speech")
     if args.asr_mode == "whisper":
-        if not args.check_speech or args.hud or not args.asr:
+        if not args.check_speech or not args.asr:
             parser.error("--asr-mode whisper requires --check-speech and an explicit HTTP --asr endpoint")
         try:
             whisper_endpoint(args.asr)

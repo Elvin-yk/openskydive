@@ -14,7 +14,7 @@
         rig.processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
       }
     },
-    async replayPcm(encoded) {
+    async replayPcm(encoded, file = false) {
       // Follow the capture clock, including block boundaries that split
       // a 16 kHz sample triplet. Only the last block may need zero padding.
       const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
@@ -23,7 +23,7 @@
       const socket = rig.audio;
       const finals = [];
       let error = "", flushed = false, sent = 0, exact = true;
-      socket.addEventListener("message", event => {
+      if (!file) socket.addEventListener("message", event => {
         const packet = JSON.parse(event.data);
         if (packet.type === "final") finals.push({ text: packet.text.trim(), at: performance.now() });
         if (packet.type === "flushed") flushed = true;
@@ -44,11 +44,30 @@
           data[i] = sample / (sample < 0 ? 32768 : 32767);
         }
         await wait(start + (offset + data.length) / 48 - performance.now());
-        if (socket.readyState !== WebSocket.OPEN || !rig.processor.onaudioprocess) break;
+        if ((!file && socket.readyState !== WebSocket.OPEN) || !rig.processor.onaudioprocess) break;
         rig.processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
       }
       const end = performance.now();
       rig.checkPcm = null;
+      if (file) {
+        // The silence endpoint can already have uploaded a WAV. Stop once,
+        // let the normal queue drain and measure the actual HTTP response.
+        if (document.querySelector(".mic-btn.recording")) rig.toggle();
+        const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await paint();
+        const busy = () => document.querySelector(".mic-btn.recording, .mic-btn.busy");
+        while (busy() && performance.now() < end + 30000) await wait(20);
+        await paint();
+        const timings = performance.getEntriesByType("resource").filter(r =>
+          new URL(r.name).pathname === "/api/audio/transcribe" && r.startTime >= start);
+        const request = timings.length === 1 ? timings[0] : null;
+        return {
+          replay_ms: Math.round(end - start),
+          error: busy() ? "timeout" : "",
+          final_offset_ms: request ? Math.round(request.responseEnd - end) : null,
+          request_ms: request ? Math.round(request.responseEnd - request.startTime) : null,
+        };
+      }
       if (socket.readyState === WebSocket.OPEN) rig.toggle();
       while (socket.readyState !== WebSocket.CLOSED && performance.now() < end + 4000) await wait(10);
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

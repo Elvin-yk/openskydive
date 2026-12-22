@@ -64,20 +64,27 @@ def _row(case: Case, pcm: bytes) -> dict:
             "binding": None, "same_target": None}
 
 
-async def inspect_draft(case: Case, pcm: bytes, address: str) -> dict:
+async def inspect_draft(case: Case, pcm: bytes, address: str, *, mode: str = "stream") -> dict:
     """A fresh renderer must show a single matching final without submitting it."""
     from benchmarks.hud_replay import draft_replay, hud
 
-    async with hud(auto=False, draft_asr=address) as test:
+    async with hud(mode=mode, auto=False, draft_asr=address) as test:
         transcript, measured = await draft_replay(test, pcm)
         result = {**_row(case, pcm), "browser": test.browser}
-    for key in ("replay_ms", "final_offset_ms", "finals", "pcm_matches", "draft_matches", "flushed"):
+    file = mode == "whisper"
+    for key in ("replay_ms", "final_offset_ms", "finals", "pcm_matches", "draft_matches"):
         result[key] = measured[key]
+    if file:
+        for key in ("uploads", "uploaded_samples", "uploaded_sha256", "signal_matches", "request_ms"):
+            result[key] = measured.get(key)
+    else:
+        result["flushed"] = measured["flushed"]
     if error := measured["error"]:
-        result["failure"] = error if error in {"ambiguous_entry", "ambiguous_form"} else "recognizer"
-    elif not measured["pcm_matches"]:
+        errors = {"upload_count", "wav_format", "timing", "timeout"} if file else {"ambiguous_entry", "ambiguous_form"}
+        result["failure"] = error if error in errors else "recognizer"
+    elif not measured["signal_matches" if file else "pcm_matches"]:
         result["failure"] = "audio_mismatch"
-    elif not measured["flushed"]:
+    elif not file and not measured["flushed"]:
         result["failure"] = "flush"
     elif measured["finals"] != 1:
         result["failure"] = "final_count"
@@ -132,4 +139,10 @@ def summarize_speech(rows: list[dict]) -> dict:
             accepted_drafts=len(finals),
             final_offset_ms=_percentiles([r["final_offset_ms"] for r in finals]),
         )
+        if all("signal_matches" in r for r in rows):
+            summary.update(
+                single_upload=sum(r["uploads"] == 1 for r in rows),
+                signal_matches=sum(r["signal_matches"] for r in rows),
+                request_ms=_percentiles([r["request_ms"] for r in finals]),
+            )
     return summary

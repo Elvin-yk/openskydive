@@ -1563,3 +1563,46 @@ def test_whole_clip_preflight_is_explicit_redacted_and_uses_one_unmodified_uploa
         assert not any(k in data for k in (endpoint, CHECK.prompt, "asr-only", "do-not-use", "127.0.0.1"))
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault", ["", "trim", "pad", "internal", "sign", "clip", "format", "corrupt", "silence"])
+def test_hud_wav_signal_check_allows_only_whole_zero_samples_at_either_end(fault):
+    from benchmarks.hud_replay import _file_delivery
+
+    # The ends contain partial zero bytes within nonzero 16-bit samples.
+    signal = b"\x00\x02\x00\x00\xff\xff\x05\x00"
+    source = b"\0\0" + signal + b"\0\0"
+    if fault == "silence":
+        source = bytes(12)
+    actual = {
+        "trim": signal, "pad": source + bytes(8), "clip": signal[:-2],
+        "sign": b"\0\xfe" + signal[2:], "internal": signal[:2] + signal[4:],
+    }.get(fault, source)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, 8000 if fault == "format" else 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(actual)
+    raw = buf.getvalue()
+    if fault == "corrupt":
+        raw = raw[:-1]
+    observed = _file_delivery(source, [{"wav": raw, "text": "private text"}], "private text")
+    assert observed["signal_matches"] == (fault in {"", "trim", "pad"})
+    assert observed["pcm_matches"] == (fault in {"", "silence"})
+    assert observed["draft_matches"] and observed["finals"] == 1
+    assert (observed["error"] == "wav_format") == (fault in {"format", "corrupt"})
+    assert "private" not in str(observed)
+
+
+@pytest.mark.parametrize("address,options", [
+    ("https://example.org", {}), ("http://user@localhost", {}), ("ws://127.0.0.1:7000", {}),
+    ("http://localhost", {"active_input": True}), ("http://localhost", {"auto": True}),
+])
+def test_hud_whole_file_replay_requires_a_local_draft_only_route(address, options):
+    from benchmarks.hud_replay import hud
+
+    async def run():
+        with pytest.raises(ValueError):
+            async with hud(**{"mode": "whisper", "draft_asr": address, "auto": False, **options}):
+                pytest.fail("unsafe speech preflight")
+
+    asyncio.run(run())

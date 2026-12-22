@@ -330,6 +330,73 @@ def test_hud_closes_capture_on_transcription_failure_or_route_change(reason):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("case", ["stop", "silence", "none", "split", "empty", "noise", "redirect", "busy"])
+def test_whole_file_hud_preflight_checks_uploaded_signal_and_sends_no_task(tmp_path, monkeypatch, case):
+    import hashlib
+    import io
+    import wave
+    from array import array
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from benchmarks.windows_apps import CASES, __main__ as cli
+
+    async def scenario():
+        task = CASES[1]
+        phrase = array("h", [-32768, -124, 0, 1700, 32767] * 3241).tobytes()
+        silence = bytes(33000)
+        # A nonzero transient is a valid WAV but cannot start a full utterance.
+        pcm = {"silence": phrase + silence, "none": phrase[:100] + silence,
+               "split": phrase + silence + phrase}.get(case, phrase)
+        with wave.open(str(tmp_path / (task.id + ".wav")), "wb") as file:
+            file.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            file.writeframes(pcm)
+        received = []
+
+        async def transcribe(request):
+            assert request.headers["Authorization"] == "Bearer draft-test-only"
+            data = await request.post()
+            assert set(data) == {"model", "file"} and data["model"] == "whisper-1"
+            with wave.open(io.BytesIO(data["file"].file.read()), "rb") as audio:
+                received.append(audio.readframes(audio.getnframes()))
+            if case == "redirect":
+                return web.Response(status=307, headers={"Location": "/different"})
+            if case == "busy":
+                return web.json_response({"error": "private service detail"}, status=429)
+            return web.json_response({"text": {"noise": "好", "empty": ""}.get(case, task.prompt)})
+
+        app = web.Application()
+        app.router.add_post("/gateway/v1/audio/transcriptions", transcribe)
+        monkeypatch.setenv("OPENSKYDIVE_ASR_TOKEN", "draft-test-only")
+        async with TestServer(app) as server:
+            args, cases, clips = cli.options([
+                "--check-speech", "--hud", "--asr-mode", "whisper", "--case", task.id,
+                "--speech-dir", str(tmp_path), "--asr", str(server.make_url("/gateway/v1")),
+            ])
+            report, passed = await cli.evaluate(args, cases, clips)
+        row, = report["trials"]
+        expected = {"none": "upload_count", "split": "upload_count", "empty": "final_count",
+                    "noise": "draft", "redirect": "recognizer", "busy": "recognizer"}.get(case)
+        assert row["failure"] == expected, row
+        assert passed is (expected is None)
+        assert report["asr_mode"] == "whisper" and report["mode"] == "check-hud-speech"
+        assert report["summary"]["accepted_drafts"] == int(passed)
+        assert len(received) == row["uploads"] == {"none": 0, "split": 2}.get(case, 1)
+        if len(received) == 1:
+            assert row["signal_matches"] and received[0].startswith(phrase)
+            assert not any(received[0][len(phrase):])
+            assert row["uploaded_sha256"] == hashlib.sha256(received[0]).hexdigest()
+            assert row["uploaded_samples"] == len(received[0]) // 2
+            assert row["request_ms"] >= 0
+        if case == "silence":
+            assert not row["pcm_matches"] and len(received[0]) < len(pcm)
+        output = json.dumps(report, ensure_ascii=False)
+        assert not any(s in output for s in ("draft-test-only", "private service detail", "127.0.0.1", task.prompt))
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("fault", ["", "duplicate", "absent", "noise", "ambiguous", "other"])
 def test_pcm_to_unsent_draft_through_built_hud_and_real_asr_proxy(monkeypatch, fault):
     from array import array

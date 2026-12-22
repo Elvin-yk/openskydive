@@ -220,6 +220,13 @@ unique substring of the user's words. The controller never substitutes
 a model or application label. The next final stays a draft. Failed or
 uncertain input never gets a retry button.
 
+In [draft-only file replay](DECISIONS.md#d155--2026-12-23--measure-file-transcription-after-hud-endpoint-detection)
+the built HUD uses the same utterance boundary and upload route as a
+live file-transcription session. The test daemon observes the WAV in
+memory. Only the evaluator compares its signal to the source, after
+the HTTP response. A virtual desktop and disabled submission separate
+this check from application trials.
+
 **Holo Step review.** After a successful click on a single named checkbox,
 the visual adapter can classify the current state. After a short literal
 entry, a separate question can read the visible value of a named field or

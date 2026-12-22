@@ -528,17 +528,30 @@ feed a proposal, select an application or change the exact-final gate.
 built HUD with the same files and an explicit loopback recognizer. Build
 with `npm --prefix desktop run build:web` and install the browser extra
 first. Set `OPENSKYDIVE_ASR_TOKEN` only for a recognizer that needs it.
-Each case uses a fresh headless browser, the actual daemon WebSocket
-proxy, a virtual runtime and automatic submission off. A synthetic source
+Each case uses a fresh headless browser, the actual daemon, a virtual
+runtime and automatic submission off. A synthetic source
 repeats each sample three times at 48 kHz and paces 2,048-sample callbacks.
-Compare transmitted PCM byte by byte, allowing only zero padding at the
+For streaming ASR, compare PCM on the WebSocket byte by byte, allowing only zero padding at the
 end. Stop capture after the last block to request the normal flush.
 Require one final, the same text in the editable draft, a completed flush
 and zero submissions. A submitted task aborts the run.
 
+For [file transcription](DECISIONS.md#d155--2026-12-23--measure-file-transcription-after-hud-endpoint-detection),
+add `--hud` to the explicit `--asr-mode whisper` command. The normal
+endpoint detector may close an utterance before the last callback. Stop
+capture once at the end and allow the HTTP queue to drain. Require a
+single valid WAV upload, one successful final and a matching unsent
+draft. Compare the PCM seen by the daemon with the source. Report exact
+bytes in `pcm_matches` and equality after removing only leading and
+trailing whole zero samples in `signal_matches`. A change anywhere
+inside the signal, or an empty signal, fails the check. Report upload
+count separately from final count. Neither raw audio nor response text
+belongs in the report.
+
 In `check-hud-speech` reports, `final_offset_ms` measures final arrival
 relative to the last callback. Negative values mean ASR finished before
-the last block. Count a split final, filtered draft or missing flush
+the last block. The file test uses the browser's HTTP response end.
+`request_ms` spans the renderer request to the daemon and back. Count a split final, filtered draft or missing flush
 separately. Report only accepted drafts in text accuracy diagnostics.
 This is a test of draft delivery. It cannot measure hardware capture
 latency, continuous hands-free operation or application success.

@@ -1788,6 +1788,14 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - The daemon may include a display-only `edit_range` in its existing `error` event when `cause` is `spoken_target`. It is a pair of zero-based Unicode code point offsets into the original task, end exclusive. Supply it only for one unambiguous occurrence. It never crosses the model or gateway action protocol, grants no authority and contains no extra names. Older renderers ignore the optional range. New renderers accept a missing or invalid range and show the full editable task.
 - Asking for a complete new utterance repeats recognition errors. Guessing from nearby filenames can select a different item. Revert the display hint and retry affordance together to restore the earlier manual re-entry path. No persisted setting, action or protocol version changes.
 
+## D155 — 2026-12-23 — Measure file transcription after HUD endpoint detection
+
+**Accepted for the opt-in speech preflight only.** The same 50 generated clips end in at least 665 ms of digital silence. The HUD emits a file after 550 ms of detected silence, so the uploaded file can end before the source. A raw WAV comparison misses this boundary.
+
+- Combine `--hud` and `--asr-mode whisper` only with an explicitly selected loopback HTTP(S) recognizer, synthetic callbacks, a virtual runtime and unsent drafts. Observe the real renderer upload at the daemon. Require one valid mono 16 kHz PCM16 WAV, an unchanged signal, one successful nonempty final and the same text in the draft. Any task submission aborts the run.
+- Report byte equality of the complete payload separately from signal equality. For signal equality ignore only whole zero-valued samples at the two ends. A changed or missing nonzero sample, a changed internal pause, silence only or a second upload fails. Keep the exact text gate and existing streaming criteria. Report response time relative to the last callback separately from processing a complete file.
+- This measures capture, endpoint detection and draft delivery. It cannot establish physical microphone latency or safe execution. No provider default, credentials, file storage or model protocol changes. Omit `--hud` to return to the raw comparison.
+
 ## Decision template
 
 ```text
