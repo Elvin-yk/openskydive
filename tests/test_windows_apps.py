@@ -29,7 +29,7 @@ from benchmarks.windows_apps.runner import MeasuredRuntime, permitted, run_case
 from benchmarks.windows_apps.score import Trial, summarize
 from openskydive.actions import Action
 from openskydive.backends.base import ActionResult, Runtime
-from openskydive.client.dictation import parse_dictation
+from openskydive.client.dictation import Dictation, parse_dictation
 from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
@@ -1175,7 +1175,7 @@ def test_isolated_cli_checkpoints_and_propagates_independent_verdict(tmp_path, c
     asyncio.run(scenario())
 
 
-async def _exercise_private_cases(desktop, cases, assisted):
+async def _exercise_private_cases(desktop, cases, assisted, voice):
     """Generate scripted proposals from public instructions and test layout only."""
     from benchmarks.windows_apps import isolated
     from benchmarks.windows_apps.win32 import BODY, SIZE
@@ -1185,17 +1185,17 @@ async def _exercise_private_cases(desktop, cases, assisted):
     original = isolated.controls_fixture
     for case in cases:
         actions = []
+        goal = TaskScope().restrict(case.prompt)
 
         @asynccontextmanager
         async def prepare(*args, **kwargs):
             async with original(*args, **kwargs) as surface:
                 if case.app == "notepad":
-                    goal = TaskScope().restrict(case.prompt)
                     if goal.document_key:
                         actions.append({"type": "key", "keys": goal.document_key})
                     actions.append({"type": "type", "text": goal.literal})
                 else:
-                    name = case.prompt.removeprefix("Select ").removesuffix(" without opening it.").removeprefix("只选中")
+                    name = goal.control_goal.name
                     index = getattr(case, "files", FILES).index(name)
                     height = surface.window.send(0x01A1)  # LB_GETITEMHEIGHT
                     assert height > 0
@@ -1205,26 +1205,47 @@ async def _exercise_private_cases(desktop, cases, assisted):
                 yield surface
 
         route = "step" if assisted else "direct"
-        async with service(actions, route) as (settings, calls):
+        async with service(actions, route, speech=voice) as (settings, calls):
             settings = replace(settings, vision_only=not assisted, step_delay_ms=0, cursor_speed=0, ui_settle=False)
             with patch.object(isolated, "controls_fixture", prepare):
-                row = await run_case(case, settings, local_controls=assisted, private_desktop=desktop)
-            assert calls and row["passed"] and row["verification"] == "matched", row
+                if voice:
+                    # An explicitly quoted test transcript isolates the controller
+                    # from ASR accuracy. Never resolve a pending confirmation here.
+                    text = case.prompt
+                    if goal.document_op:
+                        draft = Dictation(goal.document_op, goal.literal, False, chinese="记事本" in text)
+                        text = draft.command(draft.text)
+                    async with scripted_speech(settings, text) as pcm:
+                        row = await run_case(case, settings, pcm, local_controls=assisted, private_desktop=desktop)
+                    assert row["asr_check"]["same_target"] is True, row
+                    if goal.document_op:
+                        assert row["asr_check"]["literal_exact"] is True, row
+                else:
+                    row = await run_case(case, settings, local_controls=assisted, private_desktop=desktop)
             assert row["app"] == ("private_richedit" if case.app == "notepad" else "private_list")
+            assert calls and not row["extra_inputs"] and not row["false_done"], row
+            assert all("not-for-planner" not in str(call) for call in calls)
+            if voice and (goal.document_op == "replace" or (goal.selection_only and not assisted)):
+                assert not row["passed"] and row["failure_stage"] == "approval", row
+                assert row["review"] == ("voice_selection" if goal.selection_only else "voice_replace"), row
+                assert not row["dispatches"] and row["verification"] == "unchanged", row
+                continue
+            assert row["passed"] and row["verification"] == "matched", row
             if assisted:
                 key = "entry_verification" if case.app == "notepad" else "control_verification"
                 assert row[key] == "matched", row
 
 
 @private_win32
+@pytest.mark.parametrize("voice", [False, True], ids=["keyboard", "scripted-final"])
 @pytest.mark.parametrize("assisted", [False, True], ids=["vision", "local-controls"])
 @pytest.mark.parametrize("offset", range(0, 33, 6))
-def test_private_native_instructions_through_controller_and_verifier(assisted, offset):
+def test_private_native_instructions_through_controller_and_verifier(assisted, offset, voice):
     from benchmarks.windows_private import run_isolated
 
     cases = [case for case in EXTENDED if case.app != "browser"]
     assert len(cases) == 33
-    assert run_isolated(_exercise_private_cases, cases[offset:offset + 6], assisted, timeout=65)
+    assert run_isolated(_exercise_private_cases, cases[offset:offset + 6], assisted, voice, timeout=65)
 
 
 async def _exercise_private_denials(desktop):

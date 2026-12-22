@@ -196,8 +196,14 @@ Unsupported input is denied. Interrupt the private process from the
 terminal. It never hooks the user's Escape key.
 
 Windows CI runs the [E0 controller regressions](../tests/test_windows_apps.py)
-with scripted loopback services, plus a false completion and a fixture
-failure. To repeat with the browser dependencies installed, set
+for 18 editor and 15 selection requests on Direct with pixels and Step
+with local control assistance. Both arms exercise keyboard and scripted
+WebSocket finals. The script quotes an exact literal to test dispatch
+without answering a review. Whole-document spoken replacements and
+visual-only spoken selections must stop before input. Assert the original
+state after these handoffs and the full expected state after every allowed
+operation. Separate tests cover false completion and fixture failure.
+To repeat with the browser dependencies installed, set
 `OPENSKYDIVE_TEST_BROWSER=1` and run
 `python -m pytest tests/test_windows_apps.py`. These tests do not score
 policy accuracy or compare model latency.

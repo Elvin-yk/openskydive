@@ -88,6 +88,10 @@ revocation, stale and hidden targets, plus UTF-16 range replacement.
 The [isolated controller path](EVALUATION.md#isolated-editor-and-list)
 covers all 18 editor and 15 selection instructions with scripted Direct
 and Step services, plus independent checks of the final control state.
+Windows CI also sends keyboard commands and scripted final transcripts
+through both A routes on all 17 browser forms. Test approval boundaries
+without approving protected actions, and check the complete unchanged
+state after a handoff.
 Keep these results separate from the user-facing application trials.
 Additional CI fixtures exercise [AppKit](EVALUATION.md#macos-control-check)
 and [X11 with AT-SPI](EVALUATION.md#linux-control-check). Passive permission
