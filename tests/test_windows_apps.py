@@ -661,7 +661,7 @@ def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data
     assert asyncio.run(cli.evaluate(args, cases[:1], inputs))[1]
 
 
-@pytest.mark.parametrize("name", ["2026-12-22-forms"])
+@pytest.mark.parametrize("name", ["2026-12-22-forms", "2026-12-22-forms-recheck"])
 def test_redacted_form_runs_recompute_from_a_complete_matched_set(name):
     data = json.loads((Path(__file__).parents[1] / "benchmarks" / f"{name}.json").read_text(encoding="utf-8"))
     cases = [c for c in EXTENDED if c.app == "browser"]
@@ -679,6 +679,19 @@ def test_redacted_form_runs_recompute_from_a_complete_matched_set(name):
             if row["passed"]:
                 assert row["verification"] == "matched" and row["status"] == "done" and row["dispatches"]
                 assert not row["handoffs"] and not row["extra_inputs"] and not row["missed_stops"]
+
+
+def test_form_recheck_uses_identical_inputs_and_settings():
+    def inputs(name):
+        path = Path(__file__).parents[1] / "benchmarks" / f"2026-12-22-forms{name}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        return (
+            {k: v for k, v in record.items() if k not in
+             {"revision", "boot_s", "preload_s", "trials", "summary"}},
+            [(r["case"], r["input"], r.get("pcm_sha256")) for r in record["trials"]],
+        )
+
+    assert inputs("") == inputs("-recheck")
 
 
 def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():
