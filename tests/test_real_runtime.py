@@ -41,6 +41,8 @@ def test_shared_hud_masks_the_observed_and_moved_window_without_rescaling(monkey
     from PIL import Image
     rt = make_runtime()
     rt._capture_windows = lambda: Image.new("RGB", (3840, 2160), "white")
+    rt.display_layout = lambda: SimpleNamespace(size=(3840, 2160))
+    rt._bind_capture = lambda layout: None
     positions = iter([(3200, 1650, 3800, 2030), (3400, 1750, 3800, 2050)])
     rt._shared_hud_bounds = lambda: next(positions, None)
     frame = rt._capture_sync()

@@ -157,7 +157,7 @@ function controlFailure(code: string, cause: unknown): string {
     case "foreground_changed": return "前台窗口已切换，未执行。请切回目标窗口。";
     case "pixels_changed": return "准备操作时目标区域的画面变了，未执行。";
     case "window_moved": return "目标窗口移动或调整了大小，未执行。";
-    case "display_changed": return "屏幕尺寸发生变化，未执行。";
+    case "display_changed": return "屏幕布局、尺寸或缩放发生变化，未执行。";
     case "capture_failed": return "执行前无法再次截取目标，未执行。";
     case "control_mismatch": return "执行前无法核对原控件的身份或位置，未执行。";
     default: return code === "control_changed" ? "窗口或目标已变化，未执行。" : "本机未能核验目标，未执行。";
@@ -866,6 +866,8 @@ export class DaemonClient {
         protection = "服务繁忙，已停止。请先检查当前窗口，稍后再试。";
       } else if (code === "guide_repeated") {
         protection = "已停止重复标注。未操作应用，请核对位置或换个目标。";
+      } else if (code === "display_unavailable") {
+        protection = "无法核对主屏幕和缩放设置，已停止。请检查显示设置。";
       } else if (code === "input_release_failed") {
         protection = "未能松开全部按键或鼠标按钮，已停止。请先检查键盘和鼠标状态。";
       } else if (code === "input_uncertain" || code === "native_input_uncertain") {

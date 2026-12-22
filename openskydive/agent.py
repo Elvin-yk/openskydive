@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable
 
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
+from .backends.windows_display import DisplayUnavailable
 from .backends.windows_text import SHORT_DOCUMENT_LIMIT, NotepadRange
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.dictation import (
@@ -1330,6 +1331,9 @@ class AgentEngine:
         except asyncio.CancelledError:
             session.status = "stopped"
             self.stop_reason = self.stop_reason or "cancelled"
+        except DisplayUnavailable as exc:
+            session.status = "error"
+            await self._emit("error", {"code": "display_unavailable", "message": str(exc)})
         except (ProviderError, GatewayConnectionError, ProtocolError) as exc:
             session.status = "error"
             hint = getattr(exc, "hint", "")
@@ -1695,6 +1699,7 @@ class AgentEngine:
         live = isinstance(self._gateway_turns, ContinuousTurns)
         if live and self._suspend_capture():
             return None
+        layout = self._display_layout()
         size = self.runtime.size
         window = self._safe_foreground_window_title() if self.runtime.mode == "real" else ""
         if client_settings_visible(window):
@@ -1704,8 +1709,8 @@ class AgentEngine:
         if (session.new_document_title and not session.scope.review_only
                 and (window != session.new_document_title or window_id != session.editor_window)):
             return None
-        if window_id is not None:
-            # A settle frame predates the window identity checked above.
+        if window_id is not None or layout is not None:
+            # A settle frame predates the window and display checked above.
             self._pending_frame = None
         if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
@@ -1713,6 +1718,8 @@ class AgentEngine:
         bounds = self._foreground_bounds() if use_flash and not session.pending_control_retry else None
         start = time.perf_counter()
         frame = await self._capture_observation()
+        if layout is not None and (size != frame.size or not self._same_display(layout)):
+            raise DisplayUnavailable()
         if self.runtime.mode == "real" and window_id is None and frame.size == self.runtime.size:
             # On non-Windows hosts the first requested capture establishes
             # geometry without probing the screen during client startup.
@@ -1782,10 +1789,12 @@ class AgentEngine:
         if ctx.flash:
             ctx.flash.bind(ctx, snapshot, self._flash_serial, click_target=session.scope.click_target)
         return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot,
-                    editor_focus=focus, document_range=selection)
+                    editor_focus=focus, document_range=selection, display_layout=layout)
 
     async def _run_turn(self, session: SessionInfo, turn: Turn, link: GatewayTurns | None) -> str:
         ctx = turn.context
+        if not self._same_display(turn.display_layout):
+            raise DisplayUnavailable()
         if ctx.flash and (not self._view_current(ctx) or self.settings_in_front()):
             await self._emit("reobserve", {"reason": "window_geometry_changed"})
             return "stale_observation"
@@ -2922,6 +2931,9 @@ class AgentEngine:
             norm_action = None
         canonical_action = norm_action
         turn = self._turn
+        layout = turn.display_layout if turn else (
+            self._display_layout() if action.type in GUIDE_BLOCKED_INPUTS else None
+        )
         if turn is not None and not session.first_proposal:
             session.first_proposal = plan.action.type
             await self._emit("model_proposal", {
@@ -2984,6 +2996,13 @@ class AgentEngine:
             })
             await self._emit("error", {"code": code, "message": detail, **({"cause": cause} if cause else {})})
             return "error"
+
+        async def changed_display() -> str:
+            return await refuse("control_changed", "The display or its scaling changed. Inspect the target again.",
+                                cause="display_changed")
+
+        if action.type not in {"stop", "hangup", "release"} and not self._same_display(layout):
+            return await changed_display()
 
         # Never substitute a pixel action for a failed wire conversion in overlays or recordings.
         if canonical_action is None:
@@ -3818,6 +3837,8 @@ class AgentEngine:
 
         # A repaint need not change the foreground window. Compare locally
         # before drawing anything that might obscure the target.
+        if not self._same_display(layout):
+            return await changed_display()
         change_reason = ""
         live = isinstance(self._gateway_turns, ContinuousTurns)
         if live and self._suspend_capture():
@@ -3872,6 +3893,8 @@ class AgentEngine:
             await self._emit_auto_overlay(step_no, action, canonical_action)
         if self._interrupted(session):
             return "replan"
+        if not self._same_display(layout):
+            return await changed_display()
         if entry_focus:
             current_focus = await controls.editor_focus(
                 window, assisted=assisted, replace_all=bool(edit and session.scope.document_op == "replace"),
@@ -3988,12 +4011,14 @@ class AgentEngine:
                         # Called between events on the worker. No UIA or model calls here.
                         return (dispatch_open and not cancellation.is_set() and self.session is session
                                 and self._turn is turn and session.revision == revision
-                                and self._ownership == "agent" and self.runtime.size == size)
+                                and self._ownership == "agent" and self._same_display(layout)
+                                and self.runtime.size == size)
 
                     dispatch_options["dispatch_guard"] = dispatch_allowed
                 if native:
                     def allowed() -> bool:
                         return (self._turn is turn and not self._interrupted(session)
+                                and self._same_display(layout)
                                 and self._view_current(ctx)
                                 and not self.runtime.input_obscured(action)
                                 and self.runtime.size == snapshot.size
@@ -4707,6 +4732,16 @@ class AgentEngine:
             except OSError:
                 pass
         return None
+
+    def _display_layout(self) -> object | None:
+        query = getattr(self.runtime, "display_layout", None)
+        return query() if query else None
+
+    def _same_display(self, expected: object | None) -> bool:
+        try:
+            return expected is None or self._display_layout() == expected
+        except DisplayUnavailable:
+            return False
 
     def _view_current(self, ctx: PlanContext | None) -> bool:
         return not ctx or not ctx.flash or ctx.flash.window is None or ctx.flash.window == self._foreground_bounds()

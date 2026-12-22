@@ -1656,6 +1656,14 @@ and the matching dataset together.
 - Check the task lifetime between helper invocations and inside controlled waits. Treat an already running subprocess as indivisible. Keep timed holds interruptible and keystroke-mode text independently stoppable. No new helper, permission, route, data or protocol.
 - Exercise stop, task cleanup, revocation, display changes and partial release failures without host input. Revert the helper path and keep the affected platforms read-only if a release cannot be attributed.
 
+## D139 — 2026-12-23 — Bind Windows observations to the primary display and scale
+
+**Accepted.** Two displays can have identical dimensions but different origins, scales and identity. Comparing width and height alone allowed input based on an old primary monitor. The Windows backend also substituted 1280 by 720 when a metric was unavailable and accepted a fallback capture with different dimensions.
+
+- Keep coordinates in physical pixels relative to the primary display. Require a per-monitor aware input and capture thread, one primary at the origin and consistent geometry. Pin a client-only snapshot of display handles, rectangles and [scale factors](https://learn.microsoft.com/en-us/windows/win32/api/shellscalingapi/nf-shellscalingapi-getscalefactorformonitor). Recheck between capture and input, after confirmation and during compound actions. A failed lookup or changed layout stops old input. Never map the virtual desktop to the primary by stretching a screenshot.
+- Use [EnumDisplayMonitors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaymonitors) with no device context or clip. Do not send topology, handles or scale to a model, session log or recorder. Do not change coordinate protocols, use an active secondary monitor or change settings. A fixed-DPI host that cannot establish consistent geometry may lose physical input until restarted with per-monitor awareness.
+- Test two equal-size primary displays, negative origins, mixed DPI, invalid metrics and mismatched fallback frames. Check the native query without taking a screenshot. To roll back, revert display binding and withhold input when display geometry is uncertain.
+
 ## Decision template
 
 ```text

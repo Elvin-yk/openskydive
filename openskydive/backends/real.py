@@ -32,6 +32,7 @@ from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
 from .permissions import linux_session, mac_access, mac_capture, mac_size
+from .windows_display import DisplayUnavailable, Layout, current_layout
 from .windows_text import NotepadRange, notepad_range, short_document_text
 
 IS_WIN = sys.platform == "win32"
@@ -485,17 +486,21 @@ class RealRuntime(Runtime):
         _enable_dpi_awareness()
         self._thread_local = threading.local()
         self._overlay: ScreenOverlay | None = None
+        self._overlay_layout: Layout | None = None
         self._overlay_lock = threading.Lock()
         self._held_vks: list[int] = []
         self._held_mouse: list[str] = []
         self._implicit_shift: set[int] | None = None
         self._task_states: dict[int, dict[str, Any]] = {}
         self._linux_session = None if IS_WIN or IS_MAC else linux_session()
-        self._size = self._detect_size()
+        # Windows metrics are read at observation time. A locked or changing
+        # display should not prevent the settings UI from starting.
+        self._size = (0, 0) if IS_WIN else self._detect_size()
         self._esc_stop: threading.Event | None = None
         self._mouse_hook: _PhysicalMouseHook | None = None
         self._mouse_hook_lock = threading.Lock()
         self._dxcam: Any = None
+        self._camera_layout: Layout | None = None
         self._dxcam_failed = False
         self._dxcam_lock = threading.Lock()
         if IS_WIN:
@@ -506,8 +511,10 @@ class RealRuntime(Runtime):
     # ------------------------------------------------------------------ basics
     def _detect_size(self) -> tuple[int, int]:
         if IS_WIN:
-            w = int(_user32.GetSystemMetrics(0)) or 1280
-            h = int(_user32.GetSystemMetrics(1)) or 720
+            w = int(_user32.GetSystemMetrics(0))
+            h = int(_user32.GetSystemMetrics(1))
+            if w <= 0 or h <= 0:
+                raise DisplayUnavailable()
             return (w, h)
         if IS_MAC:
             return mac_size() or (1280, 720)
@@ -522,6 +529,9 @@ class RealRuntime(Runtime):
         return self._size
 
     # ----------------------------------------------------------------- capture
+    def display_layout(self) -> Layout | None:
+        return current_layout() if IS_WIN else None
+
     async def capture(self) -> Image.Image:
         return await asyncio.to_thread(self._capture_sync)
 
@@ -530,8 +540,14 @@ class RealRuntime(Runtime):
             # The remote viewer needs the HUD. A model must not use a transcript
             # toast as screen evidence or click the approval UI. Keep physical
             # coordinates unchanged, including across a layout transition.
+            layout = self.display_layout()
+            if layout is None:
+                raise DisplayUnavailable()
+            self._bind_capture(layout)
             before = self._shared_hud_bounds()
             image = self._capture_windows()
+            if image.size != layout.size or self.display_layout() != layout:
+                raise DisplayUnavailable()
             regions = tuple(dict.fromkeys(box for box in (before, self._shared_hud_bounds()) if box))
             if regions:
                 for box in regions:
@@ -580,6 +596,25 @@ class RealRuntime(Runtime):
                 if x is not None and y is not None and left <= x < right and top <= y < bottom:
                     return True
         return False
+
+    def _bind_capture(self, layout: Layout) -> None:
+        # A cached output can retain the old primary even if its size matches.
+        local = self._thread_local
+        if getattr(local, "layout", None) != layout:
+            previous = getattr(local, "mss", None)
+            local.layout = layout
+            local.mss = None
+            if previous is not None:
+                previous.close()
+        with self._dxcam_lock:
+            if self._camera_layout is not None and self._camera_layout != layout:
+                # An output-indexed camera may be cached by the library too.
+                # Keep using primary-coordinate capture until runtime restart.
+                self._dxcam_failed = True
+                cam, self._dxcam = self._dxcam, None
+                if cam is not None:
+                    cam.release()
+            self._camera_layout = layout
 
     def _capture_windows_dxgi(self) -> Image.Image | None:
         # Guard against unit tests constructing RealRuntime via object.__new__ to test mss decoding.
@@ -797,8 +832,10 @@ class RealRuntime(Runtime):
         if t in self.OVERLAY_ACTIONS:
             return self._overlay_apply(action, annotate_ttl_ms)
         if t == "release":
-            self._overlay_apply(action, annotate_ttl_ms)
-            return self._release_win_inputs() if IS_WIN else self._release_unix()
+            result = self._release_win_inputs() if IS_WIN else self._release_unix()
+            if getattr(self, "_overlay", None) is not None:
+                self._overlay_apply(action, annotate_ttl_ms)
+            return result
         if t in self.CONTROL_ACTIONS:
             return self._execute_control(action)
         if IS_WIN:
@@ -862,7 +899,8 @@ class RealRuntime(Runtime):
                 self._release_win_inputs()
             else:
                 self._release_unix()
-            self._overlay_apply(Action(type="release"), 0)
+            if getattr(self, "_overlay", None) is not None:
+                self._overlay_apply(Action(type="release"), 0)
             return ActionResult(True, f"{t} requested.")
         if t in {"task_activate", "task_dismiss", "task_finish"}:
             states = getattr(self, "_task_states", None)
@@ -2208,12 +2246,15 @@ class RealRuntime(Runtime):
 
     # ------------------------------------------------------- overlay & utils
     def _get_overlay(self) -> ScreenOverlay | None:
-        if self._overlay is not None:
-            return self._overlay
         with self._overlay_lock:
+            layout = self.display_layout()
+            if self._overlay is not None and self._overlay_layout != layout:
+                self._overlay.close()
+                self._overlay = None
             if self._overlay is None:
                 try:
-                    self._overlay = ScreenOverlay(*self._size)
+                    self._overlay = ScreenOverlay(*(layout.size if layout else self.size))
+                    self._overlay_layout = layout
                 except Exception:  # noqa: BLE001
                     self._overlay = None
             return self._overlay

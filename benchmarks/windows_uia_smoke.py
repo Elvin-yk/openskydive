@@ -149,7 +149,11 @@ def _native_range(ui, identity, edit, password):
 
 
 async def check(desktop) -> None:
+    from openskydive.backends.windows_display import current_layout
+
     _enable_dpi_awareness()
+    layout = current_layout()
+    assert layout == await asyncio.to_thread(current_layout)
     ui = ctypes.windll.user32
     ui.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
     ui.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
@@ -161,6 +165,7 @@ async def check(desktop) -> None:
         parent, handles, clicks = ready.result(timeout=3)
         identity = (parent, os.getpid())
         size = (ui.GetSystemMetrics(0), ui.GetSystemMetrics(1))
+        assert size == layout.size
         # Pin observation to our own HWND. Never inspect the user's foreground app.
         reader = FixtureReader(lambda: identity, RealRuntime._top_window)
         reader.desktop = desktop

@@ -402,6 +402,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   for (const [code, hint] of [
     ["input_uncertain", /避免重复操作/], ["native_input_uncertain", /避免重复操作/],
     ["input_release_failed", /键盘和鼠标状态/],
+    ["display_unavailable", /主屏幕和缩放/],
     ["gateway_lost", /网关连接中断.*先检查/],
     ["rate_limited", /服务繁忙.*稍后再试/],
     ["guide_repeated", /重复标注.*未操作应用/],
