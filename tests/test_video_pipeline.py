@@ -120,6 +120,33 @@ def test_shape_fitting_emits_protocol_primitives(tmp_path):
     assert fit_primitive(noise, 0, 0, cfg) is None
 
 
+@pytest.mark.parametrize("hint", ["growth", "prev_end"])
+@pytest.mark.parametrize("pca", [False, True])
+def test_stroke_direction_is_translation_invariant(tmp_path, monkeypatch, hint, pca):
+    from training.video_pipeline import shapes
+
+    if pca:
+        monkeypatch.setattr(shapes, "_try_skeletonize", lambda mask: None)
+    cfg = _cfg(tmp_path)
+    cv2 = pytest.importorskip("cv2")
+    mask = np.zeros((19, 101), dtype=np.uint8)
+    points = np.array([[0, 2], [35, 16], [87, 7], [100, 11]], dtype=np.int32)
+    cv2.polylines(mask, [points], False, 1, 4)
+
+    def fit(x, y):
+        cue = (x - 2, y + 2)
+        growth = np.array([cue], dtype=np.float64)
+        kwargs = {"growth_points": growth} if hint == "growth" else {"prev_end": cue}
+        stroke = shapes.fit_primitive(mask, x, y, cfg, frame_width=1920, **kwargs)
+        assert stroke is not None and stroke.direction_source == hint
+        np.testing.assert_array_equal(growth, [cue])
+        return [(px - x, py - y) for px, py in stroke.points]
+
+    baseline = fit(10, 10)
+    assert (baseline[0][0] > baseline[-1][0]) == (hint == "growth")
+    assert fit(500, 300) == fit(1200, 600) == baseline
+
+
 def test_stroke_direction_uses_growth_and_is_deterministic(tmp_path):
     cfg = _cfg(tmp_path)
     cv2 = pytest.importorskip("cv2")
@@ -206,6 +233,31 @@ def test_eraser_color_heuristic_and_palette():
     img[30:150, 40:240] = (120, 140, 160)
     pal = estimate_background_palette(img, (40 / 320, 30 / 180, 240 / 320, 150 / 180), k=2)
     assert pal and all(len(c) == 3 for c in pal)
+
+
+def test_extraction_reviews_the_unpadded_observation_canvas(tmp_path, monkeypatch):
+    from training.video_pipeline import extract
+    from training.video_pipeline.clean import full_frame_roi
+    from training.video_pipeline.dataset import _event_meta
+
+    cfg = _cfg(tmp_path, keep_labels=("drawing",), persist_frames=1, canvas_margin=0.05)
+    before = np.full((180, 320, 3), 52, np.uint8)
+    before[30:150, 40:240] = (120, 140, 160)
+    after = before.copy()
+    after[80:84, 28:100] = 255
+    frames = [(0, 0.0, before), (1, 0.2, after), (2, 0.4, after)]
+    monkeypatch.setattr(extract, "iter_rgb_frames", lambda *args, **kwargs: iter(frames))
+    events, stats = extract.extract_actions(
+        cfg, cfg.video, [{"t": 0.0, "label": "drawing", "conf": 1.0}], [],
+        full_frame_roi(), tmp_path, episode_id="demo", width=320, height=180,
+    )
+    assert len(events) == 1, stats
+    meta = _event_meta(events[0], {})
+    assert meta["canvas_box_px"] == [40, 30, 240, 150]
+    assert meta["canvas_filter_box_px"][0] < 28
+    assert meta["outside_canvas_point_indices"]
+    for index in meta["outside_canvas_point_indices"]:
+        assert meta["pixel"]["points"][index][0] < 40
 
 
 def test_detect_canvas_rect_finds_canvas_and_ignores_ui_strip():
@@ -322,6 +374,9 @@ def test_build_dataset_history_causality_chunks_confidence_and_validators(tmp_pa
     # Session A: 6 actions in two 3-action runs separated by a 1.2 s gap > chunk_max_dt_s.
     for i, (t, idx) in enumerate(zip([0.0, 0.2, 0.4, 1.6, 1.8, 2.0], [10, 11, 12, 20, 21, 22])):
         events.append(_fake_event(_write_obs(cfg, idx), t, idx, dict(action)))
+    # The first sample has points on the left/top and right/bottom boundaries.
+    events[0]["canvas_box_px"] = [10, 10, 50, 40]
+    events[1]["canvas_box_px"] = [0, 0, 80, 50]
     # Duplicate observation interval (smaller area) must be dropped, never a second single.
     dup = _fake_event(_write_obs(cfg, 20), 1.6, 20, dict(action))
     dup["pixel"] = {"kind": "stroke", "area": 50, "points": [[1, 1], [2, 2]]}
@@ -349,6 +404,10 @@ def test_build_dataset_history_causality_chunks_confidence_and_validators(tmp_pa
     rows_eval = [json.loads(l) for l in (cfg.out_dir / "eval.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     singles = [r for r in rows_train if r["target_kind"] == "single"]
     assert len(singles) == 6
+    assert singles[0]["meta"]["canvas_box_px"] == [10, 10, 50, 40]
+    assert singles[0]["meta"]["outside_canvas_point_indices"] == [2, 3]
+    assert singles[1]["meta"]["outside_canvas_point_indices"] == []
+    assert singles[2]["meta"]["outside_canvas_point_indices"] is None
     # Distinct observation progression, distinct prev_image, no duplicate inputs.
     assert len({r["image"] for r in singles}) == 6
     assert all(r["prev_image"] != r["image"] for r in singles)

@@ -285,7 +285,13 @@ def fit_primitive(
     bx0, by0, bx1, by1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
     bw, bh = bx1 - bx0 + 1, by1 - by0 + 1
 
-    path_local, dir_source = _skeleton_path(mask, growth_points=growth_points, prefer_start=prev_end)
+    # Skeleton and PCA endpoints are crop-local. The caller shares full-frame
+    # hints across components, so translate without mutating the source array.
+    local_growth = None
+    if growth_points is not None and len(growth_points):
+        local_growth = np.asarray(growth_points, dtype=np.float64) - (ox, oy)
+    local_start = None if prev_end is None else (prev_end[0] - ox, prev_end[1] - oy)
+    path_local, dir_source = _skeleton_path(mask, growth_points=local_growth, prefer_start=local_start)
     if not path_local:
         return None
     path = [(px + ox, py + oy) for px, py in path_local]

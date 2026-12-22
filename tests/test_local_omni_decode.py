@@ -11,6 +11,55 @@ from openskydive.actions import ActionError
 from openskydive.gateway import SessionConfig, TurnRequest
 from openskydive.gateway.local_omni import LocalOmniAdapter, _LocalOmniRuntime
 from openskydive.protocol import INVALID_ACTION, MODEL_UNAVAILABLE, encode_frame_message, validate_frame_message
+from openskydive.protocol.client_v2 import build_profile
+
+
+@pytest.mark.parametrize(("fmt", "raw", "count"), [
+    ("compact", "click 250 400 Note\nclick 500 600 Save conf=87", 2),
+    ("compact", "click 250 400 Note\ninvalid", 0),
+    ("compact", "click 250 400 Note conf=87\nclick 500 600 Save", 0),
+    ("compact", "click 250 400 Note\nclick 500 600 Save\nclick 100 200 Extra", 0),
+    ("json", '{"action":{"type":"click","x":250,"y":400,"label":"Note"},"confidence":87}', 1),
+    ("legacy", "click 25 40 Note conf=87", 1),
+])
+def test_local_omni_validates_complete_response_and_preserves_joint_metadata(fmt, raw, count):
+    async def run():
+        adapter = LocalOmniAdapter(compact=fmt != "json", kv_mode="prefix")
+        metadata = {}
+        if fmt != "legacy":
+            metadata["model_profile"] = build_profile(format=fmt, confidence=True, max_actions=2)
+
+        def generate(**kwargs):
+            if kwargs["on_line"] is not None:
+                for line in raw.splitlines():
+                    kwargs["on_line"](line)
+            return raw, 5, 3, 25
+
+        adapter._runtime.generate = generate
+        session = await adapter.open(SessionConfig(
+            session_id="local", mode="realtime", task="Mark a control", metadata=metadata
+        ))
+        try:
+            frame, _ = encode_frame_message(Image.new("RGB", (320, 200)), session_id="local",
+                                            frame_seq=1, screen_size=(320, 200))
+            packet = validate_frame_message(frame, expected_session_id="local")
+            req = TurnRequest(session_id="local", turn_id="turn", obs_seq=1, step=1, frame=packet)
+            events = [event async for event in session.infer(req)]
+            actions = [event.data for event in events if event.kind == "action"]
+            assert len(actions) == count
+            if count:
+                assert actions[0]["confidence"] == 87
+                assert all("confidence" not in action for action in actions[1:])
+                assert all(action["response_action_count"] == count for action in actions)
+                if fmt != "legacy":
+                    assert actions[0]["action"]["x"] == 250
+            else:
+                assert [e.kind for e in events] == ["error"]
+                assert events[0].data["code"] == INVALID_ACTION
+        finally:
+            await session.close()
+
+    asyncio.run(run())
 
 
 def decode(pieces, budget, seen):

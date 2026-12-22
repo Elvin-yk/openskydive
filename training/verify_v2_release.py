@@ -129,6 +129,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from openskydive.protocol.actions_v3 import validate_v3_action
+from training.v2_labels import DEFAULT_ALLOWED_LABEL_SOURCES, EXTRACTION_SCORE_KEYS, SOURCE_KEYS
 from training.check_eval_isolation import (
     audit_isolation,
     load_dataset,
@@ -231,26 +232,6 @@ BANNED_APPROVAL_TOKENS = (
     "pending",
     "candidate",
     "quarantine",
-)
-EXTRACTION_SCORE_KEYS = (
-    "fit_score",
-    "color_delta",
-    "clip_conf",
-    "clip_label",
-    "shape_kind",
-    "extraction_score",
-    "extract_score",
-)
-DEFAULT_ALLOWED_LABEL_SOURCES = (
-    "human_verified",
-    "human_reviewed",
-    "manual_verified",
-    "verified_rollout",
-    "rollout_verified",
-    "closed_loop_verified",
-    "verifier_verified",
-    "human_audit_verified",
-    "verified",
 )
 DEFAULT_POLICY = {
     "min_single_rows": 1,
@@ -2314,6 +2295,7 @@ class ReleaseVerifier:
                 history_key = str(history_val)
             input_key = (
                 image_sha,
+                self.row_prev_hashes.get(rid),
                 task_norm,
                 history_key,
                 target_kind,
@@ -2383,7 +2365,7 @@ class ReleaseVerifier:
             ):
                 if not isinstance(container, Mapping):
                     continue
-                for key in ("label_source", "confidence_source", "label_origin"):
+                for key in SOURCE_KEYS:
                     if key in container and container.get(key) is not None:
                         val = _normalise_scalar_text(container.get(key))
                         if val:

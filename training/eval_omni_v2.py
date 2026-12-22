@@ -28,14 +28,13 @@ Important semantics documented in the report:
   matches; annotation shapes must also belong to the same geometry family.
   Line and drag endpoint errors average the start-point and end-point
   Euclidean pixel errors for each matched action pair.  Trajectory errors use
-  bidirectional mean nearest-neighbor (Chamfer) distance in pixels.
+  bidirectional mean nearest-neighbor (Chamfer) distance in pixels and
+  separate ordered endpoint errors to expose reversed strokes.
 * Calibration samples use the actual parsed response length when it is in
-  ``1..3``; otherwise the gold chunk length.  Success is taken from an explicit
+  ``1..MAX_ACTIONS`` or the gold chunk length for invalid outputs. Success is taken from an explicit
   row label (``rollout_success`` / ``verifier_success`` / ``success``) when
-  present, otherwise it falls back to teacher-forced canonical exact match
-  (full chunk equality for chunk rows, first-action equality for single rows).
-  This default is exact-match evaluation, not a closed-loop rollout success
-  label.
+  present. Otherwise the diagnostic requires canonical exact match of the
+  entire response, including its length. This fallback never trains a table.
 * ``--calibration-data`` / ``--calibration-jsonl`` rows without an image (or
   marked ``precomputed: true``) may supply precomputed samples with
   ``raw_confidence`` (or ``confidence``), ``n_actions`` and
@@ -46,6 +45,7 @@ Example::
     python training/eval_omni_v2.py --model mock-tiny \\
         --gc73 TMP/ombench/gc73.jsonl \\
         --eval-domains data/v2_eval \\
+        --calibration-jsonl data/heldout_rollouts.jsonl \\
         --fit-calibrator training/outputs/calibrator.json \\
         --output training/outputs/eval_report.json
 """
@@ -53,6 +53,7 @@ Example::
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -75,6 +76,7 @@ from openskydive.confidence import (  # noqa: E402
     decide_route,
 )
 from openskydive.protocol.actions_v3 import validate_v3_action  # noqa: E402
+from training.v2_labels import usable_confidence_score  # noqa: E402
 
 TOLERANCE_PX = 24.0
 CLICK_LIKE_TYPES = {"click", "double_click", "right_click", "middle_click"}
@@ -98,6 +100,7 @@ GEOMETRY_KEYS = (
     "circle_radius_px",
     "line_endpoint_px",
     "trajectory_px",
+    "trajectory_endpoint_px",
     "drag_endpoint_px",
     "click_endpoint_px",
 )
@@ -105,6 +108,10 @@ GEOMETRY_KEYS = (
 
 class RowError(ValueError):
     """An evaluation row is malformed or lacks required fields."""
+
+
+class CalibrationSplitError(ValueError):
+    """Fitting requires disjoint calibration and evaluation data."""
 
 
 class MissingImageError(RowError):
@@ -1221,6 +1228,11 @@ def geometry_metrics_for_pair(
         distance = _chamfer_px(pred_points or [], gold_points or [])
         if distance is not None:
             samples["trajectory_px"].append(distance)
+        if pred_points and gold_points and min(len(pred_points), len(gold_points)) >= 2:
+            samples["trajectory_endpoint_px"].append(
+                (math.dist(pred_points[0], gold_points[0])
+                 + math.dist(pred_points[-1], gold_points[-1])) / 2
+            )
     return samples
 
 
@@ -1250,6 +1262,7 @@ def summarize_geometry(
         "circle_radius_px_error": "circle_radius_px",
         "line_endpoint_px_error": "line_endpoint_px",
         "trajectory_px_error": "trajectory_px",
+        "trajectory_endpoint_px_error": "trajectory_endpoint_px",
         "drag_endpoint_px_error": "drag_endpoint_px",
         "click_endpoint_px_error": "click_endpoint_px",
         "pointer_px": "click_endpoint_px",
@@ -1610,14 +1623,9 @@ def _extract_raw_confidence(result: Any) -> tuple[float, bool]:
     """Return ``(raw_confidence, used_fallback_50)`` from a generate result."""
     if not isinstance(result, Mapping):
         return 50.0, True
-    if "raw_confidence" in result:
-        value = result.get("raw_confidence")
-        if _is_number(value):
-            return max(0.0, min(100.0, float(value))), False
-        return 50.0, True
-    value = result.get("confidence")
-    if _is_number(value):
-        return max(0.0, min(100.0, float(value))), False
+    value = result.get("raw_confidence", result.get("confidence"))
+    if _is_number(value) and 0.0 <= value <= 100.0:
+        return float(value), False
     return 50.0, True
 
 
@@ -1635,7 +1643,7 @@ def calibration_sample_from_item(
     gold_len = int(item.get("gold_len") or len(item.get("gold_actions") or []))
     pred_len = int(item.get("pred_len") or len(item.get("pred_actions") or []))
     parse_ok = bool(item.get("parse_ok"))
-    if parse_ok and 1 <= pred_len <= 3:
+    if parse_ok and 1 <= pred_len <= MAX_ACTIONS:
         n_actions = pred_len
         n_source = "response_len"
     else:
@@ -1648,17 +1656,8 @@ def calibration_sample_from_item(
         success = explicit
         success_source = f"explicit:{label_key}"
     else:
-        target_kind = str(
-            source_row.get("target_kind")
-            or item.get("target_kind")
-            or ("chunk" if gold_len > 1 else "single")
-        )
-        if target_kind == "chunk" or gold_len > 1:
-            success = bool(item.get("full_chunk_match"))
-            success_source = "exact_match_full_chunk"
-        else:
-            success = bool(item.get("first_action_match"))
-            success_source = "exact_match_first_action"
+        success = bool(item.get("full_chunk_match"))
+        success_source = "exact_match_full_response"
 
     sample = CalibrationSample(raw_value, int(n_actions), bool(success))
     meta = {
@@ -1685,15 +1684,15 @@ def precomputed_calibration_sample(
     for key in ("raw_confidence", "confidence"):
         if key in row and row.get(key) is not None:
             value = row.get(key)
-            if not _is_number(value):
-                raise RowError(f"calibration {key} must be a finite number")
+            if key == "confidence" and not usable_confidence_score(row):
+                raise RowError("calibration requires an observed raw_confidence, not a proxy score")
+            if not _is_number(value) or not 0.0 <= value <= 100.0:
+                raise RowError(f"calibration {key} must be a finite number in [0, 100]")
             raw_value = float(value)
             break
     if raw_value is None:
         raw_value = 50.0
         raw_fallback = True
-    raw_value = max(0.0, min(100.0, raw_value))
-
     raw_n_actions = row.get("n_actions")
     n_source = "row"
     if raw_n_actions is None:
@@ -1762,7 +1761,7 @@ def build_calibration_report(
     ]
     active = calibrator if calibrator is not None else LengthCalibrator(raw_semantics="joint")
     observed_lengths = sorted({sample.n_actions for sample in materialized})
-    lengths = sorted(set(observed_lengths) | {1, 2, 3})
+    lengths = sorted(set(observed_lengths) | set(active.tables) | {1, 2, 3})
 
     evaluation = active.evaluate(materialized) if materialized else {}
     per_length: dict[str, dict[str, Any]] = {}
@@ -1872,11 +1871,10 @@ def build_calibration_report(
         "samples_by_n_actions": samples_by_length,
         "success_semantics": (
             "explicit rollout_success/verifier_success/success row label when "
-            "present; otherwise teacher-forced canonical exact match "
-            "(full chunk for chunk rows, first action for single rows)"
+            "present, otherwise canonical exact match of the complete response including length"
         ),
         "n_actions_semantics": (
-            "parsed response action count when 1..3; otherwise gold chunk length"
+            f"parsed response action count in 1..{MAX_ACTIONS}, otherwise gold chunk length"
         ),
         "per_length": per_length,
         "thresholds_raw": thresholds_raw,
@@ -2313,18 +2311,28 @@ def _add_row_error(
     )
 
 
-def _record_sample_counts(
-    sample: CalibrationSample,
-    meta: Mapping[str, Any],
-    *,
-    source_label: str,
-    samples_by_source: Counter[str],
-    n_actions_sources: Counter[str],
-    success_sources: Counter[str],
-) -> None:
-    samples_by_source[source_label] += 1
-    n_actions_sources[str(meta.get("n_actions_source") or "unknown")] += 1
-    success_sources[str(meta.get("success_source") or "unknown")] += 1
+def _split_keys(
+    row: Mapping[str, Any], manifest: Path, roots: Sequence[Path], hashes: dict[Path, str]
+) -> set[tuple[str, str]]:
+    """Identify shared records and frames even when a manifest has been copied."""
+    keys = {
+        (field, str(row[field])) for field in ("id", "task_id", "episode_id")
+        if row.get(field) is not None and str(row[field]).strip()
+    }
+    meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+    for field in ("image", "prev_image"):
+        declared = row.get(f"{field}_sha256") or meta.get(f"{field}_sha256")
+        if declared:
+            keys.add(("frame", str(declared).lower()))
+        ref = row.get(field) or row.get(f"{field}_path")
+        if not isinstance(ref, (str, os.PathLike)) or not ref:
+            continue
+        path = resolve_image_reference(ref, manifest_path=manifest, image_roots=roots)
+        if path is not None:
+            if path not in hashes:
+                hashes[path] = hashlib.sha256(path.read_bytes()).hexdigest()
+            keys.add(("frame", hashes[path]))
+    return keys
 
 
 def _write_predictions_dump(path: str | os.PathLike[str], records: Sequence[Mapping[str, Any]]) -> None:
@@ -2361,6 +2369,25 @@ def run_evaluation(
     row_errors: list[dict[str, Any]] = []
     prediction_dump: list[dict[str, Any]] = []
     dump_enabled = bool(getattr(args, "dump_predictions", None))
+    fit_requested = (
+        getattr(args, "fit_calibrator", None) is not None
+        or getattr(args, "calibrator_out", None) is not None
+    )
+    calibration_paths = list(getattr(args, "calibration_data", None) or []) + list(
+        getattr(args, "calibration_jsonl", None) or []
+    )
+    if fit_requested and not calibration_paths:
+        raise CalibrationSplitError("fitting requires separate --calibration-jsonl or --calibration-data")
+    eval_files: set[Path] = set()
+    eval_keys: set[tuple[str, str]] = set()
+    frame_hashes: dict[Path, str] = {}
+
+    def reserve_evaluation_rows(manifest: Path, rows: Sequence[Any]) -> None:
+        if fit_requested:
+            eval_files.add(manifest.resolve())
+            for row in rows:
+                if isinstance(row, Mapping):
+                    eval_keys.update(_split_keys(row, manifest, image_roots, frame_hashes))
 
     # ---- GUI benchmarks -------------------------------------------------
     benchmark_specs: list[tuple[str, str]] = []
@@ -2397,6 +2424,7 @@ def run_evaluation(
             raise FileNotFoundError(f"benchmark manifest not found: {manifest_path}")
         load_errors: list[str] = []
         raw_rows = load_json_rows(manifest_path, errors=load_errors)
+        reserve_evaluation_rows(manifest_path, raw_rows)
         for message in load_errors:
             gui_row_errors_total += 1
             _add_row_error(
@@ -2506,15 +2534,15 @@ def run_evaluation(
     v2_datasets: list[dict[str, Any]] = []
     mtp_records: list[dict[str, Any]] = []
     calibration_samples: list[tuple[CalibrationSample, dict[str, Any]]] = []
-    samples_by_source: Counter[str] = Counter()
-    n_actions_sources: Counter[str] = Counter()
-    success_sources: Counter[str] = Counter()
+    fit_samples: list[tuple[CalibrationSample, dict[str, Any]]] = []
+    extra_samples = fit_samples if fit_requested else calibration_samples
 
     for domain_path in getattr(args, "eval_domains", None) or []:
         eval_file = resolve_eval_domain_path(domain_path)
         dataset_name = eval_file.parent.name or eval_file.stem
         load_errors = []
         raw_rows = load_json_rows(eval_file, errors=load_errors)
+        reserve_evaluation_rows(eval_file, raw_rows)
         for message in load_errors:
             v2_row_errors += 1
             _add_row_error(
@@ -2593,14 +2621,6 @@ def run_evaluation(
             dataset_items.append(item)
             sample, sample_meta = calibration_sample_from_item(item, record)
             calibration_samples.append((sample, {"source": f"eval:{dataset_name}", **sample_meta}))
-            _record_sample_counts(
-                sample,
-                sample_meta,
-                source_label=f"eval:{dataset_name}",
-                samples_by_source=samples_by_source,
-                n_actions_sources=n_actions_sources,
-                success_sources=success_sources,
-            )
             if getattr(args, "mtp_acceptance", None) is not False:
                 mtp_records.append(record)
             if dump_enabled:
@@ -2662,9 +2682,6 @@ def run_evaluation(
     # ---- optional calibration-data / calibration-jsonl ------------------
     calibration_missing = 0
     calibration_row_errors = 0
-    calibration_paths = list(getattr(args, "calibration_data", None) or []) + list(
-        getattr(args, "calibration_jsonl", None) or []
-    )
     for calibration_path in calibration_paths:
         try:
             cal_file = resolve_eval_domain_path(calibration_path)
@@ -2680,6 +2697,8 @@ def run_evaluation(
             )
             _warn(f"calibration data {calibration_path}: {exc}")
             continue
+        if cal_file.resolve() in eval_files:
+            raise CalibrationSplitError(f"calibration manifest also used for evaluation: {cal_file}")
         load_errors = []
         raw_rows = load_json_rows(cal_file, errors=load_errors)
         for message in load_errors:
@@ -2709,6 +2728,13 @@ def run_evaluation(
                     error="row is not a JSON object",
                 )
                 continue
+            if fit_requested:
+                overlap = eval_keys & _split_keys(row, cal_file, image_roots, frame_hashes)
+                if overlap:
+                    field, _ = min(overlap)
+                    raise CalibrationSplitError(
+                        f"{cal_file}[{index}] overlaps evaluation data ({field})"
+                    )
             has_image = bool(row.get("image") or row.get("image_path"))
             has_explicit_success = extract_explicit_success(row)[0] is not None
             has_explicit_conf = any(
@@ -2736,15 +2762,7 @@ def run_evaluation(
                     )
                     _warn(f"{cal_file}[{index}]: {exc}")
                     continue
-                calibration_samples.append((sample, {"source": source_label, **sample_meta}))
-                _record_sample_counts(
-                    sample,
-                    sample_meta,
-                    source_label=source_label,
-                    samples_by_source=samples_by_source,
-                    n_actions_sources=n_actions_sources,
-                    success_sources=success_sources,
-                )
+                extra_samples.append((sample, {"source": source_label, **sample_meta}))
                 continue
             try:
                 resolved = resolve_v2_record(
@@ -2798,34 +2816,32 @@ def run_evaluation(
                 screen_size=resolved["screen_size"],
             )
             sample, sample_meta = calibration_sample_from_item(item, record)
-            calibration_samples.append((sample, {"source": source_label, **sample_meta}))
-            _record_sample_counts(
-                sample,
-                sample_meta,
-                source_label=source_label,
-                samples_by_source=samples_by_source,
-                n_actions_sources=n_actions_sources,
-                success_sources=success_sources,
-            )
+            extra_samples.append((sample, {"source": source_label, **sample_meta}))
 
     # ---- fit / export calibrator ---------------------------------------
     sample_objects = [sample for sample, _meta in calibration_samples]
+    samples_by_source = Counter(meta["source"] for _, meta in calibration_samples)
+    n_actions_sources = Counter(meta["n_actions_source"] for _, meta in calibration_samples)
+    success_sources = Counter(meta["success_source"] for _, meta in calibration_samples)
     raw_fallback_count = sum(
         1
         for sample, meta in calibration_samples
         if meta.get("raw_confidence_fallback")
     )
-    fit_requested = (
-        getattr(args, "fit_calibrator", None) is not None
-        or getattr(args, "calibrator_out", None) is not None
-    )
+    # The score, outcome and length must describe an observed response.
+    eligible = [
+        (sample, meta) for sample, meta in fit_samples
+        if not meta["raw_confidence_fallback"]
+        and meta["success_source"].startswith("explicit:")
+        and meta["n_actions_source"] in {"row", "response_len"}
+    ]
     calibrator = LengthCalibrator(raw_semantics="joint")
     calibrator_path: str | None = None
     calibrator_saved = False
     calibrator_fitted = False
     fit_error: str | None = None
     if fit_requested:
-        if sample_objects:
+        if eligible:
             try:
                 fit_value = getattr(args, "fit_calibrator", None)
                 if fit_value:
@@ -2836,22 +2852,25 @@ def run_evaluation(
                     target_path = output_path.parent / "length_calibrator.json"
                 if target_path.exists() and target_path.is_dir():
                     target_path = target_path / "length_calibrator.json"
-                calibrator = fit_and_export_calibrator(sample_objects, target_path)
+                calibrator = fit_and_export_calibrator((sample for sample, _ in eligible), target_path)
                 calibrator_path = str(target_path)
                 calibrator_saved = True
                 calibrator_fitted = True
                 _log(
-                    f"fit per-length calibrator on {len(sample_objects)} samples -> {target_path}"
+                    f"fit per-length calibrator on {len(eligible)} samples -> {target_path}"
                 )
             except Exception as exc:  # noqa: BLE001
                 fit_error = f"{type(exc).__name__}: {exc}"
                 _warn(f"failed to fit calibrator: {fit_error}")
                 calibrator = LengthCalibrator(raw_semantics="joint")
         else:
-            fit_error = "no calibration samples available"
-            _warn("--fit-calibrator requested but no calibration samples were collected")
+            fit_error = "no calibration samples with observed confidence, length and explicit success"
+            _warn(fit_error)
 
     calibration_extra = {
+        "fit_samples_count": len(eligible),
+        "fit_samples_by_source": dict(Counter(meta["source"] for _, meta in eligible)),
+        "fit_excluded_count": len(fit_samples) - len(eligible),
         "samples_by_source": dict(sorted(samples_by_source.items())),
         "n_actions_source_counts": dict(sorted(n_actions_sources.items())),
         "success_source_counts": dict(sorted(success_sources.items())),
@@ -2926,6 +2945,8 @@ def run_evaluation(
         for error in (mtp_report.get("errors") or [])[:3]:
             _warn(f"mtp: {error}")
 
+    mtp_report["measurement"] = "teacher_forced_token_accuracy"
+    mtp_report["decoding_speedup_measured"] = False
     if dump_enabled and getattr(args, "dump_predictions", None):
         _write_predictions_dump(args.dump_predictions, prediction_dump)
         _log(f"wrote {len(prediction_dump)} predictions to {args.dump_predictions}")
@@ -3061,8 +3082,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "Fit and export per-length calibrator JSON (optional PATH; default "
-            "next to the report)"
+            "Fit only on separate labeled --calibration-jsonl or --calibration-data "
+            "records (optional PATH, default next to the report)"
         ),
     )
     parser.add_argument(
@@ -3130,12 +3151,16 @@ def main(argv: Sequence[str] | None = None, *, bundle: Any | None = None) -> int
                 setattr(bundle, "output_format", resolved_format)
             except Exception:  # noqa: BLE001
                 pass
-    report = run_evaluation(args, bundle, output_path=output_path)
+    try:
+        report = run_evaluation(args, bundle, output_path=output_path)
+    except CalibrationSplitError as exc:
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        return 2
     output_path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
     output_path.write_text(text + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, allow_nan=False), flush=True)
-    return 0
+    return 2 if report["calibration"]["fit_error"] else 0
 
 
 if __name__ == "__main__":
