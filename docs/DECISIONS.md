@@ -1757,6 +1757,14 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - Keep other operations, later reviews, larger images, B and client routing unchanged. The larger image may miss a prefix cache hit. The other scales cost more without increasing this sample's hit count. No new data destination, setting, action field or permission.
 - Recheck the source bounds, stale frames during scaling, first proposal, effects and wrong inputs separately. Repeat the paired controller trials with the same fixtures. Roll back just the adapter's enlargement if the improvement fails to reproduce or other tasks regress.
 
+## D151 — 2026-12-23 — Propose one pinned Notepad insertion with local macros
+
+**Accepted for opt-in A shortcuts.** The private Windows comparison at `214c3f1` withheld eight keyboard insertions in an empty RichEdit surface. A blank surface alone is poor evidence about the application. A client with local assistance already has independent foreground, native caret and accessible text checks. No change to the default route.
+
+- Extend [D147](#d147--2026-12-23--propose-an-exact-foreground-state-locally-with-native-activation-enabled) to a separate proposal under the existing local editor macro grant. Require local shortcuts, macros, control assistance, focus and takeover checks. Only a single explicit current Notepad insertion or the exact value of a completed spoken text review qualifies. A text review never approves execution. No launch, append, selection replacement, implicit voice approval, clip, visual-only mode, Guide or continuous session.
+- Use one local observation and the shared dispatcher. Require both native and accessible focus evidence before typing. Keep the original caret and target pin through review, recheck before dispatch and check permissions during input. Verify the range and exact insertion after input. Never send a frame to a model as a recovery path, submit, save or retry an uncertain write. Surface a handoff instead.
+- A separate planner would still need the same local checks. Relying on a model to infer the app adds latency and can decline an identifiable target. This option requires an accessible editor and may reject a valid request. No new settings or migration. Disable editor macros to restore model proposals, or revert this extension with its disclosure and tests.
+
 ## Decision template
 
 ```text

@@ -71,7 +71,8 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
           <Toggle label="本地组合操作 · 打开编辑器并输入" checked={d.localMacros}
             change={localMacros => update({ localMacros })} />
           {architectureFor(d.profile) === "A" && saved.windows_uia &&
-            <p>同时支持记事本局部编辑。需开启控件辅助，逐次确认后才在本机读回短文档，删除或重复唯一匹配的文字。</p>}
+            <p>开启控件辅助、焦点保护和鼠标接管后，可在当前记事本光标处输入一次，语音文字先核对。
+              删除或重复唯一匹配的文字，需逐次确认后才在本机读回短文档。</p>}
         </>}
       </>}
       {d.profile === "continuous" && <>

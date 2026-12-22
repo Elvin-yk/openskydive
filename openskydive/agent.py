@@ -1483,23 +1483,43 @@ class AgentEngine:
         link.start_pump(self.runtime, int(created["capabilities"].get("max_fps") or 4))
         return link
 
-    def _can_use_local_state(self, session: SessionInfo) -> bool:
-        """A single native proposal requires both opt-ins through dispatch."""
+    def _assisted_shortcuts(self, session: SessionInfo) -> bool:
+        """Common grants for one local A observation, rechecked during input."""
         return bool(
             self.session is session and self.runtime.mode == "real" and getattr(self.runtime, "controls", None)
-            and self.settings.local_fast_commands and self.settings.windows_uia_actions
+            and self.settings.local_fast_commands and not session.scope.read_only
             and self.settings.grounding_anchor and not self.settings.vision_only and self.settings.policy != "guide"
             and self.settings.focus_guard and self.settings.takeover_guard
-            and not session.revision and not session.spoken and not session.dictation and not self._pending_audio
-            and session.scope.control_goal and not session.scope.read_only and not session.scope.review_only
+            and not session.revision and not session.spoken and not self._pending_audio
             and resolve_connection(self.settings, gateway=self.using_gateway).mode == "step"
         )
 
-    async def _local_state_turn(self, session: SessionInfo, turn: Turn) -> str:
+    def _local_turn_kind(self, session: SessionInfo) -> str:
+        scope = session.scope
+        if not self._assisted_shortcuts(session) or scope.review_only:
+            return ""
+        if scope.control_goal and not session.dictation and self.settings.windows_uia_actions:
+            return "state"
+        reviewed = (session.source == "voice" and session.dictation and session.dictation.review
+                    and session.dictation_range and session.dictation.text == scope.literal)
+        if (self.settings.local_macros and scope.document_op == "insert" and scope.editor == "notepad"
+                and valid_dictation(scope.literal) and not scope.control_goal and not session.directions.setup
+                and (session.source == "text" or reviewed)):
+            return "insert"
+        return ""
+
+    async def _local_turn(self, session: SessionInfo, turn: Turn, kind: str) -> str:
+        if self._interrupted(session) or kind != self._local_turn_kind(session) or self._suspend_capture():
+            return "stopped"
+        if kind == "insert":
+            focus = turn.editor_focus
+            if not focus or not focus.runtime_id or focus.extent is None:
+                await self._emit("error", {"code": "entry_focus", "message": "Cannot verify the Notepad caret."})
+                return "stopped"
+            plan = ParsedPlan(Action(type="type", text=session.scope.literal))
+            return await self._handle_plan(session, turn.context, plan)
         goal = session.scope.control_goal
         snapshot = turn.controls
-        if self._interrupted(session) or not self._can_use_local_state(session) or self._suspend_capture():
-            return "stopped"
         item = goal.find(snapshot) if goal and snapshot else None
         if not item or snapshot.window != turn.window_id or snapshot.size != self.runtime.size:
             await self._emit("error", {
@@ -1514,14 +1534,14 @@ class AgentEngine:
 
     async def _run_turns(self, session: SessionInfo) -> str:
         """Both drivers use the same observation, revision, proposal and dispatch checks."""
-        local_state = self._can_use_local_state(session) and not session.step and not session.scope.control_sent
-        link = await self._open_gateway(session) if self._gateway is not None and not local_state else None
+        local = self._local_turn_kind(session) if not session.step and not session.scope.control_sent else ""
+        link = await self._open_gateway(session) if self._gateway is not None and not local else None
         seen_revision = -1
         stale_retries = 0
         format_retry: tuple[int, int] | None = None
         truncated_retry = False
         while not self._cancel.is_set():
-            if local_state and not self._can_use_local_state(session):
+            if local and local != self._local_turn_kind(session):
                 return "stopped"
             if session.dictation and session.revision:
                 return "stopped"
@@ -1546,7 +1566,7 @@ class AgentEngine:
 
             revision = session.revision
             step_before = session.step
-            turn = await self._observe_turn(session, local=local_state)
+            turn = await self._observe_turn(session, local=bool(local))
             if revision != session.revision or self._cancel.is_set():
                 # Never bind a correction to a frame captured before it arrived.
                 continue
@@ -1601,7 +1621,7 @@ class AgentEngine:
             self._turn = turn
             outcome = "error"
             try:
-                outcome = await self._run_turn(session, turn, link, local_state=local_state)
+                outcome = await self._run_turn(session, turn, link, local=local)
                 if (turn.context.flash and session.revision == revision and session.step > step_before
                         and (outcome == "continue" or (outcome == "replan" and turn.sent_input))):
                     await self._settle_observation(session, turn=turn)
@@ -1625,10 +1645,11 @@ class AgentEngine:
 
             if outcome in {"done", "stopped", "error"}:
                 return outcome
-            if local_state:
-                # Never reopen a control proposal, a pointer fallback or a model after an uncertain native attempt.
+            if local:
+                # One local attempt. Never recover an uncertain input with another proposal.
                 if not self._interrupted(session):
-                    await self._emit("error", {"code": "control_changed", "message": "Check the foreground control."})
+                    code = "unverified_result" if turn.sent_input else "control_changed"
+                    await self._emit("error", {"code": code, "message": "Check the foreground control."})
                 return "stopped"
             if outcome in {"invalid_envelope", "premature_done"}:
                 if self._cancel.is_set() or session.revision != revision:
@@ -1849,7 +1870,7 @@ class AgentEngine:
                     editor_focus=focus, document_range=selection, display_layout=layout)
 
     async def _run_turn(
-        self, session: SessionInfo, turn: Turn, link: GatewayTurns | None, *, local_state: bool = False,
+        self, session: SessionInfo, turn: Turn, link: GatewayTurns | None, *, local: str = "",
     ) -> str:
         ctx = turn.context
         if not self._same_display(turn.display_layout):
@@ -1892,7 +1913,7 @@ class AgentEngine:
                         recorder.evidence.observed(turn.obs_seq, turn.revision)
         # Identify the selected adapter separately from a returned proposal.
         # A connection, a screenshot or even an HTTP request can fail before one arrives.
-        if local_state:
+        if local:
             planner = "l0"
         elif isinstance(link, ContinuousTurns):
             planner = "continuous"
@@ -1907,14 +1928,15 @@ class AgentEngine:
             session.planner = planner
             session.first_proposal = ""
             self.last_tier = None
-        if local_state:
+        if local:
             self.last_tier = {
-                "tier": "L0", "action_tier": "L0", "reason": "Local foreground control state",
+                "tier": "L0", "action_tier": "L0",
+                "reason": "Local Notepad insertion" if local == "insert" else "Local foreground control state",
                 "complexity": 0, "budget_ms": 0, "mode": self.settings.tier_mode,
             }
             await self._emit("tier", self.last_tier)
         await self._emit("observation", {
-            "planner": planner, "path_start": first and not local_state,
+            "planner": planner, "path_start": first and not local,
             "step": ctx.step,
             "screen": list(ctx.screen_size),
             "mode": self.runtime.mode,
@@ -1923,10 +1945,10 @@ class AgentEngine:
             "controls": turn.controls.status if turn.controls else "off",
             "control_count": len(turn.controls.items) if turn.controls else 0,
             **({"control_hint_count": ctx.flash.metrics.get("visible_controls", 0) if ctx.flash
-                else len(ctx.metadata.get("control_hints", []))} if not local_state and self._can_share_controls() else {}),
+                else len(ctx.metadata.get("control_hints", []))} if not local and self._can_share_controls() else {}),
         })
-        if local_state:
-            return await self._local_state_turn(session, turn)
+        if local:
+            return await self._local_turn(session, turn, local)
         if link is None:
             return await self._direct_turn(session, ctx)
 
@@ -4067,10 +4089,21 @@ class AgentEngine:
                   and not snapshot.taskbar and target.pattern and action.single_left_click
                   and self.settings.windows_uia_actions and not self.settings.vision_only
                   and self.settings.policy != "guide" and not session.scope.read_only)
-        local_state = turn is not None and session.planner == "l0" and goal is not None
+        local_turn = turn is not None and session.planner == "l0"
+        local_state = local_turn and goal is not None
+        local_insertion = local_turn and session.scope.document_op == "insert"
+        if local_insertion and (not edit or not entry_focus or self._local_turn_kind(session) != "insert"):
+            return await refuse("edit_disabled", "Notepad insertion authorization changed. No input sent.")
         if local_state and (not target or target != required_control or not (native or target.pointer_only)
-                            or not self._can_use_local_state(session)):
+                            or self._local_turn_kind(session) != "state"):
             return await refuse("control_changed", "Native control authorization changed. No input sent.")
+
+        def local_allowed() -> bool:
+            if local_insertion:
+                # after_dispatch has consumed the literal and disabled further proposals.
+                return self.settings.local_macros and self._assisted_shortcuts(session)
+            return not local_state or self._local_turn_kind(session) == "state"
+
         started = time.perf_counter()
         if flash:
             flash.metrics["before_execute_ms"] = elapsed(flash.started)
@@ -4111,7 +4144,7 @@ class AgentEngine:
                         return (dispatch_open and not cancellation.is_set() and self.session is session
                                 and self._turn is turn and session.revision == revision
                                 and self._ownership == "agent" and self._same_display(layout)
-                                and (not local_state or self._can_use_local_state(session))
+                                and local_allowed()
                                 and self.runtime.size == size)
 
                     dispatch_options["dispatch_guard"] = dispatch_allowed
@@ -4121,7 +4154,7 @@ class AgentEngine:
                                 and self._ownership == "agent" and self.settings.windows_uia_actions
                                 and self.settings.grounding_anchor and not self.settings.vision_only
                                 and self.settings.policy != "guide"
-                                and (not local_state or self._can_use_local_state(session))
+                                and local_allowed()
                                 and self._same_display(layout)
                                 and self._view_current(ctx)
                                 and not self.runtime.input_obscured(action)
@@ -4155,7 +4188,7 @@ class AgentEngine:
                             if self.runtime.notepad_selection(window) != pending_range:
                                 return False
                             pending_range = None
-                        return (all(window) and self._turn is turn and not self._interrupted(session)
+                        return (all(window) and self._turn is turn and not self._interrupted(session) and local_allowed()
                                 and controls.foreground() == window
                                 and (not edit or edit.allows_caption(self._safe_foreground_window_title(),
                                                                     action.text or ""))
@@ -4177,7 +4210,7 @@ class AgentEngine:
                     def still_valid() -> bool:
                         # Executed on the pointer thread after movement. Hovering
                         # can replace the control without changing the window.
-                        if local_state and not self._can_use_local_state(session):
+                        if not local_allowed():
                             return False
                         if target is not None:
                             check = asyncio.run_coroutine_threadsafe(controls.verify(snapshot, target), loop)
@@ -4188,7 +4221,7 @@ class AgentEngine:
                                 check.cancel()
                                 return False
                         return (self._turn is turn and not self._interrupted(session)
-                                and (not local_state or self._can_use_local_state(session))
+                                and local_allowed()
                                 and self.runtime.size == turn.context.screen_size
                                 and self._view_current(ctx)
                                 and controls.foreground() == turn.window_id
@@ -4691,6 +4724,8 @@ class AgentEngine:
             if cause:
                 return await handoff("dictation_target", "Check the active window first.", cause)
         selection = None
+        local_review = (draft.review and draft.operation == "insert" and self.settings.local_macros
+                        and self._assisted_shortcuts(session))
         if real and draft.review and not draft.label:
             # The native probe reads only a bounded length, caret, and document identity.
             read = getattr(self.runtime, "notepad_selection", None)
@@ -4742,6 +4777,8 @@ class AgentEngine:
         session.editor_window = window
         session.dictation_title = title
         session.dictation_range = selection
+        if local_review and self._local_turn_kind(session) != "insert":
+            return await handoff("edit_disabled", "Local insertion is no longer enabled. Check the editor.")
         return True
 
     async def _ask_confirmation(

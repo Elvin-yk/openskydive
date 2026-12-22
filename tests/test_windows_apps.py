@@ -1404,3 +1404,40 @@ def test_private_native_shortcuts_use_one_verified_click_then_read_without_repea
     cases = [case for case in EXTENDED if case.app == "explorer"]
     assert len(cases) == 15
     assert run_isolated(_exercise_native_shortcuts, cases[offset:offset + 5], speech, timeout=65)
+
+
+async def _exercise_pinned_insertions(desktop, cases, transport):
+    from benchmarks.windows_apps.isolated import controls_fixture
+    from openskydive.agent import AgentEngine
+    from openskydive.backends.real import _enable_dpi_awareness
+    from openskydive.store import Store
+
+    _enable_dpi_awareness()
+    async with service([DONE], transport) as (settings, calls):
+        settings = replace(settings, vision_only=False, local_fast_commands=True, local_macros=True)
+        for case in cases:
+            async with controls_fixture(desktop, case.app, case.initial, assisted=True) as surface:
+                assert await surface.read() == case.initial
+                store = Store(":memory:")
+                engine = AgentEngine(settings, surface, store)
+                try:
+                    result = await asyncio.wait_for(engine.run_task(case.prompt), timeout=8)
+                    assert not calls and result["status"] == "done", (case.id, result["events"][-4:])
+                    assert result["text_verification"] == "matched"
+                    assert [e["data"]["reason"] for e in result["events"] if e["type"] == "done"] == ["entry_checked"]
+                    assert engine.session.planner == "l0" and result["steps"] == 1
+                    assert await surface.read() == case.expected
+                finally:
+                    await engine.close()
+                    store.close()
+
+
+@private_win32
+@pytest.mark.parametrize("transport", ["direct", "step"])
+def test_private_pinned_notepad_insertions_reach_real_richedit_without_a_model(transport):
+    from benchmarks.windows_private import run_isolated
+
+    cases = [case for case in EXTENDED if case.app == "notepad"
+             and TaskScope().restrict(case.prompt).document_op == "insert"]
+    assert len(cases) == 8
+    assert run_isolated(_exercise_pinned_insertions, cases, transport, timeout=80)

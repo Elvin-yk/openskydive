@@ -26,8 +26,12 @@ an unknown framework use a guarded pointer even when activation is enabled.
 Local editor macros (`local_macros`) are a separate, optional L0 setting.
 They allow a compound editor launch and text entry. On Windows, A with
 local control assistance also supports [confirmed short Notepad edits](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document).
-Disable macros to keep standalone shortcuts only. Neither the short edit
-nor its document readback goes to a model.
+When focus and takeover protection are on, a [single insertion at the
+Notepad caret](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros)
+can also run locally. This requires a typed instruction or reviewed
+dictation and an accessible text range. The configured recognizer still
+receives speech. Neither local operation sends its frame or readback to
+the planning model. Disable macros to keep standalone shortcuts only.
 
 ### Direct protocol checks
 

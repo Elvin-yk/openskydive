@@ -3031,3 +3031,144 @@ def test_transcription_guards_do_not_infer_literals_or_relax_destination_checks(
     for task, query in (("Please open Calendar.", "calendar"), ("请打开日历。", "日历"),
                         ("Open the app and type a message", "search"), ("打开图册然后搜索照片", "照片")):
         assert not TaskScope().conflicts_with_spoken_launch(task, Action(type="type", text=query))
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", [
+    "exact", "voice", "voice-decline", "voice-tab", "voice-revoked", "voice-strict", "strict", "strict-decline",
+    "opt-out", "opt-out-worker", "wrong-editor", "missing", "partial", "selected", "drift", "stale",
+    "interrupted", "corrected", "unknown", "mismatch", "lost", "range-only", "late-revocation",
+])
+def test_local_insertion_uses_one_verified_proposal_or_stops(transport, case):
+    async def scenario():
+        voice = case.startswith("voice")
+        strict = "strict" in case
+        plan = Script([DONE])
+        async with desktop(transport, plan, local_macros=True,
+                           policy="strict" if strict else "balanced") as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.keyboard_focus = lambda win: 71
+            engine.settings.local_fast_commands = True
+            engine._open_gateway = AsyncMock(side_effect=AssertionError("Unexpected model connection"))
+            rt.supports_dispatch_guard = True
+            rt.editor_window_role = lambda win, app: "" if case == "wrong-editor" else "editor"
+            rt.foreground_window_title = lambda: "Private - Notepad"
+            state = NotepadRange((123, 12), 71, "Private - Notepad", 5, 1, 3 if case == "selected" else 1)
+            rt.notepad_selection = lambda win: None if case == "missing" else state
+            focus = EditorFocus(71, (8, 12), (1, 4))
+            controls.editor_focus = AsyncMock(return_value=focus)
+            if case == "partial":
+                controls.editor_focus.return_value = replace(focus, extent=None)
+            if case == "drift":
+                controls.editor_focus.side_effect = [focus, replace(focus, runtime_id=(9, 12))]
+            controls.verify_insertion = AsyncMock(return_value=case if case in {"unknown", "mismatch"} else "matched")
+            value = "Silver  月台"
+            command = "In the current Notepad document, type " + ("silva" if voice else f'"{value}"')
+            sent, questions, checks = [], [], []
+
+            async def collect(event):
+                nonlocal state
+                data = event["data"]
+                if event["type"] == "confirm_request":
+                    questions.append(data["category"])
+                    rid = data["request_id"]
+                    if data["category"] == "voice_text":
+                        if case == "voice-tab":
+                            state = replace(state, title="Another tab")
+                        if case == "voice-revoked":
+                            engine.settings.local_macros = False
+                        if case == "voice-decline":
+                            assert engine.resolve_confirmation(False, rid)
+                        else:
+                            assert not engine.resolve_confirmation(True, "old", voice_text=value)
+                            assert engine.resolve_confirmation(True, rid, voice_text=value)
+                    else:
+                        assert data["action"]["text"] == value
+                        assert engine.resolve_confirmation(case != "strict-decline", rid)
+                if event["type"] == "observation":
+                    if case == "opt-out":
+                        engine.settings.local_macros = False
+                    if case == "interrupted":
+                        await engine.stop("speech_onset")
+                    if case == "corrected":
+                        await engine.send_message("Stop writing and only point")
+                if event["type"] == "safety" and case == "late-revocation":
+                    engine.settings.grounding_anchor = False
+
+            async def write(action, *, target_guard, dispatch_guard, document_range, **kw):
+                nonlocal state
+                checks.append(dispatch_guard)
+                assert dispatch_guard() and document_range == state and action.text == value
+                if case == "stale":
+                    state = replace(state, start=0, end=0)
+                    assert not target_guard()
+                    return ActionResult(False, "Changed", cancelled=True)
+                assert target_guard()
+                if case == "opt-out-worker":
+                    engine.settings.local_macros = False
+                    assert not dispatch_guard() and not target_guard()
+                    return ActionResult(False, "Revoked", cancelled=True)
+                sent.append(action)
+                if case != "range-only":
+                    state = state.inserted(action.text)
+                return ActionResult(case != "lost")
+
+            rt.execute.side_effect = write
+            engine.broadcaster = collect
+            result = await asyncio.wait_for(engine.run_task(command, source="voice" if voice else "text"), 5)
+            assert not plan.requests and not any(e["type"] in {"model_proposal", "model_completion"}
+                                                 for e in result["events"])
+            engine._open_gateway.assert_not_awaited()
+            assert not any(check() for check in checks)
+            assert rt.execute.await_count <= 1
+            assert len(questions) == int(voice) + int(strict)
+            if voice:
+                assert questions[0] == "voice_text"
+            if case in {"exact", "strict", "voice", "voice-strict", "unknown", "mismatch"}:
+                assert len(sent) == 1 and sent[0].type == "type"
+                assert controls.verify_insertion.await_args.args[:3] == (state.window, focus, value)
+                expected = {"unknown": "stopped", "mismatch": "error"}.get(case, "done")
+                assert result["status"] == expected, result["events"][-3:]
+                assert engine.session.planner == "l0" and engine.session.first_proposal == ""
+                if case == "unknown":
+                    assert any(e["type"] == "error" and e["data"]["code"] == "unverified_result"
+                               for e in result["events"])
+            else:
+                assert len(sent) == int(case in {"lost", "range-only"})
+                assert result["status"] in {"stopped", "error"}
+                controls.verify_insertion.assert_not_awaited()
+            assert all(e["type"] != "done" for e in result["events"]) == (result["status"] != "done")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("off", [
+    "local_macros", "local_fast_commands", "grounding_anchor", "focus_guard", "takeover_guard",
+    "guide", "vision_only", "unreviewed", "append", "replace", "field",
+])
+def test_local_insertion_is_not_an_implicit_route(transport, off):
+    async def scenario():
+        plan = Script([DONE])
+        async with desktop(transport, plan, local_macros=True) as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.keyboard_focus = lambda win: 71
+            rt.editor_window_role = lambda win, name: "editor"
+            rt.foreground_window_title = lambda: "Test - Notepad"
+            rt.notepad_selection = lambda win: NotepadRange(win, 71, "Test - Notepad", 2, 1, 1)
+            controls.editor_focus = AsyncMock(return_value=EditorFocus(71, (3, 21), (1, 1)))
+            engine.settings.local_fast_commands = True
+            if off == "guide":
+                engine.settings.policy = off
+            elif hasattr(engine.settings, off):
+                setattr(engine.settings, off, off == "vision_only")
+            command = {
+                "append": "Append XYZ to the current Notepad document",
+                "replace": "Replace all text in the current Notepad document with XYZ",
+                "field": 'In the name field, type "XYZ"',
+            }.get(off, 'In the current Notepad document, type "XYZ"')
+            await asyncio.wait_for(engine.run_task(command, source="voice" if off == "unreviewed" else "text"), 5)
+            assert plan.requests and engine.session.planner != "l0"
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())

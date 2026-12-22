@@ -555,6 +555,16 @@ Partial, contradictory or changed evidence cannot establish a successful
 select-all. See [D128](DECISIONS.md#d128--2026-12-23--verify-richedit-selections-in-native-character-positions).
 The other supported host, `RichEditD2DPT`, keeps its exact size check.
 
+With [local editor macros](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros),
+assisted A can propose one literal at the current Notepad caret. The
+instruction must specify that destination or have completed an explicit
+spoken text review with a pinned range. Keep local shortcuts, focus and
+takeover protection enabled. Native activation is unnecessary for typing.
+The local proposal requires a fresh accessible text range as well as the
+native range. It uses the shared safety checks and exact insertion
+readback. Uncertainty ends the task without another proposal. Append and
+replace still require separate preparation and fresh observations.
+
 An explicit request to click a named editor on the taskbar and enter a literal has two stages in assisted A. Before activation, request one named click or a question. A point on the primary taskbar can move farther than the usual 10% per-axis limit only if the requested name, proposal label and exactly one enabled button agree in a complete shell snapshot. A conflict stops input. After activation, a focused untitled document with no known text narrows the next proposal to the literal or a question. The adapter refreshes the tool prompt at each stage. The client still checks every proposal. This works with L0 off.
 
 **Protected settings.** Direct and Step check the foreground title before and after observation and discard a frame if the [local document check](../openskydive/client/documents.py) recognizes the client configuration. Pause web previews, clear cached frames and withhold the observation from inference and trajectory recording. This check also applies in vision-only mode. See [limitations](SAFETY.md#turn-based-task-safeguards).
