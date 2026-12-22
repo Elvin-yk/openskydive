@@ -61,6 +61,48 @@ class Batch(Provider):
             yield char
 
 
+@pytest.mark.parametrize("kind", ["chunk", "end", "error"])
+def test_direct_read_is_not_cancelled_at_a_mouse_poll(monkeypatch, kind):
+    """A slow queue read still belongs to the current Direct turn."""
+    original = asyncio.Queue.get
+    reads = []
+
+    async def delayed(self):
+        event = await original(self)
+        if isinstance(event, tuple) and event[0] == kind and not reads:
+            reads.append("received")
+            await asyncio.sleep(0.125)
+            reads.append("returned")
+        return event
+
+    monkeypatch.setattr(asyncio.Queue, "get", delayed)
+
+    class Response(Provider):
+        async def stream_raw(self, ctx):
+            if kind == "error":
+                raise RuntimeError("fixture error")
+            if kind == "end" and ctx.step == 1:
+                yield json.dumps({"type": "noop"})
+            else:
+                yield json.dumps(CLICK if ctx.step == 1 else DONE)
+
+    async def scenario():
+        async with desktop("direct", Response(), policy="permissive", stream_actions=True) as (engine, runtime):
+            runtime.mode = "real"
+            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), 3)
+            assert reads == ["received", "returned"]
+            assert engine._stream_task is None
+            if kind == "error":
+                assert result["status"] == "error"
+                runtime.execute.assert_not_awaited()
+            else:
+                assert result["status"] == "done"
+                clicks = [c for c in runtime.execute.await_args_list if c.args[0].type == "click"]
+                assert len(clicks) == int(kind == "chunk")
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("kind", ["action", "turn.completed"])
 def test_gateway_event_arriving_on_mouse_poll_deadline_is_never_dropped(monkeypatch, kind):
     original = GatewayClient.next_event

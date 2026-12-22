@@ -2343,6 +2343,7 @@ class AgentEngine:
         preview = ""
         parse_errors: list[str] = []
         had_valid = False
+        read: asyncio.Task | None = None
         try:
             while True:
                 if self._interrupted(session):
@@ -2356,10 +2357,16 @@ class AgentEngine:
                         self._cancel_stream()
                         await self._wait_for_mouse_idle(session, pos)
                         return "replan"
-                    try:
-                        kind, payload = await asyncio.wait_for(queue.get(), timeout=0.05)
-                    except asyncio.TimeoutError:
+                    # Poll for takeover without cancelling a read that already
+                    # owns a chunk, an error or the last event in the stream.
+                    if read is None:
+                        read = asyncio.create_task(queue.get())
+                    await asyncio.wait({read}, timeout=0.05)
+                    if not read.done():
                         continue
+                if read is not None:
+                    kind, payload = await read
+                    read = None
                 else:
                     kind, payload = await queue.get()
                 if self._interrupted(session):
@@ -2404,6 +2411,9 @@ class AgentEngine:
         finally:
             if self._stream_task is producer:
                 self._cancel_stream()
+            if read is not None:
+                read.cancel()
+                await asyncio.gather(read, return_exceptions=True)
             try:
                 await producer
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
