@@ -111,6 +111,9 @@ def test_ci_identifies_the_stalled_case_and_exits_after_a_traceback(name):
     [suite] = [line for line in commands.splitlines() if "-m pytest " in line]
     assert "pytest>=9.2" in commands and "-vv" in suite
     assert "faulthandler_timeout=90" in suite and "faulthandler_exit_on_timeout=true" in suite
+    if name == "test":
+        assert '"$RUNNER_OS" == "macOS"' in commands and "scripts/watch_tests.py" in commands
+        assert '"${watcher[@]}" -m pytest' in suite
 
 
 def test_cross_platform_install_check_uses_a_pinned_baseline_without_staging_packages():

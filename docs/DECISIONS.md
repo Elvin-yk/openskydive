@@ -1765,6 +1765,13 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - Use one local observation and the shared dispatcher. Require both native and accessible focus evidence before typing. Keep the original caret and target pin through review, recheck before dispatch and check permissions during input. Verify the range and exact insertion after input. Never send a frame to a model as a recovery path, submit, save or retry an uncertain write. Surface a handoff instead.
 - A separate planner would still need the same local checks. Relying on a model to infer the app adds latency and can decline an identifiable target. This option requires an accessible editor and may reject a valid request. No new settings or migration. Disable editor macros to restore model proposals, or revert this extension with its disclosure and tests.
 
+## D152 — 2026-12-23 — Detect silent macOS test workers outside pytest
+
+**Accepted for hosted macOS testing.** The 3.13 job for `cbb6503` remained in the test step through the 35-minute job deadline and returned no log file. The per-case [D121](#d121--2026-12-23--stop-a-hung-ci-test-after-dumping-its-stack) timeout cannot cover every stall in collection or interpreter shutdown. This observation does not identify the stalled code or rule out runner loss.
+
+- Keep the existing 90-second case deadline. Run the same macOS suite in a dedicated process group with unbuffered output and a separate observer. After four minutes without output, request a Python stack, end that group and fail. Keep logs in the normal CI stream only. Include tests for shutdown, exit status and termination. The observer cannot recover a lost host.
+- Preserve all test cells and the job budget. A blanket retry would hide an intermittent failure. A long test which is silent outside pytest's own deadline will also fail. Restore direct invocation on macOS to roll back. No runtime or release behavior changes.
+
 ## Decision template
 
 ```text

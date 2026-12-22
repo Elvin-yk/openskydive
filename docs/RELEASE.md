@@ -38,6 +38,16 @@ CI runs it on Python 3.12 on all three systems under
 This does not test signing, shell integration, OS prompts or a future
 database migration. Keep an independent profile backup before any rollback.
 
+The macOS matrix runs the same pytest cases under a
+[separate observer](DECISIONS.md#d152--2026-12-23--detect-silent-macos-test-workers-outside-pytest).
+The first deadline is 90 seconds in a test. After four minutes with no
+pytest output, including collection and interpreter shutdown, the
+observer requests a Python stack, stops its own worker group and exits
+with status 124. Inspect the last reported case and thread stacks before
+rerunning. A lost runner can still prevent log delivery. On a POSIX host
+use `python -u scripts/watch_tests.py -m pytest -vv` to exercise this
+path, or run the focused `tests/test_ci_watch.py` checks.
+
 ### Windows portable rollback
 
 Use `python scripts/check_install.py --portable PATH_TO_TRUSTED_ZIP` on

@@ -63,7 +63,10 @@ jobs:
       - name: Unit & integration tests
         env:
           OMP_NUM_THREADS: "1"
-        run: python -m pytest -vv --durations=10 -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true
+        run: |
+          watcher=()
+          if [[ "$RUNNER_OS" == "macOS" ]]; then watcher=(scripts/watch_tests.py); fi
+          python -u "${watcher[@]}" -m pytest -vv --durations=10 -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true
       - name: Check out the pinned installation baseline
         if: matrix.python == '3.12'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
