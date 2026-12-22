@@ -1490,6 +1490,14 @@ and the matching dataset together.
 - Distinguish dispatch attempts, acknowledgements, visual change, checked effects, model completion and the independent terminal verdict. Record corrections as revision links or edited/declined review markers. A local task ends with unknown overall verification unless a separate evaluator measures the final state. Keep that evaluator outside the decision path. A revoked trace cannot be used as a complete example. Recording consent alone grants no training or sharing rights.
 - This is derived data in the same private recording directory. No gateway, actions, dataset, upload, retention or route change. Older clients can ignore the index. Disable recording or omit the derived index on rollback. Retain unresolved failures as diagnostics instead of labeling them as successes.
 
+## D118 — 2026-12-23 — Expire incomplete gateway replays and detached media
+
+**Accepted.** A disconnected Step session could retain its frames and adapter until another connection arrived. Late output extended retention, and the client tracked the latest event received by its background reader even when the task had not consumed it. A bounded replay ring can lose the beginning of a sequence. Replaying the suffix alone can miss a stop or an action.
+
+- Start the existing resume window on disconnect. Release a detached session without waiting for another request. Close Continuous sessions and interrupted audio streams immediately. Keep the existing wire version and default window. While connected, reject reattachment of an unfinished audio stream.
+- Resume only under the same principal and with a contiguous event history after the client's consumed cursor. Use the existing `session.expired` response for an unavailable prefix or a cursor beyond the latest event. Detach prior socket queues before replay and discard session state on a fresh connection. Never automatically restart an action or send a second request to recover an uncertain outcome.
+- No settings or stored session migration. Clients that cannot handle expiration can close the connection and request a new task. On rollback, drain existing sessions first. Reconnect explicitly and check the desktop before resubmitting.
+
 ## Decision template
 
 ```text

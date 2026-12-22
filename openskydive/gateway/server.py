@@ -86,6 +86,8 @@ class GatewaySessionState:
     created_at: float = field(default_factory=time.monotonic)
     last_activity: float = field(default_factory=time.monotonic)
     closed: bool = False
+    detached_at: float | None = None
+    expiry_task: asyncio.Task | None = None
 
     # Vision ring buffer: latest 2 frames only (never persisted to disk).
     frames: "OrderedDict[int, FramePacket]" = field(default_factory=OrderedDict)
@@ -249,12 +251,27 @@ class GatewayServer:
                 return f"token:{allowed}"
         return None
 
+    def _detach(self, sess: GatewaySessionState) -> None:
+        """Start one fixed resume window. Inference may still emit events."""
+        sess.ws = None
+        sess.clear_out_queue()
+        sess.detached_at = time.monotonic()
+        if sess.closed:
+            return
+
+        async def expire() -> None:
+            await asyncio.sleep(self.resume_window_s)
+            if sess.ws is None and sess.expiry_task is asyncio.current_task():
+                await self._close_session(sess, notify=False)
+
+        sess.expiry_task = asyncio.create_task(expire(), name=f"openskydive-gw-expire-{sess.session_id}")
+
     async def _prune_expired_sessions(self) -> None:
         now = time.monotonic()
         expired = [
             sess
             for sess in list(self.sessions.values())
-            if sess.ws is None and (sess.closed or now - sess.last_activity > self.resume_window_s)
+            if sess.ws is None and sess.detached_at is not None and now - sess.detached_at >= self.resume_window_s
         ]
         for sess in expired:
             await self._close_session(sess, notify=False)
@@ -304,7 +321,8 @@ class GatewayServer:
                         )
                         continue
                     target = attached_sessions.get(active_audio_session_id or "")
-                    if target is not None and target.audio_active and target.adapter_session is not None:
+                    if (target is not None and target.ws is ws and not target.closed
+                            and target.audio_active and target.adapter_session is not None):
                         try:
                             await target.adapter_session.push_audio(msg.data)
                         except Exception as exc:  # noqa: BLE001
@@ -347,7 +365,7 @@ class GatewayServer:
                         sess = await self._handle_session_create(ws, principal, data)
                         attached_sessions[sess.session_id] = sess
                     elif mtype == "frame":
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         packet = validate_frame_message(
                             data,
                             expected_session_id=sess.session_id,
@@ -358,19 +376,19 @@ class GatewayServer:
                         if sess.adapter_session is not None:
                             await sess.adapter_session.push_frame(packet)
                     elif mtype in ("media.begin", "media.append", "media.end", "goal.set", "goal.clear"):
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         await self._handle_media(sess, data)
                     elif mtype == "turn.request":
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         await self._handle_turn_request(sess, data)
                     elif mtype == "action.result":
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         self._handle_action_result(sess, data)
                     elif mtype == "turn.cancel":
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         await self._handle_turn_cancel(sess, data)
                     elif mtype == "user.message":
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         if sess.live and sess.live.media and (
                             not sess.live.media.active or data.get("revision") != sess.live.media.revision
                         ):
@@ -390,7 +408,7 @@ class GatewayServer:
                                 turn_id = sess.active_turn_id
                                 await self._cancel_active_turn(sess, turn_id, reason="user_message")
                     elif mtype == "audio.start":
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         if sess.live or not sess.capabilities.get("audio"):
                             raise ProtocolError(
                                 UNSUPPORTED_CAPABILITY,
@@ -413,14 +431,14 @@ class GatewayServer:
                         sess.audio_active = True
                         active_audio_session_id = sess.session_id
                     elif mtype == "audio.end":
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         if sess.live:
                             raise ProtocolError(BAD_MESSAGE, "Use media.end for continuous speech")
                         sess.audio_active = False
                         if active_audio_session_id == sess.session_id:
                             active_audio_session_id = None
                     elif mtype == "session.close":
-                        sess = self._resolve_session(data.get("session_id"), attached_sessions)
+                        sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
                         await self._close_session(sess, notify=True)
                         attached_sessions.pop(sess.session_id, None)
                     else:
@@ -443,13 +461,10 @@ class GatewayServer:
         finally:
             for sess in attached_sessions.values():
                 if sess.ws is ws:
-                    if sess.live:
+                    if sess.live or sess.audio_active:
                         await self._close_session(sess, notify=False)
                         continue
-                    sess.ws = None
-                    sess.audio_active = False
-                    sess.last_activity = time.monotonic()
-                    sess.clear_out_queue()
+                    self._detach(sess)
             await self._prune_expired_sessions()
         return ws
 
@@ -457,14 +472,55 @@ class GatewayServer:
         self,
         session_id: Any,
         attached: dict[str, GatewaySessionState],
+        ws: web.WebSocketResponse,
     ) -> GatewaySessionState:
         """Strictly resolve only sessions attached to THIS WebSocket connection."""
         if not isinstance(session_id, str) or not session_id:
             raise ProtocolError(BAD_MESSAGE, "Missing session_id")
         sess = attached.get(session_id)
-        if sess is None or sess.closed:
+        if sess is None or sess.closed or sess.ws is not ws:
             raise ProtocolError(SESSION_EXPIRED, f"Session '{session_id}' is not attached to this connection or expired")
         return sess
+
+    async def _resume(
+        self, ws: web.WebSocketResponse, conn_id: str, sess: GatewaySessionState, last_seq: int,
+    ) -> bool:
+        """Replay a complete suffix once, before handing new events to the writer."""
+        async with sess.send_lock:
+            if sess.closed or sess.live or sess.audio_active:
+                return False
+            if sess.detached_at is not None and time.monotonic() - sess.detached_at >= self.resume_window_s:
+                return False
+            sess.prune_buffer(self.resume_window_s)
+            replay = [ev for _, ev in sess.event_buffer if ev["event_seq"] > last_seq]
+            if len(replay) != sess.event_seq - last_seq:
+                return False
+            old_ws = sess.ws
+            if sess.expiry_task is not None:
+                sess.expiry_task.cancel()
+                sess.expiry_task = None
+            sess.detached_at = None
+            sess.clear_out_queue()
+            sess.ws = ws
+            try:
+                welcome = build_welcome(
+                    conn_id, modes=self.registry.supported_modes(),
+                    temporal_frames=self.registry.max_temporal_frames(), heartbeat_ms=self.heartbeat_ms,
+                    resumed_session_id=sess.session_id, replayed_events=len(replay),
+                )
+                await ws.send_str(json.dumps(welcome, ensure_ascii=False))
+                for event in replay:
+                    await ws.send_str(json.dumps(event, ensure_ascii=False))
+            except (Exception, asyncio.CancelledError):
+                self._detach(sess)
+                raise
+        if (old_ws is not None and old_ws is not ws and not old_ws.closed
+                and not any(other.ws is old_ws for other in self.sessions.values())):
+            try:
+                await old_ws.close(code=4000, message=b"session resumed on another connection")
+            except (RuntimeError, OSError):
+                pass
+        return True
 
     async def _handle_hello(
         self,
@@ -495,52 +551,13 @@ class GatewayServer:
             last_seq = raw_last_seq
 
             sess = self.sessions.get(sid)
-            if sess is None or sess.closed or sess.live or (time.monotonic() - sess.last_activity > self.resume_window_s):
-                await self._send_raw(
-                    ws,
-                    {"type": "session.expired", "session_id": sid, "reason": "resume_window_expired"},
-                )
-                await self._send_raw(
-                    ws,
-                    build_welcome(
-                        conn_id,
-                        modes=self.registry.supported_modes(),
-                        temporal_frames=self.registry.max_temporal_frames(),
-                        heartbeat_ms=self.heartbeat_ms,
-                    ),
-                )
-                return True, None
-
-            if sess.owner_principal != principal:
+            if sess is not None and sess.owner_principal != principal:
                 raise ProtocolError(AUTH_FAILED, "Session resume denied for mismatched credentials")
-
-            # Atomically swap socket, emit welcome.resume, and flush missed events in order.
-            old_ws: web.WebSocketResponse | None = None
-            async with sess.send_lock:
-                old_ws = sess.ws
-                sess.ws = ws
-                sess.prune_buffer(self.resume_window_s)
-                to_replay = [ev for _, ev in sess.event_buffer if int(ev.get("event_seq", 0)) > last_seq]
-                await self._send_raw(
-                    ws,
-                    build_welcome(
-                        conn_id,
-                        modes=self.registry.supported_modes(),
-                        temporal_frames=self.registry.max_temporal_frames(),
-                        heartbeat_ms=self.heartbeat_ms,
-                        resumed_session_id=sid,
-                        replayed_events=len(to_replay),
-                    ),
-                )
-                for ev in to_replay:
-                    if not ws.closed:
-                        await ws.send_str(json.dumps(ev, ensure_ascii=False))
-            if old_ws is not None and old_ws is not ws and not old_ws.closed:
-                try:
-                    await old_ws.close(code=4000, message=b"session resumed on another connection")
-                except Exception:  # noqa: BLE001
-                    pass
-            return True, sess
+            if sess is not None and await self._resume(ws, conn_id, sess, last_seq):
+                return True, sess
+            await self._send_raw(
+                ws, {"type": "session.expired", "session_id": sid, "reason": "resume_window_expired"},
+            )
 
         await self._send_raw(
             ws,
@@ -993,6 +1010,9 @@ class GatewayServer:
         if sess.closed:
             return
         sess.closed = True
+        expiry, sess.expiry_task = sess.expiry_task, None
+        if expiry is not None and expiry is not asyncio.current_task():
+            expiry.cancel()
         if sess.active_turn_task is not None and not sess.active_turn_task.done():
             if sess.active_turn_id:
                 sess.cancel_reasons[sess.active_turn_id] = "session_closed"
@@ -1009,9 +1029,10 @@ class GatewayServer:
             sess.adapter_session = None
         if sess.live and sess.live.media:
             sess.live.media.clear()
-            sess.frames.clear()
-            sess.history.clear()
-            sess.pending_messages.clear()
+        sess.frames.clear()
+        sess.history.clear()
+        sess.pending_messages.clear()
+        sess.audio_active = False
         if notify:
             await sess.emit_event({"type": "session.closed"}, window_s=self.resume_window_s)
         writer = sess.writer_task
@@ -1025,6 +1046,9 @@ class GatewayServer:
                     await asyncio.wait_for(asyncio.shield(writer), timeout=1.0)
                 except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
                     writer.cancel()
+        sess.event_buffer.clear()
+        sess.clear_out_queue()
+        sess.ws = None
         self.sessions.pop(sess.session_id, None)
 
 

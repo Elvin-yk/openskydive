@@ -119,6 +119,15 @@ class GatewayClient:
         self._utterance = self._samples = 0
         self._has_signal = False
 
+    def _forget_session(self) -> None:
+        self.session_id = None
+        self.session_capabilities = {}
+        self.route = None
+        self.last_event_seq = self.frame_seq = self.goal_revision = 0
+        self._audio_started = self._has_signal = False
+        self._utterance = self._samples = 0
+        self.media_events = asyncio.Queue(maxsize=8)
+
     async def connect(self, *, resume_session_id: str | None = None, last_event_seq: int = 0) -> dict[str, Any]:
         if not self.gateway_url:
             raise GatewayConnectionError("gateway_url is empty")
@@ -174,6 +183,16 @@ class GatewayClient:
             if welcome is None:
                 raise GatewayConnectionError("Did not receive welcome from gateway")
 
+            if welcome["type"] == "welcome.resume":
+                if expired or not resume_session_id or welcome.get("session_id") != resume_session_id:
+                    raise GatewayConnectionError("Gateway resumed a different session")
+                if resume_session_id != self.session_id:
+                    self._forget_session()
+                self.session_id = resume_session_id
+                self.last_event_seq = int(last_event_seq)
+            else:
+                self._forget_session()
+                expired = expired or bool(resume_session_id)
             self.connection_id = welcome.get("connection_id")
             self.welcome_capabilities = dict(welcome.get("capabilities") or {})
             self.limits = dict(welcome.get("limits") or {})
@@ -204,9 +223,6 @@ class GatewayClient:
                     except ValueError:
                         continue
                     if isinstance(data, dict):
-                        seq = data.get("event_seq")
-                        if isinstance(seq, int) and seq > self.last_event_seq:
-                            self.last_event_seq = seq
                         if self._receive_media(data):
                             continue
                         await self._push_event(data)
@@ -283,13 +299,20 @@ class GatewayClient:
             await ws.send_str(json.dumps(payload, ensure_ascii=False))
 
     async def next_event(self, timeout: float | None = None) -> dict[str, Any] | None:
-        if timeout is None:
-            return await self._events.get()
-        return await asyncio.wait_for(self._events.get(), timeout=timeout)
+        # A reconnect replaces the reader queue. Unread entries must be replayed.
+        queue = self._events
+        event = await queue.get() if timeout is None else await asyncio.wait_for(queue.get(), timeout=timeout)
+        if queue is not self._events:
+            return None
+        if event and self.session_id and event.get("session_id") == self.session_id:
+            seq = event.get("event_seq")
+            if type(seq) is int and seq > self.last_event_seq:
+                self.last_event_seq = seq
+        return event
 
     async def iter_events(self) -> AsyncIterator[dict[str, Any]]:
         while True:
-            ev = await self._events.get()
+            ev = await self.next_event()
             if ev is None:
                 break
             yield ev
@@ -331,6 +354,8 @@ class GatewayClient:
             etype = ev.get("type")
             if etype == "session.created" and ev.get("request_id") == req_id:
                 self.session_id = str(ev["session_id"])
+                seq = ev.get("event_seq")
+                self.last_event_seq = seq if type(seq) is int and seq > 0 else 0
                 self.session_capabilities = dict(ev.get("capabilities") or {})
                 self.route = ev.get("route")
                 self.frame_seq = 0

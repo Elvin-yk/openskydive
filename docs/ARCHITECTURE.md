@@ -243,6 +243,17 @@ constraint is required. No partial text is sent as a new command.
 - Task `revision` invalidates responses after a correction. Observation `obs_seq` identifies the frame for a model request. Check these independently.
 - Gateway `turn_id` and `action_id` support cancellation and deduplication. They cannot establish whether an application changed.
 
+**Transport recovery.** [D118](DECISIONS.md#d118--2026-12-23--expire-incomplete-gateway-replays-and-detached-media)
+uses the last event returned to the consumer for explicit reconnects.
+Unconsumed socket reads stay eligible for ordered replay. A missing event,
+future cursor, interrupted audio stream or expired session requires a new
+task. The detached session's timer runs from disconnect, even if the
+inference adapter continues to emit events. Switching the socket retires
+its pending sends for that session. A different session on the same
+connection may continue. [Loopback tests](../tests/test_gateway_recovery.py)
+exercise recovery with local fixtures. Continuous media never resumes.
+The controller cannot infer execution from a replayed event.
+
 ## 3. Continuous sessions
 
 [ContinuousTurns](../openskydive/client/continuous.py) owns the frame pump. The [agent](../openskydive/agent.py) owns task scope, approvals, corrections and dispatch for both architectures. A typed request or final transcript can withdraw an action and ask for a marker in one utterance. [Task scope](../openskydive/client/scope.py) retains the original request for display and safety checks while directing the planner to the explicit read-only replacement. A listening session may outlive several goals. No session is opened by merely saving settings. A connection test negotiates capabilities with an empty session and sends no pixels or PCM.
