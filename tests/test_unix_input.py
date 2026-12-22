@@ -51,6 +51,29 @@ def test_drag_preserves_dragged_events_between_down_and_up(rt):
     rt._run.assert_called_once_with(["cliclick", "m:0,10", "dd:.", "dm:20,10", "dm:30,40", "du:."])
 
 
+def test_mac_failed_gesture_retains_its_button_until_release_succeeds(rt):
+    rt._run.side_effect = [subprocess.TimeoutExpired("cliclick", 1), OSError(), None]
+    action = Action("drag", x=0, y=0, to_x=20, to_y=20)
+    assert not rt._execute_mac(action, 0).ok
+    assert rt._unix_holds() == [("cliclick", "left")]
+    assert rt._release_unix().ok
+    assert not rt._unix_holds()
+    assert [c.args[0] for c in rt._run.call_args_list[1:]] == [["cliclick", "du:."]] * 2
+
+
+def test_failed_x11_release_does_not_prevent_another_key_from_lifting(rt):
+    assert rt._execute_linux(Action("key_down", keys="ctrl+shift+a"), 0).ok
+    rt._run.reset_mock()
+    rt._run.side_effect = [None, OSError("rejected"), None, None]
+    with pytest.raises(OSError):
+        rt._release_unix()
+    assert rt._unix_holds() == [("key", "shift")]
+    rt._release_unix()
+    assert [c.args[0][1:] for c in rt._run.call_args_list] == [
+        ["keyup", "a"], ["keyup", "shift"], ["keyup", "ctrl"], ["keyup", "shift"],
+    ]
+
+
 @pytest.mark.parametrize("platform", ["mac", "linux"])
 @pytest.mark.parametrize("error", [subprocess.CalledProcessError(1, ["tool", "not-for-model"]),
                                    subprocess.TimeoutExpired(["tool", "not-for-model"], 1)])

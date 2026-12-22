@@ -1648,6 +1648,14 @@ and the matching dataset together.
 - Serialize input and cleanup without holding the lock during feedback capture. Keep failed releases pending until acknowledged or the isolated browser closes. Validate the effective shortcut with any already held modifiers so a second action cannot bypass the in-page keyboard allowlist. No DOM data goes to a planner. No action schema, origin permission or route changes.
 - Exercise revoked input, same-origin navigation, outside origins, cancellation and failed releases with a fake page. Rerun the isolated form suite. Revert the browser adapter and withhold compound browser actions if the boundary cannot be enforced.
 
+## D138 — 2026-12-23 — Scope macOS and X11 holds to the originating runtime
+
+**Accepted.** macOS release previously issued a generic mouse up and lifted four modifiers, and X11 release lifted three buttons and all common modifiers. Neither backend knew which inputs this runtime owed. In-flight helper sequences could also continue after the user withdrew a proposal.
+
+- Apply [D136](#d136--2026-12-23--release-owned-input-at-handoff-and-task-boundaries) to successfully pressed macOS mouse buttons and X11 keys and buttons. Keep cleanup inside the original permission and display checks. Retain unmatched releases on permission failure. A generic release without owned holds must run no input helper. macOS key holds remain unsupported. Wayland stays read-only.
+- Check the task lifetime between helper invocations and inside controlled waits. Treat an already running subprocess as indivisible. Keep timed holds interruptible and keystroke-mode text independently stoppable. No new helper, permission, route, data or protocol.
+- Exercise stop, task cleanup, revocation, display changes and partial release failures without host input. Revert the helper path and keep the affected platforms read-only if a release cannot be attributed.
+
 ## Decision template
 
 ```text

@@ -40,6 +40,100 @@ def host(monkeypatch):
     return process
 
 
+@pytest.mark.parametrize("mac", [True, False])
+def test_release_sends_no_generic_key_or_button_events(host, monkeypatch, mac):
+    import asyncio
+
+    monkeypatch.setattr(real, "IS_MAC", mac)
+    monkeypatch.setenv("DISPLAY", ":98")
+    rt = real.RealRuntime()
+    rt._overlay_apply = Mock()
+
+    async def scenario():
+        await rt.release_inputs()
+        assert (await rt.execute(Action("release"))).ok
+        assert (await rt.execute(Action("mouse_up", button="left"))).ok
+        if not mac:
+            assert (await rt.execute(Action("key_up", keys="shift"))).ok
+        assert not host.mock_calls
+        assert (await rt.execute(Action("mouse_down", button="left"))).ok
+        await rt.release_inputs()
+        await rt.release_inputs()
+        calls = [c.args[0] for c in host.run.call_args_list]
+        assert calls == ([["cliclick", "dd:."], ["cliclick", "du:."]] if mac else
+                         [["xdotool", "mousedown", "1"], ["xdotool", "mouseup", "1"]])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mac", [True, False])
+def test_stop_after_first_character_interrupts_helper_sequence(host, monkeypatch, mac):
+    import asyncio
+
+    monkeypatch.setattr(real, "IS_MAC", mac)
+    monkeypatch.setenv("DISPLAY", ":99")
+    rt = real.RealRuntime()
+    action = Action("type", text="abc", mode="keystrokes", interval_ms=5000)
+    result = asyncio.run(asyncio.wait_for(rt.execute(action, dispatch_guard=lambda: not host.run.called), 2))
+    assert result.cancelled and not result.ok
+    host.run.assert_called_once()
+    assert "abc" not in str(host.run.call_args.args[0])
+
+
+def test_x11_owned_holds_cannot_transfer_to_another_display(host, monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("DISPLAY", ":98")
+    rt = real.RealRuntime()
+
+    async def scenario():
+        assert (await rt.execute(Action("key_down", keys="ctrl+shift"))).ok
+        assert (await rt.execute(Action("mouse_down", button="right"))).ok
+        before = host.run.call_count
+        monkeypatch.setenv("DISPLAY", ":99")
+        with pytest.raises(RuntimeError, match="original X11"):
+            await rt.release_inputs()
+        assert host.run.call_count == before
+        monkeypatch.setenv("DISPLAY", ":98")
+        await rt.release_inputs()
+        await rt.release_inputs()
+        assert [c.args[0] for c in host.run.call_args_list[before:]] == [
+            ["xdotool", "mouseup", "3"], ["xdotool", "keyup", "shift"], ["xdotool", "keyup", "ctrl"],
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_interrupt_x11_drag_releases_before_any_more_movement(host, monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("DISPLAY", ":98")
+    rt = real.RealRuntime()
+    action = Action("drag", x=10, y=10, to_x=23, to_y=45)
+    result = asyncio.run(rt.execute(action, dispatch_guard=lambda: host.run.call_count < 2))
+    assert result.cancelled
+    assert [c.args[0][1] for c in host.run.call_args_list] == ["mousemove", "mousedown", "mouseup"]
+
+
+def test_interrupt_x11_hold_lifts_only_newly_pressed_keys(host, monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("DISPLAY", ":98")
+    rt = real.RealRuntime()
+
+    async def scenario():
+        assert (await rt.execute(Action("key_down", keys="ctrl"))).ok
+        action = Action("key", keys="ctrl+a", hold_ms=5000)
+        result = await asyncio.wait_for(rt.execute(action, dispatch_guard=lambda: host.run.call_count < 2), 2)
+        assert result.cancelled
+        assert [c.args[0][1:] for c in host.run.call_args_list] == [
+            ["keydown", "ctrl"], ["keydown", "a"], ["keyup", "a"],
+        ]
+        await rt.release_inputs()
+        assert host.run.call_args.args[0] == ["xdotool", "keyup", "ctrl"]
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("xdg,x,wayland,kind", [
     ("x11", ":123", "", "x11"), ("", ":123", "", "x11"),
     ("x11", ":123", "wayland-8", "wayland"), ("wayland", ":123", "", "wayland"),

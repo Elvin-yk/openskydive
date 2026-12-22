@@ -568,6 +568,10 @@ accessibility and post-event checks to pass. On Linux the runtime pins
 the local session type and display binding. A changed session invalidates
 subsequent helpers. A helper already running may complete. Reject input
 when permission is absent or unknown. Do not redirect it to XWayland.
+The controller checks task validity between helpers and during timed
+holds. Cleanup targets only the tracked button or key and repeats the
+display and permission checks before releasing it
+([D138](DECISIONS.md#d138--2026-12-23--scope-macos-and-x11-holds-to-the-originating-runtime)).
 
 ## 6. Target state machine and success criteria
 
