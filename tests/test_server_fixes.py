@@ -46,6 +46,25 @@ def test_voice_review_keeps_request_id_and_edited_text_across_transports(tmp_pat
                 data = await event("confirm_request")
                 assert data["category"] == "voice_text" and data["voice_text"] == "river side"
                 rid = data["request_id"]
+                if transport == "http":
+                    response = await client.post("/api/session/message", json={"text": "好"})
+                    assert response.status == 409 and (await response.json())["code"] == "confirmation_required"
+                else:
+                    await socket.send_json({"type": "message", "text": "好"})
+                    while (message := await socket.receive_json(timeout=3))["type"] != "error":
+                        assert message.get("event", {}).get("type") != "confirm_result"
+                    assert message["code"] == "confirmation_required"
+                for invalid in ({"confirmed": False}, [False], "true", 1, 0, None):
+                    payload = {"approved": invalid, "request_id": rid, "voice_text": "Unapproved"}
+                    if transport == "http":
+                        result = await client.post("/api/session/confirm", json=payload)
+                        assert not (await result.json())["ok"]
+                    else:
+                        await socket.send_json({"type": "confirm", **payload})
+                        while (message := await socket.receive_json(timeout=3))["type"] != "error":
+                            assert message.get("event", {}).get("type") != "confirm_result"
+                        assert message["code"] == "confirmation_invalid"
+                    assert not observed
                 for patch in ({"request_id": "other"}, {"voice_text": None}, {"voice_text": []},
                               {"voice_text": "bad\nline"}, {"alternative": "point"}):
                     payload = {"approved": True, "request_id": rid, "voice_text": "Wrong", **patch}

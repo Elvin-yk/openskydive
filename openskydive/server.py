@@ -687,6 +687,9 @@ def create_app(
             return web.json_response({"error": "Message is empty"}, status=400)
         ok = await engine.send_message(text)
         if not ok:
+            if engine.state == "waiting_confirmation":
+                return web.json_response({"error": "Use the current confirmation prompt.",
+                                          "code": "confirmation_required"}, status=409)
             return web.json_response({"error": "No active task"}, status=409)
         return web.json_response({"ok": True})
 
@@ -915,19 +918,24 @@ def create_app(
             return web.json_response({"ok": False, "error": "Transcription expired. Record the command again."}, status=409)
         return web.json_response(result, status=200 if result.get("ok") else (result.get("status") or 502))
 
+    def answer_confirmation(body: dict[str, Any], *, hud: bool = False) -> bool:
+        # Configuration coercion is unsafe for consent. Preserve legacy denial only.
+        approved = body.get("approved")
+        if isinstance(approved, str) and approved.strip().lower() == "false":
+            approved = False
+        if type(approved) is not bool:
+            return False
+        return engine.resolve_confirmation(
+            approved, body.get("request_id"), hud_click=hud and body.get("hud_click") is True,
+            alternative=body.get("alternative", ""), voice_text=body.get("voice_text"),
+        )
+
     async def api_confirm(request: web.Request) -> web.Response:
         body, err = await _read_json_object(request)
         if err is not None:
             return err
         assert body is not None
-        request_id = body.get("request_id")
-        ok = engine.resolve_confirmation(
-            _parse_bool(body.get("approved"), False),
-            str(request_id) if request_id is not None else None,
-            alternative=body.get("alternative", ""),
-            voice_text=body.get("voice_text"),
-        )
-        return web.json_response({"ok": ok})
+        return web.json_response({"ok": answer_confirmation(body)})
 
     async def api_clear_annotations(request: web.Request) -> web.Response:
         runtime.clear_annotations()
@@ -1227,7 +1235,10 @@ def create_app(
                 client.enqueue({"type": "error", "message": "The question changed. Repeat the answer."})
                 return
             ok = await engine.send_message(text, source="voice" if voice_reply else "text")
-            if not ok:
+            if not ok and engine.state == "waiting_confirmation":
+                client.enqueue({"type": "error", "message": "Use the current confirmation prompt.",
+                                "code": "confirmation_required"})
+            elif not ok:
                 client.enqueue({"type": "error", "message": "No active task to guide.", "code": "no_task"})
             return
         if mtype == "stop":
@@ -1239,16 +1250,9 @@ def create_app(
                 client.enqueue({"type": "error", "message": "No paused task to resume."})
             return
         if mtype == "confirm":
-            request_id = msg.get("request_id")
-            ok = engine.resolve_confirmation(
-                _parse_bool(msg.get("approved"), False),
-                str(request_id) if request_id is not None else None,
-                hud_click=msg.get("hud_click") is True,
-                alternative=msg.get("alternative", ""),
-                voice_text=msg.get("voice_text"),
-            )
-            if not ok:
-                client.enqueue({"type": "error", "message": "No pending confirmation."})
+            if not answer_confirmation(msg, hud=True):
+                client.enqueue({"type": "error", "message": "Invalid or expired confirmation.",
+                                "code": "confirmation_invalid"})
             return
         if mtype == "clear_annotations":
             runtime.clear_annotations()

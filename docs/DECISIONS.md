@@ -985,6 +985,7 @@ same document, revision and range. Invalidate the preparation on takeover
 or correction. Never approve this operation from a generic reply or the
 CLI's automatic confirmation switch. Other typed edits retain their policy.
 
+[D145](#d145--2026-12-23--bind-positive-confirmation-to-a-visible-live-request) extends the ID rule below to all live prompts.
 For sensitive real desktop confirmations, including destructive, external,
 financial and system actions, require the current request ID for approval.
 The HUD and web client already send it. Capture the current ID before any
@@ -1701,6 +1702,14 @@ and the matching dataset together.
 - Provide an offline benchmark for one explicitly authorized finished recording. Bind independent labels to that session, its end time and the complete evidence index. Require a distinct label slot for each attempted input, including cancellation. Keep unknowns, corrections, local readback disagreements and current-revision false completions visible. A human or isolated verifier must supply the labels. The tool cannot prove the independence of supplied labels.
 - Read only the named local metadata, index and optional checks. Check referenced frame files for existence without opening their contents. Write no files, contact no service and print no commands, media, personal paths or session IDs. The blank local review form contains a linkable fingerprint. Keep it private. No automatic discovery, training eligibility, upload or change to product recording.
 - Exercise distinct recordings, same-step corrections, partial input, absent frames, revoked or unfinished records and malformed reviews. Omit the offline command to roll back. The original recording schema and task acceptance rules stay intact.
+
+## D145 — 2026-12-23 — Bind positive confirmation to a visible live request
+
+**Accepted.** Extends [D090](#d090--2026-12-22--bind-spoken-document-replacement-to-explicit-approval). At `cf37e40` a nonempty JSON object with a false member evaluated to approval in both control transports. A browser task could accept a generic reply. A category supplied by a second reviewer could change whether a desktop request needed an ID. The headless watcher also supplied an ID automatically for sensitive actions.
+
+- Require an explicit JSON boolean for approval and an exact current request ID for every positive answer on an isolated browser or real desktop. Do not synthesize consent from short replies. Preserve rejection and stop. Keep the legacy string `"false"` for rejection only. A malformed response must leave the original decision pending.
+- Allow headless `--yes` on a live target only for an ordinary strict-policy prompt backed by one local strict verdict. Deny protected operations and unreviewed speech unattended. Preserve ordinary virtual demonstrations. Retain the local decision category and explanation when an optional reviewer agrees on the decision. It may still escalate to block.
+- This costs hands-free coverage when a user decision is required. Current clients already send booleans and request IDs. No action, endpoint or storage changes. Test stale, missing, reordered, malformed, edited and refused answers and late navigation. To roll back safely, keep non-virtual confirmation manual with the current UI and disable unattended approval.
 
 ## Decision template
 

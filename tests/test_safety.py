@@ -120,6 +120,11 @@ def test_two_tier_escalation_and_fail_safe():
     # Tier 2 can never relax a tier-1 confirmation.
     assert verdict.decision == "confirm"
 
+    same = FakeMonitor(json.dumps({"decision": "confirm", "category": "strict", "reason": "Ordinary action."}))
+    verdict, trace = asyncio.run(TwoTierSafety(policy, monitor_provider=same, mode="auto").assess(action))
+    assert verdict == policy.assess(action)
+    assert verdict.category == "external" and trace[1]["category"] == "strict"
+
     failing = FakeMonitor(RuntimeError("timeout"))
     verdict, trace = asyncio.run(TwoTierSafety(policy, monitor_provider=failing, mode="auto").assess(action))
     assert verdict.decision == "confirm"

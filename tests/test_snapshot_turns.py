@@ -2152,11 +2152,13 @@ def test_notepad_requires_a_fresh_pinned_range_and_a_single_write(transport, cas
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("reply", ["好", "cancel"])
-def test_delayed_reply_cannot_resolve_a_different_confirmation(reply):
+@pytest.mark.parametrize("mode,reply", [
+    ("virtual", "好"), ("virtual", "cancel"), ("real", "cancel"), ("browser", "cancel"),
+])
+def test_delayed_reply_cannot_resolve_a_different_confirmation(mode, reply):
     async def scenario():
         async with desktop("direct", Script()) as (engine, runtime):
-            runtime.mode = "real"
+            runtime.mode = mode
             engine.session = SessionInfo("s", "test", 0)
             engine._runner = asyncio.current_task()
             engine.state = "waiting_confirmation"
@@ -2802,20 +2804,28 @@ def test_spoken_field_checks_the_real_destination_independently_of_the_label(tra
     asyncio.run(scenario())
 
 
-def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", ["virtual", "real", "browser"])
+def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkeypatch, tmp_path, mode):
     from openskydive import cli
     from openskydive.safety import Verdict
 
     async def request_confirmations(self, task):
         assert self.runtime.mode == "virtual"
+        self.runtime.mode = mode
+        self.settings.takeover_guard = False
         session = SessionInfo("test", task, 0)
         action = Action("key", keys="ctrl+a")
-        categories = ("voice_text", "voice_replace", "voice_field", "voice_selection",
-                      "protected_document", "unverified_target")
+        categories = ("voice_text", "voice_replace", "voice_field", "voice_selection", "native_speech",
+                      "protected_document", "unverified_target", "system", "external", "strict")
         for step, category in enumerate(categories, 1):
             verdict = Verdict("confirm", category, "Check this action.")
-            answer = await self._ask_confirmation(session, step, action, verdict, ParsedPlan(action), [])
-            assert answer is (category == "unverified_target")
+            trace = [{"tier": 1, "decision": "confirm", "category": category}]
+            answer = await self._ask_confirmation(session, step, action, verdict, ParsedPlan(action), trace)
+            assert answer is (category == "strict" or (
+                mode == "virtual" and category in {"unverified_target", "system", "external"}))
+        if mode != "virtual":
+            trace.append({"tier": 2, "decision": "confirm", "category": "financial"})
+            assert not await self._ask_confirmation(session, 11, action, verdict, ParsedPlan(action), trace)
         return {"status": "done"}
 
     monkeypatch.setattr(cli, "load_settings", Settings)
@@ -2825,14 +2835,16 @@ def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkey
     assert asyncio.run(asyncio.wait_for(cli._run_headless(args), timeout=5)) == 0
 
 
+@pytest.mark.parametrize("mode", ["real", "browser"])
 @pytest.mark.parametrize("category", [
     "destructive", "financial", "system", "external", "sensitive_app", "protected_document", "native_speech",
-    "voice_replace", "voice_field", "voice_selection",
+    "voice_replace", "voice_field", "voice_selection", "visual_disagreement", "unverified_target",
+    "replaced_target", "strict", "other",
 ])
-def test_sensitive_desktop_confirmation_needs_the_visible_request_id(category):
+def test_sensitive_desktop_confirmation_needs_the_visible_request_id(category, mode):
     async def scenario():
         async with desktop("direct", Script()) as (engine, runtime):
-            runtime.mode = "real"
+            runtime.mode = mode
             engine.session = SessionInfo("s", "test", 0)
             engine._runner = asyncio.current_task()
             engine.state = "waiting_confirmation"
@@ -2846,6 +2858,7 @@ def test_sensitive_desktop_confirmation_needs_the_visible_request_id(category):
                 assert not engine.session.corrections
                 assert not engine.resolve_confirmation(True)
                 assert not engine.resolve_confirmation(True, "old")
+                assert not engine.resolve_confirmation("false", "current")
                 assert engine.resolve_confirmation(True, "current")
                 assert not engine.resolve_confirmation(True, "current")
             finally:

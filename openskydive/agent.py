@@ -65,7 +65,7 @@ from .providers.codex_server import CodexAppServer
 from .providers.factory import create_provider
 from .providers.flash import FlashTurn, choose_view, elapsed
 from .routing import resolve_connection
-from .safety import CATEGORY_PATTERNS, GUIDE_BLOCKED_INPUTS, POINTER_ACTIONS, SafetyPolicy, Verdict, held_input_conflict
+from .safety import GUIDE_BLOCKED_INPUTS, POINTER_ACTIONS, SafetyPolicy, Verdict, held_input_conflict
 from .store import Store
 from .streaming import ScreenDiffDetector
 from .ui_elements import AmbiguousTarget, ControlSnapshot, TargetConflict, WindowId, taskbar_target
@@ -79,9 +79,9 @@ ACTION_SPEED_PRESETS = {"deliberate": 600, "balanced": 1800, "fast": 5000}
 _MEMORY_RE = re.compile(r"^(?:remember(?:\s+that)?|请?记住|记一下)\s*[:：,，]?\s*(.+)$", re.I)
 # Legacy HUD command for a clip already sent on the same connection.
 _LEGACY_AUDIO_TASK = "Listen to the spoken instruction in the audio clip and act on the screenshot."
-_BOUND_APPROVAL = frozenset(CATEGORY_PATTERNS) | {
-    "sensitive_app", "native_speech", "protected_document", "voice_replace", "voice_field", "voice_enter",
-    "notepad_edit", "voice_selection",
+_MANUAL_REVIEW = {
+    "native_speech", "protected_document", "voice_replace", "voice_field", "voice_enter",
+    "notepad_edit", "voice_selection", "voice_text",
 }
 
 
@@ -963,16 +963,30 @@ class AgentEngine:
 
     def _requires_bound_approval(self) -> bool:
         payload = self._pending_confirm_payload
-        return (bool(payload and payload.get("category") == "voice_text")
-                or (self.runtime.mode == "real" and (not payload or payload.get("category") in _BOUND_APPROVAL)))
+        return self.runtime.mode != "virtual" or bool(payload and payload.get("category") in _MANUAL_REVIEW)
+
+    def can_auto_confirm(self, request_id: str) -> bool:
+        """Keep unattended approval limited to ordinary prompts on the current request."""
+        payload = self._pending_confirm_payload
+        if not payload or not request_id or request_id != self._confirm_id or request_id != payload.get("request_id"):
+            return False
+        if self.runtime.mode == "virtual":
+            return not self._requires_bound_approval()
+        tiers = payload.get("tiers") or []
+        return (payload.get("category") == "strict" and len(tiers) == 1
+                and tiers[0].get("tier") == 1 and tiers[0].get("decision") == "confirm"
+                and tiers[0].get("category") == "strict")
 
     def resolve_confirmation(self, approved: bool, request_id: str | None = None, *, hud_click: bool = False,
                              alternative: str = "", voice_text: str | None = None) -> bool:
-        if self._confirm_future is None or self._confirm_future.done():
+        if type(approved) is not bool or self._confirm_future is None or self._confirm_future.done():
             return False
-        if request_id is not None and request_id != self._confirm_id:
+        if request_id is not None and (not isinstance(request_id, str) or request_id != self._confirm_id):
             return False
-        if approved and self._requires_bound_approval() and (not request_id or not self._pending_confirm_payload):
+        if approved and self._requires_bound_approval() and (
+            not request_id or not self._pending_confirm_payload
+            or self._pending_confirm_payload.get("request_id") != request_id
+        ):
             return False
         review = (self._pending_confirm_payload or {}).get("category") == "voice_text"
         if voice_text is not None and (not review or not approved):

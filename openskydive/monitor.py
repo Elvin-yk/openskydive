@@ -85,10 +85,10 @@ class TwoTierSafety:
                     "latency_ms": round((time.perf_counter() - t2_started) * 1000, 2),
                 }
                 trace.append(entry)
+                # The monitor may block a request. Agreement must not replace the
+                # local explanation or downgrade its category to an ordinary prompt.
                 if _RANK[tier2.decision] > _RANK[tier1.decision]:
                     final = tier2
-                elif tier2.decision == tier1.decision and tier2.reason:
-                    final = Verdict(tier1.decision, tier2.category or tier1.category, tier2.reason)
             except Exception as exc:  # noqa: BLE001 - fail safe: keep tier-1 verdict
                 trace.append(
                     {

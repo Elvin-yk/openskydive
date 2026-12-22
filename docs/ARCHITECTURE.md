@@ -203,10 +203,16 @@ For open-ended tasks on a real desktop with UI settling and loop protection enab
 
 ### Invalidation and identity
 
-[D090](DECISIONS.md#d090--2026-12-22--bind-spoken-document-replacement-to-explicit-approval)
-requires the active confirmation ID to approve sensitive real desktop
-requests. A reply is bound to the prompt visible before asynchronous
-handling begins. For a transcribed full-document Notepad replacement,
+Approval on a live desktop or isolated browser requires the current
+visible request ID and an explicit boolean. Generic speech and text
+replies cannot stand in for that decision. A monitor can escalate a
+local review to a block. Agreement preserves the local category and
+explanation. Headless automatic approval on live targets is limited
+to a single ordinary strict-policy check
+([D145](DECISIONS.md#d145--2026-12-23--bind-positive-confirmation-to-a-visible-live-request)).
+
+A reply is bound to the prompt visible before asynchronous handling
+begins. For a [transcribed full-document Notepad replacement](DECISIONS.md#d090--2026-12-22--bind-spoken-document-replacement-to-explicit-approval),
 show the literal and ask before Ctrl+A. Retain the document identity
 locally and check it again before selection and writing. A correction or
 takeover invalidates the prepared range. See [safety limits](SAFETY.md).
