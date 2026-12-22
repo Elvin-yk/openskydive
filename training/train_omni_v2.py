@@ -2098,14 +2098,19 @@ class ModelBundle:
         }
         if family == "tlive_omni":
             # Matches the reference TLive-Omni processor path (image path key
-            # plus these TLive processor kwargs).
-            template_kwargs.update(
-                {
-                    "enable_thinking": False,
-                    "use_audio_in_video": False,
-                    "videos_kwargs": {},
-                }
-            )
+            # plus these TLive processor kwargs). Forward the configured
+            # image_processor.size explicitly because TLiveOmniProcessorKwargs
+            # otherwise resets longest_edge to 16,777,216 on every call.
+            tlive_kwargs: dict[str, Any] = {
+                "enable_thinking": False,
+                "use_audio_in_video": False,
+                "videos_kwargs": {},
+            }
+            img_proc = getattr(self.processor, "image_processor", None)
+            img_size = getattr(img_proc, "size", None)
+            if isinstance(img_size, Mapping) and img_size.get("longest_edge"):
+                tlive_kwargs["images_kwargs"] = {"size": dict(img_size)}
+            template_kwargs.update(tlive_kwargs)
         try:
             enc_raw = self.processor.apply_chat_template(messages, **template_kwargs)
         except Exception as exc:
