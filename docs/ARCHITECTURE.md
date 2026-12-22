@@ -416,6 +416,10 @@ With control assistance, the [Windows text verifier](../openskydive/backends/win
 | macOS | Capture and external input tools | Verify AX permission, controls, state, focus, and takeover. Provide guidance when permission is missing. |
 | Linux | X11 tool path and some capture tools | Test X11 and Wayland independently. Handle AT-SPI, portal permissions, and session revocation separately. Capture permission does not grant input permission. |
 
+Report the macOS runner architecture alongside CI results. [D112](DECISIONS.md#d112--2026-12-22--keep-macos-checks-available-during-arm64-capacity-limits)
+separates branch validation on Intel from staged checks on Arm64. Neither
+one establishes permission to inspect or operate a user's desktop.
+
 ## 6. Target state machine and success criteria
 
 This is an M3 acceptance target. The current runtime has no general cross-application outcome verifier.

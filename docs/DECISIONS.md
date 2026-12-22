@@ -1443,6 +1443,13 @@ and the matching dataset together.
 - A single click means the left button exactly once, including when both optional fields are omitted. Reject conflicting counts or buttons for a single click, a state request, a reviewed field or a named taskbar activation before confirmation. Ordinary secondary or repeated clicks keep their coordinates and cannot become a native action. Show the button and count in action descriptions. The virtual desktop must not turn a secondary click into a left click.
 - No wire, permission, logging or settings change. Multi-click and context-menu commands remain representable for other tasks. These checks can reject an otherwise useful proposal. Test equivalent encodings on both A transports, with and without accessibility. To roll back, keep single-click tasks in Guide mode and disable native activation on the previous client.
 
+## D112 — 2026-12-22 — Keep macOS checks available during Arm64 capacity limits
+
+**Accepted.** Several independent CI runs completed Linux and Windows but lost macOS jobs before a runner was assigned. [One affected run](https://github.com/wr-web/openskydive/actions/runs/51082708126) lost four jobs. GitHub's check annotations identify hosted Arm64 capacity, not test execution. Retrying an unchanged five-job matrix has not resolved this.
+
+- Use GitHub's [standard macOS 26 Intel runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) for ordinary branch and pull-request checks. Keep all five Python versions, the same suite, required status, read-only permissions and failure behavior. Keep the existing macOS Arm64 matrix for the reusable release check, including a manual rehearsal. No additional trigger or publishing permission.
+- Intel tests cannot establish Apple Silicon behavior. Keep the architecture visible in job names and reports. Dropping jobs or treating cancellations as success would hide missing coverage. Revert the runner selection once Arm64 capacity stabilizes or the Intel image is retired. No user configuration changes.
+
 ## Decision template
 
 ```text

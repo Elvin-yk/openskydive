@@ -90,6 +90,20 @@ def workflow(name):
     return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
+def test_runner_selection_preserves_python_coverage_and_arm_release_checks():
+    ci = workflow("ci")
+    assert ci["on"]["workflow_call"]["inputs"]["stage-release"] == {"type": "boolean", "default": "false"}
+    job = ci["jobs"]["test"]
+    assert job["runs-on"] == "${{ matrix.os }}"
+    assert job["strategy"]["matrix"] == {
+        "os": ["ubuntu-latest", "windows-latest",
+               "${{ inputs.stage-release && 'macos-latest' || 'macos-26-intel' }}"],
+        "python": ["3.10", "3.11", "3.12", "3.13", "3.14"],
+    }
+    assert "continue-on-error" not in job
+    assert all("continue-on-error" not in step for step in job["steps"])
+
+
 def test_only_the_tag_job_can_publish():
     ci, release_workflow = workflow("ci"), workflow("release")
     for document in (ci, release_workflow):

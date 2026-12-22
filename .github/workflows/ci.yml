@@ -36,7 +36,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # D112. Keep the release matrix on Arm64. Ordinary CI uses the
+        # standard Intel pool while hosted Arm64 jobs fail before assignment.
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - ${{ inputs.stage-release && 'macos-latest' || 'macos-26-intel' }}
         python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
