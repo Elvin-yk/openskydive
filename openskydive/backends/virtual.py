@@ -891,6 +891,11 @@ class VirtualRuntime(Runtime):
         async with self._lock:
             return self.desktop.render()
 
+    async def release_inputs(self) -> None:
+        async with self._lock:
+            self._held_keys.clear()
+            self._held_mouse.clear()
+
     async def execute(self, action: Action, *, cursor_speed: int = 1800, annotate_ttl_ms: int = 4000) -> ActionResult:
         async with self._lock:
             d = self.desktop

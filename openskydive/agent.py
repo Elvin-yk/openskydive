@@ -609,6 +609,34 @@ class AgentEngine:
         # L0 can be interrupted before there is a model observation.
         return self._cancel.is_set() or bool(session.corrections)
 
+    async def _release_owned_inputs(self) -> bool:
+        session = self.session
+        release = getattr(self.runtime, "release_inputs", None)
+        if release is None:
+            return True
+        try:
+            await release()
+        except Exception:
+            if session is self.session and self.stop_reason != "input_release_failed":
+                self.stop_reason = "input_release_failed"
+                self._cancel.set()
+                self._interrupt_turn()
+                await self._emit("error", {
+                    "code": "input_release_failed",
+                    "message": "Could not release all held input. Check the keyboard and mouse before continuing.",
+                })
+            return False
+        return session is self.session
+
+    async def _finish_task(self, session: SessionInfo, payload: dict[str, Any]) -> str:
+        revision = session.revision
+        if not await self._release_owned_inputs():
+            return "error"
+        if self._cancel.is_set() or session.revision != revision:
+            return "stopped"
+        await self._emit("done", payload)
+        return "done"
+
     async def _stop_gateway_turn(self) -> None:
         # The stop callback and the event consumer can wake concurrently.
         # Claim the turn before yielding so only one cancellation goes out.
@@ -628,21 +656,28 @@ class AgentEngine:
             if link and not keep_listening:
                 await self.close_media()
             return False
-        self.stop_reason = reason
+        runner = self._runner
+        assert runner is not None
+        if self.stop_reason != "input_release_failed":
+            self.stop_reason = reason
         self._cancel.set()
         self._interrupt_turn()
+        await self._release_owned_inputs()
+        if runner is not self._runner:
+            return True
         await self._stop_gateway_turn()
+        if runner is not self._runner:
+            return True
         await self._emit("stop_requested", {"reason": reason})
-        assert self._runner is not None
-        if asyncio.current_task() is self._runner:
+        if asyncio.current_task() is runner:
             # stop() called from inside an engine event listener: the runner will
             # notice the cancel flag at its next check; awaiting itself would deadlock.
             return True
         try:
-            await self._runner
+            await runner
         except Exception:  # noqa: BLE001
             logger.exception("runner crashed while stopping")
-        if not keep_listening:
+        if not keep_listening and runner is self._runner:
             await self.close_media()
         return True
 
@@ -750,6 +785,8 @@ class AgentEngine:
         self.session.corrections.append(self.session.latest_guidance)
         self.session.correction_step = self.session.step
         self._interrupt_turn()
+        if not await self._release_owned_inputs():
+            return False
         await self._emit("user_message", {"text": text, "source": source})
         if self.settings.memory_enabled and not naming:
             m = _MEMORY_RE.match(text)
@@ -1137,12 +1174,11 @@ class AgentEngine:
         await self._emit("entry_verification", {"step": session.step, "status": "matched", "operation": request.operation})
         if not self._can_edit_notepad(session):
             return "stopped"
-        await self._emit("done", {
+        return await self._finish_task(session, {
             "step": session.step, "session_id": session.id, "reason": "notepad_edited",
             "text": "已删除指定文字并核对正文。" if request.operation == "remove" else "已重复一次并核对正文。",
             "text_verification": "matched",
         })
-        return "done"
 
     async def _try_l0_local_commands(
         self,
@@ -1246,6 +1282,9 @@ class AgentEngine:
     # ------------------------------------------------------------- session loop
     async def _run_session(self, session: SessionInfo) -> None:
         try:
+            if not await self._release_owned_inputs():
+                session.status = "error"
+                return
             await self._emit(
                 "state",
                 {
@@ -1307,6 +1346,8 @@ class AgentEngine:
             self.discard_pending_audio()
             self._turn = None
             self._last_click = None
+            if not await self._release_owned_inputs() or self.stop_reason == "input_release_failed":
+                session.status = "error"
             if isinstance(self._gateway_turns, ContinuousTurns):
                 link = self._gateway_turns
                 try:
@@ -2801,13 +2842,12 @@ class AgentEngine:
                 "message": "Could not verify the requested state. Check the application before retrying.",
             })
             return "stopped"
-        await self._emit("done", {
+        return await self._finish_task(session, {
             "step": session.step, "session_id": session.id,
             "reason": "control_checked" if sent else "control_already_set",
             "text": ("Verified the requested control state." if sent else
                      "The control was already in the requested state. No input sent."),
         })
-        return "done"
 
     async def _clarification(self, session: SessionInfo, turn: Turn | None) -> str | None:
         advisor = self._consultation
@@ -3408,8 +3448,7 @@ class AgentEngine:
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message})
             if self._interrupted(session):
                 return "replan"
-            await self._emit("done", {"step": step_no, "session_id": session.id, "text": summary})
-            return "done"
+            return await self._finish_task(session, {"step": step_no, "session_id": session.id, "text": summary})
 
         if action.type == "ask":
             if self._gateway_turns:
@@ -4209,21 +4248,19 @@ class AgentEngine:
                 if not directions.next_key:
                     if outcome := await self._finish_usage(session, ctx):
                         return outcome
-                    await self._emit("done", {
+                    return await self._finish_task(session, {
                         "step": step_no, "session_id": session.id, "reason": "keys_dispatched",
                         "text": f"Sent {directions.index} direction keys in order. Check the result in the application.",
                     })
-                    return "done"
         if wait_for_launch and result.ok:
             outcome = await self._await_editor(session, editor, controls, turn)
             if session.scope.activation_only and session.editor_window and outcome in {"replan", "continue"}:
                 if outcome := await self._finish_usage(session, ctx):
                     return outcome
-                await self._emit("done", {
+                return await self._finish_task(session, {
                     "step": step_no, "session_id": session.id, "reason": "editor_activated",
                     "text": "Clicked the requested taskbar button. The editor is in front.",
                 })
-                return "done"
             return outcome
         if search_query and result.ok and snapshot is not None:
             session.search_refresh_until = time.monotonic() + 0.5
@@ -4273,12 +4310,11 @@ class AgentEngine:
                 return "error"
             if outcome := await self._finish_usage(session, ctx):
                 return outcome
-            await self._emit("done", {
+            return await self._finish_task(session, {
                 "step": step_no, "session_id": session.id, "reason": "click_dispatched",
                 **({"effect": effect} if flash else {}),
                 "text": "Sent one click. Check the result in the application.",
             })
-            return "done"
         if not result.ok and session.scope.review_only:
             await self._emit("error", {
                 "code": "input_uncertain", "message": "Input may be incomplete. Check the result before retrying.",
@@ -4304,11 +4340,10 @@ class AgentEngine:
                 # new screenshot just to ask a model to check a local result.
                 if outcome := await self._finish_usage(session, ctx):
                     return outcome
-                await self._emit("done", {
+                return await self._finish_task(session, {
                     "step": step_no, "session_id": session.id, "reason": "entry_checked",
                     "text": "Verified the requested text at the insertion point. Check the document.",
                 })
-                return "done"
         if ((preview_only and (self.settings.policy != "guide" or live))
                 or (session.spoken and session.scope.read_only and action.type == "annotate")
                 or ((session.scope.single_location or session.scope.location_question) and action.type == "annotate")):
@@ -4317,11 +4352,10 @@ class AgentEngine:
             if not result.ok:
                 await self._emit("error", {"code": "preview_failed", "message": "Could not display the preview."})
                 return "error"
-            await self._emit("done", {
+            return await self._finish_task(session, {
                 "step": step_no, "session_id": session.id, "reason": "preview_only",
                 "text": "仅显示模型建议的标注，未操作桌面。请核对位置。",
             })
-            return "done"
         if self.settings.step_delay_ms > 0 and not (self.settings.ui_settle and self.runtime.mode == "real"):
             if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session)):
                 return "replan"
@@ -4356,11 +4390,10 @@ class AgentEngine:
             return outcome
         if self._interrupted(session):
             return "stopped"
-        await self._emit("done", {
+        return await self._finish_task(session, {
             "step": session.step, "session_id": session.id, "reason": "new_document_ready",
             "text": "An untitled document appeared in the requested editor. Check the document.",
         })
-        return "done"
 
     async def _protected_document(self, session: SessionInfo) -> str:
         """Withhold the entire observation. Only an approved new-document command can resume it."""
@@ -4608,6 +4641,9 @@ class AgentEngine:
         return await self._wait_for_confirmation(session, confirm_payload)
 
     async def _wait_for_confirmation(self, session: SessionInfo, confirm_payload: dict[str, Any]) -> bool | str | None:
+        revision = session.revision
+        if not await self._release_owned_inputs() or self._cancel.is_set() or revision != session.revision:
+            return None
         request_id = uuid.uuid4().hex[:8]
         self._confirm_id = self._last_confirm_id = request_id
         confirm_payload["request_id"] = request_id
@@ -4718,6 +4754,8 @@ class AgentEngine:
         session.search_refresh_until = 0.0
         self._ownership = "user"
         self._resume_event.clear()
+        if not await self._release_owned_inputs() or self._cancel.is_set():
+            return
         self.state = "paused"
         await self._emit(
             "state",
@@ -4783,7 +4821,8 @@ class AgentEngine:
                 return
 
     async def _ask_user(self, session: SessionInfo, question: str) -> bool:
-        if self._cancel.is_set():
+        revision = session.revision
+        if not await self._release_owned_inputs() or self._cancel.is_set() or revision != session.revision:
             return False
         self.state = "waiting_user"
         self._ask_event.clear()

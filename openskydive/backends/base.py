@@ -143,6 +143,9 @@ class Runtime(ABC):
     async def execute(self, action: Action, *, cursor_speed: int = 1800, annotate_ttl_ms: int = 4000) -> ActionResult:
         ...
 
+    async def release_inputs(self) -> None:
+        """Release only owned holds. Leave annotations and physical user input alone."""
+
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
         """Is the destination hidden by the client's own controls?"""
         return False

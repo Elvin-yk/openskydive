@@ -1632,6 +1632,14 @@ and the matching dataset together.
 - Include cancellation, corrections, ownership, observation identity and the observed display size. Preserve existing focus, takeover and permission checks even if continuous physical takeover detection is disabled. A partial effect remains uncertain. Do not restart a cancelled action automatically.
 - Exercise mocked Windows event sequences and long holds without injecting input. Add controller regressions for lost ownership, withdrawal, delayed dispatch and revision changes. There is no wire change or new permission. If worker checks regress, keep the affected input disabled or use Guide until the dispatcher is safe again.
 
+## D136 — 2026-12-23 — Release owned input at handoff and task boundaries
+
+**Accepted.** [D135](#d135--2026-12-23--interrupt-windows-actions-between-input-events) stops new events inside one action. A separate key or button down can survive its observation. The model can finish or ask a question without proposing a matching up. Waiting until runtime shutdown leaves that input active during a correction, handoff or another session.
+
+- Keep an explicit hold within the active task. Release only runtime-tracked keys and mouse buttons on stop, correction, takeover, questions, confirmation and task exit. Preserve the overlay. Never press or resend a command during cleanup. A runtime without owned holds has nothing to do.
+- On Windows, serialize cleanup with the input worker. Attempt every owed release even if another fails, keep unsuccessful releases pending and report uncertainty. Withhold further actions on a failed cleanup. Do not inject a generic release of the user's physical modifiers. Exercise interruption, partial failure, implicit Shift and repeated cleanup with fake input sinks. Test a normal matching up between observations.
+- This adds no action type, permission, storage or model field. No migration. Revert the boundary hook and runtime cleanup together if needed and disable physical holds until verified.
+
 ## Decision template
 
 ```text

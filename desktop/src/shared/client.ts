@@ -866,6 +866,8 @@ export class DaemonClient {
         protection = "服务繁忙，已停止。请先检查当前窗口，稍后再试。";
       } else if (code === "guide_repeated") {
         protection = "已停止重复标注。未操作应用，请核对位置或换个目标。";
+      } else if (code === "input_release_failed") {
+        protection = "未能松开全部按键或鼠标按钮，已停止。请先检查键盘和鼠标状态。";
       } else if (code === "input_uncertain" || code === "native_input_uncertain") {
         protection = "无法确认操作是否生效，已停止。请先检查当前窗口，避免重复操作。";
       } else if (code === "no_progress" || code === "repeated_click") {
