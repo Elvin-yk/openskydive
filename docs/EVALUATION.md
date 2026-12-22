@@ -1023,6 +1023,12 @@ and early completions. The verifier is outside the model path.
   They cover the whole service. Check observed waves and calls. An absent
   metric is unknown. The gauges after a wave are not peak utilization.
   Never upload raw service logs, responses, frames or session identifiers.
+- Pair the same client slot and target within each measured pair. Count
+  both, either and neither passing. Calculate changed minus static times
+  before taking percentiles, only where both pass and both timings exist.
+  Divide all verified trials in both arms by measured block seconds for
+  throughput. This includes pre-roll, new connections and metric collection,
+  excludes warmup and is unknown if the duration rounds to zero.
 
 ## Run records and proposed targets
 

@@ -6,7 +6,7 @@ import json
 import pytest
 
 from benchmarks.holo_load import Measured, delta, evaluate, metrics, options, together
-from benchmarks.holo_report import report
+from benchmarks.holo_report import paired, report
 
 from vllm_fixture import completion, engine
 
@@ -39,6 +39,30 @@ def test_load_options_pin_local_endpoints_and_bound_parallelism():
             options([*argv, "--out", "run.jsonl"])
     with pytest.raises(ValueError):
         Measured("https://example.org/v1")
+
+
+def test_paired_latency_matches_by_slot_even_in_reverse_order_and_preserves_failure_counts():
+    def trial(ok, ms):
+        return {"passed": ok, "proposal_ms": ms, "effect_ms": None if not ok else ms,
+                "elapsed_ms": ms + 1 if ms is not None else 12}
+
+    waves = [
+        {"changed": False, "rows": [trial(True, 50), trial(True, 5), trial(False, 4)]},
+        {"changed": True, "rows": [trial(True, 44), trial(False, 20), trial(True, 10)]},
+        {"changed": True, "rows": [trial(False, None), trial(True, 7), trial(True, 17)]},
+        {"changed": False, "rows": [trial(False, 3), trial(True, 9), trial(True, 14)]},
+    ]
+    result = paired(waves, 4)
+    assert result["outcomes"] == {"both": 3, "static_only": 1, "changed_only": 1, "neither": 1}
+    assert result["verified_per_second"] == 2
+    assert result["changed_minus_static_ms"] == {
+        key: {"n": 3, "p50": -2, "p95": 3} for key in ("proposal", "elapsed", "effect")
+    }
+    waves[0]["rows"][0]["proposal_ms"] = None
+    result = paired(waves, 0)
+    assert result["verified_per_second"] is None
+    assert result["changed_minus_static_ms"]["proposal"]["n"] == 2
+    assert result["changed_minus_static_ms"]["effect"]["n"] == 3
 
 
 def test_fault_drains_other_clients():
@@ -87,6 +111,9 @@ def test_load_uses_fresh_session_salts_and_preserves_each_outcome(profile):
         full = [meta, *records, {"completed": True}]
         reduced = report(map(json.dumps, full))
         block, = reduced["blocks"]
+        assert block["paired"]["outcomes"] == dict(both=4, static_only=0, changed_only=0, neither=0)
+        assert block["paired"]["changed_minus_static_ms"]["effect"]["n"] == 4
+        assert block["paired"]["verified_per_second"] == round(8 / block["seconds"], 4)
         for key in ("warmup", "changed", "static"):
             assert block[key]["n"] == block[key]["passed"] == block[key]["proposal_ms"]["n"] == 4
             assert block[key]["prefetch_ms"]["n"] == (4 if profile == "continuous" else 0)

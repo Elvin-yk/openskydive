@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -24,6 +25,7 @@ def blocks(records):
                     block = event["block"]
                     if ((block["profile"], block["clients"]) != (profile, clients)
                             or len(waves) != 2 * (block["pairs"] + 1) or block["pairs"] < 1
+                            or not math.isfinite(block["seconds"]) or block["seconds"] < 0
                             or (meta["pairs"] is not None and block["pairs"] != meta["pairs"])
                             or (meta["seconds"] and block["seconds"] < meta["seconds"])):
                         raise ValueError("Incomplete block")
@@ -95,12 +97,37 @@ def summarize(waves):
     }
 
 
+def paired(waves, seconds):
+    """Compare the same client slot and target across two waves, after block validation."""
+    outcomes = dict(both=0, static_only=0, changed_only=0, neither=0)
+    deltas = {k: [] for k in ("proposal", "effect", "elapsed")}
+    for first, second in zip(waves[::2], waves[1::2], strict=True):
+        static, changed = (second, first) if first["changed"] else (first, second)
+        for a, b in zip(static["rows"], changed["rows"], strict=True):
+            if not a["passed"] or not b["passed"]:
+                key = "static_only" if a["passed"] else "changed_only" if b["passed"] else "neither"
+                outcomes[key] += 1
+                continue
+            outcomes["both"] += 1
+            for name, samples in deltas.items():
+                key = name + "_ms"
+                if a[key] is not None and b[key] is not None:
+                    samples.append(round(b[key] - a[key], 3))
+    passed = 2 * outcomes["both"] + outcomes["static_only"] + outcomes["changed_only"]
+    return {
+        "outcomes": outcomes,
+        "verified_per_second": round(passed / seconds, 4) if seconds else None,
+        "changed_minus_static_ms": {k: _percentiles(v) for k, v in deltas.items()},
+    }
+
+
 def report(source):
     output = {"blocks": []}
     for meta, block, waves in blocks((json.loads(line) for line in source)):
         output["meta"] = meta
         output["blocks"].append({
             **block, "warmup": summarize(waves[:2]),
+            "paired": paired(waves[2:], block["seconds"]),
             "static": summarize([w for w in waves[2:] if not w["changed"]]),
             "changed": summarize([w for w in waves[2:] if w["changed"]]),
         })
