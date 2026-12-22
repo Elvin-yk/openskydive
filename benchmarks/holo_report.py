@@ -125,6 +125,13 @@ def report(source):
     output = {"blocks": []}
     for meta, block, waves in blocks((json.loads(line) for line in source)):
         output["meta"] = meta
+        if not output["blocks"]:
+            # Only the very first wave can include cold model execution.
+            first = waves[0]
+            output["first_wave"] = {
+                "profile": first["profile"], "clients": first["clients"], "changed": first["changed"],
+                "wave_ms": first["elapsed_ms"], "summary": summarize([first]),
+            }
         output["blocks"].append({
             **block, "warmup": summarize(waves[:2]),
             "paired": paired(waves[2:], block["seconds"]),

@@ -1058,6 +1058,11 @@ and early completions. The verifier is outside the model path.
   Divide all verified trials in both arms by measured block seconds for
   throughput. This includes pre-roll, new connections and metric collection,
   excludes warmup and is unknown if the duration rounds to zero.
+- The separate first wave is a subset of the first warmup pair. It may
+  include first-use costs such as graph or decoder setup. Only call it
+  cold if the engine was freshly launched for the run. Compare against
+  the same route, client count and changed condition within that run.
+  Do not add those clients to the totals a second time.
 
 ## Run records and proposed targets
 

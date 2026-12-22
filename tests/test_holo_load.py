@@ -110,6 +110,11 @@ def test_load_uses_fresh_session_salts_and_preserves_each_outcome(profile):
                          "pairs": 2, "seconds": None}}
         full = [meta, *records, {"completed": True}]
         reduced = report(map(json.dumps, full))
+        first = reduced["first_wave"]
+        assert (first["profile"], first["clients"], first["changed"]) == (profile, 2, True)
+        assert first["wave_ms"] == records[0]["elapsed_ms"]
+        assert first["summary"]["n"] == first["summary"]["passed"] == 2
+        assert first["summary"]["proposal_ms"]["p95"] == max(r["proposal_ms"] for r in records[0]["rows"])
         block, = reduced["blocks"]
         assert block["paired"]["outcomes"] == dict(both=4, static_only=0, changed_only=0, neither=0)
         assert block["paired"]["changed_minus_static_ms"]["effect"]["n"] == 4
