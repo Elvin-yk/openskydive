@@ -242,6 +242,83 @@ def test_foreground_supersedes_a_blocked_prefetch_without_replacing_pixels():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("provider", ["vllm", "sglang"])
+@pytest.mark.parametrize("label", ["Budget.txt", "Budget  01.txt", "Budget 01.csv", "预算.txt", "Report.txt"])
+def test_holo_step_drops_conflicting_single_selection_before_point_request(provider, label):
+    async def scenario():
+        async with engine("Click: " + label, '{"x":500,"y":500}', provider=provider) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task="Select Budget 01.txt without opening it."))
+            try:
+                result = await turn(session, frame(), metadata={"selection_only": True})
+                assert result[0].data["action"]["type"] == "ask"
+                assert len(calls) == 1
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("provider", ["vllm", "sglang"])
+@pytest.mark.parametrize("reply,expected", [
+    ("Budget 01.txt", "done"), ("budget 01.TXT", "done"), ("Budget 01", "ask"), ("Budget  01.txt", "ask"),
+    ("Budget 02.txt", "ask"), ("Click: Budget 01.txt", "ask"), ("Unknown", "ask"), ("Done", "ask"),
+    ("Budget 01.txt\nBudget 02.txt", "ask"),
+])
+def test_holo_step_reads_the_highlight_without_the_goal(provider, reply, expected):
+    async def scenario():
+        async with engine(reply, provider=provider) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task="Select Budget 01.txt without opening it.",
+                                                       instructions="Never echo private preferences"))
+            try:
+                receipt = {"ok": True, "action": {"type": "click", "label": "Budget 01.txt", "x": 701, "y": 702}}
+                result = await turn(session, frame(2), history=[receipt], metadata={
+                    "selection_only": True, "control_hints": [["ListItem", "Budget 01.txt", 701, 702]],
+                })
+                assert result[0].data["action"]["type"] == expected
+                assert len(calls) == 1
+                message, = calls[0]["messages"]
+                question = message["content"][1]["text"].lower()
+                assert "highlight" in question
+                assert all(s not in question for s in ("budget", "preferences", "701", "702", "listitem", "without opening"))
+                assert "structured_outputs" not in calls[0] and "regex" not in calls[0]
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["failed", "wrong", "extra", "no_label", "right_click", "twice", "missing", "opaque"])
+def test_holo_step_abstains_on_inconsistent_selection_history(case):
+    async def scenario():
+        async with engine("Done") as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task="只选中会议记录.txt"))
+            try:
+                action = {"type": "click", "label": "会议记录.txt"}
+                history = [{"ok": True, "action": action}]
+                if case == "failed":
+                    history[0]["ok"] = False
+                elif case == "wrong":
+                    action["label"] = "记录.txt"
+                elif case == "extra":
+                    history = history * 2
+                elif case == "no_label":
+                    del action["label"]
+                elif case == "right_click":
+                    action["button"] = "right"
+                elif case == "twice":
+                    action["click_count"] = 2
+                elif case == "missing":
+                    del history[0]["ok"]
+                else:
+                    history = ["stale"]
+                result = await turn(session, frame(2), history=history)
+                assert result[0].data["action"]["type"] == "ask" and not calls
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("provider", ["sglang", "vllm"])
 @pytest.mark.parametrize("task", [
     "点击搜索结果的第一条链接。", "打开搜索结果的第一条链接。", "打开右侧的链接", "打开浏览器搜索天气",

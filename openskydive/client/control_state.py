@@ -51,11 +51,14 @@ class StateRequest:
     pattern: str
     desired: int
 
+    def matches_name(self, value: object) -> bool:
+        return isinstance(value, str) and _name(value) == _name(self.name)
+
     def find(self, snapshot: ControlSnapshot) -> Control | None:
         """No proximity fallback, implicit taskbar target or partial inventory."""
         if snapshot.status != "ready" or snapshot.taskbar:
             return None
-        matches = [c for c in snapshot.items if _name(c.name) == _name(self.name)
+        matches = [c for c in snapshot.items if self.matches_name(c.name)
                    and c.pattern == self.pattern]
         if len(matches) != 1:
             return None
@@ -68,7 +71,7 @@ class StateRequest:
         return item if item.role in {"ListItem", "RadioButton", "TabItem"} else None
 
     def result(self, before: Control, effect: str) -> str:
-        if before.pattern != self.pattern or before.state not in (0, 1) or _name(before.name) != _name(self.name):
+        if before.pattern != self.pattern or before.state not in (0, 1) or not self.matches_name(before.name):
             return "unknown"
         if effect == "control_unchanged":
             return "matched" if before.state == self.desired else "mismatch"

@@ -131,6 +131,13 @@ screenshot and the user's earlier permission to click cannot identify
 the final selection. The independent evaluator still records the actual
 application effect and any false model claim.
 
+For a single named selection on Holo Step,
+[D149](DECISIONS.md#d149--2026-12-23--reject-conflicting-holo-row-labels-and-read-selected-text-without-the-goal)
+requires agreement with the proposed label before localization. After
+one matching click receipt the adapter reads the highlighted name on a
+fresh image without the reference text. This is a model check only.
+The client rules above still apply if the model returns a match.
+
 On A, [D147](DECISIONS.md#d147--2026-12-23--propose-an-exact-foreground-state-locally-with-native-activation-enabled)
 allows a local proposal when both L0 and Windows native activation are
 enabled. An explicit name and desired state must match one enabled

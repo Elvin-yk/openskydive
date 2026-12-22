@@ -1741,6 +1741,14 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - The opt-in state shortcut still requires the native activation setting. Recheck both grants, the same control and window, and takeover before dispatch. Show the exception in settings. The pointer can move and trigger hover. Stop if it changes the target. No new data, setting or permission. Other supported native patterns retain their checks.
 - Reproduce on private controls, independently check the selected index, unchanged rows, and an already-selected second request. Test revocation and unsupported native attempts. Disable L0 or use Guide for rollback. Do not re-enable this provider's Select without bounded cancellation and evidence that it cannot take effect late.
 
+## D149 — 2026-12-23 — Reject conflicting Holo row labels and read selected text without the goal
+
+**Accepted.** At `214c3f1` Holo Step claimed success on eight wrongly selected rows. Replaying the fixed frames showed one proposed name with a different script and stem. A separate single-image question that omitted the requested value transcribed the selected row on 19 of 19 synthetic highlighted states. This small E1 result motivates a stricter proposal check. It cannot certify the final state.
+
+- On Step for one explicit selection, reject a conflicting click label before localization. Use the same name comparison as the local state request. Following input, only one acknowledged matching left click is eligible for visual review. Ask for the highlighted item's text without the reference, history, hints, preferences or coordinates. Require exact agreement to emit a model completion. Missing, ambiguous and inconsistent results abstain. Never repeat the click or feed a transcribed value into input.
+- A generic yes/no question with the desired filename risks echoing the goal. This change can withhold good proposals, especially when the extension is hidden. Keep [D146](#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion), the user approval, foreground and local state checks independent. No new service, permission, callback, protocol or extra model call. Keep B and other tasks separate.
+- Test conflicting names, multiple and failed receipts, changed input, blind review and both loopback engines. Restore generic abstention after selection to roll back. Do not authorize an unverified desktop completion.
+
 ## Decision template
 
 ```text
