@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import io
-from contextlib import asynccontextmanager
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestServer
 from PIL import Image
 
 from openskydive.cli import _run_gateway, build_parser
@@ -20,7 +18,7 @@ from openskydive.gateway.vllm_visual import HoloVllmAdapter
 from openskydive.holo_grounding import location_prompt
 from openskydive.protocol import FramePacket, ProtocolError
 
-MODEL = "holo-3.1-4b"
+from vllm_fixture import MODEL, completion, engine
 
 
 def frame(seq=1, color="white"):
@@ -32,43 +30,6 @@ def frame(seq=1, color="white"):
 async def turn(session, image, **kwargs):
     req = TurnRequest("s", "t", image.frame_seq, 1, image, **kwargs)
     return [event async for event in session.infer(req)]
-
-
-def completion(text, *, reason="stop", model=MODEL, cached=576, images=1000):
-    counts = {"multimodal_tokens": {"image": images}}
-    if cached is not None:
-        counts["cached_tokens"] = cached
-    return web.json_response({
-        "model": model, "choices": [{"message": {"content": text}, "finish_reason": reason}],
-        "usage": {"prompt_tokens": 1200, "completion_tokens": 3, "prompt_tokens_details": counts},
-    })
-
-
-@asynccontextmanager
-async def engine(*answers, model=MODEL, provider="vllm"):
-    calls = []
-    replies = iter(answers)
-
-    async def models(request):
-        assert "Authorization" not in request.headers
-        return web.json_response({"data": [{"id": model}]})
-
-    async def generate(request):
-        assert "Authorization" not in request.headers
-        calls.append(await request.json())
-        item = next(replies)
-        if callable(item):
-            return await item()
-        return completion(item) if isinstance(item, str) else item
-
-    app = web.Application()
-    app.router.add_get("/v1/models", models)
-    app.router.add_post("/v1/chat/completions", generate)
-    async with TestServer(app) as server:
-        settings = Settings(provider=provider, base_url=str(server.make_url("/v1")),
-                            api_key="unused", l2_base_url="https://unused.invalid/v1")
-        adapter, = build_default_registry(settings, sglang_format="holo" if provider == "sglang" else None).adapters
-        yield adapter, calls
 
 
 @pytest.mark.parametrize("provider", ["sglang", "vllm"])
