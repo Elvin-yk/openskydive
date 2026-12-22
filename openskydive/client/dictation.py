@@ -15,12 +15,16 @@ _DOCUMENT = r"(?:the\s+)?(?:current|active)(?:\s+|(?=(?-i:Notepad)\b))notepad\s+
 _TYPE = r"(?:\s*[,，]\s*|\s+)(?:type(?:\s+exactly)?|write|enter)(?:\s*[:：]\s*|\s+|(?=(?-i:[A-Z])))"
 _PREFIX = r"(?:please\s+)?"
 _INSERT = re.compile(rf"{_PREFIX}in\s+{_DOCUMENT}{_TYPE}(?P<value>.+)", re.I)
+_APPEND = re.compile(
+    rf"{_PREFIX}append\s+(?P<value>.+?)\s+to\s+(?:the\s+end\s+of\s+)?{_DOCUMENT}[.!]?", re.I,
+)
 _REPLACE = re.compile(
     rf"{_PREFIX}replace\s+all\s+(?:the\s+)?text\s+in\s+{_DOCUMENT}\s+with\s+(?P<value>.+)", re.I,
 )
 _DOCUMENT_LIKE = re.compile(
-    rf"{_PREFIX}(?:in|replace\s+.{{0,36}}?\btext\s+in)\s+(?:the\s+)?"
-    rf"(?:[\w-]{{1,12}}\s*)?note[\w-]*\s+document(?:\s+with\b|{_TYPE})", re.I,
+    rf"{_PREFIX}(?:append\s+[^\r\n]{{0,360}}?\bto\s+[^\r\n]{{0,45}}?note[\w-]*\s+document\b|"
+    rf"(?:in|replace\s+.{{0,36}}?\btext\s+in)\s+(?:the\s+)?(?:[\w-]{{1,12}}\s*)?note[\w-]*\s+document"
+    rf"(?:\s+with\b|{_TYPE}|[,， ]+type[a-z]{{1,2}}\s+))", re.I,
 )
 _CHINESE_EDIT = re.compile(r"^(?:请)?(?:在|把|将)记事本")
 _FRAGMENT = re.compile(
@@ -177,6 +181,8 @@ class Dictation:
             return f'{_CHINESE_COMMAND[self.operation]}"{value}"'
         if self.operation == "replace":
             return f'Replace all text in the current Notepad document with "{value}"'
+        if self.operation == "append":
+            return f'Append "{value}" to the end of the current Notepad document'
         return f'In the current Notepad document, type "{value}"'
 
     def permits(self, action: Action, *, prepared: bool) -> bool:
@@ -223,6 +229,8 @@ def parse_dictation(transcript: str) -> Dictation | None:
         return None
     if match := _INSERT.fullmatch(text):
         operation = "insert"
+    elif match := _APPEND.fullmatch(text):
+        operation = "append"
     elif match := _REPLACE.fullmatch(text):
         operation = "replace"
     elif match := _FIELD.fullmatch(text):

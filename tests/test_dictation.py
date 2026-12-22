@@ -64,6 +64,9 @@ def test_fragments_do_not_hide_complete_shortcuts(phrase):
     ("在记事本里面键入  Beta  test", "insert", "", "Beta  test", True),
     ("在记事本当前文档末尾追加周三下午3点评审。", "append", "", "周三下午3点评审。", True),
     ("在记事本当前文档末尾追加下午2点", "append", "", "下午2点", True),
+    ("Please append 0830 to the end of the current Notepad document.", "append", "", "0830", True),
+    ('Append "08:30." to the active Notepad document.', "append", "", "08:30.", False),
+    ("Append River Valley to the activeNotepad document", "append", "", "River Valley", True),
     ("把记事本当前文档的全部内容替换为第3版。", "replace", "", "第3版。", True),
 ])
 def test_dictation_has_one_fixed_destination_and_never_guesses_case(raw, op, label, value, review):
@@ -99,6 +102,10 @@ def test_unrelated_transcripts_are_not_rewritten(text):
     "In the field or password field type value", "In the first field type " + "x" * 257,
     'In the current Notepad document type "red" then send', "In the first field type clear; save",
     "In the active Noteepad document, type Monday morning.",
+    "In the currentNotepad document, typee Monday morning.",
+    "Append new content to the end of the active Notepeed document.",
+    "Append Tuesday and press Enter to the current Notepad document.",
+    "Append new text to the active Notepad document and send it.",
     "In the currentNoteppa document, typeHello World.",
     "Replace al text in the current notepad document with meeting notes",
     "Replace all text in the currentNoteppa document with readyy for review.",
@@ -171,9 +178,12 @@ def test_form_input_envelope_is_exact_and_does_not_authorize_submit():
     assert draft.permits(Action("type", text="three"), prepared=True)
 
 
-def test_chinese_append_cannot_select_or_replace_the_document():
-    draft = parse_dictation("请在记事本的当前文档末尾追加下午2点。")
-    assert draft.review and draft.chinese and draft.operation == "append"
+@pytest.mark.parametrize("text", [
+    "请在记事本的当前文档末尾追加下午2点。", "Append noon to the end of the current Notepad document",
+])
+def test_append_cannot_select_or_replace_the_document(text):
+    draft = parse_dictation(text)
+    assert draft.review and draft.operation == "append"
     assert draft.permits(Action("key", keys="ctrl+end"), prepared=False)
     assert not draft.permits(Action("key", keys="ctrl+a"), prepared=False)
     assert not draft.permits(Action("key", keys="ctrl+end"), prepared=True)

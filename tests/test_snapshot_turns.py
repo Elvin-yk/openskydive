@@ -2271,6 +2271,9 @@ def test_notepad_fragment_edit_is_local_bound_and_verified(transport, source, ca
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("transcript,code", [
     ("在示例视频里面输入Green Valley。", "dictation_destination"),
+    ("将记录簿活动文档的全部内容替换为蓝天。", "dictation_destination"),
+    ("在便签当前文档末尾添加数字。", "dictation_destination"),
+    ("Append paper to the active Notepaid document.", "dictation_ambiguous"),
     ("呃，记事本里面输入。", "dictation_incomplete"),
     ("鄂记事本里面输入。", "dictation_incomplete"),
     ("2记事本里面输入蓝天。", "dictation_ambiguous"),
@@ -2577,12 +2580,14 @@ def test_a_transcript_review_before_planning_and_exact_single_dispatch(transport
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
-@pytest.mark.parametrize("decision", ["accept", "deny", "changed", "append", "wrong_key"])
+@pytest.mark.parametrize("decision", ["accept", "deny", "changed", "append", "english_append", "wrong_key"])
 def test_correcting_voice_text_scopes_preparation_and_never_approves_a_replacement(transport, decision):
     async def scenario():
-        append = decision in {"append", "wrong_key"}
+        append = decision in {"append", "english_append", "wrong_key"}
         corrected = "下午三点评审" if append else "River Valley"
-        key = "ctrl+end" if decision == "append" else "ctrl+a"
+        key = "ctrl+end" if decision in {"append", "english_append"} else "ctrl+a"
+        if decision == "english_append":
+            corrected = "10:30"
         plan = Script([{"type": "key", "keys": key}], [{"type": "type", "text": corrected}], [DONE])
         async with desktop(transport, plan, vision_only=True) as (engine, rt):
             controls = assisted(engine, rt)
@@ -2624,11 +2629,13 @@ def test_correcting_voice_text_scopes_preparation_and_never_approves_a_replaceme
             engine.broadcaster = collect
             task = ("在记事本当前文档末尾追加下午3点评审。" if append
                     else "replace all text in the current notepad document with river vally")
+            if decision == "english_append":
+                task = "Append 1030 to the current Notepad document."
             result = await asyncio.wait_for(engine.run_task(task, source="voice"), 6)
             if append:
                 assert [r[0] for r in requests] == ["voice_text"]
-                assert inputs == (["key", "type"] if decision == "append" else [])
-                assert (result["status"] == "done") is (decision == "append")
+                assert inputs == (["key", "type"] if decision != "wrong_key" else [])
+                assert (result["status"] == "done") is (decision != "wrong_key")
                 return
             assert [r[0] for r in requests] == ["voice_text", "voice_replace"]
             assert requests[0][1] != requests[1][1] and not any(r[2] for r in requests)

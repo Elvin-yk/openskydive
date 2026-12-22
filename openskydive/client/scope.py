@@ -101,10 +101,16 @@ BARE_ENTRY = re.compile(
     r"(?P<value>.*)", re.I,
 )
 _NAMED_ENTRY = re.compile(rf"{_POLITE_ZH}在[^，。！？；\n]{{1,60}}?(?:里面|中|内|里)\s*[,，]?\s*{_ENTRY_VERB_ZH}")
+_NAMED_DOCUMENT_EDIT = re.compile(
+    rf"{_POLITE_ZH}(?:在|把|将)(?P<editor>[^，。！？；\s]{{1,40}}?)(?:的)?(?:活动|当前)文档"
+    r"(?:的)?(?:(?:末尾|结尾)(?:追加|添加|写入)|(?:全部|所有)(?:内容|文字|文本)替换(?:成|为))"
+)
 
 
 def conflicting_notepad_entry(text: str) -> bool:
     """A destination named in speech cannot be inferred from the active editor."""
+    if match := _NAMED_DOCUMENT_EDIT.match(text):
+        return match["editor"] != "记事本"
     return bool(_NAMED_ENTRY.match(text) and not NOTEPAD_ENTRY.match(text))
 
 

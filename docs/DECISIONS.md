@@ -1334,6 +1334,26 @@ product defaults, permissions, protocols, or acceptance thresholds.
 Rollback by selecting the ten-case suite. Do not pool runs from different
 task sets or report unrun trials as model successes.
 
+## D103 — 2026-12-22 — Review spoken append values and reject unclear edit destinations
+
+**Accepted for A final transcripts.** A local synthetic replay of the
+extended Windows tasks lost a colon in a time and changed word case in
+English append instructions. A misspelled app and a merged verb also
+escaped the existing document grammar. The user cannot correct an edit
+that bypasses value review.
+
+Apply the same fixed target, value review and range preparation to
+unquoted English append as to insertion. Preserve explicit quotes and
+retain exact case and punctuation. A reply cannot change append into
+selection, replacement or another target. Reject unclear verbs and
+near-miss document destinations instead of fuzzy matching them to an
+application. Preserve complete typed commands and plain shortcuts.
+
+Extra reviews count against autonomous completion. Test cancellation,
+target drift, literal preservation, preparation and both transports.
+There is no new setting, endpoint or protocol. Reverting the expanded
+grammar restores D100, with keyboard input available throughout.
+
 ## Decision template
 
 ```text
