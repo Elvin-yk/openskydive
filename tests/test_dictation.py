@@ -37,6 +37,20 @@ def test_fragments_do_not_hide_complete_shortcuts(phrase):
     assert speech_handoff(phrase) == ""
 
 
+@pytest.mark.parametrize("command", ["do not submit", "Don't submit the form.", "Never submit!",
+                                     "Please do not submit.", "不要提交。", "别提交表单。", "請不要提交表單！"])
+def test_standalone_form_restriction_can_never_become_an_operation(command):
+    assert speech_handoff(command) == "speech_fragment"
+
+
+def test_field_after_a_constraint_needs_a_single_valid_operation():
+    assert speech_handoff("Do not submit. In the city field, Taipong Kong.") == "speech_target"
+    assert speech_handoff("Don't submit the form. In the input, then press Enter.") == "speech_target"
+    for command in ("Do not submit. In the city field, type Hong Kong.",
+                    "In the message field, type do not submit.", "Check daily news box. Do not submit."):
+        assert not speech_handoff(command)
+
+
 @pytest.mark.parametrize("raw,op,label,value,review", [
     ("in the current notepad document type hello world", "insert", "", "hello world", True),
     ("In the currentNotepad document, typeHello World.", "insert", "", "Hello World.", True),

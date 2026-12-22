@@ -120,6 +120,25 @@ test("a value split from the preceding Notepad command stays a draft through eit
   }
 });
 
+test("an overlapping upload holds the newer recording even without a previous task", () => {
+  for (const current of [{ state: "idle", session_id: null }, { state: "idle", session_id: "recent" },
+                         { state: "waiting_user", session_id: "question", revision: 1 }]) {
+    const capture = new SpeechCapture();
+    capture.begin(current, "local");
+    const first = capture.finish();
+    const sequence = capture.sequence;
+    assert.equal(capture.begin(current, "local", true), false);
+    assert.ok(capture.sequence > sequence);
+    assert.equal(speechDisposition(first, current), "send");
+    const second = capture.finish();
+    assert.equal(speechDisposition(second, current), "draft");
+    assert.equal(speechDisposition(second, current, true), "keep");
+    assert.equal(speechDisposition(second, { ...current, session_id: "other" }), "discard");
+    capture.begin(current, "local");
+    assert.equal(speechDisposition(capture.finish(), current), "send");
+  }
+});
+
 test("a late final cannot become a new task or approve a pending action", () => {
   const current = state => ({ state, session_id: "one" });
   for (const state of ["idle", "waiting_user", "waiting_confirmation", "running", "paused"]) {

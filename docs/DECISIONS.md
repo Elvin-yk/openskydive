@@ -1796,6 +1796,14 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - Report byte equality of the complete payload separately from signal equality. For signal equality ignore only whole zero-valued samples at the two ends. A changed or missing nonzero sample, a changed internal pause, silence only or a second upload fails. Keep the exact text gate and existing streaming criteria. Report response time relative to the last callback separately from processing a complete file.
 - This measures capture, endpoint detection and draft delivery. It cannot establish physical microphone latency or safe execution. No provider default, credentials, file storage or model protocol changes. Omit `--hud` to return to the raw comparison.
 
+## D156 — 2026-12-23 — Hold superseding file transcripts and incomplete form constraints
+
+**Accepted for A.** A loopback HUD pilot at `2384dfe` emitted two uploads for a single form instruction. When another utterance begins during a file request, the older reply is already discarded. The newer part can still reach automatic submission on its own, without the original restriction. A fast first reply can also contain only the no-submit clause.
+
+- Keep the latest valid transcript editable when that utterance began during a previous upload. Do not automatically submit it as a task or answer. Preserve local onset cancellation, immediate stop handling, session identity, explicit submission and draft protection. Do not concatenate final messages or replay the earlier reply.
+- Treat a standalone spoken no-submit clause as a fragment, and withhold a damaged field command following such a constraint. A precise single field can still go through ordinary review. Keep keyboard input and B unchanged. No new data recipient or permission.
+- A rapid separate instruction may cost a review. Guessing the boundary could drop a restriction or join two operations. Revert the pending-upload review mark and the form guard to restore the previous behavior. No migration.
+
 ## Decision template
 
 ```text

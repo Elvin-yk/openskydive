@@ -29,7 +29,7 @@ export class SpeechCapture {
   private reviewSession: string | null = null;
   sequence = 0;
 
-  begin(current: SpeechOrigin, source: "local" | "vad"): boolean {
+  begin(current: SpeechOrigin, source: "local" | "vad", review = false): boolean {
     // VAD and final events share an ordered socket. A new VAD start retires
     // the previous endpoint even if the recognizer filtered its audio.
     if (source === "vad") this.ended = null;
@@ -45,7 +45,7 @@ export class SpeechCapture {
     if (current.state === "waiting_user") this.origin.revision = current.revision;
     // A cancellation can finish before the first transcript arrives. A
     // second phrase is still a correction, even for recorded uploads.
-    if (current.state === "idle" && this.reviewSession && this.reviewSession === current.session_id) {
+    if (review || (current.state === "idle" && this.reviewSession && this.reviewSession === current.session_id)) {
       this.origin.review = true;
     }
     this.sequence++;

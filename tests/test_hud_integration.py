@@ -277,6 +277,8 @@ def test_hud_denied_microphone_preserves_keyboard_input():
     ("只選重計畫點TXT。", "speech_target"),
     ("把計時本當前文檔的所有文字替換成周五件。", "dictation_ambiguous"),
     ("在即時本中輸入,明天開會。", "dictation_ambiguous"),
+    ("Do not submit the form.", "speech_fragment"),
+    ("Do not submit. In the city field, Taipong Kong.", "speech_target"),
 ])
 def test_hud_does_not_promote_a_fragment_or_its_continuation_to_a_second_task(transcript, reason):
     async def scenario():
@@ -393,6 +395,44 @@ def test_whole_file_hud_preflight_checks_uploaded_signal_and_sends_no_task(tmp_p
             assert not row["pcm_matches"] and len(received[0]) < len(pcm)
         output = json.dumps(report, ensure_ascii=False)
         assert not any(s in output for s in ("draft-test-only", "private service detail", "127.0.0.1", task.prompt))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("first", ["success", "failure"])
+def test_wav_continuation_during_transcription_is_held_even_on_a_fresh_connection(monkeypatch, transport, first):
+    from aiohttp import web
+    from benchmarks.hud_replay import Speech
+
+    async def scenario():
+        pending, release, second = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        continuation = "Press Enter"
+        uploads = []
+
+        async def wav(self, request):
+            uploads.append(len(await request.read()))
+            if len(uploads) == 1:
+                pending.set()
+                await asyncio.wait_for(release.wait(), 5)
+                return web.json_response({"text": "Do not submit the form."}, status=200 if first == "success" else 503)
+            second.set()
+            return web.json_response({"text": continuation})
+
+        monkeypatch.setattr(Speech, "wav", wav)
+        async with hud(mode="whisper", transport=transport, auto=True) as test:
+            await start_speech(test)
+            await test.page.evaluate("rig.feed(.4, 8); rig.feed(0, 26)")
+            await asyncio.wait_for(pending.wait(), 3)
+            await test.page.evaluate("rig.feed(.4, 8); rig.feed(0, 26)")
+            assert len(uploads) == 1
+            release.set()
+            await asyncio.wait_for(second.wait(), 3)
+            await test.page.wait_for_function("!document.querySelector('.mic-btn.busy')")
+            assert await test.page.evaluate("rig.sent") == []
+            assert await test.draft.input_value() == continuation
+            assert len(uploads) == 2 and not test.model.tasks and not test.desktop.notes_text
+            assert not test.engine.active
 
     asyncio.run(scenario())
 

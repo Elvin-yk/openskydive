@@ -246,7 +246,10 @@ export function HudApp() {
   const beginSpeech = useCallback((source: "local" | "vad" = "local") => {
     const current = statusRef.current;
     if (!current || settingsRef.current?.connection?.mode !== "step") return;
-    if (speech.current.begin(current, source) && current.session_id) {
+    // A newer recording invalidates a pending upload. It may be the
+    // second half of that instruction, even with no previous session.
+    const overlap = source === "local" && sttBusyRef.current;
+    if (speech.current.begin(current, source, overlap) && current.session_id) {
       if (!clientRef.current?.interruptForSpeech(current.session_id)) {
         stopAll("speech_interrupt_failed");
         setDispatchError("打断请求未送达，请立即检查桌面。");
@@ -465,7 +468,7 @@ export function HudApp() {
   const enqueueRecordedWav = useCallback(
     async (wav: Blob | null) => {
       const origin = speech.current.finish();
-      if (!wav) {
+      if (!wav || (!origin && settingsRef.current?.connection?.mode === "step")) {
         if (!micOnRef.current) setVoiceHint("");
         return;
       }

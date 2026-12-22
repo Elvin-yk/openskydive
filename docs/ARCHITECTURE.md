@@ -220,6 +220,13 @@ unique substring of the user's words. The controller never substitutes
 a model or application label. The next final stays a draft. Failed or
 uncertain input never gets a retry button.
 
+If another utterance starts during a file transcription, A discards
+the earlier reply and holds the new transcript as a draft, including
+on the first idle connection. This preserves a possible continuation
+without joining replies. A no-submit clause alone or an unclear field
+after that clause cannot start general planning
+([D156](DECISIONS.md#d156--2026-12-23--hold-superseding-file-transcripts-and-incomplete-form-constraints)).
+
 In [draft-only file replay](DECISIONS.md#d155--2026-12-23--measure-file-transcription-after-hud-endpoint-detection)
 the built HUD uses the same utterance boundary and upload route as a
 live file-transcription session. The test daemon observes the WAV in

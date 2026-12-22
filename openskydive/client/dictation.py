@@ -47,6 +47,10 @@ _CHINESE_COMMAND = {
     "replace": "把记事本当前文档的全部内容替换为",
 }
 _NO_SUBMIT = r"(?:do not|don't|never) submit(?: the form)?"
+_FORM_CONSTRAINT = re.compile(
+    rf"(?:(?:please\s+)?{_NO_SUBMIT}|(?:[请請])?(?:不要|[别別])提交(?:表[单單])?)", re.I,
+)
+_FORM_ENTRY = re.compile(rf"(?:please\s+)?{_NO_SUBMIT}[.!;,]?\s+in\b", re.I)
 _FIELD_KIND = r"(?:(?:text\s+)?field|text\s*box|(?:text\s+)?input)"
 _FIELD_NAME = rf"{_PREFIX}in\s+(?:the\s+)?(?P<label>[\w][\w -]{{0,59}}?)\s+{_FIELD_KIND}"
 _FIELD = re.compile(rf"(?:{_NO_SUBMIT}[.!;,]?\s+)?{_FIELD_NAME}{_TYPE}(?P<value>.+)", re.I)
@@ -75,8 +79,11 @@ _CHECK = re.compile(
 def speech_handoff(text: str) -> str:
     """Detect an incomplete request without turning a fragment into an instruction."""
     value = text.strip().rstrip("。.!！?？…").strip()
-    if _FRAGMENT.fullmatch(value) or _PASSIVE_CHECK.fullmatch(value) or _PENDING_FIELD.fullmatch(value):
+    if (_FRAGMENT.fullmatch(value) or _PASSIVE_CHECK.fullmatch(value) or _PENDING_FIELD.fullmatch(value)
+            or _FORM_CONSTRAINT.fullmatch(value.rstrip(",，;；"))):
         return "speech_fragment"
+    if _FORM_ENTRY.match(text.strip()) and not _FIELD.fullmatch(text.strip()):
+        return "speech_target"
     if unclear_spoken_control(text.strip()):
         return "speech_target"
     if ("复制" in value and _COPY_UNSPECIFIED.fullmatch(value)) or re.fullmatch(
