@@ -88,21 +88,52 @@ def test_videocua_single_actions_use_frame_pixels_before_wire_encoding():
     assert checked == meta["single_records"] > 0
 
 
-def test_convert_task_with_synthetic_video(tmp_path):
+def _write_seekable_clip(cv2, np, path, codec):
+    """Validate the encoder and reader separately from action conversion."""
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*codec), 10.0, (320, 200))
+    try:
+        if not writer.isOpened():
+            return "no encoder"
+        for i in range(40):
+            writer.write(np.full((200, 320, 3), (i * 5, 80, 160), dtype=np.uint8))
+    finally:
+        writer.release()
+    if not path.is_file() or not path.stat().st_size:
+        return "empty file"
+    reader = cv2.VideoCapture(str(path))
+    try:
+        if not reader.isOpened() or not 9.9 < reader.get(cv2.CAP_PROP_FPS) < 10.1:
+            return "unreadable or wrong frame rate"
+        for index in (4, 14, 29):
+            reader.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = reader.read()
+            if not ok or frame.shape[:2] != (200, 320) or abs(float(frame[40, 40, 0]) - index * 5) > 12:
+                return f"cannot seek to frame {index}"
+    finally:
+        reader.release()
+    return ""
+
+
+@pytest.mark.parametrize("codecs", [(("mp4v", ".mp4"), ("MJPG", ".avi")), (("MJPG", ".avi"),)],
+                         ids=["prefer-mp4", "mjpeg"])
+def test_convert_task_with_synthetic_video(tmp_path, codecs):
     cv2 = pytest.importorskip("cv2")
     np = pytest.importorskip("numpy")
     task_dir = tmp_path / "raw" / "DemoApp" / "1001"
     video_dir = task_dir / "video"
     video_dir.mkdir(parents=True)
-    video_path = video_dir / "video.mp4"
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(video_path), fourcc, 10.0, (320, 200))
-    try:
-        for i in range(40):
-            frame = np.full((200, 320, 3), (i * 5 % 255, 80, 160), dtype=np.uint8)
-            writer.write(frame)
-    finally:
-        writer.release()
+    # The macOS wheel may read an MP4 but fail to write one. Never hand a
+    # broken fixture to the importer or skip its record and history checks.
+    failures = {}
+    for codec, suffix in codecs:
+        candidate = tmp_path / ("synthetic" + suffix)
+        reason = _write_seekable_clip(cv2, np, candidate, codec)
+        if not reason:
+            candidate.rename(video_dir / ("video" + suffix))
+            break
+        failures[codec] = reason
+    else:
+        pytest.fail(f"No seekable synthetic clip with OpenCV {cv2.__version__}: {failures}")
     log = {
         "task_id": 1001,
         "task_instruction": "Click the button and type hi",
@@ -120,7 +151,7 @@ def test_convert_task_with_synthetic_video(tmp_path):
     cache = {}
     recs = convert_task(cv2, task_dir, out_dir, cache, max_width=320, with_prev_frame=True, with_chunks=True)
     # 3 actions + 2 chunks
-    assert len(recs) == 5
+    assert len(recs) == 5, (codec, failures)
     singles = [r for r in recs if r["target_kind"] == "single"]
     chunks = [r for r in recs if r["target_kind"] == "chunk"]
     assert [r["target"]["action"]["type"] for r in singles] == ["click", "type", "done"]
@@ -131,8 +162,11 @@ def test_convert_task_with_synthetic_video(tmp_path):
     assert "prev_image" in singles[1] and "prev_image" not in singles[0]
     for r in recs:
         assert (out_dir / r["image"]).exists()
-    # unique frames deduped for identical frames
-    assert len(cache) >= 1
+    assert len(cache) == 3
+    # The importer must sample distinct frames immediately before each action.
+    for row, index in zip(singles, (4, 14, 29)):
+        sample = cv2.imread(str(out_dir / row["image"]))
+        assert abs(float(sample[40, 40, 0]) - index * 5) <= 16
 
 
 def test_merge_datasets(tmp_path):
