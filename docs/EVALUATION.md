@@ -78,7 +78,17 @@ Use synthetic titles and solid-color frames to test protected settings. In Direc
 
 For the optional HD trial, disable control assistance and compare identical single-marker tasks at standard and HD settings. Use the same model and output mode. Log the actual input dimensions, encoded bytes, first-marker time, marker hits and total cost. Keep all raw screen data local unless explicitly authorized. See [D021](DECISIONS.md#d021--2026-12-16--test-higher-resolution-for-a-single-requested-marker).
 
-Run `python -m benchmarks.windows_uia_smoke` with the client environment on an interactive Windows desktop. The [fixture](../benchmarks/windows_uia_smoke.py) creates a temporary Win32 window without taking focus. It pins the reader to its own process and window. It compares UI Automation control centers with Win32 physical rectangles, checks disabled state and password exclusion, changes its own checkbox and rejects the stale snapshot. It also constructs a test caret in a real multiline Edit range and checks English and Chinese insertions and a wrong word. It does not capture the screen or inject keyboard or pointer input. It cannot validate live focus or any particular editor's accessibility provider.
+Run `python -m benchmarks.windows_uia_smoke` in a Windows session. Windows
+CI runs the same [fixture](../benchmarks/windows_uia_smoke.py). A child
+uses a private desktop without switch or input-hook rights. It never
+falls back to the user's desktop. Only the fixture's own process and window
+are eligible for inspection. Compare UI Automation centers with physical
+Win32 rectangles, exclude password fields, check disabled controls and
+reject stale toggle state. A native RichEdit range checks English and
+Chinese insertions and a same-length wrong word. Basic Win32 Edit controls
+can lack TextPattern. No screen capture or injected keyboard or mouse
+input is involved. The parent checks child exit and desktop cleanup.
+This does not validate the user's foreground app or an external editor.
 
 Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests/test_snapshot_turns.py tests/test_real_runtime.py` for the offline cases. These include synthetic 4K images, direct and step transports, ambiguous names, policy review, stale targets and uncertain dispatch. Native pattern calls use test doubles. These checks do not measure model accuracy, mixed-DPI behavior or success in an external application. For authorized real trials, record the output mode, display size and scale, control status, original and refined points, and the independently observed result.
 

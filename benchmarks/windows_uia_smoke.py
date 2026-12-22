@@ -1,12 +1,14 @@
-"""Verify UI Automation on a disposable, non-activating Win32 window.
+"""Verify UI Automation on a private Win32 desktop that is never displayed.
 
-Run with python -m benchmarks.windows_uia_smoke on an interactive Windows desktop.
+Run with python -m benchmarks.windows_uia_smoke in a Windows session.
 No screen capture, external model, pointer injection or keyboard input is involved.
 """
 
 import asyncio
 import ctypes
+import multiprocessing
 import os
+import secrets
 import sys
 import threading
 from concurrent.futures import Future
@@ -18,7 +20,34 @@ from openskydive.backends.windows_text import caret_extent, compare_insertion
 from openskydive.ui_elements import EditorFocus
 
 
-def fixture(ready: Future, stop: threading.Event) -> None:
+# Create windows, enumerate and read/write our own objects. Deliberately
+# omit the right to switch the visible desktop or install input hooks.
+_RIGHTS = 0x00C7
+
+
+def _api():
+    ui = ctypes.WinDLL("user32", use_last_error=True)
+    ui.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPVOID, w.DWORD, w.DWORD, w.LPVOID]
+    ui.CreateDesktopW.restype = w.HANDLE
+    ui.OpenDesktopW.argtypes = [w.LPCWSTR, w.DWORD, w.BOOL, w.DWORD]
+    ui.OpenDesktopW.restype = w.HANDLE
+    ui.SetThreadDesktop.argtypes = [w.HANDLE]
+    ui.CloseDesktop.argtypes = [w.HANDLE]
+    return ui
+
+
+def _attach(desktop):
+    if not _api().SetThreadDesktop(desktop):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+class FixtureReader(WindowsControls):
+    def _work(self, com):
+        _attach(self.desktop)
+        super()._work(com)
+
+
+def fixture(ready: Future, stop: threading.Event, desktop) -> None:
     ui = ctypes.windll.user32
     ui.CreateWindowExW.argtypes = [
         w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, *([ctypes.c_int] * 4),
@@ -30,6 +59,9 @@ def fixture(ready: Future, stop: threading.Event) -> None:
     ui.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
     parent = None
     try:
+        _attach(desktop)
+        # Plain EDIT does not expose TextPattern on every Windows build.
+        ctypes.WinDLL("Msftedit.dll")
         # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
         parent = ui.CreateWindowExW(0x08080088, "STATIC", "UIA fixture", 0x80000000,
                                     120, 120, 420, 300, None, None, None, None)
@@ -39,7 +71,7 @@ def fixture(ready: Future, stop: threading.Event) -> None:
         for index, (name, kind, style) in enumerate([
             ("Sample", "BUTTON", 0), ("Choice", "BUTTON", 3), ("Mode", "BUTTON", 9),
             ("Disabled", "BUTTON", 0x08000000), ("Password", "EDIT", 0x20),
-            ("", "EDIT", 0x04),
+            ("", "RICHEDIT50W", 0x04),
         ]):
             child = ui.CreateWindowExW(0, kind, name, 0x50000000 | style,
                                        20, 10 + index * 46, 240, 36, parent, index + 1, None, None)
@@ -64,21 +96,22 @@ def fixture(ready: Future, stop: threading.Event) -> None:
             ui.DestroyWindow(parent)
 
 
-async def check() -> None:
+async def check(desktop) -> None:
     _enable_dpi_awareness()
     ui = ctypes.windll.user32
     ui.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
     ui.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
     stop = threading.Event()
     ready = Future()
-    thread = threading.Thread(target=fixture, args=(ready, stop), daemon=True)
+    thread = threading.Thread(target=fixture, args=(ready, stop, desktop), daemon=True)
     thread.start()
     try:
         parent, handles = ready.result(timeout=3)
         identity = (parent, os.getpid())
         size = (ui.GetSystemMetrics(0), ui.GetSystemMetrics(1))
         # Pin observation to our own HWND. Never inspect the user's foreground app.
-        reader = WindowsControls(lambda: identity, RealRuntime._top_window)
+        reader = FixtureReader(lambda: identity, RealRuntime._top_window)
+        reader.desktop = desktop
         try:
             snapshot = await reader.observe(identity, size)
             assert snapshot.status == "ready", snapshot.status
@@ -102,7 +135,7 @@ async def check() -> None:
             fresh = await reader.observe(identity, size)
             updated = next(c for c in fresh.items if c.name == "Choice")
             assert updated.state == 1 and await reader.verify(fresh, updated)
-            # Use only our own unfocused multiline edit. Construct a synthetic
+            # Use only our own unfocused RichEdit. Construct a synthetic
             # caret inside a real UIA range without acquiring keyboard focus.
             edit = handles[""]
 
@@ -139,13 +172,52 @@ async def check() -> None:
                   "matching English and Chinese insertions and mismatching editor ranges.")
         finally:
             reader.close()
+            if reader._thread:
+                reader._thread.join(timeout=2)
+                assert not reader._thread.is_alive()
     finally:
         stop.set()
         thread.join(timeout=2)
         assert not thread.is_alive()
 
 
-if __name__ == "__main__":
+def _child(name):
+    # Run COM in a child. Its helper windows can outlive CoUninitialize
+    # and keep the desktop handle busy until the child exits.
+    desktop = _api().OpenDesktopW(name, 0, False, _RIGHTS)
+    if not desktop:
+        raise ctypes.WinError(ctypes.get_last_error())
+    _attach(desktop)
+    asyncio.run(check(desktop))
+
+
+def run():
     if sys.platform != "win32":
-        raise SystemExit("This check requires an interactive Windows desktop.")
-    asyncio.run(check())
+        raise SystemExit("This check requires Windows.")
+    if not __debug__:
+        raise SystemExit("Run without -O so every native invariant is checked.")
+    name = "OpenSkydiveTest-" + secrets.token_hex(16)
+    ui = _api()
+    desktop = ui.CreateDesktopW(name, None, None, 0, _RIGHTS, None)
+    if not desktop:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        worker = multiprocessing.get_context("spawn").Process(target=_child, args=(name,))
+        worker.start()
+        try:
+            worker.join(timeout=30)
+            if worker.is_alive():
+                raise TimeoutError("Isolated Windows check timed out")
+        finally:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+        if worker.exitcode != 0:
+            raise RuntimeError("Isolated Windows check failed")
+    finally:
+        if not ui.CloseDesktop(desktop):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+if __name__ == "__main__":
+    run()
