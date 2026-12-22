@@ -6,8 +6,8 @@ from contextlib import asynccontextmanager
 from html import escape
 
 from aiohttp import web
-from aiohttp.test_utils import TestServer
 
+from benchmarks.browser_server import browser_origin
 from openskydive.backends.browser import BrowserRuntime
 
 from . import State
@@ -92,8 +92,8 @@ async def browser_fixture(panel: Panel | None = None):
 
     app = web.Application()
     app.router.add_get("/", page)
-    async with TestServer(app) as server:
-        runtime = Form(str(server.make_url("/")))
+    async with browser_origin(app) as origin:
+        runtime = Form(origin + "/")
         try:
             await runtime.start()
             yield runtime

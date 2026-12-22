@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from benchmarks.browser_server import browser_origin
 from benchmarks.continuous_smoke import loopback
 from benchmarks.flash_compare import _percentiles
 from benchmarks.run_info import revision
@@ -102,8 +103,7 @@ async def isolated_renderer(app, name="hud", width=421, height=540):
     assert (built / f"{name}.html").is_file(), "Run npm --prefix desktop run build:web first"
     async with AsyncExitStack() as stack:
         app.router.add_static("/test-hud", built)
-        server = await stack.enter_async_context(TestServer(app))
-        origin = str(server.make_url("/")).rstrip("/")
+        origin = await stack.enter_async_context(browser_origin(app))
         driver = await stack.enter_async_context(async_playwright())
         options = {"channel": "msedge"} if sys.platform == "win32" else {}
         browser = await driver.chromium.launch(headless=True, chromium_sandbox=True, **options)
