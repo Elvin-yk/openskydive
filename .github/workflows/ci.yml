@@ -154,7 +154,9 @@ jobs:
           .venv/Scripts/python.exe -m pip install -e ".[dev,browser]" "pytest>=9.2"
           .venv/Scripts/python.exe -m pytest -vv --durations=10 -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true tests/test_hud_integration.py tests/test_settings_integration.py tests/test_windows_apps.py
       - name: Check UI Automation on a private Win32 desktop
-        run: .venv/Scripts/python.exe -m benchmarks.windows_uia_smoke
+        run: |
+          .venv/Scripts/python.exe -m benchmarks.windows_uia_smoke
+          .venv/Scripts/python.exe -m benchmarks.windows_apps.win32
       - name: Build, install and smoke-test the release files
         id: build
         env:

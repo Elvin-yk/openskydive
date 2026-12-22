@@ -1560,6 +1560,14 @@ and the matching dataset together.
 - A caller may explicitly supply an in-process clarification planner for a single pre-input handoff. It can select a local question from fixed choices. It receives an opaque request reference, task category, step budget and observation indices. It has no text, image, audio, controls, execution channel or configuration. Validate the reply against the current session, observation, scope, permissions, interruption and deadline. Reject stale or malformed suggestions. Never use a reply to authorize an input, mark success or restart the task. No authorization is inferred from an L2, L3 or monitor configuration.
 - The experiment tests whether constrained guidance improves the next independent request compared with generic handoff. Keep it unconfigured in the product until a paired evaluation demonstrates a benefit without extra input or missed stops. Disable by omitting the planner. Roll back the compact mapping only with an equivalent stop on explicit escalation. No provider, settings migration or wire version change.
 
+## D127 — 2026-12-23 — Exercise Windows tasks on isolated native controls
+
+**Accepted for evaluation.** The live application suite requires an authorized foreground session, and the safety tests on a private desktop cover only individual patterns. Requiring a fresh manual trial for every change leaves the intervening edits and selections unchecked. A scripted state model alone cannot reproduce RichEdit offsets or UI Automation selection lag.
+
+- Reuse the private Win32 desktop and the public editor and file-selection tasks. Render only fixture-owned controls into memory and address their handles directly. No desktop switching, screen sampling, hooks, shell applications, clipboard, global keys or mouse injection. Abort if isolation or identity checks fail. Separate the verifier from the action path and compare stable native state with the full expected outcome. Tests must also detect wrong or repeated effects, stale targets and missing evidence.
+- Use E0 for scripted checks. A model using these rendered controls is a controlled E2 experiment. The fixture is neither stock Notepad nor Explorer. Never combine it with the authorized live application denominator. Keep interventions and host audio measurement separate. A local service is optional and must be chosen explicitly. Use the same input and action checks for both visual and assisted comparisons.
+- No change to user-facing routes, permissions, telemetry or acceptance thresholds. Keep the live suite available separately. Remove the fixture check to revert.
+
 ## Decision template
 
 ```text

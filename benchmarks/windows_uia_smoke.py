@@ -6,46 +6,17 @@ No screen capture, external model, pointer injection or keyboard input is involv
 
 import asyncio
 import ctypes
-import multiprocessing
 import os
-import secrets
-import sys
 import threading
 import time
 from concurrent.futures import Future
 from ctypes import wintypes as w
 
 from openskydive.backends.real import RealRuntime, _enable_dpi_awareness
-from openskydive.backends.windows_uia import WindowsControls
 from openskydive.backends.windows_text import caret_extent, compare_insertion, notepad_range, short_document_text
 from openskydive.ui_elements import EditorFocus
 
-
-# Create windows, enumerate and read/write our own objects. Deliberately
-# omit the right to switch the visible desktop or install input hooks.
-_RIGHTS = 0x00C7
-
-
-def _api():
-    ui = ctypes.WinDLL("user32", use_last_error=True)
-    ui.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPVOID, w.DWORD, w.DWORD, w.LPVOID]
-    ui.CreateDesktopW.restype = w.HANDLE
-    ui.OpenDesktopW.argtypes = [w.LPCWSTR, w.DWORD, w.BOOL, w.DWORD]
-    ui.OpenDesktopW.restype = w.HANDLE
-    ui.SetThreadDesktop.argtypes = [w.HANDLE]
-    ui.CloseDesktop.argtypes = [w.HANDLE]
-    return ui
-
-
-def _attach(desktop):
-    if not _api().SetThreadDesktop(desktop):
-        raise ctypes.WinError(ctypes.get_last_error())
-
-
-class FixtureReader(WindowsControls):
-    def _work(self, com):
-        _attach(self.desktop)
-        super()._work(com)
+from .windows_private import FixtureReader, attach, run_isolated
 
 
 def _listen(parent, clicks):
@@ -80,7 +51,7 @@ def fixture(ready: Future, stop: threading.Event, desktop) -> None:
     ui.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
     parent = None
     try:
-        _attach(desktop)
+        attach(desktop)
         # Plain EDIT does not expose TextPattern on every Windows build.
         ctypes.WinDLL("Msftedit.dll")
         # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
@@ -274,43 +245,5 @@ async def check(desktop) -> None:
         assert not thread.is_alive()
 
 
-def _child(name):
-    # Run COM in a child. Its helper windows can outlive CoUninitialize
-    # and keep the desktop handle busy until the child exits.
-    desktop = _api().OpenDesktopW(name, 0, False, _RIGHTS)
-    if not desktop:
-        raise ctypes.WinError(ctypes.get_last_error())
-    _attach(desktop)
-    asyncio.run(check(desktop))
-
-
-def run():
-    if sys.platform != "win32":
-        raise SystemExit("This check requires Windows.")
-    if not __debug__:
-        raise SystemExit("Run without -O so every native invariant is checked.")
-    name = "OpenSkydiveTest-" + secrets.token_hex(16)
-    ui = _api()
-    desktop = ui.CreateDesktopW(name, None, None, 0, _RIGHTS, None)
-    if not desktop:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        worker = multiprocessing.get_context("spawn").Process(target=_child, args=(name,))
-        worker.start()
-        try:
-            worker.join(timeout=30)
-            if worker.is_alive():
-                raise TimeoutError("Isolated Windows check timed out")
-        finally:
-            if worker.is_alive():
-                worker.terminate()
-                worker.join(timeout=5)
-        if worker.exitcode != 0:
-            raise RuntimeError("Isolated Windows check failed")
-    finally:
-        if not ui.CloseDesktop(desktop):
-            raise ctypes.WinError(ctypes.get_last_error())
-
-
 if __name__ == "__main__":
-    run()
+    run_isolated(check)

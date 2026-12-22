@@ -156,6 +156,23 @@ client sends the command once. It ends verification if the target or
 permission changes, the provider returns an indeterminate state, or the
 worker deadline expires.
 
+### Isolated editor and list
+
+`python -m benchmarks.windows_apps.win32` starts a second E0 check on
+the [private desktop](../benchmarks/windows_private.py). It addresses
+only a [fixture-owned RichEdit and ListBox](../benchmarks/windows_apps/win32.py).
+Compare UTF-16 text after replacement and the selected index and entire
+row inventory after selection. Check UIA and Win32 geometry against one
+another. Require a changed rendering after each operation. Reject a
+position in the blank area even when Windows returns a nearby row.
+The controls draw into a memory bitmap. No screen capture, desktop
+switch, file access through the shell or global input is involved.
+
+Keep this fixture outside the live Windows application sample under
+[D127](DECISIONS.md#d127--2026-12-23--exercise-windows-tasks-on-isolated-native-controls).
+It does not cover real shell focus, file associations, application
+startup, floating windows or the hardware input stack.
+
 Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests/test_snapshot_turns.py tests/test_real_runtime.py` for the offline cases. These include synthetic 4K images, direct and step transports, ambiguous names, policy review, stale targets and uncertain dispatch. Native pattern calls use test doubles. These checks do not measure model accuracy, mixed-DPI behavior or success in an external application. For authorized real trials, record the output mode, display size and scale, control status, original and refined points, and the independently observed result.
 
 Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py tests/test_continuous.py` for consent, isolation, coordinate conversion and continuous recovery. To test whether hints reduce wrong targets, compare the same non-sensitive foreground window, tasks, model, frame size and local verification settings in Guide with sharing off and on. Record `control_hint_count`, missing observations, independently checked marker hits, input tokens and latency. Do not retain control names in the report. Disable sharing if the gain does not justify the extra disclosure or cost.
