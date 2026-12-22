@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,9 @@ class TrajectoryRecorder:
         self.jsonl_path = self.root / "trajectory.jsonl"
         self.started_at_ms = int(time.time() * 1000)
         self.step_count = 0
+        self._revoked = threading.Event()
+        self._writer = threading.Lock()
+        self._finished = False
         self._meta: dict[str, Any] = {
             "session_id": session_id,
             "task": task,
@@ -64,10 +68,17 @@ class TrajectoryRecorder:
     def _write_meta(self) -> None:
         self.meta_path.write_text(json.dumps(self._meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    def save_frame(self, frame_seq: int, jpeg_bytes: bytes) -> str:
-        rel = f"frames/frame_{frame_seq:05d}.jpg"
-        (self.root / rel).write_bytes(jpeg_bytes)
-        return rel
+    def revoke(self) -> None:
+        """Stop accepting queued writes without waiting on a worker thread."""
+        self._revoked.set()
+
+    def save_frame(self, frame_seq: int, jpeg_bytes: bytes) -> str | None:
+        with self._writer:
+            if self._revoked.is_set() or self._finished:
+                return None
+            rel = f"frames/frame_{frame_seq:05d}.jpg"
+            (self.root / rel).write_bytes(jpeg_bytes)
+            return rel
 
     def record_step(
         self,
@@ -101,18 +112,24 @@ class TrajectoryRecorder:
         }
         if safety:
             entry["safety"] = safety
-        with self.jsonl_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        self.step_count += 1
-        self._meta["steps"] = self.step_count
-        self._write_meta()
+        with self._writer:
+            if self._revoked.is_set() or self._finished:
+                return
+            with self.jsonl_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            self.step_count += 1
+            self._meta["steps"] = self.step_count
+            self._write_meta()
 
     def finish(self, status: str) -> Path:
-        self._meta["status"] = status
-        self._meta["ended_at_ms"] = int(time.time() * 1000)
-        self._meta["steps"] = self.step_count
-        self._write_meta()
-        return self.root
+        with self._writer:
+            if not self._finished:
+                self._finished = True
+                self._meta["status"] = "revoked" if self._revoked.is_set() else status
+                self._meta["ended_at_ms"] = int(time.time() * 1000)
+                self._meta["steps"] = self.step_count
+                self._write_meta()
+            return self.root
 
 
 def list_recordings(root: Path | None = None, limit: int = 30) -> list[dict[str, Any]]:

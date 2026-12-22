@@ -464,6 +464,22 @@ when permission is absent or unknown. Do not redirect it to XWayland.
 
 ## 6. Target state machine and success criteria
 
+### Local recording consent
+
+Under [D116](DECISIONS.md#d116--2026-12-22--stop-local-trajectory-collection-when-consent-is-withdrawn),
+`record_trajectory` is an opt-in preference for the next task.
+`recording_active` reports whether the current task has an attached recorder.
+Settings edits, the recording endpoint and the control socket require an
+explicit boolean. A preference change does not grant microphone access.
+Revocation closes the current writer to new input immediately. Wait for an
+already-started write before acknowledging the change, retain the partial
+record locally with status `revoked`, and keep that task detached even after
+another opt-in. If the preference cannot be saved, leave recording disabled
+in memory and report the failure. Check the saved configuration before
+restarting the daemon. Neither opting in nor revoking sends data to training.
+
+### Outcome checks
+
 This is an M3 acceptance target. The current runtime has no general cross-application outcome verifier.
 
 The [benchmark verifier](../benchmarks/windows_apps/runner.py) observes

@@ -1474,6 +1474,14 @@ and the matching dataset together.
 - Bind Gemini inference and catalog credentials to the same [API key header](https://ai.google.dev/gemini-api/docs/api-key). Avoid recording keys in request URLs. Retain the selected provider, endpoint and model. Suppress untrusted HTTP error bodies that can echo keys, utterances or image contents.
 - No new client setting, media destination or protocol version. URL-only proxies must support header authentication. Roll back to the last known compatible server or use keyboard input while correcting the endpoint. Keep existing profiles, refuse invalid acknowledgements and test with synthetic loopback responses.
 
+## D116 — 2026-12-22 — Stop local trajectory collection when consent is withdrawn
+
+**Accepted.** The controller used to create a recorder only at task start. Toggling recording off changed the displayed preference while the active recorder could keep saving observations and actions. The HUD could also acknowledge a toggle before a disconnected daemon received it.
+
+- Keep local trajectory recording off by default. An explicit boolean opt-in applies from the next task boundary. Do not attach a recorder to earlier task content. Revoking through settings, HTTP or the control socket detaches the writer immediately. Complete any write already in progress, then finalize the partial record as revoked before acknowledging the change. Never reopen that task's writer. A disk error must remain visible and must not re-enable collection.
+- Existing records remain local and are not deleted on revocation. Keep the existing recording destination and action schema. Reject ambiguous values on permission-bearing requests. Report the saved preference and active recording separately. A toggle cannot grant microphone access, change the model, upload examples or authorize training.
+- No configuration migration. An older client can still send explicit booleans. Stop recording, finish or stop the task and verify the saved preference before switching back to a client without mid-task revocation.
+
 ## Decision template
 
 ```text

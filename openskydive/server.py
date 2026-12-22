@@ -390,6 +390,7 @@ def create_app(
             data["provider_defaults"] = choices
         data["gateway_monitor_origin"] = _gateway_monitor_origin()
         data["persist_settings"] = persist_settings
+        data["recording_active"] = engine.recording_active
         data["local_asr"] = local_asr.status()
         data["holo_supported"] = runtime.mode == "real"
         data["holo_nf4"] = settings.holo_nf4
@@ -523,6 +524,8 @@ def create_app(
             return web.json_response({"error": "Cannot back up or apply the local settings."}, status=500)
 
     def settings_candidate(patch: dict[str, Any]) -> Settings:
+        if "record_trajectory" in patch and type(patch["record_trajectory"]) is not bool:
+            raise ValueError("Recording requires an explicit boolean.")
         if "provider" in patch and str(patch["provider"]) not in choices:
             raise ValueError("Choose a supported direct provider or use a gateway.")
         if "codex_fast" in patch and not isinstance(patch["codex_fast"], bool):
@@ -583,8 +586,20 @@ def create_app(
         )
         if changed and engine.active:
             return web.json_response({"error": "Stop the current task before changing connections."}, status=409)
-        if persist_settings:
-            save_settings(candidate)
+        try:
+            if persist_settings:
+                save_settings(candidate)
+        except OSError:
+            if patch.get("record_trajectory") is False:
+                # A failed preference write cannot extend consent for this process.
+                try:
+                    await engine.revoke_recording()
+                except OSError:
+                    logger.warning("Unable to finalize the revoked recording")
+                await hub.publish({"type": "settings", "data": public_settings()})
+                return web.json_response({"error": "Recording stopped locally. The saved preference could not be changed."},
+                                         status=500)
+            return web.json_response({"error": "Unable to save local settings."}, status=500)
         pending_import = None
         was_codex = settings.direct_codex
         settings.update(patch)
@@ -592,6 +607,13 @@ def create_app(
             connection_revision += 1
             if engine.session:
                 engine.session.flash_turns.clear()
+        finalize_error = False
+        if patch.get("record_trajectory") is False:
+            try:
+                await engine.revoke_recording()
+            except OSError:
+                finalize_error = True
+        if changed:
             if media_owner:
                 await stop_input("connection_changed")
             engine.discard_pending_audio()
@@ -600,7 +622,8 @@ def create_app(
         if changed:
             for stream in tuple(speech_streams):
                 await stream.close(message=b"connection changed")
-        await local_asr.configure(local_asr_selected())
+        if set(patch) != {"record_trajectory"}:
+            await local_asr.configure(local_asr_selected())
         if was_codex != settings.direct_codex:
             await engine.prepare_codex()
         data = public_settings()
@@ -611,6 +634,9 @@ def create_app(
                 "data": engine.status(),
             }
         )
+        if finalize_error:
+            return web.json_response({"error": "Recording stopped. The partial recording could not be finalized."},
+                                     status=500)
         return web.json_response(data)
 
     async def api_task_start(request: web.Request) -> web.Response:
@@ -1011,18 +1037,21 @@ def create_app(
             "runtime": runtime.mode, "vision_only": settings.vision_only,
         })
 
+    async def set_recording(enabled: object) -> web.Response:
+        if type(enabled) is not bool:
+            return web.json_response({"error": "Recording requires an explicit boolean."}, status=400)
+        return await apply_settings(replace(settings, record_trajectory=enabled), {"record_trajectory": enabled})
+
     async def api_recording_toggle(request: web.Request) -> web.Response:
         body, err = await _read_json_object(request)
         if err is not None:
             return err
         assert body is not None
-        enabled = _parse_bool(body.get("enabled"), not settings.record_trajectory)
-        settings.record_trajectory = enabled
-        if persist_settings:
-            save_settings(settings)
-        data = public_settings()
-        await hub.publish({"type": "settings", "data": data})
-        return web.json_response({"ok": True, "recording": enabled})
+        response = await set_recording(body.get("enabled"))
+        if response.status != 200:
+            return response
+        return web.json_response({"ok": True, "recording": settings.record_trajectory,
+                                  "recording_active": engine.recording_active})
 
     async def api_recordings_list(request: web.Request) -> web.Response:
         return web.json_response({"recordings": list_recordings()})
@@ -1240,11 +1269,9 @@ def create_app(
             await hub.publish({"type": "voice_state", "data": {"state": msg.get("state"), "client": True}})
             return
         if mtype == "recording":
-            enabled = _parse_bool(msg.get("enabled"), not settings.record_trajectory)
-            settings.record_trajectory = enabled
-            if persist_settings:
-                save_settings(settings)
-            await hub.publish({"type": "settings", "data": public_settings()})
+            response = await set_recording(msg.get("enabled"))
+            if response.status != 200:
+                client.enqueue({"type": "error", "message": json.loads(response.text)["error"]})
             return
         if mtype == "audio_end":
             await engine.end_audio()

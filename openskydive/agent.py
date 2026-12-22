@@ -207,6 +207,7 @@ class AgentEngine:
         self._media_closures: set[asyncio.Task[None]] = set()
         self._active_turn_id: str | None = None
         self._recorder: TrajectoryRecorder | None = None
+        self._recording_lock = asyncio.Lock()
         self._last_frame_seq: int | None = None
         self._last_recorded_frame_seq: int | None = None
         self._last_frame_rel: str | None = None
@@ -269,6 +270,21 @@ class AgentEngine:
         return bool(self._runner and not self._runner.done())
 
     @property
+    def recording_active(self) -> bool:
+        return self._recorder is not None
+
+    async def revoke_recording(self) -> None:
+        """Detach synchronously, then wait for any already-started file write."""
+        self.settings.record_trajectory = False
+        recorder, self._recorder = self._recorder, None
+        if recorder is not None:
+            recorder.revoke()
+            self._last_frame_rel = self._prev_frame_rel = self._last_recorded_frame_seq = None
+        async with self._recording_lock:
+            if recorder is not None:
+                await asyncio.to_thread(recorder.finish, "revoked")
+
+    @property
     def using_gateway(self) -> bool:
         if self._provider_override is not None:
             return False
@@ -298,6 +314,7 @@ class AgentEngine:
             "gateway_url": self.settings.gateway_url if gateway_mode else "",
             "route": self._gateway.route if self._gateway else None,
             "recording": bool(self.settings.record_trajectory),
+            "recording_active": self.recording_active,
             "auto_overlay": bool(self.settings.auto_overlay),
             "confidence_calibration_loaded": self._confidence_calibrator is not None,
             "confidence_calibration_error": self._confidence_calibration_error or None,
@@ -1320,20 +1337,21 @@ class AgentEngine:
                     "output_tokens": session.output_tokens,
                 },
             )
-            if self._recorder is not None:
+            recorder, self._recorder = self._recorder, None
+            if recorder is not None:
                 try:
-                    rec_path = await asyncio.to_thread(self._recorder.finish, session.status)
+                    async with self._recording_lock:
+                        rec_path = await asyncio.to_thread(recorder.finish, session.status)
                     await self._emit(
                         "recording_saved",
                         {
                             "session_id": session.id,
                             "path": str(rec_path),
-                            "steps": self._recorder.step_count,
+                            "steps": recorder.step_count,
                         },
                     )
                 except Exception:  # noqa: BLE001
                     logger.debug("failed to finalize trajectory recording", exc_info=True)
-                self._recorder = None
             if self._provider is not None and self._provider_override is None:
                 try:
                     await self._provider.aclose()
@@ -1739,11 +1757,15 @@ class AgentEngine:
         else:
             turn.obs_seq = (self._last_frame_seq or 0) + 1
         self._last_frame_seq = turn.obs_seq
-        if self._recorder is not None:
+        recorder = self._recorder
+        if recorder is not None:
             if jpeg is None:
                 jpeg = await asyncio.to_thread(encode_jpeg, ctx.screen, 72)
-            self._last_recorded_frame_seq = turn.obs_seq
-            self._last_frame_rel = await asyncio.to_thread(self._recorder.save_frame, turn.obs_seq, jpeg)
+            if recorder is self._recorder:
+                frame_rel = await asyncio.to_thread(recorder.save_frame, turn.obs_seq, jpeg)
+                if recorder is self._recorder:
+                    self._last_recorded_frame_seq = turn.obs_seq
+                    self._last_frame_rel = frame_rel
         # Identify the selected adapter separately from a returned proposal.
         # A connection, a screenshot or even an HTTP request can fail before one arrives.
         if isinstance(link, ContinuousTurns):
