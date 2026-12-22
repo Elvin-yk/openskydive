@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from openskydive.backends import windows_text
 from openskydive.backends.windows_text import NotepadRange, compare_insertion, inspect_focus, notepad_range
 from openskydive.backends.windows_uia import WindowsControls
 from openskydive.ui_elements import EditorFocus
@@ -20,6 +21,15 @@ U = SimpleNamespace(
     UIA_IsTextPatternAvailablePropertyId=7, UIA_IsValuePatternAvailablePropertyId=8,
     UIA_ValueIsReadOnlyPropertyId=9, UIA_IsReadOnlyAttributeId=10, IUIAutomationTextPattern=object(),
 )
+
+
+@pytest.fixture
+def control_clock(monkeypatch):
+    # A scheduler pause between fake replies must not turn a range test
+    # into an accidental timeout test. Keep the loop's real clock intact.
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(windows_text, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    return clock
 
 
 @pytest.mark.parametrize("serialized,lines,offset,tail,span,expected", [
@@ -42,7 +52,7 @@ U = SimpleNamespace(
     (9, 0, 4, 5, (5, 5), None),
     (4097, 2, 100, 3996, (0, 4097), None),
 ])
-def test_richedit_positions_are_checked_against_the_last_line(serialized, lines, offset, tail, span, expected):
+def test_richedit_positions_are_checked_against_the_last_line(control_clock, serialized, lines, offset, tail, span, expected):
     user = rich_edit_api(serialized, lines, offset, tail, span)
     actual = notepad_range(user, WINDOW, 9, "test")
     assert actual == (NotepadRange(WINDOW, 9, "test", *expected) if expected else None)
@@ -77,9 +87,26 @@ def rich_edit_api(serialized, lines, offset, tail, span, fail=0):
 
 
 @pytest.mark.parametrize("fail", [*range(1, 11), "changed"])
-def test_adjusted_offsets_require_two_complete_matching_observations(fail):
+def test_adjusted_offsets_require_two_complete_matching_observations(control_clock, fail):
     user = rich_edit_api(7, 3, 4, 1, (0, 6), fail=fail)
     assert notepad_range(user, WINDOW, 9, "test") is None
+
+
+@pytest.mark.parametrize("late_reply", range(1, 11))
+def test_richedit_rejects_a_late_reply_even_if_it_is_the_final_match(control_clock, late_reply):
+    user = rich_edit_api(7, 3, 4, 1, (0, 6))
+    send = user.SendMessageTimeoutW.side_effect
+    limits = []
+
+    def timed(*args):
+        limits.append(args[-2])
+        control_clock.now += .1 if len(limits) == late_reply else .005
+        return send(*args)
+
+    user.SendMessageTimeoutW.side_effect = timed
+    assert notepad_range(user, WINDOW, 9, "test") is None
+    assert len(limits) == late_reply
+    assert all(a > b for a, b in zip(limits, limits[1:]))
 
 
 def document():
@@ -100,7 +127,7 @@ def document():
 
 
 @pytest.mark.parametrize("case", ["valid", "stale", "timeout", "readonly", "password", "wrong_field", "too_large", "missing"])
-def test_native_notepad_range_guard_never_reads_document_text(case):
+def test_native_notepad_range_guard_never_reads_document_text(control_clock, case):
     user = Mock()
     user.GetWindowLongW.return_value = {"readonly": 0x800, "password": 0x20}.get(case, 0)
     def name(hwnd, buffer, size):
