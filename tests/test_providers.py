@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import aclosing
 
 from aiohttp import web
 from PIL import Image
@@ -137,10 +138,11 @@ def test_anthropic_streaming():
         port = site._server.sockets[0].getsockname()[1]
         try:
             provider = AnthropicProvider(model="claude-test", base_url=f"http://127.0.0.1:{port}", api_key="ak")
-            text = await collect(provider, make_ctx())
-            assert text == "hello"
-            assert provider.last_usage.input_tokens == 20
-            assert provider.last_usage.output_tokens == 5
+            async with aclosing(provider):
+                text = await collect(provider, make_ctx())
+                assert text == "hello"
+                assert provider.last_usage.input_tokens == 20
+                assert provider.last_usage.output_tokens == 5
         finally:
             await runner.cleanup()
 
@@ -173,9 +175,10 @@ def test_gemini_streaming():
         port = site._server.sockets[0].getsockname()[1]
         try:
             provider = GeminiProvider(model="gemini-test", base_url=f"http://127.0.0.1:{port}", api_key="gk")
-            text = await collect(provider, make_ctx())
-            assert text == "parts"
-            assert provider.last_usage.total_tokens == 13
+            async with aclosing(provider):
+                text = await collect(provider, make_ctx())
+                assert text == "parts"
+                assert provider.last_usage.total_tokens == 13
         finally:
             await runner.cleanup()
 

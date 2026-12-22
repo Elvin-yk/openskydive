@@ -1,6 +1,6 @@
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from unittest.mock import patch
 
 import pytest
@@ -250,11 +250,12 @@ def test_gemini_json_array_response_and_error_shape_and_url_quoting():
     async def main():
         async with local_app([("POST", "/v1beta/models/gemini-test:streamGenerateContent", handler)]) as port:
             provider = GeminiProvider(model="models/gemini-test", base_url=f"http://127.0.0.1:{port}", api_key="a b&c")
-            text = await collect(provider, make_ctx())
-            assert text == "ab"
-            assert provider.last_usage.input_tokens == 3
-            assert provider.last_usage.output_tokens == 2
-            assert provider.last_usage.total_tokens == 5
+            async with aclosing(provider):
+                text = await collect(provider, make_ctx())
+                assert text == "ab"
+                assert provider.last_usage.input_tokens == 3
+                assert provider.last_usage.output_tokens == 2
+                assert provider.last_usage.total_tokens == 5
 
         provider = GeminiProvider(model="m", api_key="k")
         with pytest.raises(ProviderError, match="Gemini error: bad"):
@@ -276,7 +277,8 @@ def test_anthropic_complete_text():
     async def main():
         async with local_app([("POST", "/v1/messages", handler)]) as port:
             provider = AnthropicProvider(model="claude-test", base_url=f"http://127.0.0.1:{port}", api_key="ak")
-            assert await provider.complete_text("sys", "user", max_tokens=64) == "hello"
+            async with aclosing(provider):
+                assert await provider.complete_text("sys", "user", max_tokens=64) == "hello"
 
     asyncio.run(main())
 
