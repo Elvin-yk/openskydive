@@ -67,8 +67,10 @@ Repeat at concurrency 1, 2, and 4 on one GPU with fixed software, data, output c
 ## Later milestones
 
 M7 has a [local evidence index](EVALUATION.md#recorded-action-evidence)
-for authorized recordings. Reconcile corrections and unverified inputs
-before comparing failure cases. The index grants no training permission.
+for authorized recordings. The [offline comparison](../benchmarks/evidence_review.py)
+pairs checks by recording, ordinal, step and revision. It separates
+receipts from observed effects and final outcomes. The index grants no
+training permission.
 
 [Gateway recovery](../tests/test_gateway_recovery.py) covers cursor
 continuity, loss before and during an action, cancellation races, event

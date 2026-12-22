@@ -619,6 +619,9 @@ existing local trajectory. [D117](DECISIONS.md#d117--2026-12-23--link-redacted-a
 keeps proposed, selected and attempted actions distinct. A matching
 readback concerns one control or text range. The recorder has no access
 to benchmark answers. See [evidence interpretation](EVALUATION.md#recorded-action-evidence).
+An offline reviewer can compare the completed index with independently
+supplied labels. Its report has no path back to a running task or the
+training pipeline ([D144](DECISIONS.md#d144--2026-12-23--reconcile-recorded-inputs-with-independent-local-checks)).
 
 ### Outcome checks
 

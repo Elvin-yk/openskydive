@@ -49,6 +49,35 @@ transports with isolated actions, failures and simulated UIA. The
 [renderer tests](../tests/test_hud_integration.py) cover edited transcripts
 and mid-session revocation. These checks establish E0 data integrity.
 
+For one recording authorized for local review, run the
+[offline comparison](../benchmarks/evidence_review.py) twice. Pass the
+directory of a finished recording, never the parent collection. The
+first call prints a blank JSON form. Keep that form private. It includes
+a fingerprint of the session, end time and evidence index.
+
+```powershell
+python -m benchmarks.evidence_review .openskydive/example-session
+python -m benchmarks.evidence_review .openskydive/example-session .openskydive/checks.json
+```
+
+Supply the completed form as UTF-8 in the second call. Set `source` to
+`operator` or `verifier`. Preserve the binding and every attempt in
+order. Set each `verification` and the separate `terminal` value to
+`matched`, `mismatch` or `unknown` from independent evidence. Keep
+`failure` unknown without a supported diagnosis. Other accepted values
+are `transcription`, `decision`, `target`, `focus`, `execution`, `confirmation`,
+`safety`, `service` and `verification`.
+
+The result flags disagreements with local text or control checks.
+`proposal_changed` compares only action kind and recorded coordinates.
+An action before a correction can still have a real effect. A cancelled
+call remains an attempt. A missing or empty frame is reported separately
+from an unrecorded frame. Presence alone cannot validate image content.
+False completion is null without both a claim and a known final verdict.
+Use only the last revision for a model completion claim. The tool cannot
+verify label independence or establish training consent. It reads no
+image content and does not edit the recording.
+
 ## Flash desktop comparison
 
 Local regression tests use a synthetic desktop and a loopback HTTP stream. They check coordinate conversion, hint isolation, one-action validation, failure handling and result evidence at E0. A 4K crop retaining a 24-pixel target measures image detail only. No measured advantage over [DeepSeek Harness](https://api-docs.deepseek.com/guides/computer_use/) follows from these checks.

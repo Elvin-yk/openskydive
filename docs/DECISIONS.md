@@ -1694,6 +1694,14 @@ and the matching dataset together.
 - Use browser lifecycle events, without URL history, DOM data, new model input, permissions or stored state. A same-document history change may require a new request. Pixel checks still cover repaint without navigation. A renderer event already dispatched cannot be withdrawn.
 - Verify same-URL reload, crossed snapshots, fresh actions and denied origin changes. Revert only with isolated browser input disabled. No protocol migration.
 
+## D144 — 2026-12-23 — Reconcile recorded inputs with independent local checks
+
+**Accepted.** [D117](#d117--2026-12-23--link-redacted-action-evidence-without-changing-the-model-contract) records effects separately from receipts. A terminal controller status still has no independent verification. Repeated step numbers after a correction and identical action shapes in different sessions make an ordinal or coordinate alone an unsafe join.
+
+- Provide an offline benchmark for one explicitly authorized finished recording. Bind independent labels to that session, its end time and the complete evidence index. Require a distinct label slot for each attempted input, including cancellation. Keep unknowns, corrections, local readback disagreements and current-revision false completions visible. A human or isolated verifier must supply the labels. The tool cannot prove the independence of supplied labels.
+- Read only the named local metadata, index and optional checks. Check referenced frame files for existence without opening their contents. Write no files, contact no service and print no commands, media, personal paths or session IDs. The blank local review form contains a linkable fingerprint. Keep it private. No automatic discovery, training eligibility, upload or change to product recording.
+- Exercise distinct recordings, same-step corrections, partial input, absent frames, revoked or unfinished records and malformed reviews. Omit the offline command to roll back. The original recording schema and task acceptance rules stay intact.
+
 ## Decision template
 
 ```text
