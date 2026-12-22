@@ -30,7 +30,7 @@ from ..actions import Action
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
-from .windows_text import NotepadRange, notepad_range
+from .windows_text import NotepadRange, notepad_range, short_document_text
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
@@ -1308,24 +1308,24 @@ class RealRuntime(Runtime):
                 start_hwnd = int(get_fg() or 0)
             except Exception:  # noqa: BLE001
                 start_hwnd = 0
+        initial_range = document_range
         for idx, ch in enumerate(text):
             if document_range and idx:
                 # Wait only for the preceding code point. A changed range is
                 # never a reason to retry a write. The client checks the last one.
-                expected = document_range.inserted(text[idx - 1])
                 for delay in (0, .01, .025, .05):
                     if delay:
                         time.sleep(delay)
                     if target_guard is not None and not target_guard():
                         raise _TargetChangedError("Document input interrupted.")
                     observed = self.notepad_selection(document_range.window)
-                    if observed == expected:
+                    if initial_range.accepts_insertion(observed, text[:idx]):
                         break
                     if observed != document_range:
                         raise _TargetChangedError("Document range changed during input.")
                 else:
                     raise _TargetChangedError("The editor did not acknowledge the previous character.")
-                document_range = expected
+                document_range = observed
             if (target_guard is not None and not target_guard()) or (
                 start_hwnd and idx > 0 and int(get_fg() or 0) != start_hwnd
             ):
@@ -2145,6 +2145,13 @@ class RealRuntime(Runtime):
                 or self.foreground_window_title() != title):
             return None
         return result
+
+    def checked_notepad_text(self, selection: NotepadRange) -> str | None:
+        """Only the confirmed, local short-edit path may call this probe."""
+        if self.notepad_selection(selection.window) != selection:
+            return None
+        value = short_document_text(_user32, selection)
+        return value if self.notepad_selection(selection.window) == selection else None
 
     def editor_window_role(self, window: tuple[int, int], editor: str) -> str:
         """Classify only the observed foreground process. Keep its path local."""

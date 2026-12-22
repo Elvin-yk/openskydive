@@ -224,6 +224,52 @@ def test_unicode_packet_spacing_respects_editor_and_requested_interval(monkeypat
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("case", ["auto", "lagged", "other", "other_handle", "future"])
+def test_empty_notepad_can_gain_only_a_matching_dirty_caption_while_typing(monkeypatch, case):
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    rt.editor_window_role = lambda win, app: "editor"
+    before = real.NotepadRange((31, 2), 9, "无标题 - Notepad", 0, 0, 0)
+
+    def sample(window):
+        typed = "Sky"[:len(calls)]
+        title = {"lagged": "S", "other": "Document", "future": "Sky"}.get(case, typed)
+        return replace(before.inserted(typed), title=title + " - Notepad", dirty=True,
+                       handle=10 if case == "other_handle" else 9)
+
+    rt.notepad_selection = sample
+    result = rt._execute_sync(Action(type="type", text="Sky"), 0, 0, document_range=before,
+                              target_guard=lambda: True)
+    success = case in {"auto", "lagged"}
+    assert result.ok is success
+    assert len(calls) == (3 if success else 1)
+
+
+@pytest.mark.parametrize("case", ["auto", "lagged", "unverified", "handle", "suffix", "future", "middle", "clean"])
+def test_duplicate_only_tracks_the_confirmed_first_line_caption(monkeypatch, case):
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    rt.editor_window_role = lambda win, app: "editor"
+    before = real.NotepadRange((31, 2), 9, "Sky. - Notepad", 4, 3, 3, dirty=True)
+    before = before.with_verified_caption("Sea." if case == "unverified" else "Sky.")
+
+    def sample(window):
+        typed = "Sky"[:len(calls)]
+        title = "Sky" + {"lagged": "S", "middle": "x", "future": "Sky"}.get(case, typed)
+        title += " - Notepad" if case == "suffix" else ". - Notepad"
+        return replace(before.inserted(typed), title=title, dirty=case != "clean",
+                       handle=10 if case == "handle" else 9)
+
+    rt.notepad_selection = sample
+    result = rt._execute_sync(Action(type="type", text="Sky"), 0, 0, document_range=before,
+                              target_guard=lambda: True)
+    success = case in {"auto", "lagged"}
+    assert result.ok is success
+    assert len(calls) == (3 if success else 1)
+
+
 @pytest.mark.parametrize("case", ["ready", "delayed", "stalled", "moved", "different", "unreadable", "cancelled"])
 def test_document_progress_before_the_next_character_never_resends_the_first(monkeypatch, case):
     monkeypatch.setattr(real, "time", FakeTime())

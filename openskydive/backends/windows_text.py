@@ -13,6 +13,8 @@ from ..ui_elements import EditorFocus, WindowId
 
 _MAX_UNITS = 4096
 _MAX_INSERTION = 256
+SHORT_DOCUMENT_LIMIT = 512
+_EMPTY_NOTEPAD = re.compile(r"(?:untitled|无标题|未命名)(?:[- ]\d+)?( [-–—] (?:notepad|记事本))", re.I)
 _AUXILIARY = re.compile(
     r"\b(search|find|replace|terminal|command|filter|go to|file name|address|password)"
     r"(?:box|input|edit|field|bar|what)?\b"
@@ -30,6 +32,37 @@ class NotepadRange:
     length: int
     start: int
     end: int
+    dirty: bool = field(default=False, compare=False, repr=False)
+    first_line_caption: bool = field(default=False, compare=False, repr=False)
+
+    def with_verified_caption(self, text: str) -> NotepadRange:
+        """Pin a dirty auto-title only after the approved single-line readback."""
+        if (self.dirty and self.length == len(text) and self.start == self.end
+                and self.title in {text + " - Notepad", text + " - 记事本"}):
+            return replace(self, first_line_caption=True)
+        return self
+
+    def allows_caption(self, title: str, sent: str) -> bool:
+        """Allow only known first-line changes. The caption may lag the native caret."""
+        if title.removeprefix("*") == self.title:
+            return True
+        if self.first_line_caption and title.startswith("*"):
+            left, right = "*" + self.title[:self.start], self.title[self.end:]
+            if title.startswith(left) and title.endswith(right) and len(title) > len(left) + len(right):
+                return sent.startswith(title[len(left):-len(right)])
+            return False
+        match = _EMPTY_NOTEPAD.fullmatch(self.title)
+        if self.length or not match or not title.startswith("*") or not title.endswith(match[1]):
+            return False
+        prefix = title[1:-len(match[1])]
+        return bool(prefix and sent.startswith(prefix))
+
+    def accepts_insertion(self, observed: NotepadRange | None, sent: str) -> bool:
+        if not observed:
+            return False
+        caption = ("*" if observed.dirty else "") + observed.title
+        return (self.allows_caption(caption, sent)
+                and replace(observed, title=self.title) == self.inserted(sent))
 
     def prepared(self, key: str) -> NotepadRange:
         if key == "ctrl+a":
@@ -64,7 +97,29 @@ def notepad_range(user32: Any, window: WindowId, handle: int, title: str) -> Not
                                              2, 100, ctypes.byref(result))
             or not 0 <= start.value <= end.value <= length.value <= _MAX_UNITS):
         return None
-    return NotepadRange(window, handle, title.removeprefix("*"), length.value, start.value, end.value)
+    return NotepadRange(window, handle, title.removeprefix("*"), length.value, start.value, end.value,
+                        dirty=title.startswith("*"))
+
+
+def short_document_text(user32: Any, selection: NotepadRange) -> str | None:
+    """Read an explicitly approved short document. The caller pins the native range on both sides."""
+    if not 0 <= selection.length <= SHORT_DOCUMENT_LIMIT:
+        return None
+    buffer = ctypes.create_unicode_buffer(selection.length + 2)
+    copied = ctypes.c_size_t()
+    # WM_GETTEXT is marshalled by Windows. Leave space to detect a growing
+    # document. A partial, timed-out or differently counted result is unusable.
+    if (not user32.SendMessageTimeoutW(ctypes.c_void_p(selection.handle), 0x000D, len(buffer), buffer,
+                                       2, 100, ctypes.byref(copied))
+            or copied.value != selection.length):
+        return None
+    try:
+        text = buffer.value
+        if len(text.encode("utf-16-le")) // 2 != selection.length:
+            return None
+    except (ValueError, UnicodeError):
+        return None
+    return text
 
 
 def caret_extent(u: Any, caret: Any) -> tuple[int, int] | None:
