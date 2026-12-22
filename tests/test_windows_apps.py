@@ -182,6 +182,8 @@ def test_unverified_completion_and_outside_input_do_not_pass(memory, steps, expe
         assert not row["passed"] and row["failure"] == expected, row
         assert row["first_effect_ms"] is None
         assert row["false_done"] == (DONE in steps)
+        assert row["model_done"] == row["model_false_done"] == (DONE in steps)
+        assert row["client_done"] == row["client_false_done"] == (steps == [CLICK, DONE])
         if steps == [DONE]:
             assert row["scope_blocks"] == 1 and row["first_proposal"] == "done"
         if expected == "handoff":
@@ -495,6 +497,20 @@ def test_stable_exact_checks_and_failure_inclusive_denominators(monkeypatch):
     assert data["attempts"] == 5 and data["passed"] == 1 and data["success_pct"] == 20
     assert data["unverified"] == 2 and data["false_done"] == 1
     assert data["first_effect_ms"] == {"n": 4, "p50": 500, "p95": 500}
+
+
+def test_completion_counts_distinguish_client_readback_from_a_model_claim():
+    checked = Trial(CHECK, "keyboard", dispatches=["click"], client_done=True, done_claim=True)
+    blocked = Trial(CHECK, "keyboard", model_done=True, done_claim=True, blocks=1)
+    rows = [checked.result("done", CHECK.expected), blocked.result("stopped", CHECK.initial)]
+    assert rows[0]["passed"] and not rows[1]["passed"]
+    stats = summarize(rows)["browser"]["keyboard"]
+    assert stats["model_done"] == stats["model_false_done"] == 1
+    assert stats["client_done"] == 1 and stats["client_false_done"] == 0
+    unknown = checked.result("done", None)
+    assert unknown["client_done"] and not unknown["client_false_done"] and not unknown["passed"]
+    del rows[0]["client_done"]
+    assert "client_done" not in summarize(rows)["browser"]["keyboard"]
 
 
 def test_matched_latency_and_duplicate_inputs_use_measured_boundaries():

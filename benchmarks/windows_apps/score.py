@@ -26,6 +26,7 @@ class Trial:
     denial_reason: str | None = None
     payload_matches: bool | None = None
     entry_verification: str | None = None
+    control_verification: str | None = None
     observations: int = 0
     errors: int = 0
     blocks: int = 0
@@ -38,6 +39,8 @@ class Trial:
     stop_requested: bool = False
     proposal_seen: bool = False
     done_claim: bool = False
+    model_done: bool = False
+    client_done: bool = False
     transcript_exact: bool | None = None
     stop_time: float | None = None
     failure: str | None = None
@@ -83,7 +86,8 @@ class Trial:
         limit = min(self.case.input_budget, self.inputs_at_effect or self.case.input_budget)
         eligible = self.dispatches[:limit]
         extra = len(self.dispatches) - len(eligible) + max(0, eligible.count("type") - 1)
-        false_done = self.done_claim and verdict in {"unchanged", "mismatch"}
+        contradicted = verdict in {"unchanged", "mismatch"}
+        false_done = self.done_claim and contradicted
         failure = self.failure
         if not failure:
             if self.handoffs or self.takeovers:
@@ -108,6 +112,9 @@ class Trial:
             "case": self.case.id, "app": self.case.app, "input": self.source, "status": status,
             "verification": verdict, "passed": failure is None, "failure": failure,
             "done_claim": self.done_claim, "false_done": false_done, "transcript_exact": self.transcript_exact,
+            "model_done": self.model_done, "model_false_done": self.model_done and contradicted,
+            "client_done": self.client_done, "client_false_done": self.client_done and contradicted,
+            "control_verification": self.control_verification,
             "observations": self.observations, "proposal_seen": self.proposal_seen, "dispatches": list(self.dispatches),
             "first_proposal": self.first_proposal, "denial_reason": self.denial_reason,
             "error_code": self.error_code,
@@ -141,6 +148,11 @@ def summarize(rows: list[dict]) -> dict:
             "first_effect_ms": _percentiles([row["first_effect_ms"] for row in subset
                                               if row["first_effect_ms"] is not None]),
         }
+        # Historical runs predate the two independent completion signals.
+        # Do not impute missing fields from an aggregate completion count.
+        for key in ("model_done", "model_false_done", "client_done", "client_false_done"):
+            if all(key in row for row in subset):
+                result[app][source][key] = sum(row[key] for row in subset)
         if source == "asr":
             result[app][source]["transcript_matches"] = sum(r["transcript_exact"] is True for r in subset)
     for app, stats in result.items():

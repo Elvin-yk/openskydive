@@ -186,6 +186,8 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
             proposed = data.get("kind")
             if trial.first_proposal is None:
                 trial.first_proposal = proposed if proposed in {"type", "key", "click", "done", "ask"} else "other"
+        elif kind == "model_completion":
+            trial.model_done = trial.done_claim = True
         elif kind == "error" and trial.error_code is None:
             code = data.get("code")
             trial.error_code = code if code in {
@@ -193,13 +195,17 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
                 "no_progress", "model_unavailable", "invalid_action",
                 "document_unavailable", "document_changed", "document_preparation", "entry_focus",
                 "entry_focus_changed", "entry_target_mismatch", "control_changed", "control_conflict",
+                "control_state_missing", "control_state_target", "control_state_mismatch", "control_state_unknown",
+                "control_scope", "click_uncertain", "repeated_click", "unverified_result", "step_abstained",
             } else "other"
         elif kind == "entry_verification" and data.get("status") in {"matched", "mismatch", "unknown"}:
             trial.entry_verification = data["status"]
+        elif kind == "control_verification" and data.get("status") in {"matched", "mismatch", "unknown"}:
+            trial.control_verification = data["status"]
         elif kind == "action" and data.get("action", {}).get("type") == "done" and data.get("ok") is True:
             trial.done_claim = True
-        elif kind == "done" and data.get("reason") == "entry_checked":
-            trial.done_claim = True
+        elif kind == "done":
+            trial.client_done = trial.done_claim = True
         elif kind == "safety" and data.get("decision") == "block":
             trial.blocks += 1
             trial.scope_blocks += int(data.get("category") == "task_scope")

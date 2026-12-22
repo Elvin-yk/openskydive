@@ -325,7 +325,9 @@ class AgentEngine:
 
     async def _emit(self, type_: str, data: dict[str, Any]) -> dict[str, Any]:
         session = self.session
-        if session is not None and type_ in {"observation", "model_proposal", "safety", "action", "confirm_request", "done"}:
+        if session is not None and type_ in {
+            "observation", "model_proposal", "model_completion", "safety", "action", "confirm_request", "done",
+        }:
             turn = self._turn
             data = {
                 **data,
@@ -2770,6 +2772,12 @@ class AgentEngine:
                 "planner": session.planner, "kind": session.first_proposal, "step": session.step + 1,
                 **({"confidence": plan.confidence} if plan.confidence is not None else {}),
             })
+            if self._interrupted(session):
+                return "replan"
+        if turn is not None and plan.action.type == "done":
+            # Count the claim even when the controller refuses it. Omit the
+            # model's text and keep locally checked completion independent.
+            await self._emit("model_completion", {"step": session.step + 1})
             if self._interrupted(session):
                 return "replan"
         pending_control = session.pending_control_retry

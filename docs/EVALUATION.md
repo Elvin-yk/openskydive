@@ -170,6 +170,15 @@ python -m benchmarks.windows_apps --live --case notepad-append-zh --gateway 127.
 python -m benchmarks.windows_apps --live --case browser-check --direct http://127.0.0.1:30000/v1 --model local-omni --out .openskydive/form-direct.json
 ```
 
+New rows distinguish a parsed model completion (`model_done`) from a
+client completion event (`client_done`). Either can occur alone. A blocked
+early claim counts against the model. An independent local state check
+can finish without a model claim. `model_false_done` and `client_false_done`
+require contradictory final state. Missing verification cannot establish
+either success or false completion. Keep the combined `false_done` count
+for historical comparison. Do not sum overlapping counts or infer the
+split from older reports.
+
 The runner uses balanced permissions, six steps, a 60-second task budget,
 vision-only observations by default and an in-memory store. L0, memory, the additional
 model monitor, trajectories and automatic approvals are off. An extra guard
