@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import time
+from collections import deque
 from contextlib import asynccontextmanager
 from ctypes import wintypes as w
 from types import SimpleNamespace
@@ -20,6 +22,10 @@ from .win32 import BODY, SIZE, Window, window
 
 class _PinnedReader(FixtureReader):
     """Bind editor inspection to our specific keyboard-focus HWND, even on a hidden desktop."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.checks = deque(maxlen=24)
 
     async def activate(self, snapshot, target, allowed):
         # All input must pass through PrivateControls.execute and its envelope.
@@ -41,7 +47,19 @@ class _PinnedReader(FixtureReader):
 
             return func(LocalClient(), valid)
 
-        return await super()._call(invoke, timeout)
+        # A failed observation and a failed post-dispatch read need different
+        # investigations. Keep only the phase, elapsed time and deadline.
+        phase = getattr(func, "__qualname__", "").split(".<locals>")[0].split(".")[-1]
+        if phase not in {"observe", "verify", "editor_focus", "verify_insertion", "read_effect", "bind"}:
+            phase = "other"
+        started = time.perf_counter()
+        available = False
+        try:
+            result = await super()._call(invoke, timeout)
+            available = result is not None
+            return result
+        finally:
+            self.checks.append((phase, round((time.perf_counter() - started) * 1000, 1), round(timeout * 1000), available))
 
 
 class PrivateControls(Runtime):
@@ -60,6 +78,19 @@ class PrivateControls(Runtime):
         self.controls = _PinnedReader(self.foreground_window_id, RealRuntime._top_window,
                                       keyboard_focus=self._keyboard_focus)
         self.controls.desktop = desktop
+
+    def diagnostics(self, engine):
+        """Describe fixture failures without event messages, labels, IDs or document contents."""
+        session = engine.session
+        keys = ("code", "cause", "category", "status", "ok", "planner", "step", "approved", "superseded")
+        events = engine.store.get_events(session.id)
+        return {
+            "session": session.status, "stop": engine.stop_reason, "entry": session.text_verification,
+            "selection": session.control_verification, "lost_focus": self.lost_focus, "clicked": self.clicked,
+            "uia": self.controls.status, "count": self.controls.count, "denial": self.denial_reason,
+            "checks_ms": list(self.controls.checks),
+            "events": [(e["type"], {k: e["data"][k] for k in keys if k in e["data"]}) for e in events],
+        }
 
     def close(self):
         self.controls.close()

@@ -1387,7 +1387,7 @@ async def _exercise_native_shortcuts(desktop, cases, speech):
                             engine.run_task(case.prompt, source="voice" if speech else "text"), timeout=8,
                         )
                         assert result["status"] == "done" and result["control_verification"] == "matched", (
-                            case.id, result["events"][-4:]
+                            case.id, reason, surface.diagnostics(engine)
                         )
                         assert [e["data"]["reason"] for e in result["events"] if e["type"] == "done"] == [reason]
                         assert surface.clicked and not calls
@@ -1424,8 +1424,12 @@ async def _exercise_pinned_insertions(desktop, cases, transport):
                 engine = AgentEngine(settings, surface, store)
                 try:
                     result = await asyncio.wait_for(engine.run_task(case.prompt), timeout=8)
-                    assert not calls and result["status"] == "done", (case.id, result["events"][-4:])
+                    assert not calls and result["status"] == "done", (case.id, surface.diagnostics(engine))
                     assert result["text_verification"] == "matched"
+                    trace = surface.diagnostics(engine)
+                    assert [budget for phase, _, budget, _ in trace["checks_ms"] if phase == "editor_focus"] == [1200, 450]
+                    assert not any(phase == "observe" for phase, *_ in trace["checks_ms"])
+                    assert case.prompt not in str(trace) and engine.session.id not in str(trace)
                     assert [e["data"]["reason"] for e in result["events"] if e["type"] == "done"] == ["entry_checked"]
                     assert engine.session.planner == "l0" and result["steps"] == 1
                     assert await surface.read() == case.expected

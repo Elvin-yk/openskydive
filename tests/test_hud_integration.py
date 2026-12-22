@@ -624,19 +624,6 @@ def test_hud_abstention_holds_continuations_and_selects_only_the_original_name(t
     asyncio.run(scenario())
 
 
-def _review_trace(test):
-    """Report only controller state and guard outcomes in the private child."""
-    session = test.engine.session
-    keys = ("code", "cause", "category", "status", "ok", "planner", "step", "approved", "superseded")
-    events = test.engine.store.get_events(session.id)
-    return {
-        "session": session.status, "stop": test.engine.stop_reason, "entry": session.text_verification,
-        "selection": session.control_verification, "lost_focus": test.engine.runtime.lost_focus,
-        "uia": test.engine.runtime.controls.status, "denial": test.engine.runtime.denial_reason,
-        "events": [(e["type"], {k: e["data"][k] for k in keys if k in e["data"]}) for e in events],
-    }
-
-
 async def _private_review(desktop, transport, edit):
     from benchmarks.windows_apps.extended import EXTENDED
 
@@ -655,7 +642,7 @@ async def _private_review(desktop, transport, edit):
             assert await surface.read() == case.initial
             await test.approve.click()
             await test.page.wait_for_function("rig.events.includes('session_end')")
-            assert test.engine.session.text_verification == "matched", _review_trace(test)
+            assert test.engine.session.text_verification == "matched", surface.diagnostics(test.engine)
             assert await test.page.evaluate("rig.sent") == ["task", "confirm"]
             assert await test.page.evaluate("rig.actions") == ["type"]
         else:
@@ -672,10 +659,10 @@ async def _private_review(desktop, transport, edit):
             assert await test.page.evaluate("rig.sent") == ["task"]
             await test.draft.press("Enter")
             await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length === 2")
-            assert test.engine.session.control_verification == "matched", _review_trace(test)
+            assert test.engine.session.control_verification == "matched", surface.diagnostics(test.engine)
             assert await test.page.evaluate("rig.sent") == ["task", "task"]
             assert await test.page.evaluate("rig.actions") == ["click"]
-        assert test.engine.session.status == "done" and test.engine.session.source == "voice", _review_trace(test)
+        assert test.engine.session.status == "done" and test.engine.session.source == "voice", surface.diagnostics(test.engine)
         assert not test.model.tasks and test.engine.session.planner == "l0"
         assert await surface.read() == case.expected
 
