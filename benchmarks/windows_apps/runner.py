@@ -9,6 +9,7 @@ from openskydive.actions import Action
 from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult
 from openskydive.config import Settings
+from openskydive.safety import CATEGORY_PATTERNS
 from openskydive.store import Store
 
 from benchmarks.continuous_smoke import loopback
@@ -209,6 +210,7 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
             if kind == "confirm_request":
                 category = data.get("category")
                 trial.review = category if category in (
+                    *CATEGORY_PATTERNS, "sensitive_app",
                     "voice_text", "voice_selection", "voice_replace", "voice_field", "voice_enter",
                     "unverified_target", "visual_disagreement", "protected_document", "notepad_edit",
                 ) else "other"

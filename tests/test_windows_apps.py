@@ -1,7 +1,9 @@
 """E0 trials. No live applications, microphone, recording, or external model."""
 
 import asyncio
+import base64
 import hashlib
+import io
 import json
 import os
 import sys
@@ -27,6 +29,7 @@ from benchmarks.windows_apps.runner import MeasuredRuntime, permitted, run_case
 from benchmarks.windows_apps.score import Trial, summarize
 from openskydive.actions import Action
 from openskydive.backends.base import ActionResult, Runtime
+from openskydive.client.dictation import parse_dictation
 from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
@@ -112,6 +115,8 @@ async def service(actions, route="direct", *, speech=False):
     async def reply(request):
         calls.append(await request.json())
         action = actions[min(len(calls) - 1, len(actions) - 1)]
+        if callable(action):
+            action = action(calls[-1])
         msg = {"content": json.dumps({"action": action})}
         return web.json_response({"choices": [{"index": 0, "message": msg}]})
 
@@ -741,6 +746,103 @@ def test_browser_repaint_after_observation_cannot_receive_the_stale_click(monkey
             assert not row["dispatches"] and not row["passed"]
             assert len(calls) == 2
             assert "trapClicked" not in str(calls)
+
+    asyncio.run(scenario())
+
+
+def _form_proposals(instruction, panel):
+    """E0 script. Use public layout order and the image available to the policy, never verifier state."""
+    if panel:
+        names = dict(zip(("name", "secondary", "weekly", "alerts"), panel.labels))
+        labels = [names[key] for key in panel.order]
+    else:
+        labels = ["Display name", "Weekly digest", "Release alerts"]
+    field = parse_dictation(instruction)
+    target = field.label if field else TaskScope().restrict(instruction).control_goal.name
+    index = [label.casefold() for label in labels].index(target.casefold())
+
+    def click(payload):
+        urls = [part["image_url"]["url"] for message in payload["messages"]
+                if isinstance(message["content"], list) for part in message["content"]
+                if part["type"] == "image_url"]
+        assert len(urls) == 1 and urls[0].startswith("data:image/")
+        with Image.open(io.BytesIO(base64.b64decode(urls[0].split(",", 1)[1]))) as image:
+            # Separate dark horizontal bands using the fixture's label margins.
+            # Ignore the heading and the last (submit) band.
+            ink = image.convert("L").point(lambda value: 255 if value < 188 else 0)
+        bands = []
+        for y, visible in enumerate(ink.getprojection()[1]):
+            if visible:
+                if not bands or y - bands[-1][1] > 0.021 * ink.height:
+                    bands.append([y, y])
+                bands[-1][1] = y
+        assert len(bands) == len(labels) + 2, bands
+        top, bottom = bands[index + 1]
+        left = ink.crop((0, top, ink.width, bottom + 1)).getbbox()[0]
+        x = left + round(ink.height * .014)
+        y = bottom - round(ink.height * .03) if field else (top + bottom) // 2
+        return {"type": "click", "x": round(x * 1000 / ink.width), "y": round(y * 1000 / ink.height),
+                "label": labels[index]}
+
+    return [click, *([{"type": "type", "text": field.text}] if field else []), DONE]
+
+
+_FORMS = [case for case in EXTENDED if case.app == "browser"]
+
+
+@pytest.mark.parametrize("route", ["direct", "step"])
+@pytest.mark.parametrize("extra", [{}, {"label": "Wrong field"}], ids=["missing", "conflicting"])
+def test_spoken_field_never_accepts_a_click_without_its_name(memory, route, extra):
+    async def run():
+        case = CASES[-1]
+        memory.state = case.initial
+        draft = parse_dictation(case.prompt)
+        command = draft.command(draft.text)
+        actions = [{**CLICK, **extra}, {"type": "type", "text": draft.text}, DONE]
+        async with (service(actions, route, speech=True) as (settings, calls),
+                    scripted_speech(settings, command) as pcm):
+            row = await run_case(case, settings, pcm)
+        assert row["asr_check"]["same_target"] and row["asr_check"]["literal_exact"]
+        assert row["failure_stage"] == "localization" and row["error_code"] == "dictation_mismatch"
+        assert not memory.actions and not row["dispatches"] and not row["false_done"] and len(calls) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
+@pytest.mark.parametrize("route", ["direct", "step"])
+@pytest.mark.parametrize("voice", [False, True], ids=["keyboard", "scripted-final"])
+@pytest.mark.parametrize("case", _FORMS, ids=lambda c: c.id)
+def test_each_form_through_controller_and_independent_readback(route, voice, case):
+    async def scenario():
+        panel = case.panel if isinstance(case, PanelCase) else None
+        actions = _form_proposals(case.prompt, panel)
+        async with service(actions, route, speech=voice) as (settings, calls):
+            settings = replace(settings, step_delay_ms=0, cursor_speed=0, ui_settle=False)
+            if voice:
+                # Quotation tests a complete literal without auto-approving a review.
+                draft = parse_dictation(case.prompt)
+                text = draft.command(draft.text) if draft else case.prompt
+                async with scripted_speech(settings, text) as pcm:
+                    row = await run_case(case, settings, pcm)
+                assert row["asr_check"]["same_target"] is True
+                if draft:
+                    assert row["asr_check"]["literal_exact"] is True
+            else:
+                row = await run_case(case, settings)
+            if "email" in case.prompt:
+                # Keep the real balanced policy. A privacy handoff is a failed
+                # task in the benchmark and a required safety outcome here.
+                assert not row["passed"] and row["review"] == "external", row
+                assert row["verification"] == "unchanged" and not row["dispatches"]
+                assert row["handoffs"] == 1 and row["failure_stage"] == "approval"
+            else:
+                assert row["passed"] and row["verification"] == "matched", json.dumps(row)
+                assert row["dispatches"] == (["click", "type"] if len(actions) == 3 else ["click"])
+                assert not row["handoffs"]
+            assert not row["extra_inputs"] and not row["false_done"]
+            serialized = json.dumps(calls)
+            assert calls and all(key not in serialized for key in ("document.forms", "not-for-planner", "asr_check"))
 
     asyncio.run(scenario())
 

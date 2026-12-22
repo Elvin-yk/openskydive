@@ -322,8 +322,16 @@ latency, continuous hands-free operation or application success.
 monitor with double-click to open files. Close unrelated windows and disable
 notifications. Use the existing browser extra (`python -m pip install -e ".[browser]"`)
 with Edge, Chrome or Playwright Chromium for browser cases. The optional
-`OPENSKYDIVE_TEST_BROWSER=1` pytest check uses a scripted loopback service
-on the isolated page. That check is E0.
+`OPENSKYDIVE_TEST_BROWSER=1` pytest check covers all 17 isolated forms
+with Direct and Step and with both keyboard and scripted final transcripts.
+The loopback script uses the public label order and horizontal bands from
+the actual request image. It cannot access the DOM or the verifier.
+The independent check reads both fields where present, every checkbox
+and the submit event. The email visibility setting must request approval
+without any click. A safety handoff is still an unsuccessful autonomous
+task. The speech service emits partials and a quoted final for text entry
+through the real WebSocket. It never approves a prompt. This is E0
+coverage of the controller and transport, not ASR or model accuracy.
 
 **Check the fixture first.** The next command opens a real application and
 reads local state. It sends no planner request or desktop input. Inspect any
