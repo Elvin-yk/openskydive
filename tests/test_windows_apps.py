@@ -565,6 +565,8 @@ def test_listing_defaults_to_no_io_and_no_reference_answers(monkeypatch, capsys)
     "--isolated --all --direct http://localhost:1",
     "--isolated --gateway localhost:1",
     "--isolated --all",
+    "--hud --all --live --gateway localhost:1",
+    "--hud --list",
 ])
 def test_cli_rejects_ambiguous_or_remote_runs(argv):
     with pytest.raises(SystemExit):
@@ -603,6 +605,8 @@ def test_audio_is_preflighted_by_id_and_outputs_are_exclusive(tmp_path):
     assert cli.options(args)[2] == {CHECK.id: pcm}
     speech_args = ["--check-speech", "--case", CHECK.id, "--asr", "localhost:2", "--speech-dir", str(tmp_path)]
     assert cli.options(speech_args)[2] == {CHECK.id: pcm}
+    hud, selected, clips = cli.options(speech_args + ["--hud"])
+    assert hud.hud and selected == [CHECK] and clips == {CHECK.id: pcm}
     for invalid in (speech_args[0:-2], speech_args + ["--gateway", "localhost:2"],
                     speech_args + ["--live"], speech_args + ["--local-controls"],
                     speech_args[:1] + speech_args[3:], speech_args[:4] + ["remote.test:1234"] + speech_args[5:]):
@@ -713,7 +717,8 @@ def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data
     monkeypatch.setattr(speech_audit, "recognize", recognize)
     for name in ("run_case", "fixture", "connection"):
         monkeypatch.setattr(cli, name, lambda *_: pytest.fail("Unexpected application or model"))
-    args = SimpleNamespace(live=False, isolated=False, check_speech=True, check_fixtures=False, asr="localhost:3")
+    args = SimpleNamespace(live=False, isolated=False, check_speech=True, hud=False,
+                           check_fixtures=False, asr="localhost:3")
     report, success = asyncio.run(cli.evaluate(args, cases, inputs))
     assert not success and report["mode"] == "check-speech" and report["planned"] == len(cases)
     serialized = json.dumps(report, ensure_ascii=False)

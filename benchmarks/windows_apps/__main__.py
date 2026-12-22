@@ -41,6 +41,8 @@ def options(argv=None):
     mode.add_argument("--list", action="store_true", help="List public instructions without opening applications (default)")
     mode.add_argument("--check-fixtures", action="store_true", help="Open fresh fixtures and check initial state only")
     mode.add_argument("--check-speech", action="store_true", help="Replay speech to loopback ASR without any application")
+    parser.add_argument("--hud", action="store_true",
+                        help="With --check-speech, replay through the built headless HUD in draft-only mode")
     mode.add_argument("--live", action="store_true", help="Authorize capture and application input in an isolated session")
     mode.add_argument("--isolated", action="store_true",
                       help="Run on fixture-owned Win32 controls and headless pages without live desktop input")
@@ -58,6 +60,8 @@ def options(argv=None):
                         help="Compare local UIA assistance on native cases only. No control sharing or UIA actions.")
     parser.add_argument("--out", type=Path, help="Write JSON to a new file")
     args = parser.parse_args(argv)
+    if args.hud and not args.check_speech:
+        parser.error("--hud requires --check-speech")
     if args.case and len(set(args.case)) != len(args.case):
         parser.error("Select each case once")
     suite = EXTENDED if args.extended or args.case else CASES
@@ -128,10 +132,16 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
     }
     if args.check_speech:
         report.update(mode="check-speech", planned=len(cases))
+        inspect = inspect_audio
+        if args.hud:
+            from .speech import inspect_draft
+
+            inspect = inspect_draft
+            report.update(mode="check-hud-speech", sample_rate=48000, block_samples=2048, physical_microphone=False)
         for case in cases:
             if checkpoint:
                 checkpoint({**report, "in_progress": {"case": case.id, "input": "asr"}})
-            rows.append(await inspect_audio(case, recordings[case.id], args.asr))
+            rows.append(await inspect(case, recordings[case.id], args.asr))
         report["summary"] = summarize_speech(rows)
         return report, all(row["agreement"] == "exact" for row in rows)
     if args.live or args.isolated:

@@ -225,3 +225,69 @@ def test_hud_closes_capture_on_transcription_failure_or_route_change(reason):
                 assert not await test.page.evaluate("rig.mediaRequests")
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault", ["", "duplicate", "absent", "noise", "ambiguous", "other"])
+def test_pcm_to_unsent_draft_through_built_hud_and_real_asr_proxy(monkeypatch, fault):
+    from array import array
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from benchmarks.windows_apps import CASES, __main__ as cli
+
+    async def scenario():
+        case = CASES[1]
+        # Deliberately span callback boundaries, both signs and both extrema.
+        pcm = array("h", [-32768, -1312, 0, 3267, 32767] * 3261).tobytes()
+        received = bytearray()
+        final = "好" if fault == "noise" else "In the current Notepad document, type private transcript"
+
+        async def stream(request):
+            assert request.headers.get("Authorization") == "Bearer test-session-only"
+            socket = web.WebSocketResponse()
+            await socket.prepare(request)
+            await socket.send_json({"type": "ready", "sample_rate": 16000})
+            async for msg in socket:
+                if msg.type == web.WSMsgType.BINARY:
+                    if not received:
+                        await socket.send_json({"type": "vad", "speaking": True})
+                    received.extend(msg.data)
+                elif msg.type == web.WSMsgType.TEXT and json.loads(msg.data)["type"] == "flush":
+                    await socket.send_json({"type": "vad", "speaking": False})
+                    if fault in {"ambiguous", "other"}:
+                        code = "ambiguous_entry" if fault == "ambiguous" else "private error"
+                        await socket.send_json({"type": "error", "code": code})
+                        continue
+                    if fault != "absent":
+                        await socket.send_json({"type": "final", "text": final})
+                    if fault == "duplicate":
+                        await socket.send_json({"type": "final", "text": "private duplicate"})
+                    await socket.send_json({"type": "flushed"})
+            return socket
+
+        app = web.Application()
+        app.router.add_get("/gateway/v1/audio/stream", stream)
+        monkeypatch.setenv("OPENSKYDIVE_ASR_TOKEN", "test-session-only")
+        async with TestServer(app) as recognizer:
+            args, cases, _ = cli.options(["--case", case.id])
+            args.hud = args.check_speech = True
+            args.asr = str(recognizer.make_url("/"))
+            report, passed = await cli.evaluate(args, cases, {case.id: pcm})
+        assert report["mode"] == "check-hud-speech" and not passed
+        row, = report["trials"]
+        assert report["summary"]["pcm_matches"] == 1
+        assert report["summary"]["accepted_drafts"] == int(not fault)
+        assert report["summary"]["final_offset_ms"]["n"] == int(not fault)
+        assert received[:len(pcm)] == pcm and not any(received[len(pcm):])
+        assert row["pcm_matches"] and row["replay_ms"] >= 950
+        expected = {"duplicate": "final_count", "absent": "final_count", "ambiguous": "ambiguous_entry",
+                    "noise": "draft", "other": "recognizer"}.get(fault)
+        assert row["failure"] == expected, row
+        if not fault:
+            assert row["draft_matches"] and row["agreement"] == "different" and row["flushed"]
+            assert row["literal_exact"] is False
+        output = json.dumps(report, ensure_ascii=False)
+        assert not any(s in output for s in ("test-session-only", "private", "localhost", "127.0.0.1", case.prompt))
+
+    asyncio.run(scenario())

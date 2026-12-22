@@ -288,6 +288,25 @@ still change a value. Literal checks compare parsed arguments on returned
 finals with an explicit reference value. Neither measure establishes task
 success. The report excludes paths, credentials, prompts and transcripts.
 
+**Draft replay.** Add `--hud` to the speech-only command to check the
+built HUD with the same files and an explicit loopback recognizer. Build
+with `npm --prefix desktop run build:web` and install the browser extra
+first. Set `OPENSKYDIVE_ASR_TOKEN` only for a recognizer that needs it.
+Each case uses a fresh headless browser, the actual daemon WebSocket
+proxy, a virtual runtime and automatic submission off. A synthetic source
+repeats each sample three times at 48 kHz and paces 2,048-sample callbacks.
+Compare transmitted PCM byte by byte, allowing only zero padding at the
+end. Stop capture after the last block to request the normal flush.
+Require one final, the same text in the editable draft, a completed flush
+and zero submissions. A submitted task aborts the run.
+
+In `check-hud-speech` reports, `final_offset_ms` measures final arrival
+relative to the last callback. Negative values mean ASR finished before
+the last block. Count a split final, filtered draft or missing flush
+separately. Report only accepted drafts in text accuracy diagnostics.
+This is a test of draft delivery. It cannot measure hardware capture
+latency, continuous hands-free operation or application success.
+
 **Preparation.** Use an authorized, disposable Windows session on one primary
 monitor with double-click to open files. Close unrelated windows and disable
 notifications. Use the existing browser extra (`python -m pip install -e ".[browser]"`)

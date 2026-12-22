@@ -14,6 +14,53 @@
         rig.processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
       }
     },
+    async replayPcm(encoded) {
+      // Follow the capture clock, including block boundaries that split
+      // a 16 kHz sample triplet. Only the last block may need zero padding.
+      const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+      const samples = new DataView(bytes.buffer);
+      const count = bytes.length / 2 * 3;
+      const socket = rig.audio;
+      const finals = [];
+      let error = "", flushed = false, sent = 0, exact = true;
+      socket.addEventListener("message", event => {
+        const packet = JSON.parse(event.data);
+        if (packet.type === "final") finals.push({ text: packet.text.trim(), at: performance.now() });
+        if (packet.type === "flushed") flushed = true;
+        if (packet.type === "error") error = packet.code || "recognizer";
+      });
+      rig.checkPcm = buffer => {
+        for (const value of new Uint8Array(buffer)) {
+          if (value !== (bytes[sent] ?? 0)) exact = false;
+          sent++;
+        }
+      };
+      const wait = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+      const start = performance.now();
+      for (let offset = 0; offset < count; offset += 2048) {
+        const data = new Float32Array(2048);
+        for (let i = 0; i < data.length && offset + i < count; i++) {
+          const sample = samples.getInt16(Math.floor((offset + i) / 3) * 2, true);
+          data[i] = sample / (sample < 0 ? 32768 : 32767);
+        }
+        await wait(start + (offset + data.length) / 48 - performance.now());
+        if (socket.readyState !== WebSocket.OPEN || !rig.processor.onaudioprocess) break;
+        rig.processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
+      }
+      const end = performance.now();
+      rig.checkPcm = null;
+      if (socket.readyState === WebSocket.OPEN) rig.toggle();
+      while (socket.readyState !== WebSocket.CLOSED && performance.now() < end + 4000) await wait(10);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const draft = document.querySelector(".pill-input").value;
+      return {
+        finals: finals.length, flushed, error,
+        draft_matches: finals.length === 1 && Boolean(draft) && draft === finals[0].text,
+        pcm_matches: exact && sent >= bytes.length && sent - bytes.length < 2 * 683,
+        replay_ms: Math.round(end - start),
+        final_offset_ms: finals.length === 1 ? Math.round(finals[0].at - end) : null,
+      };
+    },
   };
   const noop = () => () => {};
   const daemonWs = location.origin.replace(/^http/, "ws") + "/ws";
@@ -50,6 +97,7 @@
         throw new Error("Unexpected socket destination");
       }
       super(url, ...args);
+      if (String(url).split("?")[0] === daemonWs + "/audio") rig.audio = this;
       rig.sockets.push(this);
       this.addEventListener("message", event => {
         if (typeof event.data !== "string") return;
@@ -65,6 +113,7 @@
       });
     }
     send(data) {
+      if (rig.checkPcm && this === rig.audio && data instanceof ArrayBuffer) rig.checkPcm(data);
       if (typeof data === "string") {
         const msg = JSON.parse(data);
         if (msg.type === "speech_interrupt") {

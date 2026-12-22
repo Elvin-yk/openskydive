@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
+import os
 import platform
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -14,6 +16,7 @@ from types import SimpleNamespace
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from benchmarks.continuous_smoke import loopback
 from benchmarks.flash_compare import _percentiles
 from benchmarks.run_info import revision
 from openskydive.agent import AgentEngine
@@ -129,13 +132,21 @@ async def isolated_renderer(app, name="hud", width=421, height=540):
 
 
 @asynccontextmanager
-async def hud(transport="direct", mode="stream", auto=True):
+async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = ""):
     async with AsyncExitStack() as stack:
-        speech = Speech()
-        stt = await stack.enter_async_context(TestServer(speech.app))
+        if draft_asr:
+            if auto or mode != "stream":
+                raise ValueError("External recognizers can only produce unsent drafts")
+            speech = None
+            address = loopback(draft_asr)
+            key = os.getenv("OPENSKYDIVE_ASR_TOKEN", "")
+        else:
+            speech = Speech()
+            stt = await stack.enter_async_context(TestServer(speech.app))
+            address, key = str(stt.make_url("/")), "fixture"
         settings = Settings(
-            provider="mock", voice_input=mode, voice_auto_send=auto, stt_base_url=str(stt.make_url("/")),
-            stt_api_key="fixture", local_fast_commands=False, step_delay_ms=0, cursor_speed=0, monitor="off",
+            provider="mock", voice_input=mode, voice_auto_send=auto, stt_base_url=address,
+            stt_api_key=key, local_fast_commands=False, step_delay_ms=0, cursor_speed=0, monitor="off",
             ui_settle=False, memory_enabled=False, record_trajectory=False,
         )
         script = Script()
@@ -167,6 +178,23 @@ async def start_speech(test):
     await test.page.evaluate("rig.toggle()")
     await test.page.wait_for_function("rig.processor && document.querySelector('.mic-btn.recording')")
     await test.page.evaluate("rig.feed(0, 14)")
+
+
+async def draft_replay(test, pcm: bytes) -> tuple[str, dict]:
+    """Observe only the editable draft. Fail if any part of the UI starts a task."""
+    if (not isinstance(test.engine.runtime, VirtualRuntime) or test.engine.settings.voice_auto_send
+            or test.engine.settings.record_trajectory or test.engine.active):
+        raise ValueError("Expected a virtual, idle draft-only test")
+    await test.page.evaluate("rig.toggle()")
+    await test.page.wait_for_function("rig.processor && document.querySelector('.mic-btn.recording')")
+    result = await asyncio.wait_for(
+        test.page.evaluate("pcm => rig.replayPcm(pcm)", base64.b64encode(pcm).decode("ascii")),
+        timeout=len(pcm) / 32000 + 8,
+    )
+    if (test.model.tasks or test.engine.active or test.desktop.notes_text or test.desktop.messages
+            or await test.page.evaluate("rig.actions.length || rig.sent.length || rig.events.includes('task')")):
+        raise AssertionError("The HUD submitted a task during draft-only replay")
+    return await test.draft.input_value(), result
 
 
 async def interrupt(test, mode: str, phase: str, index: int) -> dict:
