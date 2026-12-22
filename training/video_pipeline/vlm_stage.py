@@ -34,6 +34,18 @@ VERIFY_PROMPT = (
     "GRID=<yes|no> if a grid of multiple thumbnails/images is shown."
 )
 
+VECTOR_VERIFY_PROMPT = (
+    "Look at this screenshot of a vector graphics or annotation application. Decide whether it shows an active "
+    "editor document canvas where a geometric shape, path, or annotation is being created or edited, rather than "
+    "a desktop, file open/import/export/save dialog, PDF or image preview with thumbnail sidebar, open menu, "
+    "slideshow, chat/browser page, or only tool/property panels. Reply one line "
+    "exactly: VIEW=<single_canvas|dialog_open|artwork_only|other>; DRAWING=<yes|no>. "
+    "VIEW=single_canvas means one editor document canvas is the main workspace (toolbars/panels or a zoomed page are OK); "
+    "VIEW=dialog_open means a modal/file dialog or menu dominates; VIEW=slideshow for a presentation slide; "
+    "VIEW=other for desktop or unrelated app. DRAWING=yes if a shape/path/annotation is being drawn, edited, resized, "
+    "moved, or combined on the canvas; DRAWING=no if it is only a static slide, desktop, menu, or unrelated screen."
+)
+
 INSTRUCTION_PROMPT = (
     "These images are frames from a screen recording of a drawing session in a graphics app. "
     "The artist is painting or drawing shapes. Reply with ONE JSON object only, no markdown: "
@@ -41,8 +53,16 @@ INSTRUCTION_PROMPT = (
     '"tags": ["<up to 3 short tags>"]}'
 )
 
+VECTOR_INSTRUCTION_PROMPT = (
+    "These images are frames from a screen recording of a vector graphics or annotation session. "
+    "The user is drawing shapes or annotation lines on a document canvas. Reply with ONE JSON object only, no markdown: "
+    '{"task": "<short imperative English sentence describing the activity, max 14 words>", '
+    '"tags": ["<up to 3 short tags>"]}'
+)
+
 _VIEW_RE = re.compile(r"VIEW\s*=\s*([a-zA-Z_]+)", re.IGNORECASE)
 _GRID_RE = re.compile(r"GRID\s*=\s*(yes|no|true|false)", re.IGNORECASE)
+_DRAWING_RE = re.compile(r"DRAWING\s*=\s*(yes|no|true|false|unclear)", re.IGNORECASE)
 
 SCENE_BY_VIEW = {
     "single_canvas": "drawing_canvas",
@@ -85,6 +105,52 @@ def parse_view_response(raw: str) -> dict[str, Any]:
         "scene": scene,
         "parse_ok": bool(view_match or grid_match),
     }
+
+
+_VECTOR_VIEW_ALIASES = {
+    "single_canvas": "single_canvas",
+    "active_document": "single_canvas",
+    "active_canvas": "single_canvas",
+    "canvas": "single_canvas",
+    "document": "single_canvas",
+    "drawing_canvas": "single_canvas",
+    "vector_canvas": "single_canvas",
+    "dialog_open": "dialog_open",
+    "dialog": "dialog_open",
+    "modal": "dialog_open",
+    "slideshow": "other",
+    "slide": "other",
+    "artwork_only": "artwork_only",
+    "other": "other",
+}
+
+
+def parse_vector_response(raw: str) -> dict[str, Any]:
+    """Parse VIEW/DRAWING for the vector/annotation profile.
+
+    Vector precision is conservative: a frame is usable only when the model
+    identifies one editor document canvas (accepting common synonyms like
+    active_document/canvas) and explicitly says DRAWING=yes.  GRID was dropped
+    from the vector schema because editor icon palettes are not image grids.
+    """
+    text = str(raw or "")
+    base = parse_view_response(text)
+    m_view = _VIEW_RE.search(text)
+    view_raw = m_view.group(1).strip().lower() if m_view else ""
+    view = _VECTOR_VIEW_ALIASES.get(view_raw, base["view"])
+    m = _DRAWING_RE.search(text.lower())
+    drawing = bool(m and m.group(1) in {"yes", "true"})
+    usable = bool(view == "single_canvas" and drawing)
+    base.update({
+        "view": view,
+        "grid": bool(base["grid"]) if view != "single_canvas" else False,
+        "drawing": drawing,
+        "drawing_explicit": bool(m),
+        "usable": usable,
+        "scene": "vector_canvas" if usable else SCENE_BY_VIEW.get(view, "other"),
+        "parse_ok": bool(base["parse_ok"] or m_view or m),
+    })
+    return base
 
 
 def parse_instruction_response(raw: str) -> tuple[str | None, list[str]]:
@@ -142,6 +208,7 @@ class VlmClient:
         self.load_time_s = round(time.time() - t0, 2)
 
     def generate(self, images: list[Image.Image], prompt: str, max_new_tokens: int, batch_size: int = 4) -> list[str]:
+        """Run one independent single-image prompt per image in ``images``."""
         self.torch.cuda.empty_cache()
         outputs: list[str] = []
         for start in range(0, len(images), max(1, batch_size)):
@@ -158,6 +225,22 @@ class VlmClient:
             for row in out:
                 outputs.append(self.processor.tokenizer.decode(row[prompt_len:], skip_special_tokens=True).strip())
         return outputs
+
+    def generate_multi(self, images: list[Image.Image], prompt: str, max_new_tokens: int) -> str:
+        """Run ONE multi-image conversation turn where all ``images`` are seen together."""
+        if not images:
+            raise ValueError("generate_multi requires at least one image")
+        self.torch.cuda.empty_cache()
+        content: list[dict[str, Any]] = [{"type": "image"} for _ in images]
+        content.append({"type": "text", "text": prompt})
+        msgs = [{"role": "user", "content": content}]
+        text = self.processor.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        inputs = self.processor(text=[text], images=list(images), return_tensors="pt", padding=True)
+        inputs = {k: (v.to(self.device) if hasattr(v, "to") else v) for k, v in inputs.items()}
+        with self.torch.inference_mode():
+            out = self.model.generate(**inputs, max_new_tokens=int(max_new_tokens), do_sample=False)
+        prompt_len = inputs["input_ids"].shape[1]
+        return self.processor.tokenizer.decode(out[0][prompt_len:], skip_special_tokens=True).strip()
 
     def close(self) -> None:
         try:
@@ -196,14 +279,17 @@ def verify_timeline(
     batch_meta: list[tuple[int, float]] = []
     t0 = time.time()
 
+    vector_mode = bool(getattr(cfg, "vector_mode", False))
+    verify_prompt = VECTOR_VERIFY_PROMPT if vector_mode else VERIFY_PROMPT
+
     def flush() -> None:
         nonlocal batch_imgs, batch_meta
         if not batch_imgs:
             return
-        answers = client.generate(batch_imgs, VERIFY_PROMPT, cfg.vlm_max_new_tokens, batch_size=4)
+        answers = client.generate(batch_imgs, verify_prompt, cfg.vlm_max_new_tokens, batch_size=4)
         for (idx, ts), ans in zip(batch_meta, answers):
-            parsed = parse_view_response(ans)
-            rows.append({
+            parsed = parse_vector_response(ans) if vector_mode else parse_view_response(ans)
+            row = {
                 "index": idx,
                 "t": round(ts, 3),
                 "view": parsed["view"],
@@ -212,7 +298,11 @@ def verify_timeline(
                 "scene": parsed["scene"],
                 "parse_ok": parsed["parse_ok"],
                 "raw": ans.replace("\n", " ")[:200],
-            })
+            }
+            if vector_mode:
+                row["drawing"] = bool(parsed.get("drawing"))
+                row["drawing_explicit"] = bool(parsed.get("drawing_explicit"))
+            rows.append(row)
         batch_imgs = []
         batch_meta = []
 
@@ -272,6 +362,8 @@ def apply_vlm_to_rows(
         row["vlm_scene"] = v["scene"]
         row["vlm_usable"] = bool(v["usable"])
         row["vlm_t"] = v["t"]
+        if "drawing" in v:
+            row["vlm_drawing"] = bool(v.get("drawing"))
         if not v["usable"]:
             row["vlm_block"] = True
             row["hard_block"] = True
@@ -293,41 +385,85 @@ def generate_instructions(
     out_dir: Path,
     client: VlmClient,
     *,
+    audio_utterances: list[dict[str, Any]] | None = None,
+    episode_title: str = "",
     logger: Callable[[str], None] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Create per-segment task instructions + tags from VLM inspection."""
+    """Create per-segment leak-free task instructions + tags via multimodal Hindsight VLM."""
+    from .intent import (
+        check_intent_leakage,
+        infer_window_intent,
+        query_audio_context,
+    )
+
     analysis = out_dir / "analysis"
     analysis.mkdir(parents=True, exist_ok=True)
     results: dict[str, dict[str, Any]] = {}
     rows_out: list[dict[str, Any]] = []
+    utterances = audio_utterances or []
+    domain = "vector" if getattr(cfg, "vector_mode", False) else str(getattr(cfg, "domain", "drawing") or "drawing")
     t0 = time.time()
     for seg in segments:
         if not seg.get("keep"):
             continue
         seg_id = seg["id"]
         paths = observations.get(seg_id) or []
-        images: list[Image.Image] = []
-        for rel in paths[:2]:
+        loaded: list[Image.Image] = []
+        for rel in ([paths[0], paths[-1]] if len(paths) >= 2 else paths[:1]):
             p = out_dir / rel
             if p.is_file():
                 try:
-                    images.append(Image.open(p).convert("RGB").resize((cfg.vlm_width, cfg.vlm_height)))
+                    loaded.append(Image.open(p).convert("RGB"))
                 except Exception:
                     continue
-        if not images:
+        if not loaded:
             continue
-        ans = client.generate(images, INSTRUCTION_PROMPT, max_new_tokens=48, batch_size=1)[0]
-        task, tags = parse_instruction_response(ans)
+
+        before_img = loaded[0]
+        after_img = loaded[-1]
+        audio_ctx = query_audio_context(
+            utterances,
+            float(seg.get("t0", 0.0)),
+            float(seg.get("t1", seg.get("t0", 0.0))),
+        )
+        intent_res = infer_window_intent(
+            before_img=before_img,
+            after_img=after_img,
+            client=client,
+            domain=domain,
+            platform=str(getattr(cfg, "platform", "") or ""),
+            episode_title=episode_title,
+            audio_context=audio_ctx,
+            fallback_intent="",
+            verify_consistency=bool(getattr(cfg, "intent_verify_consistency", True)),
+            vlm_size=(int(cfg.vlm_width), int(cfg.vlm_height)),
+        )
+        task = intent_res.get("model_input_task") or None
         if task:
-            task = task.strip()
-            if task and task[-1] not in ".!?":
-                task += "."
-            task = task[0].upper() + task[1:]
-        results[seg_id] = {"task": task, "tags": tags, "raw": ans.replace("\n", " ")[:240]}
-        rows_out.append({"segment_id": seg_id, "task": task, "tags": tags, "raw": ans})
+            chk = check_intent_leakage(task, reject_generic=False)
+            if not chk["ok"]:
+                task = None
+        tags = list((intent_res.get("hindsight") or {}).get("tags") or [])
+        raw_last = str((intent_res.get("hindsight") or {}).get("raw_last") or "")
+        results[seg_id] = {
+            "task": task,
+            "tags": tags,
+            "intent": intent_res,
+            "raw": raw_last[:240],
+        }
+        rows_out.append({
+            "segment_id": seg_id,
+            "task": task,
+            "tags": tags,
+            "status": intent_res.get("status"),
+            "audio_used": (intent_res.get("hindsight") or {}).get("audio_used", False),
+            "audio_matches_visual": (intent_res.get("hindsight") or {}).get("audio_matches_visual", False),
+            "intent": intent_res,
+            "raw": raw_last,
+        })
     (analysis / "vlm_instructions.jsonl").write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows_out), encoding="utf-8"
     )
-    _log(logger, f"  [vlm] generated {len(results)} segment instructions in {time.time()-t0:.1f}s: "
+    _log(logger, f"  [vlm] generated {len(results)} multimodal segment intents in {time.time()-t0:.1f}s: "
                  + "; ".join(f"{k}=>{(v['task'] or '')[:60]}" for k, v in list(results.items())[:4]))
     return results

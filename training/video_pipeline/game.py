@@ -26,7 +26,7 @@ import numpy as np
 from PIL import Image
 
 from openskydive.protocol.actions_v2 import canonicalize_key_chord
-from openskydive.protocol.actions_v3 import validate_v3_action
+from openskydive.protocol.actions_v3 import pixel_delta_to_norm1000, validate_v3_action
 
 from .config import PipelineConfig, PipelineError
 from .dataset import slugify, validate_dataset
@@ -50,6 +50,7 @@ class RawEvent:
     raw: dict[str, Any] = field(default_factory=dict)
     ok: bool = True
     skip_reason: str | None = None
+    obs_t: float | None = None  # explicit source observation PTS (seconds, video clock)
 
 
 def _log(logger: Callable[[str], None] | None, message: str) -> None:
@@ -103,6 +104,734 @@ def _canon_keys(raw: Any) -> str | None:
         return canonicalize_key_chord(raw)
     except Exception:
         return None
+
+
+def markov_clock_activity_events(log_path: Path, *, offset_s: float = 0.0) -> list[dict[str, Any]]:
+    """Load raw Markov input events for clock calibration.
+
+    Gesture-normalized actions are sparse (one event per drag gesture), so the
+    motion/activity cross-correlation must use the raw per-sample input stream
+    (mouse_move/drag/click/key/scroll) to resolve the offset within one frame.
+    """
+    text = Path(log_path).read_text(encoding="utf-8", errors="replace").strip()
+    if not text:
+        return []
+    try:
+        items = json.loads(text)
+        if not isinstance(items, list):
+            items = []
+    except json.JSONDecodeError:
+        items = []
+        for line in text.splitlines():
+            if line.strip():
+                try:
+                    items.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    timed: list[tuple[float, dict[str, Any]]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ts = item.get("timestamp")
+        if not isinstance(ts, (int, float)):
+            continue
+        timed.append((float(ts), item))
+    if not timed:
+        return []
+    timed.sort(key=lambda r: r[0])
+    t0 = timed[0][0]
+    mapping = {"mouse_move": "move", "drag": "drag", "click": "click", "key": "key", "scroll": "scroll"}
+    out: list[dict[str, Any]] = []
+    for ts, item in timed:
+        typ = str(item.get("type") or "")
+        if typ not in mapping:
+            continue
+        rel = (ts - t0) / 1000.0 + offset_s
+        action: dict[str, Any] = {"type": mapping[typ]}
+        if typ == "click":
+            action.update({"x": item.get("x"), "y": item.get("y")})
+        out.append({"t": rel, "end_t": rel, "action_px": action})
+    return out
+
+
+VK_NAMES: dict[int, str] = {
+    0x08: "backspace", 0x09: "tab", 0x0D: "enter", 0x10: "shift", 0x11: "ctrl",
+    0x12: "alt", 0x13: "pause", 0x14: "capslock", 0x1B: "esc", 0x20: "space",
+    0x21: "pageup", 0x22: "pagedown", 0x23: "end", 0x24: "home", 0x25: "left",
+    0x26: "up", 0x27: "right", 0x28: "down", 0x2C: "printscreen", 0x2D: "insert",
+    0x2E: "delete", 0x5B: "meta", 0x5C: "meta", 0x5D: "menu", 0x90: "numlock",
+    0x91: "scrolllock", 0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-", 0xBE: ".",
+    0xBF: "/", 0xC0: "`", 0xDB: "[", 0xDC: "\\", 0xDD: "]", 0xDE: "'",
+    0xA0: "shift", 0xA1: "shift", 0xA2: "ctrl", 0xA3: "ctrl", 0xA4: "alt", 0xA5: "alt",
+}
+for _i in range(10):
+    VK_NAMES[0x30 + _i] = str(_i)
+    VK_NAMES[0x60 + _i] = f"numpad{_i}"
+for _i in range(26):
+    VK_NAMES[0x41 + _i] = chr(ord("a") + _i)
+for _i in range(1, 25):
+    VK_NAMES[0x70 + _i - 1] = f"f{_i}"
+
+
+def _vk_to_key_name(vk: int, characters: str | None = None) -> str | None:
+    """Map a Windows virtual-key code to a lowercase canonical key name."""
+    if vk in VK_NAMES:
+        return VK_NAMES[vk]
+    if isinstance(characters, str) and len(characters) == 1 and characters.isprintable() and not characters.isspace():
+        return characters.lower()
+    return None
+
+
+def _game_keywords(metadata: dict[str, Any] | None) -> list[str]:
+    meta = metadata or {}
+    text = " ".join(str(meta.get(k) or "") for k in ("game", "title")).lower()
+    stop = {"playing", "microsoft", "windows", "game", "games", "the", "with", "and", "for"}
+    toks = [t for t in re.findall(r"[a-z0-9]+", text) if len(t) >= 4 and t not in stop]
+    # Keep the most specific token(s) if present.
+    if "solitaire" in toks:
+        return ["solitaire"]
+    return toks[:3]
+
+
+def _markov_app_matches(state: dict[str, Any] | None, keywords: list[str]) -> bool:
+    if not state or not keywords:
+        return False
+    blob = " ".join(str(state.get(k) or "") for k in ("name", "windowTitle", "bundleId")).lower()
+    return any(k in blob for k in keywords)
+
+
+def _simplify_path(points: list[tuple[int, int]], max_points: int = 48) -> list[list[int]]:
+    pts: list[list[int]] = []
+    for x, y in points:
+        pt = [int(x), int(y)]
+        if not pts or pts[-1] != pt:
+            pts.append(pt)
+    if len(pts) <= max_points:
+        return pts
+    step = (len(pts) - 1) / float(max_points - 1)
+    out = [pts[int(round(i * step))] for i in range(max_points)]
+    out[0], out[-1] = pts[0], pts[-1]
+    dedup: list[list[int]] = []
+    for pt in out:
+        if not dedup or dedup[-1] != pt:
+            dedup.append(pt)
+    return dedup
+
+
+def _parse_markov(
+    items: list[dict[str, Any]],
+    *,
+    offset_s: float,
+    metadata: dict[str, Any] | None = None,
+) -> tuple[list[RawEvent], dict[str, Any], list[dict[str, Any]]]:
+    """Strict real-player Markov event stream converter.
+
+    * filters events to the game's foreground intervals (active_app) and
+      excludes every privacy_mask_start..privacy_mask_end interval;
+    * treats click-down -> drag stream -> click-up as ONE drag gesture with
+      true start/end and recorded path (never click+drag split, never
+      converting a drag into a click);
+    * preserves click/clickCount/button and key down/up semantics;
+    * records explicit reject reasons for unsupported/ambiguous events.
+    """
+    events: list[RawEvent] = []
+    skipped: list[dict[str, Any]] = []
+    meta: dict[str, Any] = {"format": "markov"}
+    if metadata:
+        meta["metadata"] = metadata
+    keywords = _game_keywords(metadata)
+    if not keywords:
+        # fall back to filename/workflow metadata tags if title missing
+        keywords = ["solitaire"] if "solitaire" in json.dumps(metadata or {}).lower() else []
+    meta["game_keywords"] = keywords
+    timed: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            skipped.append({"index": idx, "raw_type": "?", "reason": "non_object_event"})
+            continue
+        ts = item.get("timestamp")
+        if not isinstance(ts, (int, float)) or not np.isfinite(float(ts)):
+            skipped.append({"index": idx, "raw_type": str(item.get("type")), "reason": "invalid_timestamp"})
+            continue
+        timed.append((float(ts), idx, item))
+    if not timed:
+        return events, meta, skipped
+    timed.sort(key=lambda r: (r[0], r[1]))
+    t0_ms = timed[0][0]
+    meta["t0_ms"] = t0_ms
+    meta["events_total"] = len(timed)
+
+    active_state: dict[str, Any] | None = None
+    game_foreground = False
+    privacy_depth = 0
+    fg_intervals: list[list[float]] = []
+    fg_open: float | None = None
+    privacy_intervals: list[list[float]] = []
+    priv_open: float | None = None
+    ignored: dict[str, int] = {}
+    skipped_counts: dict[str, int] = {}
+    held_keys: set[str] = set()
+    pending: dict[str, dict[str, Any]] = {}
+
+    def _rel(ts_ms: float) -> float:
+        return (ts_ms - t0_ms) / 1000.0 + offset_s
+
+    def _skip(idx: int, raw_type: str, reason: str, **extra: Any) -> None:
+        skipped_counts[reason] = skipped_counts.get(reason, 0) + 1
+        if len(skipped) < 4000:
+            skipped.append({"index": idx, "raw_type": raw_type, "reason": reason, **extra})
+
+    for ts_ms, idx, item in timed:
+        typ = str(item.get("type") or "").strip()
+        rel = _rel(ts_ms)
+        if typ == "active_app":
+            active_state = {
+                "name": item.get("name") or item.get("appName"),
+                "windowTitle": item.get("windowTitle") or item.get("window_title"),
+                "bundleId": item.get("bundleId") or item.get("appName"),
+            }
+            new_fg = _markov_app_matches(active_state, keywords)
+            if new_fg and not game_foreground:
+                fg_open = rel
+            elif not new_fg and game_foreground and fg_open is not None:
+                fg_intervals.append([round(fg_open, 3), round(rel, 3)])
+                fg_open = None
+            game_foreground = new_fg
+            continue
+        if typ == "privacy_mask_start":
+            if privacy_depth == 0:
+                priv_open = rel
+            privacy_depth += 1
+            continue
+        if typ == "privacy_mask_end":
+            privacy_depth = max(0, privacy_depth - 1)
+            if privacy_depth == 0 and priv_open is not None:
+                privacy_intervals.append([round(priv_open, 3), round(rel, 3)])
+                priv_open = None
+            continue
+        if typ in {"window_moved", "window_resized", "app_hidden", "app_unhidden", "screen_config",
+                   "battery_status", "appearance_change", "modifier_change"}:
+            ignored[typ] = ignored.get(typ, 0) + 1
+            continue
+        if typ not in {"mouse_move", "drag", "click", "scroll", "key"}:
+            ignored[typ] = ignored.get(typ, 0) + 1
+            continue
+        if privacy_depth > 0:
+            _skip(idx, typ, "privacy_masked", t=round(rel, 3))
+            continue
+        if not game_foreground:
+            app = (active_state or {}).get("name") or "unknown"
+            _skip(idx, typ, f"non_game_foreground:{app}", t=round(rel, 3))
+            continue
+        if typ == "mouse_move":
+            ignored["game_mouse_move_pointer"] = ignored.get("game_mouse_move_pointer", 0) + 1
+            continue
+        if typ == "drag":
+            button = _button_from(item.get("button"))
+            pend = pending.get(button)
+            x, y = _as_int(item.get("x")), _as_int(item.get("y"))
+            if pend is None:
+                _skip(idx, typ, "drag_without_press", t=round(rel, 3))
+                continue
+            if x is None or y is None:
+                _skip(idx, typ, "missing_coordinates", t=round(rel, 3))
+                continue
+            pend["pts"].append((rel, x, y))
+            continue
+        if typ == "click":
+            button = _button_from(item.get("button"))
+            x, y = _as_int(item.get("x")), _as_int(item.get("y"))
+            is_down = bool(item.get("isDown"))
+            if is_down:
+                if button in pending:
+                    _skip(pending[button]["idx"], "click", "unmatched_click_press",
+                          t=round(pending[button]["t"], 3))
+                if x is None or y is None:
+                    _skip(idx, typ, "missing_coordinates", t=round(rel, 3))
+                    continue
+                pending[button] = {
+                    "idx": idx, "t": rel, "x": x, "y": y,
+                    "click_count": _as_int(item.get("clickCount")) or 1,
+                    "pts": [],
+                }
+            else:
+                pend = pending.pop(button, None)
+                if pend is None:
+                    _skip(idx, typ, "click_release_without_press", t=round(rel, 3))
+                    continue
+                up_x = x if x is not None else pend["x"]
+                up_y = y if y is not None else pend["y"]
+                raw_meta = {
+                    "button": button, "press_t": round(pend["t"], 4), "release_t": round(rel, 4),
+                    "press_xy": [pend["x"], pend["y"]], "release_xy": [up_x, up_y],
+                    "click_count": pend["click_count"], "drag_samples": len(pend["pts"]),
+                }
+                if pend["pts"]:
+                    raw_pts = [(p[1], p[2]) for p in pend["pts"]]
+                    path = _simplify_path([(pend["x"], pend["y"])] + raw_pts + [(up_x, up_y)])
+                    # Keep the observed drag trajectory in log metadata; the
+                    # compact v2 wire syntax carries start/end/button only, so
+                    # putting path in the canonical action would break compact
+                    # round-trip validation.
+                    action: dict[str, Any] = {
+                        "type": "drag", "x": pend["x"], "y": pend["y"],
+                        "to_x": up_x, "to_y": up_y,
+                    }
+                    if button != "left":
+                        action["button"] = button
+                    raw_meta.update({
+                        "gesture": "press_drag_release",
+                        "path_px": path,
+                        "path_point_count": len(path),
+                        "drag_span_s": round([p[0] for p in pend["pts"]][-1] - [p[0] for p in pend["pts"]][0], 4),
+                        "release_matches_press_button": True,
+                    })
+                    events.append(RawEvent(idx, pend["t"], rel, "CLICK_DRAG_GESTURE", action, raw_meta))
+                else:
+                    cc = pend["click_count"]
+                    if button == "left" and cc == 2:
+                        action = {"type": "double_click", "x": pend["x"], "y": pend["y"]}
+                    elif button == "right":
+                        action = {"type": "right_click", "x": pend["x"], "y": pend["y"]}
+                    elif button == "middle":
+                        action = {"type": "middle_click", "x": pend["x"], "y": pend["y"]}
+                    else:
+                        action = {"type": "click", "x": pend["x"], "y": pend["y"]}
+                        if cc > 1:
+                            action["click_count"] = min(3, cc)
+                    raw_meta.update({"gesture": "click"})
+                    events.append(RawEvent(idx, pend["t"], rel, "CLICK", action, raw_meta))
+            continue
+        if typ == "scroll":
+            dx = item.get("deltaX", item.get("dx"))
+            dy = item.get("deltaY", item.get("dy"))
+            dxf, dyf = _as_float(dx), _as_float(dy)
+            if abs(dxf) < 1.0 and abs(dyf) < 1.0:
+                _skip(idx, typ, "precision_scroll_fractional_below_pixel", t=round(rel, 3))
+                continue
+            if abs(dxf - round(dxf)) > 1e-6 or abs(dyf - round(dyf)) > 1e-6:
+                _skip(idx, typ, "precision_scroll_non_integral", t=round(rel, 3))
+                continue
+            x, y = _as_int(item.get("x")), _as_int(item.get("y"))
+            if x is None or y is None:
+                _skip(idx, typ, "missing_coordinates", t=round(rel, 3))
+                continue
+            action = {"type": "scroll", "dx": int(round(dxf)), "dy": int(round(dyf)), "x": x, "y": y}
+            events.append(RawEvent(idx, rel, rel, "SCROLL", action,
+                                   {"raw_scroll": {"dx": dx, "dy": dy, "isPrecise": item.get("isPrecise")}}))
+            continue
+        if typ == "key":
+            vk = _as_int(item.get("keyCode"))
+            key_name = _vk_to_key_name(vk or -1, item.get("characters"))
+            if key_name is None:
+                _skip(idx, typ, f"unsupported_vk:{item.get('keyCode')}", t=round(rel, 3))
+                continue
+            is_down = bool(item.get("isDown"))
+            if item.get("isRepeat"):
+                _skip(idx, typ, "key_repeat", t=round(rel, 3), key=key_name)
+                continue
+            if is_down:
+                if key_name in held_keys:
+                    _skip(idx, typ, "key_down_duplicate_while_held", t=round(rel, 3), key=key_name)
+                    continue
+                held_keys.add(key_name)
+                events.append(RawEvent(idx, rel, rel, "KEY_DOWN", {"type": "key_down", "keys": key_name},
+                                       {"vk": vk, "key": key_name, "raw_type": "key", "is_down": True}))
+            else:
+                held_keys.discard(key_name)
+                events.append(RawEvent(idx, rel, rel, "KEY_UP", {"type": "key_up", "keys": key_name},
+                                       {"vk": vk, "key": key_name, "raw_type": "key", "is_down": False}))
+
+    if fg_open is not None:
+        fg_intervals.append([round(fg_open, 3), round(_rel(timed[-1][0]), 3)])
+    if priv_open is not None:
+        privacy_intervals.append([round(priv_open, 3), round(_rel(timed[-1][0]), 3)])
+    for button, pend in pending.items():
+        _skip(pend["idx"], "click", "unmatched_click_press_at_end", t=round(pend["t"], 3), button=button)
+    meta.update({
+        "foreground_intervals_s": fg_intervals,
+        "privacy_intervals_s": privacy_intervals,
+        "ignored_event_counts": ignored,
+        "skipped_counts": skipped_counts,
+        "events_emitted": len(events),
+        "game_keywords": keywords,
+    })
+    events.sort(key=lambda e: (e.t, e.idx))
+    return events, meta, skipped
+
+
+def _d2e_import_reader() -> Any:
+    try:
+        from mcap_owa.highlevel import OWAMcapReader  # type: ignore
+        return OWAMcapReader
+    except Exception as exc:  # noqa: BLE001
+        raise PipelineError(
+            "d2e_mcap format requires the optional 'mcap-owa-support' package "
+            "(install into a local scratch path and set PYTHONPATH); "
+            f"import failed: {exc}"
+        ) from exc
+
+
+def _parse_d2e_mcap(
+    log_path: Path,
+    *,
+    offset_s: float,
+    metadata: dict[str, Any] | None = None,
+) -> tuple[list[RawEvent], dict[str, Any], list[dict[str, Any]]]:
+    """Parse open-world-agents D2E MCAP (desktop/ raw input topics).
+
+    Native 60fps ns timestamps: mouse/raw relative HID dx/dy and raw button
+    flags; keyboard press/release vk; mouse click press/release + scroll; and
+    screen MediaRef pts_ns used as frame-level observation timestamps.
+    """
+    OWAMcapReader = _d2e_import_reader()
+    import bisect
+    from collections import Counter
+
+    events: list[RawEvent] = []
+    skipped: list[dict[str, Any]] = []
+    meta: dict[str, Any] = {"format": "d2e_mcap"}
+    if metadata:
+        meta["metadata"] = metadata
+    screens: list[tuple[int, float, int, int]] = []  # (log_ns, pts_ns, w, h)
+    screen_pairs: list[tuple[int, int]] = []
+    windows: list[tuple[int, str, list[int] | None]] = []
+    window_counts: Counter[str] = Counter()
+    mouse_rows: list[tuple[int, dict[str, Any]]] = []
+    mouse_move_rows = 0
+    raw_move_rows: list[tuple[int, int, int, int]] = []  # (log_ns, dx, dy, button_flags)
+    raw_us_abs = 0
+    raw_flags_counts: Counter[int] = Counter()
+    key_rows: list[tuple[int, str, int]] = []
+    state_snapshots = {"keyboard": 0, "mouse": 0}
+    decode_failures = 0
+
+    with OWAMcapReader(str(log_path), decode_args={"return_dict": True, "return_dict_on_failure": True}) as reader:
+        for msg in reader.iter_messages():
+            topic = msg.topic
+            try:
+                d = msg.decoded
+                if not isinstance(d, dict):
+                    d = dict(d)
+            except Exception:
+                decode_failures += 1
+                continue
+            t_ns = int(msg.timestamp)
+            if topic == "screen":
+                shape = d.get("shape") or d.get("source_shape") or []
+                w = int(shape[0]) if len(shape) >= 2 else 0
+                h = int(shape[1]) if len(shape) >= 2 else 0
+                ref = d.get("media_ref") or {}
+                pts_ns = ref.get("pts_ns")
+                if pts_ns is None:
+                    pts_ns = t_ns
+                pts_ns = int(pts_ns)
+                screens.append((t_ns, pts_ns / 1e9, w, h))
+                screen_pairs.append((t_ns, pts_ns))
+            elif topic == "window":
+                title = str(d.get("title") or "")
+                rect = d.get("rect")
+                windows.append((t_ns, title, rect))
+                if title:
+                    window_counts[title] += 1
+            elif topic == "mouse":
+                et = str(d.get("event_type") or "")
+                if et == "click":
+                    mouse_rows.append((t_ns, d))
+                elif et == "scroll":
+                    mouse_rows.append((t_ns, d))
+                elif et == "move":
+                    mouse_move_rows += 1
+            elif topic == "mouse/raw":
+                us_flags = int(d.get("us_flags") or 0)
+                dx = int(d.get("last_x") or 0)
+                dy = int(d.get("last_y") or 0)
+                flags = int(d.get("button_flags") or 0)
+                raw_flags_counts[flags] += 1
+                # decompose button/wheel bit flags for validation
+                if us_flags & 0x1:
+                    raw_us_abs += 1
+                else:
+                    raw_move_rows.append((t_ns, dx, dy, flags))
+            elif topic == "keyboard":
+                key_rows.append((t_ns, str(d.get("event_type") or ""), int(d.get("vk") or 0)))
+            elif topic == "keyboard/state":
+                state_snapshots["keyboard"] += 1
+            elif topic == "mouse/state":
+                state_snapshots["mouse"] += 1
+
+    screens.sort(key=lambda r: r[1])
+    screen_pts_ns = [int(round(r[1] * 1e9)) for r in screens]
+    screen_pts_s = [float(r[1]) for r in screens]
+    meta["screen_count"] = len(screens)
+    meta["screen_shape"] = (
+        [int(Counter((r[2], r[3]) for r in screens).most_common(1)[0][0][0]),
+         int(Counter((r[2], r[3]) for r in screens).most_common(1)[0][0][1])]
+        if screens else None
+    )
+    if screens:
+        deltas_ms = [(b - a) / 1e6 for a, b in screen_pairs]
+        meta["media_ref_clock_summary"] = {
+            "pairs": len(screen_pairs),
+            "max_abs_pts_log_delta_ms": round(max(abs(x) for x in deltas_ms), 4),
+            "median_abs_pts_log_delta_ms": round(float(np.median(np.abs(deltas_ms))), 4),
+            "screen_pts_first_s": round(min(screen_pts_s), 3),
+            "screen_pts_last_s": round(max(screen_pts_s), 3),
+            "log_span_s": round((max(b for _, b in screen_pairs) - min(b for _, b in screen_pairs)) / 1e9, 3),
+        }
+    primary_title = ""
+    if window_counts:
+        # Choose the most frequent non-empty title; prefer metadata game/title match.
+        titles = [t for t, _ in window_counts.most_common() if t.strip()]
+        kw = _game_keywords(metadata)
+        primary_title = next((t for t in titles if any(k in t.lower() for k in kw)), titles[0] if titles else "")
+    else:
+        primary_title = str((metadata or {}).get("game") or (metadata or {}).get("title") or "")
+    meta["window_titles"] = dict(window_counts)
+    meta["primary_window_title"] = primary_title
+    meta["platform"] = primary_title
+
+    windows.sort(key=lambda r: r[0])
+    win_times = [w[0] for w in windows]
+    win_titles = [w[1] for w in windows]
+
+    def _window_at(t_ns: int) -> str:
+        if not windows:
+            return primary_title
+        i = bisect.bisect_right(win_times, t_ns) - 1
+        return win_titles[i] if i >= 0 else ""
+
+    def _obs_for(t_ns: int) -> tuple[float | None, int | None]:
+        """Latest screen capture PTS strictly before an event timestamp."""
+        i = bisect.bisect_left(screen_pts_ns, t_ns) - 1
+        if i >= 0:
+            return screen_pts_s[i], i
+        return None, None
+
+    def _event_time(t_ns: int) -> float:
+        return t_ns / 1e9 + offset_s
+
+    def _skip(idx: int, raw_type: str, reason: str, t_s: float | None = None, **extra: Any) -> None:
+        row = {"index": idx, "raw_type": raw_type, "reason": reason}
+        if t_s is not None:
+            row["t"] = round(float(t_s), 3)
+        row.update(extra)
+        if len(skipped) < 6000:
+            skipped.append(row)
+
+    for idx, (t_ns, raw_act, vk) in enumerate(key_rows):
+        wt = _window_at(t_ns)
+        if primary_title and wt and wt != primary_title:
+            _skip(idx, "keyboard", f"non_game_window:{wt}", _event_time(t_ns))
+            continue
+        if raw_act not in {"press", "release"}:
+            _skip(idx, "keyboard", f"unsupported_key_event:{raw_act}", _event_time(t_ns))
+            continue
+        name = _vk_to_key_name(vk)
+        if name is None:
+            _skip(idx, "keyboard", f"unsupported_vk:{vk}", _event_time(t_ns))
+            continue
+        obs_t, obs_i = _obs_for(t_ns)
+        action = {"type": "key_down" if raw_act == "press" else "key_up", "keys": name}
+        events.append(RawEvent(idx, _event_time(t_ns), _event_time(t_ns), f"KEY_{raw_act.upper()}", action,
+                               {"topic": "keyboard", "vk": vk, "key": name, "raw_event_type": raw_act,
+                                "obs_screen_pts_s": obs_t, "obs_screen_index": obs_i}, obs_t=obs_t))
+
+    # Process keyboard events to remove auto-repeat presses while a key is held.
+    key_events = [e for e in events if e.action_px and e.action_px.get("type") in {"key_down", "key_up"}]
+    key_events.sort(key=lambda e: (e.t, e.idx))
+    held: set[str] = set()
+    repeat_count = 0
+    orphan_up = 0
+    for e in key_events:
+        k = e.action_px["keys"]
+        if e.action_px["type"] == "key_down":
+            if k in held:
+                e.ok = False
+                e.skip_reason = "key_repeat_while_down"
+                repeat_count += 1
+                _skip(e.idx, "keyboard", "key_repeat_while_down", e.t, key=k)
+            else:
+                held.add(k)
+        else:
+            if k not in held:
+                # Release without a recorded press: keep true release semantics
+                # only if a prior press exists in the raw stream; otherwise flag.
+                orphan_up += 1
+                e.ok = False
+                e.skip_reason = "key_up_without_press"
+                _skip(e.idx, "keyboard", "key_up_without_press", e.t, key=k)
+            else:
+                held.discard(k)
+    events = [e for e in events if e.ok]
+
+    # Mouse click press/release pairs and scrolls.
+    presses: dict[str, dict[str, Any]] = {}
+    mouse_click_pairs = 0
+    scroll_events = 0
+    unmatched_down = 0
+    unmatched_up = 0
+    for r_idx, (t_ns, d) in enumerate(sorted(mouse_rows, key=lambda r: r[0])):
+        et = str(d.get("event_type") or "")
+        idx = 1_000_000 + r_idx
+        wt = _window_at(t_ns)
+        if primary_title and wt and wt != primary_title:
+            _skip(idx, f"mouse:{et}", f"non_game_window:{wt}", _event_time(t_ns))
+            continue
+        if et == "click":
+            button = str(d.get("button") or "left").lower()
+            if button not in {"left", "right", "middle"}:
+                _skip(idx, "mouse:click", f"unsupported_mouse_button:{button}", _event_time(t_ns))
+                continue
+            x, y = _as_int(d.get("x")), _as_int(d.get("y"))
+            pressed = bool(d.get("pressed"))
+            if pressed:
+                if button in presses:
+                    _skip(presses[button]["idx"], "mouse:click", "unmatched_mouse_press", presses[button]["t"], button=button)
+                    unmatched_down += 1
+                presses[button] = {"idx": idx, "t_ns": t_ns, "t": _event_time(t_ns), "x": x, "y": y}
+            else:
+                pr = presses.pop(button, None)
+                if pr is None:
+                    _skip(idx, "mouse:click", "mouse_up_without_press", _event_time(t_ns), button=button)
+                    unmatched_up += 1
+                    continue
+                if x is None or y is None:
+                    x, y = pr["x"], pr["y"]
+                if pr["x"] is None or pr["y"] is None or x is None or y is None:
+                    _skip(pr["idx"], "mouse:click", "missing_coordinates", pr["t"], button=button)
+                    continue
+                hold_s = max(0.0, (_event_time(t_ns) - pr["t"]))
+                mouse_click_pairs += 1
+                obs_press, obs_pi = _obs_for(pr["t_ns"])
+                obs_rel, obs_ri = _obs_for(t_ns)
+                raw_meta = {
+                    "topic": "mouse", "button": button,
+                    "press_t": round(pr["t"], 4), "release_t": round(_event_time(t_ns), 4),
+                    "press_xy": [pr["x"], pr["y"]], "release_xy": [x, y],
+                    "hold_s": round(hold_s, 4),
+                    "obs_screen_pts_s": obs_press,
+                    "release_obs_screen_pts_s": obs_rel,
+                }
+                if hold_s <= 0.5:
+                    if button == "left":
+                        action = {"type": "click", "x": pr["x"], "y": pr["y"]}
+                    elif button == "right":
+                        action = {"type": "right_click", "x": pr["x"], "y": pr["y"]}
+                    else:
+                        action = {"type": "middle_click", "x": pr["x"], "y": pr["y"]}
+                    raw_meta.update({"gesture": "click", "conversion": "press+release_pair"})
+                    events.append(RawEvent(pr["idx"], pr["t"], _event_time(t_ns), "MOUSE_CLICK", action, raw_meta, obs_t=obs_press))
+                else:
+                    down_action: dict[str, Any] = {"type": "mouse_down", "x": pr["x"], "y": pr["y"]}
+                    up_action: dict[str, Any] = {"type": "mouse_up"}
+                    if button != "left":
+                        down_action["button"] = button
+                        up_action["button"] = button
+                    down_meta = dict(raw_meta, gesture="long_press_down")
+                    up_meta = dict(raw_meta, gesture="long_press_up")
+                    events.append(RawEvent(pr["idx"], pr["t"], pr["t"], "MOUSE_DOWN", down_action, down_meta, obs_t=obs_press))
+                    events.append(RawEvent(idx, _event_time(t_ns), _event_time(t_ns), "MOUSE_UP", up_action, up_meta, obs_t=obs_rel))
+        elif et == "scroll":
+            dx = _as_int(d.get("dx")) or 0
+            dy = _as_int(d.get("dy")) or 0
+            x, y = _as_int(d.get("x")), _as_int(d.get("y"))
+            if dx == 0 and dy == 0:
+                _skip(idx, "mouse:scroll", "zero_scroll", _event_time(t_ns))
+                continue
+            if abs(dx) > 1000 or abs(dy) > 1000:
+                _skip(idx, "mouse:scroll", "scroll_delta_out_of_range", _event_time(t_ns))
+                continue
+            action = {"type": "scroll", "dx": dx, "dy": dy}
+            if x is not None and y is not None:
+                action["x"], action["y"] = x, y
+            obs_t, obs_i = _obs_for(t_ns)
+            events.append(RawEvent(idx, _event_time(t_ns), _event_time(t_ns), "SCROLL", action,
+                                   {"topic": "mouse", "raw_scroll": {"dx": dx, "dy": dy},
+                                    "obs_screen_pts_s": obs_t, "obs_screen_index": obs_i}, obs_t=obs_t))
+            scroll_events += 1
+    for button, pr in presses.items():
+        unmatched_down += 1
+        _skip(pr["idx"], "mouse:click", "unmatched_mouse_press_at_end", pr["t"], button=button)
+
+    # Relative raw HID movement: coalesce real raw deltas per time bin.
+    raw_move_rows.sort(key=lambda r: r[0])
+    bin_ns = int(0.5 * 1e9)
+    bins: dict[int, dict[str, Any]] = {}
+    raw_dx_total = 0
+    raw_dy_total = 0
+    zero_raw = 0
+    for t_ns, dx, dy, flags in raw_move_rows:
+        if dx == 0 and dy == 0:
+            zero_raw += 1
+            continue
+        wt = _window_at(t_ns)
+        if primary_title and wt and wt != primary_title:
+            continue
+        raw_dx_total += dx
+        raw_dy_total += dy
+        key = t_ns // bin_ns
+        b = bins.setdefault(key, {"first_ns": t_ns, "last_ns": t_ns, "dx": 0, "dy": 0, "n": 0})
+        b["first_ns"] = min(b["first_ns"], t_ns)
+        b["last_ns"] = max(b["last_ns"], t_ns)
+        b["dx"] += dx
+        b["dy"] += dy
+        b["n"] += 1
+    move_bins = 0
+    for bi, key in enumerate(sorted(bins)):
+        b = bins[key]
+        if b["dx"] == 0 and b["dy"] == 0:
+            continue
+        obs_t, obs_i = _obs_for(b["first_ns"])
+        action = {"type": "move", "dx": int(b["dx"]), "dy": int(b["dy"])}
+        raw_meta = {
+            "topic": "mouse/raw", "raw_hid_relative": True,
+            "bin_start_t": round(_event_time(b["first_ns"]), 4),
+            "bin_end_t": round(_event_time(b["last_ns"]), 4),
+            "raw_dx_sum": int(b["dx"]), "raw_dy_sum": int(b["dy"]),
+            "raw_event_count": int(b["n"]),
+            "obs_screen_pts_s": obs_t, "obs_screen_index": obs_i,
+        }
+        events.append(RawEvent(2_000_000 + bi, _event_time(b["first_ns"]), _event_time(b["last_ns"]),
+                               "RAW_MOUSE_MOVE", action, raw_meta, obs_t=obs_t))
+        move_bins += 1
+    # Decompose raw button flags for validation against mouse click pairs.
+    flag_counts = {"left_down": 0, "left_up": 0, "right_down": 0, "right_up": 0,
+                   "middle_down": 0, "middle_up": 0, "wheel": 0, "hwheel": 0}
+    for flags, count in raw_flags_counts.items():
+        if flags & 0x0001: flag_counts["left_down"] += count
+        if flags & 0x0002: flag_counts["left_up"] += count
+        if flags & 0x0004: flag_counts["right_down"] += count
+        if flags & 0x0008: flag_counts["right_up"] += count
+        if flags & 0x0010: flag_counts["middle_down"] += count
+        if flags & 0x0020: flag_counts["middle_up"] += count
+        if flags & 0x0400: flag_counts["wheel"] += count
+        if flags & 0x0800: flag_counts["hwheel"] += count
+    if flag_counts["wheel"] != scroll_events:
+        _skip(-1, "mouse/raw", f"raw_wheel_mouse_scroll_count_mismatch:{flag_counts['wheel']}!={scroll_events}")
+    events.sort(key=lambda e: (e.t, e.idx))
+    meta.update({
+        "events_emitted": len(events),
+        "raw_move_events": len(raw_move_rows),
+        "raw_move_zero": zero_raw,
+        "raw_move_total_dx": raw_dx_total,
+        "raw_move_total_dy": raw_dy_total,
+        "raw_move_bins": move_bins,
+        "mouse_move_abs_events_ignored": mouse_move_rows,
+        "raw_button_flag_counts": flag_counts,
+        "raw_us_absolute_events": raw_us_abs,
+        "mouse_click_pairs": mouse_click_pairs,
+        "scroll_events": scroll_events,
+        "keyboard_raw_events": len(key_rows),
+        "keyboard_repeat_presses_suppressed": repeat_count,
+        "keyboard_orphan_releases": orphan_up,
+        "unmatched_mouse_press": unmatched_down,
+        "unmatched_mouse_up": unmatched_up,
+        "state_snapshots": state_snapshots,
+        "decode_failures": decode_failures,
+        "skipped_counts": dict(Counter(s["reason"] for s in skipped)),
+    })
+    return events, meta, skipped
 
 
 def _parse_videocua(obj: dict[str, Any], *, offset_s: float) -> tuple[list[RawEvent], dict[str, Any], list[dict[str, Any]]]:
@@ -474,6 +1203,16 @@ def load_game_events(
     log_path = Path(log_path)
     if not log_path.is_file():
         raise PipelineError(f"game log not found: {log_path}")
+    if log_path.suffix.lower() == ".mcap" or fmt == "d2e_mcap":
+        meta_side = None
+        md_path = log_path.with_name("metadata.json")
+        if md_path.is_file():
+            try:
+                meta_side = json.loads(md_path.read_text(encoding="utf-8"))
+            except Exception:
+                meta_side = None
+        ev, meta, sk = _parse_d2e_mcap(log_path, offset_s=offset_s, metadata=meta_side)
+        return ev, meta, sk
     text = log_path.read_text(encoding="utf-8", errors="replace").strip()
     if not text:
         raise PipelineError(f"empty game log: {log_path}")
@@ -490,8 +1229,25 @@ def load_game_events(
             fmt = "videocua"
         elif isinstance(obj, list) and any(isinstance(x, dict) and x.get("type") == "action" for x in obj):
             fmt = "openskydive_cap"
+        elif isinstance(obj, list) and any(
+            isinstance(x, dict) and str(x.get("type") or "") in {"active_app", "mouse_move", "privacy_mask_start", "screen_config"}
+            for x in obj
+        ):
+            fmt = "markov"
         else:
             fmt = "jsonl" if not isinstance(obj, list) else "generic"
+    if fmt == "markov":
+        if not isinstance(obj, list):
+            raise PipelineError("markov format expects a JSON list/NDJSON events file")
+        meta_side = None
+        md_path = log_path.with_name("metadata.json")
+        if md_path.is_file():
+            try:
+                meta_side = json.loads(md_path.read_text(encoding="utf-8"))
+            except Exception:
+                meta_side = None
+        ev, meta, sk = _parse_markov(obj, offset_s=offset_s, metadata=meta_side)
+        return ev, meta, sk
 
     if fmt == "videocua":
         if not isinstance(obj, dict) or "action_log" not in obj:
@@ -505,6 +1261,19 @@ def load_game_events(
         return _postprocess_events(ev, skipped), meta, skipped
     if fmt == "jsonl":
         items = [json.loads(line) for line in text.splitlines() if line.strip()]
+        if items and any(
+            isinstance(x, dict) and str(x.get("type") or "") in {"active_app", "mouse_move", "privacy_mask_start", "screen_config"}
+            for x in items[:50]
+        ):
+            meta_side = None
+            md_path = log_path.with_name("metadata.json")
+            if md_path.is_file():
+                try:
+                    meta_side = json.loads(md_path.read_text(encoding="utf-8"))
+                except Exception:
+                    meta_side = None
+            ev, meta, sk = _parse_markov(items, offset_s=offset_s, metadata=meta_side)
+            return ev, meta, sk
     else:
         if isinstance(obj, dict) and isinstance(obj.get("events"), list):
             items = obj["events"]
@@ -535,6 +1304,20 @@ def _convert_action_pixels(action: dict[str, Any], width: int, height: int) -> d
             if px < 0 or px >= height:
                 raise ValueError(f"coordinate_out_of_bounds:{field}={px} (0..{height-1})")
             out[field] = pixel_to_norm1000(px, height)
+    if out.get("type") == "move" and (out.get("dx") is not None or out.get("dy") is not None):
+        if out.get("dx") is None or out.get("dy") is None:
+            raise ValueError("relative_move_requires_both_dx_dy")
+        if out.get("x") is not None or out.get("y") is not None:
+            raise ValueError("move_cannot_mix_absolute_and_relative")
+        dx = int(out["dx"])
+        dy = int(out["dy"])
+        ndx = pixel_delta_to_norm1000(dx, width)
+        ndy = pixel_delta_to_norm1000(dy, height)
+        if ndx == 0 and ndy == 0:
+            raise ValueError(f"relative_move_too_small_for_norm1000:dx={dx},dy={dy}")
+        if abs(ndx) > 1000 or abs(ndy) > 1000:
+            raise ValueError(f"relative_move_out_of_range:dx={ndx},dy={ndy}")
+        out["dx"], out["dy"] = ndx, ndy
     if isinstance(out.get("path"), list):
         path = []
         for pt in out["path"]:
@@ -649,11 +1432,26 @@ def _build_chunks(
                 "obs_before_action": True,
                 "action_source": "input_log",
                 "chunk_span_s": round(float(group[-1]["meta"]["action_start_s"]) - float(group[0]["meta"]["action_start_s"]), 3),
+                **({"data_scope": first["meta"]["data_scope"]} if first["meta"].get("data_scope") else {}),
             },
         }
         chunks.append(chunk)
         i += k
     return chunks
+
+
+def _action_priority(action: dict[str, Any]) -> int:
+    t = str(action.get("type") or "")
+    if t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "mouse_up",
+             "key", "key_down", "key_up", "type"}:
+        return 5
+    if t == "drag":
+        return 4
+    if t == "scroll":
+        return 3
+    if t == "move":
+        return 2
+    return 1
 
 
 def run_game_domain(
@@ -675,8 +1473,13 @@ def run_game_domain(
 
     video = Path(cfg.video)
     probe = probe_video(video)
-    width, height = int(probe["width"]), int(probe["height"])
-    fps = float(probe["fps"]) or 30.0
+    src_w, src_h = int(probe["width"]), int(probe["height"])
+    # Keep native resolution by default, but honor explicit --width/--max-width
+    # caps so large 1440p sources can be exported at a manageable size.
+    width = cfg.export_width(src_w)
+    height = cfg.resolved_height(src_w, src_h)
+    native_fps = float(probe["fps"]) or 30.0
+    decode_fps = float(cfg.game_decode_fps) if float(getattr(cfg, "game_decode_fps", 0.0) or 0.0) > 0 else native_fps
     provenance: dict[str, Any] = {}
     if cfg.provenance:
         provenance = json.loads(Path(cfg.provenance).read_text(encoding="utf-8"))
@@ -711,51 +1514,93 @@ def run_game_domain(
     for s in skipped:
         removals.append({"layer": "log_parse", "reasons": [s.get("reason", "parse_skip")], **s})
 
-    # Stream the video once and align the latest frame strictly before each action.
-    iterator = iter_rgb_frames(video, fps, width, height, max_frames=cfg.max_frames)
-    prev_frame: tuple[int, float, np.ndarray] | None = None
-    cur_frame: tuple[int, float, np.ndarray] | None = next(iterator, None)
+    # ---- clock calibration gate (never assume first log event == video t0) ----
+    clock_report: dict[str, Any] | None = None
+    fmt = str(log_meta.get("format") or "")
+    if bool(getattr(cfg, "game_clock_check", True)):
+        if fmt == "markov":
+            from .game_clock import calibrate_video_clock
 
-    def _advance_to(obs_t: float) -> None:
-        nonlocal prev_frame, cur_frame
-        while cur_frame is not None and cur_frame[1] <= obs_t + 1e-9:
-            prev_frame = cur_frame
-            cur_frame = next(iterator, None)
+            sample_fps = float(min(30.0, max(1.0, round(native_fps))))
+            clock_events = markov_clock_activity_events(Path(cfg.game_log), offset_s=float(cfg.game_log_offset_s))
+            if not clock_events:
+                clock_events = events
+            clock_report = calibrate_video_clock(
+                video, clock_events, sample_fps=sample_fps, max_lag_frames=15,
+                width=160, height=90, logger=logger,
+            )
+            clock_report["activity_source"] = "raw_markov_events" if clock_events is not events else "normalized_events"
+            clock_report["native_fps"] = native_fps
+            clock_report["tolerance_frames"] = 1
+            clock_report["gate"] = "abs(best_lag_frames)<=1 and best_corr>=0.05"
+        elif fmt == "d2e_mcap":
+            from .game_clock import verify_media_ref_clock_summary
 
-    singles: list[dict[str, Any]] = []
-    history_window: list[str] = []
-    prev_image: str | None = None
-    last_obs_idx: int | None = None
+            clock_report = verify_media_ref_clock_summary(
+                log_meta.get("media_ref_clock_summary"),
+                video_fps=native_fps,
+                video_duration_s=float(probe["duration_s"]),
+            )
+            screen_shape = log_meta.get("screen_shape")
+            if screen_shape and [int(screen_shape[0]), int(screen_shape[1])] != [src_w, src_h]:
+                clock_report["screen_shape_match"] = False
+                clock_report["ok"] = False
+                clock_report["reason"] = "screen_shape_mismatch"
+            else:
+                clock_report["screen_shape_match"] = True
+            clock_report["gate"] = "media_ref_pts vs log_time <= half frame + 2ms; inside container timeline"
+        if clock_report is not None and not bool(clock_report.get("ok")):
+            removals.append({
+                "layer": "clock",
+                "reasons": [str(clock_report.get("reason") or "clock_offset_exceeds_one_frame")],
+                "report": clock_report,
+            })
+            (out_dir / "quality" / "removals.jsonl").write_text(
+                "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in removals), encoding="utf-8"
+            )
+            (out_dir / "quality" / "clock_report.json").write_text(
+                json.dumps(clock_report, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            raise PipelineError(f"game clock calibration failed: {clock_report.get('reason')} ({clock_report})")
+        if clock_report is not None:
+            (out_dir / "quality" / "clock_report.json").write_text(
+                json.dumps(clock_report, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            _log(logger, f"  [clock] format={fmt} ok={clock_report.get('ok')} report={clock_report.get('reason', clock_report.get('best_lag_frames'))}")
+
+    # ---- choose one action per observation frame (priority over collisions) ----
+    selected_by_frame: dict[int, dict[str, Any]] = {}
+    stats_selection = {"events_considered": 0, "selected": 0, "shared_obs_rejected": 0}
     for ev in events:
+        stats_selection["events_considered"] += 1
         if ev.action_px is None:
             removals.append({"layer": "log_parse", "event_index": ev.idx, "reasons": ["missing_action"]})
             continue
-        obs_t = max(0.0, float(ev.t) - float(cfg.obs_lead_s))
         if ev.t <= 1e-6:
             removals.append({"layer": "alignment", "event_index": ev.idx, "raw_type": ev.raw_type,
                              "reasons": ["no_observation_before_action"]})
             continue
-        _advance_to(obs_t)
-        if prev_frame is None:
+        if ev.obs_t is not None:
+            obs_target = float(ev.obs_t)
+        else:
+            obs_target = max(0.0, float(ev.t) - float(cfg.obs_lead_s))
+        if obs_target <= 0.0:
             removals.append({"layer": "alignment", "event_index": ev.idx, "raw_type": ev.raw_type,
                              "reasons": ["no_observation_before_action"]})
             continue
-        obs_idx, obs_ts, obs_rgb = prev_frame
-        if obs_ts >= float(ev.t) - 1e-6:
+        obs_idx = int(np.floor(obs_target * decode_fps + 1e-9))
+        frame_ts = obs_idx / float(decode_fps)
+        if frame_ts >= float(ev.t) - 1e-6:
             removals.append({"layer": "alignment", "event_index": ev.idx, "raw_type": ev.raw_type,
                              "reasons": ["observation_not_before_action"]})
             continue
-        gap = float(ev.t) - float(obs_ts)
+        gap = float(ev.t) - float(frame_ts)
         if gap > float(cfg.max_obs_gap_s):
             removals.append({"layer": "alignment", "event_index": ev.idx, "raw_type": ev.raw_type,
                              "reasons": [f"observation_too_stale:{gap:.2f}s"]})
             continue
-        if last_obs_idx is not None and obs_idx == last_obs_idx:
-            removals.append({"layer": "alignment", "event_index": ev.idx, "raw_type": ev.raw_type,
-                             "reasons": ["shared_observation_frame"]})
-            continue
         try:
-            action = _convert_action_pixels(ev.action_px, width, height)
+            action = _convert_action_pixels(ev.action_px, src_w, src_h)
             plain_compact = compact_line(action)
             conf = _frame_confidence(gap, float(cfg.obs_lead_s), float(cfg.max_obs_gap_s), str(action.get("type")))
             compact = compact_with_confidence(plain_compact, conf)
@@ -764,13 +1609,102 @@ def run_game_domain(
             removals.append({"layer": "protocol", "event_index": ev.idx, "raw_type": ev.raw_type,
                              "reasons": [f"invalid_log_action:{exc}"]})
             continue
-        name = f"{episode_id}_obs_{obs_idx:06d}.jpg"
-        img_path = out_dir / "images" / name
-        if not img_path.is_file():
-            Image.fromarray(obs_rgb).save(img_path, format="JPEG", quality=int(cfg.frame_quality))
-        image_rel = f"images/{name}"
+        cand = {
+            "ev": ev, "obs_idx": obs_idx, "frame_ts": frame_ts, "gap": gap,
+            "action": action, "plain": plain_compact, "compact": compact, "conf": conf,
+            "priority": _action_priority(action),
+        }
+        old = selected_by_frame.get(obs_idx)
+        if old is None:
+            selected_by_frame[obs_idx] = cand
+            continue
+        stats_selection["shared_obs_rejected"] += 1
+        old_key = (old["priority"], -old["ev"].t, -old["ev"].idx)
+        new_key = (cand["priority"], -cand["ev"].t, -cand["ev"].idx)
+        if new_key > old_key:
+            selected_by_frame[obs_idx] = cand
+            loser = old
+        else:
+            loser = cand
+        removals.append({
+            "layer": "alignment", "event_index": loser["ev"].idx, "raw_type": loser["ev"].raw_type,
+            "reasons": ["shared_observation_frame"], "t": round(float(loser["ev"].t), 4),
+            "obs_frame_index": int(obs_idx),
+        })
+    stats_selection["selected"] = len(selected_by_frame)
+
+    # Stream the video once; save only the chosen observation frames.
+    needed = set(selected_by_frame)
+    max_needed = max(needed) if needed else -1
+    streamed: list[dict[str, Any]] = []
+    seen_frames: set[int] = set()
+    decode_t0 = time.time()
+    for idx, ts, rgb in iter_rgb_frames(video, decode_fps, width, height, max_frames=cfg.max_frames):
+        cand = selected_by_frame.get(idx)
+        if cand is not None:
+            name = f"{episode_id}_obs_{idx:06d}.jpg"
+            img_path = out_dir / "images" / name
+            if not img_path.is_file():
+                Image.fromarray(rgb).save(img_path, format="JPEG", quality=int(cfg.frame_quality))
+            cand["image_rel"] = f"images/{name}"
+            streamed.append(cand)
+            seen_frames.add(idx)
+        if idx >= max_needed:
+            break
+    for idx in sorted(needed - seen_frames):
+        cand = selected_by_frame[idx]
+        removals.append({
+            "layer": "alignment", "event_index": cand["ev"].idx, "raw_type": cand["ev"].raw_type,
+            "reasons": ["missing_observation_frame"], "obs_frame_index": int(idx),
+        })
+    streamed.sort(key=lambda c: (c["ev"].t, c["ev"].idx))
+    _log(logger, f"  [game] decoded {decode_fps:g}fps {width}x{height} frames for {len(streamed)} observations in {time.time()-decode_t0:.1f}s")
+
+    data_scope = provenance.get("data_scope")
+    singles: list[dict[str, Any]] = []
+    history_window: list[str] = []
+    prev_image: str | None = None
+    for cand in streamed:
+        ev = cand["ev"]
+        action = cand["action"]
+        plain_compact = cand["plain"]
+        compact = cand["compact"]
+        conf = cand["conf"]
+        gap = cand["gap"]
+        obs_idx = int(cand["obs_idx"])
+        obs_ts = float(cand["frame_ts"])
+        image_rel = cand["image_rel"]
         step = len(singles) + 1
         history = history_window[-int(cfg.history_len):] if cfg.history_len else []
+        rec_meta: dict[str, Any] = {
+            "source_video": source_id,
+            "source_url": provenance.get("source_url"),
+            "license": provenance.get("license") or provenance.get("license_url"),
+            "task_id": log_meta.get("task_id"),
+            "log_event_index": ev.idx,
+            "chunk_policy_applied": True,
+            "history_ids": [r["id"] for r in singles[-len(history):]] if history else [],
+            "log_raw_type": ev.raw_type,
+            "log_timestamp_s": round(float(ev.end_t), 4),
+            "action_start_s": round(float(ev.t), 4),
+            "timestamp_s": round(float(ev.t), 4),
+            "obs_timestamp_s": round(float(obs_ts), 4),
+            "obs_frame_index": int(obs_idx),
+            "obs_lead_ms": round(gap * 1000.0, 2),
+            "obs_before_action": True,
+            "action_source": "input_log",
+            "key_verified_from_log": bool(str(action.get("type")) in {"key", "key_down", "key_up", "type"}),
+            "confidence": conf,
+            "compact": plain_compact,
+            "pixel": {"kind": "log_event", "raw_type": ev.raw_type, "action_px": ev.action_px},
+            "segment_id": "seg000",
+            "source_screen_size": [src_w, src_h],
+            "log_raw": ev.raw,
+        }
+        if data_scope:
+            rec_meta["data_scope"] = data_scope
+        if ev.obs_t is not None:
+            rec_meta["source_obs_pts_s"] = round(float(ev.obs_t), 6)
         rec = {
             "id": f"{task_id}-s{step:04d}",
             "task_id": task_id,
@@ -804,34 +1738,11 @@ def run_game_domain(
             "prev_image": prev_image if prev_image != image_rel else None,
             "segment_id": "seg000",
             "segment_tags": [],
-            "meta": {
-                "source_video": source_id,
-                "source_url": provenance.get("source_url"),
-                "license": provenance.get("license") or provenance.get("license_url"),
-                "task_id": log_meta.get("task_id"),
-                "log_event_index": ev.idx,
-                "chunk_policy_applied": True,
-                "history_ids": [r["id"] for r in singles[-len(history):]] if history else [],
-                "log_raw_type": ev.raw_type,
-                "log_timestamp_s": round(float(ev.end_t), 4),
-                "action_start_s": round(float(ev.t), 4),
-                "timestamp_s": round(float(ev.t), 4),
-                "obs_timestamp_s": round(float(obs_ts), 4),
-                "obs_frame_index": int(obs_idx),
-                "obs_lead_ms": round(gap * 1000.0, 2),
-                "obs_before_action": True,
-                "action_source": "input_log",
-                "key_verified_from_log": bool(str(action.get("type")) in {"key", "key_down", "key_up", "type"}),
-                "confidence": conf,
-                "compact": plain_compact,
-                "pixel": {"kind": "log_event", "raw_type": ev.raw_type, "action_px": ev.action_px},
-                "segment_id": "seg000",
-            },
+            "meta": rec_meta,
         }
         singles.append(rec)
         history_window.append(plain_compact)
         prev_image = image_rel
-        last_obs_idx = obs_idx
 
     chunks = _build_chunks(cfg, singles, episode_id=episode_id, source=source)
     rows = singles + chunks
@@ -859,6 +1770,7 @@ def run_game_domain(
         "".join(json.dumps({
             "index": e.idx, "t": round(e.t, 4), "end_t": round(e.end_t, 4),
             "raw_type": e.raw_type, "action_px": e.action_px, "skip_reason": e.skip_reason,
+            "obs_t": round(float(e.obs_t), 4) if e.obs_t is not None else None,
         }, ensure_ascii=False) + "\n" for e in events), encoding="utf-8"
     )
     (out_dir / "quality" / "removals.jsonl").write_text(
@@ -873,6 +1785,8 @@ def run_game_domain(
         "skipped_log_events": len(removals),
         "action_source": "input_log",
         "log_verified": True,
+        "selection": stats_selection,
+        "clock_verified": bool(clock_report.get("ok")) if clock_report is not None else None,
     }
     meta = {
         "pipeline": "openskydive.video_pipeline",
@@ -882,6 +1796,7 @@ def run_game_domain(
         "action_schema": "openskydive.actions.v3",
         "coord_space": "norm1000",
         "domain": cfg.domain,
+        "data_scope": data_scope,
         "episode_id": episode_id,
         "source": {
             "id": source_id,
@@ -891,7 +1806,9 @@ def run_game_domain(
             "game_log": str(Path(cfg.game_log).resolve()),
             "provenance": provenance,
             "probe": probe,
+            "log_meta": log_meta,
         },
+        "clock": clock_report,
         "counts": counts,
         "chunks": {"next_actions": len(chunks), "low_level_ink": 0},
         "tasks": [{
@@ -915,6 +1832,9 @@ def run_game_domain(
             "log_meta": log_meta,
         },
         "analysis_resolution": [width, height],
+        "source_resolution": [src_w, src_h],
+        "decode_fps": decode_fps,
+        "clock": clock_report,
         "counts": counts,
         "log": {
             "events_parsed": len(events), "events_used": len(singles), "skipped": len(removals),

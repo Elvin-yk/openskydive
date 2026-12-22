@@ -10,7 +10,7 @@ from .config import PipelineConfig, PipelineError
 from .dataset import slugify
 from .video_io import probe_video, sha256_file
 
-SUPPORTED_DOMAINS = {"drawing", "vector_annotation"}
+SUPPORTED_DOMAINS = {"drawing", "vector_annotation", "vector", "vector-shapes", "annotation"}
 
 
 def _log(logger: Callable[[str], None] | None, message: str) -> None:

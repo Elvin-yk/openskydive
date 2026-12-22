@@ -31,7 +31,7 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
-from .clean import detect_canvas_rect, pad_canvas_rect
+from .clean import detect_canvas_rect, detect_vector_canvas_rect, pad_canvas_rect
 from .config import PipelineConfig
 from .video_io import iter_rgb_frames, probe_video
 
@@ -541,6 +541,124 @@ def _canvas_path_issue(
     return None
 
 
+
+def _action_bbox_norm(action: dict[str, Any], aspect: float) -> tuple[float, float, float, float] | None:
+    """Return normalized (x0, y0, x1, y1) bbox for a vector/annotation action.
+
+    ``aspect`` is frame width / height, used to convert the norm1000 radius
+    (normalized to width) into a height-normalized extent for circles.
+    """
+    if not isinstance(action, dict):
+        return None
+    shape = str(action.get("shape") or "").lower()
+    typ = str(action.get("type") or "").lower()
+    if typ == "ink" or shape == "polyline":
+        pts = action.get("points") or []
+        xy: list[tuple[float, float]] = []
+        for item in pts:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                try:
+                    xy.append((float(item[0]) / 1000.0, float(item[1]) / 1000.0))
+                except (TypeError, ValueError):
+                    continue
+        if not xy:
+            return None
+        xs = [pt[0] for pt in xy]
+        ys = [pt[1] for pt in xy]
+        return (min(xs), min(ys), max(xs), max(ys))
+    if shape in {"rect", "box", "line", "arrow"} and "x" in action and "to_x" in action:
+        try:
+            x, y = float(action["x"]) / 1000.0, float(action["y"]) / 1000.0
+            tx, ty = float(action["to_x"]) / 1000.0, float(action["to_y"]) / 1000.0
+        except (TypeError, ValueError):
+            return None
+        return (min(x, tx), min(y, ty), max(x, tx), max(y, ty))
+    if shape == "circle" and action.get("radius") is not None:
+        try:
+            cx, cy = float(action["x"]) / 1000.0, float(action["y"]) / 1000.0
+            r = abs(float(action["radius"])) / 1000.0
+        except (TypeError, ValueError):
+            return None
+        ry = r * max(0.1, float(aspect))
+        return (cx - r, cy - ry, cx + r, cy + ry)
+    return None
+
+
+def vector_bbox_in_canvas(
+    bbox: tuple[float, float, float, float],
+    canvas_rect: tuple[float, float, float, float] | None,
+    *,
+    slack: float = 0.015,
+    min_inside_frac: float = 0.70,
+) -> tuple[bool, float, bool]:
+    """Check whether a shape's bbox lies inside the detected canvas rectangle.
+
+    Returns ``(ok, inside_fraction_of_bbox_area, center_inside)``. Desktop
+    selection boxes, toolbars and title-bar rectangles fall outside the canvas
+    and are rejected here.
+    """
+    if canvas_rect is None:
+        return False, 0.0, False
+    x0, y0, x1, y1 = bbox
+    c0x, c0y, c1x, c1y = canvas_rect
+    cx0, cy0 = max(0.0, c0x - slack), max(0.0, c0y - slack)
+    cx1, cy1 = min(1.0, c1x + slack), min(1.0, c1y + slack)
+    bw = max(1e-6, x1 - x0)
+    bh = max(1e-6, y1 - y0)
+    ix0, iy0 = max(x0, cx0), max(y0, cy0)
+    ix1, iy1 = min(x1, cx1), min(y1, cy1)
+    inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+    inside = inter / (bw * bh)
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    center_inside = bool(cx0 <= cx <= cx1 and cy0 <= cy <= cy1)
+    return bool(inside >= min_inside_frac and center_inside), float(inside), center_inside
+
+
+def vector_persistence_metrics(
+    rgb_obs: np.ndarray,
+    rgb_act: np.ndarray,
+    rgb_persist: np.ndarray,
+    bbox: tuple[float, float, float, float],
+    *,
+    change_thr: float = 12.0,
+    margin: float = 0.012,
+) -> dict[str, Any]:
+    """Measure whether changed pixels inside ``bbox`` persist >=0.6s later.
+
+    A transient mouse marquee/dashed selection rectangle vanishes after mouse
+    release; a fitted real shape (rect/circle/line/polyline) keeps its changed
+    pixels in the later frame.
+    """
+    if rgb_obs.shape != rgb_act.shape or rgb_obs.shape != rgb_persist.shape:
+        return {"ok": False, "ratio": 0.0, "changed_px": 0, "reason": "shape_mismatch"}
+    th, tw = rgb_obs.shape[:2]
+    x0 = max(0, int(round((bbox[0] - margin) * tw)))
+    y0 = max(0, int(round((bbox[1] - margin) * th)))
+    x1 = min(tw, int(round((bbox[2] + margin) * tw)) + 1)
+    y1 = min(th, int(round((bbox[3] + margin) * th)) + 1)
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return {"ok": False, "ratio": 0.0, "changed_px": 0, "reason": "bbox_too_small"}
+    o = rgb_obs[y0:y1, x0:x1].astype(np.int16)
+    a = rgb_act[y0:y1, x0:x1].astype(np.int16)
+    pr = rgb_persist[y0:y1, x0:x1].astype(np.int16)
+    changed = np.max(np.abs(a - o), axis=2) > change_thr
+    changed_px = int(changed.sum())
+    if changed_px < 3:
+        return {"ok": False, "ratio": 0.0, "changed_px": changed_px, "reason": "no_changed_pixels"}
+    kept = np.max(np.abs(pr - o), axis=2) > max(4.0, change_thr * 0.6)
+    ratio = float((changed & kept).sum()) / float(changed_px)
+    same_as_act = np.max(np.abs(pr - a), axis=2) <= max(20.0, change_thr * 1.6)
+    act_ratio = float((changed & kept & same_as_act).sum()) / float(changed_px)
+    ok = bool(ratio >= 0.50 and act_ratio >= 0.35)
+    return {
+        "ok": ok,
+        "ratio": round(ratio, 3),
+        "same_as_act_ratio": round(act_ratio, 3),
+        "changed_px": changed_px,
+        "reason": "ok" if ok else "vanished_or_changed",
+    }
+
+
 def audit_dataset_quality(
     dataset_dir: Path,
     cfg: PipelineConfig,
@@ -565,7 +683,10 @@ def audit_dataset_quality(
         return {"flags": {}, "details": {}, "report": {"singles": 0}}
 
     fps = float(cfg.audit_fps)
-    # Build audit indices per single (observation, action, next).
+    vector_mode = bool(getattr(cfg, "vector_mode", False))
+    persist_s = float(getattr(cfg, "vector_shape_min_persist_s", 0.6) or 0.6)
+    persist_delta = max(1, int(math.ceil(persist_s * fps)))
+    # Build audit indices per single (observation, action, next, persistence).
     per_single: dict[str, dict[str, Any]] = {}
     needed: set[int] = set()
     for rec in singles:
@@ -577,8 +698,13 @@ def audit_dataset_quality(
         if i_act <= i_obs:
             i_act = i_obs + 1
         i_next = i_act + 1
-        per_single[rec["id"]] = {"rec": rec, "i_obs": i_obs, "i_act": i_act, "i_next": i_next}
+        i_persist = i_act + persist_delta
+        per_single[rec["id"]] = {
+            "rec": rec, "i_obs": i_obs, "i_act": i_act, "i_next": i_next, "i_persist": i_persist,
+        }
         needed.update({i_obs, i_act, i_next})
+        if vector_mode:
+            needed.add(i_persist)
 
     width = int(cfg.audit_width)
     height = max(2, int(round(width * probe["height"] / float(probe["width"]))))
@@ -586,8 +712,12 @@ def audit_dataset_quality(
     last_needed = max(needed) if needed else -1
     for idx, _ts, rgb in iter_rgb_frames(video, fps, width, height, max_frames=cfg.max_frames):
         if idx in needed:
-            document = detect_canvas_rect(rgb, work_width=320, margin=0.0)
-            rect = pad_canvas_rect(document) if document is not None else None
+            if getattr(cfg, "vector_mode", False):
+                document = None
+                rect = detect_vector_canvas_rect(rgb, work_width=320, margin=float(getattr(cfg, "canvas_margin", 0.0) or 0.0))
+            else:
+                document = detect_canvas_rect(rgb, work_width=320, margin=0.0)
+                rect = pad_canvas_rect(document) if document is not None else None
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
             overlays = detect_overlays(rgb, rect)
             small_h = max(2, int(round(240 * height / float(width))))
@@ -653,8 +783,14 @@ def audit_dataset_quality(
                 area_a = max(1e-6, (ra[2] - ra[0]) * (ra[3] - ra[1]))
                 area_b = max(1e-6, (rb[2] - rb[0]) * (rb[3] - rb[1]))
                 ratio = area_b / area_a
+                edge_shift = max(abs(float(rb[i]) - float(ra[i])) for i in range(4))
                 det.setdefault("rect_iou", []).append(round(iou, 3))
-                if iou < cfg.audit_rect_min_iou or not (0.78 <= ratio <= 1.28):
+                det.setdefault("rect_edge_shift", []).append(round(edge_shift, 4))
+                max_edge = float(getattr(cfg, "audit_rect_max_edge_shift", 0.01) or 0.01)
+                # An edge can jump by ~2% of frame width (canvas border/UI strip
+                # bleed) while IoU stays >0.85 because the canvas is large; check
+                # the absolute edge displacement as well to catch border blobs.
+                if iou < cfg.audit_rect_min_iou or not (0.78 <= ratio <= 1.28) or edge_shift > max_edge:
                     rect_any = True
             elif (ra is None) != (rb is None):
                 rect_any = True
@@ -681,6 +817,43 @@ def audit_dataset_quality(
                     det["layer_change"] = lc
                     if lc["max_outside_action_frac"] >= float(cfg.layer_change_min_frac):
                         reasons.append("layer_visibility_change_suspected")
+        # 2c) vector/annotation profile: fitted shape must stay inside the
+        # document canvas and persist >= vector_shape_min_persist_s (kills
+        # transient mouse marquee/dashed selection rectangles and desktop chrome).
+        if vector_mode:
+            action_vec = ((rec.get("target") or {}).get("action") or {})
+            aspect = float(probe["width"]) / max(1.0, float(probe["height"]))
+            bbox = _action_bbox_norm(action_vec, aspect)
+            rect_act = (frames.get("i_act") or {}).get("rect") or (frames.get("i_obs") or {}).get("rect")
+            if bbox is None:
+                reasons.append("vector_shape_geometry_missing")
+                det["vector_bbox_norm"] = None
+            else:
+                det["vector_bbox_norm"] = [round(v, 4) for v in bbox]
+                ok_canvas, inside_frac, center_inside = vector_bbox_in_canvas(bbox, rect_act)
+                det["vector_canvas"] = {
+                    "rect": [round(v, 4) for v in rect_act] if rect_act is not None else None,
+                    "inside_frac": round(inside_frac, 3),
+                    "center_inside": center_inside,
+                }
+                if rect_act is None:
+                    reasons.append("vector_canvas_not_detected")
+                elif not ok_canvas:
+                    reasons.append("vector_shape_outside_canvas")
+                fr_obs = frames.get("i_obs")
+                fr_act = frames.get("i_act")
+                fr_persist = feats.get(info["i_persist"])
+                if fr_obs is None or fr_act is None or fr_persist is None:
+                    reasons.append("vector_persist_frame_missing")
+                else:
+                    pm = vector_persistence_metrics(
+                        fr_obs["rgb"], fr_act["rgb"], fr_persist["rgb"], bbox,
+                    )
+                    pm["delta_frames"] = persist_delta
+                    pm["persist_s"] = round(persist_delta / fps, 3)
+                    det["vector_persistence"] = pm
+                    if not pm.get("ok"):
+                        reasons.append("vector_shape_not_persistent")
         # 3) eraser heuristic is ambiguous for video-only sources
         if cfg.drop_ambiguous_eraser and meta.get("tool") == "eraser":
             reasons.append("ambiguous_eraser_tool_video_heuristic")

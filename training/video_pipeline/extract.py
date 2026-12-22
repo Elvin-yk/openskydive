@@ -16,6 +16,7 @@ from PIL import Image
 from .clean import (
     canvas_contains,
     detect_canvas_rect,
+    detect_vector_canvas_rect,
     estimate_background_palette,
     frame_metrics,
     is_erase_colors,
@@ -166,12 +167,21 @@ def extract_actions(
         rect_norm: tuple[float, float, float, float] | None = None
         canvas_box: tuple[int, int, int, int] | None = None
         if cfg.per_frame_canvas_filter:
-            rect_norm = detect_canvas_rect(cur.rgb, work_width=320, margin=cfg.canvas_margin)
+            if getattr(cfg, "vector_mode", False):
+                rect_norm = detect_vector_canvas_rect(cur.rgb, work_width=320, margin=cfg.canvas_margin)
+            else:
+                rect_norm = detect_canvas_rect(cur.rgb, work_width=320, margin=cfg.canvas_margin)
             if rect_norm is not None:
                 canvas_box = (
                     int(round(rect_norm[0] * width)), int(round(rect_norm[1] * height)),
                     int(round(rect_norm[2] * width)), int(round(rect_norm[3] * height)),
                 )
+            if getattr(cfg, "vector_mode", False) and canvas_box is None:
+                # Vector/annotation precision profile: never fall back to a
+                # full-frame/ROI crop when the document canvas is ambiguous
+                # (desktop, dialogs, toolbars produce false selection boxes).
+                stats["skipped"]["no_canvas"] = stats["skipped"].get("no_canvas", 0) + 1
+                return
         # Early blank-canvas background palette for eraser detection: sample on
         # the first usable frames (even when nothing moves), not only on change.
         if cfg.eraser_detection and not bg_palette and palette_frames_seen < max(1, cfg.background_palette_frames):
@@ -231,6 +241,15 @@ def extract_actions(
                     shapes_ok = False
                 if shapes_ok:
                     bx0, by0, bx1, by1 = cx0, cy0, cx1, cy1
+                elif getattr(cfg, "vector_mode", False):
+                    stats["skipped"]["canvas_unstable"] = stats["skipped"].get("canvas_unstable", 0) + 1
+                    return
+            elif getattr(cfg, "vector_mode", False):
+                stats["skipped"]["canvas_invalid"] = stats["skipped"].get("canvas_invalid", 0) + 1
+                return
+        elif getattr(cfg, "vector_mode", False):
+            stats["skipped"]["no_canvas"] = stats["skipped"].get("no_canvas", 0) + 1
+            return
         # Persistence mask restricted to the crop box (RGB max-channel diff
         # keeps chromatic strokes connected across similar-luminance paint).
         prev_r = prev_rgb16[by0:by1, bx0:bx1]
@@ -281,6 +300,13 @@ def extract_actions(
             ox, oy = bx0 + cx, by0 + cy
             if canvas_box is not None:
                 ys_c, xs_c = np.nonzero(crop)
+                if getattr(cfg, "vector_mode", False):
+                    # Vector profile: whole fitted shape bbox must sit inside the
+                    # canvas (not merely its centroid) to drop toolbar/border chrome.
+                    if (ox < canvas_box[0] or oy < canvas_box[1]
+                            or ox + cw > canvas_box[2] or oy + ch > canvas_box[3]):
+                        stats["components_rejected"]["outside_canvas"] += 1
+                        continue
                 gx = ox + float(xs_c.mean())
                 gy = oy + float(ys_c.mean())
                 if not canvas_contains(canvas_box, gx, gy):

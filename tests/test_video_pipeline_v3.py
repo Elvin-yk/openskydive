@@ -660,3 +660,269 @@ def test_task_text_comparison_preserves_evidence_and_dataset_stats(tmp_path):
     assert stats["singles"] == 2 and stats["chunks"] == 1
     assert stats["unique_image_hashes"] == 2
     assert stats["action_types"] == {"move": 2}
+
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-23: vector profile, markov/D2E game adapters, clock calibration
+# ---------------------------------------------------------------------------
+
+
+def test_vector_response_parser_and_persistence_helpers():
+    from training.video_pipeline.quality import vector_bbox_in_canvas, vector_persistence_metrics
+    from training.video_pipeline.vlm_stage import parse_vector_response
+
+    ok = parse_vector_response("VIEW=single_canvas; GRID=no; DRAWING=yes")
+    assert ok["usable"] is True and ok["drawing"] is True
+    no_draw = parse_vector_response("VIEW=single_canvas; GRID=no; DRAWING=no")
+    assert no_draw["usable"] is False and no_draw["drawing_explicit"] is True
+    dialog = parse_vector_response("VIEW=dialog_open; GRID=yes; DRAWING=yes")
+    assert dialog["usable"] is False
+
+    rect = (0.1, 0.1, 0.9, 0.9)
+    assert vector_bbox_in_canvas((0.2, 0.2, 0.5, 0.5), rect)[0] is True
+    assert vector_bbox_in_canvas((0.01, 0.01, 0.05, 0.05), rect)[0] is False
+    assert vector_bbox_in_canvas((0.2, 0.2, 0.5, 0.5), None)[0] is False
+
+    obs = np.zeros((60, 80, 3), dtype=np.uint8)
+    act = obs.copy()
+    act[20:35, 25:55] = 220
+    persist = act.copy()
+    bbox = (20 / 80, 20 / 60, 55 / 80, 35 / 60)
+    m_ok = vector_persistence_metrics(obs, act, persist, bbox)
+    assert m_ok["ok"] is True and m_ok["ratio"] == pytest.approx(1.0)
+    transient = vector_persistence_metrics(obs, act, obs, bbox)
+    assert transient["ok"] is False and transient["changed_px"] > 0
+
+
+def test_vector_quality_audit_canvas_containment_and_transient_selection(tmp_path, monkeypatch):
+    ds = tmp_path / "vds"
+    ds.mkdir()
+    (ds / "source.json").write_text(json.dumps({"video": str(tmp_path / "v.mp4")}), encoding="utf-8")
+    canvas = _canvas_frame()
+    inside_action = {"type": "annotate", "shape": "rect", "x": 250, "y": 250, "to_x": 500, "to_y": 500}
+    outside_action = {"type": "annotate", "shape": "rect", "x": 5, "y": 5, "to_x": 80, "to_y": 80}
+    rows = [
+        {
+            "id": "v_persist", "task_id": "vt", "target_kind": "single", "image": "i.jpg",
+            "prev_image": None,
+            "meta": {"timestamp_s": 2.0, "obs_timestamp_s": 1.8, "shape_kind": "box",
+                     "tool": "pen", "direction_source": "growth"},
+            "target": {"compact": "box 250 250 500 500 conf=95.0", "confidence": 95.0,
+                       "action": inside_action},
+        },
+        {
+            "id": "v_outside", "task_id": "vt", "target_kind": "single", "image": "i.jpg",
+            "prev_image": None,
+            "meta": {"timestamp_s": 3.0, "obs_timestamp_s": 2.8, "shape_kind": "box",
+                     "tool": "pen", "direction_source": "growth"},
+            "target": {"compact": "box 5 5 80 80 conf=95.0", "confidence": 95.0,
+                       "action": outside_action},
+        },
+    ]
+    (ds / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    (ds / "eval.jsonl").write_text("", encoding="utf-8")
+
+    def boxed_frame(box: bool) -> np.ndarray:
+        rgb = canvas.copy()
+        if box:
+            cv2.rectangle(rgb, (120, 67), (240, 135), (20, 20, 20), 2)
+        return rgb
+
+    def fake_probe(_path):
+        return {"width": 480, "height": 270, "fps": 5.0, "duration_s": 5.0}
+
+    def fake_iter(_video, fps, width, height, max_frames=None):
+        for idx in range(24):
+            if idx in (10, 11, 13):
+                rgb = boxed_frame(True)
+            elif idx in (15, 16, 18):
+                rgb = boxed_frame(True)
+            else:
+                rgb = canvas
+            yield idx, idx / fps, rgb
+
+    monkeypatch.setattr(quality, "probe_video", fake_probe)
+    monkeypatch.setattr(quality, "iter_rgb_frames", fake_iter)
+    monkeypatch.setattr(quality, "detect_canvas_rect", lambda _rgb, work_width=320, margin=0.0: (0.15, 0.15, 0.85, 0.85))
+    monkeypatch.setattr(quality, "detect_vector_canvas_rect", lambda _rgb, work_width=320, margin=0.0: (0.15, 0.15, 0.85, 0.85))
+    cfg = PipelineConfig(
+        video=tmp_path / "v.mp4", out_dir=ds, domain="vector", vector_mode=True,
+        vector_shape_min_persist_s=0.6, audit_fps=5.0, drop_layer_visibility_change=False,
+        drop_ambiguous_eraser=False, drop_unobserved_direction=False,
+    )
+    audit = audit_dataset_quality(ds, cfg)
+    flags = audit["flags"]
+    assert "vector_shape_outside_canvas" in flags.get("v_outside", [])
+    assert not any("vector_shape_not_persistent" in x for x in flags.get("v_persist", []))
+    assert not any("vector_shape_outside_canvas" in x for x in flags.get("v_persist", []))
+
+    def fake_iter_transient(_video, fps, width, height, max_frames=None):
+        for idx in range(24):
+            rgb = boxed_frame(True) if idx in (10, 11) else canvas
+            yield idx, idx / fps, rgb
+
+    monkeypatch.setattr(quality, "iter_rgb_frames", fake_iter_transient)
+    audit2 = audit_dataset_quality(ds, cfg)
+    assert "vector_shape_not_persistent" in audit2["flags"].get("v_persist", [])
+
+
+def test_convert_action_pixels_relative_move_and_clock_lag():
+    from training.video_pipeline.game_clock import estimate_lag_frames
+
+    a = _convert_action_pixels({"type": "move", "dx": 10, "dy": -5}, 101, 49)
+    assert a == {"type": "move", "dx": 100, "dy": -104}
+    c = compact_with_confidence(compact_line(a), 90.0)
+    validate_compact_roundtrip(a, c, confidence=90.0)
+    with pytest.raises(ValueError, match="relative_move_too_small"):
+        _convert_action_pixels({"type": "move", "dx": 0, "dy": 0}, 101, 49)
+    with pytest.raises(ValueError, match="move_cannot_mix"):
+        _convert_action_pixels({"type": "move", "x": 1, "y": 2, "dx": 3, "dy": 4}, 101, 49)
+    ku = _convert_action_pixels({"type": "key_up", "keys": "w"}, 101, 49)
+    assert ku == {"type": "key_up", "keys": "w"}
+    validate_compact_roundtrip(ku, compact_line(ku))
+
+    act = np.zeros(120)
+    act[[20, 50, 80]] = 3.0
+    aligned = estimate_lag_frames(np.roll(act, 1), act, max_lag_frames=8)
+    assert aligned["best_lag_frames"] == 1 and aligned["ok"] is True
+    shifted = estimate_lag_frames(np.roll(act, 6), act, max_lag_frames=8)
+    assert shifted["best_lag_frames"] == 6 and shifted["ok"] is False
+
+
+def test_markov_parser_drag_gesture_foreground_privacy_and_click(tmp_path):
+    t0 = 1_000_000_000.0
+    raw = [
+        {"type": "active_app", "name": "Browser", "windowTitle": "Docs", "timestamp": t0},
+        {"type": "click", "x": 10, "y": 10, "button": "left", "isDown": True, "clickCount": 1, "timestamp": t0 + 100},
+        {"type": "click", "x": 10, "y": 10, "button": "left", "isDown": False, "clickCount": 1, "timestamp": t0 + 150},
+        {"type": "active_app", "name": "Application Frame Host", "windowTitle": "Solitaire", "timestamp": t0 + 500},
+        {"type": "appearance_change", "timestamp": t0 + 520},
+        {"type": "click", "x": 300, "y": 400, "button": "left", "isDown": True, "clickCount": 1, "timestamp": t0 + 1100},
+        {"type": "drag", "x": 310, "y": 405, "button": "left", "timestamp": t0 + 1200},
+        {"type": "drag", "x": 450, "y": 410, "button": "left", "timestamp": t0 + 1250},
+        {"type": "click", "x": 500, "y": 412, "button": "left", "isDown": False, "clickCount": 1, "timestamp": t0 + 1400},
+        {"type": "privacy_mask_start", "timestamp": t0 + 1500},
+        {"type": "click", "x": 600, "y": 600, "button": "left", "isDown": True, "clickCount": 1, "timestamp": t0 + 1600},
+        {"type": "click", "x": 600, "y": 600, "button": "left", "isDown": False, "clickCount": 1, "timestamp": t0 + 1650},
+        {"type": "privacy_mask_end", "timestamp": t0 + 1700},
+        {"type": "click", "x": 200, "y": 300, "button": "left", "isDown": True, "clickCount": 1, "timestamp": t0 + 1800},
+        {"type": "click", "x": 200, "y": 300, "button": "left", "isDown": False, "clickCount": 1, "timestamp": t0 + 1850},
+        {"type": "active_app", "name": "Explorer", "windowTitle": "Downloads", "timestamp": t0 + 2000},
+        {"type": "click", "x": 5, "y": 5, "button": "left", "isDown": True, "clickCount": 1, "timestamp": t0 + 2100},
+        {"type": "click", "x": 5, "y": 5, "button": "left", "isDown": False, "clickCount": 1, "timestamp": t0 + 2150},
+    ]
+    log = tmp_path / "events.json"
+    log.write_text("\n".join(json.dumps(x) for x in raw), encoding="utf-8")
+    (tmp_path / "metadata.json").write_text(json.dumps({"game": "Solitaire", "title": "Play Microsoft Solitaire"}), encoding="utf-8")
+    events, meta, skipped = load_game_events(log, fmt="auto")
+    assert meta["format"] == "markov"
+    assert meta["game_keywords"] == ["solitaire"]
+    types = [e.action_px["type"] for e in events]
+    assert types == ["drag", "click"]
+    drag = events[0]
+    assert drag.t == pytest.approx(1.1) and drag.end_t == pytest.approx(1.4)
+    assert drag.action_px == {"type": "drag", "x": 300, "y": 400, "to_x": 500, "to_y": 412}
+    assert drag.raw["gesture"] == "press_drag_release"
+    assert drag.raw["path_px"][0] == [300, 400] and drag.raw["path_px"][-1] == [500, 412]
+    assert events[1].t == pytest.approx(1.8)
+    assert events[1].action_px == {"type": "click", "x": 200, "y": 300}
+    reasons = [s["reason"] for s in skipped]
+    assert any(r.startswith("non_game_foreground:") for r in reasons)
+    assert any(r == "privacy_masked" for r in reasons)
+    assert sum(1 for r in reasons if "click" in r) == 0
+
+
+def test_d2e_mcap_parser_with_fake_reader(monkeypatch, tmp_path):
+    from training.video_pipeline import game as game_mod
+
+    class FakeMsg:
+        def __init__(self, topic, timestamp, decoded):
+            self.topic = topic
+            self.timestamp = timestamp
+            self.decoded = decoded
+
+    base = 10_000_000_000
+    msgs = [
+        FakeMsg("window", base, {"title": "Apex Legends", "rect": [0, 0, 1920, 1080]}),
+        FakeMsg("screen", base, {"media_ref": {"pts_ns": base}, "shape": [1920, 1080]}),
+        FakeMsg("screen", base + 100_000_000, {"media_ref": {"pts_ns": base + 100_000_000}, "shape": [1920, 1080]}),
+        FakeMsg("screen", base + 200_000_000, {"media_ref": {"pts_ns": base + 200_000_000}, "shape": [1920, 1080]}),
+        FakeMsg("screen", base + 300_000_000, {"media_ref": {"pts_ns": base + 300_000_000}, "shape": [1920, 1080]}),
+        FakeMsg("mouse/raw", base + 10_000_000, {"last_x": 10, "last_y": -4, "us_flags": 0, "button_flags": 0}),
+        FakeMsg("mouse/raw", base + 15_000_000, {"last_x": 5, "last_y": 2, "us_flags": 0, "button_flags": 0}),
+        FakeMsg("mouse/raw", base + 25_000_000, {"last_x": 0, "last_y": 0, "us_flags": 0, "button_flags": 1}),
+        FakeMsg("mouse/raw", base + 40_000_000, {"last_x": 0, "last_y": 0, "us_flags": 0, "button_flags": 2}),
+        FakeMsg("keyboard", base + 120_000_000, {"event_type": "press", "vk": 87}),
+        FakeMsg("keyboard", base + 130_000_000, {"event_type": "press", "vk": 87}),
+        FakeMsg("keyboard", base + 180_000_000, {"event_type": "release", "vk": 87}),
+        FakeMsg("mouse", base + 125_000_000, {"event_type": "click", "x": 960, "y": 540, "button": "left", "pressed": True}),
+        FakeMsg("mouse", base + 150_000_000, {"event_type": "click", "x": 961, "y": 540, "button": "left", "pressed": False}),
+        FakeMsg("mouse", base + 210_000_000, {"event_type": "scroll", "x": 960, "y": 540, "dx": 0, "dy": -1}),
+        FakeMsg("mouse/raw", base + 220_000_000, {"last_x": 0, "last_y": 0, "us_flags": 0, "button_flags": 1024}),
+        FakeMsg("mouse", base + 230_000_000, {"event_type": "click", "x": 960, "y": 540, "button": "right", "pressed": True}),
+        FakeMsg("mouse", base + 850_000_000, {"event_type": "click", "x": 960, "y": 540, "button": "right", "pressed": False}),
+    ]
+
+    class FakeReader:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def iter_messages(self):
+            yield from msgs
+
+    monkeypatch.setattr(game_mod, "_d2e_import_reader", lambda: FakeReader)
+    mcap = tmp_path / "0102_00.mcap"
+    mcap.write_bytes(b"fake")
+    events, meta, skipped = load_game_events(mcap, fmt="auto")
+    assert meta["format"] == "d2e_mcap"
+    assert meta["primary_window_title"] == "Apex Legends"
+    assert meta["raw_move_bins"] == 1
+    assert meta["mouse_click_pairs"] == 2
+    assert meta["scroll_events"] == 1
+    assert meta["keyboard_repeat_presses_suppressed"] == 1
+    assert meta["media_ref_clock_summary"]["pairs"] == 4
+    assert meta["media_ref_clock_summary"]["max_abs_pts_log_delta_ms"] == 0.0
+    types = [e.action_px["type"] for e in events]
+    assert types.count("move") == 1 and types.count("key_down") == 1 and types.count("key_up") == 1
+    assert types.count("click") == 1 and types.count("scroll") == 1
+    assert types.count("mouse_down") == 1 and types.count("mouse_up") == 1
+    move = next(e for e in events if e.action_px["type"] == "move")
+    assert move.action_px == {"type": "move", "dx": 15, "dy": -2}
+    assert move.raw["raw_event_count"] == 2 and move.raw["raw_hid_relative"] is True
+    click = next(e for e in events if e.action_px["type"] == "click")
+    assert click.action_px == {"type": "click", "x": 960, "y": 540}
+    assert click.t == pytest.approx(10.125)
+    assert click.obs_t == pytest.approx(10.1)
+    assert any(s["reason"] == "key_repeat_while_down" for s in skipped)
+    from training.video_pipeline.game_clock import verify_media_ref_clock_summary
+
+    cr = verify_media_ref_clock_summary(meta["media_ref_clock_summary"], video_fps=60.0, video_duration_s=12.0)
+    assert cr["ok"] is True and cr["within_one_video_frame"] is True
+
+def test_detect_vector_canvas_rect_excludes_light_ui_chrome():
+    from training.video_pipeline.clean import detect_vector_canvas_rect
+
+    rgb = np.full((360, 640, 3), (238, 240, 242), dtype=np.uint8)  # light Inkscape UI
+    rgb[:70, :] = (226, 232, 244)      # menu + rulers
+    rgb[:, :35] = (188, 187, 201)      # left toolbar
+    rgb[:, -90:] = (213, 218, 237)     # right property panel
+    rgb[-45:, :] = (235, 235, 235)     # bottom palette
+    rgb[90:300, 50:520] = (255, 255, 255)  # white document page
+    cv2.circle(rgb, (280, 190), 55, (220, 30, 30), 8)  # shape inside page
+    rect = detect_vector_canvas_rect(rgb, work_width=320, margin=0.0)
+    assert rect is not None
+    x0, y0, x1, y1 = rect
+    assert 0.06 <= x0 <= 0.12 and 0.20 <= y0 <= 0.28
+    assert 0.78 <= x1 <= 0.84 and 0.80 <= y1 <= 0.88
+    # Desktop-like dark frame with light context menu (no large white page) -> None
+    desk = np.zeros((360, 640, 3), dtype=np.uint8)
+    desk[:, :] = (20, 30, 50)
+    desk[120:200, 40:260] = (238, 238, 238)
+    assert detect_vector_canvas_rect(desk, work_width=320) is None

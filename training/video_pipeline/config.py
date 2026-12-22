@@ -50,6 +50,13 @@ class PipelineConfig:
     vlm_max_new_tokens: int = 24
     vlm_instruction: bool = True
     vlm_load_4bit: bool = True
+    intent_asr: bool = True
+    intent_verify_consistency: bool = True
+
+    # Vector/annotation mode: stricter canvas containment, VLM vector prompt,
+    # and persistence of fitted shapes (box/circle/line/polyline) >= 0.6s.
+    vector_mode: bool = False
+    vector_shape_min_persist_s: float = 0.6
 
     # Rule stage: frame / motion gates.
     diff_threshold: int = 18
@@ -114,6 +121,7 @@ class PipelineConfig:
     audit_max_shift_px: float = 2.0
     audit_max_ui_change_frac: float = 0.01
     audit_rect_min_iou: float = 0.85
+    audit_rect_max_edge_shift: float = 0.01  # normalized canvas edge jump (>0.01 ~= 19px at 1920w)
     audit_min_confidence: float = 50.0
     drop_ambiguous_eraser: bool = True
     drop_unobserved_direction: bool = True
@@ -124,11 +132,13 @@ class PipelineConfig:
 
     # Game / log-driven adapter.
     game_log: Path | None = None
-    game_log_format: str = "auto"  # auto | videocua | jsonl | openskydive_cap
+    game_log_format: str = "auto"  # auto | videocua | jsonl | openskydive_cap | markov | d2e_mcap
     obs_lead_s: float = 0.05
     max_obs_gap_s: float = 1.0
     game_log_t0: float | None = None
     game_log_offset_s: float = 0.0
+    game_decode_fps: float = 0.0  # 0 keeps native video fps for frame sampling
+    game_clock_check: bool = True
 
     # Labels / dataset.
     include_style: bool = True

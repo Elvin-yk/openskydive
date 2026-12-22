@@ -60,7 +60,10 @@ def instruction_for_segment(
         return cfg.instruction
     if vlm_instruction:
         return vlm_instruction
-    base = "Continue painting the digital illustration"
+    if getattr(cfg, "vector_mode", False):
+        base = "Draw the vector shape or annotation on the canvas"
+    else:
+        base = "Continue painting the digital illustration"
     if tags:
         return f"{base} ({', '.join(tags)}) in {cfg.platform}."
     return f"{base} in {cfg.platform}."
@@ -447,6 +450,7 @@ def build_dataset(
         vlm_info = segment_instructions.get(seg_id) or {}
         vlm_task = vlm_info.get("task")
         vlm_tags = vlm_info.get("tags") or []
+        vlm_intent = vlm_info.get("intent")
         tags = vlm_tags or segment_tags.get(seg_id) or []
         task = instruction_for_segment(cfg, tags, vlm_instruction=vlm_task)
         task_id = f"{episode_id}-t{sess_idx:03d}"
@@ -472,6 +476,8 @@ def build_dataset(
             )
             rec["meta"]["history_ids"] = [r["id"] for r in singles[-h_len:]] if h_len else []
             rec["meta"]["chunk_policy_applied"] = True
+            if isinstance(vlm_intent, dict):
+                rec["meta"]["intent"] = vlm_intent
             singles.append(rec)
             prev_image = ev["obs_image"]
             prev_key = obs_key
@@ -535,6 +541,9 @@ def build_dataset(
                         "obs_images": [rec["image"]],
                     },
                 ))
+        if isinstance(vlm_intent, dict):
+            for ch in chunks:
+                ch["meta"]["intent"] = vlm_intent
         records.extend(singles)
         records.extend(chunks)
 

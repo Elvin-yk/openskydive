@@ -48,6 +48,14 @@ CLASS_PROMPTS: dict[str, list[str]] = {
     ],
 }
 
+VECTOR_CLASS_PROMPTS: dict[str, list[str]] = {
+    **CLASS_PROMPTS,
+    "drawing": [
+        "a screenshot of Inkscape vector graphics editor with toolbars, panels and an SVG document canvas where geometric shapes, paths or annotations are being drawn",
+        "a vector graphics editing application showing a document canvas with geometric shapes, circles, rectangles, lines or paths being created",
+    ],
+}
+
 TAG_PROMPTS: dict[str, str] = {
     "pine trees": "a painting of snow-covered pine trees",
     "snowy landscape": "a snowy winter landscape painting with a cliff",
@@ -192,7 +200,8 @@ def classify_timeline(
         return rows
 
     backend = ClipBackend(cfg.clip_model)
-    names, text_matrix = backend.text_embedding_map(CLASS_PROMPTS)  # [C, D] on device
+    prompts = VECTOR_CLASS_PROMPTS if getattr(cfg, "vector_mode", False) else CLASS_PROMPTS
+    names, text_matrix = backend.text_embedding_map(prompts)  # [C, D] on device
     _log(logger, f"  [classify] backend=clip device={backend.device} model={cfg.clip_model} classes={names}")
 
     w, h = 640, max(1, int(round(640 * src_height / src_width)))

@@ -124,11 +124,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reuse", action="store_true", help="reuse existing analysis/classify.jsonl + vlm_frames.jsonl")
     # Log-driven game adapter + quality audit / isolation
     p.add_argument("--game-log", default=None, help="timestamped input log (VideoCUA JSON, OpenSkydive cap JSON, JSONL)")
-    p.add_argument("--game-log-format", default="auto", choices=("auto", "videocua", "jsonl", "openskydive_cap", "generic"))
+    p.add_argument("--game-log-format", default="auto", choices=("auto", "videocua", "jsonl", "openskydive_cap", "generic", "markov", "d2e_mcap"))
     p.add_argument("--obs-lead-s", type=float, default=0.05)
     p.add_argument("--max-obs-gap-s", type=float, default=1.0)
     p.add_argument("--game-log-t0", type=float, default=None)
     p.add_argument("--game-log-offset-s", type=float, default=0.0)
+    p.add_argument("--game-decode-fps", type=float, default=0.0, help="frame sampling rate for game observation images (0=native fps)")
+    p.add_argument("--no-game-clock-check", action="store_true", help="disable event/video clock calibration gate")
     p.add_argument("--no-quality-audit", action="store_true")
     p.add_argument("--audit-fps", type=float, default=5.0)
     p.add_argument("--audit-width", type=int, default=480)
@@ -137,10 +139,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-direction-drop", action="store_true")
     p.add_argument("--no-layer-visibility-drop", action="store_true")
     p.add_argument("--layer-change-min-frac", type=float, default=0.03)
+    p.add_argument("--vector-mode", action="store_true",
+                   help="vector/annotation profile: stricter canvas containment + vector VLM prompt + 0.6s shape persistence")
+    p.add_argument("--vector-shape-min-persist-s", type=float, default=0.6)
+    p.add_argument("--no-intent-asr", action="store_true", help="disable local CPU SenseVoice audio ASR for intent analysis")
+    p.add_argument("--no-intent-consistency", action="store_true", help="disable second-pass visual consistency check on generated intents")
     return p
 
 
 def config_from_args(args: argparse.Namespace) -> PipelineConfig:
+    vector_mode = bool(getattr(args, "vector_mode", False) or args.domain in {"vector", "vector_annotation", "vector-shapes", "annotation"})
+    persist_frames = int(args.persist_frames)
+    if vector_mode:
+        persist_frames = max(persist_frames, int(__import__("math").ceil(0.6 * float(args.sample_fps))))
     return PipelineConfig(
         video=Path(args.video),
         out_dir=Path(args.out),
@@ -167,7 +178,7 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
         vlm_instruction=not args.no_vlm_instruction,
         vlm_load_4bit=not args.no_vlm_4bit,
         diff_threshold=args.diff_threshold,
-        persist_frames=args.persist_frames,
+        persist_frames=persist_frames,
         min_change_frac=args.min_change_frac,
         max_change_frac=args.max_change_frac,
         max_shift_px=args.max_shift_px,
@@ -223,6 +234,8 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
         max_obs_gap_s=args.max_obs_gap_s,
         game_log_t0=args.game_log_t0,
         game_log_offset_s=args.game_log_offset_s,
+        game_decode_fps=float(getattr(args, "game_decode_fps", 0.0) or 0.0),
+        game_clock_check=not bool(getattr(args, "no_game_clock_check", False)),
         quality_audit=not args.no_quality_audit,
         audit_fps=args.audit_fps,
         audit_width=args.audit_width,
@@ -231,6 +244,10 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
         drop_unobserved_direction=not args.no_direction_drop,
         drop_layer_visibility_change=not args.no_layer_visibility_drop,
         layer_change_min_frac=args.layer_change_min_frac,
+        vector_mode=vector_mode,
+        vector_shape_min_persist_s=float(getattr(args, "vector_shape_min_persist_s", 0.6)),
+        intent_asr=not bool(getattr(args, "no_intent_asr", False)),
+        intent_verify_consistency=not bool(getattr(args, "no_intent_consistency", False)),
     )
 
 
@@ -347,10 +364,23 @@ def run(cfg: PipelineConfig) -> dict[str, Any]:
                 picks = [seg_events[int(i)]["obs_image"] for i in [0, n * 0.33, n * 0.66, n - 1]]
                 observations[seg["id"]] = list(dict.fromkeys(picks))
         segment_tags = tag_segments(cfg, segments, observations, out_dir, logger=log)
+        audio_utterances: list[dict[str, Any]] = []
+        if cfg.intent_asr and vlm_client is not None and cfg.vlm_instruction:
+            from training.video_pipeline.intent import transcribe_video_audio
+
+            audio_utterances = transcribe_video_audio(cfg.video, out_dir, reuse=cfg.reuse, logger=log)
         segment_instructions: dict[str, dict[str, Any]] = {}
         if vlm_client is not None and cfg.vlm_instruction:
+            prov_title = str((source.get("provenance") or {}).get("title") or source.get("id") or "")
             segment_instructions = generate_instructions(
-                cfg, segments, observations, out_dir, vlm_client, logger=log
+                cfg,
+                segments,
+                observations,
+                out_dir,
+                vlm_client,
+                audio_utterances=audio_utterances,
+                episode_title=prov_title,
+                logger=log,
             )
         done("tag", t)
         if vlm_client is not None:

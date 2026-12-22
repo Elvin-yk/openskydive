@@ -224,6 +224,68 @@ def canvas_contains(box: tuple[int, int, int, int] | list[int], x: float, y: flo
     return x0 <= x < x1 and y0 <= y < y1
 
 
+def detect_vector_canvas_rect(
+    rgb: np.ndarray,
+    *,
+    work_width: int = 320,
+    margin: float = 0.0,
+) -> tuple[float, float, float, float] | None:
+    """Detect the document page rectangle for light-theme vector editors.
+
+    Inkscape-style editors use a light UI around a large near-white page
+    (255,255,255) while toolbars/rulers/panels are slightly darker gray
+    (213..243) and desktop/dialogs sit outside.  The largest connected bright
+    low-chroma component that fills its bounding box is the page canvas; this
+    excludes the left tool strip, title bars, rulers, right property panels and
+    file dialogs.  Returns normalized (x0, y0, x1, y1) or None.
+    """
+    h, w = rgb.shape[:2]
+    if w <= 0 or h <= 0:
+        return None
+    scale = min(1.0, float(work_width) / float(w))
+    sw, sh = max(16, int(round(w * scale))), max(16, int(round(h * scale)))
+    small = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA)
+    mn = small.min(axis=2)
+    mx = small.max(axis=2).astype(np.int16)
+    mx_diff = mx - mn.astype(np.int16)
+    white = ((mn >= 246) & (mx_diff <= 16)).astype(np.uint8)
+    if float(white.mean()) < 0.06:
+        return None
+    mask = cv2.morphologyEx(white, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, _labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    if n <= 1:
+        return None
+    best: tuple[int, int, int, int, int] | None = None
+    for k in range(1, n):
+        bx = int(stats[k, cv2.CC_STAT_LEFT])
+        by = int(stats[k, cv2.CC_STAT_TOP])
+        bw = int(stats[k, cv2.CC_STAT_WIDTH])
+        bh = int(stats[k, cv2.CC_STAT_HEIGHT])
+        area = int(stats[k, cv2.CC_STAT_AREA])
+        frac = area / float(sw * sh)
+        if frac < 0.08:
+            continue
+        # A real editor page spans most of the workspace width; narrow white
+        # rectangles are typical of PDF/image preview dialogs, thumbnail
+        # sidebars or file dialogs and must not be treated as a canvas.
+        if bw < 0.45 * sw or bh < 0.28 * sh:
+            continue
+        compact = area / float(max(1, bw * bh))
+        if compact < 0.45:
+            continue
+        if best is None or area > best[4]:
+            best = (bx, by, bw, bh, area)
+    if best is None:
+        return None
+    bx, by, bw, bh, _area = best
+    x0 = max(0.0, bx / float(sw) - margin)
+    y0 = max(0.0, by / float(sh) - margin)
+    x1 = min(1.0, (bx + bw) / float(sw) + margin)
+    y1 = min(1.0, (by + bh) / float(sh) + margin)
+    return (x0, y0, x1, y1)
+
+
 def roi_pixel_box(roi: dict[str, Any], width: int, height: int) -> tuple[int, int, int, int]:
     """Convert normalized ROI to integer pixel bounds (x0, y0, x1, y1) exclusive."""
     x0 = max(0, min(width - 1, int(round(float(roi["x0"]) * width))))
