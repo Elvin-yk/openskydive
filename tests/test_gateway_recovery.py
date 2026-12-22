@@ -101,6 +101,83 @@ def test_incomplete_replay_requires_a_fresh_task(case):
     asyncio.run(scenario())
 
 
+def test_socket_reader_stops_on_overflow_and_a_fresh_connection_recovers():
+    async def scenario():
+        async with peer() as (_, client, session):
+            client._events = asyncio.Queue(maxsize=1)
+            retired = []
+            with client.guard_proposal(lambda: retired.append(True)):
+                await session.emit_event({"type": "turn.cancelled"}, window_s=10)
+                await session.emit_event({"type": "action"}, window_s=10)
+                await asyncio.wait_for(client._reader_task, 2)
+            assert retired == [True] and not client.connected
+            assert (await client.next_event(timeout=2))["error"]["code"] == "rate_limited"
+            assert await client.next_event(timeout=2) is None
+            await client.connect()
+            await client.create_session(task="Fresh task")
+            assert client.session_id != session.session_id and client.last_event_seq == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("final", ["thought", "action", "turn.completed", None])
+def test_client_event_pressure_never_exposes_a_partial_batch(final):
+    async def scenario():
+        client = GatewayClient("http://127.0.0.1:1")
+        client.session_id = "session"
+        client.connected = True
+        client._events = asyncio.Queue(maxsize=2)
+        retired = []
+        with client.guard_proposal(lambda: retired.append(True)):
+            await client._push_event({"type": "turn.cancelled"})
+            await client._push_event({"type": "action"})
+            await client._push_event({"type": final} if final else None)
+            await client._push_event({"type": "turn.completed"})
+        assert retired == [True] and not client.connected
+        event = await client.next_event(timeout=1)
+        assert event["type"] == "error" and event["error"]["code"] == "rate_limited"
+        assert event["error"]["retryable"] is False and await client.next_event() is None
+        assert client.last_event_seq == 0
+        with pytest.raises(GatewayConnectionError, match="incomplete"):
+            await client.reconnect_and_resume()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("limit", [1, 3])
+def test_server_event_pressure_ends_only_the_affected_session(limit):
+    async def scenario():
+        async with peer() as (gateway, client, session):
+            sibling = GatewayClient(client.gateway_url)
+            try:
+                await sibling.connect()
+                await sibling.create_session(task="Separate client")
+                await session.out_queue.join()
+                # Hold the writer and shrink the queue to force saturation.
+                session.writer_task.cancel()
+                await asyncio.gather(session.writer_task, return_exceptions=True)
+                session.out_queue = asyncio.Queue(maxsize=limit)
+                retired = []
+                with client.guard_proposal(lambda: retired.append(True)):
+                    for _ in range(limit + 2):
+                        await session.emit_event({"type": "action"}, window_s=10)
+                    first = await client.next_event(timeout=2)
+                    assert first["type"] == "error" and first["error"]["code"] == "rate_limited"
+                await until(lambda: session.session_id not in gateway.sessions)
+                assert retired == [True] and not session.event_buffer
+                assert session.adapter_session is None and session.writer_task.done()
+                assert await session.emit_event({"type": "action"}, window_s=10) == {}
+                await sibling.ping()
+                assert (await sibling.next_event(timeout=2))["type"] == "pong"
+                assert list(gateway.sessions) == [sibling.session_id]
+                response = await client.reconnect_and_resume()
+                assert response["type"] == "welcome" and response["session_expired"]
+            finally:
+                await sibling.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("case", ["start", "append", "end", "continuous"])
 @pytest.mark.parametrize("transition", ["task", "socket"])
 def test_queued_audio_cannot_join_or_finalize_a_different_stream(case, transition):

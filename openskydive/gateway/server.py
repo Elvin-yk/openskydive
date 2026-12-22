@@ -17,7 +17,7 @@ import time
 import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from aiohttp import WSMsgType, web
 
@@ -42,6 +42,7 @@ from ..protocol import (
     GATEWAY_WS_PATH,
     INTERNAL,
     MODEL_UNAVAILABLE,
+    RATE_LIMITED,
     SESSION_EXPIRED,
     STALE_OBSERVATION,
     TURN_IN_PROGRESS,
@@ -112,6 +113,8 @@ class GatewaySessionState:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     out_queue: asyncio.Queue[dict[str, Any] | None] | None = None
     writer_task: asyncio.Task | None = None
+    overloaded: bool = False
+    on_overflow: Callable[[GatewaySessionState], None] | None = None
 
     def _ensure_writer(self) -> asyncio.Queue[dict[str, Any] | None]:
         if self.out_queue is None:
@@ -137,6 +140,8 @@ class GatewaySessionState:
                     except (ConnectionResetError, RuntimeError, OSError) as exc:
                         # Keep the event in event_buffer for welcome.resume replay.
                         logger.debug("ws writer failed for %s: %s", self.session_id, exc)
+                if self.overloaded and self.out_queue.empty():
+                    return
             finally:
                 self.out_queue.task_done()
 
@@ -185,6 +190,8 @@ class GatewaySessionState:
     async def emit_event(self, payload: dict[str, Any], *, window_s: float) -> dict[str, Any]:
         """Atomically assign event_seq, buffer for resume replay, and enqueue transmit."""
         async with self.send_lock:
+            if self.overloaded:
+                return {}
             self.event_seq += 1
             event = dict(payload)
             event["session_id"] = self.session_id
@@ -202,17 +209,15 @@ class GatewaySessionState:
                 try:
                     queue.put_nowait(event)
                 except asyncio.QueueFull:
-                    # Extreme backpressure: drop the oldest queued event; the
-                    # authoritative event_buffer still supports resume replay.
-                    try:
-                        queue.get_nowait()
-                        queue.task_done()
-                    except asyncio.QueueEmpty:
-                        pass
-                    try:
-                        queue.put_nowait(event)
-                    except asyncio.QueueFull:
-                        pass
+                    # The replay ring is smaller than this queue. Never
+                    # deliver a suffix after an unknown lost control event.
+                    self.overloaded = True
+                    self.clear_out_queue()
+                    self.event_buffer.clear()
+                    failure = ProtocolError(RATE_LIMITED, "Event delivery interrupted. Check the target.").to_payload()
+                    queue.put_nowait({**failure, "session_id": self.session_id})
+                    if self.on_overflow is not None and not self.closed:
+                        self.on_overflow(self)
             return event
 
 
@@ -236,6 +241,14 @@ class GatewayServer:
         self.heartbeat_ms = int(heartbeat_ms)
         self.stt = stt if stt is not None else GatewaySTT()
         self.sessions: dict[str, GatewaySessionState] = {}
+        self._closing: set[asyncio.Task] = set()
+
+    def _on_overflow(self, sess: GatewaySessionState) -> None:
+        # The writer may be slow. Do not await its own shutdown from the
+        # adapter task that is about to be cancelled.
+        task = asyncio.create_task(self._close_session(sess, notify=False))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
 
     def _authenticate(self, request: web.Request) -> str | None:
         """Verify Bearer auth using constant-time comparison; returns principal id or None."""
@@ -280,6 +293,8 @@ class GatewayServer:
     async def close_all(self) -> None:
         for sess in list(self.sessions.values()):
             await self._close_session(sess, notify=False)
+        if self._closing:
+            await asyncio.gather(*self._closing)
         self.sessions.clear()
 
     async def _send_raw(self, ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
@@ -479,7 +494,7 @@ class GatewayServer:
         if not isinstance(session_id, str) or not session_id:
             raise ProtocolError(BAD_MESSAGE, "Missing session_id")
         sess = attached.get(session_id)
-        if sess is None or sess.closed or sess.ws is not ws:
+        if sess is None or sess.closed or sess.overloaded or sess.ws is not ws:
             raise ProtocolError(SESSION_EXPIRED, f"Session '{session_id}' is not attached to this connection or expired")
         return sess
 
@@ -488,7 +503,7 @@ class GatewayServer:
     ) -> bool:
         """Replay a complete suffix once, before handing new events to the writer."""
         async with sess.send_lock:
-            if sess.closed or sess.live or sess.audio_active:
+            if sess.closed or sess.overloaded or sess.live or sess.audio_active:
                 return False
             if sess.detached_at is not None and time.monotonic() - sess.detached_at >= self.resume_window_s:
                 return False
@@ -660,6 +675,7 @@ class GatewayServer:
             capabilities=negotiated_caps,
             live=cfg if live else None,
             ws=ws,
+            on_overflow=self._on_overflow,
         )
         self.sessions[sid] = sess
         await sess.emit_event(
@@ -778,7 +794,7 @@ class GatewayServer:
         emitted_actions = 0
         try:
             while True:
-                if req.turn_id in sess.cancel_reasons:
+                if sess.overloaded or req.turn_id in sess.cancel_reasons:
                     raise asyncio.CancelledError()
                 adapter_sess = sess.adapter_session
                 if adapter_sess is None:
@@ -788,7 +804,7 @@ class GatewayServer:
                 completed_payload: dict[str, Any] | None = None
 
                 async for ev in adapter_sess.infer(req):
-                    if req.turn_id in sess.cancel_reasons:
+                    if sess.overloaded or req.turn_id in sess.cancel_reasons:
                         raise asyncio.CancelledError()
                     if ev.kind == "thought":
                         await sess.emit_event(
@@ -852,7 +868,7 @@ class GatewayServer:
                         turn_error = dict(ev.data)
                         break
 
-                if req.turn_id in sess.cancel_reasons:
+                if sess.overloaded or req.turn_id in sess.cancel_reasons:
                     raise asyncio.CancelledError()
 
                 if turn_error is not None:
@@ -1058,7 +1074,8 @@ class GatewayServer:
         writer = sess.writer_task
         if writer is not None and not writer.done() and sess.out_queue is not None:
             try:
-                sess.out_queue.put_nowait(None)
+                if not sess.overloaded:
+                    sess.out_queue.put_nowait(None)
             except asyncio.QueueFull:
                 writer.cancel()
             else:

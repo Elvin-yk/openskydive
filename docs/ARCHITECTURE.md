@@ -262,6 +262,13 @@ and inhibits further dispatch. The controller reports `gateway_lost`.
 Review the application before submitting another request. A backend call
 already in progress may have taken effect.
 
+An overflowing gateway or desktop control-event queue cannot preserve the
+order of the missing messages. Discard pending events, retire any proposal
+and surface one non-retryable `rate_limited` error where delivery permits.
+The gateway releases that session and the client rejects automatic resume
+after a local overflow. Separate lossy media progress updates cannot
+authorize or cancel input.
+
 ## 3. Continuous sessions
 
 [ContinuousTurns](../openskydive/client/continuous.py) owns the frame pump. The [agent](../openskydive/agent.py) owns task scope, approvals, corrections and dispatch for both architectures. A typed request or final transcript can withdraw an action and ask for a marker in one utterance. [Task scope](../openskydive/client/scope.py) retains the original request for display and safety checks while directing the planner to the explicit read-only replacement. A listening session may outlive several goals. No session is opened by merely saving settings. A connection test negotiates capabilities with an empty session and sends no pixels or PCM.

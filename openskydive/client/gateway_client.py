@@ -27,6 +27,7 @@ from ..protocol import (
     DEFAULT_MAX_MESSAGE_BYTES,
     DEFAULT_MAX_WIDTH,
     GATEWAY_SUBPROTOCOL,
+    RATE_LIMITED,
     ProtocolError,
     audio_end_message,
     audio_start_message,
@@ -39,18 +40,6 @@ from ..protocol import (
 )
 
 logger = logging.getLogger("openskydive.client.gateway")
-
-_CRITICAL_EVENT_TYPES = {
-    "action",
-    "turn.started",
-    "turn.completed",
-    "turn.failed",
-    "turn.cancelled",
-    "interrupted",
-    "session.created",
-    "session.expired",
-    "error",
-}
 
 
 class GatewayConnectionError(RuntimeError):
@@ -112,6 +101,7 @@ class GatewayClient:
         self.last_event_seq: int = 0
         self.connected: bool = False
         self._session_lost = False
+        self._overflow = False
         self._withdraw: Callable[[], None] | None = None
         self._audio_started: bool = False
         self.media_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=8)
@@ -153,8 +143,11 @@ class GatewayClient:
     async def connect(self, *, resume_session_id: str | None = None, last_event_seq: int = 0) -> dict[str, Any]:
         if not self.gateway_url:
             raise GatewayConnectionError("gateway_url is empty")
+        if self._overflow and resume_session_id:
+            raise GatewayConnectionError("Cannot replay an incomplete event stream", code=RATE_LIMITED)
         await self._close_transport()
         self._events = asyncio.Queue(maxsize=1024)
+        self._overflow = False
 
         headers: dict[str, str] = {}
         if self.token:
@@ -246,8 +239,11 @@ class GatewayClient:
                     except ValueError:
                         continue
                     if isinstance(data, dict):
-                        if (data.get("type") in ("session.closed", "session.expired")
-                                and self.session_id and data.get("session_id") == self.session_id):
+                        error = data.get("error")
+                        overloaded = (data.get("type") == "error" and isinstance(error, dict)
+                                      and error.get("code") == RATE_LIMITED)
+                        if (self.session_id and data.get("session_id") == self.session_id
+                                and (overloaded or data.get("type") in ("session.closed", "session.expired"))):
                             self._invalidate_session()
                         if self._receive_media(data):
                             continue
@@ -255,6 +251,8 @@ class GatewayClient:
                 elif msg.type == aiohttp.WSMsgType.BINARY:
                     await self._push_event({"type": "audio.chunk", "data": msg.data})
                 elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                    break
+                if self._overflow:
                     break
         except asyncio.CancelledError:
             raise
@@ -266,6 +264,8 @@ class GatewayClient:
             self._media_closed.set()
             self._fail_media("Gateway disconnected")
             await self._push_event(None)
+            if self._overflow and self._ws is not None and not self._ws.closed:
+                await self._ws.close()
 
     def _fail_media(self, message: str) -> None:
         if self.session_capabilities.get("continuous") and self.session_id:
@@ -303,21 +303,21 @@ class GatewayClient:
         return False
 
     async def _push_event(self, item: dict[str, Any] | None) -> None:
-        if item is None or (isinstance(item, dict) and item.get("type") in _CRITICAL_EVENT_TYPES):
-            while True:
-                try:
-                    self._events.put_nowait(item)
-                    return
-                except asyncio.QueueFull:
-                    try:
-                        self._events.get_nowait()
-                    except asyncio.QueueEmpty:
-                        continue
+        if self._overflow:
+            return
         try:
             self._events.put_nowait(item)
         except asyncio.QueueFull:
-            # Drop non-critical event when backpressured.
-            pass
+            # Dropping even one cancellation could expose a queued proposal.
+            # Surface a single terminal error, never a partial replay.
+            self._overflow = True
+            self.connected = False
+            self._invalidate_session()
+            detail = "Gateway event queue full. Check the target before retrying."
+            self._fail_media(detail)
+            while not self._events.empty():
+                self._events.get_nowait()
+            self._events.put_nowait(ProtocolError(RATE_LIMITED, detail).to_payload())
 
     def _require_binding(self, ws: aiohttp.ClientWebSocketResponse | None, session_id: str | None) -> None:
         if ws is not self._ws or session_id != self.session_id:
@@ -335,8 +335,12 @@ class GatewayClient:
     async def next_event(self, timeout: float | None = None) -> dict[str, Any] | None:
         # A reconnect replaces the reader queue. Unread entries must be replayed.
         queue = self._events
+        if self._overflow and queue.empty():
+            return None
         event = await queue.get() if timeout is None else await asyncio.wait_for(queue.get(), timeout=timeout)
         if queue is not self._events:
+            return None
+        if self._overflow and event and event.get("type") != "error":
             return None
         if event and self.session_id and event.get("session_id") == self.session_id:
             seq = event.get("event_seq")
