@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import subprocess
@@ -91,6 +92,46 @@ def find_controls(atspi, pid):
     return None
 
 
+async def verify_holds(runtime):
+    """Check modifier and button masks from a separate connection to the private display."""
+    check_isolation(os.environ)
+    import gi
+
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk
+
+    from openskydive.actions import Action
+
+    display = Gdk.Display.open(os.environ["DISPLAY"])
+    root = display.get_default_screen().get_root_window()
+    pointer = display.get_default_seat().get_pointer()
+    tracked = Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.BUTTON1_MASK
+
+    def mask():
+        return root.get_device_position(pointer)[-1] & tracked
+
+    try:
+        assert not mask()
+        assert (await runtime.execute(Action("key_down", keys="shift"))).ok
+        # Use blank space outside the GTK window.
+        assert (await runtime.execute(Action("mouse_down", x=800, y=600, button="left"))).ok
+        eventually(lambda: mask() == tracked)
+        os.environ["XDG_SESSION_TYPE"] = "wayland"
+        try:
+            await runtime.release_inputs()
+            raise AssertionError("Cleanup accepted an unverified display")
+        except RuntimeError as exc:
+            assert "original X11" in str(exc)
+        finally:
+            os.environ["XDG_SESSION_TYPE"] = "x11"
+        assert mask() == tracked
+        await runtime.release_inputs()
+        await runtime.release_inputs()
+        eventually(lambda: not mask())
+    finally:
+        display.close()
+
+
 def probe():
     check_isolation(os.environ)
     import gi
@@ -135,6 +176,7 @@ def probe():
                 assert result.ok, result.code
                 eventually(lambda: state(choice, Atspi.StateType.CHECKED))
                 assert app.stdout.readline().strip() == "checked"
+                asyncio.run(verify_holds(rt))
                 os.environ["XDG_SESSION_TYPE"] = "wayland"
                 denied = rt._execute_sync(click, 0, 0)
                 assert denied.cancelled and not denied.ok
@@ -146,7 +188,7 @@ def probe():
             app.terminate()
             app.wait(timeout=4)
             Atspi.exit()
-    print("Passed X11 focus, GTK notification, AT-SPI checkbox readback and session revocation.")
+    print("Passed X11 focus, GTK notification, AT-SPI readback, GDK input release and session revocation.")
 
 
 def run():

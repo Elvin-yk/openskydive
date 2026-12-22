@@ -232,8 +232,12 @@ the [CI](../.github/workflows/ci.yml) packages. The [fixture](../benchmarks/linu
 starts a private Xvfb server and a new D-Bus session with no inherited
 display, authority, or session bus. It verifies the GTK subprocess,
 focus, a disabled control and the initial checkbox state. A native
-xdotool click must change both GTK and AT-SPI state. Changing the
-reported session type must prevent a second click. This exercises
+xdotool click must change both GTK and AT-SPI state. A separate GDK
+connection checks Shift and mouse button state on the X server.
+Changing the reported session type must prevent cleanup on an
+unverified display. Restoring the binding must allow both releases
+and a repeated cleanup must be harmless. A final session change
+must prevent a second click. This exercises
 X11 and the mixed-session refusal only. It does not run a Wayland
 compositor, grant portal access or measure a model. AT-SPI supplies
 the test observation and readback. The runtime never shares its tree.
