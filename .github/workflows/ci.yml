@@ -71,6 +71,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb xauth xdotool scrot dbus-x11 at-spi2-core \
             python3-gi python3-pil python3-aiohttp gir1.2-atspi-2.0 gir1.2-gtk-3.0
           /usr/bin/python3 -m benchmarks.linux_atspi_smoke
+      - name: Inspect macOS permissions and verify application-owned accessibility controls
+        if: runner.os == 'macOS' && matrix.python == '3.12'
+        run: |
+          python - <<'PY'
+          from openskydive.backends.permissions import mac_access
+          grants = mac_access()
+          assert set(grants) == {"screen", "accessibility", "post_events"}
+          assert all(isinstance(v, bool) for v in grants.values())
+          PY
+          xcrun clang -fobjc-arc -framework Cocoa benchmarks/macos_ax_smoke.m -o "$RUNNER_TEMP/ax-smoke"
+          "$RUNNER_TEMP/ax-smoke"
       - name: Demo CLI doctor
         run: python -m openskydive doctor --demo
       - name: Demo CLI task run

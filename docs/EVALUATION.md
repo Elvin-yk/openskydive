@@ -106,6 +106,17 @@ Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests
 
 Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py tests/test_continuous.py` for consent, isolation, coordinate conversion and continuous recovery. To test whether hints reduce wrong targets, compare the same non-sensitive foreground window, tasks, model, frame size and local verification settings in Guide with sharing off and on. Record `control_hint_count`, missing observations, independently checked marker hits, input tokens and latency. Do not retain control names in the report. Disable sharing if the gain does not justify the extra disclosure or cost.
 
+## macOS control check
+
+The macOS Python 3.12 job verifies passive screen, AX and event probes.
+Denial on a hosted machine is valid. An unavailable API is a failure.
+It runs the [AppKit fixture](../benchmarks/macos_ax_smoke.m) in a
+window that never becomes visible. A local AX press must produce exactly
+one notification and the expected checkbox state. Also verify the disabled
+control, a UTF-16 selection and a change of first responder. This covers
+application-owned controls only. It provides no evidence of permission
+to control another process or of global focus or user takeover.
+
 ## Linux control check
 
 Run `/usr/bin/python3 -m benchmarks.linux_atspi_smoke` on Ubuntu with
