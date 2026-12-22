@@ -487,6 +487,7 @@ class RealRuntime(Runtime):
         self._overlay_lock = threading.Lock()
         self._held_vks: list[int] = []
         self._held_mouse: list[str] = []
+        self._implicit_shift: set[int] | None = None
         self._task_states: dict[int, dict[str, Any]] = {}
         self._linux_session = None if IS_WIN or IS_MAC else linux_session()
         self._size = self._detect_size()
@@ -734,17 +735,36 @@ class RealRuntime(Runtime):
         dispatch_guard: Callable[[], bool] | None = None,
     ) -> ActionResult:
         args = (action, cursor_speed, annotate_ttl_ms, takeover_guard, target_guard, document_range)
-        if (not IS_WIN or action.type in {"wait", "release"} or action.type in self.OVERLAY_ACTIONS
-                or action.type in self.CONTROL_ACTIONS):
+        if (not IS_WIN or action.type == "wait" or action.type in self.OVERLAY_ACTIONS
+                or (action.type in self.CONTROL_ACTIONS and action.type not in {"stop", "hangup"})):
             return await asyncio.to_thread(self._execute_sync, *args)
 
+        async with self._input_lock():
+            return await self._win_worker(
+                lambda allowed: self._execute_sync(*args, dispatch_guard=allowed), dispatch_guard,
+            )
+
+    def _input_lock(self) -> asyncio.Lock:
+        if not hasattr(self, "_win_lock"):
+            self._win_lock = asyncio.Lock()
+        return self._win_lock
+
+    async def release_inputs(self) -> None:
+        if IS_WIN:
+            async with self._input_lock():
+                if any(self._held_state()):
+                    await self._win_worker(lambda _: self._release_win_inputs(), None)
+
+    @staticmethod
+    async def _win_worker(run: Callable[[Callable[[], bool]], ActionResult],
+                          dispatch_guard: Callable[[], bool] | None) -> ActionResult:
         # Cancelling the asyncio waiter alone leaves its input thread running.
         withdrawn = threading.Event()
 
         def allowed() -> bool:
             return not withdrawn.is_set() and (dispatch_guard is None or dispatch_guard())
 
-        worker = asyncio.create_task(asyncio.to_thread(self._execute_sync, *args, dispatch_guard=allowed))
+        worker = asyncio.create_task(asyncio.to_thread(run, allowed))
         try:
             return await asyncio.shield(worker)
         except asyncio.CancelledError:
@@ -777,17 +797,10 @@ class RealRuntime(Runtime):
         if t == "release":
             self._overlay_apply(action, annotate_ttl_ms)
             if IS_WIN:
-                self._win_key_up(None)
-                held, held_mouse = self._held_state()
-                for button in reversed(held_mouse):
-                    _, up = self._win_button_flags(button)
-                    _send_inputs([_mouse_input(up)])
-                held_mouse.clear()
-            elif IS_MAC:
+                return self._release_win_inputs()
+            if IS_MAC:
                 return self._execute_mac(action, cursor_speed)
-            else:
-                return self._execute_linux(action, cursor_speed)
-            return ActionResult(True, "Released held inputs.")
+            return self._execute_linux(action, cursor_speed)
         if t in self.CONTROL_ACTIONS:
             return self._execute_control(action)
         if IS_WIN:
@@ -848,12 +861,7 @@ class RealRuntime(Runtime):
             return ActionResult(True, "Cancelled any pending confirmation.")
         if t in {"stop", "hangup"}:
             if IS_WIN:
-                self._win_key_up(None)
-                held, held_mouse = self._held_state()
-                for button in reversed(held_mouse):
-                    _, up = self._win_button_flags(button)
-                    _send_inputs([_mouse_input(up)])
-                held_mouse.clear()
+                self._release_win_inputs()
             self._overlay_apply(Action(type="release"), 0)
             return ActionResult(True, f"{t} requested.")
         if t in {"task_activate", "task_dismiss", "task_finish"}:
@@ -889,58 +897,98 @@ class RealRuntime(Runtime):
             return MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
         return MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
 
-    def _win_key_down(self, combo: str, dispatch_guard: Callable[[], bool] | None = None) -> None:
+    def _win_button_down(self, button: str, allowed: Callable[[], bool] | None) -> None:
+        _, held = self._held_state()
+        if button in held:
+            raise ValueError("Mouse button is already held.")
+        down, _ = self._win_button_flags(button)
+        _check_dispatch(allowed)
+        _send_inputs([_mouse_input(down)])
+        held.append(button)
+
+    def _win_button_up(self, button: str) -> None:
+        _, held = self._held_state()
+        if button in held:
+            _, up = self._win_button_flags(button)
+            _send_inputs([_mouse_input(up)])
+            held.remove(button)
+
+    def _release_win_inputs(self) -> ActionResult:
+        _, buttons = self._held_state()
+        failed = None
+        for button in reversed(buttons.copy()):
+            try:
+                self._win_button_up(button)
+            except Exception as exc:
+                failed = failed or exc
+        try:
+            self._win_key_up()
+        except Exception as exc:
+            failed = failed or exc
+        if failed is not None:
+            raise failed
+        return ActionResult(True, "Released held inputs.")
+
+    def _win_key_down(self, combo: str, dispatch_guard: Callable[[], bool] | None = None) -> list[int]:
         held, _ = self._held_state()
-        tokens = [tok.strip() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
-        if not tokens:
-            return
-        vks = [self._resolve_vk(tok) for tok in tokens]
-        pressed_now: list[int] = []
+        vks = [self._resolve_vk(tok.strip()) for tok in combo.replace(" ", "+").split("+") if tok.strip()]
+        pressed: list[int] = []
+
+        def press(vk: int) -> None:
+            flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
+            _check_dispatch(dispatch_guard)
+            _send_inputs([_key_input(vk=vk, flags=flags)])
+            held.append(vk)
+            pressed.append(vk)
+
         try:
             for vk, needs_shift in vks:
+                if vk in held:
+                    continue
                 if needs_shift and 0x10 not in held:
-                    flags = KEYEVENTF_EXTENDEDKEY if 0x10 in _EXTENDED_VKS else 0
-                    _check_dispatch(dispatch_guard)
-                    _send_inputs([_key_input(vk=0x10, flags=flags)])
-                    held.append(0x10)
-                    pressed_now.append(0x10)
+                    press(0x10)
+                    self._implicit_shift = set()
                     time.sleep(0.008)
-                flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
-                _check_dispatch(dispatch_guard)
-                _send_inputs([_key_input(vk=vk, flags=flags)])
-                held.append(vk)
-                pressed_now.append(vk)
+                press(vk)
+                if needs_shift and getattr(self, "_implicit_shift", None) is not None:
+                    self._implicit_shift.add(vk)
                 time.sleep(0.012)
                 _check_dispatch(dispatch_guard)
         except Exception:
-            for vk in reversed(pressed_now):
-                try:
-                    flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
-                    _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
-                except Exception:  # noqa: BLE001
-                    pass
-            for vk in pressed_now:
-                if vk in held:
-                    held.remove(vk)
+            self._release_win_keys(pressed)
             raise
+        return pressed
 
     def _win_key_up(self, combo: str | None = None) -> None:
         held, _ = self._held_state()
-        if combo:
-            tokens = [tok.strip() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
-            targets = [self._resolve_vk(tok)[0] for tok in tokens]
-            release_list: list[int] = []
-            for vk in reversed(targets):
-                if vk in held:
-                    idx = len(held) - 1 - held[::-1].index(vk)
-                    release_list.append(held.pop(idx))
-        else:
-            release_list = list(reversed(held))
-            held.clear()
-        for vk in release_list:
+        targets = ([self._resolve_vk(tok.strip())[0] for tok in combo.replace(" ", "+").split("+") if tok.strip()]
+                   if combo else held.copy())
+        self._release_win_keys(targets)
+
+    def _release_win_keys(self, targets: list[int]) -> None:
+        """Remove each key only after SendInput acknowledges the matching up."""
+        held, _ = self._held_state()
+        auto = getattr(self, "_implicit_shift", None)
+        if auto and auto.issubset(targets) and 0x10 not in targets:
+            targets = [0x10, *targets]
+        failed = None
+        for vk in reversed(targets):
+            if vk not in held:
+                continue
             flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
-            _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
+            try:
+                _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
+            except Exception as exc:
+                failed = failed or exc
+                continue
+            held.remove(vk)
+            if vk == 0x10:
+                self._implicit_shift = None
+            elif auto is not None:
+                auto.discard(vk)
             time.sleep(0.008)
+        if failed is not None:
+            raise failed
 
     # ---------------------------------------------------------- Windows input
     def _cursor_pos_win(self) -> tuple[int, int] | None:
@@ -1262,12 +1310,6 @@ class RealRuntime(Runtime):
         start_seq = self.physical_mouse_seq() if (takeover_guard or restore_cursor) else 0
         self._move_to_win(x, y, speed, takeover_guard=takeover_guard, dispatch_guard=dispatch_guard)
         _check_dispatch(dispatch_guard)
-        if button == "right":
-            down, up = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
-        elif button == "middle":
-            down, up = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
-        else:
-            down, up = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
         # If OpenSkydive's own capture-protected HUD sits physically over (x, y),
         # temporarily make it click-through so the click reaches the target app underneath.
         hud_bypass = self._hud_hwnd_at_point_win(x, y)
@@ -1288,12 +1330,11 @@ class RealRuntime(Runtime):
                         self._check_cursor_takeover_win(None, start_phys_seq=start_seq)
                     if self._cursor_pos_win() != (x, y):
                         raise _TargetChangedError("The pointer did not reach the verified target.")
-                _check_dispatch(dispatch_guard)
-                _send_inputs([_mouse_input(down)])
+                self._win_button_down(button, dispatch_guard)
                 try:
                     time.sleep(0.015)
                 finally:
-                    _send_inputs([_mouse_input(up)])
+                    self._win_button_up(button)
                 if count > 1:
                     _input_delay(.04, dispatch_guard)
         finally:
@@ -1322,51 +1363,12 @@ class RealRuntime(Runtime):
                 return res & 0xFF, bool((res >> 8) & 1)
         raise ValueError(f"Unknown key '{token}'")
 
-    def _press_vk_win(self, vk: int) -> None:
-        flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
-        _send_inputs([_key_input(vk=vk, flags=flags)])
-        time.sleep(0.012)
-        _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
-
     def _press_chord_win(self, combo: str, dispatch_guard: Callable[[], bool] | None = None) -> None:
-        tokens = [tok.strip() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
-        if not tokens:
-            return
-        vks: list[tuple[int, bool]] = [self._resolve_vk(tok) for tok in tokens]
-        pressed: list[int] = []
+        pressed = self._win_key_down(combo, dispatch_guard)
         try:
-            for vk, needs_shift in vks[:-1]:
-                flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
-                _check_dispatch(dispatch_guard)
-                _send_inputs([_key_input(vk=vk, flags=flags)])
-                pressed.append(vk)
-                if needs_shift and 0x10 not in pressed:
-                    _check_dispatch(dispatch_guard)
-                    _send_inputs([_key_input(vk=0x10)])
-                    pressed.append(0x10)
-                time.sleep(0.012)
-            final_vk, final_shift = vks[-1]
-            if final_shift and 0x10 not in pressed:
-                _check_dispatch(dispatch_guard)
-                _send_inputs([_key_input(vk=0x10)])
-                pressed.append(0x10)
-            flags = KEYEVENTF_EXTENDEDKEY if final_vk in _EXTENDED_VKS else 0
-            _check_dispatch(dispatch_guard)
-            _send_inputs([_key_input(vk=final_vk, flags=flags)])
-            pressed.append(final_vk)
-            time.sleep(0.02)
+            time.sleep(0.008)
         finally:
-            release_error: Exception | None = None
-            for vk in reversed(pressed):
-                flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
-                try:
-                    _send_inputs([_key_input(vk=vk, flags=flags | KEYEVENTF_KEYUP)])
-                except Exception as exc:  # noqa: BLE001 - keep releasing remaining keys
-                    if release_error is None:
-                        release_error = exc
-                time.sleep(0.008)
-            if release_error is not None and sys.exc_info()[0] is None:
-                raise release_error
+            self._release_win_keys(pressed)
 
     def _type_win(self, text: str, target_guard: Callable[[], bool] | None = None, *,
                   interval_ms: float | None = None, document_range: NotepadRange | None = None,
@@ -1407,12 +1409,12 @@ class RealRuntime(Runtime):
                 raise _TargetChangedError("Input interrupted. Check the destination before retrying.")
             _check_dispatch(dispatch_guard)
             if ch == "\n":
-                self._press_vk_win(0x0D)
+                self._press_chord_win("enter", dispatch_guard)
                 continue
             if ch == "\r":
                 continue
             if ch == "\t":
-                self._press_vk_win(0x09)
+                self._press_chord_win("tab", dispatch_guard)
                 continue
             encoded = ch.encode("utf-16-le", errors="ignore")
             for i in range(0, len(encoded), 2):
@@ -1711,13 +1713,11 @@ class RealRuntime(Runtime):
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
                     return ActionResult(False, "Missing drag coordinates.")
                 button = action.button or "left"
-                down, up = self._win_button_flags(button)
                 drag_speed = int(round(action.speed)) if action.speed else speed
                 move(action.x, action.y, drag_speed)
                 if self.input_obscured(action):
                     raise _TargetChangedError("The desktop controller moved over the drag target.")
-                _check_dispatch(dispatch_guard)
-                _send_inputs([_mouse_input(down)])
+                self._win_button_down(button, dispatch_guard)
                 try:
                     waypoints: list[tuple[int, int]] = []
                     if action.path:
@@ -1746,24 +1746,19 @@ class RealRuntime(Runtime):
                         if takeover_guard:
                             self._check_cursor_takeover_win((tx, ty), threshold=16, check_buttons=False)
                 finally:
-                    _send_inputs([_mouse_input(up)])
+                    self._win_button_up(button)
                 return ActionResult(True, f"Dragged ({action.x}, {action.y}) → ({action.to_x}, {action.to_y}).")
             if t in {"mouse_down", "mouse_up"}:
-                held, held_mouse = self._held_state()
+                _, held_mouse = self._held_state()
                 button = action.button or "left"
-                down, up = self._win_button_flags(button)
                 if t == "mouse_down":
-                    if action.x is not None and action.y is not None:
-                        move(action.x, action.y, speed)
                     if button in held_mouse:
                         return ActionResult(False, f"Mouse button '{button}' is already held.", code="invalid_action")
-                    _check_dispatch(dispatch_guard)
-                    _send_inputs([_mouse_input(down)])
-                    held_mouse.append(button)
+                    if action.x is not None and action.y is not None:
+                        move(action.x, action.y, speed)
+                    self._win_button_down(button, dispatch_guard)
                     return ActionResult(True, f"Mouse down {button}.")
-                _send_inputs([_mouse_input(up)])
-                if button in held_mouse:
-                    held_mouse.remove(button)
+                self._win_button_up(button)
                 return ActionResult(True, f"Mouse up {button}.")
             if t == "scroll":
                 if action.x is not None and action.y is not None:
@@ -1806,11 +1801,11 @@ class RealRuntime(Runtime):
                 if target_guard is not None and not target_guard():
                     raise _TargetChangedError("The foreground changed before the key chord.")
                 if action.hold_ms and action.hold_ms > 0:
-                    self._win_key_down(action.keys or "", dispatch_guard)
+                    pressed = self._win_key_down(action.keys or "", dispatch_guard)
                     try:
                         _input_delay(min(30.0, action.hold_ms / 1000.0), dispatch_guard)
                     finally:
-                        self._win_key_up(action.keys or "")
+                        self._release_win_keys(pressed)
                 else:
                     self._press_chord_win(action.keys or "", dispatch_guard)
                 return ActionResult(True, f"Pressed {action.keys}.")
@@ -2329,12 +2324,7 @@ class RealRuntime(Runtime):
     def close(self) -> None:
         try:
             if IS_WIN:
-                self._win_key_up(None)
-                _, held_mouse = self._held_state()
-                for button in reversed(held_mouse):
-                    _, up = self._win_button_flags(button)
-                    _send_inputs([_mouse_input(up)])
-                held_mouse.clear()
+                self._release_win_inputs()
         except Exception:  # noqa: BLE001
             pass
         if getattr(self, "controls", None) is not None:

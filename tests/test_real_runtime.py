@@ -197,6 +197,150 @@ def test_press_chord_releases_remaining_keys_if_one_release_fails(monkeypatch):
     assert key_ups == [0x53, 0x10, 0x11]
 
 
+@pytest.mark.parametrize("implicit", [True, False])
+@pytest.mark.parametrize("timed", [True, False])
+def test_shifted_punctuation_releases_only_implicit_shift(monkeypatch, implicit, timed):
+    monkeypatch.setattr(real, "_user32", FakeUser32(scan_map={":": 0x01BA}))
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    if not implicit:
+        rt._win_key_down("shift")
+    if timed:
+        assert rt._execute_windows(Action("key", keys=":", hold_ms=20), 0).ok
+    else:
+        rt._win_key_down(":")
+        rt._win_key_up(":")
+    assert rt._held_state() == (([] if implicit else [0x10]), [])
+    rt._win_key_up(None)
+    assert [item[1] for call in calls for item in call] == [0x10, 0xBA, 0xBA, 0x10]
+
+
+@pytest.mark.parametrize("failure", ["key", "mouse"])
+def test_runtime_release_attempts_every_hold_then_retries_only_pending(monkeypatch, failure):
+    async def scenario():
+        rt = make_runtime()
+        rt._held_vks = [0x11, 0x41]
+        rt._held_mouse = ["left", "right"]
+        calls = capture_inputs(monkeypatch)
+        send = real._send_inputs
+        failed = []
+
+        def reject(batch):
+            send(batch)
+            if not failed and calls[-1][0][0] == failure:
+                failed.append(calls[-1])
+                raise OSError("Blocked")
+
+        monkeypatch.setattr(real, "_send_inputs", reject)
+        with pytest.raises(OSError):
+            await rt.release_inputs()
+        assert len(calls) == 4
+        assert [s[0][1] for s in calls if s[0][0] == "key"] == [0x41, 0x11]
+        assert [s[0][1] for s in calls if s[0][0] == "mouse"] == [
+            real.MOUSEEVENTF_RIGHTUP, real.MOUSEEVENTF_LEFTUP,
+        ]
+        assert rt._held_state() == (([0x41], []) if failure == "key" else ([], ["right"]))
+        await rt.release_inputs()
+        await rt.release_inputs()
+        assert rt._held_state() == ([], [])
+        assert calls[4:] == failed
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("action", [Action("click", x=0, y=0), Action("key", keys="a"),
+                                     Action("key", keys="a", hold_ms=1), Action("type", text="\n")])
+def test_failed_up_is_remembered_after_a_transient_input(monkeypatch, action):
+    rt = make_runtime()
+    rt._move_to_win = lambda *args, **kwargs: None
+    rt._hud_hwnd_at_point_win = lambda *args: None
+    calls = capture_inputs(monkeypatch, fail_at=2)
+    result = rt._execute_windows(action, 0)
+    assert not result.ok and len(calls) == 2
+    asyncio.run(rt.release_inputs())
+    assert len(calls) == 3 and calls[2] == calls[1]
+    assert rt._held_state() == ([], [])
+
+
+def test_release_never_lifts_an_unowned_mouse_button_or_key(monkeypatch):
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    for action in [Action("key_up", keys="shift"), Action("mouse_up", button="left")]:
+        rt._execute_windows(action, 0)
+    asyncio.run(rt.release_inputs())
+    assert calls == []
+
+
+def test_task_cleanup_waits_for_a_dispatched_mouse_down(monkeypatch):
+    async def scenario():
+        rt = make_runtime()
+        entered, resume = threading.Event(), threading.Event()
+        calls = capture_inputs(monkeypatch)
+        send = real._send_inputs
+
+        def block(batch):
+            send(batch)
+            if len(calls) == 1:
+                entered.set()
+                assert resume.wait(3)
+
+        monkeypatch.setattr(real, "_send_inputs", block)
+        pending = asyncio.create_task(rt.execute(Action("mouse_down", button="left")))
+        assert await asyncio.to_thread(entered.wait, 2)
+        cleanup = asyncio.create_task(rt.release_inputs())
+        await asyncio.sleep(0)
+        resume.set()
+        await asyncio.wait_for(asyncio.gather(pending, cleanup), 3)
+        assert [a[0][1] for a in calls] == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
+        assert rt._held_state() == ([], [])
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("matched", [True, False])
+def test_windows_hold_survives_reobservation_but_not_model_completion(monkeypatch, transport, matched):
+    from controller_fixture import DONE, Script, desktop
+
+    async def scenario():
+        calls = capture_inputs(monkeypatch)
+        runtime = make_runtime()
+        proposals = [[{"type": "key_down", "keys": "shift"}]]
+        if matched:
+            proposals.append([{"type": "key_up", "keys": "shift"}])
+        plan = Script(*proposals, [DONE])
+        seen = []
+        async with desktop(transport, plan, policy="permissive") as (engine, rt):
+            rt.execute = runtime.execute
+            rt.release_inputs = runtime.release_inputs
+            rt.supports_dispatch_guard = True
+
+            async def listen(event):
+                if event["type"] in {"observation", "done"}:
+                    seen.append((event["type"], runtime._held_state()[0].copy()))
+
+            engine.broadcaster = listen
+            result = await asyncio.wait_for(engine.run_task("Hold shift on the canvas"), 5)
+            assert result["status"] == "done", result["events"]
+            expected = [("observation", []), ("observation", [0x10])]
+            if matched:
+                expected.append(("observation", []))
+            assert seen == [*expected, ("done", [])]
+            assert [(i[1], i[-1]) for c in calls for i in c] == [(0x10, 0), (0x10, real.KEYEVENTF_KEYUP)]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("timed", [True, False])
+def test_chord_cannot_release_a_modifier_held_by_an_earlier_action(monkeypatch, timed):
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    rt._win_key_down("ctrl")
+    action = Action("key", keys="ctrl+a", hold_ms=1 if timed else None)
+    assert rt._execute_windows(action, 0).ok
+    assert rt._held_state() == ([0x11], [])
+    rt._win_key_up("ctrl")
+    assert [i[1] for c in calls for i in c] == [0x11, 0x41, 0x41, 0x11]
+
+
 def test_type_win_unicode_bmp_and_surrogate_pairs(monkeypatch):
     monkeypatch.setattr(real, "time", FakeTime())
     calls = capture_inputs(monkeypatch)
