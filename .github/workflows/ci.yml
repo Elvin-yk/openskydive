@@ -111,6 +111,14 @@ jobs:
           node --experimental-strip-types --test desktop/tests/*.test.mjs
           npm --prefix desktop run typecheck
           npm --prefix desktop run build:web
+      - name: Exercise the built HUD and isolated applications in headless Edge
+        env:
+          OPENSKYDIVE_TEST_HUD: "1"
+          OPENSKYDIVE_TEST_BROWSER: "1"
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python.exe -m pip install -e ".[dev,browser]"
+          .venv/Scripts/python.exe -m pytest -o faulthandler_timeout=90 tests/test_hud_integration.py tests/test_windows_apps.py
       - name: Build, install and smoke-test the release files
         id: build
         env:

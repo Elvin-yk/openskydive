@@ -332,6 +332,30 @@ latency, remote cancellation time or interruption of an OS call in progress.
 
 ### Windows speech handoff checks
 
+Run the [built HUD checks](../tests/test_hud_integration.py) locally in a
+clean checkout with Python's dev and browser extras, Node, and installed
+Edge on Windows. On other platforms install the Playwright Chromium build.
+Use a user account that supports the Chromium sandbox.
+
+```powershell
+npm --prefix desktop ci --ignore-scripts
+npm --prefix desktop run build:web
+$env:OPENSKYDIVE_TEST_HUD = "1"
+$env:OPENSKYDIVE_TEST_BROWSER = "1"
+python -m pytest tests/test_hud_integration.py tests/test_windows_apps.py
+```
+
+The Windows CI job runs this after compiling the renderer. E0 uses a fresh
+headless browser, a synthetic WebAudio source, loopback ASR replies, the
+daemon and a virtual editor. It checks Direct and Step, timing of an
+interruption, rejected and corrected drafts, microphone denial, speech
+errors, route changes, and text after dispatch. Count inputs separately
+from the model's terminal event. These checks do not measure speech
+recognition accuracy or establish that Windows accepted a real input.
+The [Win32 helper](../tests/test_hud_focus.py) and
+[Electron IPC](../desktop/tests/remote-visibility.test.mjs) tests exercise
+foreground transfer and target changes without affecting the host desktop.
+
 For [D097](DECISIONS.md#d097--2026-12-22--separate-an-incomplete-instruction-from-a-clarification)
 and [D098](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document),
 keep the following cases separate from the scored runs above.
