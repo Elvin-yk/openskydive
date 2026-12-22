@@ -21,7 +21,7 @@ const endpoints = [
   { name: "Ollama 本机", url: "http://127.0.0.1:11434/v1", model: "qwen2.5vl:7b" },
 ];
 
-const voiceLabels: Record<VoiceRoute, string> = {
+export const voiceLabels: Record<VoiceRoute, string> = {
   off: "只用键盘",
   shared: "使用视觉 API 的转写接口",
   whisper: "独立 Whisper 兼容服务",

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { HoloPanel } from "./HoloPanel";
 import { LocalAsrPanel } from "./LocalAsrPanel";
 import { FlashDiagnostics } from "./FlashDiagnostics";
+import { SettingsImport } from "./SettingsImport";
 import {
   activeGateway, architectureFor, canShareControls, changeProfile, CONNECTION_PRESETS, connectionDraft,
   draftVoice, editConnection, localAsrError, settingsPatch, speechEndpoint, usesLocalAsr, type ConnectionDraft,
@@ -259,7 +260,14 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
     <>
       <main className="content">
         <fieldset disabled={!!busy}>
-          <div className="row section-title"><h2>推理架构</h2><span>切换后保存生效</span></div>
+          <div className="row section-title">
+            <h2>推理架构</h2>
+            <span>切换后保存生效</span>
+            <SettingsImport http={http} saved={saved} dirty={dirty} onApplied={next => {
+              reset(next);
+              setNotice({ ok: true, text: "已备份并导入连接。语音已关闭。" });
+            }} />
+          </div>
           <div className="architectures" role="group" aria-label="推理架构">
             <button type="button" aria-pressed={!live} onClick={() => { if (live) choose(previousA.current); }}>
               <span className="letter">A</span>

@@ -64,6 +64,14 @@ Additional CI fixtures exercise [AppKit](EVALUATION.md#macos-control-check)
 and [X11 with AT-SPI](EVALUATION.md#linux-control-check). Passive permission
 checks and simulated revocation do not establish global input privileges.
 
+The [local connection import](ARCHITECTURE.md#2-turn-based-implementation)
+shows a comparison before writing. [Built settings tests](../tests/test_settings_integration.py)
+inspect the HTTP body, cancel a change, reload a saved connection and
+invalidate an approval after a disk edit. [Daemon tests](../tests/test_settings_import.py)
+exercise legacy gateway profiles, missing or changed credentials, failed
+writes and recovery from the previous file. Keep external provider checks
+separate from the loopback protocol tests.
+
 | Stage | Work and acceptance | Rollback |
 | --- | --- | --- |
 | M5 — Cross-platform controls | Extend the [Windows fixture](EVALUATION.md#windows-control-check) to real application trials with explicit permission. Check native activation, readback, denied access, mixed DPI, multiple monitors, focus changes and takeover. Cover AX and AT-SPI next. Test Wayland separately. | Disable native activation, then control assistance. Stay read-only without input permission. |

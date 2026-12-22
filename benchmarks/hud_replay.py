@@ -87,11 +87,48 @@ class Speech:
 
 
 @asynccontextmanager
-async def hud(transport="direct", mode="stream", auto=True):
+async def isolated_renderer(app, name="hud", width=421, height=540):
+    """Mount a built page in a fresh loopback-only browser context."""
     from playwright.async_api import async_playwright
 
     built = DESKTOP / "dist"
-    assert (built / "hud.html").is_file(), "Run npm --prefix desktop run build:web first"
+    assert (built / f"{name}.html").is_file(), "Run npm --prefix desktop run build:web first"
+    async with AsyncExitStack() as stack:
+        app.router.add_static("/test-hud", built)
+        server = await stack.enter_async_context(TestServer(app))
+        origin = str(server.make_url("/")).rstrip("/")
+        driver = await stack.enter_async_context(async_playwright())
+        options = {"channel": "msedge"} if sys.platform == "win32" else {}
+        browser = await driver.chromium.launch(headless=True, chromium_sandbox=True, **options)
+        stack.push_async_callback(browser.close)
+        context = await browser.new_context(viewport={"width": width, "height": height}, permissions=[],
+                                            accept_downloads=False, service_workers="block")
+        stack.push_async_callback(context.close)
+        errors = []
+
+        async def isolate(route):
+            if route.request.url.startswith(origin + "/"):
+                await route.continue_()
+            else:
+                errors.append("unexpected nonlocal request")
+                await route.abort()
+
+        await context.route("**/*", isolate)
+        page = await context.new_page()
+        page.set_default_timeout(6500)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        await page.add_init_script(path=DESKTOP / "tests" / "hud-fixture.js")
+        await page.goto(origin + f"/test-hud/{name}.html")
+        try:
+            yield page, browser.version
+            assert not errors
+        finally:
+            await page.evaluate("rig.disconnect()")
+            await page.goto("about:blank")
+
+
+@asynccontextmanager
+async def hud(transport="direct", mode="stream", auto=True):
     async with AsyncExitStack() as stack:
         speech = Speech()
         stt = await stack.enter_async_context(TestServer(speech.app))
@@ -112,44 +149,17 @@ async def hud(transport="direct", mode="stream", auto=True):
         store = Store(":memory:")
         engine = AgentEngine(settings, runtime, store, provider=script if transport == "direct" else None)
         app = create_app(settings, runtime=runtime, store=store, engine=engine, persist_settings=False)
-        app.router.add_static("/test-hud", built)
-        server = await stack.enter_async_context(TestServer(app))
-        origin = str(server.make_url("/")).rstrip("/")
-        driver = await stack.enter_async_context(async_playwright())
-        options = {"channel": "msedge"} if sys.platform == "win32" else {}
-        browser = await driver.chromium.launch(headless=True, chromium_sandbox=True, **options)
-        stack.push_async_callback(browser.close)
-        context = await browser.new_context(viewport={"width": 421, "height": 540}, permissions=[],
-                                            accept_downloads=False, service_workers="block")
-        stack.push_async_callback(context.close)
-        errors = []
-
-        async def isolate(route):
-            if route.request.url.startswith(origin + "/"):
-                await route.continue_()
-            else:
-                errors.append("unexpected nonlocal request")
-                await route.abort()
-
-        await context.route("**/*", isolate)
-        page = await context.new_page()
-        page.set_default_timeout(6500)
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        await page.add_init_script(path=DESKTOP / "tests" / "hud-fixture.js")
-        await page.goto(origin + "/test-hud/hud.html")
+        page, version = await stack.enter_async_context(isolated_renderer(app))
         try:
             await page.wait_for_function("rig.toggle && document.querySelector('.pill-input')?.disabled === false")
             yield SimpleNamespace(
-                page=page, desktop=desktop, engine=engine, model=script, speech=speech, browser=browser.version,
+                page=page, desktop=desktop, engine=engine, model=script, speech=speech, browser=version,
                 draft=page.locator(".pill-input"), review=page.locator(".review-value"),
                 approve=page.locator(".confirm-box .allow"), decline=page.locator(".confirm-box .deny"),
             )
-            assert not errors
         finally:
             if engine.active:
                 await engine.stop()
-            await page.evaluate("rig.disconnect()")
-            await page.goto("about:blank")
 
 
 async def start_speech(test):
