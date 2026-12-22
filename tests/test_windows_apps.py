@@ -849,6 +849,29 @@ def test_redacted_hud_preflight_replays_same_audio_and_recomputes_drafts():
     assert hud["summary"] == speech_audit.summarize_speech(rows)
 
 
+def test_hud_target_report_retains_the_audio_pairing_and_excludes_missing_targets():
+    root = Path(__file__).parents[1] / "benchmarks"
+    first = json.loads((root / "2026-12-23-hud-speech50.json").read_text(encoding="utf-8"))
+    second = json.loads((root / "2026-12-23-hud-binding50.json").read_text(encoding="utf-8"))
+    assert second["dirty"] is False and second["mode"] == first["mode"]
+    assert second["physical_microphone"] is False
+    assert first["cases_sha256"] == second["cases_sha256"]
+    rows = second["trials"]
+    assert second["summary"] == speech_audit.summarize_speech(rows)
+    assert second["summary"]["target"] == {"compared": 37, "same": 25}
+    for a, b in zip(first["trials"], rows, strict=True):
+        assert set(b) == set(a) | {"binding", "same_target"}
+        assert all(a[k] == b[k] for k in a if k not in {"dictation", "replay_ms", "final_offset_ms"})
+        if b["failure"] or b["binding"] == "handoff":
+            assert b["same_target"] is None
+        else:
+            assert type(b["same_target"]) is bool
+    wrong = [r["binding"] for r in rows if r["same_target"] is False]
+    assert wrong.count("select") == 11 and wrong.count("check") == 1
+    assert sum(a["dictation"] == "ordinary" and b["binding"] == "handoff"
+               for a, b in zip(first["trials"], rows, strict=True)) == 4
+
+
 def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():
     _, baseline, _ = cli.options(["--all"])
     assert tuple(baseline) == CASES == tuple(cli.options([])[1])

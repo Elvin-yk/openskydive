@@ -654,6 +654,27 @@ matched exactly. Matching a draft to its transcript checks delivery, not
 recognition accuracy. Auto-submit was off. No desktop agent ran. The two
 preflights used different audio packet boundaries and final padding.
 
+The [target replay at 3c68e7c](../benchmarks/2026-12-23-hud-binding50.json)
+repeated the built HUD run after D132 and D133. All 50 audio hashes and
+the per-case agreement categories matched the previous run. Three forms
+still had no accepted final. Among 47 drafts the parser now reports ten
+handoffs (four previously ordinary), 18 reviews and 19 ordinary commands.
+The last callback to final took 305 / 533 ms P50 / P95. Only 1/25 literals
+matched exactly again. The following table excludes handoffs and missing
+finals from the comparison.
+
+| Recognized operation | Comparable | Same operation and target | Different |
+| --- | ---: | ---: | ---: |
+| Current document insert, append or replace | 11 | 11 | 0 |
+| Select one item | 12 | 1 | 11 |
+| Check or uncheck | 7 | 6 | 1 |
+| Enter a named field | 7 | 7 | 0 |
+| Total | 37 | 25 | 12 |
+
+This isolates recognition and parsing before planning. It does not count
+an intended target as a successful click. The high selection mismatch rate
+motivated [D134](DECISIONS.md#d134--2026-12-23--bind-a-spoken-file-selection-to-a-verified-point-or-an-explicit-review).
+
 ### Windows speech handoff checks
 
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff
