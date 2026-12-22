@@ -30,6 +30,7 @@ from .config import (
 )
 from .gateway import GatewayServer, build_default_registry, mount_gateway
 from .routing import VOICE_INPUTS, resolve_connection
+from .settings_import import ImportPreview, StaleImport, import_patch
 from .store import Store
 from .streaming import FastUICheckHook, StreamingVideoMonitor, apply_fast_ui_hook
 from .tiers import tier_status
@@ -464,26 +465,76 @@ def create_app(
                                  headers={"Cache-Control": "no-store"})
 
     async def api_settings_put(request: web.Request) -> web.Response:
-        nonlocal connection_revision
         patch, err = await _read_json_object(request)
         if err is not None:
             return err
         assert patch is not None
         if patch.pop("connection_revision", connection_revision) != connection_revision:
             return web.json_response({"error": "Settings changed. Reopen settings before saving."}, status=409)
+        try:
+            candidate = settings_candidate(patch)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return await apply_settings(candidate, patch)
+
+    pending_import: ImportPreview | None = None
+
+    async def api_settings_import(request: web.Request) -> web.Response:
+        nonlocal pending_import
+        if (not persist_settings or request.remote not in _LOOPBACK_HOSTS
+                or _host_only(request.host.lower()) not in _LOOPBACK_HOSTS):
+            return web.json_response({"error": "Import requires persistent local settings."}, status=403)
+        if (request.content_type != "application/json" or request.content_length is None
+                or request.content_length > 32 * 1024):
+            return web.json_response({"error": "Expected a small connection JSON object."}, status=400)
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
+        revision = body.pop("connection_revision", None)
+        if type(revision) is not int or revision != connection_revision:
+            return web.json_response({"error": "Settings changed. Review the connection again."}, status=409)
+        if engine.active or media_owner or speech_streams:
+            return web.json_response({"error": "Stop the task and voice input before importing."}, status=409)
+        try:
+            if set(body) == {"route"}:
+                patch = import_patch(body["route"])
+                candidate = settings_candidate(patch)
+                if candidate.to_file_dict() == settings.to_file_dict():
+                    raise ValueError("The connection is already configured.")
+                pending_import = ImportPreview.create(settings, revision, patch)
+                return web.json_response(pending_import.public(settings, candidate),
+                                         headers={"Cache-Control": "no-store"})
+            if set(body) != {"approve"}:
+                raise ValueError("Review one connection before approving it.")
+            if pending_import is None or pending_import.token != body["approve"]:
+                raise StaleImport
+            preview, pending_import = pending_import, None
+            patch = preview.patch
+            candidate = settings_candidate(patch)
+            preview.back_up(settings, revision)
+            return await apply_settings(candidate, patch)
+        except StaleImport:
+            return web.json_response({"error": "Review the connection again before importing."}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Cannot back up or apply the local settings."}, status=500)
+
+    def settings_candidate(patch: dict[str, Any]) -> Settings:
         if "provider" in patch and str(patch["provider"]) not in choices:
-            return web.json_response({"error": "Choose a supported direct provider or use a gateway."}, status=400)
+            raise ValueError("Choose a supported direct provider or use a gateway.")
         if "codex_fast" in patch and not isinstance(patch["codex_fast"], bool):
-            return web.json_response({"error": "Codex Fast requires a boolean."}, status=400)
+            raise ValueError("Codex Fast requires a boolean.")
         if "windows_uia_actions" in patch and not isinstance(patch["windows_uia_actions"], bool):
-            return web.json_response({"error": "Windows control activation requires a boolean."}, status=400)
+            raise ValueError("Windows control activation requires a boolean.")
         if "share_controls" in patch and not isinstance(patch["share_controls"], bool):
-            return web.json_response({"error": "Sharing control hints requires a boolean."}, status=400)
+            raise ValueError("Sharing control hints requires a boolean.")
         if (patch.get("holo_precision", "auto") not in ("auto", "nf4", "bf16")
                 or patch.get("holo_load", "auto") not in ("auto", "startup", "on_demand", "manual")
                 or type(patch.get("holo_idle_minutes", 0)) is not int
                 or not 0 <= patch.get("holo_idle_minutes", 0) <= 1440):
-            return web.json_response({"error": "Invalid Holo precision, startup or idle timeout."}, status=400)
+            raise ValueError("Invalid Holo precision, startup or idle timeout.")
         for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
             secret = patch.get(key)
             if not isinstance(secret, str) or not secret.strip() or set(secret.strip()) <= {"*", "•"}:
@@ -491,35 +542,36 @@ def create_app(
             if _parse_bool(patch.pop("clear_" + key, False)):
                 patch[key] = ""
         candidate = replace(settings)
-        try:
-            candidate.update(patch)
-            if (candidate.grounder_base_url.rstrip("/") == "local://holo"
-                    and ("grounder_model" in patch or "grounder_base_url" in patch)):
-                path = candidate.grounder_model
-                if not path or "://" in path or path.startswith(("//", "\\\\")) or "\x00" in path:
-                    raise ValueError("Use a local Holo checkpoint directory.")
-            if candidate.openai_json_format not in {"pixel", "norm1000", "normalized", "flash"}:
-                raise ValueError("Choose pixel JSON, normalized JSON, Flash desktop or norm1000 JSON Schema.")
-            if patch.get("flash_thinking", "auto") not in ("auto", "off", "low"):
-                raise ValueError("Choose auto, off or low thinking for Flash desktop.")
-            candidate.check_flash_route()
-            if "voice_input" in patch and candidate.voice_input not in VOICE_INPUTS:
-                raise ValueError("Unknown voice input.")
-            plan = resolve_connection(candidate)
-            if plan.problem and any(key in patch for key in (
-                "voice_input", "gateway_profile", "gateway_url", "stt_base_url", "stt_api_key",
-            )):
-                raise ValueError(plan.problem)
-            if candidate.stt_base_url and (plan.voice in {"whisper", "stream"} or "stt_base_url" in patch):
-                _check_endpoint(candidate.stt_base_url)
-            if candidate.gateway_url:
-                _check_endpoint(candidate.gateway_url, ("ws", "wss"))
-            elif candidate.provider not in choices and ("provider" in patch or "gateway_url" in patch):
-                raise ValueError("Choose a direct model for this runtime.")
-            elif candidate.effective_base_url:
-                _check_endpoint(candidate.effective_base_url)
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+        candidate.update(patch)
+        if (candidate.grounder_base_url.rstrip("/") == "local://holo"
+                and ("grounder_model" in patch or "grounder_base_url" in patch)):
+            path = candidate.grounder_model
+            if not path or "://" in path or path.startswith(("//", "\\\\")) or "\x00" in path:
+                raise ValueError("Use a local Holo checkpoint directory.")
+        if candidate.openai_json_format not in {"pixel", "norm1000", "normalized", "flash"}:
+            raise ValueError("Choose pixel JSON, normalized JSON, Flash desktop or norm1000 JSON Schema.")
+        if patch.get("flash_thinking", "auto") not in ("auto", "off", "low"):
+            raise ValueError("Choose auto, off or low thinking for Flash desktop.")
+        candidate.check_flash_route()
+        if "voice_input" in patch and candidate.voice_input not in VOICE_INPUTS:
+            raise ValueError("Unknown voice input.")
+        plan = resolve_connection(candidate)
+        if plan.problem and any(key in patch for key in (
+            "voice_input", "gateway_profile", "gateway_url", "stt_base_url", "stt_api_key",
+        )):
+            raise ValueError(plan.problem)
+        if candidate.stt_base_url and (plan.voice in {"whisper", "stream"} or "stt_base_url" in patch):
+            _check_endpoint(candidate.stt_base_url)
+        if candidate.gateway_url:
+            _check_endpoint(candidate.gateway_url, ("ws", "wss"))
+        elif candidate.provider not in choices and ("provider" in patch or "gateway_url" in patch):
+            raise ValueError("Choose a direct model for this runtime.")
+        elif candidate.effective_base_url:
+            _check_endpoint(candidate.effective_base_url)
+        return candidate
+
+    async def apply_settings(candidate: Settings, patch: dict[str, Any]) -> web.Response:
+        nonlocal connection_revision, pending_import
         # Freeze the effective task configuration, including indirect changes
         # like clearing a secret on a URL change. Live display controls and
         # the opt-in recorder have their own independent lifecycles.
@@ -532,6 +584,9 @@ def create_app(
             return web.json_response({"error": "Stop the current task before changing connections."}, status=409)
         if persist_settings:
             save_settings(candidate)
+        pending_import = None
+        was_codex = settings.direct_codex
+        settings.update(patch)
         if changed:
             connection_revision += 1
             if engine.session:
@@ -539,8 +594,6 @@ def create_app(
             if media_owner:
                 await stop_input("connection_changed")
             engine.discard_pending_audio()
-        was_codex = settings.direct_codex
-        settings.update(patch)
         if changed and runtime.mode == "real":
             await engine.prepare_local_grounder()
         if changed:
@@ -1424,6 +1477,7 @@ def create_app(
     app.router.add_get("/api/status", api_status)
     app.router.add_get("/api/settings", api_settings_get)
     app.router.add_put("/api/settings", api_settings_put)
+    app.router.add_post("/api/settings/import", api_settings_import)
     app.router.add_get("/api/holo", api_holo)
     app.router.add_post("/api/holo", api_holo)
     app.router.add_get("/api/providers", api_providers)

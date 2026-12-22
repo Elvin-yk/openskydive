@@ -1458,6 +1458,14 @@ and the matching dataset together.
 - Map each left click count to a single [documented cliclick command](https://github.com/BlueM/cliclick/blob/master/README.md), reject unsupported middle clicks without movement and omit command strings from error details. No change to the protocol. See [Apple AX trust](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions) and [portal device selection](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html).
 - This conservative policy may block a previously working helper in a mixed session or when a permission cannot be inspected. Validate revoked permission and empty, mixed and X11 session states with isolated tests. No credentials or permission decisions are saved. Use the virtual desktop or switch to a verified X11 session for rollback. Do not bypass an OS permission check.
 
+## D114 — 2026-12-22 — Review a connection before importing old settings
+
+**Accepted.** Existing saves may contain provider keys, hidden fallback endpoints, actions, control sharing consent and recorder preferences. Copying an entire file through the renderer or replaying it as a settings patch could redirect audio, grant input or expose credentials. Requiring a manual edit of the live file bypasses route validation and makes rollback harder.
+
+- Allow a local persistent daemon to preview one active direct or gateway connection. The desktop reads the selected JSON locally and sends only the active service fields. Validate again in the daemon. Do not import secrets, environment variable names, paths, fallback models, instructions or permissions. Use keyboard input for the imported connection. Reject voice-only profiles and unsupported routes without substituting another model. Normal startup and ordinary saves retain their current behavior.
+- Show both resolved destinations and any credential removal or control sharing change. Only explicit approval of that short-lived preview can replace the local configuration. Reject stale previews, concurrent changes and active tasks or voice sessions. Retain the ordinary credential binding and permission checks. No credential from one address can move to another.
+- Keep the previous on-disk settings in a private sibling file, `config.before-import.json`. It can contain local secrets. Explain that another approved import replaces that backup. With no previous file, back up an empty object for the defaults. Stop the daemon and restore this file as `config.json` to roll back. Keep both out of source control. Do not upload either file. No schema migration or automatic import on upgrade.
+
 ## Decision template
 
 ```text

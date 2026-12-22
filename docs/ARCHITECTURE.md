@@ -46,6 +46,24 @@ SGLang shares only derived model capabilities within overlapping non-clip sessio
 
 ## 2. Turn-based implementation
 
+**Reviewing a previous connection.** [D114](DECISIONS.md#d114--2026-12-22--review-a-connection-before-importing-old-settings)
+keeps migration separate from ordinary saves. Only the active service fields
+reach [the local preview](../openskydive/settings_import.py). It uses the same
+validator and connection resolver as Save. Neither selecting a file nor
+previewing it connects to a model, enables input or writes files. The
+five-minute approval is single-use and tied to both the in-memory settings
+and their on-disk contents. Saving any draft invalidates the previous preview.
+An approved import uses keyboard input. Re-select speech and any required
+credentials explicitly. Existing voice-only profiles remain available through
+ordinary configuration. Inactive credentials stay bound to their endpoints.
+
+The private backup `config.before-import.json` lives beside `config.json`
+in `OPENSKYDIVE_HOME` (by default `~/.openskydive`). It contains the previous
+file verbatim, including any saved keys, or `{}` for the original defaults
+when the file was absent. A subsequent approved import replaces the backup.
+To roll back, stop the daemon, replace `config.json` with the backup and
+restart. Keep both files private. A session-only daemon does not import.
+
 | Stage | Implementation | Responsibility |
 | --- | --- | --- |
 | 1. Configure | [Settings](../desktop/src/settings/SettingsApp.tsx), [connection form](../desktop/src/settings/ConnectionForm.tsx), [presets](../desktop/src/shared/connection.ts) | Switch drafts without connecting or saving. Submit only active modules and show the first recipient and optional review endpoint. |

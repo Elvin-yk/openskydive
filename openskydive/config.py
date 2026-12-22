@@ -634,12 +634,20 @@ def load_settings(path: Path | None = None) -> Settings:
 
 def save_settings(settings: Settings, path: Path | None = None) -> Path:
     path = path or (default_home() / "config.json")
+    data = json.dumps(settings.to_file_dict(), indent=2, ensure_ascii=False).encode("utf-8")
+    return write_private_file(path, data)
+
+
+def write_private_file(path: Path, data: bytes) -> Path:
+    """Replace a local settings file without exposing a partially written copy."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(settings.to_file_dict(), handle, indent=2, ensure_ascii=False)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         try:
             os.chmod(tmp, 0o600)
         except OSError:
