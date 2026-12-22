@@ -131,6 +131,22 @@ screenshot and the user's earlier permission to click cannot identify
 the final selection. The independent evaluator still records the actual
 application effect and any false model claim.
 
+On A, [D147](DECISIONS.md#d147--2026-12-23--propose-an-exact-foreground-state-locally-with-native-activation-enabled)
+allows a local proposal when both L0 and Windows native activation are
+enabled. An explicit name and desired state must match one enabled
+control in a complete foreground snapshot. The client takes a local
+observation, checks the point and runs the shared policy, confirmation,
+dispatch and readback. It opens no model turn and has no model fallback.
+The separate ASR route is unchanged. This differs from the local launch
+shortcut, which needs no frame.
+
+Under [D148](DECISIONS.md#d148--2026-12-23--choose-a-guarded-pointer-before-activating-classic-windows-list-items)
+the local snapshot marks classic Win32 list items and those without a
+framework ID for pointer dispatch only. Their UIA selection pattern is
+still useful for state checks. The client chooses one method before any
+input and never retries a timed-out native action. A provider can apply a
+previously issued action after a caller timeout.
+
 [D072](DECISIONS.md#d072--2026-12-17--make-command-routing-observable) separates shortcut selection from task restrictions. With L0 off, initial commands and guidance skip the local command router. The client still enforces withdrawals, read-only requests, single entries, explicit key sequences, task scope, and destination checks. A stopped or protected task can end before inference. The protected document exception below always requires approval. A verb in a control title cannot authorize keyboard input. A relative location in an open request does not require a matching launch label. The latest user correction remains authoritative after the gateway drains its send queue.
 
 The local event history distinguishes `tier` with `L0`, the selected `observation.planner`, and the first parsed `model_proposal` in each revision. The daemon status keeps the current `planner` and `first_proposal` so the HUD can display them after a reconnect or a long task. A new task or correction clears the previous selection. Planner selection alone does not show that a service returned an action. A proposal can still be rejected locally. The route and proposal diagnostics contain no additional screenshot, target name or user text.

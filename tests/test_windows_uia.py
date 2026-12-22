@@ -491,3 +491,37 @@ def test_secondary_monitor_order_cannot_redirect_windows_capture(monkeypatch):
     monkeypatch.setitem(sys.modules, "mss", SimpleNamespace())
     assert runtime._capture_windows().size == (2, 1)
     grab.assert_called_once_with({"left": 0, "top": 0, "width": 2, "height": 1})
+
+
+@pytest.mark.parametrize("framework,guarded", [(None, True), ("", True), ("Win32", True), ("DirectUI", False)])
+def test_slow_native_list_selection_is_excluded_before_dispatch(framework, guarded):
+    client = windows_uia._Client.__new__(windows_uia._Client)
+    client.u = SimpleNamespace(
+        UIA_RuntimeIdPropertyId="id", UIA_IsSelectionItemPatternAvailablePropertyId="pattern",
+        UIA_SelectionItemIsSelectedPropertyId="selected",
+    )
+    client.roles = {1: "ListItem"}
+    node = SimpleNamespace(
+        CachedControlType=1, CachedIsOffscreen=False, CachedIsPassword=False, CachedIsEnabled=True,
+        CachedBoundingRectangle=SimpleNamespace(left=30, top=80, right=400, bottom=116),
+        CachedName="January", CachedFrameworkId=framework,
+        GetCachedPropertyValue={"id": (89, 34), "pattern": True, "selected": False}.__getitem__,
+    )
+    item = client.item(node, SCREEN.size)
+    assert item.pattern == "SelectionItem" and item.state == 0 and item.pointer_only is guarded
+    snapshot = replace(SCREEN, items=(item,))
+    controls = windows_uia.WindowsControls(lambda: SCREEN.window, lambda *_: SCREEN.window[0])
+    handle = Mock()
+
+    async def call(fn, timeout):
+        return fn(handle, lambda: True)
+
+    controls._call = call
+    if guarded:
+        result = asyncio.run(controls.activate(snapshot, item, lambda: True))
+        assert result.cancelled and not result.ok
+        handle.resolve.assert_not_called()
+        handle.activate.assert_not_called()
+    else:
+        asyncio.run(controls.activate(snapshot, item, lambda: True))
+        handle.activate.assert_called_once()

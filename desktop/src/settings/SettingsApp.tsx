@@ -38,6 +38,8 @@ function WindowsControls({ saved, draft: d, update }: Editor) {
         <Toggle label="允许通过 Windows 控件执行已核验的单击" checked={d.nativeControls}
           change={nativeControls => update({ nativeControls })} />
         <p>支持按钮、复选框和可选项。关闭时仍会校准鼠标位置。原生操作结果不确定时停止。</p>
+        {d.nativeControls && <p>传统 Windows 列表或来源不明的列表项会使用鼠标单击，并核对目标。</p>}
+        {d.nativeControls && d.localFast && <p>启用 L0 后，可在本机按准确名称选中一项或勾选、取消勾选。找不到唯一目标会停止。</p>}
         <p>单次输入时会检查编辑器焦点。支持的控件可在本机核对新插入的文字。关闭控件辅助可停用此读取。</p>
       </>)}
   </>;

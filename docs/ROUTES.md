@@ -15,6 +15,14 @@ In desktop **Settings → Inference architecture**, choose **A. Turn-based infer
 
 Both drivers expose visual isolation, a step limit, takeover protection and execution policy. L0 requires text. Vision-only mode disables L0 and control assistance. After a stop, reopen the microphone to accept new speech.
 
+For A Direct or Step, L0 can also propose an exact foreground selection
+or checkbox state with [Windows native activation](../QUICKSTART.md#windows-control-assistance)
+enabled. Keep both focus and takeover protection on. A matching shortcut
+uses a local frame and control inventory, without opening a model request.
+Missing or ambiguous targets stop the task. Disable native activation
+to use the model for these proposals. Classic lists and list items with
+an unknown framework use a guarded pointer even when activation is enabled.
+
 Local editor macros (`local_macros`) are a separate, optional L0 setting.
 They allow a compound editor launch and text entry. On Windows, A with
 local control assistance also supports [confirmed short Notepad edits](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document).

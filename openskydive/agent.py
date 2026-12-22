@@ -1483,14 +1483,46 @@ class AgentEngine:
         link.start_pump(self.runtime, int(created["capabilities"].get("max_fps") or 4))
         return link
 
+    def _can_use_local_state(self, session: SessionInfo) -> bool:
+        """A single native proposal requires both opt-ins through dispatch."""
+        return bool(
+            self.session is session and self.runtime.mode == "real" and getattr(self.runtime, "controls", None)
+            and self.settings.local_fast_commands and self.settings.windows_uia_actions
+            and self.settings.grounding_anchor and not self.settings.vision_only and self.settings.policy != "guide"
+            and self.settings.focus_guard and self.settings.takeover_guard
+            and not session.revision and not session.spoken and not session.dictation and not self._pending_audio
+            and session.scope.control_goal and not session.scope.read_only and not session.scope.review_only
+            and resolve_connection(self.settings, gateway=self.using_gateway).mode == "step"
+        )
+
+    async def _local_state_turn(self, session: SessionInfo, turn: Turn) -> str:
+        goal = session.scope.control_goal
+        snapshot = turn.controls
+        if self._interrupted(session) or not self._can_use_local_state(session) or self._suspend_capture():
+            return "stopped"
+        item = goal.find(snapshot) if goal and snapshot else None
+        if not item or snapshot.window != turn.window_id or snapshot.size != self.runtime.size:
+            await self._emit("error", {
+                "code": "control_state_target", "message": "Cannot identify one matching foreground control.",
+                **({"cause": "spoken_target"} if session.source == "voice" else {}),
+            })
+            return "stopped"
+        x, y = item.center
+        # The label comes from the user. The snapshot supplies only the proposed position.
+        plan = ParsedPlan(Action(type="click", x=x, y=y, label=goal.name))
+        return await self._handle_plan(session, turn.context, plan)
+
     async def _run_turns(self, session: SessionInfo) -> str:
         """Both drivers use the same observation, revision, proposal and dispatch checks."""
-        link = await self._open_gateway(session) if self._gateway is not None else None
+        local_state = self._can_use_local_state(session) and not session.step and not session.scope.control_sent
+        link = await self._open_gateway(session) if self._gateway is not None and not local_state else None
         seen_revision = -1
         stale_retries = 0
         format_retry: tuple[int, int] | None = None
         truncated_retry = False
         while not self._cancel.is_set():
+            if local_state and not self._can_use_local_state(session):
+                return "stopped"
             if session.dictation and session.revision:
                 return "stopped"
             if session.step >= self.settings.max_steps:
@@ -1514,7 +1546,7 @@ class AgentEngine:
 
             revision = session.revision
             step_before = session.step
-            turn = await self._observe_turn(session)
+            turn = await self._observe_turn(session, local=local_state)
             if revision != session.revision or self._cancel.is_set():
                 # Never bind a correction to a frame captured before it arrived.
                 continue
@@ -1569,7 +1601,7 @@ class AgentEngine:
             self._turn = turn
             outcome = "error"
             try:
-                outcome = await self._run_turn(session, turn, link)
+                outcome = await self._run_turn(session, turn, link, local_state=local_state)
                 if (turn.context.flash and session.revision == revision and session.step > step_before
                         and (outcome == "continue" or (outcome == "replan" and turn.sent_input))):
                     await self._settle_observation(session, turn=turn)
@@ -1593,6 +1625,11 @@ class AgentEngine:
 
             if outcome in {"done", "stopped", "error"}:
                 return outcome
+            if local_state:
+                # Never reopen a control proposal, a pointer fallback or a model after an uncertain native attempt.
+                if not self._interrupted(session):
+                    await self._emit("error", {"code": "control_changed", "message": "Check the foreground control."})
+                return "stopped"
             if outcome in {"invalid_envelope", "premature_done"}:
                 if self._cancel.is_set() or session.revision != revision:
                     continue
@@ -1662,10 +1699,11 @@ class AgentEngine:
 
     async def _observe_controls(
         self, session: SessionInfo, ctx: PlanContext, window_id: WindowId | int | None, revision: int,
+        *, local: bool = False,
     ) -> ControlSnapshot | None:
         controls = getattr(self.runtime, "controls", None)
         anchor = self.settings.grounding_anchor
-        share = self._can_share_controls()
+        share = not local and self._can_share_controls()
         link = self._gateway_turns
         if (not controls or self.settings.vision_only or not (anchor or share)
                 or (link and not isinstance(link, ContinuousTurns) and link.mode != "step")):
@@ -1713,7 +1751,7 @@ class AgentEngine:
                 flash.metrics["hints_ms"] = elapsed(check)
         return snapshot
 
-    async def _observe_turn(self, session: SessionInfo) -> Turn | None:
+    async def _observe_turn(self, session: SessionInfo, *, local: bool = False) -> Turn | None:
         revision = session.revision
         live = isinstance(self._gateway_turns, ContinuousTurns)
         if live and self._suspend_capture():
@@ -1733,7 +1771,7 @@ class AgentEngine:
             self._pending_frame = None
         if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
-        use_flash = not self.using_gateway and self.settings.flash_desktop
+        use_flash = not local and not self.using_gateway and self.settings.flash_desktop
         bounds = self._foreground_bounds() if use_flash and not session.pending_control_retry else None
         start = time.perf_counter()
         frame = await self._capture_observation()
@@ -1778,7 +1816,7 @@ class AgentEngine:
                 asyncio.to_thread(flash.pack, frame), self._observe_controls(session, ctx, window_id, revision),
             )
         else:
-            snapshot = await self._observe_controls(session, ctx, window_id, revision)
+            snapshot = await self._observe_controls(session, ctx, window_id, revision, local=local)
         focus = None
         selection = None
         if (controls and controls.keyboard_focus and session.scope.editor and not session.scope.review_only
@@ -1798,7 +1836,7 @@ class AgentEngine:
                 meta["entry_stage"] = "literal"
             elif session.scope.taskbar_editor and not session.editor_window:
                 meta["entry_stage"] = "taskbar"
-        if self._provider is not None and not self.settings.vision_only and callable(self.stream_provider):
+        if not local and self._provider is not None and not self.settings.vision_only and callable(self.stream_provider):
             try:
                 analysis = self.stream_provider()
                 if analysis is not None:
@@ -1810,7 +1848,9 @@ class AgentEngine:
         return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot,
                     editor_focus=focus, document_range=selection, display_layout=layout)
 
-    async def _run_turn(self, session: SessionInfo, turn: Turn, link: GatewayTurns | None) -> str:
+    async def _run_turn(
+        self, session: SessionInfo, turn: Turn, link: GatewayTurns | None, *, local_state: bool = False,
+    ) -> str:
         ctx = turn.context
         if not self._same_display(turn.display_layout):
             raise self._observation_error()
@@ -1852,7 +1892,9 @@ class AgentEngine:
                         recorder.evidence.observed(turn.obs_seq, turn.revision)
         # Identify the selected adapter separately from a returned proposal.
         # A connection, a screenshot or even an HTTP request can fail before one arrives.
-        if isinstance(link, ContinuousTurns):
+        if local_state:
+            planner = "l0"
+        elif isinstance(link, ContinuousTurns):
             planner = "continuous"
         elif link is not None:
             planner = "step" if link.mode == "step" else "realtime"
@@ -1865,8 +1907,14 @@ class AgentEngine:
             session.planner = planner
             session.first_proposal = ""
             self.last_tier = None
+        if local_state:
+            self.last_tier = {
+                "tier": "L0", "action_tier": "L0", "reason": "Local foreground control state",
+                "complexity": 0, "budget_ms": 0, "mode": self.settings.tier_mode,
+            }
+            await self._emit("tier", self.last_tier)
         await self._emit("observation", {
-            "planner": planner, "path_start": first,
+            "planner": planner, "path_start": first and not local_state,
             "step": ctx.step,
             "screen": list(ctx.screen_size),
             "mode": self.runtime.mode,
@@ -1875,8 +1923,10 @@ class AgentEngine:
             "controls": turn.controls.status if turn.controls else "off",
             "control_count": len(turn.controls.items) if turn.controls else 0,
             **({"control_hint_count": ctx.flash.metrics.get("visible_controls", 0) if ctx.flash
-                else len(ctx.metadata.get("control_hints", []))} if self._can_share_controls() else {}),
+                else len(ctx.metadata.get("control_hints", []))} if not local_state and self._can_share_controls() else {}),
         })
+        if local_state:
+            return await self._local_state_turn(session, turn)
         if link is None:
             return await self._direct_turn(session, ctx)
 
@@ -2953,7 +3003,7 @@ class AgentEngine:
         layout = turn.display_layout if turn else (
             self._display_layout() if action.type in GUIDE_BLOCKED_INPUTS else None
         )
-        if turn is not None and not session.first_proposal:
+        if turn is not None and session.planner != "l0" and not session.first_proposal:
             session.first_proposal = plan.action.type
             await self._emit("model_proposal", {
                 "planner": session.planner, "kind": session.first_proposal, "step": session.step + 1,
@@ -4013,9 +4063,14 @@ class AgentEngine:
             return await reject_held_input()
         if self.runtime.input_obscured(action):
             return await refuse("client_obscured", "The floating controller moved over the target. No input sent.")
-        native = (not live and target is not None and not snapshot.taskbar and target.pattern and action.single_left_click
+        native = (not live and target is not None and not target.pointer_only
+                  and not snapshot.taskbar and target.pattern and action.single_left_click
                   and self.settings.windows_uia_actions and not self.settings.vision_only
                   and self.settings.policy != "guide" and not session.scope.read_only)
+        local_state = turn is not None and session.planner == "l0" and goal is not None
+        if local_state and (not target or target != required_control or not (native or target.pointer_only)
+                            or not self._can_use_local_state(session)):
+            return await refuse("control_changed", "Native control authorization changed. No input sent.")
         started = time.perf_counter()
         if flash:
             flash.metrics["before_execute_ms"] = elapsed(flash.started)
@@ -4056,12 +4111,17 @@ class AgentEngine:
                         return (dispatch_open and not cancellation.is_set() and self.session is session
                                 and self._turn is turn and session.revision == revision
                                 and self._ownership == "agent" and self._same_display(layout)
+                                and (not local_state or self._can_use_local_state(session))
                                 and self.runtime.size == size)
 
                     dispatch_options["dispatch_guard"] = dispatch_allowed
                 if native:
                     def allowed() -> bool:
                         return (self._turn is turn and not self._interrupted(session)
+                                and self._ownership == "agent" and self.settings.windows_uia_actions
+                                and self.settings.grounding_anchor and not self.settings.vision_only
+                                and self.settings.policy != "guide"
+                                and (not local_state or self._can_use_local_state(session))
                                 and self._same_display(layout)
                                 and self._view_current(ctx)
                                 and not self.runtime.input_obscured(action)
@@ -4117,6 +4177,8 @@ class AgentEngine:
                     def still_valid() -> bool:
                         # Executed on the pointer thread after movement. Hovering
                         # can replace the control without changing the window.
+                        if local_state and not self._can_use_local_state(session):
+                            return False
                         if target is not None:
                             check = asyncio.run_coroutine_threadsafe(controls.verify(snapshot, target), loop)
                             try:
@@ -4126,6 +4188,7 @@ class AgentEngine:
                                 check.cancel()
                                 return False
                         return (self._turn is turn and not self._interrupted(session)
+                                and (not local_state or self._can_use_local_state(session))
                                 and self.runtime.size == turn.context.screen_size
                                 and self._view_current(ctx)
                                 and controls.foreground() == turn.window_id

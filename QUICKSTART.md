@@ -180,6 +180,16 @@ Fully quit any existing client from the system tray. `npm --prefix desktop run s
 4. To test model hints, reopen **Observation and execution**, check the screenshot destination and enable **Share control hints with the action model**. Save and repeat the same marker request. This separate option sends up to 48 filtered foreground control names, roles and centers on each action request. Names can reveal private information. Changing the destination or enabling vision-only clears consent. A gateway may forward the request. Leave sharing off to keep the table local.
 5. Use a disposable target for input tests. Choose **Strict** and leave native activation off to test pointer accuracy. The separate Windows activation option allows a verified A single click to use a supported control operation. An uncertain result stops the task. Check the actual application before retrying.
 
+With A Direct or Step, L0 and native activation together can handle a
+single named selection or checkbox state locally. Keep focus and takeover
+protection enabled. For example, use “Select notes.txt without opening it.”
+in a disposable folder. This takes a local observation and requires a unique
+enabled match. A second request for the same state needs no new click.
+Classic Windows list items and those with no framework ID use a guarded
+pointer. Other supported controls may use their native pattern. Inspect
+the result after an uncertain action. Turning native activation off
+restores the ordinary model path for these requests.
+
 Open the HUD history and compare the selected path, the first returned proposal and the client decision. An L0 shortcut has its own entry. A model can propose a click without a label. A request such as “Click the first result” uses a visual location. Quoting a visible name, as in `Click "Save"`, requests stricter name verification. Control hint sharing is optional for both.
 
 When a conflict occurs before dispatch, the client may request one fresh proposal. If it cannot verify a named click and steps remain, choose **Look again** to refresh the target, **Mark only** to show a location without clicking, or **Specify name** to enter a more precise name. Reject the action to end the named click request. A marker or a dispatch receipt alone cannot establish that an action worked.

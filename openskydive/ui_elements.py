@@ -38,6 +38,7 @@ class Control:
     enabled: bool
     pattern: str = ""
     state: int | None = None
+    pointer_only: bool = False
 
     @property
     def center(self) -> tuple[int, int]:

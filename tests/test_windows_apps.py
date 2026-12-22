@@ -1362,3 +1362,45 @@ def test_private_controls_reject_imprecise_repeated_and_stale_input():
     from benchmarks.windows_private import run_isolated
 
     assert run_isolated(_exercise_private_denials)
+
+
+async def _exercise_native_shortcuts(desktop, cases, speech):
+    from benchmarks.windows_apps.isolated import controls_fixture
+    from openskydive.agent import AgentEngine
+    from openskydive.backends.real import _enable_dpi_awareness
+    from openskydive.store import Store
+
+    _enable_dpi_awareness()
+    async with service([DONE], "step" if speech else "direct", speech=speech) as (settings, calls):
+        settings = replace(settings, vision_only=False, local_fast_commands=True, windows_uia_actions=True)
+        for case in cases:
+            async with controls_fixture(desktop, case.app, case.initial, assisted=True,
+                                        files=getattr(case, "files", FILES)) as surface:
+                assert await surface.read() == case.initial
+                store = Store(":memory:")
+                engine = AgentEngine(settings, surface, store)
+                try:
+                    for reason in ("control_checked", "control_already_set"):
+                        result = await asyncio.wait_for(
+                            engine.run_task(case.prompt, source="voice" if speech else "text"), timeout=8,
+                        )
+                        assert result["status"] == "done" and result["control_verification"] == "matched", (
+                            case.id, result["events"][-4:]
+                        )
+                        assert [e["data"]["reason"] for e in result["events"] if e["type"] == "done"] == [reason]
+                        assert surface.clicked and not calls
+                        assert await surface.read() == case.expected
+                finally:
+                    await engine.close()
+                    store.close()
+
+
+@private_win32
+@pytest.mark.parametrize("speech", [False, True], ids=["keyboard", "final-transcript"])
+@pytest.mark.parametrize("offset", [0, 5, 10])
+def test_private_native_shortcuts_use_one_verified_click_then_read_without_repeating(speech, offset):
+    from benchmarks.windows_private import run_isolated
+
+    cases = [case for case in EXTENDED if case.app == "explorer"]
+    assert len(cases) == 15
+    assert run_isolated(_exercise_native_shortcuts, cases[offset:offset + 5], speech, timeout=65)

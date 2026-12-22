@@ -266,7 +266,7 @@ class Settings:
     l2_kv_mode: str = "single"  # "single" (system APC, respects vLLM mm limits) | "stateful" (multi-turn APC) | "auto"
     # L0 fast commands & precision grounding --------------------------------
     vision_only: bool = False  # pixels + user context, no launch API, label anchors or hidden desktop state
-    local_fast_commands: bool = True  # L0 zero-screenshot deterministic bypass (still safety-checked)
+    local_fast_commands: bool = True  # L0 local proposals, including opt-in native controls
     local_macros: bool = False  # opt-in L0 editor macros (open and type, confirmed short Notepad edits)
     grounding_anchor: bool = True  # local exact-label anchor calibration (annotate + opt-in click)
     share_controls: bool = False  # bounded foreground hints for the selected action model only

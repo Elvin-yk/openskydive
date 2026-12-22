@@ -259,6 +259,16 @@ matching external read and an unverified client handoff under
 [D146](DECISIONS.md#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion).
 Keep the model's claim even when the client declines to confirm it.
 Separate tests cover false completion and fixture failure.
+The private `test_private_native_shortcuts` cases use the actual UIA
+inventory, guarded control messages and a separate Win32 list read.
+They run 15 typed selections and 15 supplied final transcripts, then
+repeat the requests on the selected controls to check for duplicate input.
+No microphone, recognition model or visual policy is involved. On the
+development host, nine direct SelectionItem calls on the private ListBox
+changed state 4.03–4.11 seconds after dispatch across three thread
+configurations. The caller had already timed out. These controls now
+exclude that method before dispatch. Do not generalize the delay to
+Explorer or other control providers.
 To repeat with the browser dependencies installed, set
 `OPENSKYDIVE_TEST_BROWSER=1` and run
 `python -m pytest tests/test_windows_apps.py`. These tests do not score

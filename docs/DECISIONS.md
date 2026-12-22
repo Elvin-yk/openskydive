@@ -1723,6 +1723,24 @@ See [D146](#d146--2026-12-23--separate-unverified-desktop-control-claims-from-co
 - This withholds some correct visual selections, including matched results in the independent fixture. Report them as matched but not passed. Do not feed that independent answer to the controller or enable UIA in visual-only mode. Keep browser and virtual results separate. The application benchmark still requires both terminal success and a matching final read.
 - No wire, permission or storage change. Test Direct and Step, spoken approval, corrections, late claims and private controls. The existing assisted path can finish on independently read control state. Roll back with Guide or restore model-only review while retaining the one-click cap and explicit uncertainty.
 
+## D147 — 2026-12-23 — Propose an exact foreground state locally with native activation enabled
+
+The selection method for classic lists is amended by [D148](#d148--2026-12-23--choose-a-guarded-pointer-before-activating-classic-windows-list-items).
+
+**Accepted, opt-in.** In the `214c3f1` private list run, Holo selected the requested row on 5 of 15 typed requests. Eight selected another row and two points fell outside the rows. Assistance rejected the mismatched point in the first ten tasks. A model point adds risk on the narrow path where the user named one state and a complete control snapshot already identifies it.
+
+- With A Direct or Step, require both L0 and explicit Windows native activation, local assistance, input policy, takeover and focus guards. Only a single supported state request can take this shortcut. A typed command or final transcript supplies the target. Observe the foreground locally and propose its center only for one exact enabled control with a known binary state. Verify the hit, identity, safety, confirmation and post-state through the shared controller. Keep [D109](#d109--2026-12-22--bind-single-selection-and-checkbox-requests-to-the-intended-state) and [D146](#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion).
+- Do not open a model turn, share control text or correct a name. Missing, ambiguous, stale or revoked targets stop. Do not switch to a physical click or a model after a rejected or uncertain operation. A matching state needs no input. Corrections cannot re-arm this proposal. Keep Guide, B, visual-only mode, other requests and whole audio clips on their existing paths.
+- This can miss a visible but inaccessible row. It avoids choosing the nearest label or moving a rejected point. No new setting, endpoint, wire field or default grant. Disable native activation or L0 to restore model proposals. Test both A transports, absent matches, denial, revocation at dispatch, already-matched states and real private Windows controls before relying on it.
+
+## D148 — 2026-12-23 — Choose a guarded pointer before activating classic Windows list items
+
+**Accepted.** Amends the list-item dispatch rule in [D147](#d147--2026-12-23--propose-an-exact-foreground-state-locally-with-native-activation-enabled). On this private Windows desktop, classic ListBox items supplied SelectionItem with an empty framework ID. Each of nine Select calls across normal, message-pumped and MTA checks returned control to the caller after its 1 s limit, then changed the row 4.03–4.11 s after launch. The provider call was already in progress. A longer timeout or a second dispatch cannot cancel it.
+
+- Treat a Win32 or unidentified list item as pointer-only when building the local observation. Preserve its identity, pattern and state for exact hit tests and readback. Choose the guarded single click before dispatch, even if the user allows native activation. Deny any attempt to call the unsupported native pattern. Never substitute a second method after a native call, denial or timeout.
+- The opt-in state shortcut still requires the native activation setting. Recheck both grants, the same control and window, and takeover before dispatch. Show the exception in settings. The pointer can move and trigger hover. Stop if it changes the target. No new data, setting or permission. Other supported native patterns retain their checks.
+- Reproduce on private controls, independently check the selected index, unchanged rows, and an already-selected second request. Test revocation and unsupported native attempts. Disable L0 or use Guide for rollback. Do not re-enable this provider's Select without bounded cancellation and evidence that it cannot take effect late.
+
 ## Decision template
 
 ```text

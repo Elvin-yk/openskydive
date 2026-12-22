@@ -435,3 +435,168 @@ def test_spoken_selection_in_an_answer_retains_voice_protection(transport):
             controls.observe.assert_not_awaited()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("source", ["text", "voice"])
+@pytest.mark.parametrize("request_row", REQUESTS)
+@pytest.mark.parametrize("already", [False, True])
+def test_local_native_state_uses_user_goal_and_never_opens_a_model_turn(transport, source, request_row, already):
+    async def scenario():
+        plan = Script([CLICK], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            engine.settings.local_fast_commands = True
+            controls, item = prepare(engine, rt, request_row, native=True)
+            engine._open_gateway = AsyncMock(side_effect=AssertionError("Unexpected gateway connection"))
+            if already:
+                item = replace(item, state=request_row[4])
+                controls.observe.return_value = replace(controls.observe.return_value, items=(item,))
+            result = await asyncio.wait_for(engine.run_task(request_row[0], source=source), 5)
+            engine._open_gateway.assert_not_awaited()
+            assert not plan.requests and result["status"] == "done", result["events"][-3:]
+            assert result["control_verification"] == "matched" and result["verification"] == "unknown"
+            assert engine.session.planner == "l0" and engine.session.first_proposal == ""
+            assert not any(e["type"] in {"model_proposal", "model_completion"} for e in result["events"])
+            assert [e["data"]["planner"] for e in result["events"] if e["type"] == "observation"] == ["l0"]
+            assert [e["data"]["tier"] for e in result["events"] if e["type"] == "tier"] == ["L0"]
+            assert controls.activate.await_count == int(not already)
+            rt.execute.assert_not_awaited()
+            if not already:
+                snapshot = controls.observe.return_value
+                assert controls.activate.await_args.args[:2] == (snapshot, item)
+                assert controls.verify.await_args_list[0].kwargs["point"] == item.center
+                controls.read_effect.assert_awaited_once_with(snapshot, item)
+            else:
+                controls.verify.assert_awaited_once()
+                controls.read_effect.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", [
+    "partial", "duplicate", "missing", "disabled", "unknown", "wrong_hit", "stopped", "corrected",
+    "decline", "revoked", "revoked_worker", "unknown_effect", "unchanged", "uncertain", "late",
+])
+def test_local_native_state_never_retries_or_substitutes_a_pointer(transport, case):
+    from openskydive.backends.base import ActionResult
+
+    async def scenario():
+        plan = Script([CLICK], [DONE])
+        async with desktop(transport, plan, policy="strict" if case in {"decline", "revoked"} else "balanced") as (engine, rt):
+            engine.settings.local_fast_commands = True
+            controls, item = prepare(engine, rt, REQUESTS[2], native=True)
+            observed = controls.observe.return_value
+            engine._open_gateway = AsyncMock(side_effect=AssertionError("Unexpected gateway connection"))
+            if case == "partial":
+                controls.observe.return_value = replace(observed, status="partial")
+            elif case == "duplicate":
+                controls.observe.return_value = replace(observed, items=(item, replace(item, runtime_id=(123, 17))))
+            elif case == "missing":
+                controls.observe.return_value = replace(observed, items=(replace(item, name="Copy 01.md"),))
+            elif case == "disabled":
+                controls.observe.return_value = replace(observed, items=(replace(item, enabled=False),))
+            elif case == "unknown":
+                controls.observe.return_value = replace(observed, items=(replace(item, state=None),))
+            elif case == "wrong_hit":
+                controls.verify.return_value = False
+            elif case in {"stopped", "corrected"}:
+                async def interrupt(*args):
+                    if case == "stopped":
+                        await engine.stop()
+                    else:
+                        await engine.send_message("Select another.txt")
+                    return observed
+
+                controls.observe.side_effect = interrupt
+            elif case in {"decline", "revoked"}:
+                async def answer(event):
+                    if event["type"] == "confirm_request":
+                        if case == "revoked":
+                            engine.settings.windows_uia_actions = False
+                        engine.resolve_confirmation(case != "decline", event["data"]["request_id"])
+
+                engine.broadcaster = answer
+            elif case in {"revoked_worker", "uncertain"}:
+                async def dispatch(_, target, allowed):
+                    assert allowed()
+                    if case == "revoked_worker":
+                        engine.settings.windows_uia_actions = False
+                        assert not allowed()
+                    return ActionResult(False, "No proof", cancelled=True)
+
+                controls.activate.side_effect = dispatch
+            elif case == "late":
+                async def late(*args):
+                    await engine.stop()
+                    return "selected"
+
+                controls.read_effect.side_effect = late
+            else:
+                controls.read_effect.return_value = "unknown" if case == "unknown_effect" else "unchanged"
+            result = await asyncio.wait_for(engine.run_task(REQUESTS[2][0]), 5)
+            assert result["status"] in {"error", "stopped"} and result["control_verification"] != "matched"
+            assert not any(e["type"] == "done" for e in result["events"])
+            if case in {"revoked", "decline"}:
+                assert any(e["type"] == "confirm_request" for e in result["events"])
+            assert controls.activate.await_count == int(case in {
+                "unknown_effect", "unchanged", "revoked_worker", "uncertain", "late",
+            })
+            assert controls.observe.await_count == 1
+            engine._open_gateway.assert_not_awaited()
+            assert not plan.requests
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("change", ["local_fast_commands", "windows_uia_actions", "grounding_anchor", "policy",
+                                    "vision_only", "takeover_guard", "focus_guard"])
+def test_guarded_list_shortcut_rechecks_opt_in_after_pointer_motion(transport, change):
+    from openskydive.backends.base import ActionResult
+
+    async def scenario():
+        plan = Script([CLICK])
+        async with desktop(transport, plan) as (engine, rt):
+            controls, item = prepare(engine, rt, REQUESTS[2], native=True)
+            engine.settings.local_fast_commands = True
+            item = replace(item, pointer_only=True)
+            controls.observe.return_value = replace(controls.observe.return_value, items=(item,))
+            seen = []
+
+            async def execute(action, *, target_guard, **kwargs):
+                assert (action.x, action.y) == item.center
+                before = await asyncio.to_thread(target_guard)
+                setattr(engine.settings, change, "guide" if change == "policy" else change == "vision_only")
+                after = await asyncio.to_thread(target_guard)
+                seen.append((before, after))
+                return ActionResult(False, "Revoked", cancelled=True)
+
+            rt.execute.side_effect = execute
+            result = await asyncio.wait_for(engine.run_task(REQUESTS[2][0]), 5)
+            assert seen == [(True, False)] and not plan.requests
+            assert result["status"] != "done"
+            controls.activate.assert_not_awaited()
+            controls.read_effect.assert_not_awaited()
+            rt.execute.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("off", ["uia", "l0", "vision", "guide", "assistance"])
+def test_local_control_shortcut_is_not_a_default_or_guide_source(transport, off):
+    async def scenario():
+        plan = Script([DONE])
+        async with desktop(transport, plan, vision_only=off == "vision",
+                           policy="guide" if off == "guide" else "balanced") as (engine, rt):
+            controls, _ = prepare(engine, rt, REQUESTS[2], native=off != "uia")
+            engine.settings.local_fast_commands = off != "l0"
+            engine.settings.grounding_anchor = off != "assistance"
+            await asyncio.wait_for(engine.run_task(REQUESTS[2][0]), 5)
+            assert len(plan.requests) == 1 and engine.session.planner != "l0"
+            rt.execute.assert_not_awaited()
+            controls.activate.assert_not_awaited()
+
+    asyncio.run(scenario())

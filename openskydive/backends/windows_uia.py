@@ -62,7 +62,7 @@ class _Client:
             condition = api.CreateAndCondition(condition, api.CreatePropertyCondition(prop, False))
         self.condition = condition
         self.cache = api.CreateCacheRequest()
-        for prop in ("RuntimeId", "Name", "ControlType", "BoundingRectangle", "IsEnabled",
+        for prop in ("RuntimeId", "Name", "ControlType", "BoundingRectangle", "IsEnabled", "FrameworkId",
                      "IsOffscreen", "IsPassword", "IsInvokePatternAvailable",
                      "IsTogglePatternAvailable", "IsSelectionItemPatternAvailable",
                      "ToggleToggleState", "SelectionItemIsSelected"):
@@ -90,7 +90,10 @@ class _Client:
             state = int(node.GetCachedPropertyValue(self.u.UIA_ToggleToggleStatePropertyId))
         elif pattern == "SelectionItem":
             state = int(node.GetCachedPropertyValue(self.u.UIA_SelectionItemIsSelectedPropertyId))
-        return Control(rid, role, name, box, bool(node.CachedIsEnabled), pattern, state)
+        # A classic ListBox provider may apply Select seconds after our
+        # deadline. Keep its selection pattern for readback only (D148).
+        pointer_only = role == "ListItem" and (node.CachedFrameworkId or "").casefold() in {"", "win32"}
+        return Control(rid, role, name, box, bool(node.CachedIsEnabled), pattern, state, pointer_only)
 
     def read(self, window: WindowId, size: tuple[int, int]) -> ControlSnapshot:
         root = self.api.ElementFromHandle(window[0])
@@ -445,7 +448,7 @@ class WindowsControls:
             def permitted():
                 return valid() and allowed() and self.current(snapshot, target)
             if (snapshot.taskbar or snapshot.status != "ready" or target not in snapshot.items or not target.enabled
-                    or not target.pattern or not permitted()):
+                    or not target.pattern or target.pointer_only or not permitted()):
                 return None
             node = client.resolve(target, snapshot.size, window=snapshot.window)
             return client.activate(node, target, permitted) if node else None
