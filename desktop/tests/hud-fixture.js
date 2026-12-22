@@ -21,7 +21,8 @@
     getConfig: async () => ({
       daemonHttp: location.origin, daemonWs, runMode: "demo", platform: "web", alwaysOnTop: true, shareHud: false,
     }),
-    onFocusInput: noop, onToggleInput: noop, onTogglePauseResume: noop, onToggleRecording: noop,
+    onFocusInput: noop, onToggleInput: noop, onTogglePauseResume: noop,
+    onToggleRecording: callback => { rig.toggleRecording = callback; return noop(); },
     onToggleVoice: callback => { rig.toggle = callback; return noop(); },
     onEmergencyStop: callback => { rig.stop = callback; return noop(); },
     onPinChanged: noop, setOrbLayout: noop, releaseFocus: noop, pushOverlay: noop,

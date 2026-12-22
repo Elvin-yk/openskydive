@@ -230,8 +230,8 @@ export class DaemonClient {
     });
   }
 
-  setRecording(enabled: boolean): void {
-    this.send({ type: "recording", enabled });
+  setRecording(enabled: boolean): boolean {
+    return this.send({ type: "recording", enabled });
   }
 
   clearAnnotations(): void {
@@ -561,6 +561,8 @@ export class DaemonClient {
       };
       if (typeof data.session_id === "string") patch.session_id = data.session_id;
       if (typeof data.revision === "number") patch.revision = data.revision;
+      if (st === "idle") patch.recording_active = false;
+      else if (typeof data.recording === "boolean") patch.recording_active = data.recording;
       if (typeof data.task === "string") patch.task = data.task;
       this.handlers.onStatusPatch(patch);
       // Guide can finish only milliseconds after an annotation. Preserve its

@@ -809,6 +809,12 @@ export function HudApp() {
         },
         onSettings: (next) => {
           const previous = settingsRef.current;
+          if (previous && previous.record_trajectory !== next.record_trajectory) {
+            const text = next.record_trajectory ? (next.recording_active ? "正在本机录制轨迹" : "下个任务开始录制轨迹")
+              : "已停止轨迹录制";
+            showBriefToast(text, 2500);
+            setLatestNotice({ id: `recording-${Date.now()}`, text, kind: "recording", ts: Date.now() });
+          }
           if (previous && (previous.connection_revision !== next.connection_revision ||
               previous.voice_input !== next.voice_input || previous.gateway_url !== next.gateway_url ||
               previous.gateway_profile !== next.gateway_profile ||
@@ -832,6 +838,7 @@ export function HudApp() {
                   ...prev,
                   gateway_mode: Boolean(next.gateway_url),
                   gateway_url: next.gateway_url || "",
+                  recording_active: next.recording_active,
                 }
               : prev,
           );
@@ -944,9 +951,10 @@ export function HudApp() {
       void withTargetFocus(() => clientRef.current?.resume());
     });
     const offToggleRec = window.skydiveShell?.onToggleRecording(() => {
-      const nextRec = !Boolean(settingsRef.current?.record_trajectory);
-      clientRef.current?.setRecording(nextRec);
-      showBriefToast(nextRec ? "已开启轨迹录制 (IR)" : "已停止轨迹录制", 2000);
+      const saved = settingsRef.current;
+      if (!saved || !clientRef.current?.setRecording(!saved.record_trajectory)) {
+        showBriefToast("未连接客户端服务，录制状态未更改", 3000);
+      }
     });
     const offStop = window.skydiveShell?.onEmergencyStop((d) => {
       stopAll(d?.reason || "hotkey");
@@ -1134,6 +1142,7 @@ export function HudApp() {
                   ? gatewayHostLabel
                   : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : "就绪");
   const statusText = [
+    connected && status?.recording_active && "录制中",
     status?.active && stateLabel,
     shareHud && "共享可见",
     connected && status && surface,
@@ -1442,6 +1451,7 @@ export function HudApp() {
           title="左键点击展开输入 · 按住拖动位置 · 右键菜单"
         >
           <span className="orb-sheen" />
+          {status?.recording_active && <span className="orb-record-dot" aria-label="正在本机录制轨迹" />}
           <span className="orb-core">
             {micOn ? <MicIcon size={22} /> : <OrbLogoIcon />}
           </span>

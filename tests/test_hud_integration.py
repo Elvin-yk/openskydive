@@ -41,6 +41,30 @@ def test_hud_review_edits_only_the_literal_and_writes_it_once(transport, auto):
     asyncio.run(scenario())
 
 
+def test_hud_recording_toggle_confirms_daemon_state_before_showing_success(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENSKYDIVE_HOME", str(tmp_path))
+
+    async def scenario():
+        async with hud() as test:
+            await test.page.evaluate("rig.toggleRecording()")
+            await test.page.get_by_text("下个任务开始录制轨迹").wait_for()
+            assert not test.engine.recording_active and test.engine.settings.record_trajectory
+            assert not (tmp_path / "recordings").exists()
+            task = asyncio.create_task(test.engine.run_task("in the team name field type rain", source="voice"))
+            await test.review.wait_for()
+            await test.page.locator(".orb-record-dot").wait_for()
+            assert test.engine.recording_active
+            await test.page.evaluate("rig.toggleRecording()")
+            await test.page.locator(".orb-record-dot").wait_for(state="detached")
+            assert not test.engine.recording_active and not test.engine.settings.record_trajectory
+            await test.decline.click()
+            await asyncio.wait_for(task, 3)
+            assert not list((tmp_path / "recordings").glob("*/trajectory.jsonl"))
+            assert not test.desktop.notes_text
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 def test_failed_clip_with_actionable_body_cannot_submit_or_fill_a_draft(transport):
     async def scenario():

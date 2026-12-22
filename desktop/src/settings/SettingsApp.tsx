@@ -97,7 +97,8 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
               onChange={e => update({ protectedWindows: e.target.value })} />
           </label>}
           <Toggle label="在本机录制操作轨迹和截图" checked={d.record} change={record => update({ record })} />
-          {d.record && <p>录制可能包含敏感信息，请在任务结束后检查保存内容。</p>}
+          <p>开启后从下个任务开始录制。关闭并保存会停止当前录制，已保存的内容仍保留在本机。</p>
+          {d.record && <p>轨迹包含任务文字、截图和操作，可能含敏感信息，请勿直接分享。</p>}
         </div>
       </details>
     </section>

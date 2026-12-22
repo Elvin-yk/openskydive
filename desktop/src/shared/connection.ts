@@ -270,7 +270,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
     focus_guard: d.focus,
     focus_guard_windows: d.protectedWindows.trim(),
     auto_overlay: d.overlay,
-    record_trajectory: d.record,
+    ...(d.record !== Boolean(saved.record_trajectory) && { record_trajectory: d.record }),
     vision_only: d.visionOnly,
   };
   if (saved.holo_supported && !codex) {

@@ -93,6 +93,7 @@ export interface DaemonStatus {
   gateway_url: string;
   route: string | null;
   recording: boolean;
+  recording_active?: boolean;
   auto_overlay: boolean;
   input_tokens: number;
   output_tokens: number;
@@ -169,6 +170,7 @@ export interface ClientSettings {
   policy: "strict" | "balanced" | "permissive" | "guide";
   auto_overlay: boolean;
   record_trajectory: boolean;
+  recording_active?: boolean;
   takeover_guard: boolean;
   temporal_context: boolean;
   stream_actions: boolean;

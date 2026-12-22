@@ -894,6 +894,17 @@ test("native audio starts before pre-roll, ends on media time and never exports 
 });
 
 
+test("an old settings form never re-enables recording when saving unrelated edits", () => {
+  for (const record of [false, true]) {
+    const saved = { ...gateway, record_trajectory: record, voice_input: "off", max_steps: 12 };
+    const draft = connectionDraft(saved);
+    assert.ok(!("record_trajectory" in settingsPatch({ ...draft, tts: true }, saved)));
+    assert.equal(settingsPatch({ ...draft, record: !record }, saved).record_trajectory, !record);
+  }
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {});
+  assert.equal(client.setRecording(true), false);
+});
+
 test("model list checks reflect the current protocol and never claim an inference", () => {
   const catalog = {
     models: ["first", "second", "third", "unknown"], latency_ms: 4,
