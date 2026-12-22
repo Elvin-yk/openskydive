@@ -1,0 +1,192 @@
+import shutil
+import subprocess
+import sys
+import wave
+
+import pytest
+from PIL import Image, ImageDraw
+
+from training.dataflow import build, jobs, worker
+from training.dataflow.__main__ import entry, import_video, pin, run_pipeline
+
+
+def fixture(root):
+    for i in range(3):
+        image = Image.new("RGB", (1280, 720), "black")
+        ImageDraw.Draw(image).rectangle((30, 40, 120 + 50 * i, 150), fill="white")
+        image.save(root / f"{i}.png")
+    frozen = root / "heldout.jsonl"
+    build.write_rows(frozen, [dict(id="eval", task="hold out", image=str(root / "0.png"))])
+    items = []
+    for i in (1, 2):
+        spec = dict(id=f"item{i}", episode=f"task{i}", source="fixture_public_source", platform="test",
+                    task=f"test task {i}", domain="multistep_gui", size=[1280, 720], space="pixel",
+                    actions=[dict(type="click", x=x, y=40) for x in range(1 if i == 1 else 3)])
+        items.append(dict(spec=spec, files={"image": entry(root / f"{i}.png")}))
+    return dict(version=1, items=items, targets="multistep_gui=1", frozen=[entry(frozen)],
+                pools={"local": dict(device="cpu", slots=2)})
+
+
+def run(root, cfg):
+    m, out = root / "plan-source.json", root / "work"
+    jobs.save(m, cfg)
+    jobs.prepare(m, out)
+    jobs.local(out)
+    return m, out
+
+
+def test_preview_and_resume(tmp_path):
+    cfg = fixture(tmp_path)
+    wav_file = tmp_path / "spoken.wav"
+    with wave.open(str(wav_file), "wb") as f:
+        f.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+        f.writeframes(b"\x00" * 3200)
+    cfg["items"][0]["files"]["audio"] = entry(wav_file)
+    m, out = run(tmp_path, cfg)
+    assert jobs.local(out)["resumed"] == 2
+    dest = tmp_path / "preview"
+    assert build.build(m, out, dest)["mixed"] == 2
+    assert next(build.lines(out / "review.jsonl"))["result"]["audio"]["rate"] == 16000
+    assert all((dest / r["image"]).exists() and r["confidence"] is None
+               for r in build.lines(dest / "train.jsonl"))
+    with pytest.raises(ValueError, match="preview"):
+        build.release(dest, dest / "spec.json")
+    assert not (dest / "release.json").exists()
+    assert build.build(m, out, tmp_path / "stage", tmp_path / "no-reviews")["mixed"] == 0
+
+
+def test_conflict_and_eval_exclude_whole_episode(tmp_path):
+    cfg = fixture(tmp_path)
+    cfg["items"][0]["spec"]["task"] = "hold out"
+    cfg["items"][1]["spec"]["episode"] = "task1"
+    m, out = run(tmp_path, cfg)
+    assert build.build(m, out, tmp_path / "preview")["mixed"] == 0
+    assert "task_text" in jobs.read(tmp_path / "preview/intake.json")["excluded"]["task1"]
+
+
+def test_input_conflict(tmp_path):
+    cfg = fixture(tmp_path)
+    cfg["items"][1]["spec"]["task"] = "test task 1"
+    cfg["items"][1]["files"] = cfg["items"][0]["files"]
+    m, out = run(tmp_path, cfg)
+    assert build.build(m, out, tmp_path / "preview")["excluded"] == 2
+
+
+@pytest.mark.parametrize("backend", ["colab", "kaggle", "instabox"])
+def test_staged_backend_offline(tmp_path, backend):
+    cfg = fixture(tmp_path)
+    item = cfg["items"][1]
+    item["allow"] = [backend]
+    cfg["pools"][backend] = dict(device="cpu", slots=1)
+    with pytest.raises((KeyError, ValueError)):
+        run(tmp_path, cfg)
+    item["remote_review"] = {backend: dict(approved=True, reviewer="test",
+        evidence=cfg["frozen"][0], binding=worker.sha(worker.packed([backend, item["spec"], item["files"]])))}
+    m, out = run(tmp_path, cfg)
+    with pytest.raises(FileNotFoundError):
+        build.collect(m, out)
+    script = out / "jobs" / backend / "batch.py"
+    delivery = tmp_path / "remote"
+    subprocess.run([sys.executable, str(script), backend, str(delivery)], check=True)
+    assert jobs.receive(out, backend, delivery)["outstanding"] == 0
+    assert jobs.receive(out, backend, delivery)["complete"] == 1
+    assert len(build.collect(m, out)[1]) == 2
+    a, b = list((out / "results").glob("*.zip"))
+    a.write_bytes(b.read_bytes())
+    with pytest.raises(ValueError, match="stale"):
+        build.collect(m, out)
+
+
+def test_bad_source_and_log(tmp_path):
+    cfg = fixture(tmp_path)
+    (tmp_path / "1.png").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed"):
+        run(tmp_path, cfg)
+    event = dict(timestamp=1.1, action_type="CLICK", action_params=dict(x=1, y=2, numClicks=50))
+    with pytest.raises(ValueError, match="numClicks"):
+        worker.videocua({"action_log": [event]})
+    event["action_params"]["numClicks"] = 2
+    assert worker.videocua({"action_log": [event]})[0]["action"]["type"] == "double_click"
+
+
+def test_existing_video_operator_and_pin(tmp_path):
+    cfg = fixture(tmp_path)
+    cfg["items"] = []
+    cfg["frozen"] = []
+    jobs.save(tmp_path / "base.json", cfg)
+    shutil.copyfile(tmp_path / "heldout.jsonl", tmp_path / "eval.jsonl")
+    build.write_rows(tmp_path / "train.jsonl", [dict(
+        id="task-s1", task_id="task", instruction="Open notebook", screen_size=[1280, 720],
+        image="1.png", coord_space="norm1000", target_kind="single",
+        target=dict(action=dict(type="click", x=500, y=200)))])
+    m = tmp_path / "import.json"
+    import_video(tmp_path, tmp_path / "base.json", m, "multistep_gui", "source", "single")
+    run_pipeline(m, tmp_path / "run", tmp_path / "preview")
+    assert next(build.lines(tmp_path / "preview/train.jsonl"))["target"]["action"]["x"] == 500
+    cfg = jobs.read(m)
+    cfg["frozen"] = ["eval.jsonl"]
+    cfg["items"][0]["files"]["image"] = "1.png"
+    jobs.save(tmp_path / "local.json", cfg)
+    pin(tmp_path / "local.json", tmp_path / "pinned.json")
+    assert jobs.read(tmp_path / "pinned.json") == jobs.read(m)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs FFmpeg")
+def test_time_aligned_video_and_causality(tmp_path):
+    cfg = fixture(tmp_path)
+    video = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x180:rate=10:duration=2", "-c:v", "mpeg4", str(video)], check=True)
+    log = tmp_path / "events.json"
+    jobs.save(log, dict(events=[dict(t=0.6, action=dict(type="click", x=40, y=50))]))
+    item = cfg["items"][0]
+    item["files"] = {"video": entry(video), "events": entry(log)}
+    spec = item["spec"]
+    spec.pop("actions")
+    spec.update(format="timeline", size=[320, 180], min_fps=10, offset_s=0.1,
+                before_s=0.3, after_s=1.5)
+    m, out = run(tmp_path, cfg)
+    r = build.collect(m, out)[0][0]["result"]
+    assert r["timing"]["frame_s"] == [0.3, 1.5] and r["changed_fraction"] > 0
+    with pytest.raises(ValueError, match="ordering"):
+        worker.process(dict(spec=dict(spec, before_s=0.9)), dict(video=video, events=log), "cpu")
+
+
+def test_reviewed_build_and_gate(tmp_path):
+    # Isolated test evidence only. Never write outside pytest's temporary directory.
+    cfg = fixture(tmp_path)
+    m, out = run(tmp_path, cfg)
+    review, _ = build.collect(m, out)
+    for r in review:
+        evidence = entry(tmp_path / "heldout.jsonl")
+        jobs.save(tmp_path / (r["binding"] + ".json"), dict(
+            reviewer="test", binding=r["binding"], steps_verified=True, outcome_verified=True,
+            privacy_verified=True, training_rights_verified=True, license=evidence,
+            private_use=evidence, outcome=evidence, confidence_evidence=evidence,
+            label_source="human_verified", confidence=95))
+    dest = tmp_path / "staging"
+    assert build.build(m, out, dest, tmp_path)["mixed"] == 2
+    mock = tmp_path / "fixture"
+    spec = jobs.read(build.gate.build_mock_release_package(mock, mock=False))
+    shutil.copytree(mock / "evidence", dest / "evidence")
+    frozen = tmp_path / "heldout.jsonl"
+    spec["frozen_evals"] = [dict(id="heldout", path=str(frozen), sha256=worker.digest(frozen), rows=1,
+                                 image_roots=[str(tmp_path)])]
+    reviews = dest / "evidence/reviewed_rows.jsonl"
+    build.write_rows(reviews, [dict(r, decision="approved") for r in build.lines(dest / "review-template.jsonl")])
+    spec["row_review"].update(manifest_sha256=worker.digest(reviews),
+                              train_sha256=worker.digest(dest / "train.jsonl"))
+    path = dest / "spec.json"
+    jobs.save(path, spec)
+    try:
+        assert build.release(dest, path)["verified"]
+    except ValueError:
+        if (dest / "verification.json").exists():
+            print(jobs.read(dest / "verification.json")["blockers"][:6])
+        raise
+    assert build.gate.verify_release_manifest(dest / "release.json")["ok"]
+    assert build.export(dest, tmp_path / "out.zip")["files"] == 4
+    (dest / "train.jsonl").write_bytes(b"")
+    assert not build.gate.verify_release_manifest(dest / "release.json")["ok"]
+    with pytest.raises(ValueError):
+        build.export(dest, tmp_path / "swapped.zip")

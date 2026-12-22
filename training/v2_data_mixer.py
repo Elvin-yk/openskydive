@@ -2285,6 +2285,7 @@ def _chunk_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             str(length): count for length, count in sorted(chunk_len_counts.items())
         },
         "chunk_kind_counts": dict(sorted(chunk_kind_counts.items())),
+        "single_rows": total - chunk_rows,
         "chunk_rows": chunk_rows,
         "chunk_share": (chunk_rows / total) if total else 0.0,
         "three_action_rows": three_action_rows,

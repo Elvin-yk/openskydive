@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "seed": 42,
+  "size": 0,
+  "targets": "grounding=0.25,multistep_gui=0.30,drawing_ink=0.18,vector_annotation=0.12,game_action=0.15",
+  "pools": {
+    "local": {"slots": 2, "device": "cpu"},
+    "local_cuda": {"slots": 1, "device": "cuda"}
+  },
+  "eval_image_roots": ["evaluation"],
+  "frozen": ["evaluation/heldout.jsonl"],
+  "items": [
+    {
+      "spec": {
+        "id": "screen-001",
+        "episode": "screen-001",
+        "source": "local-reviewed-source",
+        "domain": "grounding",
+        "platform": "Desktop",
+        "task": "Select the layer named Study",
+        "size": [1920, 1080],
+        "space": "pixel",
+        "actions": [{"type": "click", "x": 1772, "y": 287}]
+      },
+      "files": {"image": "observations/before.png", "outcome": "observations/selected.png"},
+      "allow": ["local"]
+    },
+    {
+      "spec": {
+        "id": "clip-001",
+        "episode": "clip-001",
+        "source": "local-reviewed-source",
+        "domain": "multistep_gui",
+        "platform": "Krita",
+        "task": "Rename the selected layer to Study",
+        "size": [1920, 1080],
+        "space": "pixel",
+        "format": "timeline",
+        "offset_s": 0,
+        "before_s": 1.1,
+        "after_s": 8.4,
+        "min_fps": 24
+      },
+      "files": {"video": "recordings/clip.mp4", "events": "recordings/clip.json", "audio": "recordings/request.wav"},
+      "allow": ["local_cuda", "local"]
+    }
+  ]
+}
