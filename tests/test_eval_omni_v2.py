@@ -1609,3 +1609,83 @@ def test_mock_tiny_bundle_end_to_end_with_mtp_and_calibrator(tmp_path: Path, cap
         assert routing["n"] == 2
         assert routing["routed_l1"] + routing["routed_l2"] == 2
     assert report["row_errors"] == []
+
+
+# ---------------------------------------------------------------------------
+# TLive loader flag forwarding / report metadata
+
+
+def test_eval_cli_forwards_tlive_trust_remote_code_and_image_max_pixels(
+    tmp_path: Path, monkeypatch
+):
+    from training import eval_omni_v2 as evaluator
+    from training import train_omni_v2 as trainer_mod
+
+    parser = evaluator.build_arg_parser()
+    default_args = parser.parse_args(["--model", str(tmp_path / "tlive_model")])
+    assert default_args.trust_remote_code is False
+    assert default_args.image_max_pixels == 0
+    args = parser.parse_args(
+        [
+            "--model",
+            str(tmp_path / "tlive_model"),
+            "--trust-remote-code",
+            "--image-max-pixels",
+            "2048",
+            "--dtype",
+            "fp16",
+        ]
+    )
+    assert args.trust_remote_code is True
+    assert args.image_max_pixels == 2048
+
+    captured: dict = {}
+
+    def fake_load(model_name, **kwargs):
+        captured["model"] = model_name
+        captured.update(kwargs)
+        return FakeBundle(
+            lambda record: _generate_result([_click_norm(100, 100)]),
+            output_format="compact",
+        )
+
+    monkeypatch.setattr(trainer_mod, "load_v2_bundle", fake_load)
+    output_format = evaluator.resolve_output_format(args)
+    bundle = evaluator._load_bundle_for_args(args, output_format)
+    assert bundle is not None
+    assert captured["model"] == str(tmp_path / "tlive_model")
+    assert captured["trust_remote_code"] is True
+    assert captured["image_max_pixels"] == 2048
+    assert captured["output_format"] == "compact"
+    assert captured["dtype"] == "fp16"
+
+
+def test_eval_report_records_model_family(tmp_path: Path, capsys):
+    cal_file = _write_jsonl(
+        tmp_path / "cal.jsonl",
+        [
+            {"raw_confidence": 90, "n_actions": 1, "success": True},
+            {"raw_confidence": 40, "n_actions": 1, "success": False},
+        ],
+    )
+    report_path = tmp_path / "report.json"
+    bundle = FakeBundle(
+        lambda record: _generate_result([_click_norm(100, 100)]),
+        output_format="compact",
+    )
+    bundle.model_family = "tlive_omni"
+    code = main(
+        [
+            "--model",
+            "fake",
+            "--calibration-jsonl",
+            str(cal_file),
+            "--output",
+            str(report_path),
+        ],
+        bundle=bundle,
+    )
+    assert code == 0
+    capsys.readouterr()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["model_family"] == "tlive_omni"

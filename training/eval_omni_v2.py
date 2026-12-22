@@ -2102,7 +2102,6 @@ def run_mtp_acceptance(
                             "labels",
                             "position_ids",
                         }
-                        and torch.is_tensor(value)
                     }
                     context = extract_base_mtp_context(
                         base_model,
@@ -2283,6 +2282,8 @@ def _load_bundle_for_args(args: argparse.Namespace, output_format: str) -> Any:
         "vision_lora": bool(getattr(args, "vision_lora", False)),
         "device": device,
         "seed": int(getattr(args, "seed", 42)),
+        "trust_remote_code": bool(getattr(args, "trust_remote_code", False)),
+        "image_max_pixels": int(getattr(args, "image_max_pixels", 0)),
     }
     model_name = str(args.model)
     looks_mock = model_name == "mock-tiny" or "mock" in Path(model_name).name.lower()
@@ -2949,6 +2950,7 @@ def run_evaluation(
 
     report: dict[str, Any] = {
         "model": getattr(args, "model", None),
+        "model_family": getattr(bundle, "model_family", None),
         "checkpoint": getattr(args, "checkpoint", None),
         "output_format": bundle_format,
         "seed": getattr(args, "seed", None),
@@ -3039,6 +3041,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dtype", default="bf16")
     parser.add_argument("--load-in-4bit", action="store_true")
     parser.add_argument("--vision-lora", action="store_true")
+    parser.add_argument(
+        "--trust-remote-code",
+        action="store_true",
+        help="Allow trusted custom model code (required for TLive-Omni)",
+    )
+    parser.add_argument(
+        "--image-max-pixels",
+        type=int,
+        default=0,
+        help="Optional image pixel budget passed to the processor (0 = model default)",
+    )
     parser.add_argument("--mock-hidden-size", type=int, default=32)
     parser.add_argument("--mock-num-layers", type=int, default=2)
     parser.add_argument(
@@ -3106,7 +3119,11 @@ def main(argv: Sequence[str] | None = None, *, bundle: Any | None = None) -> int
     output_path = resolve_output_path(args)
     resolved_format = resolve_output_format(args)
     if bundle is None:
-        bundle = _load_bundle_for_args(args, resolved_format)
+        try:
+            bundle = _load_bundle_for_args(args, resolved_format)
+        except (RuntimeError, FileNotFoundError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr, flush=True)
+            return 2
     else:
         if not hasattr(bundle, "output_format"):
             try:

@@ -1229,11 +1229,13 @@ def test_mixture_targets_temperature_and_determinism(tmp_path):
         domain_counts[row["domain"]] += 1
         ids.append(row["id"])
         assert mixer.validate_roundtrips(row) is True
-    assert domain_counts == {"grounding": 10, "game_action": 5, "multistep_gui": 5}
+    # game_action is capped at 2x its 2 unique rows (capacity 4); the excess
+    # quota is redistributed to grounding (11 rows total).
+    assert domain_counts == {"grounding": 11, "game_action": 4, "multistep_gui": 5}
     assert len(ids) == len(set(ids)) == 20
     copies = [row for row in rows1 if (row.get("meta") or {}).get("upsampled")]
     assert {row["domain"] for row in copies} == {"game_action", "multistep_gui"}
-    assert len(copies) == 3 + 2
+    assert len(copies) == 2 + 2
     original_ids = {row["id"] for row in rows1 if not (row.get("meta") or {}).get("upsampled")}
     for row in copies:
         assert row["id"].endswith(f":r{row['meta']['repeat_index']}")
@@ -1253,15 +1255,25 @@ def test_mixture_targets_temperature_and_determinism(tmp_path):
     assert stats["grounding"]["target_weight"] == pytest.approx(0.5)
     assert stats["game_action"]["target_weight"] == pytest.approx(0.25)
     assert stats["multistep_gui"]["target_weight"] == pytest.approx(0.25)
-    assert stats["grounding"]["effective_target_share"] == pytest.approx(0.5)
-    assert stats["game_action"]["effective_target_share"] == pytest.approx(0.25)
+    assert stats["grounding"]["effective_target_share"] == pytest.approx(0.55)
+    assert stats["game_action"]["effective_target_share"] == pytest.approx(0.20)
     assert stats["multistep_gui"]["effective_target_share"] == pytest.approx(0.25)
-    assert stats["grounding"]["sampled_count"] == 10
-    assert stats["game_action"]["sampled_count"] == 5
+    assert stats["grounding"]["sampled_count"] == 11
+    assert stats["game_action"]["sampled_count"] == 4
     assert stats["multistep_gui"]["sampled_count"] == 5
-    assert stats["game_action"]["upsampled_count"] == 3
+    assert stats["game_action"]["upsampled_count"] == 2
     assert stats["multistep_gui"]["upsampled_count"] == 2
-    assert stats["grounding"]["downsampled_count"] == 20
+    assert stats["grounding"]["downsampled_count"] == 19
+    assert stats["game_action"]["unique_sampled_count"] == 2
+    assert stats["game_action"]["reuse_rate"] == pytest.approx(2.0)
+    assert stats["game_action"]["repeated_row_share"] == pytest.approx(0.5)
+    assert stats["game_action"]["allocation_capped"] is True
+    assert report["domain_reuse"]["game_action"]["unique_available"] == 2
+    assert report["domain_reuse"]["game_action"]["sampled_count"] == 4
+    assert report["mixture"]["max_upsample_factor"] == pytest.approx(2.0)
+    caps = report["mixture"]["allocation_caps"]
+    assert caps["capped_domains"]["game_action"] == {"requested": 5, "capacity": 4}
+    assert caps["redistributed_rows"] >= 1
     assert report["rlcd_stats"]["total_negatives"] > 0
 
     # Determinism: identical seed reproduces identical train output.
@@ -1296,7 +1308,8 @@ def test_mixture_targets_temperature_and_determinism(tmp_path):
     counts3 = {"grounding": 0, "game_action": 0, "multistep_gui": 0}
     for row in rows3:
         counts3[row["domain"]] += 1
-    assert counts3 == {"grounding": 20, "game_action": 10, "multistep_gui": 0}
+    # game_action is capped at 4 rows; its 6-row excess goes to grounding.
+    assert counts3 == {"grounding": 26, "game_action": 4, "multistep_gui": 0}
     report3 = json.loads((out3 / "mix_report.json").read_text(encoding="utf-8"))
     eff = report3["domain_stats"]
     assert eff["grounding"]["effective_weight"] == pytest.approx(2.0 / 3.0, abs=1e-4)
@@ -1496,105 +1509,418 @@ def _single_row_file(tmp_path: Path, name: str, *, rid: str, task: str, image: s
     return file_path, image_path
 
 
-def test_leak_gate_blocks_image_id_and_base_task_overlap(tmp_path):
+def test_strict_eval_filter_removes_all_dimensions_before_mix(tmp_path):
     frozen_dir = tmp_path / "frozen"
     frozen_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1) Shared image bytes (different paths) -> fail.
+    def assert_filtered_reason(train_file: Path, eval_manifest: Path, out: Path, reason: str) -> dict:
+        assert _run(
+            tmp_path,
+            "--legacy-dataset",
+            train_file,
+            "--frozen-eval",
+            eval_manifest,
+            "--out",
+            out,
+        ) == 0
+        assert _read_jsonl(out / "train.jsonl") == []
+        isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
+        assert isolation["ok"] is True
+        assert isolation["ignore_task_text"] is False
+        assert isolation["blocking_overlap_total"] == 0
+        for entry in isolation["eval_sets"]:
+            assert entry["ok"] is True
+            assert all(value == 0 for value in entry["overlap_counts"].values())
+        report = json.loads((out / "mix_report.json").read_text(encoding="utf-8"))
+        assert report["eval_filter"]["strict"] is True
+        assert report["eval_filter"]["removed"] == 1
+        assert report["eval_filter"]["by_dimension"][reason] >= 1
+        assert report["valid_counts"]["train_before_eval_filter"] == 1
+        assert report["valid_counts"]["train_after_eval_filter"] == 0
+        assert report["valid_counts"]["train_filtered_eval_overlap"] == 1
+        source_entry = next(iter(report["eval_filter"]["by_source"].values()))
+        assert source_entry["before"] == 1
+        assert source_entry["after"] == 0
+        assert source_entry["removed"] == 1
+        assert source_entry["by_dimension"][reason] >= 1
+        return report
+
+    # 1) Shared image SHA-256 (different paths) -> filtered.
     train_file, _ = _single_row_file(tmp_path / "case_image", "t", rid="train-img", task="Train image task", image="t.png", color=(10, 20, 30))
     eval_img = _make_image(frozen_dir / "same_bytes.png", size=(101, 51), color=(10, 20, 30))
     eval_manifest = _write_jsonl(
         frozen_dir / "eval_image.jsonl",
         [{"id": "eval-img", "task_id": "eval-task-img", "task": "Eval image task", "image": str(eval_img)}],
     )
-    out = tmp_path / "out_image"
-    assert _run(tmp_path, "--legacy-dataset", train_file, "--frozen-eval", eval_manifest, "--out", out) == 2
-    isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
-    assert isolation["ok"] is False
-    assert isolation["blocking_overlap_total"] >= 1
-    entry = isolation["eval_sets"][0]
-    assert entry["ok"] is False
-    assert entry["overlap_counts"]["image"] >= 1
-    assert entry["path"] == str(eval_manifest)
-    assert entry["rows"] == 1
-    assert (out / "train.jsonl").exists()
-    assert (out / "mix_report.json").exists()
+    assert_filtered_reason(train_file, eval_manifest, tmp_path / "out_image", "image")
 
-    # 2) Shared raw id -> fail (train id is prefixed canonically, raw source_id still audited).
+    # 2) Shared prev_image SHA-256 only -> filtered.
+    prev_dir = tmp_path / "case_prev"
+    _make_image(prev_dir / "cur.png", size=(101, 51), color=(51, 61, 71))
+    _make_image(prev_dir / "prev.png", size=(101, 51), color=(52, 62, 72))
+    prev_row = _legacy_pixel_record(
+        rid="prev-train",
+        image="cur.png",
+        task="Train prev task",
+        action={"type": "click", "x": 10, "y": 5, "label": "ok"},
+        prev_image="prev.png",
+    )
+    prev_file = _write_jsonl(prev_dir / "rows.jsonl", [prev_row])
+    eval_main = _make_image(frozen_dir / "eval_main.png", size=(101, 51), color=(53, 63, 73))
+    eval_prev = _make_image(frozen_dir / "eval_prev.png", size=(101, 51), color=(52, 62, 72))
+    eval_manifest = _write_jsonl(
+        frozen_dir / "eval_prev.jsonl",
+        [{
+            "id": "eval-prev",
+            "task_id": "eval-prev-task",
+            "task": "Eval prev task",
+            "image": str(eval_main),
+            "prev_image": str(eval_prev),
+        }],
+    )
+    assert_filtered_reason(prev_file, eval_manifest, tmp_path / "out_prev", "prev_image")
+
+    # 3) Shared raw original id -> filtered.
     train_file, _ = _single_row_file(tmp_path / "case_id", "t", rid="shared-id", task="Train id task", image="t.png", color=(21, 31, 41), task_id="own-task")
     eval_img = _make_image(frozen_dir / "other_id.png", size=(101, 51), color=(22, 32, 42))
     eval_manifest = _write_jsonl(
         frozen_dir / "eval_id.jsonl",
         [{"id": "shared-id", "task": "Eval id task", "image": str(eval_img)}],
     )
-    out = tmp_path / "out_id"
-    assert _run(tmp_path, "--legacy-dataset", train_file, "--frozen-eval", eval_manifest, "--out", out) == 2
-    isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
-    assert isolation["ok"] is False
-    counts = isolation["eval_sets"][0]["overlap_counts"]
-    assert counts["id"] >= 1 or counts["base_task_id"] >= 1
+    assert_filtered_reason(train_file, eval_manifest, tmp_path / "out_id", "original_id")
 
-    # 3) Shared base_task_id only -> fail.
+    # 4) Shared base_task_id only -> filtered.
     train_file, _ = _single_row_file(tmp_path / "case_base", "t", rid="task-x-s1", task="Train base task", image="t.png", color=(31, 41, 51), task_id="task-x")
     eval_img = _make_image(frozen_dir / "other_base.png", size=(101, 51), color=(32, 42, 52))
     eval_manifest = _write_jsonl(
         frozen_dir / "eval_base.jsonl",
         [{"id": "task-x-s2", "task": "Eval base task", "image": str(eval_img)}],
     )
-    out = tmp_path / "out_base"
-    assert _run(tmp_path, "--legacy-dataset", train_file, "--frozen-eval", eval_manifest, "--out", out) == 2
-    isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
-    assert isolation["ok"] is False
-    counts = isolation["eval_sets"][0]["overlap_counts"]
-    assert counts["base_task_id"] >= 1
+    assert_filtered_reason(train_file, eval_manifest, tmp_path / "out_base", "base_task_id")
 
-    # 4) Task-text overlap alone is reported but not blocking.
+    # 5) Normalized task text only -> filtered (strict rule 1.4).
     train_file, _ = _single_row_file(tmp_path / "case_text", "t", rid="tt-train", task="Same instruction template", image="t.png", color=(41, 51, 61))
     eval_img = _make_image(frozen_dir / "other_text.png", size=(101, 51), color=(42, 52, 62))
     eval_manifest = _write_jsonl(
         frozen_dir / "eval_text.jsonl",
         [{"id": "tt-eval", "task_id": "tt-eval-task", "task": "Same instruction template", "image": str(eval_img)}],
     )
-    out = tmp_path / "out_text"
-    assert _run(tmp_path, "--legacy-dataset", train_file, "--frozen-eval", eval_manifest, "--out", out) == 0
-    isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
-    assert isolation["ok"] is True
-    assert isolation["blocking_overlap_total"] == 0
-    entry = isolation["eval_sets"][0]
-    assert entry["ok"] is True
-    assert entry["overlap_counts"]["task_text"] >= 1
-    assert entry["task_text_overlap_count"] >= 1
+    report = assert_filtered_reason(train_file, eval_manifest, tmp_path / "out_text", "task_text")
+    assert report["eval_filter"]["samples"][0]["reasons"] == ["task_text"]
 
-    # 5) Missing eval image fails closed.
+    # 6) Missing eval image fails closed.
+    fresh_file, _ = _single_row_file(tmp_path / "case_missing", "t", rid="fresh-train", task="Fresh train task", image="t.png", color=(61, 71, 81))
     eval_manifest = _write_jsonl(
         frozen_dir / "eval_missing.jsonl",
         [{"id": "missing-eval", "task": "Eval missing image task", "image": "does_not_exist.png"}],
     )
     out = tmp_path / "out_missing"
-    assert _run(tmp_path, "--legacy-dataset", train_file, "--frozen-eval", eval_manifest, "--out", out) == 2
+    assert _run(tmp_path, "--legacy-dataset", fresh_file, "--frozen-eval", eval_manifest, "--out", out) == 2
     isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
     assert isolation["ok"] is False
     entry = isolation["eval_sets"][0]
     assert entry["ok"] is False
     assert entry["eval_missing_image_count"] >= 1
 
-    # 6) No eval manifest at all fails closed.
+    # 7) Malformed frozen eval manifest fails closed (read error).
+    malformed = frozen_dir / "malformed.jsonl"
+    malformed.write_text("{not valid json\n", encoding="utf-8")
+    out = tmp_path / "out_malformed"
+    assert _run(tmp_path, "--legacy-dataset", fresh_file, "--frozen-eval", malformed, "--out", out) == 2
+    isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
+    assert isolation["ok"] is False
+    assert isolation["error"] and "malformed.jsonl" in isolation["error"]
+
+    # 8) No eval manifest at all fails closed.
     out = tmp_path / "out_no_eval"
-    assert _run(tmp_path, "--legacy-dataset", train_file, "--out", out) == 2
+    assert _run(tmp_path, "--legacy-dataset", fresh_file, "--out", out) == 2
     isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
     assert isolation["ok"] is False
     assert isolation["eval_sets"] == []
     assert isolation["error"]
 
-    # 7) Explicit empty frozen eval manifest is configured and passes.
+    # 9) Explicit empty frozen eval manifest is configured and passes.
     empty_manifest = _empty_frozen(tmp_path, "empty_manifest.json")
     out = tmp_path / "out_empty_eval"
-    assert _run(tmp_path, "--legacy-dataset", train_file, "--frozen-eval", empty_manifest, "--out", out) == 0
+    assert _run(tmp_path, "--legacy-dataset", fresh_file, "--frozen-eval", empty_manifest, "--out", out) == 0
     isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
     assert isolation["ok"] is True
     assert len(isolation["eval_sets"]) == 1
     assert isolation["eval_sets"][0]["rows"] == 0
     assert isolation["eval_sets"][0]["ok"] is True
+    assert len(_read_jsonl(out / "train.jsonl")) == 1
+
+
+def test_build_isolation_report_strict_fails_on_residual_overlap_and_missing(tmp_path):
+    train_img = _make_image(tmp_path / "t.png", size=(101, 51), color=(1, 2, 3))
+    eval_img = _make_image(tmp_path / "e.png", size=(101, 51), color=(4, 5, 6))
+    train_row = {
+        "id": "t1",
+        "source_id": "t1",
+        "task": "Shared instruction template",
+        "instruction": "Shared instruction template",
+        "image": str(train_img),
+    }
+    eval_row = {"id": "e1", "task": "Shared instruction template", "image": str(eval_img)}
+    eval_set = mixer.EvalSet(
+        path_text="memory-eval",
+        kind="unit",
+        raw_rows=[eval_row],
+        roots=[],
+        source_file=tmp_path / "eval.jsonl",
+    )
+    report = mixer.build_isolation_report([train_row], [eval_set])
+    assert report["ok"] is False
+    assert report["ignore_task_text"] is False
+    assert report["eval_sets"][0]["overlap_counts"]["task_text"] == 1
+    assert report["blocking_overlap_total"] >= 1
+
+    bad_set = mixer.EvalSet(
+        path_text="bad-eval",
+        kind="unit",
+        raw_rows=[],
+        roots=[],
+        source_file=tmp_path / "bad.jsonl",
+        load_error="boom",
+    )
+    report_bad = mixer.build_isolation_report([train_row], [bad_set])
+    assert report_bad["ok"] is False
+    assert report_bad["error"] and "boom" in report_bad["error"]
+
+    missing_row = {
+        "id": "t2",
+        "source_id": "t2",
+        "task": "Unique unrelated task",
+        "image": str(tmp_path / "missing.png"),
+    }
+    good_set = mixer.EvalSet(
+        path_text="good-eval",
+        kind="unit",
+        raw_rows=[{"id": "e2", "task": "Other task", "image": str(eval_img)}],
+        roots=[],
+        source_file=tmp_path / "good.jsonl",
+    )
+    report_missing = mixer.build_isolation_report([missing_row], [good_set])
+    assert report_missing["ok"] is False
+    assert report_missing["blocking_missing_total"] >= 1
+
+
+def test_filtered_rows_do_not_reach_dedup_sampling_or_rlcd(tmp_path):
+    dataset = tmp_path / "filter_order"
+    _make_image(dataset / "shared.png", size=(101, 51), color=(20, 30, 40))
+    rows = [
+        _norm_legacy_row(
+            rid="leak-task-s1",
+            image="shared.png",
+            task="Shared dedup task",
+            action={"type": "click", "x": 10, "y": 10, "label": "leaked"},
+            target={
+                "thought": "",
+                "message": "",
+                "action": {"type": "click", "x": 10, "y": 10, "label": "leaked"},
+                "confidence": 99.0,
+            },
+        ),
+        _norm_legacy_row(
+            rid="clean-row",
+            image="shared.png",
+            task="Shared dedup task",
+            action={"type": "click", "x": 20, "y": 20, "label": "clean"},
+            target={
+                "thought": "",
+                "message": "",
+                "action": {"type": "click", "x": 20, "y": 20, "label": "clean"},
+                "confidence": 50.0,
+            },
+        ),
+    ]
+    source = _write_jsonl(dataset / "rows.jsonl", rows)
+    eval_img = _make_image(tmp_path / "eval" / "unrelated.png", size=(101, 51), color=(21, 31, 41))
+    frozen = _write_jsonl(
+        tmp_path / "eval" / "eval.jsonl",
+        [{"id": "leak-task-s2", "task": "Eval unrelated task", "image": str(eval_img)}],
+    )
+    out = tmp_path / "out"
+    assert _run(
+        tmp_path,
+        "--legacy-dataset",
+        source,
+        "--frozen-eval",
+        frozen,
+        "--mixture-size",
+        1,
+        "--rlcd-negatives",
+        1,
+        "--seed",
+        7,
+        "--out",
+        out,
+    ) == 0
+    train_rows = _read_jsonl(out / "train.jsonl")
+    assert [row["source_id"] for row in train_rows] == ["clean-row"]
+    assert train_rows[0]["target"]["action"]["label"] == "clean"
+    report = json.loads((out / "mix_report.json").read_text(encoding="utf-8"))
+    assert report["valid_counts"]["train_before_eval_filter"] == 2
+    assert report["valid_counts"]["train_after_eval_filter"] == 1
+    assert report["valid_counts"]["train_filtered_eval_overlap"] == 1
+    assert report["eval_filter"]["by_dimension"]["base_task_id"] == 1
+    # Filtering happens before dedup: the leaked higher-confidence conflict
+    # never reaches deduplication.
+    assert report["dedup"]["raw"] == 1
+    assert report["dedup"]["kept"] == 1
+    assert report["dedup"]["duplicates_dropped"] == 0
+    assert report["dedup"]["conflicts_resolved"] == 0
+    pairs = _read_jsonl(out / "rlcd_pairs.jsonl")
+    assert len(pairs) == 1
+    assert "clean-row" in pairs[0]["positive_id"]
+    assert "leak-task" not in pairs[0]["positive_id"]
+    isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
+    assert isolation["ok"] is True
+    assert isolation["blocking_overlap_total"] == 0
+
+
+def test_filtered_middle_step_breaks_chunk_chain(tmp_path):
+    dataset = tmp_path / "gap"
+    rows: list[dict] = []
+    for index in range(5):
+        _make_image(dataset / f"a_{index}.png", size=(101, 51), color=(10 + index * 10, 20, 30))
+        rows.append(
+            _norm_legacy_row(
+                rid=f"gap-a-s{index + 1}",
+                image=f"a_{index}.png",
+                task="Gap task A",
+                task_id="gap-a",
+                step=index + 1,
+                action={"type": "click", "x": 100 + index * 20, "y": 200, "label": f"a{index}"},
+            )
+        )
+    for index in range(4):
+        _make_image(dataset / f"b_{index}.png", size=(101, 51), color=(60 + index * 10, 70, 80))
+        rows.append(
+            _norm_legacy_row(
+                rid=f"gap-b-s{index + 1}",
+                image=f"b_{index}.png",
+                task="Gap task B",
+                task_id="gap-b",
+                action={"type": "click", "x": 200 + index * 20, "y": 300, "label": f"b{index}"},
+                meta={"timestamp_s": float(index + 1), "obs_frame_index": (index + 1) * 10},
+            )
+        )
+    source = _write_jsonl(dataset / "rows.jsonl", rows)
+    frozen = _write_jsonl(
+        tmp_path / "frozen" / "eval.jsonl",
+        [
+            {
+                "id": "eval-gap-a",
+                "task": "Eval gap A image",
+                "image": str((dataset / "a_2.png").resolve()),
+            },
+            {
+                "id": "eval-gap-b",
+                "task": "Eval gap B image",
+                "image": str((dataset / "b_1.png").resolve()),
+            },
+        ],
+    )
+    out = tmp_path / "out"
+    assert _run(
+        tmp_path,
+        "--legacy-dataset",
+        source,
+        "--frozen-eval",
+        frozen,
+        "--out",
+        out,
+    ) == 0
+    train_rows = _read_jsonl(out / "train.jsonl")
+    assert {row["source_id"] for row in train_rows} == {
+        "gap-a-s1",
+        "gap-a-s2",
+        "gap-a-s4",
+        "gap-a-s5",
+        "gap-b-s1",
+        "gap-b-s3",
+        "gap-b-s4",
+    }
+    report = json.loads((out / "mix_report.json").read_text(encoding="utf-8"))
+    assert report["eval_filter"]["removed"] == 2
+    assert report["eval_filter"]["by_dimension"]["image"] == 2
+    chunks = [row for row in train_rows if row.get("meta", {}).get("generated_chunk")]
+    a_chunks = [row for row in chunks if row["task_id"] == "gap-a"]
+    b_chunks = [row for row in chunks if row["task_id"] == "gap-b"]
+    assert len(a_chunks) == 2
+    a_labels = sorted(
+        sorted(action["label"] for action in chunk["target"]["actions"])
+        for chunk in a_chunks
+    )
+    assert a_labels == [["a0", "a1"], ["a3", "a4"]]
+    # No chunk bridges step 2 -> step 4 across the filtered step 3.
+    assert all(
+        not ({"a1", "a3"} <= {action["label"] for action in chunk["target"]["actions"]})
+        for chunk in a_chunks
+    )
+    assert len(b_chunks) == 1
+    assert [action["label"] for action in b_chunks[0]["target"]["actions"]] == ["b2", "b3"]
+    for chunk in chunks:
+        assert mixer.validate_roundtrips(chunk) is True
+
+
+def test_upsample_cap_prevents_runaway_reuse(tmp_path):
+    source = _mixture_dataset(tmp_path)
+    frozen = _empty_frozen(tmp_path)
+    common = [
+        "--legacy-dataset",
+        source,
+        "--frozen-eval",
+        frozen,
+        "--mixture-size",
+        20,
+        "--seed",
+        42,
+        "--domain-targets",
+        "grounding=0.5,game_action=0.25,multistep_gui=0.25,drawing_ink=0,vector_annotation=0",
+    ]
+    out_cap = tmp_path / "out_cap"
+    assert _run(tmp_path, *common, "--out", out_cap) == 0
+    report = json.loads((out_cap / "mix_report.json").read_text(encoding="utf-8"))
+    game = report["domain_stats"]["game_action"]
+    assert game["unique_available"] == 2
+    assert game["unique_sampled_count"] == 2
+    assert game["sampled_count"] <= 4
+    assert game["upsampled_count"] <= 2
+    assert game["reuse_rate"] <= 2.0
+    assert report["domain_reuse"]["game_action"]["unique_available"] == 2
+    assert report["domain_reuse"]["game_action"]["reuse_rate"] <= 2.0
+    assert report["mixture"]["max_upsample_factor"] == pytest.approx(2.0)
+    assert report["mixture"]["allocation_caps"]["capped_domains"]["game_action"]["capacity"] == 4
+
+    out_unlimited = tmp_path / "out_unlimited"
+    assert _run(
+        tmp_path,
+        *common,
+        "--max-upsample-factor",
+        0,
+        "--out",
+        out_unlimited,
+    ) == 0
+    report_unlimited = json.loads((out_unlimited / "mix_report.json").read_text(encoding="utf-8"))
+    game_unlimited = report_unlimited["domain_stats"]["game_action"]
+    assert game_unlimited["sampled_count"] == 5
+    assert game_unlimited["reuse_rate"] == pytest.approx(2.5)
+    assert report_unlimited["mixture"]["allocation_caps"]["capped_domains"] == {}
+
+    out_bad = tmp_path / "out_bad"
+    assert (
+        _run(
+            tmp_path,
+            *common,
+            "--max-upsample-factor",
+            0.5,
+            "--out",
+            out_bad,
+        )
+        == 1
+    )
 
 
 def test_video_eval_is_automatically_frozen_eval(tmp_path):
@@ -1630,15 +1956,22 @@ def test_video_eval_is_automatically_frozen_eval(tmp_path):
     _write_jsonl(dataset / "train.jsonl", [train_row])
     _write_jsonl(dataset / "eval.jsonl", [eval_row])
     out = tmp_path / "out"
-    assert _run(tmp_path, "--video-dataset", dataset, "--out", out) == 2
+    assert _run(tmp_path, "--video-dataset", dataset, "--out", out) == 0
+    assert _read_jsonl(out / "train.jsonl") == []
+    eval_out = _read_jsonl(out / "eval.jsonl")
+    assert [row["source_id"] for row in eval_out] == ["ve-1"]
     isolation = json.loads((out / "isolation_report.json").read_text(encoding="utf-8"))
-    assert isolation["ok"] is False
+    assert isolation["ok"] is True
+    assert isolation["ignore_task_text"] is False
     entries = [entry for entry in isolation["eval_sets"] if entry["kind"] == "video_eval"]
     assert len(entries) == 1
     assert entries[0]["rows"] == 1
-    assert entries[0]["ok"] is False
-    assert entries[0]["overlap_counts"]["image"] >= 1
+    assert entries[0]["ok"] is True
+    assert all(value == 0 for value in entries[0]["overlap_counts"].values())
     assert str(entries[0]["path"]).endswith("eval.jsonl")
+    report = json.loads((out / "mix_report.json").read_text(encoding="utf-8"))
+    assert report["eval_filter"]["removed"] == 1
+    assert report["eval_filter"]["by_dimension"]["image"] == 1
 
 
 # ---------------------------------------------------------------------------

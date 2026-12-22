@@ -300,6 +300,49 @@ def test_confidence_head_shapes_roundtrip_and_label_priority(tmp_path):
     assert trainer.confidence_target({"is_positive": False}) == 0.0
 
 
+def test_confidence_loss_excludes_trailing_eos_from_hidden_point():
+    torch = pytest.importorskip("torch")
+    captured: dict = {}
+
+    class RecordingHead(trainer.ResponseConfidenceHead):
+        def forward_logits(self, hidden):
+            captured["hidden"] = hidden.detach().clone()
+            return super().forward_logits(hidden)
+
+    head = RecordingHead(8)
+    hidden = torch.arange(3 * 8, dtype=torch.float32).reshape(1, 3, 8)
+    labels = torch.tensor([[-100, 11, 0]])  # prompt, response token, appended EOS
+    loss = trainer._confidence_loss(
+        head, hidden, labels, 1.0, eos_token_id=0
+    )
+    assert torch.isfinite(loss)
+    # Confidence must be read from the response token, not the trailing EOS.
+    assert torch.allclose(captured["hidden"][0], hidden[0, 1])
+    # Without an EOS hint, compatibility behavior uses the last supervised token.
+    captured.clear()
+    trainer._confidence_loss(head, hidden, labels, 1.0)
+    assert torch.allclose(captured["hidden"][0], hidden[0, 2])
+
+
+def test_forward_with_hidden_rejects_model_that_drops_image_media():
+    torch = pytest.importorskip("torch")
+
+    class TextOnlyModel(torch.nn.Module):
+        def forward(self, input_ids, attention_mask=None):
+            logits = torch.zeros(
+                (1, int(input_ids.shape[1]), 4), dtype=torch.float32
+            )
+            return SimpleNamespace(logits=logits)
+
+    model = TextOnlyModel()
+    inputs = {
+        "input_ids": torch.ones((1, 2), dtype=torch.long),
+        "pixel_values": torch.ones((1, 3), dtype=torch.float32),
+    }
+    with pytest.raises(RuntimeError, match="image media"):
+        trainer._forward_with_hidden(model, model, inputs, want_hidden=False)
+
+
 def test_target_helpers_prompt_and_encode_roundtrip(fixture_data):
     torch = pytest.importorskip("torch")
     rows = fixture_data["rows"]
@@ -966,7 +1009,27 @@ def test_model_family_detection_and_cli_help(capsys):
         )
         == "qwen3_5"
     )
-    assert trainer.detect_model_family({"model_type": "tlive_omni"}) == "qwen3_5"
+    assert trainer.detect_model_family({"model_type": "tlive_omni"}) == "tlive_omni"
+    assert (
+        trainer.detect_model_family(
+            {"architectures": ["TLiveOmniForConditionalGeneration"]}
+        )
+        == "tlive_omni"
+    )
+    # TLive detection wins over a nested/declared qwen3_5 config or auto_map.
+    assert (
+        trainer.detect_model_family(
+            {
+                "model_type": "qwen3_5",
+                "architectures": ["Qwen3_5ForConditionalGeneration"],
+                "auto_map": {
+                    "AutoModelForCausalLM": "modeling_tlive_omni.TLiveOmniForConditionalGeneration"
+                },
+                "text_config": {"model_type": "qwen3_5"},
+            }
+        )
+        == "tlive_omni"
+    )
     assert trainer.detect_model_family({"model_type": "qwen2_5_omni"}) == "qwen2_5_omni"
     assert (
         trainer.detect_model_family({"architectures": ["Qwen2_5OmniThinkerForConditionalGeneration"]})
@@ -990,11 +1053,18 @@ def test_model_family_detection_and_cli_help(capsys):
     else:
         transformers_available = True
     if transformers_available:
-        for family in ("qwen3_5", "qwen2_5_omni", "qwen3_vl"):
+        import transformers as tf
+
+        for family in ("qwen3_5", "qwen2_5_omni", "qwen3_vl", "tlive_omni"):
             cls, proc, name = trainer.resolve_model_classes(family)
             assert cls is not None
             assert proc is not None
             assert isinstance(name, str)
+        tlive_cls, tlive_proc, tlive_name = trainer.resolve_model_classes("tlive_omni")
+        assert tlive_cls is tf.AutoModelForCausalLM
+        assert tlive_proc is tf.AutoProcessor
+        assert tlive_name == "AutoProcessor"
+        assert tlive_cls is not getattr(tf, "Qwen3_5ForConditionalGeneration", object)
 
     torch = pytest.importorskip("torch")
     assert trainer.resolve_dtype("bf16", torch.device("cpu")) == torch.float32
@@ -1020,3 +1090,569 @@ def test_model_family_detection_and_cli_help(capsys):
     assert "--output-format" in result.stdout
     assert "--init-from" in result.stdout
     assert "--mtp-early-weight" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Offline TLive-Omni family routing / real-image encoding / generation / MTP
+
+
+def _write_tlive_model_dir(root: Path) -> Path:
+    model_dir = root / "tlive_model"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    config = {
+        "model_type": "tlive_omni",
+        "architectures": ["TLiveOmniForConditionalGeneration"],
+        "auto_map": {
+            "AutoConfig": "configuration_tlive_omni.TLiveOmniConfig",
+            "AutoModelForCausalLM": "modeling_tlive_omni.TLiveOmniForConditionalGeneration",
+            "AutoProcessor": "processing_tlive_omni.TLiveOmniProcessor",
+        },
+        "hidden_size": 32,
+        "vocab_size": 256,
+        "text_config": {"model_type": "qwen3_5", "hidden_size": 32},
+    }
+    (model_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    return model_dir
+
+
+def _install_fake_tlive_env(
+    monkeypatch,
+    *,
+    wrong_model_class: bool = False,
+    generate_error: str | None = None,
+):
+    """Install offline fake transformers AutoConfig/AutoProcessor/AutoModelForCausalLM."""
+    torch = pytest.importorskip("torch")
+    import transformers
+
+    nn = torch.nn
+    state = {
+        "autoconfig_calls": [],
+        "processor_calls": [],
+        "model_calls": [],
+        "qwen_calls": [],
+    }
+
+    class FakeTLiveModelBase(nn.Module):
+        def __init__(self, vocab_size: int = 256, hidden_size: int = 32) -> None:
+            super().__init__()
+            torch.manual_seed(0)
+            text_config = trainer.MockConfig(
+                model_type="qwen3_5",
+                hidden_size=hidden_size,
+                num_attention_heads=4,
+                num_key_value_heads=2,
+                head_dim=hidden_size // 4,
+                rms_norm_eps=1e-6,
+                layer_types=["full_attention", "linear_attention"],
+                num_hidden_layers=2,
+                vocab_size=vocab_size,
+                max_position_embeddings=4096,
+                intermediate_size=hidden_size * 2,
+                rope_theta=10000.0,
+            )
+            self.model = trainer.MockTextModel(
+                vocab_size,
+                hidden_size,
+                ["full_attention", "linear_attention"],
+            )
+            self.model.config = text_config
+            self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
+            self.visual = nn.Linear(3, hidden_size, bias=False)
+            self.config = trainer.MockConfig(
+                model_type="tlive_omni",
+                architectures=["TLiveOmniForConditionalGeneration"],
+                auto_map={
+                    "AutoConfig": "configuration_tlive_omni.TLiveOmniConfig",
+                    "AutoModelForCausalLM": (
+                        "modeling_tlive_omni.TLiveOmniForConditionalGeneration"
+                    ),
+                    "AutoProcessor": "processing_tlive_omni.TLiveOmniProcessor",
+                },
+                text_config=text_config,
+                hidden_size=hidden_size,
+                vocab_size=vocab_size,
+                num_hidden_layers=2,
+                layer_types=["full_attention", "linear_attention"],
+                rms_norm_eps=1e-6,
+                tie_word_embeddings=False,
+            )
+            self.forward_calls: list[dict] = []
+            self.generate_calls: list[dict] = []
+            self.generate_target_ids: list[int] = []
+            self.generate_error = generate_error
+
+        def get_input_embeddings(self):
+            return self.model.embed_tokens
+
+        def get_output_embeddings(self):
+            return self.lm_head
+
+        def tie_weights(self):
+            return None
+
+        def prepare_inputs_for_generation(self, input_ids, **kwargs):
+            return {"input_ids": input_ids, **kwargs}
+
+        def forward(
+            self,
+            input_ids=None,
+            attention_mask=None,
+            pixel_values=None,
+            image_grid_thw=None,
+            mm_token_type_ids=None,
+            position_ids=None,
+            labels=None,
+            output_hidden_states=False,
+            **kwargs,
+        ):
+            if input_ids is None:
+                raise ValueError("input_ids required")
+            if pixel_values is None or pixel_values.numel() == 0:
+                raise ValueError("TLive fake model received no image pixel_values")
+            if mm_token_type_ids is not None and tuple(mm_token_type_ids.shape) != tuple(input_ids.shape):
+                raise ValueError(
+                    f"mm_token_type_ids shape {tuple(mm_token_type_ids.shape)} "
+                    f"!= input_ids shape {tuple(input_ids.shape)}"
+                )
+            if position_ids is not None and int(position_ids.shape[-1]) != int(input_ids.shape[1]):
+                raise ValueError(
+                    f"position_ids length {tuple(position_ids.shape)} "
+                    f"!= input_ids length {tuple(input_ids.shape)}"
+                )
+            self.forward_calls.append(
+                {
+                    "input_shape": tuple(input_ids.shape),
+                    "pixel_shape": tuple(pixel_values.shape),
+                    "mm_shape": None if mm_token_type_ids is None else tuple(mm_token_type_ids.shape),
+                    "pos_shape": None if position_ids is None else tuple(position_ids.shape),
+                }
+            )
+            hidden = self.model.embed_tokens(input_ids)
+            vis = self.visual(pixel_values.to(device=hidden.device, dtype=hidden.dtype)).mean(dim=0)
+            hidden = hidden + vis.view(1, 1, -1)
+            for layer in self.model.layers:
+                hidden = layer(hidden, attention_mask=attention_mask)
+            hidden = self.model.norm(hidden)
+            logits = self.lm_head(hidden)
+            return trainer.MockCausalLMOutput(
+                logits=logits,
+                hidden_states=(hidden,) if output_hidden_states else None,
+            )
+
+        def generate(self, input_ids=None, attention_mask=None, **kwargs):
+            pixel_values = kwargs.get("pixel_values")
+            if pixel_values is None or pixel_values.numel() == 0:
+                raise ValueError("TLive fake generate received no image pixel_values")
+            if self.generate_error:
+                raise RuntimeError(self.generate_error)
+            self.generate_calls.append(
+                {
+                    "input_shape": tuple(input_ids.shape),
+                    "attention_shape": (
+                        None if attention_mask is None else tuple(attention_mask.shape)
+                    ),
+                    "pixel_shape": tuple(pixel_values.shape),
+                    "kwargs": sorted(kwargs.keys()),
+                }
+            )
+            target = torch.tensor(
+                [self.generate_target_ids], dtype=torch.long, device=input_ids.device
+            )
+            return torch.cat([input_ids, target], dim=1)
+
+    FakeTLiveModel = type(
+        "TLiveOmniForConditionalGeneration",
+        (FakeTLiveModelBase,),
+        {},
+    )
+    WrongModel = type(
+        "Qwen3_5ForConditionalGeneration",
+        (FakeTLiveModelBase,),
+        {},
+    )
+    tokenizer = trainer.MockTokenizer(base_vocab_size=256)
+
+    class FakeTLiveProcessor:
+        def __init__(self) -> None:
+            self.tokenizer = tokenizer
+            self.calls: list[dict] = []
+            self.mode = "encoded"
+            self.include_sequence_ids = True
+
+        def apply_chat_template(self, messages, **kwargs):
+            self.calls.append({"messages": messages, "kwargs": dict(kwargs)})
+            images: list[str] = []
+            texts: list[str] = []
+            for message in messages:
+                content = message.get("content") if isinstance(message, dict) else None
+                if not isinstance(content, list):
+                    continue
+                for item in content:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("type") == "image":
+                        if "path" not in item or "image" in item:
+                            raise RuntimeError(
+                                "TLive processor expects image content under 'path'"
+                            )
+                        path = Path(str(item["path"]))
+                        if not path.is_file():
+                            raise FileNotFoundError(str(path))
+                        images.append(str(path))
+                    elif item.get("type") == "text":
+                        texts.append(str(item.get("text", "")))
+            if not images:
+                raise ValueError("fake TLive processor received no image content")
+            if not texts:
+                raise ValueError("fake TLive processor received no text content")
+            text = "\n".join(texts)
+            if kwargs.get("add_generation_prompt"):
+                text += "\nAssistant:"
+            ids = tokenizer.encode(text, add_special_tokens=False) or [1]
+            input_ids = torch.tensor([ids], dtype=torch.long)
+            out: dict = {
+                "input_ids": input_ids,
+                "attention_mask": torch.ones_like(input_ids),
+            }
+            if self.mode == "encoded":
+                out["pixel_values"] = torch.full(
+                    (len(images), 3), 0.25, dtype=torch.float32
+                )
+                out["image_grid_thw"] = torch.tensor(
+                    [[1, 2, 2]] * len(images), dtype=torch.long
+                )
+                if self.include_sequence_ids:
+                    mm = torch.zeros_like(input_ids)
+                    mm[0, 0] = 1
+                    out["mm_token_type_ids"] = mm
+                    out["position_ids"] = torch.arange(
+                        int(input_ids.shape[1]), dtype=torch.long
+                    ).unsqueeze(0)
+            elif self.mode == "empty":
+                out["pixel_values"] = torch.empty((0, 3), dtype=torch.float32)
+            elif self.mode == "only_grid":
+                out["image_grid_thw"] = torch.tensor(
+                    [[1, 2, 2]] * len(images), dtype=torch.long
+                )
+            # mode == "unencoded": return only input_ids/attention_mask
+            return out
+
+    processor = FakeTLiveProcessor()
+    model = (WrongModel if wrong_model_class else FakeTLiveModel)()
+    state["processor"] = processor
+    state["model"] = model
+    state["tokenizer"] = tokenizer
+
+    class FakeAutoConfig:
+        @classmethod
+        def from_pretrained(cls, model_spec, **kwargs):
+            state["autoconfig_calls"].append((str(model_spec), dict(kwargs)))
+            return SimpleNamespace(
+                model_type="tlive_omni",
+                architectures=["TLiveOmniForConditionalGeneration"],
+                auto_map={
+                    "AutoModelForCausalLM": (
+                        "modeling_tlive_omni.TLiveOmniForConditionalGeneration"
+                    )
+                },
+                hidden_size=32,
+                vocab_size=256,
+                text_config=SimpleNamespace(model_type="qwen3_5", hidden_size=32),
+            )
+
+    class FakeAutoProcessor:
+        @classmethod
+        def from_pretrained(cls, model_spec, **kwargs):
+            state["processor_calls"].append((str(model_spec), dict(kwargs)))
+            return processor
+
+    class FakeAutoModelForCausalLM:
+        @classmethod
+        def from_pretrained(cls, model_spec, **kwargs):
+            state["model_calls"].append((str(model_spec), dict(kwargs)))
+            return model
+
+    class ForbiddenQwen3_5:
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            state["qwen_calls"].append((args, kwargs))
+            raise AssertionError("Qwen3_5ForConditionalGeneration must not load TLive")
+
+    monkeypatch.setattr(transformers, "AutoConfig", FakeAutoConfig)
+    monkeypatch.setattr(transformers, "AutoProcessor", FakeAutoProcessor)
+    monkeypatch.setattr(transformers, "AutoModelForCausalLM", FakeAutoModelForCausalLM)
+    if hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
+        monkeypatch.setattr(
+            transformers, "Qwen3_5ForConditionalGeneration", ForbiddenQwen3_5
+        )
+    return state
+
+
+def _tlive_canonical_record(image_path: Path) -> dict:
+    return {
+        "id": "tlive-rec",
+        "task_id": "tlive-rec",
+        "domain": "grounding",
+        "source_dataset": "fixture",
+        "task": "Click OK",
+        "instruction": "Click OK",
+        "image": str(image_path),
+        "prev_image": None,
+        "history": [],
+        "screen_size": [64, 64],
+        "coord_space": "norm1000",
+        "target_kind": "single",
+        "chunk_len": 1,
+        "chunk_kind": "single",
+        "target": {
+            "thought": "",
+            "message": "",
+            "action": {"type": "click", "x": 100, "y": 200, "label": "OK"},
+            "compact": "click 100 200 OK",
+            "confidence": 80.0,
+            "coord_space": "norm1000",
+        },
+        "compact_v2": "click 100 200 OK",
+        "confidence": 80.0,
+        "reward": 1.0,
+        "is_positive": True,
+    }
+
+
+def test_tlive_loader_requires_trust_remote_code_and_rejects_wrong_class(tmp_path, monkeypatch):
+    model_dir = _write_tlive_model_dir(tmp_path)
+    state = _install_fake_tlive_env(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="trust_remote_code"):
+        trainer._load_real_base_and_processor(
+            str(model_dir),
+            dtype_name="fp32",
+            load_in_4bit=False,
+            trust_remote_code=False,
+        )
+    # No custom-code path may run when trust_remote_code was not allowed.
+    assert state["autoconfig_calls"] == []
+    assert state["processor_calls"] == []
+    assert state["model_calls"] == []
+
+    wrong_state = _install_fake_tlive_env(monkeypatch, wrong_model_class=True)
+    with pytest.raises(RuntimeError, match="unexpected model class"):
+        trainer._load_real_base_and_processor(
+            str(model_dir),
+            dtype_name="fp32",
+            load_in_4bit=False,
+            trust_remote_code=True,
+        )
+    assert wrong_state["qwen_calls"] == []
+    assert wrong_state["model_calls"]
+    assert wrong_state["model_calls"][0][1].get("trust_remote_code") is True
+    assert wrong_state["processor_calls"]
+    assert wrong_state["processor_calls"][0][1].get("trust_remote_code") is True
+
+
+def test_tlive_offline_route_multimodal_labels_generate_and_mtp(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from PIL import Image
+
+    model_dir = _write_tlive_model_dir(tmp_path)
+    image_path = tmp_path / "screen.png"
+    Image.new("RGB", (8, 8), "white").save(image_path)
+    record = _tlive_canonical_record(image_path)
+    state = _install_fake_tlive_env(monkeypatch)
+
+    bundle = trainer.load_v2_bundle(
+        str(model_dir),
+        output_format="compact",
+        dtype="fp32",
+        device="cpu",
+        trust_remote_code=True,
+    )
+    assert bundle.model_family == "tlive_omni"
+    assert isinstance(bundle.model, torch.nn.Module)
+    assert state["qwen_calls"] == []
+    # TLive routes directly through its own AutoProcessor + AutoModelForCausalLM
+    # (following the reference successful inference path).
+    assert state["processor_calls"]
+    assert state["processor_calls"][0][1].get("trust_remote_code") is True
+    assert state["model_calls"]
+    model_call_kwargs = state["model_calls"][0][1]
+    assert model_call_kwargs.get("trust_remote_code") is True
+    assert model_call_kwargs.get("local_files_only") is True
+    assert isinstance(model_call_kwargs.get("dtype"), torch.dtype)
+
+    encoder = bundle.encode_record(
+        record,
+        add_generation_prompt=True,
+        include_target=False,
+    )
+    assert encoder["pixel_values"].shape[0] == 1
+    assert encoder["image_grid_thw"].shape == (1, 3)
+    processor_call = state["processor"].calls[-1]
+    assert processor_call["kwargs"].get("tokenize") is True
+    assert processor_call["kwargs"].get("enable_thinking") is False
+    assert processor_call["kwargs"].get("use_audio_in_video") is False
+    assert processor_call["kwargs"].get("videos_kwargs") == {}
+    content = processor_call["messages"][0]["content"]
+    image_items = [item for item in content if item.get("type") == "image"]
+    assert len(image_items) == 1
+    assert "path" in image_items[0] and "image" not in image_items[0]
+    assert Path(image_items[0]["path"]).resolve() == image_path.resolve()
+
+    full_enc = bundle.encode_record(
+        record,
+        add_generation_prompt=True,
+        include_target=True,
+    )
+    prompt_len = int(encoder["input_ids"].shape[1])
+    assert int(full_enc["input_ids"].shape[1]) > prompt_len
+    labels = full_enc["labels"]
+    assert torch.all(labels[:, :prompt_len] == -100)
+    assert bool((labels[:, prompt_len:] != -100).all())
+    target_len = int(full_enc["input_ids"].shape[1]) - prompt_len
+    assert int(full_enc["mm_token_type_ids"].shape[1]) == prompt_len + target_len
+    assert int(full_enc["position_ids"].shape[1]) == prompt_len + target_len
+    assert int(full_enc["position_ids"][0, prompt_len]) == int(
+        full_enc["position_ids"][0, prompt_len - 1]
+    ) + 1
+    supervised_ids = labels[0][labels[0] != -100].tolist()
+    assert bundle.tokenizer.decode(supervised_ids, skip_special_tokens=True) == "click 100 200 OK"
+
+    # Greedy generate: media is passed to generate, confidence comes from the
+    # final generated-token hidden state (post lm_head pre-hook), not token 0.
+    target_ids = bundle.tokenizer.encode("click 100 200 OK", add_special_tokens=False)
+    state["model"].generate_target_ids = list(target_ids) + [
+        int(bundle.tokenizer.eos_token_id)
+    ]
+    bundle.confidence_head = trainer.ResponseConfidenceHead(32)
+    bundle.model.eval()
+    generated = bundle.generate(record, max_new_tokens=32)
+    assert generated["parse_ok"], generated["parse_error"]
+    assert generated["actions"] == [
+        {"type": "click", "x": 100, "y": 200, "label": "OK"}
+    ]
+    assert generated["confidence"] is not None
+    assert 0.0 <= float(generated["confidence"]) <= 100.0
+    assert generated["raw_confidence"] == generated["confidence"]
+    generate_call = state["model"].generate_calls[-1]
+    assert generate_call["pixel_shape"][0] >= 1
+    assert generate_call["attention_shape"] == generate_call["input_shape"]
+    assert {"pixel_values", "image_grid_thw", "mm_token_type_ids", "position_ids"} <= set(
+        generate_call["kwargs"]
+    )
+    assert {"max_new_tokens", "do_sample", "use_cache"} <= set(
+        generate_call["kwargs"]
+    )
+    forward_call = state["model"].forward_calls[-1]
+    expected_full_len = prompt_len + len(target_ids)
+    assert forward_call["input_shape"][1] == expected_full_len
+    assert forward_call["mm_shape"][1] == expected_full_len
+    assert forward_call["pos_shape"][1] == expected_full_len
+
+    # MTP chain: decoder discovery, stage-1 freeze/copy, base hidden extraction
+    # with multimodal tensors, and chunked MTP loss all run on the TLive model.
+    from training.mtp_stages import (
+        MTPStack,
+        run_mtp_stage,
+        staged_mtp_schedule,
+    )
+
+    stack = MTPStack.from_base(bundle.base_model, num_layers=1)
+    stage_record = run_mtp_stage(stack, staged_mtp_schedule(3)[0])
+    assert stage_record["trainable_params"] > 0
+    mtp_enc = bundle.encode_record(
+        record,
+        add_generation_prompt=True,
+        include_target=True,
+    )
+    mtp_labels = mtp_enc.pop("labels")
+    mtp_ids = mtp_enc.pop("input_ids")
+    mtp_extra = {
+        key: value
+        for key, value in mtp_enc.items()
+        if key not in {"attention_mask", "labels", "input_ids"}
+    }
+    context = trainer.extract_base_mtp_context(
+        bundle.base_model,
+        input_ids=mtp_ids,
+        attention_mask=mtp_enc.get("attention_mask"),
+        detach=True,
+        **mtp_extra,
+    )
+    result = trainer.mtp_chunk_loss(
+        stack,
+        context.hidden_states,
+        mtp_ids,
+        labels=mtp_labels,
+        embed_tokens=context.embed_tokens or stack.embed_tokens,
+        lm_head=context.lm_head or stack.lm_head,
+        position_ids=context.position_ids,
+        attention_mask=context.attention_mask,
+        position_embeddings=context.position_embeddings,
+        rotary_emb=context.rotary_emb,
+        rope_position_ids=context.rope_position_ids,
+    )
+    assert torch.isfinite(result.loss)
+    assert result.valid_counts[0] > 0
+
+
+def test_tlive_real_encode_fails_closed_on_missing_or_unencoded_image(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    from PIL import Image
+
+    model_dir = _write_tlive_model_dir(tmp_path)
+    image_path = tmp_path / "screen.png"
+    Image.new("RGB", (8, 8), "white").save(image_path)
+    record = _tlive_canonical_record(image_path)
+    state = _install_fake_tlive_env(monkeypatch)
+    bundle = trainer.load_v2_bundle(
+        str(model_dir),
+        output_format="compact",
+        dtype="fp32",
+        device="cpu",
+        trust_remote_code=True,
+    )
+
+    missing_file_record = dict(record)
+    missing_file_record["image"] = str(tmp_path / "does_not_exist.png")
+    calls_before = len(state["processor"].calls)
+    with pytest.raises(FileNotFoundError, match="image"):
+        bundle.encode_record(missing_file_record, add_generation_prompt=True)
+    assert len(state["processor"].calls) == calls_before
+
+    missing_field_record = dict(record)
+    missing_field_record.pop("image")
+    with pytest.raises(ValueError, match="image"):
+        bundle.encode_record(missing_field_record, add_generation_prompt=True)
+
+    for mode in ("unencoded", "empty", "only_grid"):
+        state["processor"].mode = mode
+        with pytest.raises(RuntimeError, match="image"):
+            bundle.encode_record(record, add_generation_prompt=True)
+    assert len(state["processor"].calls) == 3
+
+
+def test_tlive_generate_failure_does_not_fall_back_to_text(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    from PIL import Image
+
+    model_dir = _write_tlive_model_dir(tmp_path)
+    image_path = tmp_path / "screen.png"
+    Image.new("RGB", (8, 8), "white").save(image_path)
+    record = _tlive_canonical_record(image_path)
+    state = _install_fake_tlive_env(monkeypatch, generate_error="boom")
+    bundle = trainer.load_v2_bundle(
+        str(model_dir),
+        output_format="compact",
+        dtype="fp32",
+        device="cpu",
+        trust_remote_code=True,
+    )
+    with pytest.raises(RuntimeError, match="model.generate failed"):
+        bundle.generate(record, max_new_tokens=4)
+    assert state["model"].generate_calls == []
+
+    # A real model without generate() must fail explicitly as well.
+    bundle.model.generate = None
+    with pytest.raises(RuntimeError, match="no generate"):
+        bundle.generate(record, max_new_tokens=4)

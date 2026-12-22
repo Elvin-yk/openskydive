@@ -48,16 +48,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+_TORCH_IMPORT_ERROR: str | None = None
 try:  # Torch is required for model/training helpers but keep --help usable.
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
-except Exception as _TORCH_IMPORT_ERROR:  # pragma: no cover - depends on environment
+except Exception as exc:  # pragma: no cover - depends on environment
+    _TORCH_IMPORT_ERROR = str(exc)
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
     F = None  # type: ignore[assignment]
-else:
-    _TORCH_IMPORT_ERROR = None
 
 from openskydive.action_codec import coordinate_tokens  # noqa: E402
 from openskydive.action_codec_v2 import (  # noqa: E402
@@ -208,26 +208,57 @@ def _mapping_get(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
+def _auto_map_text(auto_map: Any) -> str:
+    if isinstance(auto_map, Mapping):
+        parts: list[str] = []
+        for value in auto_map.values():
+            if isinstance(value, (list, tuple)):
+                parts.extend(str(item) for item in value)
+            elif value is not None:
+                parts.append(str(value))
+        return " ".join(parts)
+    if isinstance(auto_map, (list, tuple)):
+        return " ".join(str(item) for item in auto_map)
+    return str(auto_map or "")
+
+
+def _architecture_text(architectures: Any) -> str:
+    if isinstance(architectures, (list, tuple)):
+        return " ".join(str(item) for item in architectures)
+    return str(architectures or "")
+
+
 def detect_model_family(config: Any) -> str:
-    """Detect a supported multimodal model family from a config/object/model_type."""
+    """Detect a supported multimodal model family from a config/object/model_type.
+
+    TLive-Omni is an independent family with its own ``TLiveOmniForConditionalGeneration``
+    class loaded through ``AutoModelForCausalLM`` and its own ``AutoProcessor``.
+    It must be detected before Qwen3.5 even when its config embeds a Qwen3.5
+    text config or uses a qwen3_5-like nested config.
+    """
     if config is None:
         return "unknown"
     if isinstance(config, str):
         model_type = config.lower()
         architectures: list[str] = []
+        auto_map = None
         raw = None
     else:
         model_type = str(_mapping_get(config, "model_type", "") or "").lower()
         archs = _mapping_get(config, "architectures", None) or []
         architectures = [str(a) for a in archs]
+        auto_map = _mapping_get(config, "auto_map", None)
         raw = config
-    joined = f"{model_type} {' '.join(architectures)}".lower()
+    joined = (
+        f"{model_type} {_architecture_text(architectures)} {_auto_map_text(auto_map)}"
+    ).lower()
     if (
-        "qwen3_5" in joined
-        or "qwen35" in joined
-        or "tlive" in joined
+        "tlive" in joined
         or "live_omni" in joined
+        or "liveomni" in joined
     ):
+        return "tlive_omni"
+    if "qwen3_5" in joined or "qwen35" in joined:
         return "qwen3_5"
     if "qwen3_vl" in joined or "qwen3vl" in joined:
         return "qwen3_vl"
@@ -263,6 +294,18 @@ def resolve_model_classes(family: str) -> tuple[Any, Any, str]:
         tf, "AutoModelForCausalLM", None
     )
     auto_processor = getattr(tf, "AutoProcessor", None)
+    if family == "tlive_omni":
+        # The official TLive-Omni config maps AutoModelForCausalLM to
+        # TLiveOmniForConditionalGeneration and ships its own AutoProcessor.
+        # Never route a TLive checkpoint to the Qwen3.5 class.
+        cls = getattr(tf, "AutoModelForCausalLM", None)
+        proc = getattr(tf, "AutoProcessor", None)
+        if cls is None or proc is None:
+            raise RuntimeError(
+                "TLive-Omni requires transformers.AutoModelForCausalLM and "
+                "transformers.AutoProcessor; refusing to substitute a different family class"
+            )
+        return cls, proc, "AutoProcessor"
     if family == "qwen3_5":
         cls = getattr(tf, "Qwen3_5ForConditionalGeneration", None) or auto_model
         return cls, auto_processor, "AutoProcessor"
@@ -1260,10 +1303,13 @@ def build_prompt_messages(
     *,
     output_format: str = "action_tokens",
     include_confidence_text: bool = False,
+    image_field: str = "image",
 ) -> list[dict[str, Any]]:
+    if image_field not in {"image", "path"}:
+        raise ValueError(f"unsupported image content field {image_field!r}")
     content: list[dict[str, Any]] = []
     for path in _record_image_paths(record, image_root):
-        content.append({"type": "image", "image": path})
+        content.append({"type": "image", image_field: path})
     content.append(
         {
             "type": "text",
@@ -1334,7 +1380,7 @@ def _set_config_vocab(config: Any, vocab_size: int, seen: set[int] | None = None
     if isinstance(config, dict):
         if "vocab_size" in config:
             config["vocab_size"] = int(vocab_size)
-        for key in ("text_config", "thinker_config", "language_config"):
+        for key in ("text_config", "thinker_config", "language_config", "llm_config"):
             _set_config_vocab(config.get(key), vocab_size, seen)
         return
     if hasattr(config, "vocab_size"):
@@ -1342,7 +1388,7 @@ def _set_config_vocab(config: Any, vocab_size: int, seen: set[int] | None = None
             setattr(config, "vocab_size", int(vocab_size))
         except Exception:
             pass
-    for key in ("text_config", "thinker_config", "language_config"):
+    for key in ("text_config", "thinker_config", "language_config", "llm_config"):
         _set_config_vocab(getattr(config, key, None), vocab_size, seen)
 
 
@@ -1522,6 +1568,10 @@ def ids_to_action_tokens(ids: Sequence[int], tokenizer: Any) -> list[str]:
 
 def _eos_token_id(tokenizer: Any) -> int | None:
     eos = getattr(tokenizer, "eos_token_id", None)
+    if isinstance(eos, (list, tuple)):
+        if not eos:
+            return None
+        eos = eos[0]
     if isinstance(eos, int) and not isinstance(eos, bool):
         return int(eos)
     return None
@@ -1653,6 +1703,192 @@ def parse_generated_text(
 
 
 # ---------------------------------------------------------------------------
+# Real-model image validation and multimodal tensor helpers
+
+
+_TEXT_ENCODE_KEYS = {"input_ids", "attention_mask", "labels", "token_type_ids"}
+_IMAGE_MEDIA_METADATA_TOKENS = (
+    "grid",
+    "size",
+    "mask",
+    "ratio",
+    "token_type",
+    "position",
+)
+
+
+def _is_image_payload_key(key: Any) -> bool:
+    """Return True for processor outputs that carry actual visual tensor payload."""
+    low = str(key).lower()
+    if low in _TEXT_ENCODE_KEYS:
+        return False
+    if any(token in low for token in _IMAGE_MEDIA_METADATA_TOKENS):
+        return False
+    if (
+        "pixel" in low
+        or "patch" in low
+        or "img" in low
+        or "visual" in low
+        or "vision" in low
+        or low in {
+            "images",
+            "image",
+            "image_embeds",
+            "image_embeddings",
+            "image_features",
+        }
+    ):
+        return True
+    return low.startswith("image_") or low.startswith("visual_") or low.startswith("vision_")
+
+
+def _is_sequence_aligned_media_key(key: Any) -> bool:
+    low = str(key).lower()
+    if low in {"attention_mask"}:
+        return False
+    if low in {"mm_token_type_ids", "position_ids"}:
+        return True
+    return (
+        ("token_type" in low and ("id" in low or "mask" in low))
+        or low in {"modality_mask", "token_mask", "image_token_mask", "input_token_mask"}
+    )
+
+
+def _media_value_nonempty(value: Any) -> bool:
+    if value is None:
+        return False
+    if torch is not None and torch.is_tensor(value):
+        return bool(value.numel() > 0)
+    if isinstance(value, (list, tuple)):
+        if len(value) == 0:
+            return False
+        return all(_media_value_nonempty(item) for item in value) or any(
+            _media_value_nonempty(item) for item in value
+        )
+    if isinstance(value, Mapping):
+        return bool(value) and any(_media_value_nonempty(item) for item in value.values())
+    return True
+
+
+def _move_media_value(value: Any, device: Any, dtype: Any) -> Any:
+    if torch is None:
+        return value
+    if torch.is_tensor(value):
+        if value.is_floating_point():
+            return value.to(device=device, dtype=dtype)
+        return value.to(device=device)
+    if isinstance(value, tuple):
+        return tuple(_move_media_value(item, device, dtype) for item in value)
+    if isinstance(value, list):
+        return [_move_media_value(item, device, dtype) for item in value]
+    if isinstance(value, Mapping):
+        return {key: _move_media_value(item, device, dtype) for key, item in value.items()}
+    return value
+
+
+def _validate_real_media_encoded(enc: Mapping[str, Any], image_paths: Sequence[str]) -> list[str]:
+    """Fail closed when a real processor returns no actual encoded image tensor."""
+    if not image_paths:
+        raise ValueError("real-model encoding requires at least one image path")
+    payload_keys: list[str] = []
+    for key, value in enc.items():
+        if not _is_image_payload_key(key):
+            continue
+        if _media_value_nonempty(value):
+            payload_keys.append(str(key))
+    if not payload_keys:
+        raise RuntimeError(
+            "processor did not encode image inputs: no non-empty image/pixel/visual "
+            f"tensor payload found (output keys={sorted(str(k) for k in enc.keys())}); "
+            "refusing silent text-only fallback"
+        )
+    return payload_keys
+
+
+def _extend_sequence_aligned_media(
+    media: Mapping[str, Any],
+    prompt_len: int,
+    extra_len: int,
+) -> dict[str, Any]:
+    """Extend sequence-aligned auxiliary tensors (e.g. mm_token_type_ids) with text tokens."""
+    out = dict(media)
+    if extra_len <= 0 or torch is None:
+        return out
+    for key, value in media.items():
+        if not _is_sequence_aligned_media_key(key) or not torch.is_tensor(value):
+            continue
+        low = str(key).lower()
+        if low == "position_ids":
+            if value.ndim < 2 or int(value.shape[-1]) != int(prompt_len):
+                continue
+            inc = torch.arange(
+                1,
+                int(extra_len) + 1,
+                dtype=value.dtype,
+                device=value.device,
+            )
+            inc = inc.reshape(*([1] * (value.ndim - 1)), int(extra_len))
+            extension = value[..., -1:] + inc
+            out[key] = torch.cat([value, extension], dim=-1)
+            continue
+        if value.ndim != 2 or int(value.shape[0]) != 1 or int(value.shape[1]) != int(prompt_len):
+            continue
+        fill: Any = False if value.dtype == torch.bool else 0
+        extension = torch.full(
+            (1, int(extra_len)),
+            fill,
+            dtype=value.dtype,
+            device=value.device,
+        )
+        out[key] = torch.cat([value, extension], dim=1)
+    return out
+
+
+def _slice_sequence_aligned_media(
+    media: Mapping[str, Any], prompt_len: int
+) -> dict[str, Any]:
+    """Restore sequence-aligned auxiliary tensors to the prompt prefix length."""
+    out = dict(media)
+    if torch is None:
+        return out
+    for key, value in media.items():
+        if not _is_sequence_aligned_media_key(key) or not torch.is_tensor(value):
+            continue
+        if value.ndim >= 2 and int(value.shape[-1]) >= int(prompt_len):
+            if str(key).lower() == "position_ids" or (
+                int(value.shape[0]) == 1 and int(value.shape[1]) >= int(prompt_len)
+            ):
+                out[key] = value[..., : int(prompt_len)]
+    return out
+
+
+def _validated_real_image_paths(
+    record: Mapping[str, Any],
+    image_root: str | Path | None = None,
+) -> list[str]:
+    """Validate that a real-model prompt has an existing current image (and prev if given)."""
+    image = record.get("image")
+    if not isinstance(image, (str, os.PathLike)) or not str(image).strip():
+        raise ValueError(
+            f"record {record.get('id')!r} has no image field; refusing text-only real-model encode"
+        )
+    paths = _record_image_paths(record, image_root)
+    if not paths:
+        raise ValueError(
+            f"record {record.get('id')!r} resolved no image paths; refusing text-only real-model encode"
+        )
+    validated: list[str] = []
+    for path in paths:
+        candidate = Path(path)
+        if not candidate.is_file():
+            raise FileNotFoundError(
+                f"record {record.get('id')!r}: image file not found: {candidate}"
+            )
+        validated.append(str(candidate))
+    return validated
+
+
+# ---------------------------------------------------------------------------
 # ModelBundle
 
 
@@ -1699,6 +1935,7 @@ class ModelBundle:
         checkpoint_dir: str | Path | None = None,
         adapter_dir: str | Path | None = None,
         seed: int = 42,
+        model_family: str | None = None,
     ) -> None:
         if output_format not in {"compact", "action_tokens"}:
             raise ValueError(f"unsupported output_format {output_format!r}")
@@ -1724,6 +1961,16 @@ class ModelBundle:
         self.checkpoint_dir = Path(checkpoint_dir) if checkpoint_dir is not None else None
         self.adapter_dir = Path(adapter_dir) if adapter_dir is not None else None
         self.seed = int(seed)
+        detected_family = str(model_family or "").strip().lower()
+        if not detected_family:
+            detected_family = detect_model_family(config)
+        if (not detected_family or detected_family == "unknown") and model is not None:
+            class_name = type(model).__name__.lower()
+            if "tlive" in class_name:
+                detected_family = "tlive_omni"
+        if is_mock and (not detected_family or detected_family == "unknown"):
+            detected_family = "mock_tiny"
+        self.model_family = detected_family or "unknown"
 
     @property
     def base_model(self) -> Any:
@@ -1804,20 +2051,42 @@ class ModelBundle:
         target_format: str,
     ) -> dict[str, Any]:
         _require_torch()
+        family = self.model_family or detect_model_family(self.config)
+        image_paths = _validated_real_image_paths(record, image_root)
+        image_field = "path" if family == "tlive_omni" else "image"
         messages = build_prompt_messages(
             record,
             image_root,
             output_format=self.output_format,
             include_confidence_text=self.include_confidence_text,
+            image_field=image_field,
         )
-        enc = self.processor.apply_chat_template(
-            messages,
-            tokenize=True,
-            add_generation_prompt=add_generation_prompt,
-            return_dict=True,
-            return_tensors="pt",
-        )
-        enc = dict(enc)
+        template_kwargs: dict[str, Any] = {
+            "tokenize": True,
+            "add_generation_prompt": add_generation_prompt,
+            "return_dict": True,
+            "return_tensors": "pt",
+        }
+        if family == "tlive_omni":
+            # Matches the reference TLive-Omni processor path (image path key
+            # plus these TLive processor kwargs).
+            template_kwargs.update(
+                {
+                    "enable_thinking": False,
+                    "use_audio_in_video": False,
+                    "videos_kwargs": {},
+                }
+            )
+        try:
+            enc_raw = self.processor.apply_chat_template(messages, **template_kwargs)
+        except Exception as exc:
+            raise RuntimeError(
+                f"processor.apply_chat_template failed for family {family}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        if enc_raw is None:
+            raise RuntimeError("processor chat template returned None")
+        enc = dict(enc_raw)
         enc.pop("token_type_ids", None)
         prompt_ids = enc.get("input_ids")
         if prompt_ids is None:
@@ -1838,12 +2107,10 @@ class ModelBundle:
             prompt_mask = prompt_mask.to(dtype=torch.long)
         media: dict[str, Any] = {}
         for key, value in enc.items():
-            if key in {"input_ids", "attention_mask", "labels"}:
+            if key in {"input_ids", "attention_mask", "labels"} or value is None:
                 continue
-            if torch.is_tensor(value):
-                media[key] = self._device_tensor(value)
-            elif isinstance(value, (list, tuple)):
-                media[key] = value
+            media[key] = _move_media_value(value, self.device, self.dtype)
+        _validate_real_media_encoded(media, image_paths)
         ids = prompt_ids
         mask = prompt_mask
         labels: Any = None
@@ -1861,13 +2128,14 @@ class ModelBundle:
             mask = torch.cat([prompt_mask, torch.ones_like(target_tensor)], dim=1)
             labels = torch.full((1, int(ids.shape[1])), -100, dtype=torch.long)
             labels[:, plen:] = target_tensor
+            media = _extend_sequence_aligned_media(media, plen, len(target_ids))
         out: dict[str, Any] = {
             "input_ids": ids.to(device=self.device),
             "attention_mask": mask.to(device=self.device),
+            **media,
         }
         if labels is not None:
             out["labels"] = labels.to(device=self.device)
-        out.update(media)
         return out
 
     def encode_record(
@@ -1969,42 +2237,58 @@ class ModelBundle:
     ) -> list[int]:
         _require_torch()
         eos = _eos_token_id(self.tokenizer)
-        if not self.is_mock:
-            generate = getattr(self.model, "generate", None)
-            if callable(generate):
-                try:
-                    gen_inputs = {
-                        "input_ids": input_ids,
-                        "attention_mask": attention_mask,
-                        **media,
-                    }
-                    kwargs: dict[str, Any] = {
-                        "max_new_tokens": int(max_new_tokens),
-                        "do_sample": False,
-                    }
-                    if eos is not None:
-                        kwargs["pad_token_id"] = eos
-                    output = generate(**gen_inputs, **kwargs)
-                    if torch.is_tensor(output):
-                        seq = output
-                    elif hasattr(output, "sequences"):
-                        seq = output.sequences
-                    elif isinstance(output, (list, tuple)):
-                        seq = output[0]
-                    else:
-                        seq = None
-                    if seq is not None and torch.is_tensor(seq):
-                        plen = int(input_ids.shape[1])
-                        generated: list[int] = []
-                        for raw in seq[0, plen:].tolist():
-                            tid = int(raw)
-                            if eos is not None and tid == eos:
-                                break
-                            generated.append(tid)
-                        return generated
-                except Exception:
-                    pass
-        return self._manual_generate(input_ids, attention_mask, media, max_new_tokens)
+        if self.is_mock:
+            return self._manual_generate(input_ids, attention_mask, media, max_new_tokens)
+        generate = getattr(self.model, "generate", None)
+        if not callable(generate):
+            raise RuntimeError(
+                f"real model family {self.model_family!r} has no generate(); "
+                "refusing silent text/manual fallback"
+            )
+        gen_inputs = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            **media,
+        }
+        kwargs: dict[str, Any] = {
+            "max_new_tokens": int(max_new_tokens),
+            "do_sample": False,
+            "use_cache": True,
+        }
+        pad_id = getattr(self.tokenizer, "pad_token_id", None)
+        if isinstance(pad_id, int) and not isinstance(pad_id, bool):
+            kwargs["pad_token_id"] = pad_id
+        if eos is not None:
+            kwargs["eos_token_id"] = eos
+        try:
+            output = generate(**gen_inputs, **kwargs)
+        except Exception as exc:
+            raise RuntimeError(
+                f"model.generate failed for family {self.model_family!r}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        if torch.is_tensor(output):
+            seq = output
+        elif hasattr(output, "sequences"):
+            seq = output.sequences
+        elif isinstance(output, (list, tuple)) and output:
+            seq = output[0]
+        else:
+            seq = None
+        if seq is None or not torch.is_tensor(seq):
+            raise RuntimeError(
+                f"model.generate for family {self.model_family!r} returned no token sequences"
+            )
+        if seq.ndim == 1:
+            seq = seq.unsqueeze(0)
+        plen = int(input_ids.shape[1])
+        generated: list[int] = []
+        for raw in seq[0, plen:].tolist():
+            tid = int(raw)
+            if eos is not None and tid == eos:
+                break
+            generated.append(tid)
+        return generated
 
     def generate(
         self,
@@ -2028,41 +2312,59 @@ class ModelBundle:
             for k, v in enc.items()
             if k not in {"input_ids", "attention_mask", "labels"}
         }
+        if not self.is_mock:
+            payload_keys = [
+                key
+                for key, value in media.items()
+                if _is_image_payload_key(key) and _media_value_nonempty(value)
+            ]
+            if not payload_keys:
+                raise RuntimeError(
+                    "real-model generation has no encoded image payload; "
+                    "refusing text-only generate"
+                )
         gen_ids = self._generate_ids(
             input_ids, attention_mask, media, int(max_new_tokens)
         )
         # Confidence from the final hidden state at the last generated token
-        # (or the prompt end when nothing was generated).
+        # (or the prompt end when nothing was generated). Only run this extra
+        # forward when a confidence head is loaded, and fail explicitly if the
+        # head exists but the final hidden state cannot be captured.
         full_ids = input_ids
+        extra_len = 0
         if gen_ids:
+            extra_len = len(gen_ids)
             gen_tensor = torch.tensor(
                 [gen_ids], dtype=torch.long, device=input_ids.device
             )
             full_ids = torch.cat([input_ids, gen_tensor], dim=1)
-        hidden_last = None
-        try:
-            _, hidden = _forward_with_hidden(
+        raw_confidence: float | None = None
+        if self.confidence_head is not None:
+            media_full = _extend_sequence_aligned_media(
+                media, int(input_ids.shape[1]), extra_len
+            )
+            logits, hidden = _forward_with_hidden(
                 self.model,
                 self._hook_base(),
                 {
                     "input_ids": full_ids,
                     "attention_mask": torch.ones_like(full_ids),
-                    **media,
+                    **media_full,
                 },
                 want_hidden=True,
             )
-            if hidden is not None:
-                if hidden.ndim == 3:
-                    hidden_last = hidden[0, -1, :]
-                elif hidden.ndim == 2:
-                    hidden_last = hidden[-1, :]
-                else:
-                    hidden_last = hidden
-        except Exception:
-            hidden_last = None
-        raw_confidence = (
-            self.confidence_from_hidden(hidden_last) if hidden_last is not None else None
-        )
+            if hidden is None:
+                raise RuntimeError(
+                    "confidence head is loaded but final hidden state was not captured "
+                    f"for family {self.model_family!r}"
+                )
+            if hidden.ndim == 3:
+                hidden_last = hidden[0, -1, :]
+            elif hidden.ndim == 2:
+                hidden_last = hidden[-1, :]
+            else:
+                hidden_last = hidden
+            raw_confidence = self.confidence_from_hidden(hidden_last)
         eos = _eos_token_id(self.tokenizer)
         clean_ids = [int(i) for i in gen_ids if eos is None or int(i) != eos]
         if self.output_format == "action_tokens":
@@ -2154,6 +2456,26 @@ def _forward_with_hidden(
             handles.append(norm.register_forward_hook(_norm_post))
     try:
         filtered = _filter_model_inputs(model, inputs)
+        image_keys = [
+            str(key)
+            for key, value in inputs.items()
+            if _is_image_payload_key(key) and _media_value_nonempty(value)
+        ]
+        if image_keys:
+            retained = [key for key in image_keys if key in filtered]
+            if not retained:
+                raise RuntimeError(
+                    f"model forward does not accept image media inputs {sorted(image_keys)}; "
+                    "refusing silent text-only forward"
+                )
+        if want_hidden and not handles and "output_hidden_states" not in filtered:
+            forward = getattr(model, "forward", model)
+            try:
+                params = inspect.signature(forward).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if "output_hidden_states" in params:
+                filtered["output_hidden_states"] = True
         out = model(**filtered)
     finally:
         for handle in handles:
@@ -2266,16 +2588,34 @@ def _confidence_loss(
     hidden: Any,
     labels: Any,
     target: float,
+    *,
+    eos_token_id: int | None = None,
 ) -> Any:
+    """BCE for the response confidence head at the final response-token hidden state.
+
+    The supervised target sequence ends with an appended EOS token; excluding
+    that trailing EOS matches inference, where ``generate`` strips EOS and
+    scores confidence from the hidden state at the last generated response token.
+    """
     _require_torch()
     if hidden is None:
         raise RuntimeError("hidden states were not captured for confidence head training")
     supervised = (labels[0] != -100).nonzero(as_tuple=False)
     if supervised.numel() == 0:
         raise ValueError("no supervised response tokens for confidence head")
-    last_index = int(supervised[-1, 0].item())
+    token_ids = [int(labels[0, int(pos[0].item())].item()) for pos in supervised]
+    chosen = len(supervised) - 1
+    if eos_token_id is not None:
+        for index in range(len(token_ids) - 1, -1, -1):
+            if token_ids[index] != int(eos_token_id):
+                chosen = index
+                break
+    last_index = int(supervised[chosen, 0].item())
     if hidden.ndim == 3:
-        last_hidden = hidden[0, last_index, :]
+        if last_index < int(hidden.shape[1]):
+            last_hidden = hidden[0, last_index, :]
+        else:
+            last_hidden = hidden[0, -1, :]
     elif hidden.ndim == 2:
         last_hidden = hidden[-1, :]
     else:
@@ -2317,6 +2657,7 @@ def _rlcd_loss_for_record(
         for k, v in enc.items()
         if k not in {"input_ids", "attention_mask", "labels"}
     }
+    prompt_media = _slice_sequence_aligned_media(media, prompt_len)
     neg_losses: list[Any] = []
     neg_token_count = 0
     eos = _eos_token_id(tokenizer)
@@ -2332,10 +2673,11 @@ def _rlcd_loss_for_record(
         full_ids = torch.cat([prompt_ids, neg_tensor], dim=1)
         neg_labels = torch.full_like(full_ids, -100)
         neg_labels[:, prompt_len:] = neg_tensor
+        neg_media = _extend_sequence_aligned_media(prompt_media, prompt_len, len(neg_ids))
         neg_inputs: dict[str, Any] = {
             "input_ids": full_ids,
             "attention_mask": torch.ones_like(full_ids),
-            **media,
+            **neg_media,
         }
         neg_logits, _ = _forward_with_hidden(
             model, hook_base, neg_inputs, want_hidden=False
@@ -2464,6 +2806,25 @@ def _load_new_token_rows(model: Any, path: Path, *, old_vocab_size: int | None =
     return count
 
 
+def _read_local_raw_config(model_spec: str) -> dict[str, Any] | None:
+    """Read a local config.json as-is (no remote code execution / no downloads)."""
+    path = Path(model_spec)
+    candidate: Path | None = None
+    if path.is_dir():
+        candidate = path / "config.json"
+    elif path.is_file() and path.name == "config.json":
+        candidate = path
+    if candidate is None or not candidate.is_file():
+        return None
+    try:
+        data = json.loads(candidate.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        raise RuntimeError(f"Failed to read local config.json at {candidate}: {exc}") from exc
+    if not isinstance(data, Mapping):
+        raise RuntimeError(f"invalid config.json at {candidate}: expected a JSON object")
+    return dict(data)
+
+
 def _load_real_base_and_processor(
     model_spec: str,
     *,
@@ -2474,46 +2835,123 @@ def _load_real_base_and_processor(
 ) -> tuple[Any, Any, Any, Any]:
     _require_torch()
     try:
-        from transformers import AutoConfig, AutoProcessor
+        import transformers
+
+        AutoConfig = getattr(transformers, "AutoConfig", None)
+        AutoProcessor = getattr(transformers, "AutoProcessor", None)
         try:
-            from transformers import BitsAndBytesConfig
+            BitsAndBytesConfig = getattr(transformers, "BitsAndBytesConfig", None)
         except Exception:  # pragma: no cover - depends on transformers version
             BitsAndBytesConfig = None
     except Exception as exc:  # pragma: no cover - depends on environment
         raise RuntimeError(f"transformers is required for real model loading: {exc}") from exc
+    if AutoConfig is None or AutoProcessor is None:
+        raise RuntimeError("transformers AutoConfig/AutoProcessor are unavailable")
 
     local_only = Path(model_spec).exists()
-    load_kwargs: dict[str, Any] = {
+    raw_config: dict[str, Any] | None = None
+    if local_only:
+        raw_config = _read_local_raw_config(model_spec)
+    raw_family = detect_model_family(raw_config) if raw_config is not None else "unknown"
+    config_load_kwargs: dict[str, Any] = {
         "trust_remote_code": bool(trust_remote_code),
     }
     if local_only:
-        load_kwargs["local_files_only"] = True
+        config_load_kwargs["local_files_only"] = True
 
-    config = None
-    try:
-        config = AutoConfig.from_pretrained(model_spec, **load_kwargs)
-    except Exception:
-        config = None
-    family = detect_model_family(config)
+    # TLive-Omni ships custom remote code (TLiveOmniForConditionalGeneration +
+    # its own AutoProcessor). Refuse to guess a text/Qwen3.5 class when remote
+    # code was not explicitly allowed.
+    if raw_family == "tlive_omni" and not trust_remote_code:
+        raise RuntimeError(
+            "TLive-Omni requires trust_remote_code=True (pass --trust-remote-code); "
+            "refusing fallback to Qwen3.5/text-only loading"
+        )
+    if raw_family == "tlive_omni":
+        # Reference TLive path loads its own AutoProcessor + AutoModelForCausalLM
+        # directly. Still try trusted AutoConfig first for parity, but a local
+        # config.json is sufficient metadata if custom config import is absent.
+        try:
+            config = AutoConfig.from_pretrained(model_spec, **config_load_kwargs)
+        except Exception as exc:
+            if trust_remote_code and raw_config is not None:
+                log(
+                    "warning: AutoConfig failed for TLive-Omni "
+                    f"({type(exc).__name__}: {exc}); using local config.json metadata"
+                )
+                config = raw_config
+            else:
+                raise RuntimeError(
+                    f"Failed to load TLive-Omni config for {model_spec!r} with "
+                    f"trust_remote_code=True: {type(exc).__name__}: {exc}"
+                ) from exc
+    else:
+        try:
+            config = AutoConfig.from_pretrained(model_spec, **config_load_kwargs)
+        except Exception as exc:
+            suffix = (
+                "; if this is TLive-Omni, pass --trust-remote-code (trust_remote_code=True)"
+                if not trust_remote_code
+                else ""
+            )
+            raise RuntimeError(
+                f"Failed to load model config for {model_spec!r}: "
+                f"{type(exc).__name__}: {exc}{suffix}"
+            ) from exc
+    obj_family = detect_model_family(config)
+    if raw_family == "tlive_omni" or obj_family == "tlive_omni":
+        family = "tlive_omni"
+    elif raw_family != "unknown":
+        family = raw_family
+    else:
+        family = obj_family
+    if family == "tlive_omni" and not trust_remote_code:
+        raise RuntimeError(
+            "TLive-Omni requires trust_remote_code=True (pass --trust-remote-code); "
+            "refusing fallback to a different model class"
+        )
+
     model_cls, processor_cls, processor_name = resolve_model_classes(family)
-    if model_cls is None:
-        raise RuntimeError(f"no model class available for {model_spec!r} (family {family})")
-    processor = processor_cls.from_pretrained(model_spec, **load_kwargs)
+    if model_cls is None or processor_cls is None:
+        raise RuntimeError(
+            f"no model/processor class available for {model_spec!r} (family {family})"
+        )
+    try:
+        processor = processor_cls.from_pretrained(model_spec, **config_load_kwargs)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to load {processor_name} for family {family} from {model_spec!r}: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    if processor is None:
+        raise RuntimeError(f"{processor_name} returned None for {model_spec!r}")
+    if not callable(getattr(processor, "apply_chat_template", None)):
+        raise RuntimeError(
+            f"{processor_name} for family {family} has no callable apply_chat_template; "
+            "refusing text-only fallback"
+        )
+    tokenizer = getattr(processor, "tokenizer", None)
+    if tokenizer is None:
+        if family == "tlive_omni":
+            raise RuntimeError(
+                "TLive-Omni AutoProcessor must expose .tokenizer; refusing text-only fallback"
+            )
+        tokenizer = processor
     if image_max_pixels:
         try:
             configure_image_pixels(processor, int(image_max_pixels))
         except Exception as exc:
             log(f"warning: could not apply image_max_pixels={image_max_pixels}: {exc}")
-    tokenizer = getattr(processor, "tokenizer", None) or processor
     dtype_obj = resolve_dtype(dtype_name)
 
     model_kwargs: dict[str, Any] = {
         "trust_remote_code": bool(trust_remote_code),
         "low_cpu_mem_usage": True,
-        "attn_implementation": "sdpa",
     }
     if local_only:
         model_kwargs["local_files_only"] = True
+    if family != "tlive_omni":
+        model_kwargs["attn_implementation"] = "sdpa"
     if load_in_4bit:
         if importlib.util.find_spec("bitsandbytes") is None:
             raise RuntimeError(
@@ -2531,24 +2969,52 @@ def _load_real_base_and_processor(
         model_kwargs["device_map"] = "auto"
 
     def load_model(extra: dict[str, Any]) -> Any:
+        kwargs = {**model_kwargs, **extra}
+        if family == "tlive_omni":
+            # Reference TLive path uses AutoModelForCausalLM with the standard
+            # transformers dtype kwarg; keep torch_dtype compatibility fallback.
+            try:
+                return model_cls.from_pretrained(model_spec, dtype=dtype_obj, **kwargs)
+            except TypeError:
+                return model_cls.from_pretrained(model_spec, torch_dtype=dtype_obj, **kwargs)
         try:
-            return model_cls.from_pretrained(
-                model_spec, torch_dtype=dtype_obj, **load_kwargs, **model_kwargs, **extra
-            )
+            return model_cls.from_pretrained(model_spec, torch_dtype=dtype_obj, **kwargs)
         except TypeError:
-            return model_cls.from_pretrained(
-                model_spec, dtype=dtype_obj, **load_kwargs, **model_kwargs, **extra
-            )
+            return model_cls.from_pretrained(model_spec, dtype=dtype_obj, **kwargs)
 
     try:
         model = load_model({})
-    except Exception:
+    except Exception as exc:
         thinker_config = _mapping_get(config, "thinker_config", None)
         if family == "qwen2_5_omni" and thinker_config is not None:
-            model = load_model({"config": thinker_config})
+            try:
+                model = load_model({"config": thinker_config})
+            except Exception as exc2:
+                raise RuntimeError(
+                    f"Failed to load qwen2_5_omni model {model_spec!r}: "
+                    f"{type(exc2).__name__}: {exc2}"
+                ) from exc2
         else:
-            raise
-    model_config = getattr(model, "config", config)
+            raise RuntimeError(
+                f"Failed to load {family} model {model_spec!r} with "
+                f"{model_cls.__name__}: {type(exc).__name__}: {exc}"
+            ) from exc
+    if family == "tlive_omni":
+        class_name = type(model).__name__
+        if "tlive" not in class_name.lower():
+            raise RuntimeError(
+                "TLive-Omni loading resolved to unexpected model class "
+                f"{class_name!r} via {model_cls.__name__}; expected "
+                "TLiveOmniForConditionalGeneration/AutoModelForCausalLM"
+            )
+    try:
+        setattr(model, "_openskydive_model_family", family)
+        setattr(model, "_openskydive_processor_name", processor_name)
+    except Exception:
+        pass
+    if hasattr(model, "eval"):
+        model.eval()
+    model_config = getattr(model, "config", None) or config
     return model, processor, tokenizer, model_config
 
 
@@ -2726,6 +3192,7 @@ def load_v2_bundle(
             model = _wrap_adapter(base_model, adapter_dir)
         model_config = getattr(base_model, "config", None)
         hidden_size = _hidden_size_from_config(model_config, base_model)
+        model_family = "mock_tiny"
     else:
         base_spec = model_spec
         if (
@@ -2781,6 +3248,11 @@ def load_v2_bundle(
         if adapter_dir is not None and (adapter_dir / "adapter_config.json").is_file():
             model = _wrap_adapter(base_model, adapter_dir)
         hidden_size = _hidden_size_from_config(model_config, base_model)
+        model_family = (
+            str(getattr(base_model, "_openskydive_model_family", "") or "")
+            or detect_model_family(model_config)
+            or "unknown"
+        )
 
     include_confidence_text = bool(
         (meta or {}).get("include_confidence_text", False)
@@ -2804,6 +3276,7 @@ def load_v2_bundle(
         checkpoint_dir=root,
         adapter_dir=adapter_dir,
         seed=seed,
+        model_family=model_family,
     )
     if root is not None:
         bundle.confidence_head = load_confidence_head(
@@ -3207,6 +3680,15 @@ def _train_sft(
     }
     log(f"trainable params: {trainable_total:,} by branch: {branch_counts}")
 
+    model_family = (
+        "mock_tiny"
+        if is_mock
+        else (
+            str(getattr(base_model, "_openskydive_model_family", "") or "")
+            or detect_model_family(config)
+            or "unknown"
+        )
+    )
     bundle = ModelBundle(
         model=wrapped,
         processor=processor,
@@ -3225,6 +3707,7 @@ def _train_sft(
         include_confidence_text=bool(args.include_confidence_text),
         checkpoint_dir=out_dir,
         seed=args.seed,
+        model_family=model_family,
     )
     token_weights = _TokenWeights(tokenizer, args.output_format, args.coord_weight)
     if args.output_format == "action_tokens" and not token_weights.coord_ids:
@@ -3278,7 +3761,11 @@ def _train_sft(
                     sample_weight=_record_reward_weight(record),
                 )
                 conf_loss = _confidence_loss(
-                    confidence_head, hidden, labels, confidence_target(record)
+                    confidence_head,
+                    hidden,
+                    labels,
+                    confidence_target(record),
+                    eos_token_id=_eos_token_id(tokenizer),
                 )
                 if args.rlcd_weight > 0:
                     rlcd_loss, neg_tokens = _rlcd_loss_for_record(
@@ -3415,6 +3902,7 @@ def _train_sft(
         "output_format": args.output_format,
         "model": args.model,
         "base_model": args.model,
+        "model_family": model_family,
         "mock": bool(is_mock),
         "seed": int(args.seed),
         "dtype": str(args.dtype),
@@ -3962,6 +4450,7 @@ def _train_mtp(
             "output_format": args.output_format,
             "model": init_meta.get("model", args.model),
             "base_model": init_meta.get("base_model", init_meta.get("model", args.model)),
+            "model_family": str(getattr(bundle, "model_family", "unknown")),
             "mock": bool(is_mock),
             "seed": int(args.seed),
             "dtype": str(args.dtype),
@@ -4202,13 +4691,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _train_mtp(
             args, records, data_path, data_root, device, dtype, out_dir, logger
         )
-    except RuntimeError as exc:
-        # Surface dependency/config errors (e.g. missing bitsandbytes) cleanly.
-        message = str(exc)
-        if "bitsandbytes" in message or "CUDA was requested" in message:
-            print(f"error: {message}", file=sys.stderr)
-            return 2
-        raise
+    except (RuntimeError, FileNotFoundError, ValueError) as exc:
+        # Surface dependency/config/model-loading errors cleanly (for example
+        # TLive remote-code rejection, wrong class routing, or missing images).
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

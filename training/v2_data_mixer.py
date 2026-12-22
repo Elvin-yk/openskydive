@@ -83,6 +83,8 @@ from openskydive.protocol.actions_v3 import (  # noqa: E402
 from openskydive.protocol.errors import ProtocolError  # noqa: E402
 from training.check_eval_isolation import (  # noqa: E402
     audit_isolation,
+    base_task_id,
+    build_manifest,
     load_dataset,
     normalize_task_text,
     resolve_image_path,
@@ -189,6 +191,7 @@ class MixOptions:
     temperature: float = 1.0
     rlcd_negatives: int = 2
     source_domains: Sequence[str] | None = None
+    max_upsample_factor: float = 2.0
 
 
 @dataclass
@@ -199,6 +202,19 @@ class EvalSet:
     roots: list[Path]
     source_file: Path
     load_error: str | None = None
+
+
+@dataclass
+class EvalIndex:
+    """Strict four-dimension frozen-eval filter index (built before sampling)."""
+
+    images: set[str] = field(default_factory=set)
+    ids: set[str] = field(default_factory=set)
+    base_ids: set[str] = field(default_factory=set)
+    texts: set[str] = field(default_factory=set)
+    errors: list[str] = field(default_factory=list)
+    missing_images: list[str] = field(default_factory=list)
+    sets: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -810,6 +826,110 @@ def compute_domain_allocations(
     return allocations, full_effective, available_domains
 
 
+def compute_capped_allocations(
+    available_counts: Mapping[str, int],
+    target_weights: Mapping[str, float],
+    total: int,
+    *,
+    temperature: float = 1.0,
+    max_upsample_factor: float = 2.0,
+) -> tuple[dict[str, int], dict[str, float], list[str], int, dict[str, Any]]:
+    """Allocate domain quotas with a per-domain reuse/upsample cap.
+
+    ``max_upsample_factor == 0`` keeps the legacy unlimited behavior; otherwise
+    ``sampled_count <= floor(unique_available * max_upsample_factor)`` per
+    domain (factor >= 1.0). Excess quota from capped scarce domains is
+    redistributed by effective domain weights to domains with spare capacity.
+    """
+    factor = float(max_upsample_factor)
+    if not math.isfinite(factor) or factor < 0 or (0 < factor < 1):
+        raise MixError(
+            "--max-upsample-factor must be 0 (unlimited) or a finite value >= 1.0"
+        )
+    if total < 0:
+        raise MixError("mixture size must be non-negative")
+    capacities: dict[str, int | None] = {}
+    for domain in DOMAINS:
+        available = int(available_counts.get(domain, 0))
+        if available <= 0:
+            capacities[domain] = 0
+        elif factor == 0:
+            capacities[domain] = None
+        else:
+            capacities[domain] = int(math.floor(available * factor + 1e-9))
+    finite_caps = [cap for cap in capacities.values() if cap is not None]
+    total_capacity = sum(finite_caps) if len(finite_caps) == len(DOMAINS) else None
+    target_total = int(total)
+    if total_capacity is not None and target_total > total_capacity:
+        target_total = int(total_capacity)
+    allocations, effective_weights, active_domains = compute_domain_allocations(
+        available_counts,
+        target_weights,
+        target_total,
+        temperature=temperature,
+    )
+    capped: dict[str, dict[str, int]] = {}
+    for domain in DOMAINS:
+        cap = capacities[domain]
+        if cap is not None and allocations[domain] > cap:
+            capped[domain] = {"requested": int(allocations[domain]), "capacity": int(cap)}
+            allocations[domain] = int(cap)
+    excess = target_total - sum(allocations.values())
+    redistributed = 0
+    while excess > 0:
+        candidates = [
+            domain
+            for domain in active_domains
+            if capacities[domain] is None or allocations[domain] < capacities[domain]
+        ]
+        if not candidates:
+            break
+        weight_sum = sum(float(effective_weights.get(domain, 0.0)) for domain in candidates)
+        if weight_sum <= 0:
+            break
+        added = 0
+        for domain in candidates:
+            cap = capacities[domain]
+            room = excess if cap is None else max(0, cap - allocations[domain])
+            share = int(
+                math.floor(excess * float(effective_weights.get(domain, 0.0)) / weight_sum)
+            )
+            inc = min(room, share)
+            if inc > 0:
+                allocations[domain] += inc
+                added += inc
+        if added == 0:
+            order = sorted(
+                candidates,
+                key=lambda d: (-float(effective_weights.get(d, 0.0)), DOMAINS.index(d)),
+            )
+            for domain in order:
+                if excess <= 0:
+                    break
+                cap = capacities[domain]
+                if cap is None or allocations[domain] < cap:
+                    allocations[domain] += 1
+                    added += 1
+                    excess -= 1
+        else:
+            excess -= added
+        redistributed += added
+    actual_total = sum(int(allocations.get(domain, 0)) for domain in DOMAINS)
+    cap_info: dict[str, Any] = {
+        "max_upsample_factor": factor,
+        "requested_total": int(total),
+        "target_total": int(target_total),
+        "actual_total": int(actual_total),
+        "capped_domains": capped,
+        "redistributed_rows": int(redistributed),
+        "capacities": {
+            domain: (None if capacities[domain] is None else int(capacities[domain]))
+            for domain in DOMAINS
+        },
+    }
+    return allocations, effective_weights, active_domains, actual_total, cap_info
+
+
 # ---------------------------------------------------------------------------
 # Source loading and record conversion
 # ---------------------------------------------------------------------------
@@ -1085,6 +1205,7 @@ def _build_canonical_row(
     image_sha: str,
     prev_image_path: str | None,
     domain: str,
+    prev_image_sha: str | None = None,
     extra_meta: Mapping[str, Any] | None = None,
     thought: str = "",
     message: str = "",
@@ -1160,6 +1281,7 @@ def _build_canonical_row(
             "original_split": record.get("split"),
             "original_target_kind": record.get("target_kind"),
             "image_sha256": image_sha,
+            "prev_image_sha256": prev_image_sha,
             "source_priority": (
                 float(record.get("priority"))
                 if isinstance(record.get("priority"), (int, float))
@@ -1383,6 +1505,7 @@ def convert_record(
     if raw_prev is None and target.get("prev_image"):
         raw_prev = target.get("prev_image")
     prev_image_path: str | None = None
+    prev_sha: str | None = None
     if raw_prev:
         prev_path, _, prev_sha = _resolve_existing_image(
             raw_prev, roots=roots, source_file=source_file, inspector=inspector, what="prev_image"
@@ -1489,6 +1612,7 @@ def convert_record(
         image_path=image_path,
         image_sha=image_sha,
         prev_image_path=prev_image_path,
+        prev_image_sha=prev_sha,
         domain=domain,
         extra_meta=extra_meta,
         thought=thought,
@@ -1685,7 +1809,51 @@ def _causal_present(row: Mapping[str, Any]) -> bool:
     return _row_timestamp(row) is not None or _row_obs_frame(row) is not None
 
 
-def _can_chain(run: list[dict[str, Any]], cur: dict[str, Any], inspector: ImageInspector | None = None) -> bool:
+def _blocked_between(
+    prev: Mapping[str, Any],
+    cur: Mapping[str, Any],
+    markers: Sequence[Mapping[str, Any]] | None,
+) -> bool:
+    """Return True when a filtered-out row lies causally between prev and cur."""
+    if not markers:
+        return False
+    prev_step, cur_step = _row_step(prev), _row_step(cur)
+    prev_ts, cur_ts = _row_timestamp(prev), _row_timestamp(cur)
+    prev_frame, cur_frame = _row_obs_frame(prev), _row_obs_frame(cur)
+    for marker in markers:
+        m_step = _to_number(marker.get("step"))
+        m_ts = _to_number(marker.get("timestamp_s"))
+        m_frame = _to_number(marker.get("obs_frame_index"))
+        if (
+            prev_step is not None
+            and cur_step is not None
+            and m_step is not None
+            and prev_step < m_step < cur_step
+        ):
+            return True
+        if (
+            prev_ts is not None
+            and cur_ts is not None
+            and m_ts is not None
+            and prev_ts < m_ts < cur_ts
+        ):
+            return True
+        if (
+            prev_frame is not None
+            and cur_frame is not None
+            and m_frame is not None
+            and prev_frame < m_frame < cur_frame
+        ):
+            return True
+    return False
+
+
+def _can_chain(
+    run: list[dict[str, Any]],
+    cur: dict[str, Any],
+    inspector: ImageInspector | None = None,
+    blocked_gaps: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]] | None = None,
+) -> bool:
     if not run:
         return False
     prev = run[-1]
@@ -1695,6 +1863,11 @@ def _can_chain(run: list[dict[str, Any]], cur: dict[str, Any], inspector: ImageI
         return False
     if any(_row_image_sha(item, inspector) == cur_sha for item in run):
         return False
+    if blocked_gaps:
+        markers = blocked_gaps.get(_filter_gap_key(prev)) or blocked_gaps.get(_filter_gap_key(cur))
+        if _blocked_between(prev, cur, markers):
+            return False
+    step_prev, step_cur = _row_step(prev), _row_step(cur)
     prev_causal = _causal_present(prev)
     cur_causal = _causal_present(cur)
     if prev_causal or cur_causal:
@@ -1708,11 +1881,12 @@ def _can_chain(run: list[dict[str, Any]], cur: dict[str, Any], inspector: ImageI
         if frame_prev is not None or frame_cur is not None:
             if frame_prev is None or frame_cur is None or not (frame_cur > frame_prev):
                 return False
-        step_prev, step_cur = _row_step(prev), _row_step(cur)
-        if step_prev is not None and step_cur is not None and not (step_cur > step_prev):
-            return False
+        if step_prev is not None or step_cur is not None:
+            if step_prev is None or step_cur is None:
+                return False
+            if abs((step_cur - step_prev) - 1.0) >= 1e-9:
+                return False
         return True
-    step_prev, step_cur = _row_step(prev), _row_step(cur)
     if step_prev is None or step_cur is None:
         return False
     return abs((step_cur - step_prev) - 1.0) < 1e-9
@@ -1735,6 +1909,7 @@ def generate_mtp_chunks(
     *,
     inspector: ImageInspector | None = None,
     used_ids: set[str] | None = None,
+    blocked_gaps: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Generate non-overlapping 3-action (+ short terminal remainder) chunks from singles."""
     used_ids = used_ids if used_ids is not None else set()
@@ -1780,7 +1955,7 @@ def generate_mtp_chunks(
             if not current:
                 current = [row]
                 continue
-            if _can_chain(current, row, inspector):
+            if _can_chain(current, row, inspector, blocked_gaps):
                 current.append(row)
             else:
                 runs.append(current)
@@ -1935,6 +2110,7 @@ def _sample_mixture_rows(
     allocations: Mapping[str, int],
     *,
     seed: int,
+    max_upsample_factor: float = 2.0,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Deterministic per-domain sampling with without-replacement then with-replacement."""
     sampled_by_domain: dict[str, list[dict[str, Any]]] = {}
@@ -1945,12 +2121,19 @@ def _sample_mixture_rows(
         target_count = int(allocations.get(domain, 0))
         details[domain] = {
             "available_unique": len(available),
+            "unique_available": len(available),
             "available": len(available),
             "target_count": target_count,
             "sampled_count": 0,
             "sampled": 0,
+            "unique_sampled_count": 0,
+            "unique_sampled": 0,
             "upsampled_count": 0,
+            "duplicate_copies": 0,
             "downsampled_count": 0,
+            "reuse_rate": 0.0,
+            "repeated_row_share": 0.0,
+            "max_upsample_factor": float(max_upsample_factor),
         }
         if target_count <= 0 or not available:
             sampled_by_domain[domain] = []
@@ -1960,6 +2143,8 @@ def _sample_mixture_rows(
             indices = rng.sample(range(len(available)), target_count)
             indices.sort()
             chosen = [copy.deepcopy(available[index]) for index in indices]
+            unique_sampled = len(chosen)
+            duplicate_copies = 0
             details[domain]["downsampled_count"] = len(available) - target_count
         else:
             chosen = [copy.deepcopy(row) for row in available]
@@ -1988,9 +2173,20 @@ def _sample_mixture_rows(
                 meta["sample_copy"] = suffix
                 chosen.append(duplicated)
                 details[domain]["upsampled_count"] += 1
+            unique_sampled = len(available)
+            duplicate_copies = extra
         sampled_by_domain[domain] = chosen
         details[domain]["sampled_count"] = len(chosen)
         details[domain]["sampled"] = len(chosen)
+        details[domain]["unique_sampled_count"] = unique_sampled
+        details[domain]["unique_sampled"] = unique_sampled
+        details[domain]["duplicate_copies"] = duplicate_copies
+        details[domain]["reuse_rate"] = (
+            float(len(chosen)) / float(len(available)) if available else 0.0
+        )
+        details[domain]["repeated_row_share"] = (
+            float(duplicate_copies) / float(len(chosen)) if chosen else 0.0
+        )
     combined: list[dict[str, Any]] = []
     for domain in DOMAINS:
         combined.extend(sampled_by_domain.get(domain, []))
@@ -2553,40 +2749,267 @@ def _make_eval_resolver(eval_set: EvalSet):
     return resolve
 
 
+def collect_eval_sets(options: MixOptions, legacy_roots: Sequence[Path]) -> list[EvalSet]:
+    """Collect every frozen/held-out eval manifest before processing train rows."""
+    eval_sets: list[EvalSet] = []
+    for dir_arg in options.video_datasets:
+        folder = Path(dir_arg)
+        if not folder.is_dir():
+            raise MixError(f"video dataset directory not found: {folder}")
+        files = _source_paths_for_legacy_dir(folder)
+        if not files:
+            raise MixError(f"video dataset has no train.jsonl/eval.jsonl: {folder}")
+        roots = [folder, *options.image_roots, *options.data_roots]
+        eval_file = folder / "eval.jsonl"
+        if eval_file.is_file():
+            try:
+                rows = load_json_records(eval_file)
+                err = None
+            except Exception as exc:  # noqa: BLE001 - fail closed in isolation report
+                rows = []
+                err = str(exc)
+            eval_sets.append(
+                EvalSet(
+                    path_text=str(eval_file),
+                    kind="video_eval",
+                    raw_rows=rows,
+                    roots=roots,
+                    source_file=eval_file,
+                    load_error=err,
+                )
+            )
+    for spec in options.legacy_datasets:
+        path_str, _ = parse_legacy_spec(spec)
+        legacy_path = Path(path_str)
+        if not legacy_path.exists():
+            raise MixError(f"legacy dataset path not found: {legacy_path}")
+        if legacy_path.is_dir():
+            files = _source_paths_for_legacy_dir(legacy_path)
+            if not files:
+                raise MixError(
+                    f"legacy dataset directory has no train.jsonl/eval.jsonl: {legacy_path}"
+                )
+            roots = [legacy_path, *legacy_roots]
+            eval_file = legacy_path / "eval.jsonl"
+            if eval_file.is_file():
+                try:
+                    rows = load_json_records(eval_file)
+                    err = None
+                except Exception as exc:  # noqa: BLE001
+                    rows = []
+                    err = str(exc)
+                eval_sets.append(
+                    EvalSet(
+                        path_text=str(eval_file),
+                        kind="legacy_eval",
+                        raw_rows=rows,
+                        roots=roots,
+                        source_file=eval_file,
+                        load_error=err,
+                    )
+                )
+        else:
+            try:
+                rows = load_json_records(legacy_path)
+                err = None
+            except Exception as exc:  # noqa: BLE001
+                rows = []
+                err = str(exc)
+            eval_split_rows = [row for row in rows if row.get("split") == "eval"]
+            if eval_split_rows or err is not None:
+                eval_sets.append(
+                    EvalSet(
+                        path_text=f"{legacy_path}#eval",
+                        kind="legacy_eval_split",
+                        raw_rows=eval_split_rows,
+                        roots=list(legacy_roots),
+                        source_file=legacy_path,
+                        load_error=err,
+                    )
+                )
+    frozen_roots = [*options.eval_image_roots, *options.image_roots, *options.data_roots]
+    for frozen_arg in options.frozen_evals:
+        frozen_path = Path(frozen_arg)
+        try:
+            rows = [dict(row) for row in load_dataset(frozen_path)]
+            err = None
+        except Exception as exc:  # noqa: BLE001 - fail closed in isolation report
+            rows = []
+            err = str(exc)
+        eval_sets.append(
+            EvalSet(
+                path_text=str(frozen_path),
+                kind="frozen_eval",
+                raw_rows=rows,
+                roots=frozen_roots,
+                source_file=frozen_path,
+                load_error=err,
+            )
+        )
+    return eval_sets
+
+
+def build_eval_filter_index(eval_sets: Sequence[EvalSet]) -> EvalIndex:
+    """Build the strict four-dimension index (image/prev sha, id, base id, task text)."""
+    index = EvalIndex()
+    for eval_set in eval_sets:
+        entry: dict[str, Any] = {
+            "path": eval_set.path_text,
+            "kind": eval_set.kind,
+            "rows": len(eval_set.raw_rows),
+            "ok": False,
+        }
+        if eval_set.load_error is not None:
+            entry["error"] = eval_set.load_error
+            index.errors.append(f"{eval_set.path_text}: {eval_set.load_error}")
+            index.sets.append(entry)
+            continue
+        resolver = _make_eval_resolver(eval_set)
+        try:
+            manifest = build_manifest(eval_set.raw_rows, resolve_images=resolver)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            entry["error"] = f"manifest error: {exc}"
+            index.errors.append(f"{eval_set.path_text}: manifest error: {exc}")
+            index.sets.append(entry)
+            continue
+        index.images.update(str(item) for item in manifest["images"])
+        index.ids.update(str(item) for item in manifest["ids"])
+        index.base_ids.update(str(item) for item in manifest["base_ids"])
+        index.texts.update(str(item) for item in manifest["texts"])
+        missing = list(manifest["missing_images"])
+        if missing:
+            index.missing_images.extend(missing)
+            msg = f"missing eval images ({len(missing)}): {missing[:5]}"
+            entry["error"] = msg
+            index.errors.append(f"{eval_set.path_text}: {msg}")
+        entry.update(
+            {
+                "images": len(manifest["images"]),
+                "ids": len(manifest["ids"]),
+                "base_ids": len(manifest["base_ids"]),
+                "task_texts": len(manifest["texts"]),
+                "missing_images": len(missing),
+            }
+        )
+        index.sets.append(entry)
+    return index
+
+
+def _row_id_variants(row: Mapping[str, Any]) -> set[str]:
+    meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+    values = [
+        row.get("source_id"),
+        meta.get("original_id"),
+        row.get("task_id"),
+        row.get("id"),
+    ]
+    variants: set[str] = set()
+    for value in values:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        variants.add(text)
+        if ":" in text:
+            suffix = text.rsplit(":", 1)[-1].strip()
+            if suffix:
+                variants.add(suffix)
+    return variants
+
+
+def match_eval_filter(
+    row: Mapping[str, Any],
+    eval_index: EvalIndex,
+    inspector: ImageInspector | None = None,
+) -> list[str]:
+    """Return blocking dimensions for a train row against the strict eval index."""
+    if (
+        not eval_index.images
+        and not eval_index.ids
+        and not eval_index.base_ids
+        and not eval_index.texts
+    ):
+        return []
+    reasons: list[str] = []
+    meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+    image_sha = _row_image_sha(row, inspector)
+    if image_sha and image_sha in eval_index.images:
+        reasons.append("image")
+    prev_sha = meta.get("prev_image_sha256")
+    if not prev_sha and row.get("prev_image"):
+        prev_path = Path(str(row.get("prev_image")))
+        if prev_path.is_file():
+            if inspector is not None:
+                _, digest, _ = inspector.inspect(prev_path)
+                prev_sha = digest
+            else:
+                prev_sha = hashlib.sha256(prev_path.read_bytes()).hexdigest()
+    if (
+        isinstance(prev_sha, str)
+        and prev_sha
+        and prev_sha != image_sha
+        and prev_sha in eval_index.images
+    ):
+        reasons.append("prev_image")
+    variants = _row_id_variants(row)
+    if any(value in eval_index.ids for value in variants):
+        reasons.append("original_id")
+    if any(base_task_id(value) in eval_index.base_ids for value in variants):
+        reasons.append("base_task_id")
+    for value in (row.get("task"), row.get("instruction")):
+        normalized = normalize_task_text(value)
+        if normalized and normalized in eval_index.texts:
+            reasons.append("task_text")
+            break
+    return reasons
+
+
+def _filter_gap_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+    return (meta.get("source_label"), row.get("task_id"), row.get("episode_id"))
+
+
+def _record_filter_gap(
+    gaps: dict[tuple[Any, ...], list[dict[str, Any]]],
+    row: Mapping[str, Any],
+) -> None:
+    gaps.setdefault(_filter_gap_key(row), []).append(
+        {
+            "id": row.get("id"),
+            "source_id": row.get("source_id"),
+            "step": _row_step(row),
+            "timestamp_s": _row_timestamp(row),
+            "obs_frame_index": _row_obs_frame(row),
+        }
+    )
+
+
 def build_isolation_report(
     train_audit_rows: Sequence[Mapping[str, Any]],
     eval_sets: Sequence[EvalSet],
 ) -> dict[str, Any]:
-    """Run the mandatory fail-closed audit per eval set."""
+    """Run the mandatory fail-closed four-dimension audit per eval set."""
     train_view = [_audit_identity_view(row) for row in train_audit_rows]
     per_set: list[dict[str, Any]] = []
     blocking_overlap_total = 0
     blocking_missing_total = 0
+    overlap_dims = ("image", "id", "base_task_id", "task_text")
     for eval_set in eval_sets:
         base_entry: dict[str, Any] = {
             "path": eval_set.path_text,
             "kind": eval_set.kind,
             "rows": len(eval_set.raw_rows),
             "ok": False,
-            "overlap_counts": {
-                "image": 0,
-                "id": 0,
-                "base_task_id": 0,
-                "task_text": 0,
-            },
-            "overlap_ids": {
-                "image": [],
-                "id": [],
-                "base_task_id": [],
-                "task_text": [],
-            },
+            "overlap_counts": {key: 0 for key in overlap_dims},
+            "overlap_ids": {key: [] for key in overlap_dims},
             "task_text_overlap_count": 0,
             "task_text_overlap_ids": [],
             "train_missing_image_count": 0,
             "eval_missing_image_count": 0,
             "train_rows": len(train_view),
             "eval_rows": len(eval_set.raw_rows),
-            "ignore_task_text": True,
+            "ignore_task_text": False,
         }
         if eval_set.load_error is not None:
             base_entry["error"] = eval_set.load_error
@@ -2599,7 +3022,7 @@ def build_isolation_report(
                 train_view,
                 eval_view,
                 resolve_eval_images=resolver,
-                ignore_task_text=True,
+                ignore_task_text=False,
             )
         except Exception as exc:  # noqa: BLE001 - fail closed on audit errors
             base_entry["error"] = f"audit error: {exc}"
@@ -2621,22 +3044,40 @@ def build_isolation_report(
             "train": audit["counts"]["train"]["images_hashed"],
             "eval": audit["counts"]["eval"]["images_hashed"],
         }
-        blocking_overlap_total += sum(
-            int(counts.get(key, 0)) for key in ("image", "id", "base_task_id")
-        )
+        blocking_overlap_total += sum(int(counts.get(key, 0)) for key in overlap_dims)
         blocking_missing_total += int(audit["train_missing_image_count"]) + int(
             audit["eval_missing_image_count"]
         )
         per_set.append(base_entry)
 
     configured = bool(eval_sets)
-    overall_ok = configured and all(bool(entry["ok"]) for entry in per_set)
+    load_errors = [
+        entry
+        for entry in per_set
+        if entry.get("error") is not None and not bool(entry.get("ok"))
+    ]
+    overall_ok = (
+        configured
+        and not load_errors
+        and all(bool(entry["ok"]) for entry in per_set)
+        and blocking_overlap_total == 0
+        and blocking_missing_total == 0
+    )
     error = None
     if not configured:
         error = "no eval manifests or video/legacy eval files configured"
+    elif load_errors:
+        error = "eval manifest read/audit error: " + "; ".join(
+            f"{entry.get('path')}: {entry.get('error')}" for entry in load_errors[:3]
+        )
+    elif blocking_missing_total > 0:
+        error = f"missing images in final audit: {blocking_missing_total}"
+    elif blocking_overlap_total > 0:
+        error = f"residual eval overlap in final audit: {blocking_overlap_total}"
     return {
         "ok": overall_ok,
-        "ignore_task_text": True,
+        "ignore_task_text": False,
+        "strict_dimensions": list(overlap_dims),
         "blocking_overlap_total": blocking_overlap_total,
         "blocking_missing_total": blocking_missing_total,
         "train_rows_audited": len(train_view),
@@ -2667,6 +3108,11 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
         raise MixError("--mixture-size must be non-negative")
     if options.rlcd_negatives < 0:
         raise MixError("--rlcd-negatives must be non-negative")
+    factor = float(options.max_upsample_factor)
+    if not math.isfinite(factor) or factor < 0 or (0 < factor < 1):
+        raise MixError(
+            "--max-upsample-factor must be 0 (unlimited) or a finite value >= 1.0"
+        )
     if not math.isfinite(options.temperature) or options.temperature <= 0:
         raise MixError("--temperature must be a positive finite number")
     target_weights = parse_domain_targets(options.domain_targets)
@@ -2677,6 +3123,12 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
     data_roots = [Path(root) for root in options.data_roots]
     eval_image_roots = [Path(root) for root in options.eval_image_roots]
     legacy_roots = [*image_roots, *data_roots]
+    eval_sets = collect_eval_sets(options, legacy_roots)
+    eval_index = build_eval_filter_index(eval_sets)
+    filtered_gaps: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    filter_by_dimension: Counter[str] = Counter()
+    filter_source: dict[str, dict[str, Any]] = {}
+    filter_samples: list[dict[str, Any]] = []
 
     used_ids: set[str] = set()
     used_labels: set[str] = set()
@@ -2686,7 +3138,6 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
     source_stats: dict[str, Any] = {}
     all_valid_train: list[dict[str, Any]] = []
     eval_output_rows: list[dict[str, Any]] = []
-    eval_sets: list[EvalSet] = []
     input_raw_counts: Counter[str] = Counter()
 
     def record_drop(stats: dict[str, Any], reason: str, detail: str = "") -> None:
@@ -2694,6 +3145,47 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
         stats["dropped"][reason] = int(stats["dropped"].get(reason, 0)) + 1
         if detail:
             warning_counts[f"drop:{reason}"] += 1
+
+    def apply_eval_filter(
+        row: dict[str, Any], stats: dict[str, Any], source_key: str
+    ) -> bool:
+        if row.get("split") == "eval":
+            return True
+        stats["train_before_filter"] = int(stats.get("train_before_filter", 0)) + 1
+        source_entry = filter_source.setdefault(
+            source_key,
+            {"before": 0, "after": 0, "removed": 0, "by_dimension": Counter()},
+        )
+        source_entry["before"] += 1
+        reasons = match_eval_filter(row, eval_index, inspector)
+        if not reasons:
+            stats["train_after_filter"] = int(stats.get("train_after_filter", 0)) + 1
+            source_entry["after"] += 1
+            return True
+        stats["filtered_eval_overlap"] = int(stats.get("filtered_eval_overlap", 0)) + 1
+        stats["train_after_filter"] = int(stats.get("train_after_filter", 0))
+        by_dim = stats.setdefault("filtered_eval_by_dimension", {})
+        for reason in reasons:
+            by_dim[reason] = int(by_dim.get(reason, 0)) + 1
+            filter_by_dimension[reason] += 1
+            source_entry["by_dimension"][reason] += 1
+        source_entry["removed"] += 1
+        if len(filter_samples) < 50:
+            filter_samples.append(
+                {
+                    "id": row.get("source_id") or row.get("id"),
+                    "source": source_key,
+                    "task": normalize_task_text(row.get("task")),
+                    "reasons": reasons,
+                }
+            )
+        _record_filter_gap(filtered_gaps, row)
+        record_drop(
+            stats,
+            "eval_overlap",
+            f"{row.get('source_id') or row.get('id')}: {','.join(reasons)}",
+        )
+        return False
 
     def route_row(row: dict[str, Any], stats: dict[str, Any]) -> None:
         if row.get("split") == "eval":
@@ -2725,16 +3217,6 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
         for split_name, file_path in files:
             stats["files"].append(str(file_path))
             rows = load_json_records(file_path)
-            if split_name == "eval":
-                eval_sets.append(
-                    EvalSet(
-                        path_text=str(file_path),
-                        kind="video_eval",
-                        raw_rows=rows,
-                        roots=roots,
-                        source_file=file_path,
-                    )
-                )
             for row_index, record in enumerate(rows):
                 stats["raw"] += 1
                 split = "eval" if split_name == "eval" or record.get("split") == "eval" else "train"
@@ -2764,6 +3246,8 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                 except DropRow as exc:
                     record_drop(stats, exc.reason, exc.detail)
                     continue
+                if not apply_eval_filter(row, stats, str(folder)):
+                    continue
                 route_row(row, stats)
         source_stats[str(folder)] = stats
 
@@ -2791,16 +3275,6 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
             for split_name, file_path in files:
                 stats["files"].append(str(file_path))
                 rows = load_json_records(file_path)
-                if split_name == "eval":
-                    eval_sets.append(
-                        EvalSet(
-                            path_text=str(file_path),
-                            kind="legacy_eval",
-                            raw_rows=rows,
-                            roots=roots,
-                            source_file=file_path,
-                        )
-                    )
                 for row_index, record in enumerate(rows):
                     stats["raw"] += 1
                     split = "eval" if split_name == "eval" or record.get("split") == "eval" else "train"
@@ -2831,6 +3305,8 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                     except DropRow as exc:
                         record_drop(stats, exc.reason, exc.detail)
                         continue
+                    if not apply_eval_filter(row, stats, str(legacy_path)):
+                        continue
                     route_row(row, stats)
         else:
             label = _unique_source_label(f"legacy_{legacy_path.stem}", used_labels)
@@ -2845,13 +3321,10 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
             }
             roots = legacy_roots
             rows = load_json_records(legacy_path)
-            eval_split_rows: list[dict[str, Any]] = []
             for row_index, record in enumerate(rows):
                 stats["raw"] += 1
                 split = "eval" if record.get("split") == "eval" else "train"
                 input_raw_counts[split] += 1
-                if split == "eval":
-                    eval_split_rows.append(record)
                 ctx = SourceContext(
                     kind="legacy",
                     source_label=label,
@@ -2878,45 +3351,10 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                 except DropRow as exc:
                     record_drop(stats, exc.reason, exc.detail)
                     continue
+                if not apply_eval_filter(row, stats, str(legacy_path)):
+                    continue
                 route_row(row, stats)
-            if eval_split_rows:
-                eval_sets.append(
-                    EvalSet(
-                        path_text=f"{legacy_path}#eval",
-                        kind="legacy_eval_split",
-                        raw_rows=eval_split_rows,
-                        roots=roots,
-                        source_file=legacy_path,
-                    )
-                )
         source_stats[str(legacy_path)] = stats
-
-    # --- frozen eval manifests ---------------------------------------------
-    frozen_roots = [*eval_image_roots, *image_roots, *data_roots]
-    for frozen_arg in options.frozen_evals:
-        frozen_path = Path(frozen_arg)
-        try:
-            rows = load_dataset(frozen_path)
-            eval_sets.append(
-                EvalSet(
-                    path_text=str(frozen_path),
-                    kind="frozen_eval",
-                    raw_rows=[dict(row) for row in rows],
-                    roots=frozen_roots,
-                    source_file=frozen_path,
-                )
-            )
-        except Exception as exc:  # noqa: BLE001 - fail closed in isolation report
-            eval_sets.append(
-                EvalSet(
-                    path_text=str(frozen_path),
-                    kind="frozen_eval",
-                    raw_rows=[],
-                    roots=frozen_roots,
-                    source_file=frozen_path,
-                    load_error=str(exc),
-                )
-            )
 
     # --- dedup / conflicts --------------------------------------------------
     dedup_raw = len(all_valid_train)
@@ -2926,7 +3364,10 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
 
     # --- MTP chunks from singles -------------------------------------------
     generated_chunks, mtp_stats = generate_mtp_chunks(
-        kept_rows, inspector=inspector, used_ids=used_ids
+        kept_rows,
+        inspector=inspector,
+        used_ids=used_ids,
+        blocked_gaps=filtered_gaps,
     )
     premixture_rows = [*kept_rows, *generated_chunks]
     dedup_stats["kept_before_chunks"] = len(kept_rows)
@@ -2941,14 +3382,24 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
         rows_by_domain[domain].append(row)
     available_counts = {domain: len(rows_by_domain[domain]) for domain in DOMAINS}
     mixture_total = int(options.mixture_size) if options.mixture_size > 0 else len(premixture_rows)
-    allocations, effective_weights, active_domains = compute_domain_allocations(
+    (
+        allocations,
+        effective_weights,
+        active_domains,
+        allocated_total,
+        cap_info,
+    ) = compute_capped_allocations(
         available_counts,
         target_weights,
         mixture_total,
         temperature=options.temperature,
+        max_upsample_factor=factor,
     )
     train_out_rows, sampling_details = _sample_mixture_rows(
-        rows_by_domain, allocations, seed=options.seed
+        rows_by_domain,
+        allocations,
+        seed=options.seed,
+        max_upsample_factor=factor,
     )
     # Keep a deterministic ordering by domain + original input order already
     # produced by _sample_mixture_rows; validate unique ids.
@@ -2981,6 +3432,8 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                 "target_count": target_count,
                 "available_unique": available_counts.get(domain, 0),
                 "available": available_counts.get(domain, 0),
+                "capacity": cap_info["capacities"].get(domain),
+                "allocation_capped": domain in (cap_info.get("capped_domains") or {}),
             }
         )
         domain_stats[domain] = detail
@@ -2993,16 +3446,63 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
     )
 
     # --- leak gate ----------------------------------------------------------
-    isolation_report = build_isolation_report(premixture_rows, eval_sets)
+    # Strict four-dimension audit runs after filtering, dedup, chunking,
+    # sampling and RLCD generation, on the final emitted train rows.
+    isolation_report = build_isolation_report(train_out_rows, eval_sets)
 
     # --- reports and output files ------------------------------------------
     chunk_stats = _chunk_stats(train_out_rows)
     chunk_stats_premixture = _chunk_stats(premixture_rows)
     dropped_dict = {key: int(count) for key, count in sorted(dropped.items())}
     warnings = [f"{key}: {count}" for key, count in sorted(warning_counts.items())]
+    filter_sources_report = {
+        key: {
+            "before": int(entry["before"]),
+            "after": int(entry["after"]),
+            "removed": int(entry["removed"]),
+            "by_dimension": {k: int(v) for k, v in sorted(entry["by_dimension"].items())},
+        }
+        for key, entry in sorted(filter_source.items())
+    }
+    filter_before = sum(entry["before"] for entry in filter_sources_report.values())
+    filter_after = sum(entry["after"] for entry in filter_sources_report.values())
+    eval_filter_report = {
+        "strict": True,
+        "dimensions": [
+            "image",
+            "prev_image",
+            "original_id",
+            "base_task_id",
+            "task_text",
+        ],
+        "before": int(filter_before),
+        "after": int(filter_after),
+        "removed": int(filter_before - filter_after),
+        "by_dimension": {key: int(filter_by_dimension.get(key, 0)) for key in (
+            "image", "prev_image", "original_id", "base_task_id", "task_text"
+        )},
+        "by_source": filter_sources_report,
+        "samples": filter_samples,
+        "eval_index_errors": list(eval_index.errors),
+        "eval_missing_images": list(eval_index.missing_images[:50]),
+    }
+    domain_reuse = {
+        domain: {
+            "unique_available": int(domain_stats[domain].get("unique_available", 0)),
+            "unique_sampled_count": int(domain_stats[domain].get("unique_sampled_count", 0)),
+            "sampled_count": int(domain_stats[domain].get("sampled_count", 0)),
+            "duplicate_copies": int(domain_stats[domain].get("duplicate_copies", 0)),
+            "reuse_rate": float(domain_stats[domain].get("reuse_rate", 0.0)),
+            "repeated_row_share": float(domain_stats[domain].get("repeated_row_share", 0.0)),
+        }
+        for domain in DOMAINS
+    }
     valid_counts = {
         "train_raw": int(input_raw_counts.get("train", 0)),
         "eval_raw": int(input_raw_counts.get("eval", 0)),
+        "train_before_eval_filter": int(filter_before),
+        "train_after_eval_filter": int(filter_after),
+        "train_filtered_eval_overlap": int(filter_before - filter_after),
         "train_valid_before_dedup": dedup_raw,
         "train_after_dedup": len(kept_rows),
         "train_after_chunks": len(premixture_rows),
@@ -3023,6 +3523,7 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
         "mixture_size_actual": len(train_out_rows),
         "rlcd_negatives_requested": int(options.rlcd_negatives),
         "source_stats": source_stats,
+        "eval_filter": eval_filter_report,
         "dropped": dropped_dict,
         "warnings": warnings,
         "warning_counts": dict(sorted(warning_counts.items())),
@@ -3043,12 +3544,16 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
         "chunk_stats": chunk_stats,
         "chunk_stats_pre_mixture": chunk_stats_premixture,
         "domain_stats": domain_stats,
+        "domain_reuse": domain_reuse,
         "mixture": {
             "requested_size": int(options.mixture_size),
             "actual_size": len(train_out_rows),
+            "allocated_total": int(allocated_total),
             "available_total": len(premixture_rows),
             "temperature": float(options.temperature),
             "active_domains": list(active_domains),
+            "max_upsample_factor": factor,
+            "allocation_caps": cap_info,
             "allocations": {domain: int(allocations.get(domain, 0)) for domain in DOMAINS},
             "effective_weights": {
                 domain: float(effective_weights.get(domain, 0.0)) for domain in DOMAINS
@@ -3163,6 +3668,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Synthetic hard negatives per positive train row (0 disables; default 2)",
     )
     parser.add_argument(
+        "--max-upsample-factor",
+        type=float,
+        default=2.0,
+        help=(
+            "Maximum sampled rows per unique row per domain (default 2.0; "
+            "0 = unlimited). Excess quota is redistributed to domains with capacity."
+        ),
+    )
+    parser.add_argument(
         "--source-domain",
         action="append",
         default=[],
@@ -3186,6 +3700,7 @@ def options_from_args(args: argparse.Namespace) -> MixOptions:
         temperature=float(args.temperature),
         rlcd_negatives=int(args.rlcd_negatives),
         source_domains=list(args.source_domain or []),
+        max_upsample_factor=float(args.max_upsample_factor),
     )
 
 

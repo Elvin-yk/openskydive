@@ -2,7 +2,9 @@
 
 Checks schema, media existence/decodability, action targets (single and chunked),
 coordinate bounds, label presence, task-id disjointness between splits, and
-prints a compact quality report.
+prints a compact quality report. Records with ``"coord_space": "norm1000"``
+(protocol-v2 datasets) are validated through ``openskydive.actions.v3``
+(norm1000 integers 0..1000) instead of legacy pixel bounds.
 
     python training/check_dataset.py training/data/virtual training/data/virtual_v2
 """
@@ -25,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from openskydive.actions import Action, normalize_action  # noqa: E402
+from openskydive.protocol.actions_v3 import validate_v3_action  # noqa: E402
 from training.omni_common import user_text  # noqa: E402
 
 
@@ -92,7 +95,10 @@ def geometry_error(action: Action, width: int, height: int) -> str | None:
     return None
 
 
-def validate_target(target: Any, width: int, height: int, *, require_click_label: bool = True) -> list[str]:
+def validate_target(
+    target: Any, width: int, height: int, *, require_click_label: bool = True,
+    coord_space: str = "pixel",
+) -> list[str]:
     errs: list[str] = []
     if not isinstance(target, dict):
         return ["target is not an object"]
@@ -105,7 +111,21 @@ def validate_target(target: Any, width: int, height: int, *, require_click_label
         actions = [target["action"]]
     else:
         return ["target has neither action nor actions"]
+    if coord_space == "norm1000" and "confidence" in target and target.get("confidence") is not None:
+        try:
+            conf = float(target["confidence"])
+            if not (0.0 <= conf <= 100.0) or conf != conf or conf in (float("inf"), float("-inf")):
+                raise ValueError
+        except Exception:
+            errs.append(f"invalid response confidence {target.get('confidence')!r}")
     for raw in actions:
+        if coord_space == "norm1000":
+            # Protocol-v2 records store canonical actions.v3 norm1000 integers 0..1000.
+            try:
+                validate_v3_action(raw)
+            except Exception as exc:  # noqa: BLE001
+                errs.append(f"invalid v3 action {raw!r}: {exc}")
+            continue
         try:
             act = normalize_action(raw)
         except Exception as exc:  # noqa: BLE001
@@ -190,7 +210,13 @@ def check_split(
         if require_screen_matches_image and isinstance(actual, tuple) and (w, h) != actual:
             errors.append(f"{rid}: screen_size {w}x{h} differs from image {actual[0]}x{actual[1]}")
         target = rec.get("target")
-        errors.extend(f"{rid}: {e}" for e in validate_target(target, w, h, require_click_label=require_click_label))
+        coord_space = str(rec.get("coord_space") or "pixel")
+        if coord_space not in {"pixel", "norm1000"}:
+            errors.append(f"{rid}: unsupported coord_space {coord_space!r}")
+            coord_space = "pixel"
+        errors.extend(f"{rid}: {e}" for e in validate_target(
+            target, w, h, require_click_label=require_click_label, coord_space=coord_space,
+        ))
         if not isinstance(target, dict):
             continue
         acts = target.get("actions") if isinstance(target.get("actions"), list) else [target.get("action") or {}]
