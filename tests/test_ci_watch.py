@@ -1,13 +1,36 @@
 """Check the actual child lifecycle without loading application or model code."""
 
 import os
+import signal
+import subprocess
+from unittest.mock import Mock, call, patch
 
 import pytest
 
-from scripts.watch_tests import watch
+from scripts.watch_tests import _stop_group, watch
 
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX test process groups")
+
+
+@pytest.mark.parametrize("exit_at", ["before", "term", "kill", "raced", "denied"])
+def test_stop_only_escalates_a_live_worker(exit_at):
+    child = Mock(pid=1234)
+    child.poll.side_effect = [0 if exit_at == "before" else None, 1 if exit_at == "raced" else None]
+    if exit_at == "kill":
+        child.wait.side_effect = [subprocess.TimeoutExpired("pytest", .3), -9]
+    with patch("scripts.watch_tests.os.killpg") as send:
+        if exit_at in {"raced", "denied"}:
+            send.side_effect = PermissionError()
+        if exit_at == "denied":
+            with pytest.raises(PermissionError):
+                _stop_group(child, .3)
+        else:
+            _stop_group(child, .3)
+        expected = [] if exit_at == "before" else [call(child.pid, signal.SIGTERM)]
+        if exit_at == "kill":
+            expected.append(call(child.pid, signal.SIGKILL))
+        assert send.call_args_list == expected
 
 
 @pytest.fixture

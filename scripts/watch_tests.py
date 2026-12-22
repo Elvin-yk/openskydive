@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
 import faulthandler
 import os
 import signal
@@ -18,6 +17,26 @@ def pytest_configure(config):
     fd = int(os.environ.pop("OPENSKYDIVE_CI_TRACE_FD"))
     os.set_inheritable(fd, False)
     faulthandler.register(signal.SIGUSR1, file=fd, all_threads=True)
+
+
+def _stop_group(child, grace: float) -> None:
+    """Signal only the test worker's group and stop as soon as it has exited."""
+    if child.poll() is not None:
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            # Exit can race a signal. Darwin can report EPERM for a group
+            # whose only member has exited but is still waiting to be reaped.
+            if child.poll() is None:
+                raise
+            return
+        try:
+            child.wait(timeout=grace if sig == signal.SIGTERM else None)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def watch(args: list[str], *, silence: float = 240, grace: float = 3, tick: float = .25) -> int:
@@ -56,15 +75,7 @@ def watch(args: list[str], *, silence: float = 240, grace: float = 3, tick: floa
                 return child.returncode
             finally:
                 if child.returncode is None:
-                    # This group belongs exclusively to the process started above.
-                    with suppress(ProcessLookupError):
-                        os.killpg(child.pid, signal.SIGTERM)
-                    time.sleep(grace)
-                    # Keep the group leader unreaped until all descendants
-                    # that ignored termination have received the last signal.
-                    with suppress(ProcessLookupError):
-                        os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
+                    _stop_group(child, grace)
                     drain()
 
 
