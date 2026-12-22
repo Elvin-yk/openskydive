@@ -24,6 +24,8 @@ _ROLES = ("Button", "CheckBox", "ComboBox", "Edit", "Hyperlink", "ListItem",
 _PATTERNS = {"Button": "Invoke", "CheckBox": "Toggle", "ListItem": "SelectionItem",
              "RadioButton": "SelectionItem", "TabItem": "SelectionItem"}
 _LIMIT = 256
+_TREE_TIMEOUT = 0.75
+_FOCUS_TIMEOUT = 0.45
 
 
 def _read_transition(read: Callable[[], int | None], expected: int, valid: Callable[[], bool]) -> int | None:
@@ -270,7 +272,8 @@ class WindowsControls:
         return (self.keyboard_focus is not None and self.foreground() == window
                 and self.keyboard_focus(window) == focus.handle)
 
-    async def editor_focus(self, window: WindowId, *, assisted: bool, replace_all: bool = False) -> EditorFocus | None:
+    async def editor_focus(self, window: WindowId, *, assisted: bool, replace_all: bool = False,
+                           focus_only: bool = False) -> EditorFocus | None:
         if not self.keyboard_focus or self.foreground() != window:
             return None
         handle = self.keyboard_focus(window)
@@ -284,7 +287,9 @@ class WindowsControls:
             current = lambda: valid() and self.same_focus(window, native)
             return inspect_focus(client, window, handle, current, replace_all=replace_all) if current() else None
 
-        sample = await self._call(read, 0.45)
+        # For a local insertion only the first observation skips enumeration.
+        # Keep the original short deadline for the final pre-dispatch check.
+        sample = await self._call(read, _FOCUS_TIMEOUT + (_TREE_TIMEOUT if focus_only else 0))
         return sample[0] if sample and self.same_focus(window, native) else None
 
     async def verify_insertion(self, window: WindowId, before: EditorFocus, expected: str,
@@ -325,7 +330,7 @@ class WindowsControls:
             self.status = "no_window"
         elif self.status != "unavailable":
             self.status = "error"
-            snapshot = await self._call(read, 0.75)
+            snapshot = await self._call(read, _TREE_TIMEOUT)
             if snapshot:
                 self.count = len(snapshot.items)
                 self.status = snapshot.status

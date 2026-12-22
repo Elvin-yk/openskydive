@@ -1514,6 +1514,7 @@ class AgentEngine:
         if kind == "insert":
             focus = turn.editor_focus
             if not focus or not focus.runtime_id or focus.extent is None:
+                self.stop_reason = "entry_focus"
                 await self._emit("error", {"code": "entry_focus", "message": "Cannot verify the Notepad caret."})
                 return "stopped"
             plan = ParsedPlan(Action(type="type", text=session.scope.literal))
@@ -1566,7 +1567,7 @@ class AgentEngine:
 
             revision = session.revision
             step_before = session.step
-            turn = await self._observe_turn(session, local=bool(local))
+            turn = await self._observe_turn(session, local=local)
             if revision != session.revision or self._cancel.is_set():
                 # Never bind a correction to a frame captured before it arrived.
                 continue
@@ -1772,7 +1773,7 @@ class AgentEngine:
                 flash.metrics["hints_ms"] = elapsed(check)
         return snapshot
 
-    async def _observe_turn(self, session: SessionInfo, *, local: bool = False) -> Turn | None:
+    async def _observe_turn(self, session: SessionInfo, *, local: str = "") -> Turn | None:
         revision = session.revision
         live = isinstance(self._gateway_turns, ContinuousTurns)
         if live and self._suspend_capture():
@@ -1836,8 +1837,12 @@ class AgentEngine:
             _, snapshot = await asyncio.gather(
                 asyncio.to_thread(flash.pack, frame), self._observe_controls(session, ctx, window_id, revision),
             )
+        elif local == "insert":
+            # There is no pointer target. A slow sibling in a tree scan could
+            # occupy the UIA worker just when we need the pinned editor range.
+            snapshot = None
         else:
-            snapshot = await self._observe_controls(session, ctx, window_id, revision, local=local)
+            snapshot = await self._observe_controls(session, ctx, window_id, revision, local=bool(local))
         focus = None
         selection = None
         if (controls and controls.keyboard_focus and session.scope.editor and not session.scope.review_only
@@ -1845,8 +1850,10 @@ class AgentEngine:
                 and self.runtime.editor_window_role(window_id, session.scope.editor) == "editor"):
             if session.scope.document_op and hasattr(self.runtime, "notepad_selection"):
                 selection = await asyncio.to_thread(self.runtime.notepad_selection, window_id)
+            if local == "insert" and (self._interrupted(session) or self._local_turn_kind(session) != local):
+                return None
             focus = await controls.editor_focus(
-                window_id, assisted=snapshot is not None,
+                window_id, assisted=snapshot is not None or local == "insert", focus_only=local == "insert",
                 replace_all=session.scope.document_op == "replace" and session.prepared_edit is not None,
             )
         if snapshot is not None and session.scope.editor and not session.scope.review_only:

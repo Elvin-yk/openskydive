@@ -153,6 +153,13 @@ dispatch and readback. It opens no model turn and has no model fallback.
 The separate ASR route is unchanged. This differs from the local launch
 shortcut, which needs no frame.
 
+For [one local Notepad insertion](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros),
+the observation pins the native selection and inspects only the focused
+editor. It spends at most the combined tree and focus read budget on
+that initial UIA query. A second focus check just before dispatch keeps
+its own 450 ms limit. Both reads must identify the same editable range.
+A timeout ends the turn without a write or a fallback to the model.
+
 Under [D148](DECISIONS.md#d148--2026-12-23--choose-a-guarded-pointer-before-activating-classic-windows-list-items)
 the local snapshot marks classic Win32 list items and those without a
 framework ID for pointer dispatch only. Their UIA selection pattern is

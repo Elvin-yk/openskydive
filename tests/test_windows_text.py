@@ -226,6 +226,35 @@ def test_existing_duplicate_or_overwritten_text_cannot_pass(extent):
     caret.Clone.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["slow", "timeout", "changed", "normal", "vision"])
+def test_focused_editor_read_can_spend_the_skipped_tree_budget_only_once(case):
+    async def scenario():
+        handle = Mock(return_value=91)
+        controls = WindowsControls(lambda: WINDOW, Mock(), keyboard_focus=handle)
+        controls.status = "ready"
+        budgets = []
+
+        async def read(fn, timeout):
+            budgets.append(timeout)
+            if case == "changed":
+                handle.return_value = 92
+            if case == "timeout" or (case == "slow" and timeout < .8):
+                return None
+            return FOCUS, "unknown"
+
+        controls._call = read
+        focus = await controls.editor_focus(WINDOW, assisted=case != "vision", focus_only=case != "normal")
+        if case == "vision":
+            assert focus == EditorFocus(91) and not budgets
+        else:
+            assert focus == (None if case in {"changed", "timeout"} else FOCUS)
+            assert budgets == ([.45] if case == "normal" else [1.2])
+        if case == "slow":
+            assert await controls.editor_focus(WINDOW, assisted=True) is None
+            assert budgets == [1.2, .45]
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("case", ["late_match", "changed", "timeout", "mismatch"])
 def test_post_dispatch_only_retries_a_read_and_pins_focus(case):
     async def scenario():

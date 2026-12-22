@@ -3051,6 +3051,7 @@ def test_transcription_guards_do_not_infer_literals_or_relax_destination_checks(
     "exact", "voice", "voice-decline", "voice-tab", "voice-revoked", "voice-strict", "strict", "strict-decline",
     "opt-out", "opt-out-worker", "wrong-editor", "missing", "partial", "selected", "drift", "stale",
     "interrupted", "corrected", "unknown", "mismatch", "lost", "range-only", "late-revocation",
+    "focus-timeout", "focus-denied", "verify-timeout",
 ])
 def test_local_insertion_uses_one_verified_proposal_or_stops(transport, case):
     async def scenario():
@@ -3070,6 +3071,13 @@ def test_local_insertion_uses_one_verified_proposal_or_stops(transport, case):
             rt.notepad_selection = lambda win: None if case == "missing" else state
             focus = EditorFocus(71, (8, 12), (1, 4))
             controls.editor_focus = AsyncMock(return_value=focus)
+            if case == "focus-timeout":
+                controls.editor_focus.return_value = None
+                controls.status = "timeout"
+            if case == "focus-denied":
+                controls.editor_focus.return_value = EditorFocus(71)
+            if case == "verify-timeout":
+                controls.editor_focus.side_effect = [focus, None]
             if case == "partial":
                 controls.editor_focus.return_value = replace(focus, extent=None)
             if case == "drift":
@@ -3132,6 +3140,16 @@ def test_local_insertion_uses_one_verified_proposal_or_stops(transport, case):
             assert not plan.requests and not any(e["type"] in {"model_proposal", "model_completion"}
                                                  for e in result["events"])
             engine._open_gateway.assert_not_awaited()
+            # A single insertion needs the focused range only. An unrelated
+            # slow sibling must never occupy the one UIA worker first.
+            controls.observe.assert_not_awaited()
+            if case in {"exact", "voice", "strict", "verify-timeout"}:
+                first, last = controls.editor_focus.await_args_list
+                assert first.kwargs["assisted"] and first.kwargs["focus_only"]
+                assert last.kwargs["assisted"] and not last.kwargs.get("focus_only")
+            if case in {"focus-timeout", "focus-denied", "partial"}:
+                assert result["stop_reason"] == "entry_focus"
+                assert controls.editor_focus.await_count == 1
             assert not any(check() for check in checks)
             assert rt.execute.await_count <= 1
             assert len(questions) == int(voice) + int(strict)
