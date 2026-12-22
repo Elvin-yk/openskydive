@@ -138,6 +138,29 @@ async def isolated_renderer(app, name="hud", width=421, height=540):
             await page.goto("about:blank")
 
 
+def observe_uploads(app) -> list[dict]:
+    """Observe daemon-bound WAVs in memory. Do not intercept or alter replies."""
+    uploads = []
+
+    @web.middleware
+    async def measure_upload(request, handler):
+        if request.path != "/api/audio/transcribe" or request.method != "POST":
+            return await handler(request)
+        # aiohttp caches read(). Observe the original bytes without
+        # intercepting the daemon's recognition or modifying a reply.
+        item = {"wav": await request.read()}
+        uploads.append(item)
+        response = await handler(request)
+        if response.status == 200:
+            data = json.loads(response.body)
+            if data.get("ok") is True and isinstance(data.get("text"), str):
+                item["text"] = data["text"].strip()
+        return response
+
+    app.middlewares.append(measure_upload)
+    return uploads
+
+
 @asynccontextmanager
 async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = "", active_input=False,
               wait_ready=True, private_case=None):
@@ -189,24 +212,7 @@ async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = 
         store = Store(":memory:")
         engine = AgentEngine(settings, runtime, store, provider=script if transport == "direct" else None)
         app = create_app(settings, runtime=runtime, store=store, engine=engine, persist_settings=False)
-        uploads = []
-        if draft_asr and mode == "whisper":
-            @web.middleware
-            async def measure_upload(request, handler):
-                if request.path != "/api/audio/transcribe" or request.method != "POST":
-                    return await handler(request)
-                # aiohttp caches read(). Observe the original bytes without
-                # intercepting the daemon's recognition or modifying a reply.
-                item = {"wav": await request.read()}
-                uploads.append(item)
-                response = await handler(request)
-                if response.status == 200:
-                    data = json.loads(response.body)
-                    if data.get("ok") is True and isinstance(data.get("text"), str):
-                        item["text"] = data["text"].strip()
-                return response
-
-            app.middlewares.append(measure_upload)
+        uploads = observe_uploads(app) if draft_asr and mode == "whisper" else []
         page, version = await stack.enter_async_context(isolated_renderer(app))
         try:
             if wait_ready:
@@ -257,27 +263,33 @@ def _file_delivery(pcm: bytes, uploads: list[dict], draft: str) -> dict:
     return dict(report, error="recognizer" if text is None else "")
 
 
+async def play_into_draft(page, mode: str, pcm: bytes, uploads: list[dict]) -> tuple[str, dict]:
+    """Play synthetic callbacks into the built HUD. Never press a submit button."""
+    await page.evaluate("rig.toggle()")
+    await page.wait_for_function("rig.processor && document.querySelector('.mic-btn.recording')")
+    file = mode == "whisper"
+    result = await asyncio.wait_for(
+        page.evaluate("args => rig.replayPcm(...args)", [base64.b64encode(pcm).decode("ascii"), file]),
+        timeout=len(pcm) / 32000 + (35 if file else 8),
+    )
+    draft = await page.locator(".pill-input").input_value()
+    if file:
+        report = _file_delivery(pcm, uploads, draft)
+        error = result["error"] or report["error"] or ("timing" if result["request_ms"] is None else "")
+        result.update(report)
+        result["error"] = error
+    return draft, result
+
+
 async def draft_replay(test, pcm: bytes) -> tuple[str, dict]:
     """Observe only the editable draft. Fail if any part of the UI starts a task."""
     if (not isinstance(test.engine.runtime, VirtualRuntime) or test.engine.settings.voice_auto_send
             or test.engine.settings.record_trajectory or test.engine.active):
         raise ValueError("Expected a virtual, idle draft-only test")
-    await test.page.evaluate("rig.toggle()")
-    await test.page.wait_for_function("rig.processor && document.querySelector('.mic-btn.recording')")
-    file = test.engine.settings.voice_input == "whisper"
-    result = await asyncio.wait_for(
-        test.page.evaluate("args => rig.replayPcm(...args)", [base64.b64encode(pcm).decode("ascii"), file]),
-        timeout=len(pcm) / 32000 + (35 if file else 8),
-    )
+    draft, result = await play_into_draft(test.page, test.engine.settings.voice_input, pcm, test.uploads)
     if (test.model.tasks or test.engine.active or test.desktop.notes_text or test.desktop.messages
             or await test.page.evaluate("rig.actions.length || rig.sent.length || rig.events.includes('task')")):
         raise AssertionError("The HUD submitted a task during draft-only replay")
-    draft = await test.draft.input_value()
-    if file:
-        report = _file_delivery(pcm, test.uploads, draft)
-        error = result["error"] or report["error"] or ("timing" if result["request_ms"] is None else "")
-        result.update(report)
-        result["error"] = error
     return draft, result
 
 

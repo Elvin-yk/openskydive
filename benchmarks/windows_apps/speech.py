@@ -71,6 +71,15 @@ async def inspect_draft(case: Case, pcm: bytes, address: str, *, mode: str = "st
     async with hud(mode=mode, auto=False, draft_asr=address) as test:
         transcript, measured = await draft_replay(test, pcm)
         result = {**_row(case, pcm), "browser": test.browser}
+    result.update(check_delivery(mode, measured))
+    if not result["failure"]:
+        result.update(agreement(case, transcript))
+    return result
+
+
+def check_delivery(mode: str, measured: dict) -> dict:
+    """Only transport and draft evidence. No case, task text or reference answer."""
+    result = {"failure": None}
     file = mode == "whisper"
     for key in ("replay_ms", "final_offset_ms", "finals", "pcm_matches", "draft_matches"):
         result[key] = measured[key]
@@ -90,8 +99,6 @@ async def inspect_draft(case: Case, pcm: bytes, address: str, *, mode: str = "st
         result["failure"] = "final_count"
     elif not measured["draft_matches"]:
         result["failure"] = "draft"
-    else:
-        result.update(agreement(case, transcript))
     return result
 
 
