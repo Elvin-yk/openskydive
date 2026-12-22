@@ -324,6 +324,42 @@ the controller withheld completion. A pass requires both.
   Compare speech recognition, corrections and interruption separately.
   These results do not validate a physical microphone, Notepad or Explorer.
 
+#### Same tasks after selection changes
+
+At `1ab6ee7`, repeat the [visual](../benchmarks/2026-12-23-isolated-recheck-vision.json)
+and [locally checked](../benchmarks/2026-12-23-isolated-recheck-local.json)
+arms with the same setup. The service took 44.83 s to become ready and
+2.11 s to preload. All paired speech hashes and binding diagnostics
+agree with the baseline. No review was accepted. No L0 action, physical
+desktop or microphone was involved.
+
+| Surface | Controls | Keyboard passes | First effect in ms, p50 / p95 (n) | ASR passes | First effect in ms, p50 / p95 (n) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RichEdit | Off | 2/18 | 602 / 641 (10) | 0/18 | — (0) |
+| RichEdit | Local | 10/18 | 613 / 765 (10) | 0/18 | — (0) |
+| ListBox | Off | 0/15 | 669 / 792 (14) | 0/15 | — (0) |
+| ListBox | Local | 14/15 | 724 / 866 (14) | 1/15 | 1164 / 1164 (1) |
+| Edge | Off | 15/17 | 660 / 1161 (16) | 7/17 | 1182 / 1404 (7) |
+
+- The independent ListBox reader found 14 correct keyboard selections
+  in each arm. The remaining instruction received no click. In the
+  visual arm all 14 model completions ended in a client handoff
+  (`control_state_unknown`). This lost all five previous passes under
+  the same scoring rule. The locally checked arm retained those five
+  and added nine. On the five shared successes, first effect was slower
+  by 88 ms at the median and 171 ms at p95. These are paired deltas.
+- No incorrect row, false model or client claim, extra input or takeover
+  was observed. Stop was not exercised. The rerun includes several
+  changes, including a stricter completion rule, label checks and the
+  [1.5× view](DECISIONS.md#d150--2026-12-23--enlarge-small-holo-step-frames-for-named-row-localization).
+  It cannot isolate the effect of any one change.
+- The only correctly recognized selection passed with local checks.
+  Eleven spoken selections ended in abstention and three at an
+  ambiguous target. The visual arm requested approval on the remaining
+  one. The same blank editor cases were withheld in both runs.
+  The [subsequent macro](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros)
+  was absent here. Do not count scripted corrections as model passes.
+
 ## macOS control check
 
 The macOS Python 3.12 job verifies passive screen, AX and event probes.

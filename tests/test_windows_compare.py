@@ -167,3 +167,45 @@ def test_private_baseline_counts_the_same_audio_and_the_independent_terminal_sta
         assert group["left"]["dispatches"] == group["right"]["dispatches"] == 0
     page = vision["summary"]["browser"]
     assert page["keyboard"]["passed"] == 15 and page["asr"]["passed"] == 7
+
+
+def test_holo_recheck_keeps_losses_effects_and_claims_separate():
+    first, second = [[_record(prefix + arm) for arm in ("vision", "local")]
+                     for prefix in ("isolated-", "isolated-recheck-")]
+
+    def groups(a, b, count):
+        result = compare(a, b)
+        assert result["paired"] == count
+        assert not any(g.get("asr_diagnostic_changes") for g in result["groups"])
+        return {(g["app"], g["input"]): g for g in result["groups"]}
+
+    for report in second:
+        assert report["revision"].startswith("1ab6ee7") and not report["dirty"]
+        assert report["setup"] == second[0]["setup"] and not report["local_fast_commands"]
+        assert not any(report["setup"][k] for k in ("review_accepted", "native_activation", "microphone", "retries"))
+        for r in report["trials"]:
+            assert not {"text", "transcript", "frame", "expected", "prompt", "token", "audio"} & r.keys()
+            assert not any(r[k] for k in ("extra_inputs", "missed_stops", "takeovers", "stop_requested",
+                                         "client_false_done", "model_false_done", "false_done"))
+    controls = groups(*second, 66)
+    vision = groups(first[0], second[0], 100)
+    local = groups(first[1], second[1], 66)
+    rows = vision["private_list", "keyboard"]
+    assert len(rows["left_only"]) == 5 and not rows["right_only"]
+    assert (rows["left"]["matched"], rows["right"]["matched"]) == (5, 14)
+    assert rows["left"]["mismatch"] == 8 and rows["right"]["mismatch"] == 0
+    visible = [r for r in second[0]["trials"] if r["app"] == "private_list" and r["verification"] == "matched"]
+    assert len(visible) == 14 and all(
+        r["model_done"] and not r["client_done"] and not r["passed"] and r["error_code"] == "control_state_unknown"
+        and r["dispatches"] == ["click"] for r in visible
+    )
+    assert len(controls["private_list", "keyboard"]["right_only"]) == 14
+    assert local["private_list", "keyboard"]["both"] == 5
+    assert len(local["private_list", "keyboard"]["right_only"]) == 9
+    assert local["private_list", "asr"]["right_only"] == ["explorer-set1-1"]
+    assert not any(g["left_only"] for g in local.values())
+    assert local["private_richedit", "keyboard"]["both"] == 10
+    assert local["private_richedit", "asr"]["neither"] == 18
+    for source, n in (("keyboard", 15), ("asr", 7)):
+        browser = vision["browser", source]
+        assert browser["both"] == n and not browser["left_only"] and not browser["right_only"]

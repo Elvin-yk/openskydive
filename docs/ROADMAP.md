@@ -49,8 +49,12 @@ The [private 50-instruction comparison](EVALUATION.md#private-windows-control-co
 at `214c3f1` found eight false visual selection claims. The local
 target check prevented all eight wrong clicks and verified eight
 additional editor outcomes. It did not recover the failed vision
-proposals. Keep these controls separate from real Notepad and Explorer
-trials when reporting pass rates.
+proposals. In the [paired recheck](EVALUATION.md#same-tasks-after-selection-changes)
+at `1ab6ee7`, 14 of 15 keyboard selections took effect with either
+observation mode. Local checks verified all 14. Visual-only clients
+withheld all 14. Only one spoken selection passed with local checks.
+Keep these controls separate from real Notepad and Explorer trials
+when reporting pass rates.
 
 - **Windows handoff.** A can return an incomplete Notepad command for correction before observation. Step ends a generic abstention so that the next command starts with a fresh scope. [Local edit tests](../tests/test_notepad_edit.py) and [turn tests](../tests/test_snapshot_turns.py) cover opt-in, confirmed short edits, selection drift and partial writes. [Field validation](EVALUATION.md#windows-speech-handoff-checks) remains open.
 - **Implemented.** The [Windows range check](../openskydive/backends/windows_text.py) can verify one insertion in an accessible field. A matching insertion ends that request locally. The [Win32 fixture](EVALUATION.md#windows-control-check) uses real control ranges with a synthetic caret. Live focus in each supported editor remains unverified.
