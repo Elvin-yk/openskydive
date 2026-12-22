@@ -31,7 +31,14 @@ Both A presets share one desktop task loop and have been tested on a virtual des
 - **Evaluation.** The [first Windows comparisons](EVALUATION.md#windows-results-from-22-december-2026) cover ten independently checked Notepad, Explorer and local browser tasks with keyboard and synthetic ASR. The [extended suite](../benchmarks/windows_apps/extended.py) has fifty tasks. Offline checks exercise all cases and a headless browser checks the form layouts. Native paired runs, other speakers and microphone timing require separate validation.
 - **Selection and checkboxes.** [State checks](../tests/test_control_state.py) cover typed and final-transcript requests on both A paths, including duplicate names, passive Explorer cells, already matching states, indeterminate toggles, stale observations and late results. The local check verifies only a single control. Document identity, opening and broader application outcomes still need independent checks.
 
-The [progress tests](../tests/test_progress.py) cover ambiguous click, type, paste, Enter and Delete receipts, a handoff after two unchanged pointer attempts, a small target change, stop and correction. No input is sent just to reach that threshold. Keep manual handoff on ambiguity or evidence that contradicts the goal. Before enabling an optional planner, test late results, cancellation, timeouts and redaction.
+The [progress tests](../tests/test_progress.py) cover ambiguous click, type, paste, Enter and Delete receipts, a handoff after two unchanged pointer attempts, a small target change, stop and correction. No input is sent just to reach that threshold. Keep manual handoff on ambiguity or evidence that contradicts the goal.
+
+[Clarification tests](../tests/test_handoff.py) use an optional local
+callback with withheld inputs, late responses, cancellation, a deadline,
+wrong references and a restricted message shape. It can only select a
+question for a stopped task. Product routing stays unchanged. Measure
+whether the next independent instruction succeeds more often before
+enabling any planner.
 
 **Acceptance.** In the [regression tasks](../QUICKSTART.md), selection produces no subsequent deletion proposal. English and Chinese text each appear once. A false `done` on a blank screen cannot pass. Rejection and stop leave no actions queued. Evaluate real models and scripted substitutes separately.
 

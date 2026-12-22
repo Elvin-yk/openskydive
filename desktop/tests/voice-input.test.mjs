@@ -372,6 +372,14 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   assert.match(timeline[3].text, /本地组合操作/);
   assert.match(timeline[4].text, /补全/);
   assert.match(timeline[5].text, /未读写剪贴板/);
+  for (const [clarification, tip] of [
+    ["state", /目标状态/], ["scope", /一件事/], ["target", /完整名称/], ["click", /当前窗口/],
+  ]) {
+    const data = { code: "step_abstained", clarification, message: "private data" };
+    client.handleMessage({ type: "event", event: { type: "error", data } });
+    assert.match(timeline.at(-1).text, tip);
+    assert.doesNotMatch(timeline.at(-1).text, /private data/);
+  }
   for (const [code, hint] of [
     ["input_uncertain", /避免重复操作/], ["native_input_uncertain", /避免重复操作/],
     ["gateway_lost", /网关连接中断.*先检查/],

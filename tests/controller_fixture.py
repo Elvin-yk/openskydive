@@ -34,7 +34,7 @@ CLICK = {"type": "click", "x": 93, "y": 103, "label": "Notes"}
 
 
 @asynccontextmanager
-async def desktop(transport, provider, **settings):
+async def desktop(transport, provider, *, clarification_planner=None, **settings):
     async with AsyncExitStack() as stack:
         cfg = Settings(local_fast_commands=False, cursor_speed=0, step_delay_ms=0,
                        monitor="off", grounding_anchor=False, ui_settle=False, **settings)
@@ -47,7 +47,8 @@ async def desktop(transport, provider, **settings):
         rt = VirtualRuntime()
         rt.execute = AsyncMock(return_value=ActionResult())
         store = Store(":memory:")
-        engine = AgentEngine(cfg, rt, store, provider=provider if transport == "direct" else None)
+        engine = AgentEngine(cfg, rt, store, provider=provider if transport == "direct" else None,
+                             clarification_planner=clarification_planner)
         try:
             yield engine, rt
         finally:

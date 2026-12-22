@@ -35,6 +35,7 @@ from .client.dictation import (
 from .client.directions import Directions
 from .client.documents import capture_block_reason, client_settings_visible, extra_protected, untitled_document
 from .client.continuous import ContinuousTurns
+from .client.handoff import QUESTIONS, ClarificationPlanner, Consultation, Escalation
 from .client.holo import HoloWorker
 from .client.notepad_edit import EditStep, NotepadEdit, parse_notepad_edit, plan_edit
 from .client.progress import CLICKS, GuideMarker, PointerProgress
@@ -131,6 +132,7 @@ class SessionInfo:
     search_refresh_until: float = 0.0
     control_retry: ControlRetry | None = None
     clarifying_target: bool = False
+    consulted: bool = False
     text_verification: str = "unknown"
     control_verification: str = "unknown"
     flash_turns: list[dict[str, Any]] = field(default_factory=list, repr=False)
@@ -176,6 +178,7 @@ class AgentEngine:
         broadcaster: Broadcaster | None = None,
         provider: Provider | None = None,
         monitor_provider: Provider | None = None,
+        clarification_planner: ClarificationPlanner | None = None,
         gateway_client: GatewayClient | None = None,
         recordings_dir: Path | None = None,
     ) -> None:
@@ -186,6 +189,7 @@ class AgentEngine:
         self._provider_override = provider
         self._codex_server: CodexAppServer | None = None
         self._monitor_override = monitor_provider
+        self._consultation = Consultation(clarification_planner) if clarification_planner is not None else None
         self._gateway_override = gateway_client
         self._recordings_dir = recordings_dir
 
@@ -2807,6 +2811,41 @@ class AgentEngine:
         })
         return "done"
 
+    async def _clarification(self, session: SessionInfo, turn: Turn | None) -> str | None:
+        advisor = self._consultation
+        if advisor is None or turn is None or session.consulted:
+            return None
+        session.consulted = True
+        scope = session.scope
+        steps = self.settings.max_steps - session.step
+        request = Escalation.create(turn.revision, turn.obs_seq, steps, scope)
+
+        def permissions():
+            s = self.settings
+            return (s.policy, s.vision_only, s.focus_guard, s.takeover_guard, s.max_steps, s.budget_tokens)
+
+        original = permissions()
+
+        def current() -> bool:
+            if (self._consultation is not advisor or self.session is not session or self._turn is not turn
+                    or self._interrupted(session) or session.scope is not scope
+                    or not self._last_frame_seq == request.observation == turn.obs_seq
+                    or request.revision != session.revision):
+                return False
+            if self.settings.max_steps - session.step != steps or permissions() != original:
+                return False
+            if self.settings.budget_tokens and session.input_tokens + session.output_tokens >= self.settings.budget_tokens:
+                return False
+            if self._capture_block(preview=True) or self._foreground_id() != turn.window_id:
+                return False
+            if self.runtime.mode == "real" and (not turn.window_id or self._safe_foreground_window_title() != turn.window):
+                return False
+            if self._watch_mouse() and self._detect_mouse_takeover(self._cursor_baseline) is not None:
+                return False
+            return self.runtime.size == turn.context.screen_size
+
+        return await advisor.choose(request, current)
+
     async def _handle_plan(
         self,
         session: SessionInfo,
@@ -3385,16 +3424,22 @@ class AgentEngine:
                     return outcome
                 attempted = any(item.get("ok") and item.get("action", {}).get("type") in GUIDE_BLOCKED_INPUTS
                                 for item in session.history)
-                self.stop_reason = "unverified_result" if attempted else "step_abstained"
                 await self._report_gateway_result(
                     gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
                     ok=False, detail="No actionable proposal. Returned control to the user.",
                 )
+                if self._interrupted(session):
+                    return "replan"
+                suggestion = None if attempted else await self._clarification(session, turn)
+                if self._interrupted(session):
+                    return "replan"
+                self.stop_reason = "unverified_result" if attempted else "step_abstained"
+                detail = ("Input was already sent. Check the result before trying again." if attempted else
+                          "No clear next action. Check the target and give a new instruction.")
                 await self._emit("error", {
                     "code": self.stop_reason,
-                    "message": ("Input was already sent. Check the result before trying again."
-                                 if attempted else
-                                "No clear next action. Check the target and give a new instruction."),
+                    **({"clarification": suggestion} if suggestion else {}),
+                    "message": QUESTIONS[suggestion] if suggestion else detail,
                 })
                 return "stopped"
             session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": "Waiting for user reply."})

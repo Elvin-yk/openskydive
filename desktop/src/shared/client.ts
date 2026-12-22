@@ -832,7 +832,15 @@ export class DaemonClient {
       } else if (code === "edit_changed" || code === "edit_uncertain") {
         protection = "无法核实记事本变化，已停止。请先检查选区和正文。";
       } else if (code === "step_abstained") {
-        protection = "无法确定下一步，已停止。请检查当前窗口，再说一条新指令。";
+        if (data.clarification === "target") {
+          protection = "已停止。要操作哪个项目？请在新指令中说出屏幕上显示的完整名称。";
+        } else if (data.clarification === "state") {
+          protection = "已停止。需要改成什么状态？请在新指令中说出项目名称和目标状态。";
+        } else if (data.clarification === "scope") {
+          protection = "已停止。请用一条新指令说明这次要完成的一件事。";
+        } else {
+          protection = "无法确定下一步，已停止。请检查当前窗口，再说一条新指令。";
+        }
       } else if (code === "unverified_result") {
         protection = "已尝试操作，无法核实结果。请先检查当前窗口，避免重复操作。";
       } else if (code === "entry_mismatch" || code === "document_range_mismatch") {

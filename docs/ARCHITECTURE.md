@@ -355,6 +355,19 @@ is eligible. The client returns control and distinguishes a request with
 no input from an earlier input that still needs verification. Specific
 questions remain interactive. See [D126](DECISIONS.md#d126--2026-12-23--turn-compact-escalation-into-a-bounded-handoff-in-a).
 
+An embedding can supply `AgentEngine(clarification_planner=...)` for
+an [in-process experiment](../openskydive/client/handoff.py). Neither
+the daemon nor the CLI supplies one. Before any input and with budget
+remaining, a generic abstention may ask for one suggestion per task.
+The frozen request contains a one-time reference, revision, observation
+sequence, remaining steps and broad goal category. Only a matching
+reference and a local question ID are accepted. A scope, target, policy
+or budget change invalidates the result. One second is the upper bound
+for accepting advice. A late result cannot restart the task, close a new
+request or grant permissions. The original handoff works without advice.
+This is a trusted callback boundary. Do not attach a remote service to it
+without a separate routing and consent decision.
+
 These are **proposed internal contracts**. Published v1/v2 messages remain unchanged. A `Goal` defines verifiable success and allowed actions. The client can build simple goals such as “Open Notes” locally and request decomposition for ambiguous or cross-application work. The coordinator owns control and allows at most one pending input.
 
 ```text
