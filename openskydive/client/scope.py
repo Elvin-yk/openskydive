@@ -11,6 +11,9 @@ from ..local_commands import editor_entry, editor_name, single_argument
 from ..ui_elements import taskbar_target
 from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for_guide
 
+# The stock Step abstention carries no question a user can answer in scope.
+STEP_ABSTENTION = "Please clarify the next step or identify a visible target."
+
 
 # A conservative convenience for explicit location and no-control requests.
 # This does not replace the user's Guide policy or approval of sensitive input.
@@ -86,10 +89,24 @@ _JOINED_ENTRY = re.compile(
 )
 _NOTEPAD = r"(?:the\s+)?(?:current|active)\s+notepad\s+document"
 _NOTEPAD_ZH = r"记事本(?:的)?(?:当前|活动)文档"
+_POLITE_ZH = r"(?:(?:呃+|嗯+)[，, ]*)?(?:(?:请|麻烦|帮我)\s*)?"
+_ENTRY_VERB_ZH = r"(?:输入(?!法|框|栏|区|设备|模式|设置|源)|键入|写入)"
+_NOTEPAD_INSERT = (
+    rf"{_POLITE_ZH}(?:在\s*)?(?:{_NOTEPAD_ZH}(?:里面|中|内|里)?|记事本\s*(?:里面|中|内|里))"
+    rf"\s*[,，]?\s*{_ENTRY_VERB_ZH}\s*[:：,，]?\s*"
+)
+NOTEPAD_ENTRY = re.compile(_NOTEPAD_INSERT)
+_NAMED_ENTRY = re.compile(rf"{_POLITE_ZH}在[^，。！？；\n]{{1,60}}?(?:里面|中|内|里)\s*[,，]?\s*{_ENTRY_VERB_ZH}")
+
+
+def conflicting_notepad_entry(text: str) -> bool:
+    """A destination named in speech cannot be inferred from the active editor."""
+    return bool(_NAMED_ENTRY.match(text) and not NOTEPAD_ENTRY.match(text))
+
+
 _DOCUMENT_EDIT = (
     ("insert", re.compile(rf"(?:please\s+)?in\s+{_NOTEPAD}\s*,\s*(?:type|enter|write)\s+(.+)", re.I)),
-    ("insert", re.compile(rf"(?:请)?在(?:{_NOTEPAD_ZH}(?:中|内|里)?|记事本(?:中|内|里))"
-                          r"(?:输入(?!法|框|栏|区|设备|模式|设置|源)|键入|写入)\s*[:：]?\s*(.+)")),
+    ("insert", re.compile(_NOTEPAD_INSERT + r"(.+)")),
     ("append", re.compile(rf"(?:please\s+)?append\s+(.+?)\s+to\s+(?:the\s+end\s+of\s+)?{_NOTEPAD}[.]?", re.I)),
     ("append", re.compile(rf"(?:请)?在{_NOTEPAD_ZH}(?:的)?(?:末尾|结尾)(?:追加|添加|写入)\s*[:：]?\s*(.+)")),
     ("replace", re.compile(rf"(?:please\s+)?replace\s+all\s+(?:the\s+)?text\s+in\s+{_NOTEPAD}\s+with\s+(.+)", re.I)),
@@ -104,6 +121,8 @@ def document_edit(text: str) -> tuple[str, str]:
     for operation, pattern in _DOCUMENT_EDIT:
         if match := pattern.fullmatch(text.strip()):
             raw = match[1].strip()
+            if NOTEPAD_ENTRY.match(text.strip()) and not raw.strip("，,。.!！?？:：… "):
+                return "", ""
             # The full stop after a quoted value or a replacement sentence
             # closes the command. A period inside quotes stays in the value.
             if (raw.startswith(('"', "'", "“")) or operation == "replace") and raw.endswith((".", "。")):

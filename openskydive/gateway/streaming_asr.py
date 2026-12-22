@@ -25,6 +25,7 @@ try:
 except ImportError:  # Base installations can still use the gateway without local speech.
     np = None
 
+from ..client.dictation import completes_entry, form_clause, incomplete_entry, preserves_form_clause
 from ..config import default_home
 
 logger = logging.getLogger("openskydive.gateway.streaming_asr")
@@ -371,6 +372,8 @@ class SenseVoiceVadSession:
         self._partial_interval_s = max(0.0, float(partial_interval_ms) / 1000.0)
         self._min_partial_speech_s = max(0.0, float(min_partial_speech_ms) / 1000.0)
         self._semantic_endpoint = bool(semantic_endpoint)
+        self._held_clause = ""
+        self._continued = False
         self._last_partial_text = ""
         self._last_partial_at = 0.0
 
@@ -385,6 +388,8 @@ class SenseVoiceVadSession:
             self._pre_roll.clear()
             self._speech_frames.clear()
             self._in_speech = False
+            self._held_clause = ""
+            self._continued = False
             self._last_partial_text = ""
             self._last_partial_at = 0.0
 
@@ -412,6 +417,9 @@ class SenseVoiceVadSession:
 
     def _finalize_locked(self, reason: str = "silence") -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
+        prefix = self._held_clause if self._continued else ""
+        self._held_clause = ""
+        self._continued = False
         was_speaking = self._in_speech
         frames = self._speech_frames
         self._speech_frames = []
@@ -437,6 +445,16 @@ class SenseVoiceVadSession:
         t0 = time.monotonic()
         text = self._transcribe_samples(audio)
         latency_ms = int(round((time.monotonic() - t0) * 1000))
+        if prefix and not self._is_semantic_endpoint(text):
+            if incomplete_entry(prefix):
+                if not completes_entry(text):
+                    events.append({"type": "error", "code": "ambiguous_entry",
+                                   "error": "没有听清记事本正文，请重新说一条完整指令。"})
+                    return events
+            elif not preserves_form_clause(prefix, text):
+                events.append({"type": "error", "code": "ambiguous_form",
+                               "error": "Unclear form instruction. Repeat one request at a time."})
+                return events
         if text and (reason != "semantic" or self._is_semantic_endpoint(text)):
             events.append(
                 {
@@ -471,6 +489,8 @@ class SenseVoiceVadSession:
             self._speech_frames.append(frame)
             if speaking:
                 self._last_speech_at = now
+                if self._held_clause:
+                    self._continued = True
             target_silence = self._active_silence_s if self._agent_active else self._idle_silence_s
             silent_for = now - self._last_speech_at
             utt_len = now - self._speech_started_at
@@ -479,8 +499,15 @@ class SenseVoiceVadSession:
                 self._in_speech = False
                 return events + self._input.overflow()
             if not speaking and silent_for >= target_silence:
-                events.extend(self._finalize_locked(reason="silence"))
-                continue
+                # Keep one waveform for a form constraint or missing Notepad value.
+                # Never concatenate transcripts or hold an active interruption.
+                if (not self._agent_active and self._semantic_endpoint and self._idle_silence_s == .45
+                        and not self._held_clause):
+                    partial = self._last_partial_text
+                    self._held_clause = partial if incomplete_entry(partial) else form_clause(partial)
+                if not self._held_clause or self._continued or self._agent_active or silent_for >= 1:
+                    events.extend(self._finalize_locked(reason="silence"))
+                    continue
             if (
                 utt_len >= self._min_partial_speech_s
                 and (now - self._last_partial_at) >= self._partial_interval_s

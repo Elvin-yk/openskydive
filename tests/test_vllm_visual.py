@@ -379,6 +379,8 @@ def test_holo_field_review_hides_the_reference_and_never_repeats_the_write(reply
     ("Uncheck Hotel news. Do not submit the form.", "Unchecked", "done"),
     ("uncheck hotel news do not submit the form", "Checked", "ask"),
     ("Check the Hotel news checkbox.", "Checked", "done"),
+    ("Check the Hotel news box; Do not submit the form.", "Checked", "done"),
+    ("Uncheck Hotel news, Do not submit the form.", "Checked", "ask"),
     ("check the hotel news box do not submit the form", "Unchecked", "ask"),
     ("Check the Hotel news box.", "Unknown", "ask"),
 ])
@@ -402,7 +404,8 @@ def test_holo_specialized_review_needs_the_corresponding_receipt_and_single_targ
     from openskydive.gateway.holo_visual import _visual_review
 
     click = {"action": {"type": "click"}, "ok": True}
-    for task in ("Check my account", "Check Hotel news and Flight reminders boxes", "Uncheck news then submit"):
+    for task in ("Check my account", "Check Hotel news and Flight reminders boxes", "Uncheck news then submit",
+                 "Check the Hotel news box; Submit the form.", "Uncheck Hotel news, then send it."):
         assert _visual_review(task, TaskScope().restrict(task), [click], False) is None
     for label in ("Password", "Team"):
         task = f"In the {label} field, type Group A"

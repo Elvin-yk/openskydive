@@ -1,0 +1,171 @@
+"""Final-transcript grammar and guard tests with no recognizer or desktop."""
+
+import pytest
+
+from openskydive.actions import Action
+from openskydive.client.dictation import (
+    completes_entry, form_clause, incomplete_entry, parse_dictation, preserves_form_clause, valid_dictation,
+)
+from openskydive.client.scope import TaskScope, conflicting_notepad_entry
+
+
+@pytest.mark.parametrize("raw,op,label,value,review", [
+    ("in the current notepad document type hello world", "insert", "", "hello world", True),
+    ("In the currentNotepad document, typeHello World.", "insert", "", "Hello World.", True),
+    ("In the currentNotepad document, typeIoT", "insert", "", "IoT", True),
+    ("In the active Notepad document, write 'Product ID'.", "insert", "", "Product ID", False),
+    ('In the current Notepad document, type "in title case river stone"', "insert", "",
+     "in title case river stone", False),
+    ("replace all text in the current notepad document with draft two", "replace", "", "draft two", True),
+    ("Replace all text in the currentNotepad document with readyy for review.", "replace", "",
+     "readyy for review.", True),
+    ("Do not submit the form in the display name field type sky team", "field", "display name", "sky team", True),
+    ("Do not submit. In Project name field type in title case north bay", "field", "Project name", "North Bay", True),
+    ("In the team text box, type in lower case Mixed CASE", "field", "team", "mixed case", True),
+    ("In the team text field type Green Valley", "field", "team", "Green Valley", True),
+    ("In the code field, type in uppercase runes", "field", "code", "RUNES", True),
+    ("In the current Notepad document type in sentence case green Valley.", "insert", "", "Green valley.", True),
+    ("In the title field type Summer  rain", "field", "title", "Summer  rain", True),
+    ("In the account field type iPhone API", "field", "account", "iPhone API", True),
+    ("In the current Notepad document type last week!", "insert", "", "last week!", True),
+    ("在记事本中输入明天开会。", "insert", "", "明天开会。", True),
+    ("在记事本中输入Open Source", "insert", "", "Open Source", True),
+    ("记事本里面输入North Wind。", "insert", "", "North Wind。", True),
+    ("呃，记事本里面输入，NorthWind。", "insert", "", "NorthWind。", True),
+    ("嗯，请在记事本里，写入第2版。", "insert", "", "第2版。", True),
+    ("在记事本里面键入  Beta  test", "insert", "", "Beta  test", True),
+    ("在记事本当前文档末尾追加周三下午3点评审。", "append", "", "周三下午3点评审。", True),
+    ("在记事本当前文档末尾追加下午2点", "append", "", "下午2点", True),
+    ("把记事本当前文档的全部内容替换为第3版。", "replace", "", "第3版。", True),
+])
+def test_dictation_has_one_fixed_destination_and_never_guesses_case(raw, op, label, value, review):
+    draft = parse_dictation(raw)
+    assert (draft.operation, draft.label, draft.text, draft.review) == (op, label, value, review)
+    assert value not in repr(draft)
+    for literal in (value, "Revised, name and spaces.", "Try again 🦊"):
+        command = draft.command(literal)
+        scope = TaskScope().restrict(command)
+        assert scope.literal == literal and not scope.read_only
+        if label:
+            assert command.startswith(f"Do not submit the form. In the {label} field, ")
+        else:
+            assert (scope.editor, scope.document_op) == ("notepad", op)
+
+
+@pytest.mark.parametrize("text", [
+    "Do not type in the name field", "Show me where to type a value", "Don't type in Notepad",
+    "Select the file type field", "Replace the selected text with OK",
+    "Type into the editor", "Check the updates box", "In the current Notepad document typewriter",
+    "In the current Notepad document typesetting is fun", "Open Notepad and type this", "在记事本中输入明天开会",
+    "在记事本当前文档末尾追加周三下午三点评审", "在记事本当前文档末尾追加“现场校验。”。",
+    "把记事本当前文档的全部内容替换为“第3版。”", '在记事本中输入"Line 2."',
+])
+def test_unrelated_transcripts_are_not_rewritten(text):
+    assert parse_dictation(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "In the password field, type test", "In the current Notepad document type sky then press enter",
+    "In the search field type blue and click send", "In the name field type blue actually red",
+    "In the team field type test! Submit the form", "In the team field type test, press enter",
+    "In the field or password field type value", "In the first field type " + "x" * 257,
+    'In the current Notepad document type "red" then send', "In the first field type clear; save",
+    "In the active Noteepad document, type Monday morning.",
+    "In the currentNoteppa document, typeHello World.",
+    "Replace al text in the current notepad document with meeting notes",
+    "Replace all text in the currentNoteppa document with readyy for review.",
+    "In the active Notepad document, type a\nsecond line",
+    "In the active Notepad document, type " + "y" * 1100,
+    "In the city field type " + "z" * 1100,
+    "在记事本中输入第二版。不对改成第三版。",
+    "记事本里面输入草稿然后按下回车。", "呃，记事本里面输入红色，删除文档。",
+    "在记事本里面输入消息并发送。", "记事本里面输入，请停止。", "记事本里面输入。", "在记事本中输入",
+])
+def test_mixed_or_sensitive_input_is_not_downgraded_to_general_planning(text):
+    with pytest.raises(ValueError):
+        parse_dictation(text)
+
+
+@pytest.mark.parametrize("preamble", ["鄂", "二", "2", "不明，", "abc "])
+def test_unknown_speech_before_notepad_can_only_block_or_hold(preamble):
+    prefix = preamble + "记事本里面输入"
+    assert incomplete_entry(prefix + "。")
+    assert not incomplete_entry(prefix + "Blue。")
+    assert not completes_entry(prefix + "Blue。")
+    with pytest.raises(ValueError, match="Unclear start"):
+        parse_dictation(prefix + "Blue。")
+
+
+@pytest.mark.parametrize("prefix", ["呃，记事本里面输入。", "帮我在记事本中输入：", "记事本里，键入", "在记事本里面写入，"])
+def test_notepad_prefix_cannot_be_an_argument_or_control_a_different_task(prefix):
+    assert incomplete_entry(prefix)
+    assert not completes_entry(prefix)
+    assert not TaskScope().restrict(prefix).document_op
+    assert not conflicting_notepad_entry(prefix)
+    assert completes_entry("记事本里面输入蓝天")
+    assert completes_entry("请在记事本里输入“文稿第2版。”。")
+    assert not completes_entry("帮我在记事本里面输入蓝天然后点击保存")
+    assert not completes_entry("在浏览器里面输入蓝天")
+    assert not completes_entry("记事本里面输入法在哪里")
+
+
+@pytest.mark.parametrize("text,conflict", [
+    ("在另一个视频里面输入Blue。", True), ("嗯，帮我在计算器中键入100", True),
+    ("在记事本里面输入Hello。", False), ("在记事本里面输入框在哪", False),
+    ("键入数字", False), ("请不要在浏览器里输入", False),
+])
+def test_active_application_is_not_a_substitute_for_the_spoken_destination(text, conflict):
+    assert conflicting_notepad_entry(text) is conflict
+
+
+@pytest.mark.parametrize("text", [None, 4, True, {}, [], "", " hi", "hi ", "\t", "a\nb", "a\rb", "a\u202eb",
+                                  'foo" and type "bar', "\x00", "✰" * 257])
+def test_review_edit_is_one_printable_argument(text):
+    assert not valid_dictation(text)
+    with pytest.raises(ValueError):
+        parse_dictation("In the account field type current").command(text)
+
+
+def test_form_input_envelope_is_exact_and_does_not_authorize_submit():
+    draft = parse_dictation("in the order number field type three")
+    good = Action("click", x=12, y=10, label="Order Number field")
+    assert draft.permits(good, prepared=False)
+    for label in ("Order Number", "Order number text field", "Order number text box", "ORDER NUMBER INPUT"):
+        assert draft.permits(Action("click", label=label), prepared=False)
+    assert not draft.permits(good, prepared=True)
+    for bad in (Action("click", label="Submit"), Action("click", label="Order number", click_count=2),
+                Action("click", label="Order number 2 text field"), Action("click", label="Order number button"),
+                Action("click", label="Order number", button="right"), Action("key", keys="enter"),
+                Action("open_app", text="app"), Action("type", text="Three")):
+        assert not draft.permits(bad, prepared=False)
+        assert not draft.permits(bad, prepared=True)
+    assert not draft.permits(Action("type", text="three"), prepared=False)
+    assert draft.permits(Action("type", text="three"), prepared=True)
+
+
+def test_chinese_append_cannot_select_or_replace_the_document():
+    draft = parse_dictation("请在记事本的当前文档末尾追加下午2点。")
+    assert draft.review and draft.chinese and draft.operation == "append"
+    assert draft.permits(Action("key", keys="ctrl+end"), prepared=False)
+    assert not draft.permits(Action("key", keys="ctrl+a"), prepared=False)
+    assert not draft.permits(Action("key", keys="ctrl+end"), prepared=True)
+    assert not draft.permits(Action("type", text=draft.text), prepared=False)
+    assert draft.permits(Action("type", text=draft.text), prepared=True)
+
+
+@pytest.mark.parametrize("prefix,final,ok", [
+    ("Check the news box.", "Check the news box; do not submit the form.", True),
+    ("uncheck news", "Uncheck news. Never submit.", True),
+    ("uncheck news", "Uncheck newsfeed. Never submit.", False),
+    ("uncheck news", "uncheck news and delete the file", False),
+    ("do not submit the form", "Do not submit the form. In the group field, type test", True),
+    ("do not submit", "Do not submit. Check the public box", True),
+    ("do not submit", "Do not submit. Send mail.", False),
+    ("do not submit", "Do not submit. In the password field type private", False),
+    ("do not submit", "Do not submit. In the name field type A and press enter", False),
+    ("do not submit", "In the name field type A", False),
+    ("do not submit", "Do not submit. Do not submit. In the name field type A", False),
+])
+def test_a_pause_can_keep_one_single_form_constraint(prefix, final, ok):
+    clause = form_clause(prefix)
+    assert clause and preserves_form_clause(clause, final) is ok

@@ -1,0 +1,219 @@
+"""Parse a bounded final transcript before the first A observation."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from ..actions import Action
+from ..local_commands import single_argument
+from .scope import NOTEPAD_ENTRY, document_edit
+
+# Recognizers may omit a comma, join "currentNotepad", or attach the first
+# capitalized word to "type". Accept only those joins at known boundaries.
+_DOCUMENT = r"(?:the\s+)?(?:current|active)(?:\s+|(?=(?-i:Notepad)\b))notepad\s+document"
+_TYPE = r"(?:\s*[,，]\s*|\s+)(?:type(?:\s+exactly)?|write|enter)(?:\s*[:：]\s*|\s+|(?=(?-i:[A-Z])))"
+_PREFIX = r"(?:please\s+)?"
+_INSERT = re.compile(rf"{_PREFIX}in\s+{_DOCUMENT}{_TYPE}(?P<value>.+)", re.I)
+_REPLACE = re.compile(
+    rf"{_PREFIX}replace\s+all\s+(?:the\s+)?text\s+in\s+{_DOCUMENT}\s+with\s+(?P<value>.+)", re.I,
+)
+_DOCUMENT_LIKE = re.compile(
+    rf"{_PREFIX}(?:in|replace\s+.{{0,36}}?\btext\s+in)\s+(?:the\s+)?"
+    rf"(?:[\w-]{{1,12}}\s*)?note[\w-]*\s+document(?:\s+with\b|{_TYPE})", re.I,
+)
+_CHINESE_EDIT = re.compile(r"^(?:请)?(?:在|把|将)记事本")
+_CHINESE_COMMAND = {
+    "insert": "在记事本当前文档中输入",
+    "append": "在记事本当前文档末尾追加",
+    "replace": "把记事本当前文档的全部内容替换为",
+}
+_NO_SUBMIT = r"(?:do not|don't|never) submit(?: the form)?"
+_FIELD_KIND = r"(?:(?:text\s+)?field|text\s*box|(?:text\s+)?input)"
+_FIELD = re.compile(
+    rf"(?:{_NO_SUBMIT}[.!;,]?\s+)?{_PREFIX}in\s+(?:the\s+)?"
+    rf"(?P<label>[\w][\w -]{{0,59}}?)\s+{_FIELD_KIND}{_TYPE}(?P<value>.+)", re.I,
+)
+_UNSAFE_LABEL = re.compile(
+    r"\b(?:and|then|or|if|both|all|password|passcode|pin|secret|token|submit|click|press|delete|send|not)\b", re.I,
+)
+_FOLLOWUP = re.compile(
+    r"\b(?:submit|send|press|click|save|delete|launch|execute|run|instead|actually|wait|cancel|"
+    r"stop|do not|don't|never|scratch that|i mean|make that)\b|[。！？!?;；]\s*\S", re.I,
+)
+_STYLE = re.compile(
+    r"in\s+(?P<style>sentence|title|upper|lower)\s*case(?:\s*:\s*|\s+)(?P<words>[a-z]+(?: [a-z]+){0,19}[.!?]?)",
+    re.I | re.ASCII,
+)
+_CHECK = re.compile(
+    r"(?:please )?(?:check (?:the )?[\w][\w -]{0,59} (?:box|checkbox)|uncheck (?:the )?[\w][\w -]{0,59})",
+    re.I,
+)
+
+
+def _entry_prefix(value: str) -> re.Match[str] | None:
+    """Allow a short unknown lead only to detect and reject a possible fragment."""
+    prefix = NOTEPAD_ENTRY.match(value)
+    if prefix or len(value) > 400:
+        return prefix
+    prefix = NOTEPAD_ENTRY.search(value, 1)
+    if prefix and prefix.start() <= 8:
+        return prefix
+    return None
+
+
+def incomplete_entry(text: str) -> bool:
+    """Only a Notepad command prefix with no printable payload can defer an endpoint."""
+    value = text.strip()
+    prefix = _entry_prefix(value)
+    return bool(prefix and not value[prefix.end():].strip("，,。.!！?？:：… "))
+
+
+def completes_entry(text: str) -> bool:
+    """A held prefix cannot become a different task or a second operation."""
+    if not NOTEPAD_ENTRY.match(text.strip()) or incomplete_entry(text):
+        return False
+    try:
+        parse_dictation(text)
+    except ValueError:
+        return False
+    return document_edit(text)[0] == "insert"
+
+
+def form_clause(text: str) -> str:
+    """A partial may defer an idle endpoint, never supply the final text."""
+    value = text.strip().rstrip(".,;!?").casefold()
+    if re.fullmatch(_NO_SUBMIT, value):
+        return value
+    if _CHECK.fullmatch(value) and not _UNSAFE_LABEL.search(value) and not _FOLLOWUP.search(value):
+        return value
+    return ""
+
+
+def preserves_form_clause(prefix: str, final: str) -> bool:
+    """After a longer pause, accept just one form goal with its no-submit constraint."""
+    first = re.match(re.escape(prefix) + r"[.!;,]?\s+", final, re.I)
+    if not first:
+        return False
+    rest = final[first.end():]
+    if _CHECK.fullmatch(prefix):
+        return bool(re.fullmatch(_NO_SUBMIT + r"[.!]?", rest, re.I))
+    if _CHECK.fullmatch(rest.rstrip(".!")):
+        return bool(form_clause(rest))
+    try:
+        draft = parse_dictation(rest)
+    except ValueError:
+        return False
+    return bool(draft and draft.label and _FIELD.fullmatch(final))
+
+
+def valid_dictation(text: object) -> bool:
+    """Keep edited text inside one quoted, printable argument."""
+    return (isinstance(text, str) and 0 < len(text) <= 256 and text.isprintable()
+            and text.strip() == text and '"' not in text)
+
+
+@dataclass(frozen=True, repr=False)
+class Dictation:
+    operation: str
+    text: str
+    review: bool
+    label: str = ""
+    chinese: bool = False
+
+    @property
+    def destination(self) -> str:
+        if self.label:
+            return f'Field "{self.label}"'
+        if self.operation == "append":
+            return "End of current Notepad document"
+        return "Current Notepad document"
+
+    def command(self, value: str) -> str:
+        """Only the value is editable. The target and operation are fixed."""
+        if not valid_dictation(value):
+            raise ValueError("Expected one printable text value.")
+        if self.label:
+            return f'Do not submit the form. In the {self.label} field, type "{value}"'
+        if self.chinese:
+            return f'{_CHINESE_COMMAND[self.operation]}"{value}"'
+        if self.operation == "replace":
+            return f'Replace all text in the current Notepad document with "{value}"'
+        return f'In the current Notepad document, type "{value}"'
+
+    def permits(self, action: Action, *, prepared: bool) -> bool:
+        """Constrain proposed real inputs independently of the model's interpretation."""
+        if self.label and not prepared:
+            label = (action.label or "").strip()
+            return (action.type == "click" and action.button in (None, "left")
+                    and action.click_count in (None, 1)
+                    and bool(re.fullmatch(re.escape(self.label) + rf"(?:\s+{_FIELD_KIND})?", label, re.I)))
+        if self.operation in {"replace", "append"} and not prepared:
+            key = "ctrl+a" if self.operation == "replace" else "ctrl+end"
+            return (action.type == "key" and (action.keys or "").casefold().replace(" ", "") == key
+                    and not action.hold_ms)
+        return action.type == "type" and action.text == self.text
+
+
+def parse_dictation(transcript: str) -> Dictation | None:
+    """Return a reviewable draft, reject a mixed request, or ignore an unrelated command."""
+    text = transcript.strip()
+    entry = _entry_prefix(text)
+    if entry and entry.start():
+        raise ValueError("Unclear start of a Notepad instruction. Repeat one complete command.")
+    if entry or _CHINESE_EDIT.match(text):
+        operation, value = document_edit(text)
+        if not operation:
+            if entry:
+                raise ValueError("Repeat the Notepad instruction with one complete value.")
+            return None
+        # The shared grammar removes command punctuation for replacement.
+        # Preserve it in the draft and leave explicitly quoted text alone.
+        if operation == "replace" and text.endswith((".", "。")):
+            value += text[-1]
+        if not text.endswith(value):
+            return None
+        if (not valid_dictation(value) or _FOLLOWUP.search(value)
+                or re.search(r"不对|改成|算了|停止|取消|按回车|提交|发送|删掉|删除|[。！？.?!]\s*[\u4e00-\u9fff]", value)):
+            raise ValueError("Dictate one value without follow-up actions or use the keyboard.")
+        if not re.search(r"[\dA-Za-z]|[。！？.?!]$", value):
+            return None
+        return Dictation(operation, value, True, chinese=True)
+    if len(text) > 1024 or not text.isprintable():
+        if _DOCUMENT_LIKE.match(text) or _FIELD.match(text):
+            raise ValueError("Repeat one short instruction or use the keyboard.")
+        return None
+    if match := _INSERT.fullmatch(text):
+        operation = "insert"
+    elif match := _REPLACE.fullmatch(text):
+        operation = "replace"
+    elif match := _FIELD.fullmatch(text):
+        operation = "field"
+    elif _DOCUMENT_LIKE.match(text):
+        raise ValueError("Could not identify the document or edit. Repeat the instruction or use the keyboard.")
+    else:
+        return None
+    label = (match.groupdict().get("label") or "").strip()
+    if _UNSAFE_LABEL.search(label):
+        raise ValueError("Choose one non-sensitive field and repeat the instruction.")
+    raw = match["value"].strip()
+    quoted = raw.startswith(('"', "'", "“"))
+    if quoted and raw.endswith((".", "。")):
+        raw = raw[:-1].rstrip()
+    value = single_argument(raw)
+    if not valid_dictation(value) or (not quoted and _FOLLOWUP.search(value)):
+        raise ValueError("Dictate one value without follow-up actions or use the keyboard.")
+    joined = not text[match.start("value") - 1].isspace() and text[match.start("value") - 1] not in ":："
+    joined |= bool(re.search(r"(?:current|active)notepad\b", text[:match.start("value")], re.I))
+    review = joined or not quoted
+    if not quoted and operation != "replace" and (style := _STYLE.fullmatch(value)):
+        words = style["words"]
+        transform = {"sentence": str.capitalize, "title": str.title, "upper": str.upper, "lower": str.lower}
+        value = transform[style["style"].lower()](words)
+        # A correct style does not verify that the recognizer heard each word.
+        review = True
+    elif not quoted and operation == "replace" and not joined and not value.islower():
+        # A delimited replacement already has a mandatory pre-selection review.
+        # Follow the existing command grammar for the sentence-ending full stop.
+        return None
+    return Dictation(operation, value, review, label)

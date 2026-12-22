@@ -11,7 +11,7 @@ from typing import Any
 import aiohttp
 from PIL import Image
 
-from ..client.scope import TaskScope
+from ..client.scope import STEP_ABSTENTION, TaskScope
 from ..control_hints import control_context
 from ..holo_grounding import location_prompt, parse_location
 from ..protocol import INVALID_ACTION, MODEL_UNAVAILABLE, FramePacket, ProtocolError, encode_frame_message
@@ -28,11 +28,11 @@ Ask when the next step is unclear or unsafe
 No reasoning. No repeated actions."""
 _CHOICES = r"(Click: [^<>\r\n]{1,64}|Type|Done|Ask)"
 _FIELD = re.compile(r"\b(?:field|text\s*box|input)\s*,\s*type\b|(?:输入框|文本框)(?:里|中|内)?[，,]?\s*(?:输入|填入)", re.I)
-_ASK = {"type": "ask", "text": "Please clarify the next step or identify a visible target."}
+_ASK = {"type": "ask", "text": STEP_ABSTENTION}
 _NO_SUBMIT = r"(?:do not|don't|never)\s+submit(?:\s+the\s+form)?[.!]?"
 _LABEL = r"([\w][\w -]{0,59}?)"
 _CHECKBOX = re.compile(
-    rf"(?:please\s+)?(check|uncheck)\s+(?:the\s+)?{_LABEL}(\s+(?:box|checkbox))?[.!]?"
+    rf"(?:please\s+)?(check|uncheck)\s+(?:the\s+)?{_LABEL}(\s+(?:box|checkbox))?[.!;,]?"
     rf"(?:\s+{_NO_SUBMIT})?", re.I,
 )
 _NAMED_FIELD = re.compile(
