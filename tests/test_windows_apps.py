@@ -226,38 +226,84 @@ def test_setup_and_transcription_failures_do_not_contact_planner(memory, monkeyp
     asyncio.run(run())
 
 
+@asynccontextmanager
+async def scripted_speech(settings, transcript):
+    """Exercise actual packet, partial and final transport without claiming ASR quality."""
+    received = bytearray()
+    pcm = b"\x01\x02" * 1280
+
+    async def stream(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type": "ready", "sample_rate": 16000})
+        async for msg in ws:
+            if msg.type == web.WSMsgType.BINARY:
+                received.extend(msg.data)
+                await ws.send_json({"type": "partial", "text": "not-for-planner"})
+            else:
+                assert msg.json() == {"type": "flush"}
+                await ws.send_json({"type": "final", "text": transcript})
+                await ws.send_json({"type": "flushed"})
+                break
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/gateway/v1/audio/stream", stream)
+    async with TestServer(app) as asr:
+        settings.stt_base_url = str(asr.make_url("/"))
+        yield pcm
+    assert bytes(received) == pcm
+
+
 def test_local_streams_receive_pcm_and_final_text_separately(memory):
     async def run():
-        pcm = b"\x01\x02" * 1280
-        received = bytearray()
-
-        async def stream(request):
-            ws = web.WebSocketResponse()
-            await ws.prepare(request)
-            await ws.send_json({"type": "ready", "sample_rate": 16000})
-            async for msg in ws:
-                if msg.type == web.WSMsgType.BINARY:
-                    received.extend(msg.data)
-                    await ws.send_json({"type": "partial", "text": "not-for-planner"})
-                else:
-                    assert msg.json() == {"type": "flush"}
-                    await ws.send_json({"type": "final", "text": "independent-transcript"})
-                    await ws.send_json({"type": "flushed"})
-                    break
-            return ws
-
-        app = web.Application()
-        app.router.add_get("/gateway/v1/audio/stream", stream)
-        async with TestServer(app) as asr, service([DONE], speech=True) as (settings, calls):
-            settings.stt_base_url = str(asr.make_url("/"))
+        async with (service([DONE], speech=True) as (settings, calls),
+                    scripted_speech(settings, "independent-transcript") as pcm):
             row = await run_case(APPEND, settings, pcm)
-        assert bytes(received) == pcm and row["input"] == "asr"
+        assert row["input"] == "asr"
         assert "independent-transcript" in str(calls) and "not-for-planner" not in str(calls)
         assert "independent-transcript" not in str(row) and "endpoint" not in row
         assert len(row["pcm_sha256"]) == 64 and row["recognition_ms"] >= 0
         assert not row["passed"] and row["false_done"]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("route", ["direct", "step"])
+@pytest.mark.parametrize("transcript,binding,stage,code", [
+    ("Append private to the active Notepad document.", "append", "review", None),
+    ("SelectPrivate without opening it.", "handoff", "transcription", "speech_target"),
+    ("将机密活动文档的全部内容替换为三。", "handoff", "transcription", "dictation_ambiguous"),
+])
+def test_spoken_stages_before_observation_do_not_become_model_errors_or_reveal_text(
+        memory, route, transcript, binding, stage, code):
+    async def run():
+        async with (service([DONE], route, speech=True) as (settings, calls),
+                    scripted_speech(settings, transcript) as pcm):
+            row = await run_case(APPEND, settings, pcm)
+        assert row["asr_check"]["binding"] == binding
+        assert row["error_code"] == code and row["failure_stage"] == stage, row
+        assert row["review"] == ("voice_text" if stage == "review" else None)
+        assert not row["passed"] and not row["dispatches"] and not row["observations"]
+        assert not calls and not memory.actions
+        summary = summarize([row])[APPEND.app]["asr"]
+        assert summary["failure_stages"] == {stage: 1}
+        assert summary["reviews"] == ({"voice_text": 1} if stage == "review" else {})
+        for private in (transcript, "private", "机密", "not-for-planner"):
+            assert private not in json.dumps([row, summary], ensure_ascii=False)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure,error,stage", [
+    ("focus", "control_conflict", "focus"), ("blocked", "control_state_target", "localization"),
+    ("blocked", "entry_focus_changed", "focus"), ("blocked", "control_scope", "decision"),
+    ("decision", "control_state_unknown", "verification"), ("blocked", None, "safety"),
+    ("decision", "entry_mismatch", "execution"), ("before_proposal", "model_unavailable", "inference"),
+    ("wrong_effect", None, "unknown"), ("missed_stop", None, "stop"), (None, "other", None),
+])
+def test_measured_failure_boundary_never_invents_a_transcription_error(failure, error, stage):
+    assert score.failure_stage(failure, error, None) == stage
 
 
 def test_local_controls_are_explicit_native_only_with_no_control_or_answer_sharing(memory, monkeypatch):

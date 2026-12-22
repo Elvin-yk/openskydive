@@ -431,6 +431,14 @@ after the fixture prefix. This diagnostic runs after dispatch.
 `entry_verification` describes the controller's local insertion check.
 `verification` compares the full terminal state with the original task.
 A correctly delivered transcript can still fail that independent check.
+For single finals, `asr_check` applies the speech preflight after the
+controller has run or been cancelled. It retains only categories and
+comparisons. `review` separates an editable value from other approval
+requests. `failure_stage` describes where the attempt stopped, including
+transcript handoff before a proposal, focus, localization, execution and
+verification. An unexplained effect remains unknown. Do not infer an ASR
+failure from a spelling difference or a successful edit from an exact
+transcript. The original `failure` and pass criteria are unchanged.
 `text_difference`, `denial_reason` and `error_code` omit raw text. Only
 a single nonempty ASR final is eligible. Inspect `finals` on a failed replay.
 On a setup interruption inspect `setup_error` before starting a fresh batch.

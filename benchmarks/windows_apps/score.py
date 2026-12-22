@@ -11,6 +11,40 @@ from benchmarks.flash_compare import _percentiles
 from . import Case, State
 
 
+# The stage describes the observed failure boundary. It does not assign a
+# root cause to the recognizer just because a transcript differed.
+ERROR_STAGES = {
+    "transcription": {"speech_target", "speech_fragment", "dictation_ambiguous", "dictation_incomplete",
+                      "dictation_destination", "edit_needs_phrase"},
+    "focus": {"focus_changed", "focus_guard", "foreground_changed", "document_changed", "dictation_target",
+              "entry_focus", "entry_focus_changed"},
+    "localization": {"control_changed", "control_conflict", "control_state_target", "target_changed",
+                     "entry_target_mismatch", "dictation_mismatch"},
+    "execution": {"document_range_mismatch", "input_uncertain", "entry_mismatch", "control_state_mismatch",
+                  "click_uncertain", "no_progress", "document_preparation", "native_input_uncertain"},
+    "verification": {"control_state_unknown", "control_state_missing", "unverified_result", "document_unavailable"},
+    "decision": {"invalid_action", "control_scope", "selection_scope", "repeated_click", "step_abstained"},
+    "inference": {"model_unavailable", "gateway_lost"},
+}
+ERROR_CODES = set().union(*ERROR_STAGES.values())
+
+
+def failure_stage(failure: str | None, error: str | None, review: str | None) -> str | None:
+    if failure in {None, "focus", "setup", "transcription", "takeover", "timeout", "runtime"}:
+        return failure
+    if failure in {"interrupted", "stopped", "missed_stop"}:
+        return "stop"
+    if failure == "handoff":
+        return "review" if review == "voice_text" else "approval" if review else "clarification"
+    for stage, codes in ERROR_STAGES.items():
+        if error in codes:
+            return stage
+    return {
+        "execution": "execution", "wrong_target": "localization", "extra_input": "execution",
+        "unverified": "verification", "blocked": "safety", "decision": "decision",
+    }.get(failure, "unknown")
+
+
 @dataclass
 class Trial:
     case: Case
@@ -34,6 +68,7 @@ class Trial:
     denied: int = 0
     handoffs: int = 0
     handoff_reason: str | None = None
+    review: str | None = None
     takeovers: int = 0
     missed_stops: int = 0
     stop_requested: bool = False
@@ -42,6 +77,7 @@ class Trial:
     model_done: bool = False
     client_done: bool = False
     transcript_exact: bool | None = None
+    asr_check: dict | None = None
     stop_time: float | None = None
     failure: str | None = None
 
@@ -111,7 +147,9 @@ class Trial:
         return {
             "case": self.case.id, "app": self.case.app, "input": self.source, "status": status,
             "verification": verdict, "passed": failure is None, "failure": failure,
+            "failure_stage": failure_stage(failure, self.error_code, self.review), "review": self.review,
             "done_claim": self.done_claim, "false_done": false_done, "transcript_exact": self.transcript_exact,
+            **({"asr_check": self.asr_check} if self.asr_check else {}),
             "model_done": self.model_done, "model_false_done": self.model_done and contradicted,
             "client_done": self.client_done, "client_false_done": self.client_done and contradicted,
             "control_verification": self.control_verification,
@@ -153,6 +191,11 @@ def summarize(rows: list[dict]) -> dict:
         for key in ("model_done", "model_false_done", "client_done", "client_false_done"):
             if all(key in row for row in subset):
                 result[app][source][key] = sum(row[key] for row in subset)
+        if all("failure_stage" in row for row in subset):
+            result[app][source]["failure_stages"] = dict(Counter(
+                row["failure_stage"] for row in subset if row["failure_stage"]
+            ))
+            result[app][source]["reviews"] = dict(Counter(row["review"] for row in subset if row["review"]))
         if source == "asr":
             result[app][source]["transcript_matches"] = sum(r["transcript_exact"] is True for r in subset)
     for app, stats in result.items():

@@ -17,7 +17,8 @@ from . import Case, State
 from .browser import browser_fixture
 from .extended import ExplorerCase, PanelCase
 from .native import SetupInterrupted, native_fixture
-from .score import Trial
+from .score import ERROR_CODES, Trial
+from .speech import agreement
 
 
 def fixture(case: Case):
@@ -189,14 +190,7 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
             trial.model_done = trial.done_claim = True
         elif kind == "error" and trial.error_code is None:
             code = data.get("code")
-            trial.error_code = code if code in {
-                "document_range_mismatch", "input_uncertain", "entry_mismatch", "focus_changed",
-                "no_progress", "model_unavailable", "invalid_action",
-                "document_unavailable", "document_changed", "document_preparation", "entry_focus",
-                "entry_focus_changed", "entry_target_mismatch", "control_changed", "control_conflict",
-                "control_state_missing", "control_state_target", "control_state_mismatch", "control_state_unknown",
-                "control_scope", "click_uncertain", "repeated_click", "unverified_result", "step_abstained",
-            } else "other"
+            trial.error_code = code if isinstance(code, str) and code in ERROR_CODES else "other"
         elif kind == "entry_verification" and data.get("status") in {"matched", "mismatch", "unknown"}:
             trial.entry_verification = data["status"]
         elif kind == "control_verification" and data.get("status") in {"matched", "mismatch", "unknown"}:
@@ -212,6 +206,12 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
         elif kind in ("confirm_request", "ask"):
             trial.handoffs += 1
             trial.handoff_reason = "confirmation" if kind == "confirm_request" else "clarification"
+            if kind == "confirm_request":
+                category = data.get("category")
+                trial.review = category if category in (
+                    "voice_text", "voice_selection", "voice_replace", "voice_field", "voice_enter",
+                    "unverified_target", "visual_disagreement", "protected_document", "notepad_edit",
+                ) else "other"
             runtime.stop("handoff")
         elif kind == "state" and data.get("state") == "paused":
             trial.takeovers = 1
@@ -249,8 +249,13 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
             trial.transcript_exact = instruction == trial.case.prompt
         if runtime.abort.is_set():
             return "stopped"
-        result = await engine.run_task(instruction, source="text" if pcm is None else "voice")
-        return result["status"]
+        try:
+            result = await engine.run_task(instruction, source="text" if pcm is None else "voice")
+            return result["status"]
+        finally:
+            # These flags never enter the policy context or feed the next action.
+            if pcm is not None:
+                trial.asr_check = agreement(trial.case, instruction)
 
     loop = asyncio.get_running_loop()
     if surface.mode == "real":
