@@ -460,6 +460,30 @@ application permission and verification.
 
 ### Windows speech handoff checks
 
+The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff
+while a transcript is awaiting review or an inference request is in flight.
+Build the renderer first. Run from a clean checkout and choose a fresh file.
+
+```powershell
+python -m benchmarks.hud_replay --repetitions 20 --out .openskydive/hud-interruptions.json
+```
+
+The isolated browser receives synthetic Web Audio callbacks. Direct and
+Step use a scripted provider which deliberately proposes a write when
+cancelled. The review case makes no model request. The test rejects an
+early interruption after two blocks, any action or write, a missed stop,
+a second dispatch of the correction, or a stale result. It checks the next
+draft on the same connection. Any failed invariant aborts the measurement.
+
+All durations use one renderer clock. The callback interval starts on
+entry to the detecting block. The shorter interval starts at the WebSocket
+send. Both end when `stop_requested` arrives back at the renderer, after
+the controller has set its cancellation flag. They include loopback and
+scheduling overhead. Three 2048-sample blocks at 48 kHz represent 128 ms
+of audio, delivered without real-time pacing. Neither duration measures
+physical microphone capture, real speech detection accuracy, a native OS
+input already in flight or shutdown of a remote inference service.
+
 Run the [built HUD checks](../tests/test_hud_integration.py) locally in a
 clean checkout with Python's dev and browser extras, Node, and installed
 Edge on Windows. On other platforms install the Playwright Chromium build.

@@ -1,150 +1,13 @@
 """Built HUD, real daemon sockets and virtual Notes. No physical audio or desktop input."""
 
-from __future__ import annotations
-
 import asyncio
-import json
 import os
-import sys
-from contextlib import AsyncExitStack, asynccontextmanager
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
 
-from openskydive.agent import AgentEngine
-from openskydive.backends.virtual import VirtualDesktop, VirtualRuntime
-from openskydive.client.scope import TaskScope
-from openskydive.config import Settings
-from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
-from openskydive.gateway.stt import GatewaySTT
-from openskydive.providers.base import Provider
-from openskydive.server import create_app
-from openskydive.store import Store
+from benchmarks.hud_replay import hud, measure, start_speech
 
 pytestmark = pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_HUD") != "1", reason="Requires a built HUD and Playwright")
-DESKTOP = Path(__file__).parents[1] / "desktop"
-
-
-class Script(Provider):
-    """Type a requested literal once. The independent assertion reads virtual Notes."""
-
-    def __init__(self):
-        super().__init__()
-        self.tasks = []
-
-    async def stream_raw(self, ctx):
-        self.tasks.append(ctx.task)
-        literal = TaskScope().restrict(ctx.task).literal
-        action = {"type": "type", "text": literal} if literal and not ctx.history else {"type": "done"}
-        yield json.dumps({"actions": [action]})
-
-
-class Speech:
-    def __init__(self):
-        self.app = web.Application()
-        self.app.router.add_get("/gateway/v1/audio/stream", self.stream)
-        self.app.router.add_post("/{path:.*}", self.wav)
-        self.peer = None
-        self.transcript = ""
-        self.media = asyncio.Event()
-        self.bytes = 0
-
-    async def stream(self, request):
-        socket = self.peer = web.WebSocketResponse()
-        await socket.prepare(request)
-        await socket.send_json({"type": "ready", "backend": "fixture", "sample_rate": 16000})
-        async for msg in socket:
-            if msg.type == web.WSMsgType.BINARY:
-                self.bytes += len(msg.data)
-                self.media.set()
-        return socket
-
-    async def wav(self, request):
-        data = await request.read()
-        assert b"RIFF" in data
-        self.bytes += len(data)
-        self.media.set()
-        return web.json_response({"text": self.transcript})
-
-    async def finish(self, text):
-        await self.peer.send_json({"type": "vad", "speaking": True})
-        await self.peer.send_json({"type": "vad", "speaking": False})
-        await self.peer.send_json({"type": "final", "text": text})
-
-
-@asynccontextmanager
-async def hud(transport="direct", mode="stream", auto=True):
-    from playwright.async_api import async_playwright
-
-    built = DESKTOP / "dist"
-    assert (built / "hud.html").is_file(), "Run npm --prefix desktop run build:web first"
-    async with AsyncExitStack() as stack:
-        speech = Speech()
-        stt = await stack.enter_async_context(TestServer(speech.app))
-        settings = Settings(
-            provider="mock", voice_input=mode, voice_auto_send=auto, stt_base_url=str(stt.make_url("/")),
-            stt_api_key="fixture", local_fast_commands=False, step_delay_ms=0, cursor_speed=0, monitor="off",
-            ui_settle=False, memory_enabled=False, record_trajectory=False,
-        )
-        script = Script()
-        if transport == "gateway":
-            registry = AdapterRegistry()
-            registry.register(StepProviderAdapter(route="test-only", provider_factory=lambda: script))
-            gateway = create_gateway_app(registry=registry, stt=GatewaySTT(backend="off"))
-            api = await stack.enter_async_context(TestServer(gateway))
-            settings.update({"gateway_url": str(api.make_url("/")), "gateway_profile": "step"})
-        desktop = VirtualDesktop(active_app="notes", focus="notes:editor")
-        runtime = VirtualRuntime(desktop)
-        store = Store(":memory:")
-        engine = AgentEngine(settings, runtime, store, provider=script if transport == "direct" else None)
-        app = create_app(settings, runtime=runtime, store=store, engine=engine, persist_settings=False)
-        app.router.add_static("/test-hud", built)
-        server = await stack.enter_async_context(TestServer(app))
-        origin = str(server.make_url("/")).rstrip("/")
-        driver = await stack.enter_async_context(async_playwright())
-        options = {"channel": "msedge"} if sys.platform == "win32" else {}
-        browser = await driver.chromium.launch(headless=True, chromium_sandbox=True, **options)
-        stack.push_async_callback(browser.close)
-        context = await browser.new_context(viewport={"width": 421, "height": 540}, permissions=[],
-                                            accept_downloads=False, service_workers="block")
-        stack.push_async_callback(context.close)
-        errors = []
-
-        async def isolate(route):
-            if route.request.url.startswith(origin + "/"):
-                await route.continue_()
-            else:
-                errors.append("unexpected nonlocal request")
-                await route.abort()
-
-        await context.route("**/*", isolate)
-        page = await context.new_page()
-        page.set_default_timeout(6500)
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        await page.add_init_script(path=DESKTOP / "tests" / "hud-fixture.js")
-        await page.goto(origin + "/test-hud/hud.html")
-        try:
-            await page.wait_for_function("rig.toggle && document.querySelector('.pill-input')?.disabled === false")
-            yield SimpleNamespace(
-                page=page, desktop=desktop, engine=engine, model=script, speech=speech,
-                draft=page.locator(".pill-input"), review=page.locator(".review-value"),
-                approve=page.locator(".confirm-box .allow"), decline=page.locator(".confirm-box .deny"),
-            )
-            assert not errors
-        finally:
-            if engine.active:
-                await engine.stop()
-            await page.evaluate("rig.disconnect()")
-            await page.goto("about:blank")
-
-
-async def start_speech(test):
-    await test.page.evaluate("rig.toggle()")
-    await test.page.wait_for_function("rig.processor && document.querySelector('.mic-btn.recording')")
-    await test.page.evaluate("rig.feed(0, 14)")
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
@@ -205,6 +68,18 @@ def test_hud_onset_cancels_review_and_keeps_the_next_final_as_a_draft(mode):
             assert not test.engine.active
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["stream", "whisper"])
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_hud_interruption_retires_late_model_output_and_rearms(mode, transport):
+    # CPU contention on CI may delay a callback. Enforce outcomes and ordering
+    # here. Report timing percentiles on a separate pinned local run.
+    group = asyncio.run(measure(mode, transport, "inference", 2))
+    assert group["summary"]["interrupts"] == group["summary"]["late_proposals"] == 2
+    assert len(group["trials"]) == 2
+    for row in group["trials"]:
+        assert row["callback_to_ack_ms"] >= row["send_to_ack_ms"] >= 0
 
 
 def test_hud_denied_microphone_preserves_keyboard_input():

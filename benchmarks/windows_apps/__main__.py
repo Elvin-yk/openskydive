@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import platform
-import subprocess
 import sys
 import wave
 from dataclasses import asdict
@@ -18,6 +17,7 @@ from urllib.parse import urlsplit
 from openskydive.config import Settings, normalize_gateway_url
 
 from benchmarks.continuous_smoke import load_pcm, loopback
+from benchmarks.run_info import revision
 from . import CASES, Case
 from .extended import EXTENDED
 from .native import SetupInterrupted
@@ -105,17 +105,6 @@ def connection(args, speech: bool) -> Settings:
         grounding_anchor=True, windows_uia_actions=False, share_controls=False,
         memory_enabled=False, monitor="off", max_steps=6, record_trajectory=False,
     )
-
-
-def revision() -> dict:
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=Path(__file__).parent, timeout=3,
-                                       stderr=subprocess.DEVNULL, text=True).strip()
-
-    try:
-        return {"revision": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
-    except (OSError, subprocess.SubprocessError):
-        return {"revision": None, "dirty": None}
 
 
 async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None) -> tuple[dict, bool]:
