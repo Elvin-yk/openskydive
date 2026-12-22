@@ -1354,6 +1354,26 @@ target drift, literal preservation, preparation and both transports.
 There is no new setting, endpoint or protocol. Reverting the expanded
 grammar restores D100, with keyboard input available throughout.
 
+## D104 — 2026-12-22 — Recover clipped canvas edges and separate review counts
+
+Under D093 the document detector could stop at a dark tree inside the
+painting. The original Krita frames showed continuous artwork beyond the
+estimated edge and a plain gutter at the true boundary. Lowering the
+global color threshold also merged tool panels into the document.
+
+Keep the original component as the anchor. Extend an edge only across
+continuous, sufficiently detailed artwork ending at plain UI, with
+corroboration from the perpendicular edges. Reuse this geometry in
+extraction and audit, comparing pixels at the exported observation size.
+An adjacent panel with the same extent can still fool this heuristic.
+Preserve manual decisions, quality thresholds and pen direction.
+
+Report exclusions of individual actions separately from their dependent
+rows and sequences. Surface competing changes in a sampled interval for
+inspection without inferring additional actions. Re-extract and review
+affected clips before any promotion. To roll back, use the D093 detector
+and the matching dataset together.
+
 ## Decision template
 
 ```text

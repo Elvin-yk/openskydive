@@ -260,6 +260,56 @@ def test_extraction_reviews_the_unpadded_observation_canvas(tmp_path, monkeypatc
         assert meta["pixel"]["points"][index][0] < 40
 
 
+@pytest.mark.parametrize("rotation", range(4))
+def test_canvas_recovers_contiguous_dark_art_but_stops_before_tool_panel(rotation):
+    frame = np.full((180, 320, 3), 52, np.uint8)
+    frame[30:150, 40:190] = 185
+    # A dark tree separates a smaller piece of the same document.
+    frame[30:150, 190:206] = (55, 73, 76)
+    frame[30:150, 206:230] = (132, 118, 90)
+    frame[15:160, 236:290] = 160
+    source = np.rot90(frame, rotation)
+    rect = detect_canvas_rect(source, margin=0)
+    h, w = source.shape[:2]
+    bounds = [round(v * n) for v, n in zip(rect, (w, h, w, h))]
+    assert bounds == ([40, 30, 230, 150], [30, 90, 150, 280],
+                      [90, 30, 280, 150], [30, 40, 150, 230])[rotation]
+
+
+def test_canvas_ignores_adjoining_sidebar_and_isolated_marks():
+    frame = np.full((180, 320, 3), 52, np.uint8)
+    frame[30:150, 40:190] = 185
+    frame[10:165, 190:206] = 72
+    frame[10:165, 206:230] = 140
+    assert detect_canvas_rect(frame, margin=0)[2] == pytest.approx(190 / 320)
+    frame[:, 190:] = 52
+    frame[90:93, 190:224] = 180
+    assert detect_canvas_rect(frame, margin=0)[2] == pytest.approx(190 / 320)
+
+
+def test_extraction_reports_competing_components_before_budget(tmp_path, monkeypatch):
+    from training.video_pipeline import extract
+    from training.video_pipeline.clean import full_frame_roi
+    from training.video_pipeline.dataset import _event_meta
+
+    cfg = _cfg(tmp_path, persist_frames=1, max_actions_per_frame=1)
+    before = np.full((180, 320, 3), 52, np.uint8)
+    before[30:150, 40:240] = 145
+    after = before.copy()
+    after[65:69, 60:160] = 255
+    after[95:99, 60:110] = 255
+    frames = [(0, 0.0, before), (1, 0.2, after), (2, 0.4, after)]
+    monkeypatch.setattr(extract, "iter_rgb_frames", lambda *a, **kw: iter(frames))
+    events, stats = extract.extract_actions(
+        cfg, cfg.video, [{"t": 0.0, "label": "drawing", "conf": 1.0}], [],
+        full_frame_roi(), tmp_path, episode_id="demo", width=320, height=180,
+    )
+    assert len(events) == stats["intervals_with_candidates"] == stats["intervals_with_competing_candidates"] == 1
+    meta = _event_meta(events[0], {})
+    assert meta["interval_candidates"] == 2
+    assert meta["candidate_area_share"] == pytest.approx(2 / 3, abs=0.001)
+
+
 def test_detect_canvas_rect_finds_canvas_and_ignores_ui_strip():
     img = np.full((180, 320, 3), 52, np.uint8)
     img[30:150, 40:240] = (120, 140, 160)  # canvas rect

@@ -102,7 +102,7 @@ isolation and the manifest builder live in `corpus.py` and
 | raw persistence mask (no 3×3 opening) + component area gate | keeps thin 1–2 px annotation lines that an opening would erase |
 | tiny-component burst gate (`overlay_max_tiny_components`) | burned-in captions/subtitles create dozens of letter-sized components at once → skip interval |
 | minimum colour delta (`min_color_delta`) | rejects codec re-encoding / gradient-banding noise |
-| **per-frame canvas rectangle** (`detect_canvas_rect`) | modal dark UI-gray background → largest compact non-background component = current canvas; rejects tool-panel/dialog/caption changes when the canvas is zoomed/panned |
+| **per-frame canvas rectangle** (`detect_canvas_rect`) | Start with the largest compact component against the dark editor background. Recover clipped edges across continuous muted artwork when a plain gutter and matching perpendicular boundaries support the extension. |
 | **stroke and canvas boundary** (quality audit) | quarantine paths predominantly outside the observed document or following a moving edge. Keep borderline endpoints for review. See the [V2 data and release checks](../../docs/OMNI_V2_TRAINING_PLAN.md#22-mtp-target-format-and-chunk-loss). |
 | **one primary action per observation frame** (`max_actions_per_frame=1`; dataset layer also dedupes per `obs_frame_index`) | guarantees no 1-to-many same-image single-step label conflicts |
 | connected-component area / bbox caps, top-K per interval | suppress specks and noise bursts |
@@ -356,6 +356,20 @@ counters. In summary (2026-12-22, v0.2):
   first frame it correctly stays disabled.
 - **Undo/erase** other than the heuristic are emitted as `pen`; undoing looks
   like a colour-changing stroke.
+- In `report.json`, divide `extract.intervals_with_competing_candidates`
+  by `extract.intervals_with_candidates` to measure intervals with multiple
+  fitted components before the per-frame action limit. A zero denominator
+  means no candidates. For each candidate, `meta.interval_candidates` gives
+  the number of fits and `meta.candidate_area_share` gives its fraction of
+  their total component area. These metrics cannot establish the number of
+  real pen gestures, explain all pixel changes or confer approval.
+- For quality retention, compare `quality.prune.kept_singles` with
+  `quality.prune.input_singles`. The counts in `removed_singles_by_layer`
+  separate direct flags from dependencies and structural issues. Reason
+  counts can overlap. Chunks are derived records. A null `quality` means
+  the audit was disabled. Compute human rejection rates separately using
+  unique reviewed action IDs from the same batch, keeping pending cases
+  separate from completed decisions.
 - Sampling at 5 fps emits incremental stroke slices; a single drag is several
   consecutive actions rather than one mouse-down→up stroke (except the
   low-level chunk representation).

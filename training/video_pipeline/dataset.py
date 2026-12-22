@@ -86,6 +86,8 @@ def _event_meta(ev: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
         "filled": bool(ev.get("filled", False)),
         "direction_source": ev.get("direction_source"),
         "canvas_box_px": box,
+        "interval_candidates": ev.get("interval_candidates"),
+        "candidate_area_share": ev.get("candidate_area_share"),
         "canvas_filter_box_px": ev.get("canvas_filter_box_px"),
         "outside_canvas_point_indices": outside,
         "fit_score": ev.get("fit_score"),

@@ -295,6 +295,9 @@ video quality review checks canvas boundaries before mixing. Retain review
 and sequence provenance, isolate all referenced observations, and recheck
 the release manifest against the actual V2 training input before loading
 model weights. Local mock-tiny smoke tests can use unbundled fixtures.
+The [D104 canvas check](DECISIONS.md#d104--2026-12-22--recover-clipped-canvas-edges-and-separate-review-counts)
+uses the same boundary estimator for extraction and review. Count unique
+single-action candidates separately from derived sequences and approvals.
 
 [D076](DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) defines how to label individual desktop actions for Windows. Pair each instruction and pre-action observation with the demonstrated action. For first-party models, construct the required three-action prediction windows from consecutive steps in the same trajectory, respecting the [model output protocol](protocols/model-output-v1.md). A short or terminal sequence can end early. The controller checks each proposal against the current observation, task revision and permissions, then observes again after input.
 

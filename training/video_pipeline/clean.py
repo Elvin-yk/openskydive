@@ -48,6 +48,34 @@ def full_frame_roi() -> dict[str, Any]:
     return {"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0, "method": "full_frame"}
 
 
+def _recover_edge(dist: np.ndarray, start: int, stop: int, edge: int, extent: int) -> int:
+    """Extend a clipped document edge through muted paint up to a plain UI gutter."""
+    # Keep the original component as the anchor. Do not grow into a full
+    # panel or follow a thin cursor or isolated text outside the document.
+    strip = dist[start:stop, edge:edge + extent // 3 + 2]
+    if strip.shape[1] < 4:
+        return 0
+    support = (strip > 12).mean(axis=0)
+    gaps = np.flatnonzero(support < 0.25)
+    if not len(gaps):
+        return 0
+    end = int(gaps[0])
+    if end < 2 or end + 2 > len(support) or support[end:end + 2].max() > 0.2:
+        return 0
+    # Require broad coverage and some high-contrast detail in the extension.
+    if support[:end].mean() < 0.7 or (strip[:, :end] > 32).mean() < 0.2:
+        return 0
+    # A side panel often continues above and below the canvas. The new
+    # strip must end at the same perpendicular boundaries as the original.
+    collars = (dist[max(0, start - 3):max(0, start - 1)], dist[stop + 1:stop + 3])
+    if not any(len(c) for c in collars):
+        return 0
+    for collar in collars:
+        if len(collar) and (collar[:, edge:edge + end] > 12).mean() > 0.25:
+            return 0
+    return end
+
+
 def detect_canvas_rect(
     rgb: np.ndarray,
     *,
@@ -98,6 +126,15 @@ def detect_canvas_rect(
         return None
     if area / float(bw * bh) < 0.55:
         return None
+    # A dark region within a document can split the high-contrast mask.
+    # Test each side against the original rectangle before adding padding.
+    x1, y1 = bx + bw, by + bh
+    left = _recover_edge(dist[:, ::-1], by, y1, sw - bx, bw)
+    right = _recover_edge(dist, by, y1, x1, bw)
+    top = _recover_edge(dist.T[:, ::-1], bx, x1, sh - by, bh)
+    bottom = _recover_edge(dist.T, bx, x1, y1, bh)
+    bx, bw = bx - left, bw + left + right
+    by, bh = by - top, bh + top + bottom
     return pad_canvas_rect((bx / sw, by / sh, (bx + bw) / sw, (by + bh) / sh), margin)
 
 

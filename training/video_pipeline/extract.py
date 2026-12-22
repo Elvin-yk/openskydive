@@ -102,6 +102,8 @@ def extract_actions(
     stats: dict[str, Any] = {
         "frames_decoded": 0,
         "frames_processed": 0,
+        "intervals_with_candidates": 0,
+        "intervals_with_competing_candidates": 0,
         "skipped": Counter(),
         "components_total": 0,
         "components_rejected": Counter(),
@@ -323,6 +325,11 @@ def extract_actions(
         if not candidates:
             return
         candidates.sort(key=lambda item: item[0], reverse=True)
+        # Count before the output budget hides other fitted components.
+        candidate_count = len(candidates)
+        candidate_area = sum(item[0] for item in candidates)
+        stats["intervals_with_candidates"] += 1
+        stats["intervals_with_competing_candidates"] += int(candidate_count > 1)
         if cfg.max_actions_per_frame and len(candidates) > cfg.max_actions_per_frame:
             stats["components_rejected"]["over_budget"] += len(candidates) - cfg.max_actions_per_frame
             candidates = candidates[: cfg.max_actions_per_frame]
@@ -350,6 +357,8 @@ def extract_actions(
                 "direction_source": getattr(shape, "direction_source", "lexicographic"),
                 "pixel": shape.pixel_dict(),
                 "canvas_box_px": observation_box,
+                "interval_candidates": candidate_count,
+                "candidate_area_share": round(area / candidate_area, 4),
                 "canvas_filter_box_px": list(canvas_box) if canvas_box is not None else None,
                 "color": color,
                 "old_color": rgb_to_hex(old_rgb),

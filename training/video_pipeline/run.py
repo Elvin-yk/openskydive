@@ -370,6 +370,7 @@ def run(cfg: PipelineConfig) -> dict[str, Any]:
             raise PipelineError(f"dataset validation failed with {len(errors)} error(s): {errors[:3]}")
         done("validate", t)
 
+        quality_summary = None
         if cfg.quality_audit:
             t = stage("quality")
             from training.video_pipeline.quality import (
@@ -386,6 +387,7 @@ def run(cfg: PipelineConfig) -> dict[str, Any]:
                 all_rows, audit["flags"], cfg, details=audit["details"],
             )
             write_pruned_dataset(out_dir, kept_rows, removals, audit["report"], prune_report, out_dir)
+            quality_summary = {"audit": audit["report"], "prune": prune_report}
             meta = json.loads((out_dir / "meta.json").read_text(encoding="utf-8"))
             log(f"  [quality] kept {prune_report['kept_records']}/{prune_report['input_records']} records; "
                 f"removed {prune_report['removed_records']} ({prune_report['by_reason']})")
@@ -426,6 +428,7 @@ def run(cfg: PipelineConfig) -> dict[str, Any]:
                 "labels": {lbl: sum(1 for s in segments if s["label"] == lbl) for lbl in sorted({s["label"] for s in segments})},
             },
             "extract": extract_stats,
+            "quality": quality_summary,
             "segment_tags": segment_tags,
             "segment_instructions": segment_instructions,
             "dataset": meta["counts"],
