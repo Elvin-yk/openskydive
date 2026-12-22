@@ -6,6 +6,7 @@ import json
 import pytest
 
 from benchmarks.holo_load import Measured, delta, evaluate, metrics, options, together
+from benchmarks.holo_report import report
 
 from vllm_fixture import completion, engine
 
@@ -80,7 +81,22 @@ def test_load_uses_fresh_session_salts_and_preserves_each_outcome(profile):
             adapter = Measured(server.url)
             await evaluate(adapter, [profile], [2], None, 2, records.append)
             assert not adapter.traces
-        assert records.pop()["block"]["pairs"] == 2
+        assert records[-1]["block"]["pairs"] == 2
+        meta = {"meta": {"profiles": [profile], "clients": [2], "warmup_pairs": 1,
+                         "pairs": 2, "seconds": None}}
+        full = [meta, *records, {"completed": True}]
+        reduced = report(map(json.dumps, full))
+        block, = reduced["blocks"]
+        for key in ("warmup", "changed", "static"):
+            assert block[key]["n"] == block[key]["passed"] == block[key]["proposal_ms"]["n"] == 4
+            assert block[key]["prefetch_ms"]["n"] == (4 if profile == "continuous" else 0)
+            assert block[key]["first_cache_hits"] == 4
+            assert not block[key]["engine"]
+        for incomplete in (full[1:], full[:-1], full[:2] + full[3:], full + full[-1:],
+                           full[:3] + full[2:], full[:3] + [{**full[3], "rows": []}] + full[4:]):
+            with pytest.raises(ValueError):
+                report(map(json.dumps, incomplete))
+        records.pop()
         assert [r["changed"] for r in records] == [True, False, False, True, True, False]
         assert [r["pair"] for r in records] == [-1, -1, 0, 0, 1, 1]
         for r in records:

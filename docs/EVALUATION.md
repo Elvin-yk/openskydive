@@ -689,6 +689,48 @@ All 12 trials returned a single proposal for the active request. At 1080p the mo
 
 In the speech run, a truncated application name triggered clarification with zero actions. One English and two Chinese text entries differed from the exact references in case or punctuation. All three model completion claims failed the independent check. These are familiar development tasks. The earlier PyTorch experiment used a different action selector. Neither comparison isolates the engine's effect or establishes real desktop accuracy.
 
+### Paired local Holo load
+
+Start a dedicated [loopback vLLM engine](VLLM.md). Do not share it with
+other clients during a run. The [driver](../benchmarks/holo_load.py)
+uses fresh sessions on a single authenticated gateway. It never loads a
+desktop configuration, a recording, or live input. Smoke test with one
+pair first. Use new output paths for every run.
+
+```powershell
+python -m benchmarks.holo_load --profiles step continuous --clients 1 2 4 --pairs 1 --out .openskydive/smoke.jsonl
+python -m benchmarks.holo_report .openskydive/smoke.jsonl --out .openskydive/smoke-report.json
+```
+
+For a sustained run replace `--pairs 1` with `--seconds 1800` per block.
+Record model startup, scheduler settings, GPU load and memory separately.
+Reverse the block order for repeat measurements. A wave synchronizes
+keyboard submissions. Each pair alternates the order of static and changed
+backgrounds. Adjacent clients receive opposite targets. The [virtual
+panel](../benchmarks/load_panel.py) checks both the button state and the
+rendered outline. It rejects extra dispatches, missing effects, handoffs
+and early completions. The verifier is outside the model path.
+
+- Step begins with the prompt and one current frame. A changed background
+  is a negative control here. Continuous first prepares an image without
+  a task. Only in the changed condition does a bar move before submission.
+  There is no audio, and neither button moves. Exclude the pre-roll from
+  submission timings and include it in total engine usage. A static image
+  does not imply a cache hit. Inspect the first foreground call's reported
+  cached tokens.
+- Measure from submission through the first proposal, first dispatch,
+  first correct virtual redraw and final controller result separately.
+  Capture is frame-copy time. The first decision includes policy and any
+  point request. Failed attempts stay in the counts. Missing timings have
+  no percentile sample. Warmup pairs are separate. Pre-roll, missed calls
+  and delayed cancellations must not be interpreted as device latency.
+- The [reducer](../benchmarks/holo_report.py) requires complete paired
+  blocks and a final completion record. Engine averages use deltas of
+  cumulative vLLM histograms over each wave, including preparatory calls.
+  They cover the whole service. Check observed waves and calls. An absent
+  metric is unknown. The gauges after a wave are not peak utilization.
+  Never upload raw service logs, responses, frames or session identifiers.
+
 ## Run records and proposed targets
 
 Record code and model versions, quantization, GPU and driver, engine version, input dimensions, system load, data fingerprint, concurrency, warmup, sample size, failures, aborts, and timing boundaries. Measure monotonic durations per machine. Correlate machines by request ID without subtracting unrelated clock readings.
