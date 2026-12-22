@@ -136,9 +136,13 @@ def test_training_uses_released_file_and_current_rules(tmp_path, monkeypatch):
         trainer._load_records(path, release_manifest=manifest)
 
 
-def test_training_blocks_unreleased_real_input_before_model_load(tmp_path, capsys):
+@pytest.mark.parametrize("missing_deps", [False, True])
+def test_training_blocks_unreleased_real_input_before_model_load(tmp_path, capsys, monkeypatch, missing_deps):
     from training import train_omni_v2 as trainer
 
+    if missing_deps:
+        monkeypatch.setattr(trainer, "_TORCH_IMPORT_ERROR", ImportError("optional training stack is absent"))
+    monkeypatch.setattr(trainer, "resolve_device", lambda *_: pytest.fail("Device selected before approval"))
     _save_jsonl(tmp_path / "train.jsonl", [{"id": "pending", "not_approved": True}])
     with pytest.raises(ValueError, match="unapproved"):
         trainer._load_records(tmp_path)

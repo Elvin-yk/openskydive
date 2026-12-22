@@ -4673,6 +4673,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.stage != "sft" and not (Path(args.init_from) / "model_meta.json").is_file():
         print(f"error: --init-from must contain model_meta.json: {args.init_from}", file=sys.stderr)
         return 2
+    # Enforce release approval before device initialization, even in a minimal CLI install.
+    try:
+        manifest = args.release_manifest
+        if args.model != MOCK_MODEL_NAME and not manifest:
+            data = Path(args.data)
+            manifest = (data if data.is_dir() else data.parent) / "release_manifest.json"
+        records, data_path, data_root = _load_records(args.data, int(args.max_records), release_manifest=manifest)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     if _TORCH_IMPORT_ERROR is not None:
         print(
             "error: training dependencies are missing (torch/peft/transformers): "
@@ -4700,16 +4711,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     dtype = resolve_dtype(args.dtype, device)
     dtype_name = resolve_dtype_name(args.dtype, device)
-
-    try:
-        manifest = args.release_manifest
-        if args.model != MOCK_MODEL_NAME and not manifest:
-            data = Path(args.data)
-            manifest = (data if data.is_dir() else data.parent) / "release_manifest.json"
-        records, data_path, data_root = _load_records(args.data, int(args.max_records), release_manifest=manifest)
-    except (OSError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
 
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
