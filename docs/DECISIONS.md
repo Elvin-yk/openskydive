@@ -1450,6 +1450,14 @@ and the matching dataset together.
 - Use GitHub's [standard macOS 26 Intel runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) for ordinary branch and pull-request checks. Keep all five Python versions, the same suite, required status, read-only permissions and failure behavior. Keep the existing macOS Arm64 matrix for the reusable release check, including a manual rehearsal. No additional trigger or publishing permission.
 - Intel tests cannot establish Apple Silicon behavior. Keep the architecture visible in job names and reports. Dropping jobs or treating cancellations as success would hide missing coverage. Revert the runner selection once Arm64 capacity stabilizes or the Intel image is retired. No user configuration changes.
 
+## D113 — 2026-12-22 — Check non-Windows input permissions independently of capture
+
+**Accepted.** Linux diagnostics reported real control with a screenshot binary and xdotool even in a Wayland session. macOS reported availability without checking screen or Accessibility grants. The macOS executor also repeated the tool's double-click command twice. Shell failures could include raw command arguments in model feedback.
+
+- Use passive, per-use macOS screen, AX trust and event preflights. Never prompt for permission from a probe or infer a grant from tool presence. Allow only read-only observations if input is denied. Keep Wayland capture separate from X11 input. Refuse injection when the session is Wayland, mixed, absent or changes during dispatch. A future portal session needs its own explicit grant, sender and revocation tests. No fallback to XWayland. AT-SPI availability does not authorize input or control sharing.
+- Map each left click count to a single [documented cliclick command](https://github.com/BlueM/cliclick/blob/master/README.md), reject unsupported middle clicks without movement and omit command strings from error details. No change to the protocol. See [Apple AX trust](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions) and [portal device selection](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html).
+- This conservative policy may block a previously working helper in a mixed session or when a permission cannot be inspected. Validate revoked permission and empty, mixed and X11 session states with isolated tests. No credentials or permission decisions are saved. Use the virtual desktop or switch to a verified X11 session for rollback. Do not bypass an OS permission check.
+
 ## Decision template
 
 ```text

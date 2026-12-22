@@ -1783,11 +1783,11 @@ class RealRuntime(Runtime):
             if t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "mouse_up"}:
                 cliclick = self._require("cliclick")
                 if t == "mouse_down":
-                    if action.x is not None and action.y is not None:
-                        self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
                     button = action.button or "left"
                     if button != "left":
                         return ActionResult(False, f"Mouse-down hold for {button} is unsupported on macOS.", code="unsupported_action")
+                    if action.x is not None and action.y is not None:
+                        self._run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
                     self._run([cliclick, "dd:."])
                     return ActionResult(True, "Mouse down left.")
                 if t == "mouse_up":
@@ -1799,17 +1799,16 @@ class RealRuntime(Runtime):
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")
                 cp = f"{int(action.x)},{int(action.y)}"
-                if t == "double_click":
-                    cmd = f"dc:{cp}"
-                elif t == "right_click" or (t == "click" and action.button == "right"):
-                    cmd = f"rc:{cp}"
-                elif t == "middle_click" or (t == "click" and action.button == "middle"):
-                    cmd = f"mc:{cp}"
+                count = (action.click_count or 1) if t == "click" else (2 if t == "double_click" else 1)
+                if t == "middle_click" or (t == "click" and action.button == "middle"):
+                    return ActionResult(False, "Middle clicks are unsupported by cliclick.", code="unsupported_action")
+                if t == "right_click" or (t == "click" and action.button == "right"):
+                    cmds = [f"rc:{cp}"] * count
                 else:
-                    cmd = f"c:{cp}"
-                count = int(action.click_count or 1) if t == "click" else (2 if t == "double_click" else 1)
-                cmds = ["w:120", "m:" + cp] + [cmd] * max(1, count)
-                self._run([cliclick, *cmds])
+                    # dc and tc already generate complete double and triple clicks.
+                    verb = {1: "c", 2: "dc", 3: "tc"}[count]
+                    cmds = [f"{verb}:{cp}"]
+                self._run([cliclick, "m:" + cp, *cmds])
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
                 cliclick = self._require("cliclick")
@@ -1829,7 +1828,7 @@ class RealRuntime(Runtime):
                 cmds: list[str] = [f"m:{int(points[0][0])},{int(points[0][1])}", "dd:."]
                 try:
                     for pt in points[1:]:
-                        cmds.append(f"m:{int(pt[0])},{int(pt[1])}")
+                        cmds.append(f"dm:{int(pt[0])},{int(pt[1])}")
                     cmds.append("du:.")
                     self._run([cliclick, *cmds])
                 except Exception:
@@ -1891,7 +1890,7 @@ class RealRuntime(Runtime):
             if t in {"key_down", "key_up"}:
                 return ActionResult(False, f"{t} is unsupported on the macOS backend.", code="unsupported_action")
         except Exception as exc:  # noqa: BLE001
-            return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
+            return ActionResult(False, f"Input injection failed ({type(exc).__name__}).", code="input_failed")
         return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
     def _press_chord_mac(self, combo: str) -> None:
@@ -2066,7 +2065,7 @@ class RealRuntime(Runtime):
                     self._run([xdotool, "key", "--clearmodifiers", combo])
                 return ActionResult(True, f"Pressed {action.keys}.")
         except Exception as exc:  # noqa: BLE001
-            return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
+            return ActionResult(False, f"Input injection failed ({type(exc).__name__}).", code="input_failed")
         return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
     # ------------------------------------------------------- overlay & utils

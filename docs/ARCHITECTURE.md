@@ -420,6 +420,12 @@ Report the macOS runner architecture alongside CI results. [D112](DECISIONS.md#d
 separates branch validation on Intel from staged checks on Arm64. Neither
 one establishes permission to inspect or operate a user's desktop.
 
+[D113](DECISIONS.md#d113--2026-12-22--check-non-windows-input-permissions-independently-of-capture)
+separates the permissions for observing and acting on a desktop. The
+macOS adapter sends one native double- or triple-click command. Unsupported
+middle clicks fail before moving the pointer. The macOS and Linux adapters
+exclude utility arguments from failure feedback.
+
 ## 6. Target state machine and success criteria
 
 This is an M3 acceptance target. The current runtime has no general cross-application outcome verifier.
