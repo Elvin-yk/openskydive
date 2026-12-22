@@ -13,15 +13,19 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import aclosing
 from typing import Any, AsyncIterator
 
 from ..actions import model_screen_size
+from ..client.scope import STEP_ABSTENTION
 from ..compact import parse_compact_commands
 from .base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
 
 
 _EARLY_POINTER_RE = re.compile(r"^(click|double_click|right_click|move)\s+-?\d+\s+-?\d+\s+[^\s\d;]")
 _NEXT_COMMAND_RE = re.compile(r"[;\n]")
+_ESCALATE = re.compile(r"^\s*<ESCALATE>(?=\s|;|$)")
+_HANDOFF = json.dumps({"action": {"type": "ask", "text": STEP_ABSTENTION}}) + "\n"
 
 
 class CompactAdapterProvider(Provider):
@@ -48,6 +52,16 @@ class CompactAdapterProvider(Provider):
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()
+        self.inner.last_usage = Usage()
+        try:
+            async with aclosing(self._objects(ctx)) as objects:
+                async for obj in objects:
+                    yield obj
+        finally:
+            self.last_usage.add(self.inner.last_usage)
+            self.inner.last_usage = Usage()
+
+    async def _objects(self, ctx: PlanContext) -> AsyncIterator[str]:
         try:
             width, height = model_screen_size(ctx.screen.size)
         except Exception:  # noqa: BLE001
@@ -71,6 +85,11 @@ class CompactAdapterProvider(Provider):
                         continue
                     if "\n" in buf:
                         line, buf = buf.split("\n", 1)
+                        # A handoff is valid output. Never retry it as a failed
+                        # parse on another provider or forward trailing actions.
+                        if _ESCALATE.match(line):
+                            yield _HANDOFF
+                            return
                         for obj in self._lines_to_objects(line, width, height):
                             yielded += 1
                             yield obj
@@ -87,13 +106,12 @@ class CompactAdapterProvider(Provider):
                         discarding = True
                     break
         if not discarding and buf.strip():
+            if _ESCALATE.match(buf):
+                yield _HANDOFF
+                return
             for obj in self._lines_to_objects(buf, width, height):
                 yielded += 1
                 yield obj
-        usage = getattr(self.inner, "last_usage", None)
-        if usage is not None:
-            self.last_usage = Usage(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens, total_tokens=usage.total_tokens)
-            self.inner.last_usage = Usage()
         if yielded == 0:
             raise ProviderError("L2 compact response contained no executable command")
 

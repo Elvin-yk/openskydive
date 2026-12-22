@@ -348,6 +348,13 @@ error during cleanup. Only an eligible pre-content failure can switch
 services. The old stream closes and the client restores its frame
 metadata before contacting the next service.
 
+In A, the [compact adapter](../openskydive/providers/compact_adapter.py)
+translates a standalone `<ESCALATE>` command into the same generic
+`ask` used for Step abstention. No later command from that response
+is eligible. The client returns control and distinguishes a request with
+no input from an earlier input that still needs verification. Specific
+questions remain interactive. See [D126](DECISIONS.md#d126--2026-12-23--turn-compact-escalation-into-a-bounded-handoff-in-a).
+
 These are **proposed internal contracts**. Published v1/v2 messages remain unchanged. A `Goal` defines verifiable success and allowed actions. The client can build simple goals such as “Open Notes” locally and request decomposition for ambiguous or cross-application work. The coordinator owns control and allows at most one pending input.
 
 ```text

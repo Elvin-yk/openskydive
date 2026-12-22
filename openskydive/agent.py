@@ -3378,10 +3378,11 @@ class AgentEngine:
             if self._gateway_turns:
                 self._gateway_turns.stream_enabled.clear()
             question = action.text or "The agent needs more information to continue."
-            if (self._gateway_turns and self._gateway_turns.mode == "step"
-                    and question == STEP_ABSTENTION):
+            if (not self._gateway_turns or self._gateway_turns.mode == "step") and question == STEP_ABSTENTION:
                 # A generic abstention has no missing parameter. Repeatedly feeding
                 # new commands into the old scope can strand the user in one task.
+                if ctx is not None and (outcome := await self._finish_usage(session, ctx)):
+                    return outcome
                 attempted = any(item.get("ok") and item.get("action", {}).get("type") in GUIDE_BLOCKED_INPUTS
                                 for item in session.history)
                 self.stop_reason = "unverified_result" if attempted else "step_abstained"

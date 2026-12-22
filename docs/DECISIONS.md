@@ -1552,6 +1552,14 @@ and the matching dataset together.
 - Keep the routing choices and configured first-content deadline. Wait on a separate read. A cancelled caller owns the decision even when the read converts cancellation into ordinary data. Drain the read and close the previous response before a new request. Never forward cancelled work. A true local timeout can still use the configured fallback in Auto or L2 before any output. L1 must stop. Restore the original coordinate metadata before switching providers.
 - Continuing the local response or racing both providers would create ambiguity about the active frame, budget and data recipient. Waiting for cleanup can extend handoff latency. No new destinations or wire fields. To bypass tier fallback use one selected endpoint. Revert the scheduling change only with equivalent cancellation checks.
 
+## D126 — 2026-12-23 — Turn compact escalation into a bounded handoff in A
+
+**Accepted.** The compact adapter treated a local model's `<ESCALATE>` line as a parse failure. That can launch another action provider on the same image. The Step adapter already has a non-executable abstention. An unqualified question can leave the client waiting under the old task when the user wants to start over.
+
+- Treat a leading standalone compact escalation command as the existing generic `ask` and end that response. Preserve literal mentions in labels and typed text. A Direct and A Step hand the task back for this generic abstention. Keep ordinary questions interactive. Never add the training label to a published action schema. B stays independent. This extends [D100](#d100--2026-12-22--stop-on-missing-intent-and-verify-the-destination-of-bare-dictation) to Direct.
+- A caller may explicitly supply an in-process clarification planner for a single pre-input handoff. It can select a local question from fixed choices. It receives an opaque request reference, task category, step budget and observation indices. It has no text, image, audio, controls, execution channel or configuration. Validate the reply against the current session, observation, scope, permissions, interruption and deadline. Reject stale or malformed suggestions. Never use a reply to authorize an input, mark success or restart the task. No authorization is inferred from an L2, L3 or monitor configuration.
+- The experiment tests whether constrained guidance improves the next independent request compared with generic handoff. Keep it unconfigured in the product until a paired evaluation demonstrates a benefit without extra input or missed stops. Disable by omitting the planner. Roll back the compact mapping only with an equivalent stop on explicit escalation. No provider, settings migration or wire version change.
+
 ## Decision template
 
 ```text

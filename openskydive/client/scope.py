@@ -12,7 +12,7 @@ from ..ui_elements import taskbar_target
 from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for_guide
 from .control_state import StateRequest, state_request
 
-# The stock Step abstention carries no question a user can answer in scope.
+# The stock A abstention carries no question a user can answer in scope.
 STEP_ABSTENTION = "Please clarify the next step or identify a visible target."
 
 
