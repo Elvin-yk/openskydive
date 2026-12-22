@@ -68,12 +68,15 @@ export interface ConfirmRequest {
   decision: string;
   category: string;
   alternatives?: ConfirmAlternative[];
+  voice_text?: string;
+  operation?: "insert" | "append" | "replace" | "field";
   reason: string;
   action: Record<string, unknown>;
 }
 
 export interface DaemonStatus {
   state: EngineState;
+  revision?: number;
   active: boolean;
   session_id: string | null;
   task: string | null;
@@ -162,6 +165,7 @@ export interface ClientSettings {
   gateway_profile: string;
   vision_only?: boolean;
   local_fast_commands?: boolean;
+  local_macros?: boolean;
   policy: "strict" | "balanced" | "permissive" | "guide";
   auto_overlay: boolean;
   record_trajectory: boolean;

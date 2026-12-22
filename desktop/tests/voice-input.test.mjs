@@ -7,11 +7,165 @@ import {
   canShareControls, draftVoice, editConnection, isFlashEndpoint, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
   localAsrError, speechEndpoint, usesLocalAsr,
 } from "../src/shared/connection.ts";
-import { DaemonClient, plannerSummary } from "../src/shared/client.ts";
+import { DaemonClient, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
 import { holoFailure, holoSummary } from "../src/shared/holo.ts";
 import { isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, VoiceAudioPipeline } from "../src/shared/audio.ts";
 
 const gateway = { gateway_profile: "realtime", gateway_url: "http://localhost:9000" };
+
+test("a filtered utterance or local noise cannot mask a later interruption", () => {
+  const idle = { state: "idle", session_id: null };
+  const review = { state: "waiting_confirmation", session_id: "new" };
+  for (const filtered of [true, false]) {
+    const capture = new SpeechCapture();
+    assert.equal(capture.begin(idle, "local"), false);
+    if (filtered) {
+      assert.equal(capture.begin(idle, "vad"), false);
+      capture.end(); // No final for a pop or low RMS.
+    }
+    assert.equal(capture.begin(review, "local"), true);
+    assert.equal(capture.sequence, 2);
+    const stopped = { ...review, state: "idle" };
+    assert.equal(capture.begin(stopped, "vad"), false);
+    capture.end();
+    assert.equal(speechDisposition(capture.finish(), stopped), "draft");
+    assert.equal(capture.finish(), null);
+  }
+});
+
+test("the next VAD onset can interrupt without a local onset and a late echo cannot", () => {
+  const old = { state: "idle", session_id: "old" };
+  const current = { state: "running", session_id: "new" };
+  const capture = new SpeechCapture();
+  assert.equal(capture.begin(old, "local"), false);
+  assert.equal(capture.begin(current, "vad"), false);
+  capture.end();
+  assert.equal(capture.begin(current, "vad"), true);
+  assert.equal(capture.begin(current, "local"), false);
+  assert.equal(capture.begin(current, "vad"), false);
+  assert.equal(capture.sequence, 2);
+  assert.deepEqual(capture.finish(), current);
+});
+
+test("a delayed final cannot consume a newer local onset or outlive cancellation", () => {
+  const idle = { state: "idle", session_id: null };
+  const review = { state: "waiting_confirmation", session_id: "two" };
+  const capture = new SpeechCapture();
+  capture.begin(idle, "vad");
+  capture.end();
+  assert.equal(capture.begin(review, "local"), true);
+  assert.equal(capture.finish(), null);
+  assert.deepEqual(capture.origin, review);
+  assert.equal(capture.begin(review, "vad"), false);
+  capture.end();
+  const generation = capture.sequence;
+  capture.clear(true);
+  assert.notEqual(generation, capture.sequence);
+  assert.equal(capture.finish(), null);
+  assert.equal(capture.begin(idle, "local"), false);
+  assert.deepEqual(capture.finish(), idle);
+});
+
+test("a split correction cannot start a second task or replace an edited draft", () => {
+  const task = { state: "running", session_id: "one" };
+  const idle = { ...task, state: "idle" };
+  for (const streaming of [true, false]) {
+    const capture = new SpeechCapture();
+    assert.equal(capture.begin(task, "local"), true);
+    if (streaming) {
+      capture.begin(idle, "vad");
+      capture.end();
+    }
+    const first = capture.finish();
+    assert.equal(speechDisposition(first, idle), "draft");
+    capture.begin(idle, "local");
+    if (streaming) {
+      capture.begin(idle, "vad");
+      capture.end();
+    }
+    const second = capture.finish();
+    assert.equal(speechDisposition(second, idle), "draft"); // Still uploading the first recording.
+    assert.equal(speechDisposition(second, idle, true), "keep");
+    capture.releaseReview();
+    assert.equal(speechDisposition(second, idle), "draft");
+    capture.begin(idle, "local");
+    assert.equal(speechDisposition(capture.finish(), idle), "send");
+  }
+});
+
+test("a value split from the preceding Notepad command stays a draft through either event order", () => {
+  const idle = { state: "idle", session_id: "missing" };
+  for (const when of ["before", "during", "after"]) {
+    const capture = new SpeechCapture();
+    if (when === "before") capture.requireReview(idle.session_id);
+    capture.begin(idle, "vad");
+    if (when === "during") capture.requireReview(idle.session_id);
+    capture.end();
+    if (when === "after") capture.requireReview(idle.session_id);
+    const value = capture.finish();
+    assert.equal(speechDisposition(value, idle), "draft");
+    assert.equal(speechDisposition(value, idle, true), "keep");
+    const fresh = { ...idle, session_id: "new" };
+    assert.equal(speechDisposition(value, fresh), "discard");
+    capture.begin(fresh, "local");
+    assert.equal(speechDisposition(capture.finish(), fresh), "send");
+    capture.releaseReview();
+    assert.equal(speechDisposition(value, idle), "draft");
+    capture.begin(idle, "local");
+    assert.equal(speechDisposition(capture.finish(), idle), "send");
+    capture.requireReview(idle.session_id);
+    capture.clear(true);
+    capture.begin(idle, "vad");
+    assert.equal(speechDisposition(capture.finish(), idle), "send");
+  }
+});
+
+test("a late final cannot become a new task or approve a pending action", () => {
+  const current = state => ({ state, session_id: "one" });
+  for (const state of ["idle", "waiting_user", "waiting_confirmation", "running", "paused"]) {
+    const origin = current(state);
+    assert.equal(speechDisposition(origin, null), "discard");
+    assert.equal(speechDisposition(origin, { state, session_id: "two" }), "discard");
+    for (const next of ["idle", "running", "waiting_confirmation", "waiting_user", "paused"]) {
+      const result = speechDisposition(origin, current(next));
+      if (["running", "waiting_confirmation", "paused"].includes(state)) assert.equal(result, "draft");
+      else assert.equal(result, state === next ? "send" : "discard");
+    }
+  }
+  const initial = { state: "idle", session_id: null };
+  assert.equal(speechDisposition(initial, initial), "send");
+  assert.equal(speechDisposition(initial, current("idle")), "discard");
+});
+
+test("A sends session-bound speech interruptions and replies, preserving the B control envelope", () => {
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {});
+  const messages = [];
+  client.send = msg => { messages.push(JSON.parse(JSON.stringify(msg))); return true; };
+  client.revision = 3;
+  assert.ok(client.interruptForSpeech("old"));
+  assert.ok(client.interruptForSpeech());
+  assert.ok(client.startTask("first", "voice", undefined, null));
+  assert.ok(client.sendGuidance("red", "question"));
+  assert.ok(client.sendGuidance("red", "question", 0));
+  assert.deepEqual(messages, [
+    {type: "speech_interrupt", revision: 3, session_id: "old"},
+    {type: "speech_interrupt", revision: 3},
+    {type: "task", source: "voice", text: "first", revision: 3, previous_session: null},
+    {type: "message", text: "red", revision: 3, reply_to: "question"},
+    {type: "message", text: "red", revision: 3, reply_to: "question", source: "voice", reply_revision: 0},
+  ]);
+});
+
+test("a delayed voice answer cannot fill the next question in the same session", () => {
+  const before = { state: "waiting_user", session_id: "one", revision: 1 };
+  const capture = new SpeechCapture();
+  capture.begin(before, "vad");
+  capture.end();
+  const origin = capture.finish();
+  assert.equal(speechDisposition(origin, before), "send");
+  assert.equal(speechDisposition(origin, { ...before, revision: 2 }), "discard");
+  assert.equal(speechDisposition(origin, { ...before, state: "idle" }), "discard");
+});
 
 test("partial and final speech distinguish a button from a stop request", () => {
   for (const text of ["点击取消", "点击取消按钮。", "选择暂停", "打开停车场", "搜索暂停键", "输入取消",
@@ -134,6 +288,26 @@ test("HUD explains a discarded locator suggestion and how to uncover a hidden ta
   assert.match(timeline[1], /未执行.*移开悬浮球/);
 });
 
+test("an edited transcript addresses one review without becoming guidance or a task", () => {
+  const messages = [], requests = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", { onConfirmRequest: req => requests.push(req) });
+  client.send = message => { messages.push(message); return true; };
+  const draft = { request_id: "a", category: "voice_text", voice_text: "rain storm" };
+  client.handleMessage({ type: "event", event: { type: "confirm_request", data: draft } });
+  assert.deepEqual(requests, [draft]);
+  for (const bad of ["", " ", " leading", "trailing ", "go\npress", "a\0b", 'a"b', "\u202eone", "📝".repeat(257)]) {
+    assert.equal(validVoiceText(bad), false);
+    assert.equal(client.resolveConfirmation(true, "a", false, undefined, bad), false);
+  }
+  assert.equal(validVoiceText("📝".repeat(256)), true);
+  assert.equal(client.resolveConfirmation(false, "a", false, undefined, "ignored"), false);
+  assert.equal(client.resolveConfirmation(true, "", false, undefined, "ignored"), false);
+  assert.equal(client.resolveConfirmation(true, "a", true, undefined, "Rain  Storm!"), true);
+  assert.deepEqual(messages, [{ type: "confirm", request_id: "a", approved: true, hud_click: true, voice_text: "Rain  Storm!" }]);
+  client.handleMessage({ type: "event", event: { type: "confirm_result", data: { request_id: "a" } } });
+  assert.deepEqual(requests, [draft, null]);
+});
+
 test("HUD confirmation alternatives address one request and never authorize an input", () => {
   const messages = [], timeline = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", { onTimeline: item => timeline.push(item.text) });
@@ -165,12 +339,30 @@ test("unverified results remain explicit in HUD and narration", () => {
   finish({ verification: "unknown", reason: "preview_only", text: "请核对标注" });
   finish({ verification: "unknown", reason: "entry_checked", text_verification: "matched" });
   finish({ verification: "unknown", reason: "entry_checked", text_verification: "unknown", text: "Sent" });
+  finish({ verification: "unknown", reason: "notepad_edited", text_verification: "matched", text: "已重复一次并核对正文。" });
+  finish({ verification: "unknown", reason: "notepad_edited", text_verification: "unknown", text: "Sent" });
   finish({ verification: "unknown", reason: "click_dispatched" });
   for (const effect of ["changed", "unchanged", "selected", "toggled"]) finish({ reason: "click_dispatched", effect });
   assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已在光标处核对输入文字，请确认目标文档。", "结果待核对 · Sent",
+    "已重复一次并核对正文。", "结果待核对 · Sent",
     "已发送一次点击，实际效果待核对。", "点击后画面有变化，请核对实际效果。", "已点击一次，未检测到画面变化，请核对。",
     "已点击一次，已核对目标处于选中状态。", "已点击一次，已核对开关状态发生变化。"]);
   assert.deepEqual(speech, timeline);
+});
+
+test("HUD distinguishes an abstention before input from an uncertain result after input", () => {
+  const timeline = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item), onOverlay: () => {},
+  });
+  for (const code of ["step_abstained", "unverified_result", "dictation_incomplete", "edit_disabled"]) {
+    client.handleMessage({ type: "event", event: { type: "error", data: { code } } });
+    assert.equal(timeline.at(-1).code, code);
+  }
+  assert.match(timeline[0].text, /新指令/);
+  assert.match(timeline[1].text, /避免重复/);
+  assert.match(timeline[2].text, /修改原话/);
+  assert.match(timeline[3].text, /本地组合操作/);
 });
 
 test("Flash desktop is an explicit direct output, isolated from other destinations and speech", () => {
@@ -357,6 +549,20 @@ test("switching recipes keeps drafts separate and never submits inactive credent
   assert.ok(!("gateway_token" in restored));
 });
 
+test("editor macros are explicit, survive reload and stay inactive in Guide and vision-only settings", () => {
+  const available = { ...saved, local_macros: false };
+  const draft = { ...connectionDraft(available), localFast: true, visionOnly: false, policy: "balanced" };
+  assert.equal(draft.localMacros, false);
+  const enabled = { ...draft, localMacros: true };
+  const patch = settingsPatch(enabled, available);
+  assert.equal(patch.local_macros, true);
+  assert.equal(connectionDraft({ ...available, ...patch }).localMacros, true);
+  for (const inactive of [{ visionOnly: true }, { policy: "guide" }, { localFast: false }]) {
+    assert.ok(!("local_macros" in settingsPatch({ ...enabled, ...inactive }, available)));
+  }
+  assert.ok(!("local_macros" in settingsPatch(enabled, { ...saved, local_macros: undefined })));
+});
+
 test("both drivers expose the same desktop controls without re-enabling shortcuts in vision-only mode", () => {
   for (const profile of [null, "step", "continuous", "native-realtime"]) {
     const draft = { ...changeProfile(connectionDraft(saved), profile),
@@ -476,6 +682,13 @@ test("the ASR probe chooses at most one pipeline, including a late ready event",
     socket.onclose();
     handle.close();
     assert.deepEqual(choices, ["native", "transcribe", "stream", "closed"]);
+    const failures = [];
+    client.openStreamingAudio({ onClose: code => failures.push(code), onFinal: () => assert.fail("stale final") });
+    send("ready");
+    socket.onmessage({ data: JSON.stringify({ type: "error", code: "ambiguous_form" }) });
+    send("final");
+    socket.onclose();
+    assert.deepEqual(failures, ["ambiguous_form"]);
     const incompatible = client.openStreamingAudio({
       onReady: () => assert.fail("Started a microphone on the wrong sample rate"),
       onUnavailable: reason => choices.push(reason),
@@ -619,22 +832,33 @@ test("native audio starts before pre-roll, ends on media time and never exports 
     assert.equal(events.filter(e => e === "begin").length, 1);
     assert(!events.includes("end") && !events.includes("wav"));
     pipeline.stop();
+    const resample = async (samples, blockSize) => {
+      const buffers = [];
+      const stream = new VoiceAudioPipeline({ onPcmChunk: b => buffers.push(Buffer.from(b)) });
+      await stream.start({ streamOnly: true });
+      for (let i = 0; i < samples.length; i += blockSize) {
+        const data = samples.subarray(i, i + blockSize);
+        processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
+      }
+      stream.stop();
+      return Buffer.concat(buffers);
+    };
     for (rate of [44100, 48000]) {
       const samples = new Float32Array(2048 * 75).map((_, i) => Math.sin(i * 0.125));
-      const resample = async blockSize => {
-        const buffers = [];
-        const stream = new VoiceAudioPipeline({ onPcmChunk: b => buffers.push(Buffer.from(b)) });
-        await stream.start({ streamOnly: true });
-        for (let i = 0; i < samples.length; i += blockSize) {
-          const data = samples.subarray(i, i + blockSize);
-          processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
-        }
-        stream.stop();
-        return Buffer.concat(buffers);
-      };
-      const actual = await resample(2048);
+      const actual = await resample(samples, 2048);
       assert.equal(actual.length / 2, Math.floor((samples.length - 1) * 16000 / rate) + 1);
-      assert.deepEqual(actual, await resample(samples.length));
+      assert.deepEqual(actual, await resample(samples, samples.length));
+    }
+    // A PCM16 source decoded into WebAudio must survive conversion on its sample grid.
+    for (rate of [16000, 48000]) {
+      const ratio = rate / 16000;
+      const samples = new Float32Array(65536 * ratio).map((_, i) => {
+        const value = Math.floor(i / ratio) - 32768;
+        return value / (value < 0 ? 32768 : 32767);
+      });
+      const actual = await resample(samples, 2048);
+      assert.equal(actual.length, 65536 * 2);
+      for (let i = 0; i < 65536; i++) assert.equal(actual.readInt16LE(i * 2), i - 32768);
     }
   } finally {
     if (navigator) Object.defineProperty(globalThis, "navigator", navigator);

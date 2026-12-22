@@ -11,13 +11,101 @@ import type {
   TranscribeResult,
 } from "./types";
 
+export function validVoiceText(value: string): boolean {
+  return value.length > 0 && Array.from(value).length <= 256 && value.trim() === value &&
+    !/["\p{C}\p{Zl}\p{Zp}]|[^\S ]/u.test(value);
+}
+
+export type SpeechOrigin = Pick<DaemonStatus, "state" | "session_id" | "revision"> & { review?: boolean };
+
+function interruptible(origin: SpeechOrigin): boolean {
+  return !!origin.session_id && (origin.state === "running" || origin.state === "waiting_confirmation");
+}
+
+/** Pair local speech detection and ordered ASR events without assuming every endpoint has text. */
+export class SpeechCapture {
+  origin: SpeechOrigin | null = null;
+  private ended: SpeechOrigin | null = null;
+  private reviewSession: string | null = null;
+  sequence = 0;
+
+  begin(current: SpeechOrigin, source: "local" | "vad"): boolean {
+    // VAD and final events share an ordered socket. A new VAD start retires
+    // the previous endpoint even if the recognizer filtered its audio.
+    if (source === "vad") this.ended = null;
+    if (this.origin) {
+      // An unrecognized local sound must not block a fresh interruption.
+      // A delayed VAD echo alone cannot interrupt a different session.
+      if (source !== "local" || !interruptible(current) ||
+          (this.origin.session_id === current.session_id && interruptible(this.origin))) return false;
+    }
+    const interrupt = interruptible(current);
+    if (interrupt) this.reviewSession = current.session_id;
+    this.origin = { state: current.state, session_id: current.session_id };
+    if (current.state === "waiting_user") this.origin.revision = current.revision;
+    // A cancellation can finish before the first transcript arrives. A
+    // second phrase is still a correction, even for recorded uploads.
+    if (current.state === "idle" && this.reviewSession && this.reviewSession === current.session_id) {
+      this.origin.review = true;
+    }
+    this.sequence++;
+    return interrupt;
+  }
+
+  end(): void {
+    if (this.origin) this.ended = this.origin;
+    this.origin = null;
+  }
+
+  finish(): SpeechOrigin | null {
+    if (this.ended) {
+      const completed = this.ended;
+      this.ended = null;
+      // Fresh local speech supersedes a final that was already in flight.
+      return this.origin ? null : completed;
+    }
+    const completed = this.origin;
+    this.origin = null;
+    return completed;
+  }
+
+  requireReview(session: string): void {
+    // The local detector and the daemon handoff travel on different channels.
+    this.reviewSession = session;
+    for (const pending of [this.origin, this.ended]) {
+      if (pending?.state === "idle" && pending.session_id === session) pending.review = true;
+    }
+  }
+
+  releaseReview(): void {
+    this.reviewSession = null;
+  }
+
+  clear(invalidate = false): void {
+    this.origin = this.ended = null;
+    this.releaseReview();
+    if (invalidate) this.sequence++;
+  }
+}
+
+/** Only an idle utterance or the answer to a pending question can auto-send. */
+export function speechDisposition(origin: SpeechOrigin, current: SpeechOrigin | null, hasDraft = false) {
+  if (!current || current.session_id !== origin.session_id) return "discard";
+  if (origin.state === "idle" && current.state !== "idle") return "discard";
+  if (origin.state === "waiting_user" && (current.state !== "waiting_user" || !origin.session_id ||
+      origin.revision !== current.revision)) return "discard";
+  if (hasDraft) return "keep";
+  if (origin.review) return "draft";
+  return origin.state === "idle" || origin.state === "waiting_user" ? "send" : "draft";
+}
+
 export interface StreamingAudioHandlers {
   onReady?: (backend: string) => void;
   onVad?: (speaking: boolean) => void;
   onPartial?: (text: string) => void;
   onFinal?: (text: string, latencyMs: number) => void;
   onUnavailable?: (reason: string, backend?: string) => void;
-  onClose?: () => void;
+  onClose?: (code?: string) => void;
 }
 
 export interface StreamingAudioHandle {
@@ -114,12 +202,13 @@ export class DaemonClient {
     this.send({ type: "frames", enabled });
   }
 
-  startTask(text: string, source: "text" | "voice" = "text", utterance?: string): boolean {
-    return this.send({ type: "task", text, source, utterance, revision: this.revision });
+  startTask(text: string, source: "text" | "voice" = "text", utterance?: string, previousSession?: string | null): boolean {
+    return this.send({ type: "task", text, source, utterance, revision: this.revision, previous_session: previousSession });
   }
 
-  sendGuidance(text: string): boolean {
-    return this.send({ type: "message", text, revision: this.revision });
+  sendGuidance(text: string, replyTo?: string, replyRevision?: number): boolean {
+    return this.send({ type: "message", text, revision: this.revision, reply_to: replyTo,
+      ...(replyRevision !== undefined && { source: "voice", reply_revision: replyRevision }) });
   }
 
   stop(reason = "user"): void {
@@ -131,11 +220,13 @@ export class DaemonClient {
     this.send({ type: "resume" });
   }
 
-  resolveConfirmation(approved: boolean, requestId: string, hudClick = false, alternative?: ConfirmAlternative): boolean {
+  resolveConfirmation(approved: boolean, requestId: string, hudClick = false, alternative?: ConfirmAlternative, voiceText?: string): boolean {
     if (alternative && (approved || !requestId)) return false;
+    if (voiceText !== undefined && (!approved || !requestId || !validVoiceText(voiceText))) return false;
     return this.send({
       type: "confirm", approved, request_id: requestId, ...(hudClick && { hud_click: true }),
       ...(alternative && { alternative }),
+      ...(voiceText !== undefined && { voice_text: voiceText }),
     });
   }
 
@@ -164,8 +255,8 @@ export class DaemonClient {
     this.send({ type: "audio_end", revision: this.revision });
   }
 
-  interruptForSpeech(): void {
-    this.send({ type: "speech_interrupt", revision: this.revision });
+  interruptForSpeech(sessionId?: string): boolean {
+    return this.send({ type: "speech_interrupt", revision: this.revision, session_id: sessionId });
   }
 
   openStreamingAudio(handlers: StreamingAudioHandlers, revision?: number): StreamingAudioHandle {
@@ -220,7 +311,7 @@ export class DaemonClient {
         } else if (ready) {
           ready = false;
           ws.close();
-          handlers.onClose?.();
+          handlers.onClose?.(typeof msg.code === "string" ? msg.code : undefined);
         }
       } else if (!ready) {
         return; // A failed probe must not deliver a second command via late ASR events.
@@ -470,6 +561,7 @@ export class DaemonClient {
         active: st !== "idle",
       };
       if (typeof data.session_id === "string") patch.session_id = data.session_id;
+      if (typeof data.revision === "number") patch.revision = data.revision;
       if (typeof data.task === "string") patch.task = data.task;
       this.handlers.onStatusPatch(patch);
       // Guide can finish only milliseconds after an annotation. Preserve its
@@ -681,6 +773,7 @@ export class DaemonClient {
       const result = String(data.text || "任务已结束。");
       const text = data.reason === "entry_checked" && data.text_verification === "matched"
         ? "已在光标处核对输入文字，请确认目标文档。"
+        : data.reason === "notepad_edited" && data.text_verification === "matched" ? result
         : data.reason === "click_dispatched" && data.effect === "toggled" ? "已点击一次，已核对开关状态发生变化。"
         : data.reason === "click_dispatched" && data.effect === "selected" ? "已点击一次，已核对目标处于选中状态。"
         : data.reason === "click_dispatched" && data.effect === "control_unchanged" ? "已点击一次，目标控件状态未变，请核对。"
@@ -701,7 +794,37 @@ export class DaemonClient {
     if (etype === "error") {
       const code = String(data.code || "");
       let protection = "";
-      if (code === "click_not_sent") {
+      if (code === "dictation_incomplete") {
+        protection = "没听到要输入的正文。可修改原话，或重说整句后核对草稿。";
+      } else if (code === "dictation_reply") {
+        protection = "旧任务已停止。请把这条输入指令单独再说一次。";
+      } else if (code === "dictation_destination") {
+        protection = "听到的目标和当前记事本不一致，未输入。请核对原话。";
+      } else if (code === "dictation_target" || code === "document_unavailable") {
+        protection = "无法确认输入位置。请把光标放回目标正文，取消选中后重试。";
+      } else if (code === "dictation_ambiguous") {
+        protection = "没听清要输入的内容，请一次只说一条指令。";
+      } else if (code === "edit_disabled") {
+        protection = "记事本局部编辑需要开启本地组合操作和控件辅助。";
+      } else if (code === "edit_missing") {
+        protection = "没找到完全一致的文字。请核对拼写、空格和大小写。";
+      } else if (code === "edit_multiple") {
+        protection = "找到了多处相同文字。请说一段更长、只出现一次的内容。";
+      } else if (code === "edit_distance" || code === "edit_selection") {
+        protection = "无法安全定位这段文字。请先选中完整目标，再发出编辑指令。";
+      } else if (code === "edit_focus" || code === "entry_focus") {
+        protection = "没有确认正文焦点。请先点进目标正文。";
+      } else if (code === "edit_unsupported") {
+        protection = "当前只支持短的单行记事本文档。请先在一行普通文字上测试。";
+      } else if (code === "edit_changed" || code === "edit_uncertain") {
+        protection = "无法核实记事本变化，已停止。请先检查选区和正文。";
+      } else if (code === "step_abstained") {
+        protection = "无法确定下一步，已停止。请检查当前窗口，再说一条新指令。";
+      } else if (code === "unverified_result") {
+        protection = "已尝试操作，无法核实结果。请先检查当前窗口，避免重复操作。";
+      } else if (code === "entry_mismatch" || code === "document_range_mismatch" || code === "input_uncertain") {
+        protection = "输入结果可能有误，已停止。请先检查正文。";
+      } else if (code === "click_not_sent") {
         protection = "模型未给出点击位置，未执行。请确认目标在屏幕上可见。";
       } else if (code === "click_scope") {
         protection = "模型建议的操作超出了单击指令，已拦截。";

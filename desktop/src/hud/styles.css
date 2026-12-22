@@ -441,6 +441,63 @@ body,
   color: #cbd5e1;
 }
 
+.confirm-box.review {
+  border-color: rgba(125, 211, 252, 0.42);
+  background: rgba(14, 116, 144, 0.15);
+}
+
+.review .confirm-head {
+  color: #bae6fd;
+}
+
+.review-value {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 8px;
+  margin: 3px 0;
+  background: #0f172a;
+  border: 1px solid #64748b;
+  border-radius: 6px;
+  color: #f8fafc;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  user-select: text;
+  resize: none;
+  -webkit-app-region: no-drag;
+}
+
+.review-value:focus-visible {
+  outline: 2px solid #7dd3fc;
+}
+
+.review-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+
+.review-tools button {
+  color: #bae6fd;
+  background: rgba(14, 116, 144, 0.2);
+  border: 1px solid rgba(125, 211, 252, 0.3);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 11px;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.review-tools button:focus-visible {
+  outline: 2px solid #7dd3fc;
+}
+
+.review button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .confirm-btns {
   display: flex;
   justify-content: flex-end;
@@ -558,6 +615,22 @@ body,
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.retry-speech {
+  display: block;
+  max-width: 100%;
+  margin-top: 5px;
+  padding: 4px 8px;
+  overflow: hidden;
+  color: #e0f2fe;
+  background: #164563;
+  border: 1px solid #38799a;
+  border-radius: 6px;
+  font: inherit;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
 }
 
 .mini-history {

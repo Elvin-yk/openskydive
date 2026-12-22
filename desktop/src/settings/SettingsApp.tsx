@@ -64,6 +64,12 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
         <WindowsControls saved={saved} draft={d} update={update} />
         <Toggle label={shortcutLabel} checked={d.localFast} change={localFast => update({ localFast })} />
         <p>单独说「打开浏览器」可走 L0。指定任务栏图标或要求继续搜索时交给模型。快捷指令同样经过安全检查。</p>
+        {d.localFast && d.policy !== "guide" && typeof saved.local_macros === "boolean" && <>
+          <Toggle label="本地组合操作 · 打开编辑器并输入" checked={d.localMacros}
+            change={localMacros => update({ localMacros })} />
+          {architectureFor(d.profile) === "A" && saved.windows_uia &&
+            <p>同时支持记事本局部编辑。需开启控件辅助，逐次确认后才在本机读回短文档，删除或重复唯一匹配的文字。</p>}
+        </>}
       </>}
       {d.profile === "continuous" && <>
         <Toggle label="推理时附带上一步画面" checked={d.previousFrame} change={previousFrame => update({ previousFrame })} />

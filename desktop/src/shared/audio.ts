@@ -70,13 +70,17 @@ const BASE_VAD_THRESHOLD = 0.016;
 const MIN_SPEECH_MS = 120;
 const MIN_VALID_AUDIO_MS = 260;
 
+function toPcm16(sample: number): number {
+  // Float32 can put a decoded sample just below its original integer.
+  // Truncation in Int16Array would bias those samples toward silence.
+  const value = Math.max(-1, Math.min(1, sample));
+  return Math.round(value * (value < 0 ? 0x8000 : 0x7fff));
+}
+
 function resampleTo16kPcm16(input: Float32Array, srcRate: number, offset: number, previous: number): ArrayBuffer {
   if (srcRate === TARGET_SAMPLE_RATE) {
     const out = new Int16Array(input.length);
-    for (let i = 0; i < input.length; i += 1) {
-      const s = Math.max(-1, Math.min(1, input[i]));
-      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
+    for (let i = 0; i < input.length; i += 1) out[i] = toPcm16(input[i]);
     return out.buffer;
   }
   // Interpolate on one sample clock. Rounding the output length for each
@@ -91,8 +95,7 @@ function resampleTo16kPcm16(input: Float32Array, srcRate: number, offset: number
     const frac = (phase - i0 * TARGET_SAMPLE_RATE) / TARGET_SAMPLE_RATE;
     const left = i0 < 0 ? previous : input[i0];
     const sample = left * (1 - frac) + input[i1] * frac;
-    const clamped = Math.max(-1, Math.min(1, sample));
-    out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    out[i] = toPcm16(sample);
   }
   return out.buffer;
 }

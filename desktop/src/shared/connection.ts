@@ -128,6 +128,7 @@ export function connectionDraft(s: ClientSettings) {
     shareControls: s.share_controls === true && !s.vision_only,
     nativeControls: s.windows_uia_actions === true,
     localFast: s.local_fast_commands !== false,
+    localMacros: s.local_macros === true,
     stream: s.stream_actions !== false,
     maxSteps: String(s.max_steps || 40),
     policy: s.policy,
@@ -278,6 +279,9 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings): Record
   // still includes keyboard instructions when using the native gateway.
   if (!d.visionOnly) {
     patch.local_fast_commands = d.localFast;
+    if (d.localFast && d.policy !== "guide" && typeof saved.local_macros === "boolean") {
+      patch.local_macros = d.localMacros;
+    }
     patch.grounding_anchor = d.anchor;
   }
   if (!/^\d+$/.test(d.maxSteps) || Number(d.maxSteps) < 1 || Number(d.maxSteps) > 200) {

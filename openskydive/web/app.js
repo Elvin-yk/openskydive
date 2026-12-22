@@ -29,6 +29,7 @@ const state = {
   viewingSessionId: null,
   viewingHistory: false,
   confirm: null,
+  voiceDraft: false,
   frame: { w: 1280, h: 800, seq: 0, ts: 0 },
   annotations: [],
   ripples: [],
@@ -337,11 +338,13 @@ function eventHTML(ev) {
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon fail">⊘</div></div><div class="ev-body"><div class="ev-card action-fail"><div class="ev-head"><span class="ev-safety-pill block">BLOCKED</span><span class="ev-title">${esc(d.describe)}</span></div><div class="ev-detail">${esc(d.reason)}</div>${tiers}</div></div></div>`;
     }
     case "confirm_request": {
+      if (d.category === "voice_text") return `<div class="ev-system">Review dictated text for ${esc(d.describe)}</div>`;
       const tiers = tiersHTML(d.tiers, "confirm");
       return `<div class="ev"><div class="ev-rail"><div class="ev-icon warn">!</div></div><div class="ev-body"><div class="ev-card action-warn"><div class="ev-head"><span class="ev-safety-pill confirm">APPROVAL REQUESTED</span></div><div class="ev-line" style="margin-top:5px;font-weight:650">${esc(d.describe)}</div><div class="ev-detail">${esc(d.reason || "")}</div>${tiers}</div></div></div>`;
     }
     case "confirm_result":
       if (d.superseded) return '<div class="ev-system">Approval request superseded by new guidance</div>';
+      if (d.category === "voice_text") return `<div class="ev-system">${d.approved ? "Text reviewed" : "Dictation cancelled"}</div>`;
       if (d.alternative === "point") return '<div class="ev-system">Switched to marking the target only.</div>';
       if (d.alternative === "clarify") return '<div class="ev-system">Waiting for a more specific control name.</div>';
       if (d.alternative === "reobserve") return "";
@@ -547,6 +550,7 @@ function renderQuickTasks() {
   $("quick-tasks").querySelectorAll(".chip").forEach((chip, i) => {
     chip.addEventListener("click", () => {
       const text = state.quickTasks[i];
+      state.voiceDraft = false;
       $("task-input").value = text;
       if (!state.status.active && state.connected) submitTask(text);
       else $("task-input").focus();
@@ -567,15 +571,20 @@ function submitTask(text, source = "text") {
   text = (text || "").trim();
   if (!text) return;
   if (!state.connected) { toast("Not connected to the OpenSkydive server.", "err"); return; }
-  if (source === "text") stopVoice();
+  if (source === "text") {
+    stopVoice();
+    if (state.voiceDraft) source = "voice";
+  }
   if (state.status.active) {
     if (send({ type: "message", text })) {
+      state.voiceDraft = false;
       $("task-input").value = "";
       toast("Guidance sent to the agent", "ok");
     }
     return;
   }
   if (send({ type: "task", text, source, revision: state.settings?.connection_revision })) {
+    state.voiceDraft = false;
     $("task-input").value = "";
     setNarration("Starting task…");
   }
@@ -629,8 +638,16 @@ async function fetchMemories() {
 
 // ─────────────────────────────────────────────────────── Confirm modal
 function showConfirm(d) {
+  const review = d.category === "voice_text";
+  $("confirm-badge").textContent = review ? "Speech input" : "Approval required";
+  $("confirm-title").textContent = review ? "Check dictated text" : "Review this action";
+  $("confirm-approve").textContent = review ? "Use this text" : "Approve & run";
+  $("confirm-voice-field").classList.toggle("hidden", !review);
+  $("confirm-voice-text").value = review ? d.voice_text || "" : "";
   $("confirm-action").textContent = d.describe || (d.action && d.action.type) || "Action";
-  $("confirm-reason").textContent = d.reason || "";
+  $("confirm-reason").textContent = review && d.operation === "replace"
+    ? "Check the wording. Replacing the entire document requires a separate confirmation."
+    : d.reason || "";
   $("confirm-tiers").innerHTML = tiersHTML(d.tiers, "confirm");
   $("confirm-approve").disabled = false;
   $("confirm-deny").disabled = false;
@@ -644,6 +661,7 @@ function showConfirm(d) {
 }
 
 function hideConfirm() {
+  $("confirm-voice-text").value = "";
   $("confirm-modal").classList.add("hidden");
 }
 
@@ -652,7 +670,15 @@ function resolveConfirm(approved, alternative) {
   if (!pending) { hideConfirm(); return; }
   const reqId = pending.request_id;
   if (alternative && (approved || !reqId || !pending.alternatives?.includes(alternative))) return;
-  if (!send({ type: "confirm", approved: !!approved, request_id: reqId, ...(alternative && { alternative }) })) return;
+  const review = approved && pending.category === "voice_text";
+  const value = $("confirm-voice-text").value;
+  if (review && (!value || value.trim() !== value || Array.from(value).length > 256 || /["\p{C}\p{Zl}\p{Zp}]|[^\S ]/u.test(value))) {
+    toast("Enter 1–256 printable characters without double quotes or surrounding spaces.", "warn");
+    $("confirm-voice-text").focus();
+    return;
+  }
+  if (!send({ type: "confirm", approved: !!approved, request_id: reqId, ...(alternative && { alternative }),
+      ...(review && { voice_text: value }) })) return;
   state.confirm = null;
   hideConfirm();
   if (alternative === "clarify") $("task-input").focus();
@@ -743,6 +769,8 @@ function updateConnection(event) {
   if (turn && audio.selectedOptions[0]?.disabled) audio.value = "off";
   const whisper = turn && ["whisper", "stream"].includes(audio.value);
   const transcriber = turn && ["whisper", "shared"].includes(audio.value);
+  $("set-local-macros").disabled = typeof state.settings?.local_macros !== "boolean" ||
+    $("set-vision-only").checked || !$("set-local-fast").checked || $("set-policy").value === "guide";
   $("set-stt-url").placeholder = audio.value === "stream" ? "http://127.0.0.1:17881" : "http://127.0.0.1:8178/v1";
   $("set-gateway-url").placeholder = continuous ? "127.0.0.1:17880" : "127.0.0.1:8780 or wss://team.example.com";
   const uia = !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
@@ -884,6 +912,7 @@ function renderSettingsForm(fill = true) {
   $("set-takeover").checked = s.takeover_guard !== false;
   $("set-vision-only").checked = s.vision_only === true;
   $("set-local-fast").checked = s.local_fast_commands !== false;
+  $("set-local-macros").checked = s.local_macros === true;
   $("set-local-fast").disabled = $("set-vision-only").checked;
   $("set-anchor").checked = s.grounding_anchor !== false;
   $("set-uia").checked = s.windows_uia_actions === true;
@@ -992,6 +1021,7 @@ async function saveSettings() {
   }
   if (!patch.vision_only) {
     patch.local_fast_commands = $("set-local-fast").checked;
+    if (!$("set-local-macros").disabled) patch.local_macros = $("set-local-macros").checked;
     patch.grounding_anchor = $("set-anchor").checked;
   }
   if (route !== "native") {
@@ -1200,7 +1230,10 @@ async function finishVoice() {
     const text = (data.text || "").trim();
     if (!text) throw new Error("No speech detected");
     if (state.settings.voice_auto_send) submitTask(text, "voice");
-    else $("task-input").value = text;
+    else {
+      state.voiceDraft = true;
+      $("task-input").value = text;
+    }
   } catch (err) {
     if (rec === state.voice) toast(err.message, "err");
   } finally {
@@ -1370,6 +1403,7 @@ function triggerStop(reason = "user") {
 // ─────────────────────────────────────────────────────── Event bindings
 function bindEvents() {
   $("run-btn").addEventListener("click", () => submitTask($("task-input").value));
+  $("task-input").addEventListener("input", e => { if (!e.target.value) state.voiceDraft = false; });
   $("task-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -1415,6 +1449,7 @@ function bindEvents() {
     updateConnection();
   });
   $("set-anchor").addEventListener("change", updateConnection);
+  $("set-local-fast").addEventListener("change", updateConnection);
   $("set-model").addEventListener("input", updateConnection);
   for (const field of ["set-l2-url", "set-l2-model", "set-tier-mode"]) {
     $(field).addEventListener("input", updateControlSharing);

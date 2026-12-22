@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { cancelNarration, isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, speakNarration, VoiceAudioPipeline } from "../shared/audio";
 import { localAsrError, resolveRecordedInput, voiceInput } from "../shared/connection";
 import { holoFailure, holoSummary, useHoloWorker } from "../shared/holo";
-import { DaemonClient, plannerSummary, type StreamingAudioHandle } from "../shared/client";
+import {
+  DaemonClient, plannerSummary, SpeechCapture, speechDisposition, validVoiceText, type SpeechOrigin, type StreamingAudioHandle,
+} from "../shared/client";
 import type {
   ClientSettings,
   ConfirmAlternative,
@@ -75,6 +77,8 @@ export function HudApp() {
   const [status, setStatus] = useState<DaemonStatus | null>(null);
   const [settings, setSettings] = useState<ClientSettings | null>(null);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [reviewText, setReviewText] = useState("");
+  const reviewing = confirmReq?.category === "voice_text";
   const [latestNotice, setLatestNotice] = useState<TimelineItem | null>(null);
   const [history, setHistory] = useState<TimelineItem[]>([]);
   const [showHistory, setShowHistory] = useState(false);
@@ -100,6 +104,12 @@ export function HudApp() {
   const inputController = useRef(new AbortController());
   const streamAsrRef = useRef<StreamingAudioHandle | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const draftValue = useRef(input);
+  const reviewRef = useRef<HTMLTextAreaElement | null>(null);
+  const voiceDraft = useRef(false);
+  const draftQuestion = useRef<SpeechOrigin | null>(null);
+  const [retrySpeech, setRetrySpeech] = useState("");
+  const speech = useRef(new SpeechCapture());
   const pendingTypedTask = useRef("");
   const rejectRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -109,10 +119,11 @@ export function HudApp() {
   const statusRef = useRef<DaemonStatus | null>(null);
   const expandedRef = useRef(false);
   const micOnRef = useRef(false);
-  const sttQueueRef = useRef<Array<{ wav: Blob; target: string | null }>>([]);
+  const sttQueueRef = useRef<Array<{ wav: Blob; origin: SpeechOrigin | null; sequence: number }>>([]);
   const sttBusyRef = useRef(false);
 
   settingsRef.current = settings;
+  draftValue.current = input;
   statusRef.current = status;
   expandedRef.current = expanded;
   micOnRef.current = micOn;
@@ -177,9 +188,11 @@ export function HudApp() {
     syncWindowLayout();
   }, [syncWindowLayout, latestNotice, showHistory, voiceHint, status?.state, status?.step]);
 
-  // Keep server-side Silero VAD endpointing synced with agent execution state
-  // (650ms idle for complete sentences vs 380ms active for fast barge-in/stop).
+  // Keep the active endpoint for an interruption even if cancellation
+  // reaches the HUD before the recognizer returns the final.
   useEffect(() => {
+    const origin = speech.current.origin;
+    if (origin && origin.state !== "idle" && !status?.active) return;
     streamAsrRef.current?.setAgentActive(Boolean(status?.active));
   }, [status?.active]);
 
@@ -196,6 +209,7 @@ export function HudApp() {
   const invalidateCapture = useCallback(() => {
     inputController.current.abort();
     inputController.current = new AbortController();
+    speech.current.clear(true);
     sttQueueRef.current.length = 0;
     const stream = streamAsrRef.current;
     streamAsrRef.current = null;
@@ -214,6 +228,16 @@ export function HudApp() {
     invalidateCapture();
     clientRef.current?.stop(reason);
   }, [invalidateCapture]);
+  const beginSpeech = useCallback((source: "local" | "vad" = "local") => {
+    const current = statusRef.current;
+    if (!current || settingsRef.current?.connection?.mode !== "step") return;
+    if (speech.current.begin(current, source) && current.session_id) {
+      if (!clientRef.current?.interruptForSpeech(current.session_id)) {
+        stopAll("speech_interrupt_failed");
+        setDispatchError("打断请求未送达，请立即检查桌面。");
+      }
+    }
+  }, [stopAll]);
   const withTargetFocus = useCallback(async (dispatch: () => void) => {
     if (handingOff.current) return;
     const signal = inputController.current.signal;
@@ -238,9 +262,9 @@ export function HudApp() {
     }
   }, []);
 
-  const approve = useCallback((id: string, hudClick = false) => {
+  const approve = useCallback((id: string, hudClick = false, reviewed?: string) => {
     void withTargetFocus(() => {
-      if (!clientRef.current?.resolveConfirmation(true, id, hudClick)) {
+      if (!clientRef.current?.resolveConfirmation(true, id, hudClick, undefined, reviewed)) {
         setDispatchError("确认未送达，请等连接恢复后重新核对动作。");
       }
     });
@@ -263,21 +287,37 @@ export function HudApp() {
       // Keep the voice callbacks and the socket effect stable while editing.
       const text = (rawText ?? inputRef.current?.value ?? "").trim();
       if (!text || !clientRef.current || !statusRef.current) return;
+      if (rawText === undefined && voiceDraft.current) source = "voice";
       cancelNarration();
-      const { active, session_id } = statusRef.current;
+      const { active, session_id, revision: questionRevision } = statusRef.current;
+      const stepVoice = source === "voice" && settingsRef.current?.connection?.mode === "step";
+      if (stepVoice && rawText === undefined && draftQuestion.current &&
+          speechDisposition(draftQuestion.current, statusRef.current) === "discard") {
+        setDispatchError("问题已改变。请清空旧回复，再说一条完整指令。");
+        return;
+      }
+      const sequence = speech.current.sequence;
+      if (stepVoice && active && statusRef.current.state !== "waiting_user") {
+        setDispatchError("旧任务尚未结束，请先停止任务，再提交新的语音指令。");
+        return;
+      }
       const revision = settingsRef.current?.connection_revision;
       const signal = inputController.current.signal;
       const client = clientRef.current;
       void withTargetFocus(() => {
         const current = statusRef.current;
         if (clientRef.current !== client || (!utterance && (active !== current?.active || session_id !== current?.session_id)) ||
+            (stepVoice && (sequence !== speech.current.sequence || (active &&
+              (current?.state !== "waiting_user" || questionRevision === undefined || questionRevision !== current.revision)))) ||
             revision !== settingsRef.current?.connection_revision || signal.aborted) {
           setExpanded(true);
           setDispatchError("任务已切换，请检查输入后重新发送。");
           return;
         }
         const guide = active && !utterance;
-        const sent = guide ? client.sendGuidance(text) : client.startTask(text, source, utterance);
+        const sent = guide ? client.sendGuidance(text, stepVoice && session_id ? session_id : undefined,
+          stepVoice ? questionRevision : undefined)
+          : client.startTask(text, source, utterance, stepVoice ? session_id : undefined);
         if (!sent) {
           setExpanded(true);
           setDispatchError("连接已断开，内容未发送。请在连接恢复后重试。");
@@ -285,17 +325,28 @@ export function HudApp() {
         }
         if (guide) showBriefToast("已发送补充指令", 1800);
         if (!guide) pendingTypedTask.current = rawText === undefined && source === "text" ? text : "";
-        if (rawText === undefined) setInput((value) => value.trim() === text ? "" : value);
+        if (rawText === undefined && inputRef.current?.value.trim() === text) {
+          voiceDraft.current = false;
+          draftQuestion.current = null;
+          speech.current.releaseReview();
+          setInput("");
+        }
       });
     },
     [showBriefToast, withTargetFocus],
   );
 
   const dispatchSpokenText = useCallback(
-    (rawText: string, utterance?: string) => {
+    (rawText: string, utterance?: string, origin?: SpeechOrigin | null) => {
       const text = rawText.trim();
       if (!text || !clientRef.current) return;
-      if ((utterance || statusRef.current?.active) && isVoiceStopCommand(text)) {
+      const hasDraft = voiceDraft.current || Boolean(draftValue.current.trim());
+      const disposition = origin ? speechDisposition(origin, statusRef.current, hasDraft) : "send";
+      if (disposition === "discard") {
+        showBriefToast("任务已切换，已忽略上一条转写。");
+        return;
+      }
+      if ((utterance || origin || statusRef.current?.active) && isVoiceStopCommand(text)) {
         stopAll("voice_stop");
         showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
         return;
@@ -304,8 +355,13 @@ export function HudApp() {
         showBriefToast("语音过短或重复，未提交任务。", 2000);
         return;
       }
+      if (disposition === "keep") {
+        setExpanded(true);
+        setDispatchError(`已保留草稿，后续语音“${text.slice(0, 48)}”未发送。请核对完整指令，或清空后重说。`);
+        return;
+      }
       const curSettings = settingsRef.current;
-      const autoSend = curSettings?.voice_auto_send !== false;
+      const autoSend = disposition === "send" && curSettings?.voice_auto_send !== false;
       if (autoSend) {
         if (statusRef.current?.active) {
           showBriefToast(`🎙 打断/插话：${text.slice(0, 30)}`, 2600);
@@ -314,8 +370,14 @@ export function HudApp() {
         }
         submitCommand(text, "voice", utterance);
       } else {
+        // Manual submission of an A transcript still requires voice safeguards.
+        voiceDraft.current = !utterance;
+        draftQuestion.current = origin?.state === "waiting_user" ? origin : null;
         setInput(text);
         setExpanded(true);
+        if (disposition === "draft") {
+          setDispatchError("转写已保留为草稿。请核对完整指令，按回车提交。");
+        }
         window.setTimeout(() => inputRef.current?.focus(), 60);
       }
     },
@@ -323,7 +385,7 @@ export function HudApp() {
   );
 
   const processRecordedWav = useCallback(
-    async (wav: Blob) => {
+    async (wav: Blob, origin: SpeechOrigin | null, sequence: number) => {
       if (!clientRef.current) return;
       const signal = inputController.current.signal;
       const curSettings = settingsRef.current;
@@ -338,10 +400,8 @@ export function HudApp() {
           model: curSettings?.effective_stt_model || curSettings?.stt_model || "whisper-1",
         });
         if (signal.aborted) return;
-        if (target !== (statusRef.current?.active ? statusRef.current.session_id : null)) {
-          showBriefToast("任务已切换，已忽略上一条转写。");
-          return;
-        }
+        if (sequence !== speech.current.sequence || (!origin &&
+            target !== (statusRef.current?.active ? statusRef.current.session_id : null))) return;
         if (!res.ok) {
           const errMsg = res.error || `语音识别失败 (HTTP ${res.status})`;
           setLatestNotice({
@@ -361,7 +421,7 @@ export function HudApp() {
           }
           return;
         }
-        dispatchSpokenText(text);
+        dispatchSpokenText(text, undefined, origin);
       } catch (err) {
         if (signal.aborted) return;
         const msg = err instanceof Error ? err.message : String(err);
@@ -385,6 +445,7 @@ export function HudApp() {
 
   const enqueueRecordedWav = useCallback(
     async (wav: Blob | null) => {
+      const origin = speech.current.finish();
       if (!wav) {
         if (!micOnRef.current) setVoiceHint("");
         return;
@@ -393,15 +454,14 @@ export function HudApp() {
       if (sttQueueRef.current.length >= 2) {
         sttQueueRef.current.shift();
       }
-      const target = statusRef.current?.active ? statusRef.current.session_id : null;
-      sttQueueRef.current.push({ wav, target });
+      sttQueueRef.current.push({ wav, origin, sequence: speech.current.sequence });
       if (sttBusyRef.current) return;
       sttBusyRef.current = true;
       try {
         while (sttQueueRef.current.length > 0) {
           const next = sttQueueRef.current.shift();
-          if (next && next.target === (statusRef.current?.active ? statusRef.current.session_id : null)) {
-            await processRecordedWav(next.wav);
+          if (next && next.sequence === speech.current.sequence) {
+            await processRecordedWav(next.wav, next.origin, next.sequence);
           }
         }
       } finally {
@@ -464,6 +524,7 @@ export function HudApp() {
         streamAsr.close();
         if (streamAsrRef.current !== streamAsr) return;
         streamAsrRef.current = null;
+        speech.current.clear();
         setVoiceHint("");
         clientRef.current?.setVoiceState("idle");
         return;
@@ -511,6 +572,7 @@ export function HudApp() {
         },
         onSpeechStart: () => {
           if (continuous && native && !capture.aborted) clientRef.current?.setVoiceState("speaking");
+          if (!continuous && input === "transcribe" && !capture.aborted) beginSpeech();
           cancelNarration();
           setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
         },
@@ -525,11 +587,8 @@ export function HudApp() {
         },
         onError: (msg) => {
           if (capture.aborted || audioRef.current !== pipeline) return;
-          if (continuous) clientRef.current?.setVoiceState("idle");
-          audioRef.current = null;
-          setMicOn(false);
-          setAudioLevel(0);
-          setVoiceHint("");
+          invalidateCapture();
+          clientRef.current?.setVoiceState("idle");
           setLatestNotice({
             id: `mic-err-${Date.now()}`,
             kind: "error",
@@ -584,18 +643,15 @@ export function HudApp() {
             if (!capture.aborted) handle?.sendPcm(chunk);
           },
           onSpeechStart: () => {
-            if (continuous && !capture.aborted) client.interruptForSpeech();
+            if (capture.aborted) return;
+            if (continuous) client.interruptForSpeech();
+            else beginSpeech();
           },
           onLevel: (lvl) => setAudioLevel(lvl),
           onError: (msg) => {
             if (capture.aborted || audioRef.current !== pipeline) return;
-            if (continuous) client.setVoiceState("idle");
-            handle?.close();
-            streamAsrRef.current = null;
-            audioRef.current = null;
-            setMicOn(false);
-            setAudioLevel(0);
-            setVoiceHint("");
+            invalidateCapture();
+            client.setVoiceState("idle");
             setLatestNotice({
               id: `mic-err-${Date.now()}`,
               kind: "error",
@@ -633,11 +689,16 @@ export function HudApp() {
           client.setVoiceState(speaking ? "speaking" : "listening", utterance);
         }
         if (speaking) {
+          if (!continuous) beginSpeech("vad");
           cancelNarration();
           setToastText("");
           setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
-        } else if (micOnRef.current) {
-          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
+        } else {
+          if (!continuous) {
+            speech.current.end();
+            handle?.setAgentActive(Boolean(statusRef.current?.active));
+          }
+          if (micOnRef.current) setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
         }
       },
       onPartial: (text) => {
@@ -661,8 +722,10 @@ export function HudApp() {
         }
         const completed = utterance;
         utterance = undefined;
+        const origin = speech.current.finish();
         if (!clean || (continuous && !completed)) return;
-        dispatchSpokenText(clean, completed);
+        if (settingsRef.current?.connection?.mode === "step" && !origin) return;
+        dispatchSpokenText(clean, completed, origin);
       },
       onUnavailable: (reason, backend) => {
         if (streamAsrRef.current === handle) {
@@ -677,19 +740,27 @@ export function HudApp() {
         }
         void startClientVad(backend);
       },
-      onClose: () => {
+      onClose: (code) => {
         if (streamAsrRef.current === handle) {
           streamAsrRef.current = null;
-          if (audioRef.current) {
+          if (audioRef.current || code === "ambiguous_form" || code === "ambiguous_entry") {
             invalidateCapture();
             client.setVoiceState("idle");
-            showBriefToast("流式语音连接已断开", 2400);
+            if (code === "ambiguous_entry") {
+              setDispatchError("没听清记事本正文，未执行。请重新开启语音，说一条完整指令。");
+              setExpanded(true);
+            } else if (code === "ambiguous_form") {
+              setDispatchError("表单指令前后不一致，未执行。请重新开启语音，完整说出目标和限制。");
+              setExpanded(true);
+            } else {
+              showBriefToast("流式语音连接已断开", 2400);
+            }
           }
         }
       },
     }, settingsRef.current?.connection_revision);
     streamAsrRef.current = handle;
-  }, [dispatchSpokenText, finishUtterance, invalidateCapture, showBriefToast, stopAll]);
+  }, [beginSpeech, dispatchSpokenText, finishUtterance, invalidateCapture, showBriefToast, stopAll]);
 
   // Connect daemon + wire Electron shell events.
   useEffect(() => {
@@ -711,7 +782,9 @@ export function HudApp() {
           setConnected(ok);
           if (!ok) {
             pendingTypedTask.current = "";
+            setRetrySpeech("");
             invalidateCapture();
+            statusRef.current = null;
             if (handingOff.current) {
               setExpanded(true);
               setDispatchError("连接已断开，请在恢复后重新核对任务。");
@@ -726,6 +799,7 @@ export function HudApp() {
         },
         onSnapshot: (st, cfgSettings) => {
           settingsRef.current = cfgSettings;
+          statusRef.current = st;
           setStatus(st);
           setSettings(cfgSettings);
         },
@@ -759,6 +833,12 @@ export function HudApp() {
           );
         },
         onStatusPatch: (patch) => {
+          if (statusRef.current) statusRef.current = { ...statusRef.current, ...patch };
+          if (patch.state === "running" && patch.task) {
+            setRetrySpeech("");
+            setLatestNotice(null);
+            setDispatchError("");
+          }
           if (patch.state === "idle" || (patch.task && patch.task !== pendingTypedTask.current)) {
             pendingTypedTask.current = "";
           }
@@ -766,7 +846,11 @@ export function HudApp() {
         },
         onConfirmRequest: (req) => {
           setConfirmReq(req);
+          setReviewText(req?.category === "voice_text" ? req.voice_text ?? "" : "");
           if (req) {
+            setLatestNotice(null);
+            setDispatchError("");
+            setToastText("");
             setShowHistory(false);
             setExpanded(true);
           }
@@ -790,6 +874,18 @@ export function HudApp() {
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
+            if (["dictation_incomplete", "dictation_destination", "dictation_ambiguous"].includes(item.code ?? "")) {
+              // The next final may contain just the missing value.
+              const current = statusRef.current;
+              if (item.code === "dictation_incomplete" && micOnRef.current && current?.session_id &&
+                  settingsRef.current?.connection?.mode === "step") {
+                speech.current.requireReview(current.session_id);
+              }
+              setRetrySpeech(statusRef.current?.task ?? "");
+              setShowHistory(false);
+              setExpanded(true);
+              return;
+            }
             if (item.code === "protected_document" || item.code === "protected_screen") {
               const retry = pendingTypedTask.current;
               if (retry) setInput((value) => value || retry);
@@ -821,13 +917,13 @@ export function HudApp() {
     const offFocus = window.skydiveShell?.onFocusInput(() => {
       setExpanded(true);
       // Let the existing keyboard shortcut reach an approval without a mouse takeover.
-      window.setTimeout(() => (rejectRef.current ?? inputRef.current)?.focus(), 60);
+      window.setTimeout(() => (reviewRef.current ?? rejectRef.current ?? inputRef.current)?.focus(), 60);
     });
     const offToggleInput = window.skydiveShell?.onToggleInput(() => {
       setExpanded((prev) => {
         const next = !prev;
         if (next) {
-          window.setTimeout(() => inputRef.current?.focus(), 60);
+          window.setTimeout(() => (reviewRef.current ?? inputRef.current)?.focus(), 60);
         } else {
           setShowHistory(false);
           window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
@@ -887,7 +983,7 @@ export function HudApp() {
           setShowHistory(false);
           window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
         }
-      } else if (confirmReq && !ev.repeat && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && document.activeElement !== inputRef.current) {
+      } else if (confirmReq && confirmReq.category !== "voice_text" && !ev.repeat && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && document.activeElement !== inputRef.current) {
         if (ev.key.toLowerCase() === "y") {
           approve(confirmReq.request_id);
         } else if (ev.key.toLowerCase() === "n") {
@@ -950,7 +1046,7 @@ export function HudApp() {
     setExpanded((prev) => {
       const next = !prev;
       if (next) {
-        window.setTimeout(() => inputRef.current?.focus(), 60);
+        window.setTimeout(() => (reviewRef.current ?? inputRef.current)?.focus(), 60);
       } else {
         setShowHistory(false);
         window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
@@ -1016,19 +1112,21 @@ export function HudApp() {
   const recent = history.slice(-8);
   const stateLabel = !connected
     ? "正在连接..."
-    : micOn
-      ? "聆听中"
-      : transcribing
-        ? "识别中"
-        : engineState === "paused"
-          ? "已暂停（你已接管鼠标）"
-          : engineState === "waiting_user"
-            ? "等待补充指令"
-            : status?.active
-              ? `执行中 · 第 ${status.step || 1} 步`
-              : isGatewayMode
-                ? gatewayHostLabel
-                : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : "就绪");
+    : reviewing
+      ? "等待校对"
+      : micOn
+        ? "聆听中"
+        : transcribing
+          ? "识别中"
+          : engineState === "paused"
+            ? "已暂停（你已接管鼠标）"
+            : engineState === "waiting_user"
+              ? "等待补充指令"
+              : status?.active
+                ? `执行中 · 第 ${status.step || 1} 步`
+                : isGatewayMode
+                  ? gatewayHostLabel
+                  : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : "就绪");
   const statusText = [
     status?.active && stateLabel,
     shareHud && "共享可见",
@@ -1142,7 +1240,7 @@ export function HudApp() {
             )}
           </div>
 
-          {needsApiSetup && (
+          {needsApiSetup && !reviewing && (
             <div className="setup-banner">
               <span>尚未配置 LLM API Key</span>
               <button
@@ -1156,11 +1254,33 @@ export function HudApp() {
           )}
 
           {confirmReq && (
-            <div className="confirm-box">
-              <div className="confirm-head">{["unverified_target", "visual_disagreement"].includes(confirmReq.category)
-                ? "请核对点击位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
-              <div className="confirm-desc">{confirmReq.describe}</div>
-              <div className="confirm-reason">{confirmReq.category === "unverified_target"
+            <div className={reviewing ? "confirm-box review" : "confirm-box"}>
+              <div className="confirm-head">{reviewing ? "核对听写正文" : ["unverified_target", "visual_disagreement"].includes(confirmReq.category)
+                ? "请核对点击位置" : confirmReq.category === "notepad_edit" ? "确认记事本局部编辑"
+                  : confirmReq.category === "voice_enter" ? "确认回车位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
+              <div className="confirm-desc">{reviewing && confirmReq.operation !== "field"
+                ? confirmReq.operation === "replace" ? "替换当前记事本的全部内容"
+                  : confirmReq.operation === "append" ? "追加到当前记事本文档末尾" : "在当前记事本中输入"
+                : confirmReq.describe}</div>
+              {reviewing && (
+                <>
+                  <textarea ref={reviewRef} autoFocus className="review-value" rows={2} aria-label="听写正文" autoComplete="off" spellCheck={false}
+                    value={reviewText} onChange={event => setReviewText(event.currentTarget.value)} />
+                  <div className="review-tools" role="group" aria-label="修改英文格式">
+                    <button type="button" onClick={() => setReviewText(reviewText.replace(/^[a-z]/, c => c.toUpperCase()))}>句首大写</button>
+                    <button type="button" onClick={() => setReviewText(reviewText.replace(/(?:^| )[a-z]/g, c => c.toUpperCase()))}>词首大写</button>
+                    <button type="button" onClick={() => setReviewText(reviewText.replace(/[A-Z]/g, c => c.toLowerCase()))}>小写</button>
+                    <button type="button" disabled={!/[.。]$/.test(reviewText)}
+                      onClick={() => setReviewText(reviewText.slice(0, -1))}>去句点</button>
+                    <button type="button" onClick={() => setReviewText(confirmReq.voice_text ?? "")}>还原</button>
+                  </div>
+                </>
+              )}
+              <div className="confirm-reason">{reviewing
+                ? !validVoiceText(reviewText) ? "请输入 1 至 256 个可见字符，不含英文双引号和首尾空格。"
+                  : confirmReq.operation === "replace" ? "请检查拼写、大小写和标点。全选替换前会再次确认。"
+                    : "请检查拼写、大小写和标点。确认后将按此正文继续。"
+                : confirmReq.category === "unverified_target"
                 ? "无法核对你指定的控件。仅在确认位置正确时允许执行。"
                 : confirmReq.category === "visual_disagreement"
                   ? "Holo 建议的位置偏离过大，已舍弃。仅在确认原位置正确时允许点击。"
@@ -1174,7 +1294,7 @@ export function HudApp() {
                     </button>
                   )}
                 </div>}
-              {settings?.takeover_guard && (
+              {settings?.takeover_guard && !reviewing && (
                 <div className="confirm-reason">
                   点击允许后请暂时不要移动鼠标。也可按 Ctrl+Shift+Space，确认“拒绝”按钮获得焦点后，按 Y 允许或 N 拒绝。
                 </div>
@@ -1186,14 +1306,16 @@ export function HudApp() {
                   className="cbtn deny"
                   onClick={() => clientRef.current?.resolveConfirmation(false, confirmReq.request_id)}
                 >
-                  拒绝 (N)
+                  {reviewing ? "取消" : "拒绝 (N)"}
                 </button>
                 <button
                   type="button"
                   className="cbtn allow"
-                  onClick={(event) => approve(confirmReq.request_id, event.isTrusted && event.detail > 0)}
+                  disabled={reviewing && !validVoiceText(reviewText)}
+                  onClick={(event) => approve(confirmReq.request_id, event.isTrusted && event.detail > 0,
+                    reviewing ? reviewText : undefined)}
                 >
-                  允许执行 (Y)
+                  {reviewing ? "确认正文" : "允许执行 (Y)"}
                 </button>
               </div>
             </div>
@@ -1212,9 +1334,19 @@ export function HudApp() {
           )}
 
           {dispatchError && <div className="notice-line error" role="alert">{dispatchError}</div>}
-          {!showHistory && latestNotice && !dispatchError && (
+          {!showHistory && !reviewing && latestNotice && !dispatchError && (
             <div className={`notice-line ${latestNotice.ok === false ? "error" : latestNotice.kind}`}>
               <span className="notice-text">{latestNotice.text}</span>
+              {retrySpeech && !input && !status?.active && latestNotice.kind === "error" && (
+                <button type="button" className="retry-speech" onClick={() => {
+                  if (inputRef.current?.value || statusRef.current?.active) return;
+                  voiceDraft.current = true;
+                  draftQuestion.current = null;
+                  setInput(retrySpeech);
+                  setRetrySpeech("");
+                  inputRef.current?.focus();
+                }}>修改原话 · {retrySpeech}</button>
+              )}
             </div>
           )}
 
@@ -1239,22 +1371,31 @@ export function HudApp() {
             className="input-pill"
             onSubmit={(e) => {
               e.preventDefault();
-              submitCommand();
+              if (!reviewing) submitCommand();
             }}
           >
             <input
               ref={inputRef}
               className="pill-input"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                if (!e.target.value && voiceDraft.current) {
+                  voiceDraft.current = false;
+                  draftQuestion.current = null;
+                  speech.current.releaseReview();
+                  setDispatchError("");
+                }
+                setInput(e.target.value);
+              }}
               placeholder={
-                engineState === "waiting_user"
+                reviewing ? "请在上方核对正文或取消"
+                : engineState === "waiting_user"
                   ? "补充目标名称或位置，回车继续..."
                   : status?.active
                     ? "输入文字回车中途插话或改指令..."
                     : "说一句或输入任务，回车执行..."
               }
-              disabled={!connected}
+              disabled={!connected || reviewing}
             />
             <button
               type="button"
@@ -1268,7 +1409,7 @@ export function HudApp() {
             <button
               type="submit"
               className="send-circle-btn"
-              disabled={!connected || !status || !input.trim()}
+              disabled={reviewing || !connected || !status || !input.trim()}
               title="发送执行"
             >
               <SendIcon size={14} />

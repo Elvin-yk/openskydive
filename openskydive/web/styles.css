@@ -403,6 +403,8 @@ kbd { font-family: var(--mono); font-size: 9.5px; background: rgba(148, 163, 184
 
 /* Confirm modal */
 .confirm-card { width: min(520px, 100%); border-color: rgba(251, 191, 36, 0.32); }
+#confirm-voice-field { margin: 12px 0; }
+#confirm-voice-text { font-size: 15px; line-height: 1.4; }
 #confirm-alternatives { justify-content: flex-start; flex-wrap: wrap; }
 #share-controls-note { font-size: 12px; line-height: 1.5; margin: 0 0 4px 24px; overflow-wrap: anywhere; }
 .warn-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #fcd34d; background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.32); border-radius: 99px; padding: 4px 10px; }

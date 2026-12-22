@@ -372,6 +372,7 @@
             <label class="toggle"><input id="set-takeover" type="checkbox"><span>Mouse-takeover pause (real desktop)</span></label>
             <label class="toggle"><input id="set-vision-only" type="checkbox"><span>Vision only · use pixels without app launchers, shortcuts or control labels</span></label>
             <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 local commands for text and final transcripts</span></label>
+            <label class="toggle"><input id="set-local-macros" type="checkbox"><span>Local editor macros for opening and typing. Assisted Windows A also supports individually approved edits with local readback in short Notepad documents.</span></label>
             <label class="toggle"><input id="set-anchor" type="checkbox"><span>Use local controls to refine and verify targets</span></label>
             <label class="toggle" data-route="controlHints"><input id="set-share-controls" type="checkbox" aria-describedby="share-controls-note"><span>Share control hints with the action model</span></label>
             <p id="share-controls-note" data-route="controlHints" aria-live="polite"></p>
@@ -402,11 +403,15 @@
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal confirm-card">
       <div class="modal-head">
-        <span class="warn-badge">Approval required</span>
+        <span id="confirm-badge" class="warn-badge">Approval required</span>
         <button id="confirm-close" class="icon-btn" aria-label="Deny and close">✕</button>
       </div>
       <h3 id="confirm-title">Review this action</h3>
       <div id="confirm-action" class="confirm-action"></div>
+      <label class="field hidden" id="confirm-voice-field">
+        <span>Dictated text</span>
+        <textarea id="confirm-voice-text" rows="3" autocomplete="off" spellcheck="false"></textarea>
+      </label>
       <p id="confirm-reason" class="confirm-reason"></p>
       <div id="confirm-tiers" class="tier-list"></div>
       <div class="modal-actions hidden" id="confirm-alternatives">
