@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -169,6 +170,121 @@ def test_l1_does_not_forward_screenshots_to_l3(failure):
         assert tp.last_decision["fallback"] is False
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize("mode", ["auto", "L2", "L1"])
+@pytest.mark.parametrize("late", ["response", "error", "empty", "blank"])
+def test_cancellation_cannot_start_another_request_even_if_cleanup_returns(mode, late):
+    async def scenario():
+        started = asyncio.Event()
+        finished = []
+
+        class Delayed(FakeProvider):
+            async def stream_raw(self, plan_ctx):
+                try:
+                    started.set()
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    if late == "response":
+                        yield "stale"
+                    if late == "error":
+                        raise ProviderError("connection closed")
+                    if late == "blank":
+                        yield "  "
+                        await asyncio.Event().wait()
+                finally:
+                    finished.append(True)
+
+        external = FakeProvider("external")
+        provider = TieredProvider(l2=Delayed(), l3=external, policy=TierPolicy(mode=mode))
+        pending = asyncio.create_task(collect(provider, ctx()))
+        await asyncio.wait_for(started.wait(), 2)
+        pending.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(pending, 2)
+        finally:
+            assert external.calls == 0 and finished == [True] and provider.failures == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["auto", "L2", "L1"])
+def test_local_deadline_discards_late_results_and_restores_adapter_fields(mode):
+    async def scenario():
+        closed = []
+
+        class Late(FakeProvider):
+            async def stream_raw(self, plan_ctx):
+                plan_ctx.response_frame_size = (125, 125)
+                plan_ctx.coordinate_source = "partial"
+                plan_ctx.response_is_norm1000 = True
+                plan_ctx.request_frame_size = (100, 200)
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    yield "late click"
+                finally:
+                    closed.append(True)
+
+        class External(FakeProvider):
+            async def stream_raw(self, plan_ctx):
+                assert closed == [True]
+                assert plan_ctx.coordinate_source == "" and not plan_ctx.response_is_norm1000
+                assert plan_ctx.request_frame_size is None and plan_ctx.response_frame_size is None
+                async for chunk in super().stream_raw(plan_ctx):
+                    yield chunk
+
+        external = External("external", ["fresh"])
+        policy = TierPolicy(mode=mode, latency_budget_ms=50)
+        provider = TieredProvider(l2=Late(), l3=external, policy=policy)
+        if mode == "L1":
+            with pytest.raises(ProviderError, match="L1"):
+                await asyncio.wait_for(collect(provider, ctx()), 2)
+            assert external.calls == 0
+        else:
+            assert await asyncio.wait_for(collect(provider, ctx()), 2) == "fresh"
+            assert external.calls == 1 and provider.last_decision["fallback"]
+        assert closed == [True] and provider.failures == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("interrupt", ["stop", "correct"])
+def test_controller_does_not_forward_a_cancelled_direct_frame(stream, interrupt):
+    from tests.controller_fixture import CLICK, DONE, Script, desktop
+
+    async def scenario():
+        started = asyncio.Event()
+
+        class Local(FakeProvider):
+            async def stream_raw(self, plan_ctx):
+                if plan_ctx.corrections:
+                    yield json.dumps(DONE)
+                    return
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    raise ProviderError("local stream disconnected")
+
+        external = Script([CLICK])
+        provider = TieredProvider(l2=Local(), l3=external, policy=TierPolicy(mode="L2"))
+        async with desktop("direct", provider, policy="permissive", stream_actions=stream) as (engine, rt):
+            engine.start_task("Adjust the toolbar")
+            await asyncio.wait_for(started.wait(), 3)
+            if interrupt == "stop":
+                await asyncio.wait_for(engine.stop(), 3)
+                assert engine.session.status == "stopped"
+            else:
+                assert await engine.send_message("Only describe the toolbar")
+                await asyncio.wait_for(engine._runner, 3)
+                assert engine.session.revision == 1 and engine.session.status == "done"
+            assert not external.requests and not provider.failures and engine._stream_task is None
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
 
 
 def test_auto_skips_empty_chunks_and_falls_back_only_before_content():

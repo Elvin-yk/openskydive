@@ -1545,6 +1545,13 @@ and the matching dataset together.
 - Extract to separate temporary directories. Verify installed code, permissions and retained data with a shared synthetic profile. Exercise each virtual CLI and daemon. Remove the candidate, restart the original, then remove it too. Never use a personal profile, a live desktop or an installed system Python for the probes. The additional download and startup cost is limited to the Windows job.
 - This adds a CI check only. Keep versioning and publication independent, with no new release or permission. Remove the additional step to roll back. Report UI prompts, signing and shell behavior separately.
 
+## D125 — 2026-12-23 — Keep cancellation distinct from a tier timeout
+
+**Accepted.** A loopback substitute for the local Direct model returned empty output or raised a transport error while handling cancellation. Both cases started the next provider after the caller had cancelled. A late local response could also win the first-token timeout. All twelve cancellation and deadline cases failed on Python 3.12 before the fix.
+
+- Keep the routing choices and configured first-content deadline. Wait on a separate read. A cancelled caller owns the decision even when the read converts cancellation into ordinary data. Drain the read and close the previous response before a new request. Never forward cancelled work. A true local timeout can still use the configured fallback in Auto or L2 before any output. L1 must stop. Restore the original coordinate metadata before switching providers.
+- Continuing the local response or racing both providers would create ambiguity about the active frame, budget and data recipient. Waiting for cleanup can extend handoff latency. No new destinations or wire fields. To bypass tier fallback use one selected endpoint. Revert the scheduling change only with equivalent cancellation checks.
+
 ## Decision template
 
 ```text

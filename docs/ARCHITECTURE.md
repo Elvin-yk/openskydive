@@ -340,6 +340,14 @@ After an unexpected child exit, [D066](DECISIONS.md#d066--2026-12-17--recover-on
 
 ## 4. Planning and handoff
 
+The existing [Direct tier router](../openskydive/tiers.py) selects the
+action provider. [D125](DECISIONS.md#d125--2026-12-23--keep-cancellation-distinct-from-a-tier-timeout)
+separates caller cancellation from an expired first-content budget.
+Cancellation prevents fallback, even when the first service returns an
+error during cleanup. Only an eligible pre-content failure can switch
+services. The old stream closes and the client restores its frame
+metadata before contacting the next service.
+
 These are **proposed internal contracts**. Published v1/v2 messages remain unchanged. A `Goal` defines verifiable success and allowed actions. The client can build simple goals such as “Open Notes” locally and request decomposition for ambiguous or cross-application work. The coordinator owns control and allows at most one pending input.
 
 ```text

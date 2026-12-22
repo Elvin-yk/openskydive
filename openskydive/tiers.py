@@ -196,6 +196,34 @@ class TierPolicy:
         return decision
 
 
+async def _first_content(stream: AsyncIterator[str], budget_ms: int) -> str:
+    """Only the caller decides when a first token is late or a turn is cancelled."""
+    deadline = time.monotonic() + budget_ms / 1000
+    retired = False
+
+    async def read() -> str:
+        async for chunk in stream:
+            if retired or time.monotonic() >= deadline:
+                raise asyncio.TimeoutError
+            if chunk.strip():
+                return chunk
+        raise StopAsyncIteration
+
+    # wait_for can return a late value or raise a transport error when the
+    # generator converts CancelledError during cleanup. Keep the waiter separate.
+    pending = asyncio.create_task(read())
+    try:
+        done, _ = await asyncio.wait({pending}, timeout=budget_ms / 1000)
+        if not done or time.monotonic() >= deadline:
+            raise asyncio.TimeoutError
+        return pending.result()
+    finally:
+        retired = True
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+
 @dataclass
 class TieredProvider(Provider):
     """Route stream_raw between L2 local and L3 external providers with fallback."""
@@ -245,16 +273,10 @@ class TieredProvider(Provider):
                     "L1 requires a local action model.",
                     hint="Set the L2 URL or select a tier mode that allows an external provider.",
                 )
+            original = (ctx.response_frame_size, ctx.request_frame_size, ctx.coordinate_source, ctx.response_is_norm1000)
             async with open_provider_stream(self.l2, ctx) as gen:
-                async def first_content() -> str:
-                    # The same deadline covers all empty deltas and whitespace.
-                    async for chunk in gen:
-                        if chunk.strip():
-                            return chunk
-                    raise StopAsyncIteration
-
                 try:
-                    first_chunk = await asyncio.wait_for(first_content(), timeout=max(0.001, budget_ms / 1000.0))
+                    first_chunk = await _first_content(gen, budget_ms)
                 except NormalizedEnvelopeError:
                     self._copy_usage(self.l2)
                     raise
@@ -292,6 +314,9 @@ class TieredProvider(Provider):
                         self._copy_usage(self.l2)
                         decision["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
                     return
+            # The failed adapter may have prepared a different image size or
+            # coordinate system. Restore these after closing its generator.
+            ctx.response_frame_size, ctx.request_frame_size, ctx.coordinate_source, ctx.response_is_norm1000 = original
         else:
             decision = dict(decision)
             decision.update(requested_tier=tier, used_tier="L3", fallback=False)
