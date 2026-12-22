@@ -250,6 +250,60 @@ class _EnergyVad:
         self.speaking = False
 
 
+@pytest.mark.parametrize("outcome", ["first", "unchanged", "stop", "changed", "noise"])
+def test_form_redecode_preserves_samples_and_cannot_repair_a_different_target(outcome):
+    import numpy as np
+
+    session = SenseVoiceVadSession(None, _EnergyVad())
+    speech = b"\x00\x10" * (512 * 21)
+    quiet = bytes(1024)
+    gap = ((b"\0\0\x01\0" * 256) if outcome == "noise" else quiet) * 20
+    session._transcribe_partial = lambda _: "Uncheck daily notices"
+    rejected = "Uncheck daily noticesices. Do not submit."
+    accepted = "Uncheck daily notices. Do not submit."
+    second = {"first": accepted, "changed": "Uncheck orders. Do not submit.", "stop": "Stop."}.get(outcome, rejected)
+    decode = session._transcribe_samples = Mock(side_effect=[rejected, second])
+    events = session.feed_pcm16(speech + gap + speech + quiet * 16) + session.flush()
+    finals = [e["text"] for e in events if e["type"] == "final"]
+    assert decode.call_count == (1 if outcome == "noise" else 2)
+    original = decode.call_args_list[0].args[0]
+    for call in decode.call_args_list[1:]:
+        audio = call.args[0]
+        assert len(audio) < len(original)
+        assert np.array_equal(audio[audio != 0], original[original != 0])
+    if outcome in {"first", "stop"}:
+        assert finals == ["Stop." if outcome == "stop" else accepted]
+    else:
+        assert not finals and events[-1]["code"] == "ambiguous_form"
+
+
+@pytest.mark.parametrize("result", ["complete", "different", "passive", "stop"])
+def test_only_one_field_can_survive_two_pauses_in_a_form(result):
+    session = SenseVoiceVadSession(None, _EnergyVad())
+    speech = b"\x00\x10" * (512 * 21)
+    quiet = bytes(1024) * 17
+    prefix = "Unchecked daily mail." if result == "passive" else "Do not submit the form."
+    session._transcribe_partial = lambda _: prefix
+    events = session.feed_pcm16(speech + quiet)
+    if result != "passive":
+        session._transcribe_partial = lambda _: "Do not submit the form in the city field type."
+        events += session.feed_pcm16(speech + quiet)
+    assert not any(e["type"] == "final" for e in events)
+    value = {
+        "complete": "Do not submit the form. In the city field, type New York.",
+        "different": "Do not submit the form. In the country field, type New York.",
+        "passive": "Unchecked daily mail. Do not submit the form.", "stop": "Stop.",
+    }[result]
+    session._transcribe_partial = session._transcribe_samples = lambda _: value
+    events += session.feed_pcm16(speech + quiet) + session.flush()
+    assert [e["speaking"] for e in events if e["type"] == "vad"] == [True, False]
+    finals = [e["text"] for e in events if e["type"] == "final"]
+    if result in {"complete", "stop"}:
+        assert finals == [value]
+    else:
+        assert not finals and events[-1]["code"] == "ambiguous_form"
+
+
 def _session(model):
     if model == "sensevoice":
         session = SenseVoiceVadSession(None, _EnergyVad())

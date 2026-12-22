@@ -1354,6 +1354,33 @@ target drift, literal preservation, preparation and both transports.
 There is no new setting, endpoint or protocol. Reverting the expanded
 grammar restores D100, with keyboard input available throughout.
 
+## D104 — 2026-12-22 — Preserve an unfinished form command across a second pause
+
+**Accepted for the existing idle SenseVoice hold.** In the paired browser
+run at `591c243`, one multiword field split into two finals. Two checkbox
+commands lost the imperative and two more produced a repeated word ending
+after a long internal silence. Automatically removing duplicates or turning
+a description into an instruction could select a different target.
+
+Keep a no-submit field prefix ending at the input verb inside the existing
+one-second hold. Bind the final field label and require value review. A
+passive checked-state prefix is not an imperative and cannot authorize
+a click. Never join transcripts. For a disagreement confined to one
+duplicated suffix of a held checkbox label, one additional local decode
+may shorten a long run of digital zeros inside the waveform. A field
+continuation uses this treatment on the first decode. Preserve every
+nonzero sample. Only a complete new decode with the exact held
+imperative, target and no-submit clause can be accepted. Otherwise
+report an ambiguity. Never retry an input, change a dictated value
+or decode an unrelated correction this way.
+
+This adds bounded CPU work for a narrow rejection class and cannot fix
+noisy microphone audio. The active-agent interruption path, other
+recognizers, manual endpoints and non-default silence settings stay
+unchanged. Verify on synthetic PCM and an independently read form.
+Disable the semantic endpoint option for rollback, or revert the hold
+extension. No extra network recipient or stored audio.
+
 ## Decision template
 
 ```text
