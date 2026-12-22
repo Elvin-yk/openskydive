@@ -21,6 +21,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from ..actions import Action
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
+from ..safety import shortcut_keys
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay_engine import OverlayEngine, OverlayError
 
@@ -891,6 +892,9 @@ class VirtualRuntime(Runtime):
         async with self._lock:
             return self.desktop.render()
 
+    def held_inputs(self) -> tuple[tuple[str, ...], bool]:
+        return tuple(self._held_keys), bool(self._held_mouse)
+
     async def release_inputs(self) -> None:
         async with self._lock:
             self._held_keys.clear()
@@ -952,8 +956,9 @@ class VirtualRuntime(Runtime):
                     self._held_mouse.clear()
                     return ActionResult(True, "Released held inputs.")
                 if t == "mouse_up":
-                    if action.button and action.button in self._held_mouse:
-                        self._held_mouse.remove(action.button)
+                    button = action.button or "left"
+                    if button in self._held_mouse:
+                        self._held_mouse.remove(button)
                     return ActionResult(True, "Mouse up.")
                 if action.x is not None and action.y is not None:
                     self._cursor = (int(action.x), int(action.y))
@@ -969,12 +974,12 @@ class VirtualRuntime(Runtime):
                     return ActionResult(True, f"Pressed {action.keys} for {action.hold_ms} ms.")
                 return d.press_key(action.keys or "")
             if t == "key_down":
-                self._held_keys.append(action.keys or "")
+                self._held_keys.extend(sorted(shortcut_keys(action.keys).difference(self._held_keys)))
                 return ActionResult(True, f"Holding {action.keys}.")
             if t == "key_up":
                 if action.keys:
-                    if action.keys in self._held_keys:
-                        self._held_keys.remove(action.keys)
+                    released = shortcut_keys(action.keys)
+                    self._held_keys[:] = [k for k in self._held_keys if k not in released]
                 else:
                     self._held_keys.clear()
                 return ActionResult(True, f"Released {action.keys or 'all held keys'}.")

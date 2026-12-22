@@ -146,6 +146,10 @@ class Runtime(ABC):
     async def release_inputs(self) -> None:
         """Release only owned holds. Leave annotations and physical user input alone."""
 
+    def held_inputs(self) -> tuple[tuple[str, ...], bool]:
+        """Local key names and button state owned by this runtime. Never query user input."""
+        return (), False
+
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
         """Is the destination hidden by the client's own controls?"""
         return False

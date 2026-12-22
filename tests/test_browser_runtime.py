@@ -198,6 +198,7 @@ def test_browser_release_failure_keeps_only_the_failed_hold_for_cleanup(fail):
         rt, page, calls = input_page()
         assert (await rt.execute(Action("key_down", keys="ctrl+a"))).ok
         assert (await rt.execute(Action("mouse_down", button="left"))).ok
+        assert rt.held_inputs() == (("Control", "a"), True)
         sent = []
 
         async def release(button):

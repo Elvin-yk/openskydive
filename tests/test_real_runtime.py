@@ -314,6 +314,7 @@ def test_windows_hold_survives_reobservation_but_not_model_completion(monkeypatc
         async with desktop(transport, plan, policy="permissive") as (engine, rt):
             rt.execute = runtime.execute
             rt.release_inputs = runtime.release_inputs
+            rt.held_inputs = runtime.held_inputs
             rt.supports_dispatch_guard = True
 
             async def listen(event):
@@ -336,6 +337,7 @@ def test_chord_cannot_release_a_modifier_held_by_an_earlier_action(monkeypatch, 
     calls = capture_inputs(monkeypatch)
     rt = make_runtime()
     rt._win_key_down("ctrl")
+    assert rt.held_inputs() == (("ctrl",), False)
     action = Action("key", keys="ctrl+a", hold_ms=1 if timed else None)
     assert rt._execute_windows(action, 0).ok
     assert rt._held_state() == ([0x11], [])

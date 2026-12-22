@@ -785,6 +785,15 @@ class RealRuntime(Runtime):
             self._dispatch_lock = asyncio.Lock()
         return self._dispatch_lock
 
+    def held_inputs(self) -> tuple[tuple[str, ...], bool]:
+        if IS_WIN:
+            keys, buttons = self._held_state()
+            # An ordinary key is sufficient to exclude a compound gesture.
+            modifiers = {0x10: "shift", 0x11: "ctrl", 0x12: "alt", 0x5B: "meta"}
+            return tuple(modifiers.get(vk, "main") for vk in keys), bool(buttons)
+        holds = self._unix_holds()
+        return tuple(k for device, k in holds if device == "key"), any(d != "key" for d, _ in holds)
+
     async def release_inputs(self) -> None:
         async with self._input_lock():
             if IS_WIN and any(self._held_state()):

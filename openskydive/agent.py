@@ -64,7 +64,7 @@ from .providers.codex_server import CodexAppServer
 from .providers.factory import create_provider
 from .providers.flash import FlashTurn, choose_view, elapsed
 from .routing import resolve_connection
-from .safety import CATEGORY_PATTERNS, GUIDE_BLOCKED_INPUTS, POINTER_ACTIONS, SafetyPolicy, Verdict
+from .safety import CATEGORY_PATTERNS, GUIDE_BLOCKED_INPUTS, POINTER_ACTIONS, SafetyPolicy, Verdict, held_input_conflict
 from .store import Store
 from .streaming import ScreenDiffDetector
 from .ui_elements import AmbiguousTarget, ControlSnapshot, TargetConflict, WindowId, taskbar_target
@@ -3001,6 +3001,11 @@ class AgentEngine:
             return await refuse("control_changed", "The display or its scaling changed. Inspect the target again.",
                                 cause="display_changed")
 
+        async def reject_held_input() -> str:
+            await self._release_owned_inputs()
+            return await refuse("held_input_conflict", "A held input would change this action. "
+                                "Use a single explicit shortcut or drag in a new request.")
+
         if action.type not in {"stop", "hangup", "release"} and not self._same_display(layout):
             return await changed_display()
 
@@ -3612,6 +3617,8 @@ class AgentEngine:
                 await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
                 await refuse("guide_repeated", detail)
                 return "stopped"
+        if held_input_conflict(action, *self.runtime.held_inputs()):
+            return await reject_held_input()
         if self.runtime.input_obscured(action, ctx.screen if ctx else None):
             return await refuse("client_obscured", "The refined point is covered by the floating controller.")
         if (flash and action.x is not None and action.y is not None
@@ -3967,6 +3974,8 @@ class AgentEngine:
         if isinstance(self._gateway_turns, ContinuousTurns):
             # A media error or disconnect may arrive during human confirmation.
             self._gateway_turns.check()
+        if held_input_conflict(action, *self.runtime.held_inputs()):
+            return await reject_held_input()
         if self.runtime.input_obscured(action):
             return await refuse("client_obscured", "The floating controller moved over the target. No input sent.")
         native = (not live and target is not None and not snapshot.taskbar and target.pattern and action.single_left_click

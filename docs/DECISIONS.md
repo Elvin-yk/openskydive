@@ -1678,6 +1678,14 @@ and the matching dataset together.
 - Compare the full set of chord tokens using the existing protocol alias maps. Apply the system shortcut policy to equivalent keys and combinations containing those keys, including key-down. Reject cut, paste, delete and system shortcuts during selection-only tasks. A conservative match may ask about an additional modifier that changes a shortcut on one platform. Listing only surface spellings risks different protection for the same key events.
 - Preserve policy levels, the displayed proposal, execution spelling and wire validators. No settings migration or extra data. Check aliases, canonical wire forms, selection and ordinary navigation in local tests. Revert the comparison together with its scope checks only while system key proposals are held for review.
 
+## D142 — 2026-12-23 — Require an explicit gesture across held inputs
+
+**Accepted.** At `0c7c82a` both A Direct and Step on the virtual desktop allowed Alt down followed by F4 and a button down followed by a move. The second proposal alone did not describe the system shortcut or drag a native runtime could dispatch. Checking key spelling alone in [D141](#d141--2026-12-23--review-equivalent-keyboard-shortcuts-consistently) cannot cover state from an earlier observation.
+
+- Before review and again at dispatch, compare new input against the runtime's owned holds. Accept an explicit chord that includes every held modifier. Reject a chord that omits a held modifier, any new input under a main key or button, and modified text, pointer and launch actions. Release owned input and end the request on conflict. Keep release, observation, wait and overlay actions available.
+- A split drag or implicit modified click now requires a fresh request with a supported gesture. Use a single `drag` or an explicit key chord. Silently releasing before the second action could type an unrelated key. Guessing intent from a hidden combination would change the action the user reviewed.
+- No wire, permission, destination or settings migration. Test stale holds, partial releases, review boundaries and cleanup with virtual, browser and native fixtures. Roll back the check only with multi-action holds disabled.
+
 ## Decision template
 
 ```text

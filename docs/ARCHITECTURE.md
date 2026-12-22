@@ -589,6 +589,12 @@ proposal using the protocol alias tables. Canonical Meta, Windows and
 Command spellings receive the same checks. Extra modifiers cannot
 conceal a restricted shortcut. The original action remains visible
 for review ([D141](DECISIONS.md#d141--2026-12-23--review-equivalent-keyboard-shortcuts-consistently)).
+The runtime reports its own held keys and buttons locally. Before review
+and again before dispatch, the controller rejects implicit chords and
+drags, releases owned holds and ends the request. An explicit chord can
+reuse every held modifier. A main key or button requires a release
+before more input ([D142](DECISIONS.md#d142--2026-12-23--require-an-explicit-gesture-across-held-inputs)).
+These checks do not sample the user's physical keyboard.
 
 ## 6. Target state machine and success criteria
 

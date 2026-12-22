@@ -368,6 +368,9 @@ class BrowserRuntime(Runtime):
         if failed is not None:
             raise failed
 
+    def held_inputs(self) -> tuple[tuple[str, ...], bool]:
+        return tuple(self._held_keys), bool(self._held_mouse)
+
     async def release_inputs(self) -> None:
         async with self._input_lock:
             await self._release_holds()

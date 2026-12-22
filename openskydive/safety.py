@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass
 
 from .actions import Action
-from .protocol.actions_v2 import KEY_ALIASES, MODIFIER_ALIASES
+from .protocol.actions_v2 import KEY_ALIASES, MODIFIER_ALIASES, MODIFIER_SET
 
 # Categories of risky operations ------------------------------------------------
 CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -123,6 +123,20 @@ GUIDE_BLOCKED_INPUTS = {
     "click", "double_click", "right_click", "middle_click", "mouse_down", "mouse_up",
     "key_down", "key_up", "move", "drag", "type", "key", "scroll", "open_app",
 }
+
+
+def held_input_conflict(action: Action, held_keys: tuple[str, ...], button_down: bool) -> bool:
+    """Only an explicit complete chord can borrow a previously held modifier."""
+    if action.type not in GUIDE_BLOCKED_INPUTS or action.type in {"key_up", "mouse_up"}:
+        return False
+    if button_down:
+        return True
+    if not held_keys:
+        return False
+    if action.type not in {"key", "key_down"}:
+        return True
+    held = shortcut_keys("+".join(held_keys))
+    return not (held and held <= MODIFIER_SET and held < shortcut_keys(action.keys))
 
 
 def downgrade_for_guide(action: Action, *, screen_size: tuple[int, int] = (1280, 800)) -> Action:
