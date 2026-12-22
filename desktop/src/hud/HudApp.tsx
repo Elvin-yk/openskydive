@@ -918,7 +918,8 @@ export function HudApp() {
             if (["dictation_incomplete", "dictation_destination", "dictation_ambiguous", "dictation_target",
                  "speech_fragment", "speech_target", "edit_needs_phrase"].includes(item.code ?? "")) {
               // The next final may contain just the missing value.
-              if (["dictation_incomplete", "speech_fragment", "speech_target"].includes(item.code ?? "") &&
+              if (["dictation_incomplete", "dictation_destination", "dictation_ambiguous",
+                   "speech_fragment", "speech_target"].includes(item.code ?? "") &&
                   micOnRef.current && current?.session_id &&
                   settingsRef.current?.connection?.mode === "step") {
                 speech.current.requireReview(current.session_id);

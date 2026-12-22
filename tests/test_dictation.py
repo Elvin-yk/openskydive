@@ -119,6 +119,8 @@ def test_unrelated_transcripts_are_not_rewritten(text):
     "记事本里面输入草稿然后按下回车。", "呃，记事本里面输入红色，删除文档。",
     "在记事本里面输入消息并发送。", "记事本里面输入，请停止。", "记事本里面输入。", "在记事本中输入",
     "将记时簿活动文档的全部内容替换为同意。", "把当前文档的所有文字替换成三月。",
+    "將記事本活動文檔的全部內容替換為樣本。", "請在記事本當前文檔末尾追加明天。",
+    "麻煩在即時本裡面輸入地址。", "鍵入123。", "幫我寫入一行字。",
     "请在空 白板当前文档的末尾写入春天。", "在记事本当前文档末尾追加",
     "在记事本当前文档末尾添加“甲”然后发送", "把记事本当前文档的所有文本替换成。",
     "Replace all text in the active Paper document with March.",
@@ -129,6 +131,14 @@ def test_unrelated_transcripts_are_not_rewritten(text):
 def test_mixed_or_sensitive_input_is_not_downgraded_to_general_planning(text):
     with pytest.raises(ValueError):
         parse_dictation(text)
+
+
+def test_unbound_speech_detection_never_translates_a_literal_or_an_input_method():
+    assert parse_dictation("輸入法設定在哪裡？") is None
+    assert parse_dictation("在記事本中輸入框是什麼？") is None
+    assert parse_dictation("查看在記事本中輸入的內容。") is None
+    draft = parse_dictation("在记事本中输入選中當前文檔。")
+    assert draft and draft.text == "選中當前文檔。"
 
 
 @pytest.mark.parametrize("preamble", ["鄂", "二", "2", "不明，", "abc "])

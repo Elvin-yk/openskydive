@@ -1772,6 +1772,14 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 - Keep the existing 90-second case deadline. Run the same macOS suite in a dedicated process group with unbuffered output and a separate observer. After four minutes without output, request a Python stack, end that group and fail. Keep logs in the normal CI stream only. Include tests for shutdown, exit status and termination. The observer cannot recover a lost host.
 - Preserve all test cells and the job budget. A blanket retry would hide an intermittent failure. A long test which is silent outside pytest's own deadline will also fail. Restore direct invocation on macOS to roll back. No runtime or release behavior changes.
 
+## D153 — 2026-12-23 — Withhold unbound spoken edits and selections across script variants
+
+**Accepted for final A transcripts.** On the same 15 generated filename clips, an offline faster-whisper base preflight returned four Mandarin selection verbs as `選重`. Both cached recognizers also produced whole-document changes in Traditional Chinese with damaged application names. Some of these requests reached the unrestricted command path. This extends [D133](#d133--2026-12-23--stop-on-an-unbound-spoken-document-edit) and the constrained selection check.
+
+- Detect the additional command shapes only to stop before observation. Never guess the target, repair a filename, translate a literal, convert a control label into a command or grant a new input. Keep recognized single edits, keyboard scope and the exact control comparison unchanged. A correct instruction can still contain any script in its value.
+- Withhold ambiguous spoken selection and no-submit prefixes, explicit whole-document changes and unbound Traditional Chinese entry commands. Keep the original available for manual correction. A fresh utterance immediately after one of these errors requires review in the listening HUD.
+- Manual correction costs a turn. Sending the transcript unbounded or transliterating it into an executable request risks changing the destination or operation. Revert the detection-only patterns and review change together if necessary. No data or settings migration.
+
 ## Decision template
 
 ```text

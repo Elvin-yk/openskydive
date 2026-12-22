@@ -274,6 +274,9 @@ def test_hud_denied_microphone_preserves_keyboard_input():
 @pytest.mark.parametrize("transcript,reason", [
     ("在记事本里面写入。", "dictation_incomplete"),
     ("SelectAmber without opening it.", "speech_target"),
+    ("只選重計畫點TXT。", "speech_target"),
+    ("把計時本當前文檔的所有文字替換成周五件。", "dictation_ambiguous"),
+    ("在即時本中輸入,明天開會。", "dictation_ambiguous"),
 ])
 def test_hud_does_not_promote_a_fragment_or_its_continuation_to_a_second_task(transcript, reason):
     async def scenario():

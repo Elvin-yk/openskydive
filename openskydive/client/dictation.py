@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from ..actions import Action
 from ..local_commands import single_argument
 from .control_state import unclear_spoken_control
-from .scope import BARE_ENTRY, NAMED_DOCUMENT_EDIT, NOTEPAD_ENTRY, document_edit
+from .scope import BARE_ENTRY, NAMED_DOCUMENT_EDIT, NOTEPAD_ENTRY, UNBOUND_SPOKEN_ENTRY, document_edit
 
 # Recognizers may omit a comma, join "currentNotepad", or attach the first
 # capitalized word to "type". Accept only those joins at known boundaries.
@@ -247,7 +247,7 @@ def parse_dictation(transcript: str) -> Dictation | None:
     entry = _entry_prefix(text)
     if entry and entry.start():
         raise ValueError("Unclear start of a Notepad instruction. Repeat one complete command.")
-    change = NAMED_DOCUMENT_EDIT.match(text)
+    change = NAMED_DOCUMENT_EDIT.match(text) or UNBOUND_SPOKEN_ENTRY.match(text)
     if entry or change or _CHINESE_EDIT.match(text):
         operation, value = document_edit(text)
         if not operation:

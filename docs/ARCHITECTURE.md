@@ -199,6 +199,11 @@ incomplete operation can trigger handoff even if the foreground provides
 no contradictory evidence. The broad recognition pattern can only stop a
 turn. Only an exact command can establish a document edit
 ([D133](DECISIONS.md#d133--2026-12-23--stop-on-an-unbound-spoken-document-edit)).
+The same detection-only check covers Traditional Chinese edit verbs,
+unbound selection and no-submit commands. After a fragment, unclear
+destination or ambiguous edit the listening HUD holds the following final
+for review. No control name or literal is transliterated
+([D153](DECISIONS.md#d153--2026-12-23--withhold-unbound-spoken-edits-and-selections-across-script-variants)).
 
 **Holo Step review.** After a successful click on a single named checkbox,
 the visual adapter can classify the current state. After a short literal

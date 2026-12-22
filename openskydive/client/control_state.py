@@ -30,7 +30,8 @@ _SELECT_ZH = re.compile(
 _CONSTRAINED_SPEECH = re.compile(
     r"(?:please\s+)?(?:(?:(?:only|just)\s+)?select.*\bwithout\s+opening\b|"
     r"(?:un)?check.*\b(?:do not|don't|never)\s+submit\b)|"
-    r"(?:请|帮我)?(?:[\u4e00-\u9fff]?选中|只(?:要|需)选中|(?:取消)?勾选.*(?:别|不要)提交)", re.I,
+    r"(?:[请請]|[帮幫]我)?(?:[\u4e00-\u9fff]?[选選]中|[只指](?:要|需)?[选選][中重]|"
+    r"(?:取消)?勾[选選].*(?:[别別]|不要)提交)", re.I,
 )
 _FOLLOWUP = re.compile(
     r"[,，。！？?！;；\n\r]|\b(?:and|or|then|also|except|instead|but|first|next|last|all|each|both|every|"
