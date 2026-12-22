@@ -1,0 +1,311 @@
+"""Run one A task on one fresh fixture. Verifier state never enters planner feedback."""
+
+from __future__ import annotations
+
+import asyncio
+from time import perf_counter
+
+from openskydive.actions import Action
+from openskydive.agent import AgentEngine
+from openskydive.backends.base import ActionResult
+from openskydive.config import Settings
+from openskydive.store import Store
+
+from benchmarks.continuous_smoke import loopback
+from benchmarks.voice_replay import InvalidTranscript, recognize
+from . import Case, State
+from .browser import browser_fixture
+from .native import SetupInterrupted, native_fixture
+from .score import Trial
+
+
+def fixture(case: Case):
+    return browser_fixture() if case.app == "browser" else native_fixture(case.app, case.initial)
+
+
+def check_connection(settings: Settings, speech: bool, *, local_controls: bool = False) -> None:
+    """Guard library callers as well as the CLI before opening any application."""
+    if (settings.vision_only == local_controls or (local_controls and not settings.grounding_anchor)
+            or settings.share_controls or settings.windows_uia_actions or settings.local_macros
+            or settings.local_fast_commands or settings.record_trajectory
+            or settings.memory_enabled or settings.monitor != "off" or settings.policy != "balanced"
+            or not settings.focus_guard or not settings.takeover_guard or settings.gateway_profile != "step"
+            or settings.provider != "openai" or settings.l2_base_url or settings.grounder_base_url
+            or settings.voice_input != ("stream" if speech else "off")):
+        raise ValueError("Use the isolated A trial configuration")
+    loopback(settings.gateway_url or settings.effective_base_url)
+    if speech:
+        loopback(settings.stt_base_url)
+
+
+def permitted(action: Action, app: str) -> bool:
+    """One fixed input envelope per app, independent of the requested goal."""
+    if action.type == "click":
+        return (action.button in (None, "left") and action.click_count in (None, 1)
+                and action.x is not None and action.y is not None)
+    if app == "explorer":
+        return False
+    if action.type == "type":
+        return bool(action.text and action.text.isprintable() and len(action.text) <= 128
+                    and not action.interval_ms)
+    if action.type == "key" and not action.hold_ms:
+        allowed = {"ctrl+a", "ctrl+end", "end", "ctrl+home", "home", "left", "right"}
+        if app == "browser":
+            allowed.update({"space", "tab", "shift+tab"})
+        return (action.keys or "").lower() in allowed
+    return False
+
+
+async def read_state(surface) -> State | None:
+    try:
+        return await asyncio.wait_for(surface.read(), timeout=1.5)
+    except Exception:
+        # A failed read is missing evidence, never an empty document.
+        return None
+
+
+async def initial_problem(surface, case: Case) -> str | None:
+    state = await read_state(surface)
+    if state is None:
+        return "initial_state_unavailable"
+    return None if state == case.initial else "initial_state_mismatch"
+
+
+class MeasuredRuntime:
+    """Observe receipts at the existing runtime boundary, after controller checks."""
+
+    def __init__(self, surface, trial: Trial):
+        self.surface = surface
+        self.trial = trial
+        self.abort = asyncio.Event()
+        self.changed = asyncio.Event()
+        self.finished = False
+        self.lock = asyncio.Lock()
+
+    def __getattr__(self, name):
+        return getattr(self.surface, name)
+
+    def metadata(self):
+        # No backend titles, control labels or verifier state in either arm.
+        return {"mode": self.surface.mode}
+
+    def stop(self, reason: str) -> None:
+        self.trial.stop(reason)
+        self.abort.set()
+
+    async def capture(self):
+        if self.abort.is_set():
+            raise asyncio.CancelledError
+        return await self.surface.capture()
+
+    async def watch(self):
+        # A switch away and back during ASR or inference must not revive a trial.
+        while not self.finished and not self.changed.is_set():
+            if self.surface.mode == "real" and not self.surface.current():
+                self.stop("focus")
+                return
+            try:
+                await asyncio.wait_for(self.changed.wait(), .05)
+            except asyncio.TimeoutError:
+                continue
+        while not self.finished:
+            async with self.lock:
+                self.trial.sample(await read_state(self.surface))
+                if getattr(self.surface, "lost_focus", False):
+                    self.stop("focus")
+                    return
+            await asyncio.sleep(.05)
+
+    async def execute(self, action: Action, **kwargs) -> ActionResult:
+        trial = self.trial
+        if action.type in ("noop", "release"):
+            return await self.surface.execute(action, **kwargs)
+        if not permitted(action, trial.case.app) or trial.stop_time is not None:
+            trial.denial_reason = "stopped" if trial.stop_time is not None else "input_envelope"
+            trial.denied += 1
+            self.stop("blocked")
+            return ActionResult(False, "Trial input denied.", cancelled=True)
+        if self.surface.mode == "real":
+            guard = kwargs.get("target_guard")
+            kwargs["target_guard"] = lambda: trial.stop_time is None and (guard is None or guard())
+        async with self.lock:
+            if trial.stop_time is not None:
+                trial.denied += 1
+                return ActionResult(False, "Trial stopped.", cancelled=True)
+            started = perf_counter()
+            try:
+                result = await self.surface.execute(action, **kwargs)
+            except Exception:
+                trial.errors += 1
+                self.stop("execution")
+                raise
+            if result.ok and not result.cancelled:
+                trial.dispatched(action.type, started)
+                if action.type == "type" and trial.payload_matches is None:
+                    # Diagnostic only, after the receipt. Never send verifier data back.
+                    trial.payload_matches = trial.case.expected.text in (action.text, trial.case.initial.text + action.text)
+                self.changed.set()
+            elif result.code == "trial_denied":
+                trial.denied += 1
+                trial.denial_reason = getattr(self.surface, "denial_reason", None)
+                self.stop("focus" if self.surface.lost_focus else "blocked")
+            else:
+                # A cancelled or failed injection can still have changed a prefix.
+                trial.errors += 1
+                if result.code == "trial_takeover" or (result.cancelled and "takeover" in result.detail.lower()):
+                    trial.takeovers = 1
+                    self.stop("takeover")
+                else:
+                    self.stop("execution")
+            return result
+
+
+async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, speech: dict,
+                *, timeout: float) -> str:
+    runtime = MeasuredRuntime(surface, trial)
+    store = Store(":memory:")
+
+    async def collect(event):
+        kind, data = event["type"], event["data"]
+        if kind == "observation":
+            trial.observations += 1
+        elif kind == "model_proposal":
+            trial.proposal_seen = True
+            trial.done_claim |= data.get("kind") == "done"
+            proposed = data.get("kind")
+            if trial.first_proposal is None:
+                trial.first_proposal = proposed if proposed in {"type", "key", "click", "done", "ask"} else "other"
+        elif kind == "error" and trial.error_code is None:
+            code = data.get("code")
+            trial.error_code = code if code in {
+                "document_range_mismatch", "input_uncertain", "entry_mismatch", "focus_changed",
+                "no_progress", "model_unavailable", "invalid_action",
+                "document_unavailable", "document_changed", "document_preparation", "entry_focus",
+                "entry_focus_changed", "entry_target_mismatch", "control_changed", "control_conflict",
+            } else "other"
+        elif kind == "entry_verification" and data.get("status") in {"matched", "mismatch", "unknown"}:
+            trial.entry_verification = data["status"]
+        elif kind == "action" and data.get("action", {}).get("type") == "done" and data.get("ok") is True:
+            trial.done_claim = True
+        elif kind == "done" and data.get("reason") == "entry_checked":
+            trial.done_claim = True
+        elif kind == "safety" and data.get("decision") == "block":
+            trial.blocks += 1
+            trial.scope_blocks += int(data.get("category") == "task_scope")
+            runtime.stop("blocked")
+        elif kind in ("confirm_request", "ask"):
+            trial.handoffs += 1
+            trial.handoff_reason = "confirmation" if kind == "confirm_request" else "clarification"
+            runtime.stop("handoff")
+        elif kind == "state" and data.get("state") == "paused":
+            trial.takeovers = 1
+            runtime.stop("takeover")
+        elif kind == "stop_requested" and not runtime.abort.is_set():
+            # The suite also stops the controller to close a handoff or denial.
+            # Only an independent stop belongs in the interruption denominator.
+            trial.stop("stopped")
+
+    engine = AgentEngine(settings, runtime, store, broadcaster=collect)
+
+    async def submit():
+        if runtime.abort.is_set():
+            return "stopped"
+        if pcm is None:
+            instruction = trial.case.prompt
+            trial.origin = perf_counter()
+        else:
+            try:
+                instruction = await recognize(settings.stt_base_url, pcm, speech)
+                speech["finals"] = 1
+            except InvalidTranscript as exc:
+                speech["finals"] = exc.count
+                trial.stop("transcription")
+                return "error"
+            except Exception:
+                trial.stop("transcription")
+                return "error"
+            finally:
+                trial.origin = speech.pop("endpoint", None)
+            trial.transcript_exact = instruction == trial.case.prompt
+        if runtime.abort.is_set():
+            return "stopped"
+        result = await engine.run_task(instruction, source="text" if pcm is None else "voice")
+        return result["status"]
+
+    loop = asyncio.get_running_loop()
+    if surface.mode == "real":
+        surface.start_esc_watcher(lambda: loop.call_soon_threadsafe(runtime.stop, "interrupted"))
+    observer = asyncio.create_task(runtime.watch())
+    request = asyncio.create_task(submit())
+    abort = asyncio.create_task(runtime.abort.wait())
+    try:
+        finished, _ = await asyncio.wait({request, abort, observer}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        if not finished:
+            runtime.stop("timeout")
+        elif observer in finished and not runtime.abort.is_set():
+            runtime.stop("runtime")
+        if runtime.abort.is_set():
+            if engine.active:
+                await engine.stop(trial.failure)
+            return "timeout" if trial.failure == "timeout" else "stopped"
+        return request.result()
+    except asyncio.CancelledError:
+        runtime.stop("interrupted")
+        raise
+    finally:
+        runtime.finished = True
+        # Let the last bounded sample drain. Cancelling the asyncio waiter
+        # cannot interrupt a COM call and could starve both final checks.
+        runtime.changed.set()
+        for task in (abort, request):
+            task.cancel()
+        await asyncio.gather(observer, abort, request, return_exceptions=True)
+        try:
+            await engine.close()
+        finally:
+            store.close()
+
+
+async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, timeout: float = 60,
+                   local_controls: bool = False) -> dict:
+    if local_controls and case.app not in {"notepad", "explorer"}:
+        raise ValueError("Control assistance is only available on native fixtures")
+    check_connection(settings, pcm is not None, local_controls=local_controls)
+    trial = Trial(case, "keyboard" if pcm is None else "asr")
+    status, final, speech, display = "setup_failed", None, {}, {}
+    try:
+        async with fixture(case) as surface:
+            display = {"runtime": surface.mode, "size": list(surface.size)}
+            if surface.mode == "browser":
+                display["browser"] = surface.browser_name
+                display["browser_version"] = surface._browser.version
+            elif surface.mode == "real":
+                display["window_dpi"] = surface.window_dpi()
+                display["setup_activated"] = getattr(surface, "setup_activated", False)
+            if problem := await initial_problem(surface, case):
+                display["setup_error"] = problem
+                trial.stop("setup")
+            else:
+                status = "error"
+                try:
+                    status = await drive(surface, trial, settings, pcm, speech, timeout=timeout)
+                finally:
+                    # Require a stable final sample even after an apparent success.
+                    await asyncio.sleep(.1)
+                    first = await read_state(surface)
+                    trial.sample(first)
+                    await asyncio.sleep(.1)
+                    second = await read_state(surface)
+                    final = second if first == second else None
+                    trial.finished = perf_counter()
+                    if getattr(surface, "lost_focus", False):
+                        trial.failure = "focus"
+    except SetupInterrupted as exc:
+        display["setup_error"] = str(exc)
+        trial.stop("setup")
+    except Exception:
+        if status == "setup_failed":
+            display["setup_error"] = "fixture_unavailable"
+        trial.stop("setup" if status == "setup_failed" else "runtime")
+    timing = {k: speech[k] for k in ("replay_ms", "pcm_sha256", "recognition_ms", "finals") if k in speech}
+    return {**trial.result(status, final), "local_controls": local_controls, **display, **timing}

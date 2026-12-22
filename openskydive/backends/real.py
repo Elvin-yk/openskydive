@@ -30,6 +30,7 @@ from ..actions import Action
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
+from .windows_text import NotepadRange, notepad_range
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
@@ -694,6 +695,7 @@ class RealRuntime(Runtime):
         annotate_ttl_ms: int = 4000,
         takeover_guard: bool = False,
         target_guard: Callable[[], bool] | None = None,
+        document_range: NotepadRange | None = None,
     ) -> ActionResult:
         return await asyncio.to_thread(
             self._execute_sync,
@@ -702,6 +704,7 @@ class RealRuntime(Runtime):
             annotate_ttl_ms,
             takeover_guard,
             target_guard,
+            document_range,
         )
 
     def _execute_sync(
@@ -711,6 +714,7 @@ class RealRuntime(Runtime):
         annotate_ttl_ms: int,
         takeover_guard: bool = False,
         target_guard: Callable[[], bool] | None = None,
+        document_range: NotepadRange | None = None,
     ) -> ActionResult:
         t = action.type
         if t == "wait":
@@ -734,7 +738,8 @@ class RealRuntime(Runtime):
         if t in self.CONTROL_ACTIONS:
             return self._execute_control(action)
         if IS_WIN:
-            return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard, target_guard=target_guard)
+            return self._execute_windows(action, cursor_speed, takeover_guard=takeover_guard,
+                                         target_guard=target_guard, document_range=document_range)
         if IS_MAC:
             return self._execute_mac(action, cursor_speed)
         return self._execute_linux(action, cursor_speed)
@@ -1088,7 +1093,8 @@ class RealRuntime(Runtime):
         except Exception:  # noqa: BLE001
             return ""
 
-    def _focus_window_win(self, query_variants: list[str]) -> str | None:
+    def _focus_window_win(self, query_variants: list[str], *,
+                          candidate_guard: Callable[[int], bool] | None = None) -> str | None:
         """Find a visible top-level window matching *query_variants* and bring it to foreground."""
         if not IS_WIN or not query_variants:
             return None
@@ -1128,6 +1134,8 @@ class RealRuntime(Runtime):
         matches.sort(key=lambda item: item[0], reverse=True)
         _, hwnd, title = matches[0]
         try:
+            if candidate_guard and (len(matches) != 1 or not candidate_guard(hwnd)):
+                return None
             fg = _user32.GetForegroundWindow()
             cur_tid = int(_kernel32.GetCurrentThreadId())
             fg_tid = int(_user32.GetWindowThreadProcessId(fg, None)) if fg else 0
@@ -1287,7 +1295,12 @@ class RealRuntime(Runtime):
             if release_error is not None and sys.exc_info()[0] is None:
                 raise release_error
 
-    def _type_win(self, text: str, target_guard: Callable[[], bool] | None = None, *, interval_ms: float | None = None) -> None:
+    def _type_win(self, text: str, target_guard: Callable[[], bool] | None = None, *,
+                  interval_ms: float | None = None, document_range: NotepadRange | None = None) -> None:
+        # Notepad with a Chinese input method could replace or lose Unicode
+        # packets at 1 ms even after SendInput acknowledged every key pair.
+        if interval_ms is None:
+            interval_ms = 16 if self.editor_window_role(self._foreground_identity(), "notepad") == "editor" else 1
         get_fg = getattr(_user32, "GetForegroundWindow", None)
         start_hwnd = 0
         if callable(get_fg):
@@ -1296,6 +1309,23 @@ class RealRuntime(Runtime):
             except Exception:  # noqa: BLE001
                 start_hwnd = 0
         for idx, ch in enumerate(text):
+            if document_range and idx:
+                # Wait only for the preceding code point. A changed range is
+                # never a reason to retry a write. The client checks the last one.
+                expected = document_range.inserted(text[idx - 1])
+                for delay in (0, .01, .025, .05):
+                    if delay:
+                        time.sleep(delay)
+                    if target_guard is not None and not target_guard():
+                        raise _TargetChangedError("Document input interrupted.")
+                    observed = self.notepad_selection(document_range.window)
+                    if observed == expected:
+                        break
+                    if observed != document_range:
+                        raise _TargetChangedError("Document range changed during input.")
+                else:
+                    raise _TargetChangedError("The editor did not acknowledge the previous character.")
+                document_range = expected
             if (target_guard is not None and not target_guard()) or (
                 start_hwnd and idx > 0 and int(get_fg() or 0) != start_hwnd
             ):
@@ -1317,7 +1347,7 @@ class RealRuntime(Runtime):
                         _key_input(scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
                     ]
                 )
-            time.sleep(0.001 if interval_ms is None else max(0.0, interval_ms / 1000.0))
+            time.sleep(max(0.0, interval_ms / 1000.0))
 
     def _open_app_win(self, target: str) -> ActionResult:
         """Open an application, known folder, or URL on Windows via aliases, Start Menu .lnk index, or PATH."""
@@ -1544,6 +1574,7 @@ class RealRuntime(Runtime):
         *,
         takeover_guard: bool = False,
         target_guard: Callable[[], bool] | None = None,
+        document_range: NotepadRange | None = None,
     ) -> ActionResult:
         t = action.type
         try:
@@ -1684,7 +1715,8 @@ class RealRuntime(Runtime):
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
                 interval = action.interval_ms if action.mode == "keystrokes" and action.interval_ms is not None else None
-                self._type_win(action.text or "", target_guard=target_guard, interval_ms=interval)
+                self._type_win(action.text or "", target_guard=target_guard, interval_ms=interval,
+                               document_range=document_range)
                 return ActionResult(True, f"Typed {len(action.text or '')} characters.")
             if t == "key":
                 if target_guard is not None and not target_guard():
@@ -2101,6 +2133,18 @@ class RealRuntime(Runtime):
                 or RealRuntime._window_identity(hwnd)[1] != window[1]):
             return 0
         return int(hwnd)
+
+    def notepad_selection(self, window: tuple[int, int]) -> NotepadRange | None:
+        if self.editor_window_role(window, "notepad") != "editor":
+            return None
+        handle, title = self._keyboard_focus(window), self.foreground_window_title()
+        if not handle or not title:
+            return None
+        result = notepad_range(_user32, window, handle, title)
+        if (window != self._foreground_identity() or self._keyboard_focus(window) != handle
+                or self.foreground_window_title() != title):
+            return None
+        return result
 
     def editor_window_role(self, window: tuple[int, int], editor: str) -> str:
         """Classify only the observed foreground process. Keep its path local."""

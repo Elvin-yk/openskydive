@@ -12,9 +12,10 @@ from aiohttp.test_utils import TestServer
 from PIL import Image
 
 from openskydive.actions import Action, ParsedPlan
-from openskydive.agent import AgentEngine
+from openskydive.agent import AgentEngine, SessionInfo
 from openskydive.backends.base import ActionResult
 from openskydive.backends.virtual import VirtualRuntime
+from openskydive.backends.windows_text import NotepadRange
 from openskydive.backends.windows_uia import WindowsControls
 from openskydive.client.scope import TaskScope
 from openskydive.client.turns import changed_tiles, wait_for_editor
@@ -1970,6 +1971,225 @@ def test_small_visual_change_cannot_verify_text():
             events = [e["data"] for e in result["events"] if e["type"] == "ui_settle"]
             assert len(events) == 1 and events[0]["changed_tiles"] == 1
             assert not events[0]["screen_changed"] and events[0]["text_verification"] == "unknown"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("text,op,value", [
+    ('在记事本的当前文档末尾追加“保留。 ”。', "append", "保留。 "),
+    ('Append "this and that" to the active Notepad document.', "append", "this and that"),
+    ("Replace all text in the current Notepad document with Updated today.", "replace", "Updated today"),
+    ('把记事本当前文档的全部内容替换为“定稿。”', "replace", "定稿。"),
+    ('In the current Notepad document, type Team A.', "insert", "Team A."),
+    ("请在记事本中输入：项目排期", "insert", "项目排期"),
+    ("在记事本里输入本次版本说明", "insert", "本次版本说明"),
+    ("打开记事本然后输入你好", "", "你好"),
+    ("Replace the selected text with hi", "", ""),
+    ("Replace all text in the current Notepad document with X and press Enter", "", ""),
+    ("Append here to the active browser document", "", ""),
+    ("Do not replace all text in the current Notepad document with y", "", ""),
+    ("在记事本当前文档末尾追加明天然后回车", "", ""),
+    ('在记事本当前文档末尾追加“abc”并保存', "", ""),
+])
+def test_current_document_only_accepts_an_explicit_single_edit(text, op, value):
+    scope = TaskScope().restrict(text)
+    assert (scope.document_op, scope.literal) == (op, value)
+    if op:
+        corrected = scope.restrict("wait, change it")
+        assert corrected.read_only and corrected.review_only and not corrected.literal
+        assert not TaskScope(read_only=True).restrict(text).document_op
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", [
+    "append", "replace", "early", "wrong", "changed", "partial", "missing", "mismatch", "stale", "declined",
+    "voice-deny", "voice-approve", "voice-correct", "voice-tab", "voice-stop",
+])
+def test_notepad_requires_a_fresh_pinned_range_and_a_single_write(transport, case):
+    async def scenario():
+        append = case == "append"
+        goal = ("Append Review to the current Notepad document" if append
+                else "Replace all text in the current Notepad document with Review.")
+        key = {"type": "key", "keys": "ctrl+end" if append else "ctrl+a"}
+        write = {"type": "type", "text": "Wrong" if case == "wrong" else "Review"}
+        plan = Script([write if case == "early" else key], [write], [DONE])
+        policy = "strict" if case == "declined" else "balanced"
+        async with desktop(transport, plan, policy=policy, vision_only=True) as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.keyboard_focus = lambda win: 71
+            controls._call = AsyncMock(side_effect=AssertionError("No UIA"))
+            rt.editor_window_role = lambda win, app: "editor"
+            rt.foreground_window_title = lambda: "Private tab"
+            state = NotepadRange((123, 12), 71, "Private tab", 5, 0, 0)
+            rt.notepad_selection = lambda win: None if case == "missing" else state
+            inputs = []
+            voice = case.startswith("voice-")
+            approvals = []
+            refused = []
+
+            async def collect(event):
+                nonlocal state
+                if event["type"] == "confirm_request":
+                    data = event["data"]
+                    rid = data["request_id"]
+                    approvals.append((data["category"], data["reason"], list(inputs)))
+                    if voice:
+                        refused.extend([await engine.send_message("好。"), await engine.send_message("yes"),
+                                        engine.resolve_confirmation(True), engine.resolve_confirmation(True, "stale")])
+                        if case == "voice-correct":
+                            await engine.send_message("不要输入，只标注")
+                            refused.append(engine.resolve_confirmation(True, rid))
+                            return
+                        if case == "voice-stop":
+                            await engine.stop()
+                            refused.append(engine.resolve_confirmation(True, rid))
+                            return
+                        if case == "voice-tab":
+                            state = replace(state, title="Different tab")
+                    engine.resolve_confirmation(case in ("voice-approve", "voice-tab"), rid)
+                if event["type"] == "observation" and inputs == ["key"] and case == "changed":
+                    state = replace(state, title="Another tab")
+
+            async def send(action, *, target_guard, **kwargs):
+                nonlocal state
+                if case == "stale":
+                    state = replace(state, handle=99)
+                    assert not target_guard()
+                    return ActionResult(False, "changed", cancelled=True)
+                if not target_guard():
+                    return ActionResult(False, "changed", cancelled=True)
+                assert kwargs.get("document_range") == (state if action.type == "type" else None)
+                inputs.append(action.type)
+                if action.type == "key":
+                    state = state.prepared(action.keys)
+                    if case == "partial":
+                        state = replace(state, end=3)
+                elif case != "mismatch":
+                    state = state.inserted(action.text)
+                return ActionResult(True)
+
+            rt.execute.side_effect = send
+            engine.broadcaster = collect
+            result = await asyncio.wait_for(engine.run_task(goal, source="voice" if voice else "text"), 6)
+            controls._call.assert_not_awaited()
+            assert "Private tab" not in str(plan.requests)
+            if voice:
+                assert len(approvals) == 1 and approvals[0][0] == "voice_replace" and approvals[0][2] == []
+                assert '"Review"' in approvals[0][1] and "Private tab" not in approvals[0][1]
+                assert len(refused) >= 4 and not any(refused)
+                assert not engine.resolve_confirmation(True, engine._last_confirm_id)
+                if case == "voice-deny":
+                    assert len(plan.requests) == 1 and result["status"] == "stopped"
+            if case in {"append", "replace", "voice-approve"}:
+                assert inputs == ["key", "type"] and len(plan.requests) == 3
+                assert result["status"] == "done" and result["text_verification"] == "unknown"
+            else:
+                if case != "voice-correct":
+                    assert result["status"] != "done"
+                assert inputs == (["key", "type"] if case == "mismatch" else
+                                  ["key"] if case in {"wrong", "changed", "partial"} else [])
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reply", ["好", "cancel"])
+def test_delayed_reply_cannot_resolve_a_different_confirmation(reply):
+    async def scenario():
+        async with desktop("direct", Script()) as (engine, runtime):
+            runtime.mode = "real"
+            engine.session = SessionInfo("s", "test", 0)
+            engine._runner = asyncio.current_task()
+            engine.state = "waiting_confirmation"
+            engine._confirm_id = "first"
+            engine._confirm_future = asyncio.get_running_loop().create_future()
+            engine._pending_confirm_payload = {"request_id": "first", "category": "strict"}
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def publish(*args):
+                started.set()
+                await release.wait()
+
+            engine._emit = publish
+            try:
+                pending = asyncio.create_task(engine.send_message(reply))
+                await asyncio.wait_for(started.wait(), 1)
+                engine._confirm_future.set_result(False)
+                engine._confirm_id = "second"
+                engine._pending_confirm_payload = {"request_id": "second", "category": "strict"}
+                engine._confirm_future = asyncio.get_running_loop().create_future()
+                release.set()
+                assert not await pending and not engine._confirm_future.done()
+                assert engine.resolve_confirmation(False, "second")
+            finally:
+                release.set()
+                engine._runner = None
+    asyncio.run(scenario())
+
+
+def test_headless_yes_never_approves_protected_or_spoken_document_changes(monkeypatch, tmp_path):
+    from openskydive import cli
+    from openskydive.safety import Verdict
+
+    async def request_confirmations(self, task):
+        assert self.runtime.mode == "virtual"
+        session = SessionInfo("test", task, 0)
+        action = Action("key", keys="ctrl+a")
+        for step, category in enumerate(("voice_replace", "protected_document", "unverified_target"), 1):
+            verdict = Verdict("confirm", category, "Check this action.")
+            answer = await self._ask_confirmation(session, step, action, verdict, ParsedPlan(action), [])
+            assert answer is (category == "unverified_target")
+        return {"status": "done"}
+
+    monkeypatch.setattr(cli, "load_settings", Settings)
+    monkeypatch.setattr(cli, "db_path", lambda: tmp_path / "events.sqlite")
+    monkeypatch.setattr(AgentEngine, "run_task", request_confirmations)
+    args = cli.build_parser().parse_args(["run", "test", "--demo", "--yes", "--json"])
+    assert asyncio.run(asyncio.wait_for(cli._run_headless(args), timeout=5)) == 0
+
+
+@pytest.mark.parametrize("category", [
+    "destructive", "financial", "system", "external", "sensitive_app", "protected_document", "native_speech",
+    "voice_replace",
+])
+def test_sensitive_desktop_confirmation_needs_the_visible_request_id(category):
+    async def scenario():
+        async with desktop("direct", Script()) as (engine, runtime):
+            runtime.mode = "real"
+            engine.session = SessionInfo("s", "test", 0)
+            engine._runner = asyncio.current_task()
+            engine.state = "waiting_confirmation"
+            engine._confirm_id = "current"
+            engine._confirm_future = asyncio.get_running_loop().create_future()
+            try:
+                assert not engine.resolve_confirmation(True, "current")
+                engine._pending_confirm_payload = {"request_id": "current", "category": category}
+                for reply in ("好", "对", "行", "发送", "go ahead", "confirm"):
+                    assert not await engine.send_message(reply)
+                assert not engine.session.corrections
+                assert not engine.resolve_confirmation(True)
+                assert not engine.resolve_confirmation(True, "old")
+                assert engine.resolve_confirmation(True, "current")
+                assert not engine.resolve_confirmation(True, "current")
+            finally:
+                engine._runner = None
+    asyncio.run(scenario())
+
+
+def test_resuming_after_takeover_cannot_reuse_a_prepared_document():
+    async def scenario():
+        async with desktop("direct", Script()) as (engine, runtime):
+            runtime.mode = "real"
+            session = engine.session = SessionInfo("s", "test", 0)
+            session.prepared_edit = NotepadRange((123, 12), 71, "Private tab", 5, 0, 5)
+            engine._runner = asyncio.current_task()
+            try:
+                async def resume(kind, data):
+                    if data.get("state") == "paused":
+                        assert session.prepared_edit is None
+                        assert await engine.resume()
+                engine._emit = resume
+                await asyncio.wait_for(engine._wait_for_mouse_idle(session, (0, 0)), 2)
+                assert session.prepared_edit is None
+            finally:
+                engine._runner = None
     asyncio.run(scenario())
 
 

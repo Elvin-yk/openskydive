@@ -1,4 +1,4 @@
-"""Replay one local speech fixture through A or B on a virtual desktop."""
+"""Stream a local recording to loopback ASR, or replay it on a virtual desktop."""
 
 from __future__ import annotations
 
@@ -16,6 +16,12 @@ from openskydive.config import gateway_stt_ws_url
 from openskydive.routing import resolve_connection
 
 
+class InvalidTranscript(ValueError):
+    def __init__(self, count: int):
+        self.count = count
+        super().__init__("Expected one complete transcript")
+
+
 async def single_transcript(socket: Any) -> str:
     """A split or missing final is a failed trial, never a prompt to repair by hand."""
     await socket.send_json({"type": "flush"})
@@ -26,10 +32,45 @@ async def single_transcript(socket: Any) -> str:
             results.append(message["text"].strip())
         elif message["type"] == "flushed":
             if len(results) != 1 or not results[0]:
-                raise ValueError("Expected one complete transcript")
+                raise InvalidTranscript(len(results))
             return results[0]
         elif message["type"] in {"unavailable", "error"}:
             raise RuntimeError("Local recognition failed")
+
+
+async def open_recognizer(stack: AsyncExitStack, address: str):
+    loopback(address)
+    http = await stack.enter_async_context(aiohttp.ClientSession())
+    key = os.getenv("OPENSKYDIVE_ASR_TOKEN")
+    socket = await stack.enter_async_context(http.ws_connect(
+        gateway_stt_ws_url(address), headers={"Authorization": f"Bearer {key}"} if key else {},
+    ))
+    ready = await socket.receive_json(timeout=8)
+    if ready.get("type") != "ready" or ready.get("sample_rate") != RATE:
+        raise RuntimeError("Expected local streaming ASR")
+    return socket
+
+
+async def play_pcm(send, pcm: bytes, timings: dict) -> None:
+    start = time.perf_counter()
+    for offset in range(0, len(pcm), CHUNK * 2):
+        data = pcm[offset:offset + CHUNK * 2]
+        due = start + (offset + len(data)) / (RATE * 2)
+        await asyncio.sleep(max(0, due - time.perf_counter()))
+        await send(data)
+    timings["endpoint"] = time.perf_counter()
+    timings["replay_ms"] = round(1000 * (timings["endpoint"] - start))
+    timings["pcm_sha256"] = hashlib.sha256(pcm).hexdigest()
+
+
+async def recognize(address: str, pcm: bytes, timings: dict) -> str:
+    """Replay without access to a runtime, reference answer or fallback transcript."""
+    async with AsyncExitStack() as stack:
+        socket = await open_recognizer(stack, address)
+        await play_pcm(socket.send_bytes, pcm, timings)
+        text = await single_transcript(socket)
+        timings["recognition_ms"] = round(1000 * (time.perf_counter() - timings["endpoint"]))
+        return text
 
 
 async def replay(engine: Any, pcm: bytes, timings: dict) -> dict:
@@ -56,26 +97,11 @@ async def replay(engine: Any, pcm: bytes, timings: dict) -> dict:
         if native:
             send = engine.send_audio
         else:
-            http = await stack.enter_async_context(aiohttp.ClientSession())
-            key = os.getenv("OPENSKYDIVE_ASR_TOKEN")
-            socket = await stack.enter_async_context(http.ws_connect(
-                gateway_stt_ws_url(settings.stt_base_url), headers={"Authorization": f"Bearer {key}"} if key else {},
-            ))
-            ready = await socket.receive_json(timeout=8)
-            if ready.get("type") != "ready" or ready.get("sample_rate") != RATE:
-                raise RuntimeError("Expected local streaming ASR")
+            socket = await open_recognizer(stack, settings.stt_base_url)
             send = socket.send_bytes
         if route.continuous:
             await engine.speech_started(pcm=native)
-        start = time.perf_counter()
-        for offset in range(0, len(pcm), CHUNK * 2):
-            data = pcm[offset:offset + CHUNK * 2]
-            due = start + (offset + len(data)) / (RATE * 2)
-            await asyncio.sleep(max(0, due - time.perf_counter()))
-            await send(data)
-        timings["endpoint"] = time.perf_counter()
-        timings["replay_ms"] = round(1000 * (timings["endpoint"] - start))
-        timings["pcm_sha256"] = hashlib.sha256(pcm).hexdigest()
+        await play_pcm(send, pcm, timings)
         if engine.active:
             raise RuntimeError("Unexpected action loop before endpoint")
         if route.continuous:

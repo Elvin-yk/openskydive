@@ -73,6 +73,11 @@ Target baseline: **SGLang + Qwen3-VL-4B-Instruct-FP8** with CPU
   endpointing shortened from 720/500 ms to **450/330 ms** (env overrides
   `OPENSKYDIVE_STT_IDLE_SILENCE_MS`, `OPENSKYDIVE_STT_ACTIVE_SILENCE_MS`,
   `OPENSKYDIVE_STT_PARTIAL_INTERVAL_MS`, `OPENSKYDIVE_STT_SEMANTIC_ENDPOINT`).
+- SenseVoice uses inverse text normalization by default. For a local
+  [paired replay](EVALUATION.md#windows-application-trials), set
+  `OPENSKYDIVE_STT_USE_ITN=0` before starting the ASR process. This can
+  change punctuation, capitalization and number formatting. The active
+  interruption threshold is independent of normalization.
 - Gateway WebSocket/HTTP clients are reused across tasks; daemon audio proxy
   shares one upstream HTTP session instead of creating one per microphone
   toggle; Anthropic/Gemini/OpenAI monitor calls reuse persistent HTTP sessions

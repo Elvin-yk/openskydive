@@ -541,13 +541,15 @@ class SenseVoiceVadASR:
         self.active_silence_ms = _env_int("OPENSKYDIVE_STT_ACTIVE_SILENCE_MS", int(active_silence_ms))
         self.partial_interval_ms = _env_int("OPENSKYDIVE_STT_PARTIAL_INTERVAL_MS", int(partial_interval_ms))
         self.semantic_endpoint = (os.environ.get("OPENSKYDIVE_STT_SEMANTIC_ENDPOINT", "1").strip().lower() not in {"0", "false", "no", "off"})
+        self.use_itn = os.environ.get("OPENSKYDIVE_STT_USE_ITN", "1").strip().lower() not in {"0", "false", "no", "off"}
         self._lock = threading.Lock()
         self._recognizer: Any = None
         self._vad_path: Path | None = None
 
     @property
     def backend_name(self) -> str:
-        return "sherpa-onnx:sensevoice-small-int8+silero-vad(cpu)"
+        mode = "cpu" if self.use_itn else "cpu,no-itn"
+        return f"sherpa-onnx:sensevoice-small-int8+silero-vad({mode})"
 
     def preload(self) -> bool:
         self._ensure_loaded()
@@ -569,7 +571,7 @@ class SenseVoiceVadASR:
                 tokens=str(tokens_path),
                 num_threads=self.num_threads,
                 sample_rate=SAMPLE_RATE,
-                use_itn=True,
+                use_itn=self.use_itn,
                 language="auto",
                 provider="cpu",
             )

@@ -53,7 +53,7 @@ Choose the model, engine, hosting location, speech recognizer, input protocol, a
 | 5. Observe and request | [Turn and GatewayTurns](../openskydive/client/turns.py), [PlanContext](../openskydive/providers/base.py), [GatewayClient](../openskydive/client/gateway_client.py) | `_run_turns` controls capture, observation, and scheduling. Direct calls use a provider. Gateway calls send the selected frame and request. Window identity and dispatch flags stay on the client. |
 | 6. Decode | [Providers](../openskydive/providers/), [registry](../openskydive/gateway/adapters.py), [gateway](../openskydive/gateway/server.py) | Convert tools, JSON, and Compact to canonical proposals. The server selects a supported model and decoder. It cannot approve input. |
 | 7. Execute and report | [Grounding](../openskydive/grounding.py), [policy](../openskydive/safety.py), [review](../openskydive/monitor.py), [runtimes](../openskydive/backends/) | `_handle_plan` checks scope, risk, takeover, and target before executing, rejecting, or asking. `action.result` records dispatch. |
-| 8. Evaluate | [Store](../openskydive/store.py), [optional recorder](../openskydive/client/recorder.py), [virtual desktop verifier](../benchmarks/turn_smoke.py) | Separate receipts, termination, and verification. Hide expected answers and checks from the model. Runtime code has no training-directory dependency. |
+| 8. Evaluate | [Store](../openskydive/store.py), [optional recorder](../openskydive/client/recorder.py), [virtual desktop verifier](../benchmarks/turn_smoke.py), [application trials](EVALUATION.md#windows-application-trials) | Separate receipts, termination, and verification. Hide expected answers and checks from the model. Runtime code has no training-directory dependency. |
 
 ### A single turn
 
@@ -68,6 +68,20 @@ Choose the model, engine, hosting location, speech recognizer, input protocol, a
 The local event history distinguishes `tier` with `L0`, the selected `observation.planner`, and the first parsed `model_proposal` in each revision. The daemon status keeps the current `planner` and `first_proposal` so the HUD can display them after a reconnect or a long task. A new task or correction clears the previous selection. Planner selection alone does not show that a service returned an action. A proposal can still be rejected locally. The route and proposal diagnostics contain no additional screenshot, target name or user text.
 
 An assisted Windows single click can describe a position, such as the first result, or explicitly require an accessible name. Quoted, explicitly named and clarified targets keep the [D058](DECISIONS.md#d058--2026-12-17--bind-a-single-named-click-to-the-users-target) checks. If such a name cannot be verified against the snapshot, an otherwise allowed real click needs confirmation. An ordinary visual description does not require an accessible name. A simple request to play an open 2048 board limits proposed input to one unmodified direction key at a time. The model chooses the key from the image. A second conflict stops the attempt.
+
+**Speech replay.** The local SenseVoice recognizer keeps inverse text
+normalization on by default. [D087](DECISIONS.md#d087--2026-12-22--separate-speech-formatting-from-segmentation-in-local-trials)
+allows an operator to disable it for a comparison at recognizer startup.
+Independent ASR still supplies the sole transcript. Neither a known task
+nor its reference spelling may fill gaps in that transcript.
+
+**Holo Step review.** After a successful click on a single named checkbox,
+the visual adapter can classify the current state. After a short literal
+entry, a separate question can read the visible value of a named field or
+the characters at the Notepad caret. [D088](DECISIONS.md#d088--2026-12-22--read-a-visible-result-before-proposing-completion)
+keeps the requested value out of that question. Compare locally and exactly.
+Only a completion proposal or a clarification can follow. A visual answer
+cannot supply another input or replace independent evaluation.
 
 ### Direct response boundaries
 
@@ -100,6 +114,14 @@ The [direction tracker](../openskydive/client/directions.py) recognizes a litera
 For open-ended tasks on a real desktop with UI settling and loop protection enabled, three successive arrow keys without a detected screen change prompt a focus check. Five pause the task for user guidance before another inference. A click labeled as a restart conflicts with an explicit continuation request. Screen changes cannot establish application focus, game state, a score or task completion.
 
 ### Invalidation and identity
+
+[D090](DECISIONS.md#d090--2026-12-22--bind-spoken-document-replacement-to-explicit-approval)
+requires the active confirmation ID to approve sensitive real desktop
+requests. A reply is bound to the prompt visible before asynchronous
+handling begins. For a transcribed full-document Notepad replacement,
+show the literal and ask before Ctrl+A. Retain the document identity
+locally and check it again before selection and writing. A correction or
+takeover invalidates the prepared range. See [safety limits](SAFETY.md).
 
 - The daemon's `connection_revision` protects settings and audio destinations. A route change stops existing capture. Requests issued for an old endpoint cannot use a new one.
 - Emergency stop invalidates pending speech separately. The HUD cancels requests and clears its queue. The daemon uses an in-memory `voice_generation` to reject incomplete uploads and late transcripts. All connected interfaces receive the stop. Reopening the microphone does not replay old input.
@@ -235,6 +257,12 @@ An explicit standalone request to activate a taskbar icon permits one click. Wit
 
 For an explicit taskbar editor activation without a write, finish as soon as the requested editor is stably in front. Skip the follow-up screenshot. If the editor already shows protected settings, a separate explicit request to create a new document in the named foreground editor can enter the same approval path described below. A new-document-only request needs no planning frame.
 
+**Explorer file properties.** [D085](DECISIONS.md#d085--2026-12-22--verify-explorer-property-cells-against-the-original-row)
+recognizes a narrow set of passive DirectUI properties inside a verified
+file row. Check the parent identity, process, state and selected pattern
+at the proposed point. A rename field, a different parent or another
+actionable control invalidates the hit.
+
 **Windows editor entry.** For a recognized one-time request naming Notepad, Sublime Text, Visual Studio Code or Word, the local dispatcher distinguishes a search query from the requested text. A matching app name can go to Windows search. The requested text requires the editor's foreground process. This focus check works independently of UI Automation. It supplies no process or control data to the model.
 
 An explicit request to click a named editor on the taskbar and enter a literal has two stages in assisted A. Before activation, request one named click or a question. A point on the primary taskbar can move farther than the usual 10% per-axis limit only if the requested name, proposal label and exactly one enabled button agree in a complete shell snapshot. A conflict stops input. After activation, a focused untitled document with no known text narrows the next proposal to the literal or a question. The adapter refreshes the tool prompt at each stage. The client still checks every proposal. This works with L0 off.
@@ -247,7 +275,11 @@ If this happens after a verified launch of Sublime Text or VS Code for a single 
 
 After a named launch, a matching click from another process or Enter in search, wait up to four seconds for the same editor window and process to stay in front for at least 100 ms. Bind further inputs to that window. A Direct or Step turn discards the old proposal and observes again. An enabled L0 macro checks the destination before its next action. Check the foreground before each character. Reject premature completion, stop on timeout or interrupted entry and restrict a submitted literal to review. See [D022](DECISIONS.md#d022--2026-12-16--wait-for-an-explicitly-named-editor-before-writing).
 
-**Editor focus and readback.** Pin the native keyboard destination at observation and check it before each character. With control assistance, the [Windows text verifier](../openskydive/backends/windows_text.py) also checks field identity and the collapsed caret before dispatch. It measures at most 4,096 character units on either side and compares the newly inserted range with a requested printable literal of up to 256 code points. The UI Automation worker returns only local identity, counts and a verdict. No field values or offsets enter a model request.
+**Explicit edits in the current document.** [D086](DECISIONS.md#d086--2026-12-22--bind-explicit-current-document-edits-to-notepad) adds a narrow guard for single Notepad instructions on Windows. A Step Holo proposal can select the whole document for replacement or move the caret to the end for append. Each needs its own observation and permission check. A subsequent proposal can type the user's literal once. A correction invalidates preparation. The dispatcher requires the same process, window, title, editing handle and native range, bounded to 4,096 UTF-16 units. Unsupported hosts and changed selections stop the task. The vision-only path uses native length and offset checks without UI Automation. The offsets cannot establish correct content.
+
+**Editor focus and readback.** Pin the native keyboard destination at observation and check it before each character. [D091](DECISIONS.md#d091--2026-12-22--wait-for-progress-between-notepad-characters) sets a 16 ms delay between Notepad characters when no interval is specified. During a pinned edit, check the expected native length and caret before sending another character. Only observations may repeat. A missing or inconsistent result stops the write.
+
+With control assistance, the [Windows text verifier](../openskydive/backends/windows_text.py) also checks field identity and the collapsed caret before dispatch. Only an explicitly prepared whole-document replacement can accept a selection covering the complete document. The verifier measures at most 4,096 character units on either side and compares the newly inserted range with a requested printable literal of up to 256 code points. The UI Automation worker returns only local identity, counts and a verdict. No field values or offsets enter a model request.
 
 | Local insertion result | Controller behavior |
 | --- | --- |
@@ -270,6 +302,17 @@ After a named launch, a matching click from another process or Enter in search, 
 ## 6. Target state machine and success criteria
 
 This is an M3 acceptance target. The current runtime has no general cross-application outcome verifier.
+
+The [benchmark verifier](../benchmarks/windows_apps/runner.py) observes
+disposable application state outside the controller. It checks a fresh
+baseline, samples effects after dispatch and checks terminal state again.
+The controller receives ordinary execution receipts. Test answers, UIA
+readback, directory contents and DOM values stay out of model context.
+Benchmark verdicts never trigger another action or substitute for product
+verification. The native evaluator uses its own UIA worker so that sampling
+cannot occupy the controller's single outstanding query slot. The separate
+[local controls arm](DECISIONS.md#d089--2026-12-22--measure-local-windows-controls-as-a-separate-arm)
+allows existing client-side checks while retaining the same terminal checks.
 
 ```text
 Receive → Observe → Goal already satisfied? → Yes → Finish

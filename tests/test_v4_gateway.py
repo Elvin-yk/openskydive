@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from openskydive.config import Settings
-from openskydive.gateway import LocalOmniAdapter, SessionConfig, TurnRequest, build_default_registry
+from openskydive.gateway import LocalOmniAdapter, SessionConfig, TurnRequest, build_default_registry, local_omni
 from openskydive.gateway.local_omni import DEFAULT_OMNI_ADAPTER, V4_OMNI_ADAPTER, _load_peft_adapter
 from openskydive.protocol import canonicalize_key_chord, encode_frame_message, validate_frame_message
 
@@ -74,9 +74,19 @@ def test_invalid_export_never_loads_a_legacy_lora(tmp_path, contents):
         LocalOmniAdapter(model_id=str(tmp_path))
 
 
-def test_legacy_and_explicit_settings(merged):
+@pytest.mark.parametrize("cached", [False, True])
+def test_legacy_and_explicit_settings(merged, cached, tmp_path, monkeypatch):
+    # Resolve both cold and preloaded defaults without using the developer's
+    # real training cache or downloading any model.
+    root = tmp_path / "checkout"
+    monkeypatch.setattr(local_omni, "__file__", str(root / "openskydive" / "gateway" / "local_omni.py"))
+    adapter = root / "training" / "cache" / DEFAULT_OMNI_ADAPTER.rsplit("/", 1)[-1]
+    if cached:
+        adapter.mkdir(parents=True)
+        (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
     legacy = LocalOmniAdapter()
-    assert legacy._runtime.adapter_id == DEFAULT_OMNI_ADAPTER and not legacy._runtime.compact
+    assert legacy._runtime.adapter_id == (str(adapter) if cached else DEFAULT_OMNI_ADAPTER)
+    assert not legacy._runtime.compact
     assert legacy.capabilities().temporal_frames == 2
     assert legacy.capabilities().max_frame_width == 1280
     assert (legacy._runtime.image_max_pixels, legacy._runtime.max_kv_tokens) == (262_144, 4096)

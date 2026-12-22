@@ -6,7 +6,9 @@ import asyncio
 import subprocess
 import struct
 import sys
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import aiohttp
 import pytest
@@ -21,6 +23,28 @@ from openskydive.gateway.streaming_asr import (
     sherpa_onnx_installed,
 )
 from openskydive.gateway.stt import GatewaySTT
+
+
+@pytest.mark.parametrize("option,expected", [(None, True), ("0", False), ("off", False), ("1", True), ("unknown", True)])
+def test_sensevoice_formatting_is_an_explicit_process_option(monkeypatch, tmp_path, option, expected):
+    from openskydive.gateway import streaming_asr
+
+    monkeypatch.delenv("OPENSKYDIVE_STT_USE_ITN", raising=False)
+    if option is not None:
+        monkeypatch.setenv("OPENSKYDIVE_STT_USE_ITN", option)
+    monkeypatch.setenv("OPENSKYDIVE_STT_IDLE_SILENCE_MS", "1000")
+    monkeypatch.delenv("OPENSKYDIVE_STT_ACTIVE_SILENCE_MS", raising=False)
+    monkeypatch.setattr("openskydive.gateway.stt.sherpa_onnx_installed", lambda: True)
+    monkeypatch.setattr(streaming_asr, "ensure_sensevoice_models", lambda path: [tmp_path] * 3)
+    load = Mock()
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(OfflineRecognizer=SimpleNamespace(from_sense_voice=load)))
+    stt = GatewaySTT(backend="sensevoice", sherpa_dir=str(tmp_path))
+    assert ("no-itn" in stt.backend_name) == (not expected)
+    load.assert_not_called()
+    engine = stt._ensure_sensevoice_engine()
+    assert (engine.idle_silence_ms, engine.active_silence_ms) == (1000, 330)
+    assert engine.preload()
+    assert load.call_args.kwargs["use_itn"] is expected
 
 
 def test_base_gateway_without_numpy():

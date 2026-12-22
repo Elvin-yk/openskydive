@@ -140,6 +140,55 @@ def test_reacquisition_requires_the_same_control_at_the_same_position():
     assert client.resolve(SAVE, SCREEN.size) is node
 
 
+@pytest.mark.parametrize("case", [
+    "name", "column", "rename", "other_column", "editable", "password", "invoke", "text",
+    "keyboard", "focused", "different_parent", "different_process", "wrong_owner", "wrong_class",
+    "wrong_framework", "other_role", "outside", "no_window", "disabled",
+])
+def test_explorer_only_accepts_a_display_cell_of_the_exact_pinned_row(case):
+    client = windows_uia._Client.__new__(windows_uia._Client)
+    client.u = SimpleNamespace(
+        tagPOINT=lambda x, y: (x, y), UIA_EditControlTypeId=1, UIA_IsValuePatternAvailablePropertyId="value",
+        UIA_IsTextPatternAvailablePropertyId="text", UIA_IsInvokePatternAvailablePropertyId="invoke",
+        UIA_IsTogglePatternAvailablePropertyId="toggle", UIA_IsSelectionItemPatternAvailablePropertyId="selection",
+        UIA_ValueIsReadOnlyPropertyId="readonly",
+    )
+    client.roles, client.cache = {1: "Edit", 2: "ListItem"}, object()
+    client.api = Mock()
+    row = replace(SAVE, role="Button" if case == "other_role" else "ListItem", pattern="SelectionItem", state=0)
+    cell = client.api.ElementFromPointBuildCache.return_value
+    cell.CachedControlType = 1
+    cell.CachedIsEnabled = case != "disabled"
+    cell.CachedIsOffscreen = False
+    cell.CachedIsPassword = case == "password"
+    cell.CurrentProcessId = SCREEN.window[1]
+    cell.CurrentIsKeyboardFocusable = case in {"keyboard", "column", "editable"}
+    cell.CurrentHasKeyboardFocus = case == "focused"
+    cell.CurrentClassName = "Edit" if case == "wrong_class" else "UIProperty"
+    cell.CurrentFrameworkId = "Win32" if case == "wrong_framework" else "DirectUI"
+    cell.CurrentAutomationId = ("System.Title" if case == "other_column" else "System.Size"
+                                if case in {"column", "editable"} else "System.ItemNameDisplay")
+    cell.GetCurrentPropertyValue.side_effect = lambda k: k == "value" or (k == "readonly" and case == "column") or k == case
+    owner = client.api.ElementFromHandle.return_value
+    owner.CurrentClassName = "Other" if case == "wrong_owner" else "CabinetWClass"
+    owner.CurrentProcessId = SCREEN.window[1]
+    focus = client.api.GetFocusedElement.return_value
+    focus.CurrentProcessId, focus.CurrentIsPassword = SCREEN.window[1], False
+    focus.CurrentControlType = 1 if case == "rename" else 2
+    parent = client.api.ControlViewWalker.GetParentElementBuildCache.return_value
+    parent.CurrentProcessId = 44 if case == "different_process" else SCREEN.window[1]
+    parent.CurrentFrameworkId, parent.CurrentClassName = "DirectUI", "UIItem"
+    match = replace(row, state=1) if case == "different_parent" else row
+    client.item = lambda node, size: match if node is parent else None
+    result = client.resolve(row, SCREEN.size, window=None if case == "no_window" else SCREEN.window,
+                            point=(1, 1) if case == "outside" else (190, 123))
+    assert result is (parent if case in {"name", "column"} else None)
+    if case == "outside":
+        client.api.ElementFromPointBuildCache.assert_not_called()
+    else:
+        client.api.ElementFromPointBuildCache.assert_called_once_with((190, 123), client.cache)
+
+
 @pytest.mark.parametrize("name,proposal", [
     ("Google Chrome - 1 running window", "Chrome"),
     ("Google Chrome - 2 running windows", "任务栏 Chrome 图标"),

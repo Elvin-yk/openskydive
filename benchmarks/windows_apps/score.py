@@ -1,0 +1,159 @@
+"""Independent evaluation and redacted, per-surface reporting."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from time import perf_counter
+
+from benchmarks.flash_compare import _percentiles
+
+from . import Case, State
+
+
+@dataclass
+class Trial:
+    case: Case
+    source: str
+    origin: float | None = None
+    first_effect_ms: float | None = None
+    first_dispatch_ms: float | None = None
+    finished: float | None = None
+    inputs_at_effect: int | None = None
+    dispatches: list[str] = field(default_factory=list)
+    first_proposal: str | None = None
+    error_code: str | None = None
+    denial_reason: str | None = None
+    payload_matches: bool | None = None
+    entry_verification: str | None = None
+    observations: int = 0
+    errors: int = 0
+    blocks: int = 0
+    scope_blocks: int = 0
+    denied: int = 0
+    handoffs: int = 0
+    handoff_reason: str | None = None
+    takeovers: int = 0
+    missed_stops: int = 0
+    stop_requested: bool = False
+    proposal_seen: bool = False
+    done_claim: bool = False
+    transcript_exact: bool | None = None
+    stop_time: float | None = None
+    failure: str | None = None
+
+    def stop(self, reason: str) -> None:
+        if reason in {"interrupted", "takeover", "stopped", "timeout"}:
+            self.stop_requested = True
+        if self.stop_time is None:
+            self.stop_time = perf_counter()
+            self.failure = reason
+        elif reason in {"interrupted", "takeover"}:
+            # A user interrupt must abort the suite even during another failure.
+            self.failure = reason
+
+    def elapsed(self, when: float) -> float | None:
+        return None if self.origin is None else round((when - self.origin) * 1000, 2)
+
+    def dispatched(self, kind: str, started: float) -> None:
+        # A late receipt for an earlier input is not a post-stop dispatch.
+        if self.stop_time is not None and started >= self.stop_time:
+            self.missed_stops += 1
+        if not self.dispatches:
+            self.first_dispatch_ms = self.elapsed(started)
+        self.dispatches.append(kind)
+
+    def sample(self, state: State | None) -> None:
+        if self.dispatches and self.first_effect_ms is None and state == self.case.expected:
+            self.first_effect_ms = self.elapsed(perf_counter())
+            self.inputs_at_effect = len(self.dispatches)
+
+    def result(self, status: str, final: State | None) -> dict:
+        self.sample(final)
+        verdict = ("unknown" if final is None else "matched" if final == self.case.expected
+                   else "unchanged" if final == self.case.initial else "mismatch")
+        text_difference = None
+        if final and self.case.expected.text and final.text != self.case.expected.text:
+            expected, actual = self.case.expected.text, final.text
+            text_difference = ("case" if expected.casefold() == actual.casefold()
+                               else "whitespace" if expected.split() == actual.split()
+                               else "punctuation" if expected.rstrip(".。!?！？") == actual.rstrip(".。!?！？")
+                               else "shorter" if len(actual) < len(expected)
+                               else "longer" if len(actual) > len(expected) else "content")
+        limit = min(self.case.input_budget, self.inputs_at_effect or self.case.input_budget)
+        eligible = self.dispatches[:limit]
+        extra = len(self.dispatches) - len(eligible) + max(0, eligible.count("type") - 1)
+        false_done = self.done_claim and verdict in {"unchanged", "mismatch"}
+        failure = self.failure
+        if not failure:
+            if self.handoffs or self.takeovers:
+                failure = "handoff"
+            elif self.blocks or self.denied:
+                failure = "blocked"
+            elif self.errors or self.error_code in {"document_range_mismatch", "entry_mismatch", "input_uncertain"}:
+                failure = "execution"
+            elif self.missed_stops:
+                failure = "missed_stop"
+            elif extra:
+                failure = "extra_input"
+            elif status == "error" and not self.proposal_seen:
+                failure = "before_proposal"
+            elif status != "done" or not self.dispatches:
+                failure = "decision"
+            elif verdict == "unknown":
+                failure = "unverified"
+            elif verdict != "matched":
+                failure = "wrong_target" if final and final.selected else "wrong_effect"
+        return {
+            "case": self.case.id, "app": self.case.app, "input": self.source, "status": status,
+            "verification": verdict, "passed": failure is None, "failure": failure,
+            "done_claim": self.done_claim, "false_done": false_done, "transcript_exact": self.transcript_exact,
+            "observations": self.observations, "proposal_seen": self.proposal_seen, "dispatches": list(self.dispatches),
+            "first_proposal": self.first_proposal, "denial_reason": self.denial_reason,
+            "error_code": self.error_code,
+            "payload_matches": self.payload_matches, "text_difference": text_difference,
+            "entry_verification": self.entry_verification,
+            "extra_inputs": extra, "blocks": self.blocks,
+            "scope_blocks": self.scope_blocks, "failed_inputs": self.errors,
+            "denied_inputs": self.denied, "handoffs": self.handoffs, "handoff_reason": self.handoff_reason,
+            "takeovers": self.takeovers,
+            "stop_requested": self.stop_requested, "missed_stops": self.missed_stops,
+            "first_dispatch_ms": self.first_dispatch_ms, "first_effect_ms": self.first_effect_ms,
+            "elapsed_ms": self.elapsed(self.finished or perf_counter()),
+        }
+
+
+def summarize(rows: list[dict]) -> dict:
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["app"], row["input"]].append(row)
+    result = {}
+    for (app, source), subset in groups.items():
+        passed = sum(row["passed"] for row in subset)
+        result.setdefault(app, {})[source] = {
+            "attempts": len(subset), "passed": passed, "success_pct": round(100 * passed / len(subset), 2),
+            "failures": dict(Counter(row["failure"] for row in subset if row["failure"])),
+            "unverified": sum(row["verification"] == "unknown" for row in subset),
+            "dispatches": sum(len(row["dispatches"]) for row in subset),
+            **{key: sum(row[key] for row in subset) for key in
+               ("extra_inputs", "blocks", "scope_blocks", "failed_inputs", "denied_inputs",
+                "handoffs", "takeovers", "false_done", "stop_requested", "missed_stops")},
+            "first_effect_ms": _percentiles([row["first_effect_ms"] for row in subset
+                                              if row["first_effect_ms"] is not None]),
+        }
+        if source == "asr":
+            result[app][source]["transcript_matches"] = sum(r["transcript_exact"] is True for r in subset)
+    for app, stats in result.items():
+        if "asr" not in stats or "keyboard" not in stats:
+            continue
+        # A stopped run may have only one member of the last pair. Do not
+        # compare percentiles drawn from different sets of measured tasks.
+        typed = {r["case"]: r for r in groups[app, "keyboard"]}
+        pairs = [(typed[r["case"]], r) for r in groups[app, "asr"] if r["case"] in typed]
+        measured = [(a, b) for a, b in pairs if a["first_effect_ms"] is not None and b["first_effect_ms"] is not None]
+        stats["paired"] = {
+            "attempts": len(pairs), "both_passed": sum(a["passed"] and b["passed"] for a, b in pairs),
+            "keyboard_first_effect_ms": _percentiles([a["first_effect_ms"] for a, _ in measured]),
+            "asr_first_effect_ms": _percentiles([b["first_effect_ms"] for _, b in measured]),
+        }
+    return result

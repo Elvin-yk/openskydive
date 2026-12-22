@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from openskydive.backends.windows_text import compare_insertion, inspect_focus
+from openskydive.backends.windows_text import NotepadRange, compare_insertion, inspect_focus, notepad_range
 from openskydive.backends.windows_uia import WindowsControls
 from openskydive.ui_elements import EditorFocus
 
@@ -37,6 +37,44 @@ def document():
     api = Mock()
     api.GetFocusedElement.return_value = node
     return SimpleNamespace(api=api, u=U), node, caret
+
+
+@pytest.mark.parametrize("case", ["valid", "stale", "timeout", "readonly", "password", "wrong_field", "too_large", "missing"])
+def test_native_notepad_range_guard_never_reads_document_text(case):
+    user = Mock()
+    user.GetWindowLongW.return_value = {"readonly": 0x800, "password": 0x20}.get(case, 0)
+    def name(hwnd, buffer, size):
+        buffer.value = "Edit" if case == "wrong_field" else "RichEditD2DPT"
+
+    def send(hwnd, message, left, right, flags, limit, result):
+        assert message in {0x000E, 0x00B0} and limit <= 100
+        if message == 0x000E:
+            result._obj.value = 5000 if case == "too_large" else 5
+        elif case != "missing":
+            left._obj.value, right._obj.value = 0, 6 if case == "stale" else 5
+        return case != "timeout"
+
+    user.GetClassNameW.side_effect = name
+    user.SendMessageTimeoutW.side_effect = send
+    value = notepad_range(user, WINDOW, 9, "*private")
+    if case == "valid":
+        assert value == NotepadRange(WINDOW, 9, "private", 5, 0, 5)
+        assert "private" not in repr(value)
+        assert value.inserted("A😀") == NotepadRange(WINDOW, 9, "private", 3, 3, 3)
+        assert value.prepared("ctrl+end").inserted("新") == NotepadRange(WINDOW, 9, "private", 6, 6, 6)
+    else:
+        assert value is None
+
+
+@pytest.mark.parametrize("edges", [(0, 0), (0, -1), (1, 0)])
+def test_replacement_selects_the_entire_original_document_or_refuses(edges):
+    client, node, caret = document()
+    caret.CompareEndpoints.side_effect = edges
+    result = inspect_focus(client, WINDOW, 91, lambda: True, replace_all=True)
+    assert (result is not None) == (edges == (0, 0))
+    if result:
+        assert result[0].extent == (0, 0) and result[1] == "unknown"
+    node.GetCurrentPattern.return_value.QueryInterface.return_value.DocumentRange.GetText.assert_not_called()
 
 
 @pytest.mark.parametrize("text", ["sample", "你好", "A  B!", "✈"])

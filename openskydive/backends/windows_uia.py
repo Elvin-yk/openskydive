@@ -93,13 +93,53 @@ class _Client:
                 items.append(item)
         return ControlSnapshot(window, size, tuple(items), "partial" if truncated else "ready" if items else "empty")
 
-    def resolve(self, target: Control, size: tuple[int, int]) -> Any:
-        hit = self.api.ElementFromPointBuildCache(self.u.tagPOINT(*target.center), self.cache)
+    def _file_row(self, cell: Any, target: Control, size: tuple[int, int], window: WindowId) -> Any:
+        """Explorer exposes display columns as Edit controls, including the file name."""
+        u = self.u
+        if (target.role != "ListItem" or target.pattern != "SelectionItem" or not target.enabled
+                or target.state not in (0, 1) or cell.CachedControlType != u.UIA_EditControlTypeId
+                or cell.CachedIsOffscreen or cell.CachedIsPassword or not cell.CachedIsEnabled
+                or cell.CurrentProcessId != window[1] or cell.CurrentHasKeyboardFocus
+                or cell.CurrentFrameworkId != "DirectUI" or cell.CurrentClassName != "UIProperty"):
+            return None
+        prop = cell.GetCurrentPropertyValue
+        if (not prop(u.UIA_IsValuePatternAvailablePropertyId) or prop(u.UIA_IsTextPatternAvailablePropertyId)
+                or prop(u.UIA_IsInvokePatternAvailablePropertyId) or prop(u.UIA_IsTogglePatternAvailablePropertyId)
+                or prop(u.UIA_IsSelectionItemPatternAvailablePropertyId)):
+            return None
+        column = cell.CurrentAutomationId
+        if column == "System.ItemNameDisplay":
+            # The passive name cell supports Value but cannot take focus.
+            if cell.CurrentIsKeyboardFocusable:
+                return None
+        elif (column not in {"System.DateModified", "System.ItemTypeText", "System.Size"}
+              or prop(u.UIA_ValueIsReadOnlyPropertyId) is not True):
+            return None
+        owner = self.api.ElementFromHandle(window[0])
+        focus = self.api.GetFocusedElement()
+        if (not owner or owner.CurrentClassName != "CabinetWClass" or owner.CurrentProcessId != window[1]
+                or not focus or focus.CurrentProcessId != window[1] or focus.CurrentIsPassword
+                or focus.CurrentControlType == u.UIA_EditControlTypeId):
+            return None
+        parent = self.api.ControlViewWalker.GetParentElementBuildCache(cell, self.cache)
+        if (parent and parent.CurrentProcessId == window[1] and parent.CurrentClassName == "UIItem"
+                and parent.CurrentFrameworkId == "DirectUI" and self.item(parent, size) == target):
+            return parent
+        return None
+
+    def resolve(self, target: Control, size: tuple[int, int], *, window: WindowId | None = None,
+                point: tuple[int, int] | None = None) -> Any:
+        position = point or target.center
+        if not target.contains(*position):
+            return None
+        hit = self.api.ElementFromPointBuildCache(self.u.tagPOINT(*position), self.cache)
         for _ in range(4):
             if not hit:
                 break
             if self.item(hit, size) == target:
                 return hit
+            if window and self.roles.get(hit.CachedControlType) == "Edit":
+                return self._file_row(hit, target, size, window)
             # Never look through an unrelated actionable child or password field.
             if hit.CachedControlType in self.roles or hit.CachedIsPassword:
                 break
@@ -203,7 +243,7 @@ class WindowsControls:
         return (self.keyboard_focus is not None and self.foreground() == window
                 and self.keyboard_focus(window) == focus.handle)
 
-    async def editor_focus(self, window: WindowId, *, assisted: bool) -> EditorFocus | None:
+    async def editor_focus(self, window: WindowId, *, assisted: bool, replace_all: bool = False) -> EditorFocus | None:
         if not self.keyboard_focus or self.foreground() != window:
             return None
         handle = self.keyboard_focus(window)
@@ -215,7 +255,7 @@ class WindowsControls:
 
         def read(client, valid):
             current = lambda: valid() and self.same_focus(window, native)
-            return inspect_focus(client, window, handle, current) if current() else None
+            return inspect_focus(client, window, handle, current, replace_all=replace_all) if current() else None
 
         sample = await self._call(read, 0.45)
         return sample[0] if sample and self.same_focus(window, native) else None
@@ -343,10 +383,15 @@ class WindowsControls:
         owner = snapshot.taskbar or snapshot.window
         return self.top_window(*target.center) == owner[0]
 
-    async def verify(self, snapshot: ControlSnapshot, target: Control) -> bool:
+    async def verify(self, snapshot: ControlSnapshot, target: Control, *,
+                     point: tuple[int, int] | None = None) -> bool:
+        def current():
+            return (self.current(snapshot, target) and
+                    (point is None or (target.contains(*point) and self.top_window(*point) == snapshot.window[0])))
+
         def check(client, valid):
-            return (self.current(snapshot, target) and bool(client.resolve(target, snapshot.size))
-                    and valid() and self.current(snapshot, target))
+            return (current() and bool(client.resolve(target, snapshot.size, window=snapshot.window, point=point))
+                    and valid() and current())
         return bool(await self._call(check, 0.5))
 
     async def read_effect(self, snapshot: ControlSnapshot, target: Control) -> str:
@@ -358,9 +403,9 @@ class WindowsControls:
         def read(client, valid):
             if not valid() or not self.current(snapshot, target):
                 return "unknown"
-            if client.resolve(expected, snapshot.size) and valid() and self.current(snapshot, target):
+            if client.resolve(expected, snapshot.size, window=snapshot.window) and valid() and self.current(snapshot, target):
                 return "toggled" if target.pattern == "Toggle" else "selected"
-            if client.resolve(target, snapshot.size) and valid() and self.current(snapshot, target):
+            if client.resolve(target, snapshot.size, window=snapshot.window) and valid() and self.current(snapshot, target):
                 return "unchanged"
             return "unknown"
 
@@ -373,7 +418,7 @@ class WindowsControls:
             if (snapshot.taskbar or snapshot.status != "ready" or target not in snapshot.items or not target.enabled
                     or not target.pattern or not permitted()):
                 return None
-            node = client.resolve(target, snapshot.size)
+            node = client.resolve(target, snapshot.size, window=snapshot.window)
             return client.activate(node, target, permitted) if node else None
 
         return await self._call(send, 1.0) or ActionResult(

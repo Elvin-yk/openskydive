@@ -84,6 +84,185 @@ Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests
 
 Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py tests/test_continuous.py` for consent, isolation, coordinate conversion and continuous recovery. To test whether hints reduce wrong targets, compare the same non-sensitive foreground window, tasks, model, frame size and local verification settings in Guide with sharing off and on. Record `control_hint_count`, missing observations, independently checked marker hits, input tokens and latency. Do not retain control names in the report. Disable sharing if the gain does not justify the extra disclosure or cost.
 
+## Windows application trials
+
+The [application suite](../benchmarks/windows_apps/__main__.py) implements
+[D084](DECISIONS.md#d084--2026-12-22--verify-disposable-application-trials-outside-the-controller).
+It runs A with the shared controller. Use a source checkout and the client
+environment. Listing the [ten tasks](../benchmarks/windows_apps/__init__.py)
+opens no application, reads no saved settings and contacts no service.
+
+```powershell
+python -m benchmarks.windows_apps --list
+python -m pytest tests/test_windows_apps.py tests/test_windows_apps_native.py
+```
+
+| Surface | Fresh state per attempt | Independent terminal check |
+| --- | --- | --- |
+| Windows Notepad · 4 | A unique blank or seeded document | Read the entire bounded UIA document range in the original focused field. English, Chinese, append and replace must match exactly, including unchanged text. |
+| Windows Explorer · 3 | Three empty test files in a unique directory | All three UIA rows must be present. Check the exact selected set, original directory entries and file sizes. Allow hidden extensions only for unambiguous rows. |
+| Isolated browser · 3 | A new temporary browser profile and loopback form | Check the name field, both checkboxes and the trapped submit event using the DOM. The headless browser uses its own input and viewport. Report it separately from native Windows input. |
+
+**Preparation.** Use an authorized, disposable Windows session on one primary
+monitor with double-click to open files. Close unrelated windows and disable
+notifications. Use the existing browser extra (`python -m pip install -e ".[browser]"`)
+with Edge, Chrome or Playwright Chromium for browser cases. The optional
+`OPENSKYDIVE_TEST_BROWSER=1` pytest check uses a scripted loopback service
+on the isolated page. That check is E0.
+
+**Check the fixture first.** The next command opens a real application and
+reads local state. It sends no planner request or desktop input. Inspect any
+setup failure before running the model. Repeat `--case` to select several
+tasks or use `--all` for the full suite.
+
+```powershell
+python -m benchmarks.windows_apps --check-fixtures --case notepad-append-zh
+```
+
+**Run only with authorization.** `--live` permits capture and real application
+input. Start the selected local service first. Verify the service's own
+downstream routing. A loopback address alone cannot guarantee local inference.
+Each native request includes a primary-monitor image masked outside the
+fixture window. Other tabs, overlays and paths inside those bounds may be
+visible. Browser requests include the isolated viewport. Use a fresh output
+path for each run. When using `--out`, the runner saves completed rows before
+opening the next fixture. An `in_progress` field identifies a partial file.
+
+```powershell
+python -m benchmarks.windows_apps --live --case notepad-append-zh --gateway 127.0.0.1:17880 --out .openskydive/notepad-step.json
+python -m benchmarks.windows_apps --live --case browser-check --direct http://127.0.0.1:30000/v1 --model local-omni --out .openskydive/form-direct.json
+```
+
+The runner uses balanced permissions, six steps, a 60-second task budget,
+vision-only observations by default and an in-memory store. L0, memory, the additional
+model monitor, trajectories and automatic approvals are off. An extra guard
+limits input to single left clicks, bounded printable text and basic editing
+or navigation keys. Explorer accepts one click on a fixture row. The guard
+can reject input but cannot choose coordinates or supply text. Missing or
+changed targets fail closed. A question or confirmation ends the attempt.
+Double-press Esc within one second during a native task to interrupt the run.
+Focus loss or takeover also ends the batch. The browser closes after each
+attempt. Native launchers may reuse windows, so the suite leaves native tabs
+and seed files under `.openskydive/windows-apps/` for inspection. Close them
+and discard the workspace when finished.
+
+**Optional native comparison.** Use `--local-controls` only with `--live`
+and explicit native cases. It enables local Windows control binding and
+bounded insertion checks. It keeps control hints and native UIA invocation
+off. The evaluation worker does its own fresh reads. Both workers use the OS
+accessibility provider. A common provider error can affect both results.
+Compare this arm to the same tasks without the flag. Report browser trials
+separately. See [D089](DECISIONS.md#d089--2026-12-22--measure-local-windows-controls-as-a-separate-arm).
+
+```powershell
+python -m benchmarks.windows_apps --live --local-controls --case notepad-append-zh --case explorer-expenses --gateway 127.0.0.1:17884 --out .openskydive/native-controls.json
+```
+
+**Matched speech replay.** Supply one non-silent mono 16 kHz PCM16 WAV per
+case named `<case-id>.wav`. Alternatively synthesize the public instructions
+with Windows Zira and Huihui. The synthesis command refuses existing files.
+Start a separate local streaming recognizer before the paired run.
+
+```powershell
+powershell.exe -NoProfile -File benchmarks/synthesize_turns.ps1 -WindowsApps
+python -m benchmarks.windows_apps --live --all --gateway 127.0.0.1:17880 --speech-dir .openskydive/windows-voice --asr 127.0.0.1:17881 --out .openskydive/windows-paired.json
+```
+
+The runner validates every selected recording before opening applications.
+It alternates keyboard-first and ASR-first pairs. Only the recognizer receives
+audio. Only one complete final transcript can start the voice task. Missing
+or split finals fail. An exact transcript match is a diagnostic, never a
+replacement instruction. These trials exercise replay and independent ASR.
+They give no evidence about live microphone latency or native audio inference.
+
+For the optional SenseVoice comparison, start the independent recognizer
+in a new PowerShell session. The following overrides apply to that process
+tree. Keep the same PCM hashes. Do not join split finals or reconstruct
+case or punctuation from the reference. A longer idle endpoint may add
+latency. Disabling normalization may remove case as well as punctuation.
+For the default arm, stop this ASR instance and start one in a clean shell
+without either override. The normal idle threshold is 450 ms and inverse
+text normalization is enabled. The active speech threshold is unchanged.
+
+```powershell
+$env:OPENSKYDIVE_STT_IDLE_SILENCE_MS = '1000'
+$env:OPENSKYDIVE_STT_USE_ITN = '0'
+powershell.exe -NoProfile -File examples/continuous.ps1 -Action Start -Service Asr -Python .\.venv\Scripts\python.exe
+```
+
+**Read the JSON.** Require a successful controller exit, at least one
+acknowledged input, two matching final reads 100 ms apart and no failure,
+intervention or extra input. Receipts alone cannot pass. `false_done` counts
+a completion claim contradicted by known final state. Missing or unstable
+state is `unknown`. Extra inputs include dispatches beyond the case budget,
+repeated typing and input after the first observed match, counting overlap
+once. `missed_stops` counts acknowledged actions started after the stop
+boundary. Check the number of stop requests before interpreting a zero.
+It cannot detect individual OS events inside an in-flight action.
+
+`first_proposal` records only the first parsed proposal in the task.
+`dispatches` lists acknowledged inputs. `payload_matches` checks whether
+the first acknowledged text could produce the expected text by itself or
+after the fixture prefix. This diagnostic runs after dispatch.
+`entry_verification` describes the controller's local insertion check.
+`verification` compares the full terminal state with the original task.
+A correctly delivered transcript can still fail that independent check.
+`text_difference`, `denial_reason` and `error_code` omit raw text. Only
+a single nonempty ASR final is eligible. Inspect `finals` on a failed replay.
+On a setup interruption inspect `setup_error` before starting a fresh batch.
+The suite never resumes after a takeover.
+
+Measure with a monotonic clock from task submission or the last replayed
+audio chunk. `first_dispatch_ms` ends at the runtime call for the first
+acknowledged input. `first_effect_ms` ends at the first independent exact
+match, sampled after a receipt and then about every 50 ms. It includes
+readback latency. `elapsed_ms` ends after final verification. Inspect
+per-app and per-input success denominators, including setup failures,
+timeouts and handoffs. An aborted batch reports planned and attempted work
+separately. Nearest-rank P50/P95 include sample counts. Paired timings require
+both measurements from the same case. Ten cases are a smoke suite. Collect
+larger repeated samples before drawing latency conclusions.
+
+Keep the [run metadata](#run-records-and-proposed-targets) alongside the
+redacted report, including application and model versions, gateway settings,
+hardware, warmup and any intervention. The offline tests and fixture
+checks establish no real-model success rate.
+
+### Windows results from 22 December 2026
+
+The [run record](../benchmarks/2026-12-22-windows-apps.json) covers Holo
+3.1 4B with the 1080p grounding adapter on local vLLM, based on `522bb2a`
+plus working-tree changes. Each task had one keyboard and one synthetic
+speech attempt per comparison. The final two runs used the same code,
+audio and scoring. They used CPU SenseVoice Small INT8 with a 1,000 ms
+idle threshold and inverse text normalization off. These were temporary
+settings. No live microphone or stop challenge was used.
+
+| E3 surface and observation | Keyboard passed | Speech passed | Exact final state, keyboard / speech | First exact effect P50 / P95 in ms, keyboard | Speech |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows, image only | 5/7 | 3/7 | 7/7 · 5/7 | 2,220 / 3,184 (7) | 2,393 / 3,055 (5) |
+| Windows, local controls | 7/7 | 5/7 | 7/7 · 5/7 | 2,366 / 3,717 (7) | 2,665 / 3,890 (5) |
+| Headless Edge, image only | 3/3 | 2/3 | 3/3 · 2/3 | 893 / 1,632 (3) | 1,016 / 1,306 (2) |
+
+In the image-only run, four correct Chinese edits ended in clarification.
+Local insertion checks allowed all four to finish. In both native arms the
+English spoken insertion required clarification, and the spoken replacement
+stopped for confirmation before selection. The spoken name-field request
+also ended without input in Edge. Neither final run had a false completion,
+extra dispatch or unknown terminal state. The two groups had the same number
+of correct native final states. This small sample cannot establish latency
+or generalization across layouts. One assisted fixture used guarded activation
+from an earlier test window during setup.
+
+The original native baseline passed 1/7 keyboard and 0/7 speech attempts
+once prepared. The separate browser baseline passed 1/3 and 0/3. The original
+all-task run had 14 failed launches and retries had six more, giving 1/34
+native passes including those launches. The first follow-up also aborted
+once before a new fixture was available. The record preserves intervening
+batches, including an English character loss and a spoken case mismatch.
+Replay segmentation, model prompts, local checks and execution all changed
+since the first baseline. It cannot isolate any one change.
+
 ## Earlier records and controls
 
 The [CLI smoke run](../benchmarks/2026-12-16-virtual-cli.json) used runtime revision `b19c86d` to run `Open Notes` once with a real 4B model. It retains the command, negotiation, actions, receipts, and token counts with session IDs removed. Only the virtual application receipt is available. Exclude this run from E2 success rates because it lacks an independent state assertion.

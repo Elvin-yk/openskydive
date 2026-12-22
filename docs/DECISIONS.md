@@ -844,6 +844,176 @@ coverage remains a separate M8 requirement. To stop publication, disable the
 release workflow. Withdraw a faulty release, retain the previous build and
 issue a corrected version under a fresh tag.
 
+## D084 — 2026-12-22 — Verify disposable application trials outside the controller
+
+**Accepted for benchmarks only.** The [virtual tasks](../benchmarks/turn_smoke.py)
+can assert simulator state. The Win32 control check uses a synthetic caret.
+Neither establishes that an action changed the intended application. A dispatch
+receipt and a model's completion claim cannot supply that evidence either.
+
+Run A on fresh Notepad documents, Explorer directories and an isolated local
+browser form. Compare independently observed initial and final state. Count
+failed setup, timeouts, handoffs and unverified results. Report the browser
+separately because it uses the browser runtime and no Windows input. Replaying
+a recording through independent ASR measures a different path from typing.
+Keep the reference out of that path. See the [evaluation protocol](EVALUATION.md).
+
+Prefer small, fixed tasks to arbitrary commands on a personal desktop. This
+limits coverage but permits exact checks and a narrow input boundary. Require
+an explicit live run and local services. Never approve a confirmation. Keep
+reports free of frames, paths, transcripts and generated content. No saved
+settings, product permissions or runtime success semantics change. Existing
+scores remain separate. Omit the opt-in suite to return to offline checks.
+
+## D085 — 2026-12-22 — Verify Explorer property cells against the original row
+
+**Accepted.** In the first Windows application run all six Explorer attempts
+ended before dispatch. On the same Windows 11 layout, UI Automation returned
+an Edit for every row center. Each DirectUI property was a direct child of
+the exact ListItem. A separate frozen-frame probe hit all three requested
+rows. That probe cannot establish a real click or explain every denial.
+
+Allow a narrow hit-test exception for the display cells of a selectable
+DirectUI file row. Check the process, property, focus, supported patterns
+and exact parent identity and state. Reject active edits and unrelated
+children. Do not click a guessed center, bypass an unavailable check or
+alter the model's point. This can still reject unfamiliar shell layouts.
+Keep the original caller permissions, single-click budget and independent
+selection check. No configuration changes. Revert the property exception to
+return to rejecting all Edit descendants.
+
+## D086 — 2026-12-22 — Bind explicit current-document edits to Notepad
+
+**Accepted for A on Windows.** Holo's two visual proposals for input could
+neither move to the end nor select a document before a literal write. The
+first application run also recorded a receipt followed by a false English
+completion. A caller asking to type in the current document needs a pinned
+destination even when the editor was never launched by the controller.
+
+For a single explicit current Notepad edit, constrain a Step proposal to
+the requested operation. Appending can request Ctrl+End. Replacing the
+whole document can request Ctrl+A. Require a fresh observation before a
+separate literal proposal. Check the same foreground editor, focus and
+bounded native selection before writing. A correction invalidates the edit.
+Do not translate a generic edit request, a screen label or arbitrary model
+text into a write. No automatic retries, implicit submit, new wire action
+or approval exemption. The existing user policy applies at every step.
+
+Keep vision-only model input isolated. Native offsets can veto an unsafe
+edit but cannot supply text, certify content or direct a proposal. Retain
+the independent application verifier, including exact punctuation. The
+cost is a small supported grammar and an extra turn for multi-step edits.
+Unsupported layouts or missing evidence should stop. No saved data needs
+migration. Revert the current-document grammar and adapter choices together
+to restore clarification for unsupported commands.
+
+## D087 — 2026-12-22 — Separate speech formatting from segmentation in local trials
+
+**Opt-in experiment.** At the usual 450 ms idle threshold, three synthetic
+two-sentence commands produced two finals each. A 1,000 ms idle threshold
+produced one per clip. With that threshold, eight of ten public instructions
+matched after case and punctuation folding with SenseVoice inverse text
+normalization off, compared with three with it on. This diagnostic does not
+establish semantic equivalence or real speech accuracy. Literal comparisons
+still require exact text.
+
+Allow the local SenseVoice operator to disable inverse text normalization
+before loading the recognizer. Use the existing idle threshold override for
+multi-clause replay. Keep one nonempty final per recording. Never join split
+commands, reconstruct spelling, restore capitalization from the reference
+or change the active interruption threshold. Normalization off can lose
+punctuation and case. Waiting longer can add live speech latency. Keep both
+production defaults. Unset the overrides and restart the ASR process to
+roll back. Compare the same audio on held-out speakers before considering
+any change of default.
+
+## D088 — 2026-12-22 — Read a visible result before proposing completion
+
+**Accepted for local Holo Step.** On the first follow-up, three verified
+edits or form changes ended in clarification. A separate fixed-frame probe
+accepted a near miss when the desired field value was present in the
+question. Asking for the visible value alone distinguished the correct,
+one-character-short and empty states in that probe. These are diagnostics
+on one layout, not an accuracy guarantee.
+
+After an acknowledged action on a single named checkbox, ask for the
+current state without suggesting the requested state. For a short, explicit
+literal in a named field or Notepad, request only the corresponding visible
+text. Omit task text, action payloads and preference text from these
+questions. Compare locally and exactly. Never turn the answer into input or
+return it in an event. An uncertain result requires clarification. Keep
+the separate application verifier and strict reference unchanged.
+
+Limit this to uncorrected, single-purpose Step requests. Other tasks keep
+the general policy. This can increase handoffs on small or occluded text.
+No permission or data destination changes. Remove the specialized review
+to return to the previous visual completion prompt.
+
+## D089 — 2026-12-22 — Measure local Windows controls as a separate arm
+
+**Opt-in evaluation.** In one paired run the application verifier found
+the exact Chinese text in all four Notepad trials, yet the visual review
+asked for help in all four. Blind OCR on a separate append command also
+missed characters on both scaled and native-resolution crops. A fuzzy text
+comparison would hide real errors.
+
+Allow an explicit native-only comparison using the existing assisted A
+controller and its bounded insertion check. Leave screen-only planning as
+the suite default. Keep UIA action dispatch, control sharing, shortcuts,
+automatic approval, recording and memory off in both arms. The local check
+may reject a target or verify an insertion. The fixture independently
+re-reads the entire disposable document or selected set, including fields
+that must be unchanged. Never pass its results to the controller.
+
+Tag reports separately. Both checks may depend on the same operating
+system provider, so agreement cannot exclude a provider bug. Do not pool
+success rates or infer microphone performance. This changes neither product
+defaults nor scoring. Omit the comparison flag to return to the baseline.
+
+## D090 — 2026-12-22 — Bind spoken document replacement to explicit approval
+
+**Accepted.** In both visual and locally assisted trials, a final English
+transcript lowercased the first character of a replacement. The controller
+correctly wrote the transcript and still failed the user's original goal.
+Two other installed recognizers also lost case. Guessing capitalization or
+consulting the reference would change the user's words.
+
+For a transcribed whole-document replacement on Windows, require an
+explicit decision on the proposed text before selecting the document.
+Keep the existing block rules, separate write proposal and checks for the
+same document, revision and range. Invalidate the preparation on takeover
+or correction. Never approve this operation from a generic reply or the
+CLI's automatic confirmation switch. Other typed edits retain their policy.
+
+For sensitive real desktop confirmations, including destructive, external,
+financial and system actions, require the current request ID for approval.
+The HUD and web client already send it. Capture the current ID before any
+asynchronous reply handling to avoid resolving a later request. Rejection
+and stop remain available. A client without IDs must use the current
+confirmation UI. Unattended trials count confirmation as a handoff. This
+reduces hands-free coverage. Test stale replies, cancellation and changed
+targets. To roll back the added prompt safely, disable spoken replacement
+and retain request-bound approvals.
+
+## D091 — 2026-12-22 — Wait for progress between Notepad characters
+
+**Accepted for explicit Windows document edits.** A 1 ms Unicode packet
+delay lost or changed text on the test host. A 16 ms delay improved two
+individual retries but a later trial still ended one or more characters
+short. A separate 59-character diagnostic with range sampling succeeded.
+Neither elapsed time nor a successful SendInput call establishes a write.
+
+Use a 16 ms default in Notepad. Keep explicit intervals and the default
+for other applications. When the controller pins a document range, check
+the expected UTF-16 length and caret before sending a subsequent character.
+Allow bounded observation of a pending update. Never repeat a packet or
+continue after a conflicting range, lost destination or cancellation.
+Count a surrogate pair as one character for dispatch and two native units.
+Keep the final range and optional insertion checks. Extra local reads cost
+time and can stop a slow editor. No document text, clipboard, persisted
+offsets or new action field is required. Disable the explicit edit path
+if the host cannot supply reliable ranges.
+
 ## Decision template
 
 ```text

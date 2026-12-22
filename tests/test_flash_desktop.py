@@ -625,7 +625,12 @@ def test_state_readback_pins_original_identity(pattern, after, expected):
         snapshot = ControlSnapshot(WINDOW, (800, 500), (target,))
         controls = WindowsControls(lambda: WINDOW, lambda *_: WINDOW[0])
         current = replace(target, state=after)
-        client = SimpleNamespace(resolve=lambda candidate, _: candidate == current)
+
+        def resolve(candidate, size, *, window):
+            assert window == WINDOW and size == snapshot.size
+            return candidate == current
+
+        client = SimpleNamespace(resolve=resolve)
         controls._call = AsyncMock(side_effect=lambda check, _: check(client, lambda: True))
         assert await controls.read_effect(snapshot, target) == expected
         current = replace(current, runtime_id=(99999,))

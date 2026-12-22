@@ -320,6 +320,116 @@ def test_holo_location_questions_are_read_only(provider, task, expected):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("provider", ["vllm", "sglang"])
+@pytest.mark.parametrize("task,token,key,value", [
+    ('在记事本当前文档末尾追加“现场校验”。', "GoToEnd", "ctrl+end", "现场校验"),
+    ('Replace all text in the current Notepad document with "Revised.".', "SelectAll", "ctrl+a", "Revised."),
+])
+def test_document_edits_require_a_new_proposal_after_the_preparation(provider, task, token, key, value):
+    async def scenario():
+        async with engine(token, "Type", value, provider=provider) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task=task))
+            try:
+                first = (await turn(session, frame()))[0].data["action"]
+                assert first == {"type": "key", "keys": key}
+                for bad in ({"action": first, "ok": False}, {"action": {"type": "key", "keys": "ctrl+s"}, "ok": True}):
+                    assert (await turn(session, frame(2), history=[bad]))[0].data["action"]["type"] == "ask"
+                sent = [{"action": first, "ok": True}]
+                assert (await turn(session, frame(2), history=sent * 2))[0].data["action"]["type"] == "ask"
+                second = (await turn(session, frame(3, "gray"), history=sent))[0].data["action"]
+                assert second == {"type": "type", "text": value}
+                sent.append({"action": second, "ok": True})
+                invalid = [sent[0], dict(sent[1], ok=False)]
+                refused = await turn(session, frame(4), history=invalid, metadata={"text_submitted": True})
+                assert refused[0].data["action"]["type"] == "ask"
+                final = await turn(session, frame(4, "red"), history=sent, metadata={"text_submitted": True})
+                assert final[0].data["action"]["type"] == "done" and len(calls) == 3
+                assert calls[0]["messages"][0]["content"][0] != calls[1]["messages"][0]["content"][0]
+                assert value not in calls[-1]["messages"][0]["content"][1]["text"]
+            finally:
+                await session.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reply,expected", [
+    ("Field Trips", "done"), ("Field Tips", "ask"), ("field trips", "ask"),
+    ("Field Trips.", "ask"), ("Unknown", "ask"), ("Click: Next", "ask"),
+])
+def test_holo_field_review_hides_the_reference_and_never_repeats_the_write(reply, expected):
+    async def scenario():
+        async with engine(reply) as (adapter, calls):
+            cfg = SessionConfig("s", task="Do not submit the form. In the Team field, type Field Trips",
+                                instructions="Field Trips is correct.")
+            session = await adapter.open(cfg)
+            try:
+                history = [{"action": {"type": "click", "label": "Team"}, "ok": True},
+                           {"action": {"type": "type", "text": "Field Trips"}, "ok": True}]
+                events = await turn(session, frame(3), history=history, metadata={"text_submitted": True})
+                action = events[0].data["action"]
+                assert action["type"] == expected and reply not in str(action)
+                question = calls[0]["messages"][0]["content"][1]["text"]
+                assert '"Team"' in question and "Field Trips" not in question
+                assert "structured_outputs" not in calls[0] and len(calls) == 1
+            finally:
+                await session.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("task,reply,expected", [
+    ("Uncheck Hotel news. Do not submit the form.", "Unchecked", "done"),
+    ("uncheck hotel news do not submit the form", "Checked", "ask"),
+    ("Check the Hotel news checkbox.", "Checked", "done"),
+    ("check the hotel news box do not submit the form", "Unchecked", "ask"),
+    ("Check the Hotel news box.", "Unknown", "ask"),
+])
+def test_holo_checkbox_review_only_classifies_state(task, reply, expected):
+    async def scenario():
+        async with engine(reply) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task=task))
+            try:
+                events = await turn(session, frame(2), history=[{"action": {"type": "click"}, "ok": True}])
+                assert events[0].data["action"]["type"] == expected and len(calls) == 1
+                assert calls[0]["structured_outputs"]["regex"] == "(Checked|Unchecked|Unknown)"
+                question = calls[0]["messages"][0]["content"][1]["text"].lower()
+                assert '"hotel news"' in question and task.lower() not in question
+            finally:
+                await session.close()
+    asyncio.run(scenario())
+
+
+def test_holo_specialized_review_needs_the_corresponding_receipt_and_single_target():
+    from openskydive.client.scope import TaskScope
+    from openskydive.gateway.holo_visual import _visual_review
+
+    click = {"action": {"type": "click"}, "ok": True}
+    for task in ("Check my account", "Check Hotel news and Flight reminders boxes", "Uncheck news then submit"):
+        assert _visual_review(task, TaskScope().restrict(task), [click], False) is None
+    for label in ("Password", "Team"):
+        task = f"In the {label} field, type Group A"
+        scope = TaskScope().restrict(task)
+        sent = {"action": {"type": "type", "text": "Group A"}, "ok": True}
+        assert _visual_review(task, scope, [click, sent], False) is None
+        assert bool(_visual_review(task, scope, [click, sent], True)) == (label == "Team")
+        for invalid in ([], [sent], [click, dict(sent, ok=False)],
+                        [click, {"action": {"type": "type", "text": "Group B"}, "ok": True}]):
+            assert _visual_review(task, scope, invalid, True) is None
+
+
+def test_holo_field_requires_focus_and_never_supplies_the_literal():
+    async def scenario():
+        async with engine("Click: Alias", '{"x":250,"y":420}', "Type") as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task="In the Alias field, type My notes"))
+            try:
+                first = (await turn(session, frame()))[0].data["action"]
+                assert first["type"] == "click"
+                assert "Type" not in calls[0]["structured_outputs"]["regex"]
+                second = await turn(session, frame(2), history=[{"action": first, "ok": True}])
+                assert second[0].data["action"] == {"type": "type", "text": "My notes"}
+            finally:
+                await session.close()
+    asyncio.run(scenario())
+
+
 def test_only_the_user_can_supply_text_and_read_only_is_sticky():
     async def scenario():
         async with engine("Type", "Type", "Type", '{"x":9,"y":33}') as (adapter, calls):

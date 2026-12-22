@@ -24,6 +24,7 @@ Both A presets share one desktop task loop and have been tested on a virtual des
 ## M3 — Independent verification and handoff
 
 - **Implemented.** The [Windows range check](../openskydive/backends/windows_text.py) can verify one insertion in an accessible field. A matching insertion ends that request locally. The [Win32 fixture](EVALUATION.md#windows-control-check) uses real control ranges with a synthetic caret. Live focus in each supported editor remains unverified.
+- **Evaluation.** The [first Windows comparisons](EVALUATION.md#windows-results-from-22-december-2026) cover ten independently checked Notepad, Explorer and local browser tasks with keyboard and synthetic ASR. Repeat on held-out layouts and speakers, measure interruption and correct English dictation, then expand the set. Keep the evaluator independent of product decisions.
 - **Open.** Extend independent checks to document identity, opening, selecting and checking a box. Use authorized local state or visible regions. Report uncertain results as unverified, check model `done` claims and never replay a write with an unknown effect.
 
 Pause on dialogs, ambiguity, permission changes, or evidence that contradicts the goal. Reobserve when progress stalls. Initially hand off after at most two consecutive observations without meaningful progress. Do not issue another write just to reach that limit. Start with manual handoff. Before enabling an optional planner, test late results, cancellation, timeouts, and redaction.

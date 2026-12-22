@@ -84,6 +84,36 @@ _JOINED_ENTRY = re.compile(
     r"^(?:(?:请|麻烦|帮我)\s*)*(?:在[^，。！？；\n]{1,60}?(?:里面|里|中|内)\s*)?"
     r"(?:输入(?!法|框|栏|区|设备|模式|设置|源)|键入|写下|写入)([^\s:：，。！？；].*)$"
 )
+_NOTEPAD = r"(?:the\s+)?(?:current|active)\s+notepad\s+document"
+_NOTEPAD_ZH = r"记事本(?:的)?(?:当前|活动)文档"
+_DOCUMENT_EDIT = (
+    ("insert", re.compile(rf"(?:please\s+)?in\s+{_NOTEPAD}\s*,\s*(?:type|enter|write)\s+(.+)", re.I)),
+    ("insert", re.compile(rf"(?:请)?在(?:{_NOTEPAD_ZH}(?:中|内|里)?|记事本(?:中|内|里))"
+                          r"(?:输入(?!法|框|栏|区|设备|模式|设置|源)|键入|写入)\s*[:：]?\s*(.+)")),
+    ("append", re.compile(rf"(?:please\s+)?append\s+(.+?)\s+to\s+(?:the\s+end\s+of\s+)?{_NOTEPAD}[.]?", re.I)),
+    ("append", re.compile(rf"(?:请)?在{_NOTEPAD_ZH}(?:的)?(?:末尾|结尾)(?:追加|添加|写入)\s*[:：]?\s*(.+)")),
+    ("replace", re.compile(rf"(?:please\s+)?replace\s+all\s+(?:the\s+)?text\s+in\s+{_NOTEPAD}\s+with\s+(.+)", re.I)),
+    ("replace", re.compile(rf"(?:请)?(?:将|把){_NOTEPAD_ZH}(?:的)?(?:全部|所有)(?:内容|文字|文本)替换(?:成|为)\s*(.+)")),
+)
+
+
+def document_edit(text: str) -> tuple[str, str]:
+    """A single explicit operation on the current document, never a launch or search."""
+    if not text.isprintable() or len(text) > 400:
+        return "", ""
+    for operation, pattern in _DOCUMENT_EDIT:
+        if match := pattern.fullmatch(text.strip()):
+            raw = match[1].strip()
+            # The full stop after a quoted value or a replacement sentence
+            # closes the command. A period inside quotes stays in the value.
+            if (raw.startswith(('"', "'", "“")) or operation == "replace") and raw.endswith((".", "。")):
+                raw = raw[:-1].rstrip()
+            literal = single_argument(raw)
+            if literal and len(literal) <= 256:
+                return operation, literal
+    return "", ""
+
+
 _OPEN_NAME = re.compile(
     r"^(?:(?:please\s+)?(?:open|launch)\s+|(?:(?:请|麻烦|帮我)\s*)*(?:打开|启动)\s*)(.{1,100})$",
     re.I,
@@ -164,6 +194,11 @@ class TaskScope:
     arrows_only: bool = False
     click_target: str = ""
     exact_click: bool = False
+    document_op: str = ""
+
+    @property
+    def document_key(self) -> str:
+        return {"append": "ctrl+end", "replace": "ctrl+a"}.get(self.document_op, "")
 
     def restrict(self, user_text: str) -> TaskScope:
         if self.review_only:
@@ -185,6 +220,12 @@ class TaskScope:
             return TaskScope(read_only=True)
         if self.read_only:
             return self
+        if self.document_op:
+            # A correction invalidates both the pending range and the old literal.
+            return TaskScope(read_only=True, review_only=True)
+        operation, value = document_edit(user_text)
+        if operation and not (self.selection_only or self.editor or self.literal or self.arrows_only or self.click_target):
+            return TaskScope(editor="notepad", document_op=operation, literal=value)
         editor, literal = editor_entry(user_text, taskbar=True)
         taskbar = bool(editor)
         if not editor:
@@ -294,6 +335,11 @@ class TaskScope:
         if self.taskbar_click:
             return (custom.rstrip() + "\nClick the requested existing taskbar icon once. Use the actual app name "
                     "as the label. Do not launch another copy or click inside the app. If unclear, ask.").strip()
+        if self.document_op:
+            prepare = (f"Propose {self.document_key} once, then inspect a fresh screenshot. "
+                       if self.document_key else "")
+            return (custom.rstrip() + "\nOnly edit the active Notepad document. " + prepare
+                    + "Type the requested value once. Do not launch, switch, save or submit. Ask if unsure.").strip()
         if self.editor and self.literal:
             if self.taskbar_editor:
                 return (custom.rstrip() + "\nOnly before activation, propose one click on the requested editor's "

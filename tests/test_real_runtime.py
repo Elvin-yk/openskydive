@@ -1,5 +1,6 @@
 import ctypes
 import types
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -207,6 +208,53 @@ def test_type_win_unicode_bmp_and_surrogate_pairs(monkeypatch):
         ("key", 0x0D, enter_scan, 0),
         ("key", 0x0D, enter_scan, real.KEYEVENTF_KEYUP),
     ]
+
+
+@pytest.mark.parametrize("role,explicit,delay", [
+    ("editor", None, .016), ("other", None, .001), ("editor", 0, 0), ("editor", 23, .023),
+])
+def test_unicode_packet_spacing_respects_editor_and_requested_interval(monkeypatch, role, explicit, delay):
+    sleeps = []
+    monkeypatch.setattr(real, "time", SimpleNamespace(sleep=sleeps.append))
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    rt.editor_window_role = lambda w, app: role if app == "notepad" else "other"
+    rt._type_win("A😀", interval_ms=explicit)
+    assert sleeps == [delay, delay]
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("case", ["ready", "delayed", "stalled", "moved", "different", "unreadable", "cancelled"])
+def test_document_progress_before_the_next_character_never_resends_the_first(monkeypatch, case):
+    monkeypatch.setattr(real, "time", FakeTime())
+    calls = capture_inputs(monkeypatch)
+    rt = make_runtime()
+    rt.editor_window_role = lambda win, app: "editor"
+    before = real.NotepadRange((31, 2), 9, "Private title", 5, 0, 5)
+    after = before.inserted("😀")
+    assert after.length == after.start == after.end == 2
+    reads = []
+
+    def selection(window):
+        assert window == before.window
+        assert len(calls) == 2  # Both UTF-16 units were sent as one code point.
+        reads.append(len(calls))
+        if case in {"delayed", "stalled", "cancelled"} and (len(reads) == 1 or case == "stalled"):
+            return before
+        if case == "different":
+            return replace(after, title="Another tab")
+        if case == "moved":
+            return replace(after, start=0, end=0)
+        return None if case == "unreadable" else after
+
+    rt.notepad_selection = selection
+    result = rt._execute_sync(Action(type="type", text="😀Z"), 0, 0, document_range=before,
+                              target_guard=lambda: not (case == "cancelled" and reads))
+    success = case in {"ready", "delayed"}
+    assert result.ok is success and result.cancelled is not success
+    assert len(reads) == (4 if case == "stalled" else 2 if case == "delayed" else 1)
+    assert len(calls) == (3 if success else 2)
+    assert "Private title" not in result.detail
 
 
 @pytest.mark.parametrize("text,accepted", [("test", 0), ("test", 2), ("中😀", 1)])

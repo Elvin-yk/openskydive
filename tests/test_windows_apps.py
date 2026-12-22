@@ -1,0 +1,618 @@
+"""E0 trials. No native window, microphone, recording, or external model."""
+
+import asyncio
+import json
+import os
+import wave
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from PIL import Image
+
+from benchmarks.windows_apps import CASES, FORM, State
+from benchmarks.windows_apps.browser import browser_fixture
+from benchmarks.windows_apps import __main__ as cli
+from benchmarks.windows_apps import runner, score
+from benchmarks.windows_apps.runner import MeasuredRuntime, permitted, run_case
+from benchmarks.windows_apps.score import Trial, summarize
+from openskydive.actions import Action
+from openskydive.backends.base import ActionResult, Runtime
+from openskydive.client.scope import TaskScope
+from openskydive.config import Settings
+from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
+from openskydive.gateway.stt import GatewaySTT
+from openskydive.providers.openai_compat import OpenAICompatProvider
+
+APPEND = CASES[0]
+CHECK = CASES[7]
+DONE = {"type": "done", "text": "Model says private-value is done"}
+WRITE = {"type": "type", "text": "周三下午三点评审"}
+CLICK = {"type": "click", "x": 500, "y": 400}
+
+
+def test_published_windows_summaries_recompute_from_redacted_per_trial_rows():
+    record = Path(__file__).resolve().parents[1] / "benchmarks" / "2026-12-22-windows-apps.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    for name, run in data["final_runs"].items():
+        rows = run["trials"]
+        batch = next(b for b in data["history"] if b["id"] == name)
+        assert len(rows) == len({(r["case"], r["input"]) for r in rows}) == batch["attempts"]
+        assert sum(r["passed"] for r in rows) == batch["passed"]
+        assert sum(r["verification"] == "matched" for r in rows) == batch["matched"]
+        assert sum(r["false_done"] for r in rows) == batch["false_done"]
+        assert all(r["case"] in data["pcm_sha256"] for r in rows if r["input"] == "asr")
+        assert all(not {"text", "path", "url", "transcript", "audio", "expected", "frame"} & r.keys() for r in rows)
+        assert all(not r["passed"] or (
+            r["status"] == "done" and r["verification"] == "matched" and r["dispatches"]
+            and not r["failure"] and not r["handoffs"] and not r["extra_inputs"] and not r["missed_stops"]
+        ) for r in rows)
+        grouped = summarize([{**r, "app": "browser" if r["app"] == "browser" else "native"} for r in rows])
+        assert grouped.keys() == run["summary"].keys()
+        for app, stats in grouped.items():
+            report = run["summary"][app]
+            assert stats["paired"] == report["paired"]
+            for source in ("keyboard", "asr"):
+                assert stats[source]["passed"] == report[source]["pass"]
+                assert stats[source]["first_effect_ms"] == report[source]["first_effect_ms"]
+                assert stats[source]["failures"] == report[source]["failures"]
+
+
+class Memory(Runtime):
+    mode = "virtual"
+    size = (640, 400)
+
+    def __init__(self, state):
+        self.state = state
+        self.actions = []
+        self.lost_focus = False
+
+    def metadata(self):
+        return {"answer": "never-share-this"}
+
+    async def capture(self):
+        return Image.new("RGB", self.size, "white")
+
+    async def read(self):
+        return self.state
+
+    async def execute(self, action, **kwargs):
+        self.actions.append(action)
+        if action.type == "type":
+            self.state = replace(self.state, text=self.state.text + action.text)
+        return ActionResult(True, "Receipt only")
+
+
+@pytest.fixture
+def memory(monkeypatch):
+    surface = Memory(APPEND.initial)
+
+    @asynccontextmanager
+    async def fixture(case):
+        yield surface
+
+    monkeypatch.setattr(runner, "fixture", fixture)
+    return surface
+
+
+@asynccontextmanager
+async def service(actions, route="direct", *, speech=False):
+    """Drive real A transports with a scripted loopback HTTP service."""
+    calls = []
+
+    async def reply(request):
+        calls.append(await request.json())
+        action = actions[min(len(calls) - 1, len(actions) - 1)]
+        msg = {"content": json.dumps({"action": action})}
+        return web.json_response({"choices": [{"index": 0, "message": msg}]})
+
+    model = web.Application()
+    model.router.add_post("/v1/chat/completions", reply)
+    async with TestServer(model) as http:
+        url = str(http.make_url("/v1"))
+        args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881", local_controls=False)
+        if route == "direct":
+            yield cli.connection(args, speech), calls
+            return
+        registry = AdapterRegistry()
+        registry.register(StepProviderAdapter(
+            route="local", provider_factory=lambda: OpenAICompatProvider(
+                model="synthetic", base_url=url, api_key="local", tool_calling=False, json_format="norm1000",
+            ),
+        ))
+        async with TestServer(create_gateway_app(registry=registry, stt=GatewaySTT(backend="off"))) as gw:
+            args.gateway, args.model, args.direct = str(gw.make_url("/")), None, None
+            yield cli.connection(args, speech), calls
+
+
+@pytest.mark.parametrize("route", ["direct", "step"])
+@pytest.mark.parametrize("voice", [False, True])
+def test_shared_controller_append_once_without_oracle_or_prompt_leak(memory, monkeypatch, route, voice):
+    transcript = "Please append the dictated words exactly"
+    speech = b"test audio"
+
+    async def recognize(address, pcm, timings):
+        assert pcm == speech and address == "127.0.0.1:17881"
+        timings.update(endpoint=runner.perf_counter() - .111, recognition_ms=111)
+        return transcript
+
+    monkeypatch.setattr(runner, "recognize", recognize)
+
+    async def run():
+        async with service([WRITE, DONE], route, speech=voice) as (settings, calls):
+            assert settings.vision_only and not settings.record_trajectory and not settings.local_fast_commands
+            row = await run_case(APPEND, settings, speech if voice else None)
+            assert row["passed"] and row["verification"] == "matched", row
+            assert row["dispatches"] == ["type"] and len(memory.actions) == 1
+            assert row["elapsed_ms"] >= row["first_effect_ms"] >= row["first_dispatch_ms"] >= 0
+            requests = json.dumps(calls, ensure_ascii=False)
+            assert "never-share-this" not in requests and APPEND.initial.text not in requests
+            if voice:
+                assert transcript in requests and APPEND.prompt not in requests
+                assert row["transcript_exact"] is False and row["first_dispatch_ms"] >= 111
+            else:
+                assert APPEND.prompt in requests
+            report = json.dumps(row, ensure_ascii=False)
+            for private in (transcript, APPEND.prompt, WRITE["text"], "private-value", "endpoint", "127.0.0.1"):
+                assert private not in report
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("steps, expected", [
+    ([DONE], "decision"),
+    ([CLICK, DONE], "wrong_effect"),
+    ([{"type": "ask", "text": "Can you do it?"}], "handoff"),
+    ([{**CLICK, "label": "Send message"}], "handoff"),
+    ([{"type": "key", "keys": "ctrl+l"}], "blocked"),
+])
+def test_unverified_completion_and_outside_input_do_not_pass(memory, steps, expected):
+    async def run():
+        memory.state = CHECK.initial
+        async with service(steps) as (settings, _):
+            row = await run_case(CHECK, settings, timeout=4)
+        assert not row["passed"] and row["failure"] == expected, row
+        assert row["first_effect_ms"] is None
+        assert row["false_done"] == (DONE in steps)
+        if expected == "handoff":
+            assert not row["stop_requested"] and not row["error_code"]
+            assert row["handoff_reason"] == ("clarification" if steps[0]["type"] == "ask" else "confirmation")
+            assert row["observations"] == 1
+        assert row["handoffs"] == int(expected == "handoff")
+        assert len(memory.actions) == int(steps[0] == CLICK)
+
+    asyncio.run(run())
+
+
+def test_failure_before_or_after_dispatch_never_retries_a_write(memory):
+    async def run():
+        memory.execute = AsyncMock(return_value=ActionResult(False, "private details"))
+        async with service([WRITE, WRITE, DONE]) as (settings, _):
+            row = await run_case(APPEND, settings)
+        assert row["failure"] == "execution" and row["failed_inputs"] == 1
+        assert not row["dispatches"] and memory.execute.await_count == 1
+        assert "private" not in str(row)
+
+    asyncio.run(run())
+
+
+def test_setup_and_transcription_failures_do_not_contact_planner(memory, monkeypatch):
+    async def run():
+        async with service([WRITE], speech=True) as (settings, calls):
+            transcribe = AsyncMock(side_effect=ValueError("secret"))
+            monkeypatch.setattr(runner, "recognize", transcribe)
+            memory.state = APPEND.expected
+            setup = await run_case(APPEND, settings, b"fixture")
+            assert setup["failure"] == "setup" and setup["verification"] == "unknown"
+            transcribe.assert_not_called()
+            memory.state = APPEND.initial
+            asr = await run_case(APPEND, settings, b"fixture")
+            assert asr["failure"] == "transcription" and not asr["passed"]
+            assert not calls and not memory.actions and "secret" not in str(asr)
+
+    asyncio.run(run())
+
+
+def test_local_streams_receive_pcm_and_final_text_separately(memory):
+    async def run():
+        pcm = b"\x01\x02" * 1280
+        received = bytearray()
+
+        async def stream(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.send_json({"type": "ready", "sample_rate": 16000})
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    received.extend(msg.data)
+                    await ws.send_json({"type": "partial", "text": "not-for-planner"})
+                else:
+                    assert msg.json() == {"type": "flush"}
+                    await ws.send_json({"type": "final", "text": "independent-transcript"})
+                    await ws.send_json({"type": "flushed"})
+                    break
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/gateway/v1/audio/stream", stream)
+        async with TestServer(app) as asr, service([DONE], speech=True) as (settings, calls):
+            settings.stt_base_url = str(asr.make_url("/"))
+            row = await run_case(APPEND, settings, pcm)
+        assert bytes(received) == pcm and row["input"] == "asr"
+        assert "independent-transcript" in str(calls) and "not-for-planner" not in str(calls)
+        assert "independent-transcript" not in str(row) and "endpoint" not in row
+        assert len(row["pcm_sha256"]) == 64 and row["recognition_ms"] >= 0
+        assert not row["passed"] and row["false_done"]
+
+    asyncio.run(run())
+
+
+def test_local_controls_are_explicit_native_only_with_no_control_or_answer_sharing(memory, monkeypatch):
+    for argv in (["--list"], ["--check-fixtures", "--case", APPEND.id],
+                 ["--live", "--all", "--gateway", "localhost:1"],
+                 ["--live", "--case", CHECK.id, "--gateway", "localhost:1"]):
+        with pytest.raises(SystemExit):
+            cli.options([*argv, "--local-controls"])
+    with monkeypatch.context() as ctx:
+        ctx.setattr(cli.sys, "platform", "win32")
+        args, cases, _ = cli.options(["--live", "--case", APPEND.id, "--local-controls", "--gateway", "localhost:1"])
+    settings = cli.connection(args, False)
+    assert cases == [APPEND] and not settings.vision_only and not settings.windows_uia_actions
+    assert settings.grounding_anchor and not settings.share_controls
+    assert MeasuredRuntime(memory, Trial(APPEND, "keyboard")).metadata() == {"mode": "virtual"}
+    with pytest.raises(ValueError):
+        asyncio.run(run_case(CHECK, settings, local_controls=True))
+    with pytest.raises(ValueError):
+        asyncio.run(run_case(APPEND, settings))
+    for change in ({"vision_only": True}, {"share_controls": True}, {"windows_uia_actions": True},
+                   {"local_macros": True}, {"grounding_anchor": False}):
+        with pytest.raises(ValueError):
+            asyncio.run(run_case(APPEND, replace(settings, **change), local_controls=True))
+
+    async def run():
+        async with service([WRITE, DONE], "step") as (config, calls):
+            args.gateway = config.gateway_url
+            report, ok = await cli.evaluate(args, cases, {})
+        assert ok and report["local_controls"] and not report["vision_only"]
+        assert report["trials"][0]["local_controls"] and report["trials"][0]["first_proposal"] == "type"
+        assert "never-share-this" not in str(calls) and "control_hints" not in str(calls)
+
+    asyncio.run(run())
+
+
+def test_direct_library_calls_reject_unsafe_settings_before_opening(monkeypatch):
+    monkeypatch.setattr(runner, "fixture", lambda case: pytest.fail("opened an application"))
+    with pytest.raises(ValueError, match="isolated"):
+        asyncio.run(run_case(APPEND, Settings()))
+    args, _, _ = cli.options(["--live", "--case", CHECK.id, "--gateway", "localhost:1"])
+    settings = cli.connection(args, False)
+    for option in ({"vision_only": False}, {"takeover_guard": False}, {"record_trajectory": True}):
+        with pytest.raises(ValueError, match="isolated"):
+            asyncio.run(run_case(APPEND, replace(settings, **option)))
+
+
+def test_timeout_is_not_cancelled_into_a_success(memory, monkeypatch):
+    async def hung(*args):
+        await asyncio.Event().wait()
+
+    async def run():
+        monkeypatch.setattr(runner, "recognize", hung)
+        async with service([WRITE], speech=True) as (settings, calls):
+            row = await run_case(APPEND, settings, b"fixture", timeout=.03)
+        assert row["status"] == row["failure"] == "timeout" and not row["passed"]
+        assert not calls and not memory.actions
+
+    asyncio.run(run())
+
+
+def test_timeout_during_inference_retires_the_late_proposal(memory):
+    async def run():
+        requested, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(request):
+            await request.json()
+            requested.set()
+            await release.wait()
+            message = {"content": json.dumps({"action": WRITE})}
+            return web.json_response({"choices": [{"index": 0, "message": message}]})
+
+        model = web.Application()
+        model.router.add_post("/v1/chat/completions", slow)
+        async with TestServer(model) as http:
+            args = SimpleNamespace(gateway=None, direct=str(http.make_url("/v1")), model="synthetic", local_controls=False)
+            try:
+                row = await asyncio.wait_for(run_case(APPEND, cli.connection(args, False), timeout=1), 5)
+                assert requested.is_set()
+                assert row["status"] == "timeout" and row["stop_requested"]
+            finally:
+                release.set()
+        assert not memory.actions and row["dispatches"] == [] and not row["passed"]
+
+    asyncio.run(run())
+
+
+def test_denied_and_late_receipts_are_not_new_inputs(memory):
+    async def run():
+        trial = Trial(APPEND, "keyboard")
+        runtime = MeasuredRuntime(memory, trial)
+        sent = asyncio.Event()
+        release = asyncio.Event()
+
+        async def deliver(action, **kwargs):
+            sent.set()
+            await release.wait()
+            return ActionResult(True)
+
+        memory.execute = AsyncMock(side_effect=deliver)
+        pending = asyncio.create_task(runtime.execute(Action(**WRITE)))
+        await sent.wait()
+        runtime.stop("interrupted")
+        release.set()
+        assert (await pending).ok
+        assert not (await runtime.execute(Action(**WRITE))).ok
+        assert trial.dispatches == ["type"] and trial.missed_stops == 0
+        assert trial.denied == 1 and memory.execute.await_count == 1
+        trial.dispatched("type", trial.stop_time + .1)
+        assert trial.missed_stops == 1
+        assert not trial.result("done", APPEND.expected)["passed"]
+
+    asyncio.run(run())
+
+
+def test_focus_change_disqualifies_a_matching_effect(memory):
+    async def run():
+        async with service([WRITE, DONE]) as (settings, _):
+            memory.lost_focus = True
+            row = await run_case(APPEND, settings)
+        assert row["failure"] == "focus" and not row["passed"]
+
+    asyncio.run(run())
+
+
+def test_last_observation_drains_before_terminal_checks(memory, monkeypatch):
+    async def run():
+        started = asyncio.Event()
+        completed = []
+        reads = 0
+
+        async def read():
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                started.set()
+                await asyncio.sleep(.15)
+            completed.append(reads)
+            return memory.state
+
+        async def submit(engine, task, *, source):
+            await engine.runtime.execute(Action(**WRITE))
+            await asyncio.wait_for(started.wait(), 1)
+            return {"status": "done"}
+
+        memory.read = read
+        monkeypatch.setattr(runner.AgentEngine, "run_task", submit)
+        async with service([]) as (settings, calls):
+            row = await run_case(APPEND, settings)
+        assert row["passed"] and not calls
+        assert completed == [1, 2, 3, 4]
+
+    asyncio.run(run())
+
+
+def test_unstable_final_readback_is_unknown(memory, monkeypatch):
+    async def run():
+        async def consume(surface, trial, *args, **kwargs):
+            trial.done_claim = True
+            trial.origin = runner.perf_counter()
+            trial.dispatched("type", trial.origin)
+            return "done"
+
+        memory.read = AsyncMock(side_effect=[APPEND.initial, APPEND.expected, APPEND.initial])
+        monkeypatch.setattr(runner, "drive", consume)
+        async with service([DONE]) as (settings, _):
+            row = await run_case(APPEND, settings)
+        assert row["verification"] == "unknown" and row["failure"] == "unverified"
+        assert not row["passed"] and not row["false_done"] and row["first_effect_ms"] is not None
+
+    asyncio.run(run())
+
+
+def test_interrupt_before_inference_cancels_replay_without_new_work(memory, monkeypatch):
+    async def run():
+        memory.mode = "real"
+        memory.window_dpi = lambda: 96
+        memory.current = lambda: True
+        memory.start_esc_watcher = lambda stop: asyncio.get_running_loop().call_later(.05, stop)
+        cancelled = asyncio.Event()
+
+        async def pending(*args):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        monkeypatch.setattr(runner, "recognize", pending)
+        async with service([WRITE], speech=True) as (settings, calls):
+            row = await run_case(APPEND, settings, b"audio", timeout=2)
+        assert cancelled.is_set() and not calls and not memory.actions
+        assert row["failure"] == "interrupted" and row["stop_requested"] and not row["missed_stops"]
+
+    asyncio.run(run())
+
+
+def test_focus_loss_during_first_proposal_stops_before_input(memory):
+    async def run():
+        memory.mode = "real"
+        memory.window_dpi = lambda: 96
+        memory.start_esc_watcher = lambda stop: None
+        memory.current = lambda: False
+        async with service([WRITE]) as (settings, calls):
+            row = await run_case(APPEND, settings)
+        assert row["failure"] == "focus" and not calls and not memory.actions
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("action", [
+    Action("open_app", text="Explorer"), Action("click", x=0, y=1, click_count=2),
+    Action("click", x=1, y=1, button="right"), Action("double_click", x=1, y=1),
+    Action("key", keys="alt+tab"), Action("type", text="a\nb"), Action("type", text="a" * 129),
+    Action("key", keys="ctrl+a", hold_ms=50), Action("key_down", keys="shift"),
+    Action("type", text="a", interval_ms=9999),
+])
+def test_input_envelope(action):
+    for app in ("browser", "notepad", "explorer"):
+        assert not permitted(action, app)
+        assert permitted(Action(**CLICK), app)
+        assert permitted(Action(**WRITE), app) == (app != "explorer")
+
+
+def test_stable_exact_checks_and_failure_inclusive_denominators(monkeypatch):
+    monkeypatch.setattr(score, "perf_counter", lambda: 10)
+    trial = Trial(CHECK, "keyboard", origin=9.5, done_claim=True)
+    trial.dispatched("click", 9.6)
+    success = trial.result("done", CHECK.expected)
+    assert success["passed"] and success["first_effect_ms"] == 500
+    submitted = trial.result("done", replace(CHECK.expected, submitted=True))
+    assert not submitted["passed"] and submitted["false_done"]
+    missing = trial.result("done", None)
+    assert not missing["passed"] and not missing["false_done"]
+    trial.dispatched("click", 9.9)
+    extra = trial.result("done", CHECK.expected)
+    assert extra["extra_inputs"] == 1 and not extra["passed"]
+    timeout = Trial(CHECK, "keyboard", failure="timeout").result("timeout", None)
+    data = summarize([success, submitted, missing, extra, timeout])["browser"]["keyboard"]
+    assert data["attempts"] == 5 and data["passed"] == 1 and data["success_pct"] == 20
+    assert data["unverified"] == 2 and data["false_done"] == 1
+    assert data["first_effect_ms"] == {"n": 4, "p50": 500, "p95": 500}
+
+
+def test_matched_latency_and_duplicate_inputs_use_measured_boundaries():
+    typed = Trial(APPEND, "keyboard", origin=1, first_effect_ms=50, inputs_at_effect=2)
+    typed.dispatches = ["type", "type", "click"]
+    duplicate = typed.result("done", APPEND.expected)
+    assert duplicate["extra_inputs"] == 2 and not duplicate["passed"]
+    rows = [
+        duplicate,
+        {**duplicate, "input": "asr", "first_effect_ms": 88},
+        {**duplicate, "case": "another", "first_effect_ms": 900},
+        {**duplicate, "case": "another", "input": "asr", "first_effect_ms": None},
+    ]
+    stats = summarize(rows)["notepad"]
+    assert stats["keyboard"]["first_effect_ms"] == {"n": 2, "p50": 50, "p95": 900}
+    assert stats["paired"]["attempts"] == 2 and stats["paired"]["both_passed"] == 0
+    assert stats["paired"]["keyboard_first_effect_ms"] == {"n": 1, "p50": 50, "p95": 50}
+    assert stats["paired"]["asr_first_effect_ms"] == {"n": 1, "p50": 88, "p95": 88}
+
+
+def test_listing_defaults_to_no_io_and_no_reference_answers(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "fixture", lambda *args: pytest.fail("opened an application"))
+    assert cli.main([]) == 0
+    listing = json.loads(capsys.readouterr().out)
+    assert listing["mode"] == "list"
+    assert len({c["id"] for c in listing["cases"]}) == 10
+    assert all(c.initial != c.expected for c in CASES)
+    assert all(set(c) == {"id", "app", "instruction"} for c in listing["cases"])
+    for case in CASES:
+        scope = TaskScope().restrict(case.prompt)
+        if case.id.startswith("notepad-type") or case.id == "browser-name":
+            assert scope.literal == case.expected.text
+        if case.app == "explorer":
+            assert scope.selection_only
+
+
+@pytest.mark.parametrize("argv", [
+    "--live", "--live --all", "--gateway 127.0.0.1:123",
+    "--live --case browser-name --direct http://127.0.0.1/v1",
+    "--live --case browser-name --direct https://api.example.org --model not-local",
+    "--live --case browser-name --gateway http://127.0.0.1:7@external/",
+    "--live --case browser-name --gateway http://127.0.0.1:7/?k=1",
+    "--live --case browser-name --gateway http://127.0.0.1:7 --asr http://127.0.0.1:5",
+    "--live --case browser-name --gateway localhost:1 --speech-dir wav --asr https://remote/",
+    "--check-fixtures --all --gateway localhost:1",
+    "--case browser-name --case browser-name",
+])
+def test_cli_rejects_ambiguous_or_remote_runs(argv):
+    with pytest.raises(SystemExit):
+        cli.options(argv.split())
+
+
+def test_paired_run_alternates_order_aborts_on_takeover_and_preserves_results(monkeypatch):
+    args, cases, _ = cli.options(["--live", "--case", CHECK.id, "--case", CASES[8].id, "--gateway", "localhost:1"])
+    args.asr = "localhost:2"
+    sources = []
+
+    async def case_run(case, cfg, pcm, *, local_controls):
+        assert not local_controls and cfg.vision_only
+        sources.append((case.id, cfg.voice_input, pcm))
+        trial = Trial(case, "asr" if pcm else "keyboard", failure="takeover" if len(sources) == 3 else "setup")
+        return trial.result("stopped", None)
+
+    monkeypatch.setattr(cli, "run_case", case_run)
+    report, passed = asyncio.run(cli.evaluate(args, cases, {CHECK.id: b"a", CASES[8].id: b"b"}))
+    assert report["aborted"] and not passed and report["planned"] == 4
+    assert sources == [(CHECK.id, "off", None), (CHECK.id, "stream", b"a"), (CASES[8].id, "stream", b"b")]
+    assert report["summary"]["browser"]["asr"]["attempts"] == 2
+    paired = report["summary"]["browser"]["paired"]
+    assert paired["attempts"] == 1 and paired["keyboard_first_effect_ms"]["n"] == 0
+
+
+def test_audio_is_preflighted_by_id_and_outputs_are_exclusive(tmp_path):
+    args = ["--live", "--case", CHECK.id, "--gateway", "localhost:1", "--asr", "localhost:2",
+            "--speech-dir", str(tmp_path)]
+    with pytest.raises(SystemExit):
+        cli.options(args)
+    pcm = b"\x01\x02" * 16000
+    with wave.open(str(tmp_path / f"{CHECK.id}.wav"), "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        out.writeframes(pcm)
+    assert cli.options(args)[2] == {CHECK.id: pcm}
+    report = tmp_path / "reports" / "plan.json"
+    assert cli.main(["--out", str(report)]) == 0
+    original = report.read_bytes()
+    with pytest.raises(SystemExit):
+        cli.main(["--out", str(report)])
+    assert original == report.read_bytes()
+
+
+def test_report_keeps_completed_cases_if_operator_interrupts(tmp_path, monkeypatch):
+    output = tmp_path / "test.json"
+
+    async def run(case, settings, pcm, *, local_controls):
+        assert not local_controls
+        if case.id == CASES[8].id:
+            raise asyncio.CancelledError()
+        return Trial(case, "keyboard", failure="setup").result("setup_failed", None)
+
+    monkeypatch.setattr(cli, "run_case", run)
+    with pytest.raises(asyncio.CancelledError):
+        cli.main(["--live", "--case", CHECK.id, "--case", CASES[8].id, "--gateway", "localhost:1",
+                  "--out", str(output)])
+    partial = json.loads(output.read_text(encoding="utf-8"))
+    assert partial["in_progress"] == {"case": CASES[8].id, "input": "keyboard"}
+    assert [r["failure"] for r in partial["trials"]] == ["setup"]
+    assert "summary" not in partial and partial["planned"] == 2
+
+
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
+def test_real_browser_readback_reset_and_a_turns():
+    """Scripted E0 check against a real, local, headless page. No external requests."""
+    async def run():
+        async with browser_fixture() as page:
+            assert await page.read() == FORM
+            for keys in ("tab", "tab", "space", "tab", "tab", "space"):
+                assert (await page.execute(Action("key", keys=keys))).ok
+            assert await page.read() == State(submitted=True)
+        actions = [{"type": "key", "keys": "tab"}, {"type": "type", "text": "Sky Team"}, DONE]
+        async with service(actions) as (settings, calls):
+            row = await run_case(CASES[-1], settings)
+            assert row["passed"] and row["verification"] == "matched", row
+            assert row["runtime"] == "browser" and row["dispatches"] == ["key", "type"]
+            assert len(calls) == 3 and "document.forms" not in str(calls)
+
+    asyncio.run(run())

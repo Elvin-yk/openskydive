@@ -1,9 +1,11 @@
-"""Read-only editor checks that run inside the Windows UI Automation worker."""
+"""Local editor checks. The native selection probe never requests document text."""
 
 from __future__ import annotations
 
+import ctypes
 import re
 import unicodedata
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from ..ui_elements import EditorFocus, WindowId
@@ -16,6 +18,53 @@ _AUXILIARY = re.compile(
     r"(?:box|input|edit|field|bar|what)?\b"
     r"|搜索|查找|替换|终端|命令|筛选|转到|文件名|地址|密码", re.I,
 )
+
+
+@dataclass(frozen=True)
+class NotepadRange:
+    """Local evidence for one bounded operation. Never serialize positions or titles."""
+
+    window: WindowId
+    handle: int
+    title: str = field(repr=False)
+    length: int
+    start: int
+    end: int
+
+    def prepared(self, key: str) -> NotepadRange:
+        if key == "ctrl+a":
+            return replace(self, start=0, end=self.length)
+        if key == "ctrl+end":
+            return replace(self, start=self.length, end=self.length)
+        raise ValueError("Unsupported preparation")
+
+    def inserted(self, literal: str) -> NotepadRange:
+        units = len(literal.encode("utf-16-le")) // 2
+        return replace(self, length=self.length - (self.end - self.start) + units,
+                       start=self.start + units, end=self.start + units)
+
+
+def notepad_range(user32: Any, window: WindowId, handle: int, title: str) -> NotepadRange | None:
+    """Query only the size and offsets of the focused native document, with bounded waits."""
+    hwnd = ctypes.c_void_p(handle)
+    name = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(hwnd, name, len(name))
+    # Exclude auxiliary Edit boxes and unsupported editor hosts.
+    if (not title or name.value not in {"RichEditD2DPT", "RICHEDIT50W"}
+            or not user32.IsWindowVisible(hwnd) or not user32.IsWindowEnabled(hwnd)
+            or user32.GetWindowLongW(hwnd, -16) & (0x20 | 0x800)):  # ES_PASSWORD | ES_READONLY
+        return None
+    length = ctypes.c_size_t()
+    start, end = ctypes.c_uint32(0xFFFFFFFF), ctypes.c_uint32(0xFFFFFFFF)
+    result = ctypes.c_size_t()
+    # WM_GETTEXTLENGTH and EM_GETSEL. Use both out parameters to distinguish a
+    # collapsed selection at zero from an unsupported or undelivered message.
+    if (not user32.SendMessageTimeoutW(hwnd, 0x000E, None, None, 2, 100, ctypes.byref(length))
+            or not user32.SendMessageTimeoutW(hwnd, 0x00B0, ctypes.byref(start), ctypes.byref(end),
+                                             2, 100, ctypes.byref(result))
+            or not 0 <= start.value <= end.value <= length.value <= _MAX_UNITS):
+        return None
+    return NotepadRange(window, handle, title.removeprefix("*"), length.value, start.value, end.value)
 
 
 def caret_extent(u: Any, caret: Any) -> tuple[int, int] | None:
@@ -54,7 +103,8 @@ def compare_insertion(u: Any, caret: Any, before: EditorFocus, after: EditorFocu
 
 
 def inspect_focus(client: Any, window: WindowId, handle: int, valid: Callable[[], bool],
-                  before: EditorFocus | None = None, expected: str = "") -> tuple[EditorFocus, str] | None:
+                  before: EditorFocus | None = None, expected: str = "", *,
+                  replace_all: bool = False) -> tuple[EditorFocus, str] | None:
     """Return no evidence on a contradiction. Never return a node, label or text."""
     api, u = client.api, client.u
     node = api.GetFocusedElement()
@@ -88,11 +138,16 @@ def inspect_focus(client: Any, window: WindowId, handle: int, valid: Callable[[]
     if selection.Length != 1:
         return None
     caret = selection.GetElement(0)
-    if caret.CompareEndpoints(u.TextPatternRangeEndpoint_Start, caret, u.TextPatternRangeEndpoint_End) != 0:
+    if replace_all:
+        whole = pattern.DocumentRange
+        if any(caret.CompareEndpoints(edge, whole, edge) != 0
+               for edge in (u.TextPatternRangeEndpoint_Start, u.TextPatternRangeEndpoint_End)):
+            return None
+    elif caret.CompareEndpoints(u.TextPatternRangeEndpoint_Start, caret, u.TextPatternRangeEndpoint_End) != 0:
         return None  # A plain entry must not overwrite selected text.
     if caret.GetAttributeValue(u.UIA_IsReadOnlyAttributeId) is True:
         return None
-    focus = EditorFocus(handle, identity, caret_extent(u, caret))
+    focus = EditorFocus(handle, identity, (0, 0) if replace_all else caret_extent(u, caret))
     if not valid() or not node.CurrentHasKeyboardFocus or node.CurrentIsPassword:
         return None
     verdict = compare_insertion(u, caret, before, focus, expected) if before else "unknown"

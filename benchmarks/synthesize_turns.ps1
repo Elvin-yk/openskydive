@@ -1,14 +1,20 @@
-# Render only the public virtual task instructions, without recording or playback.
+# Render only public instructions, without recording or playback.
 [CmdletBinding()]
 param(
     [string]$Python = "python",
-    [string]$Output = ".openskydive\turn-voice"
+    [string]$Output = ".openskydive\turn-voice",
+    [switch]$WindowsApps
 )
 
 $ErrorActionPreference = "Stop"
 Push-Location (Join-Path $PSScriptRoot "..")
 try {
-    $text = & $Python -B -c "import json; from benchmarks.turn_smoke import CASES, VARIANTS; print(json.dumps([c[0] for c in CASES + VARIANTS], ensure_ascii=True))"
+    if ($WindowsApps) {
+        if (-not $PSBoundParameters.ContainsKey("Output")) { $Output = ".openskydive\windows-voice" }
+        $text = & $Python -B -c "import json; from benchmarks.windows_apps import CASES; print(json.dumps([[c.id, c.prompt] for c in CASES], ensure_ascii=True))"
+    } else {
+        $text = & $Python -B -c "import json; from benchmarks.turn_smoke import CASES, VARIANTS; print(json.dumps([[format(i, '02'), c[0]] for i, c in enumerate(CASES + VARIANTS, 1)], ensure_ascii=True))"
+    }
     if ($LASTEXITCODE -ne 0) { throw "Could not read the public instructions." }
     $cases = $text | ConvertFrom-Json
     Add-Type -AssemblyName System.Speech
@@ -16,13 +22,13 @@ try {
     try {
         $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000, "Sixteen", "Mono")
         $root = (New-Item -ItemType Directory -Force -Path $Output).FullName
-        for ($i = 0; $i -lt $cases.Count; $i++) {
-            $wav = Join-Path $root ("{0:D2}.wav" -f ($i + 1))
+        foreach ($case in $cases) {
+            $wav = Join-Path $root ($case[0] + ".wav")
             if (Test-Path -LiteralPath $wav) { throw "File exists. Choose a fresh output directory." }
-            $speaker = if ($cases[$i] -match "[\u4e00-\u9fff]") { "Huihui" } else { "Zira" }
+            $speaker = if ($case[1] -match "[\u4e00-\u9fff]") { "Huihui" } else { "Zira" }
             $synth.SelectVoice("Microsoft $speaker Desktop")
             $synth.SetOutputToWaveFile($wav, $format)
-            $synth.Speak($cases[$i])
+            $synth.Speak($case[1])
             $synth.SetOutputToNull()
         }
         Write-Output "Created $($cases.Count) synthetic instructions in $root."

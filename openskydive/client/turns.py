@@ -17,6 +17,7 @@ from PIL import Image, ImageChops
 
 from ..actions import Action
 from ..backends.base import Runtime
+from ..backends.windows_text import NotepadRange
 from ..config import Settings
 from ..protocol import UNSUPPORTED_CAPABILITY, ProtocolError, now_ms
 from ..providers.base import PlanContext
@@ -79,6 +80,7 @@ class Turn:
     window_id: WindowId | int | None = None
     controls: ControlSnapshot | None = None
     editor_focus: EditorFocus | None = None
+    document_range: NotepadRange | None = None
 
     def same_pointer_target(self, action: Action, current: Image.Image) -> bool:
         """Conservative local check after human approval, including both drag endpoints.
