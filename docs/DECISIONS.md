@@ -1068,6 +1068,204 @@ manifests. Keep mock-tiny available for local smoke tests. For rollback,
 restore the previous code and matching data together. No change to the
 action protocol or runtime routes.
 
+## D094 — 2026-12-22 — Review uncertain dictation before A planning
+
+**Accepted.** Replaying the ten D087 clips produced two English input
+requests with missing separators and three lowercase payloads. Normalization
+also joined words at an instruction boundary and introduced spelling errors.
+A case-insensitive pass, automatic title casing or text recovered from the
+screen would conceal real mistakes.
+
+For a final A transcript, recognize a single English insertion into the
+current Notepad document or a named field, and explicit whole-document
+replacement. Keep the original transcript. Display uncertain spelling,
+punctuation and case for local editing before requesting any proposal.
+Only a user can change the draft. A narrowly delimited spoken case
+instruction formats plain words in that draft. A second synthetic speaker
+produced "yellow bud" for "yellow bird" despite correctly recognizing
+the case instruction. Keep the review even with a known style. Quoted
+values stay literal. Request no new permission for a target, second action
+or submission. Preserve the form constraint and require the existing D090
+confirmation before selecting all. Verification still compares exact text.
+
+In the same replay, normalized Chinese insert and append instructions
+gained a final full stop and a spoken numeral became a digit. For an
+existing single Chinese Notepad operation, review unquoted text with
+sentence-ending punctuation, digits or Latin letters. Keep plain Chinese
+text and explicit quotes on their original path. Never infer whether
+punctuation or a digit was intended. Appending still requires a verified
+Ctrl+End followed by a new observation before typing.
+
+For real Windows fields, a model can identify the requested label and
+still propose a point on another control. Reject conflicting local hits.
+Pin a verified edit control to its focused identity. When evidence consists
+only of pixels, require a request-bound check of the click and a separate
+check of the focused field before typing. Never enable UI Automation to
+avoid a confirmation. Lack of a stable keyboard target stops the write.
+This reduces hands-free coverage on real desktops. It does not authorize
+external submission or change isolated browser scoring.
+
+Use a distinct request ID on the existing confirmation channel. Review
+authorizes planning only. Require an explicit response for this request,
+reject stale replies and stop on a changed destination. A client without
+review support can reject the request and fall back to keyboard input by
+user choice. Count unattended review as a handoff. This costs an additional
+interaction on ambiguous transcripts. No change to audio recipients,
+recognizer defaults, saved settings, model action schemas or continuous
+sessions. Test both A transports, interruption, edited text, input limits,
+and unchanged keyboard tasks. Revert the review and its client handlers
+together to roll back. Keep D090 and the original exact verifier.
+
+## D095 — 2026-12-22 — Hold a possible form constraint before an idle endpoint
+
+**Accepted for SenseVoice with semantic endpoints.** On the same seven
+English prompts with Zira and Hazel, both speakers split all three
+two-clause form requests at 450 ms. The same happened on three additional
+form prompts per speaker. The first clause sometimes requested an edit and
+sometimes forbade submission. A partial can suggest waiting but cannot
+authorize a command.
+
+Keep the normal 450 ms idle threshold and 330 ms active threshold. For a
+short form checkbox request or a leading no-submit clause at the default
+idle boundary, wait up to 1,000 ms of silence. Preserve a single waveform
+and one final decode. Only accept a resumed clause if the complete request
+preserves the restriction and one operation. Fail closed on unrelated
+continuations. Never concatenate issued finals. Keep stop detection,
+explicit flush, active input and the utterance limit independent. Disable
+the hold with the existing semantic endpoint switch or a different idle
+threshold. No change to the text normalization default, recipients,
+action protocol or model.
+
+This refines D087's timing for a narrow class of inputs. A standalone form
+command can incur up to 550 ms of additional endpoint waiting. Extending all
+commands would also delay unrelated requests. Test both speakers, active
+stops, packet boundaries, resets and mismatched continuations before relying
+on this behavior. Revert the hold to recover the fixed idle policy.
+
+## D096 — 2026-12-22 — Invalidate A work on a new speech onset
+
+**Accepted for A transcription in the desktop HUD.** The HUD already
+detects speech locally while streaming, but only B used that signal to
+interrupt work. An in-flight A proposal or pending approval could run
+before a final correction arrived. A final could also reach a different
+task from the one that was active when the user started speaking.
+
+On a detected interruption, send the current session ID and connection
+revision over the existing control channel. For the same listening client
+and an active A task, use the existing cancellation path immediately.
+Retire pending approvals and outstanding proposals. Keep the recognizer
+available. Never resume the previous task based on a partial, a failure,
+silence or a later response. Present an interrupted request as editable
+text for explicit resubmission. Three synthetic two-clause interruptions
+each produced a second task when the first final returned after cancellation.
+Keep the interrupted session in review through split finals and delayed
+recordings. Preserve a pending draft until the user clears or submits it.
+Do not join fragments or overwrite an edit. A clarification requested by
+the agent can still receive a reply in the original waiting session. Discard
+stale finals. Keep ordinary idle auto-send, B ownership, selected audio
+destinations and whole-clip input unchanged.
+
+This costs an extra interaction after an interruption and noise can stop
+a task. Pausing and resuming a stale plan or automatically executing a
+sentence fragment would be less predictable. Cancellation cannot undo
+an OS event already in flight. Older clients retain final-only handling.
+Test wrong sessions, changed connections, delayed proposals, approvals,
+recognition failures and both A transports. To roll back, disable voice
+while operating the desktop or revert both ends of this extension.
+
+## D097 — 2026-12-22 — Separate an incomplete instruction from a clarification
+
+**Accepted for A.** In a local Windows trial a spoken destination did not
+match the active editor, an ambiguous trailing mark reached the document,
+and an incomplete Mandarin insertion became a waiting task. Six replies
+stayed in that task, including a separate key request. Speech replies were
+recorded as keyboard input. The Step adapter's stock abstention asked the
+same question without identifying any missing information.
+
+Recognize a single colloquial Notepad entry with or without a leading
+preposition. Apply D094 to its unquoted value. Do not infer a destination
+from a homophone or guess whether punctuation belongs to the value. Stop
+on a missing value, a compound edit, or a conflicting destination while
+dictating to the active Notepad window. At the D095 idle boundary, an
+incomplete Notepad prefix can keep one waveform open for the same bounded
+pause. Never concatenate finals. Explicit stops still take precedence.
+
+End a Step turn on the stock Holo abstention and report an unverified
+handoff. Keep genuine questions answerable. Preserve the origin of a
+transcribed reply and reject a stale question. Never reinterpret a reply
+to an old task as authority for a new write. A fresh idle instruction gets
+its own scope. Accept additional explicit Mandarin Enter key spellings
+through the existing L0 path. On real Windows require a bound confirmation
+for a spoken Enter outside a verified Notepad caret.
+
+This trades some hands-free coverage for fewer unintended writes and a
+clear return to idle. No settings migration, new endpoint or model action.
+Test both A transports, exact spelling, pause boundaries, changed focus,
+stale replies, isolated observation and opt-out. Revert the phrase,
+endpoint and handoff changes together to recover D094–D096 behavior.
+For separate finals after a longer pause see [D099](#d099--2026-12-22--review-speech-after-an-incomplete-notepad-command).
+
+## D098 — 2026-12-22 — Verify short edits in the current Notepad document
+
+**Accepted for assisted Windows A.** The trial included a named removal
+and a request to duplicate a phrase. Holo Step can click or type but has
+no safe way to identify and select an arbitrary substring. An untitled
+Notepad tab can also acquire a dirty caption derived from its first line.
+Pinning the old caption throughout insertion can interrupt a correct write.
+
+For an initially empty untitled Notepad document, admit a dirty caption
+only when it is a prefix of the input already dispatched with the same
+Notepad suffix. Keep native process, window, editing handle, length and
+caret checks. A title can never establish a successful insertion.
+For a confirmed duplication, track an evolving dirty caption only when
+the complete initial caption matches the approved single-line readback.
+Require the unchanged surrounding text, suffix and a prefix of the
+dispatch so far. Verify the full document independently after the edit.
+
+With existing local commands, compound macros and control assistance
+enabled, offer a narrow local edit for a single, explicit Notepad phrase.
+Ask for request-bound approval before looking at the short document or
+moving the caret. Read up to 512 UTF-16 units locally for this operation
+only. Require a unique, case-sensitive match, exact native selection,
+and an unchanged foreground. Move with ordinary checked keyboard actions
+within the remaining step budget. Delete just the selected phrase or
+type the user's exact phrase again immediately after its only occurrence.
+Never use the clipboard, save, rewrite the document or infer a substitute
+from speech or screen contents. Stop on partial progress, cancellation,
+ambiguous text, a different tab or an unverifiable result. Compare the
+exact final change locally. Do not publish the document, range or a digest
+in events, prompts or recordings.
+
+This costs one approval and excludes long or unsupported documents. It
+avoids unverified shortcuts and broadened selection permissions. Keep
+normal defaults, model protocols, safety policies, B and visual isolation
+unchanged. Opt out by disabling local macros or control assistance. Older
+builds ignore the new phrases. Revert the guards and local edit path
+together to roll back. Test interruptions between each action, mismatched
+readback, disabled permissions and a disposable Windows control fixture.
+
+## D099 — 2026-12-22 — Review speech after an incomplete Notepad command
+
+**Accepted for A.** An offline Mandarin replay with a 1,250 ms gap
+produced two finals. The recognizer changed the initial filler in the
+first one and delivered the value as a standalone phrase. In the same
+fixture, gaps of 650 and 850 ms yielded one complete command. Waiting
+longer for every utterance would add latency and would still permit splits.
+
+Extend D097 to detect a missing Notepad value even if a short preamble
+is unrecognized. An embedded command can cause a handoff, never permission
+to type. Keep the complete-command parser anchored. Never strip unknown
+words to construct a task. In the HUD, while listening, keep subsequent
+speech in the same idle session for review after a missing-value handoff.
+Do not concatenate finals, overwrite an existing draft, or auto-submit a
+possible fragment. Stop still takes precedence. Explicit submission,
+clearing the draft, a new task or restarting capture allows fresh input.
+
+This may require one extra interaction even for a complete repeated
+instruction. No model, endpoint, permission or persisted state changes.
+Test split utterances, changed sessions, manual release and cancellation.
+Revert the missing-value guard and review hold together to return to D097.
+
 ## Decision template
 
 ```text
