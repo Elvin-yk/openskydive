@@ -32,21 +32,26 @@ def _geometry(action: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def _stage(code: object) -> str:
     if code in ("focus", "focus_guard", "foreground_changed", "editor_timeout", "dictation_target",
-                "settings_in_front", "document_changed", "window_changed"):
+                "settings_in_front", "document_changed", "window_changed", "entry_focus", "entry_focus_changed"):
         return "focus"
     if code in ("speech_incomplete", "speech_ambiguous", "speech_fragment", "speech_target",
                 "dictation_incomplete", "dictation_ambiguous", "dictation_destination"):
         return "transcription"
-    if code in ("control_changed", "target_changed", "control_unverified", "stale_observation", "client_obscured"):
+    if code in ("control_changed", "target_changed", "control_unverified", "stale_observation", "client_obscured",
+                "control_state_target", "control_conflict", "dictation_mismatch", "display_unavailable"):
         return "target"
     if code in ("entry_mismatch", "document_range_mismatch", "input_uncertain", "click_uncertain",
-                "control_state_mismatch", "control_state_unknown", "native_input_uncertain", "no_progress"):
+                "control_state_mismatch", "control_state_unknown", "native_input_uncertain", "no_progress",
+                "input_release_failed"):
         return "execution"
-    if code in ("dictation_declined", "edit_declined"):
+    if code in ("dictation_declined", "edit_declined", "action_declined"):
         return "confirmation"
+    if code in ("held_input_conflict", "protected_screen", "safety_blocked"):
+        return "safety"
     if code in ("model_unavailable", "unauthorized", "timeout", "rate_limited", "unsupported_capability", "gateway_lost"):
         return "service"
-    if code in ("invalid_action", "step_abstained", "unverified_result", "premature_done", "guide_repeated"):
+    if code in ("invalid_action", "step_abstained", "unverified_result", "premature_done", "guide_repeated",
+                "control_scope", "selection_scope", "repeated_click"):
         return "decision"
     return "unknown"
 
@@ -105,6 +110,11 @@ class ActionEvidence:
 
     def event(self, kind: str, data: dict[str, Any], *, step: int, revision: int) -> None:
         if revision != self.revision or data.get("revision", revision) != revision:
+            return
+        if kind == "session_end":
+            # A refusal or policy block ends the task without an error event.
+            if data.get("status") == "stopped" and (stage := _stage(data.get("stop_reason"))) != "unknown":
+                self.failure = stage
             return
         if kind == "error" and (stage := _stage(data.get("code"))) != "unknown":
             self.failure = stage

@@ -178,3 +178,43 @@ def test_index_failure_leaves_a_closed_legacy_record(tmp_path, monkeypatch):
     meta = json.loads(recorder.meta_path.read_text("utf-8"))
     assert meta["status"] == "stopped" and "evidence" not in meta
     assert recorder.save_frame(2, b"private") is None
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("decline", [True, False])
+def test_client_stop_reason_is_attached_without_inventing_an_input(tmp_path, transport, decline):
+    async def scenario():
+        proposal = CLICK if decline else {"type": "type", "text": "rm -rf /"}
+        plan = Script([proposal], [DONE])
+        async with desktop(transport, plan, record_trajectory=True, policy="strict") as (engine, rt):
+            engine._recordings_dir = tmp_path
+
+            async def answer(event):
+                if event["type"] == "confirm_request":
+                    assert decline
+                    assert engine.resolve_confirmation(False, event["data"]["request_id"])
+
+            engine.broadcaster = answer
+            result = await asyncio.wait_for(engine.run_task("Inspect the private demo"), 5)
+            assert result["status"] == "stopped"
+            rt.execute.assert_not_awaited()
+            report = read_report(tmp_path)
+            row, = report["steps"]
+            stage = "confirmation" if decline else "safety"
+            assert row["receipt"] is row["attempted"] is None and row["failure"] == stage
+            assert report["terminal"] == {"status": "stopped", "verification": "unknown", "failure": stage}
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("code,stage", [
+    ("held_input_conflict", "safety"), ("display_unavailable", "target"), ("control_state_target", "target"),
+    ("input_release_failed", "execution"), ("selection_scope", "decision"), ("entry_focus_changed", "focus"),
+])
+def test_new_handoffs_are_bounded_and_cannot_cross_a_revision(code, stage):
+    evidence = ActionEvidence("text")
+    evidence.event("error", {"code": code}, step=0, revision=0)
+    assert evidence.report("error")["terminal"]["failure"] == stage
+    evidence.corrected(1, "guidance")
+    evidence.event("session_end", {"status": "stopped", "stop_reason": "action_declined", "revision": 0},
+                   step=0, revision=1)
+    assert evidence.report("stopped")["terminal"]["failure"] == "unknown"
