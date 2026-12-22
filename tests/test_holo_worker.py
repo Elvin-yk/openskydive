@@ -259,15 +259,20 @@ def test_background_load_and_manual_unload_never_queue_images(processes):
     asyncio.run(run())
 
 
-def test_idle_release_requires_fresh_request_and_no_automatic_retry_on_failure(processes):
+def test_idle_release_requires_fresh_request_and_no_automatic_retry_on_failure(processes, monkeypatch):
     async def run():
         w = holo.HoloWorker()
-        await w.configure(config(holo_load="on_demand"))
+        await w.configure(config(holo_load="on_demand", holo_idle_minutes=1))
         assert not processes and not w.available()
-        w._idle_s = .015
         child = await ready(w, processes)
+        # Advance the real scheduled timer only after observing readiness.
+        # A millisecond-scale idle interval can expire between two polls.
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        monkeypatch.setattr(loop, "time", lambda: clock() + 61)
         await until(lambda: w.state == "unloaded")
-        assert child.closed and w.reason == "idle" and not w.available()
+        assert child.closed and w.reason == "idle" and len(processes) == 1
+        assert not w.available()  # A fresh request starts the next worker.
         await until(lambda: len(processes) == 2)
         processes[-1].reply(error="out_of_memory", trace="private")
         await until(lambda: w.state == "failed")
