@@ -106,6 +106,19 @@ Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests
 
 Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py tests/test_continuous.py` for consent, isolation, coordinate conversion and continuous recovery. To test whether hints reduce wrong targets, compare the same non-sensitive foreground window, tasks, model, frame size and local verification settings in Guide with sharing off and on. Record `control_hint_count`, missing observations, independently checked marker hits, input tokens and latency. Do not retain control names in the report. Disable sharing if the gain does not justify the extra disclosure or cost.
 
+## Linux control check
+
+Run `/usr/bin/python3 -m benchmarks.linux_atspi_smoke` on Ubuntu with
+the [CI](../.github/workflows/ci.yml) packages. The [fixture](../benchmarks/linux_atspi_smoke.py)
+starts a private Xvfb server and a new D-Bus session with no inherited
+display, authority, or session bus. It verifies the GTK subprocess,
+focus, a disabled control and the initial checkbox state. A native
+xdotool click must change both GTK and AT-SPI state. Changing the
+reported session type must prevent a second click. This exercises
+X11 and the mixed-session refusal only. It does not run a Wayland
+compositor, grant portal access or measure a model. AT-SPI supplies
+the test observation and readback. The runtime never shares its tree.
+
 ## Windows application trials
 
 The [application suite](../benchmarks/windows_apps/__main__.py) implements
