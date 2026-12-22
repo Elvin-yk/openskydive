@@ -421,6 +421,18 @@ seven common successes, keyboard P50 / P95 were 516 / 672 ms. These small
 samples do not establish a speed improvement. The double-space keyboard
 entry matched the form but still lacked a resolved completion.
 
+The [third run at 107c744](../benchmarks/2026-12-22-forms-guard.json)
+kept the same tasks and audio hashes after adding pointer rechecks, input
+limits and separate completion counters. Startup and probe took 48.55 s
+and 1.72 s. The same 15 keyboard and seven speech trials passed. First
+correct effect P50 / P95 were 670 / 1176 ms for keyboard (16 effects) and
+1208 / 1411 ms for speech (seven effects). Model and client completion
+counts agreed at 15 and seven. No false completions, extra inputs or
+takeovers occurred. The matched double-space field ended with
+`unverified_result`. No stop was requested. Some lightweight loopback
+checks ran concurrently. These regression measurements cannot isolate
+the cost of an extra screenshot.
+
 ### Fifty-instruction speech preflight
 
 The [offline preflight at de2b845](../benchmarks/2026-12-22-speech50.json)
