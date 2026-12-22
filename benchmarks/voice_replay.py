@@ -1,13 +1,16 @@
-"""Stream a local recording to loopback ASR, or replay it on a virtual desktop."""
+"""Replay local audio to a loopback recognizer, optionally on a virtual desktop."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import os
 import time
+import wave
 from contextlib import AsyncExitStack
 from typing import Any
+from urllib.parse import urlsplit
 
 from benchmarks.continuous_smoke import CHUNK, RATE, loopback
 from openskydive.client.asr import speech_session
@@ -76,6 +79,42 @@ async def recognize(address: str, pcm: bytes, timings: dict) -> str:
         text = await single_transcript(socket)
         timings["recognition_ms"] = round(1000 * (time.perf_counter() - timings["endpoint"]))
         return text
+
+
+def whisper_endpoint(address: str) -> str:
+    """Require a literal local HTTP destination before adding the independent ASR token."""
+    parsed = urlsplit(address)
+    if (not address or parsed.scheme not in {"http", "https"}
+            or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed.username is not None or parsed.port == 0
+            or any(c.isspace() or c in "\\?#" or ord(c) < 32 for c in address)):
+        raise ValueError("Expected a local HTTP ASR endpoint without credentials or parameters")
+    return address
+
+
+async def recognize_wav(address: str, pcm: bytes, timings: dict) -> str:
+    """Submit the complete, unmodified input once. Start timing just before upload."""
+    from openskydive.providers.openai_compat import transcribe_openai_compat
+
+    whisper_endpoint(address)
+    if not pcm or len(pcm) % 2:
+        raise ValueError("Expected complete PCM16 samples")
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    timings["pcm_sha256"] = hashlib.sha256(pcm).hexdigest()
+    timings["endpoint"] = time.perf_counter()
+    result = await transcribe_openai_compat(
+        audio_bytes=buffer.getvalue(), base_url=address, api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", ""),
+    )
+    timings["recognition_ms"] = round(1000 * (time.perf_counter() - timings["endpoint"]))
+    if not result["ok"]:
+        raise RecognitionFailure("recognizer")
+    text = result["text"].strip()
+    if not text:
+        raise InvalidTranscript(0)
+    return text
 
 
 async def replay(engine: Any, pcm: bytes, timings: dict) -> dict:

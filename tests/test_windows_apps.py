@@ -972,7 +972,7 @@ def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data
     monkeypatch.setattr(speech_audit, "recognize", recognize)
     for name in ("run_case", "fixture", "connection"):
         monkeypatch.setattr(cli, name, lambda *_: pytest.fail("Unexpected application or model"))
-    args = SimpleNamespace(live=False, isolated=False, check_speech=True, hud=False,
+    args = SimpleNamespace(live=False, isolated=False, check_speech=True, hud=False, asr_mode="stream",
                            check_fixtures=False, asr="localhost:3")
     report, success = asyncio.run(cli.evaluate(args, cases, inputs))
     assert not success and report["mode"] == "check-speech" and report["planned"] == len(cases)
@@ -1496,5 +1496,70 @@ def test_isolated_shortcuts_measure_local_and_model_proposals_separately(tmp_pat
             assert row["first_effect_ms"] is not None and not row["model_done"] and not row["proposal_seen"]
             assert row["client_done"] and not row["extra_inputs"] and not row["review"]
             assert data["summary"][row["app"]]["keyboard"]["shortcut_selected"] == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("url", [
+    "", "localhost:345", "ws://localhost:99", "https://other.test", "http://localhost:0",
+    "http://localhost:81?access=x", "http://localhost/#fragment", "http://localhost:81\\@other.test",
+    "http://user:pass@localhost", "http://127.0.0.1.example", "http://localhost/\r\n", " http://localhost",
+])
+def test_whole_clip_recognizer_rejects_nonlocal_or_ambiguous_urls(url):
+    from benchmarks.voice_replay import whisper_endpoint
+
+    with pytest.raises(ValueError):
+        whisper_endpoint(url)
+
+
+@pytest.mark.parametrize("fault", ["", "empty", "malformed", "redirect", "refused", "busy"])
+def test_whole_clip_preflight_is_explicit_redacted_and_uses_one_unmodified_upload(tmp_path, monkeypatch, fault):
+    pcm = b"\xff\x7f\x00\x80" * 8000
+    with wave.open(str(tmp_path / f"{CHECK.id}.wav"), "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        out.writeframes(pcm)
+    monkeypatch.setenv("OPENSKYDIVE_ASR_TOKEN", "asr-only")
+    monkeypatch.setenv("OPENSKYDIVE_GATEWAY_TOKEN", "do-not-use")
+    for name in ("run_case", "fixture", "connection"):
+        monkeypatch.setattr(cli, name, lambda *args: pytest.fail("Unexpected application or model"))
+    received = []
+
+    async def clip(request):
+        data = await request.post()
+        received.append((request.path, request.headers.get("Authorization"), set(data), data["file"].file.read()))
+        text = CHECK.prompt if fault != "empty" else " "
+        if fault == "malformed":
+            return web.json_response({"text": [text]})
+        if fault == "redirect":
+            return web.json_response({"text": text}, status=307, headers={"Location": "/second"})
+        return web.json_response({"ok": fault != "refused", "text": text}, status=429 if fault == "busy" else 200)
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_post("/{path:.*}", clip)
+        async with TestServer(app) as server:
+            endpoint = str(server.make_url("/gateway/v1"))
+            argv = ["--check-speech", "--case", CHECK.id, "--asr-mode", "whisper",
+                    "--speech-dir", str(tmp_path), "--asr", endpoint]
+            args, cases, clips = cli.options(argv)
+            for bad in (argv[1:], argv[:-1] + ["localhost:22"], argv[:-1] + ["https://example.org"]):
+                with pytest.raises(SystemExit):
+                    cli.options(bad)
+            report, passed = await cli.evaluate(args, cases, clips)
+        assert passed is (not fault) and len(received) == 1
+        path, token, keys, raw = received[0]
+        assert path == "/gateway/v1/audio/transcriptions" and token == "Bearer asr-only"
+        assert keys == {"model", "file"}
+        with wave.open(io.BytesIO(raw)) as wav:
+            assert (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) == (16000, 2, 1)
+            assert wav.readframes(wav.getnframes()) == pcm
+        row, = report["trials"]
+        assert report["asr_mode"] == "whisper" and report["mode"] == "check-speech"
+        assert row["pcm_sha256"] == hashlib.sha256(pcm).hexdigest()
+        assert row["recognition_ms"] >= 0 and "replay_ms" not in row
+        assert row["failure"] == (None if not fault else "final_count" if fault == "empty" else "recognizer")
+        assert row["agreement"] == (None if fault else "exact")
+        data = json.dumps(report, ensure_ascii=False)
+        assert not any(k in data for k in (endpoint, CHECK.prompt, "asr-only", "do-not-use", "127.0.0.1"))
 
     asyncio.run(scenario())

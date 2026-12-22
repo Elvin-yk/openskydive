@@ -465,6 +465,22 @@ still change a value. Literal checks compare parsed arguments on returned
 finals with an explicit reference value. Neither measure establishes task
 success. The report excludes paths, credentials, prompts and transcripts.
 
+For a whole-file comparison, request a local Whisper-compatible endpoint
+explicitly. Use `--asr-mode whisper` on the speech preflight. For example,
+point to the mounted gateway HTTP base if it serves local faster-whisper.
+
+```powershell
+python -m benchmarks.windows_apps --check-speech --extended --speech-dir .openskydive/windows-voice-extended --asr-mode whisper --asr http://127.0.0.1:17881/gateway/v1
+```
+
+This sends the same PCM in one WAV with the usual `whisper-1` request
+field. Record the actual loaded model separately. The server receives
+neither a language hint nor a prompt. `recognition_ms` covers upload
+and the full response, starting with a complete file already in memory.
+Compare identical PCM hashes. Keep this timing separate from a streaming
+flush, voice activity detection and the time spent speaking. Empty,
+failed and redirected replies do not produce a transcript.
+
 Read `binding` and `same_target` separately from `literal_exact`. After
 recognition the evaluator parses both the reference and the candidate
 using the A transcript grammar, without a foreground application. The

@@ -7,7 +7,7 @@ from hashlib import sha256
 from unicodedata import normalize
 
 from benchmarks.flash_compare import _percentiles
-from benchmarks.voice_replay import InvalidTranscript, RecognitionFailure, recognize
+from benchmarks.voice_replay import InvalidTranscript, RecognitionFailure, recognize, recognize_wav
 from openskydive.client.dictation import Dictation, incomplete_entry, parse_dictation, speech_handoff
 from openskydive.client.scope import TaskScope
 
@@ -88,11 +88,12 @@ async def inspect_draft(case: Case, pcm: bytes, address: str) -> dict:
     return result
 
 
-async def inspect_audio(case: Case, pcm: bytes, address: str) -> dict:
+async def inspect_audio(case: Case, pcm: bytes, address: str, *, mode: str = "stream") -> dict:
+    transcribe = {"stream": recognize, "whisper": recognize_wav}[mode]
     timings = {}
     result = _row(case, pcm)
     try:
-        transcript = await recognize(address, pcm, timings)
+        transcript = await transcribe(address, pcm, timings)
     except InvalidTranscript as exc:
         result.update(failure="final_count", finals=exc.count)
     except RecognitionFailure as exc:

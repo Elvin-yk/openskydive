@@ -17,6 +17,7 @@ from openskydive.config import Settings, normalize_gateway_url
 
 from benchmarks.continuous_smoke import load_pcm, loopback
 from benchmarks.run_info import revision
+from benchmarks.voice_replay import whisper_endpoint
 from . import CASES, Case, cases_sha256
 from .extended import EXTENDED
 from .native import SetupInterrupted
@@ -54,7 +55,9 @@ def options(argv=None):
     route.add_argument("--direct", type=endpoint, help="Local OpenAI-compatible vision API base URL")
     parser.add_argument("--model", help="Served model name for Direct")
     parser.add_argument("--speech-dir", type=Path, help="Add a matched ASR trial per case using <case-id>.wav")
-    parser.add_argument("--asr", type=endpoint, help="Independent loopback streaming ASR")
+    parser.add_argument("--asr", type=endpoint, help="Independent loopback ASR")
+    parser.add_argument("--asr-mode", choices=("stream", "whisper"), default="stream",
+                        help="Streaming ASR or one complete WAV to a local Whisper-compatible endpoint")
     parser.add_argument("--local-controls", action="store_true",
                         help="Compare local UIA checks on native cases only. No control sharing.")
     parser.add_argument("--local-shortcuts", action="store_true",
@@ -63,6 +66,13 @@ def options(argv=None):
     args = parser.parse_args(argv)
     if args.hud and not args.check_speech:
         parser.error("--hud requires --check-speech")
+    if args.asr_mode == "whisper":
+        if not args.check_speech or args.hud or not args.asr:
+            parser.error("--asr-mode whisper requires --check-speech and an explicit HTTP --asr endpoint")
+        try:
+            whisper_endpoint(args.asr)
+        except ValueError:
+            parser.error("Whisper needs a local HTTP(S) endpoint")
     if args.case and len(set(args.case)) != len(args.case):
         parser.error("Select each case once")
     suite = EXTENDED if args.extended or args.case else CASES
@@ -135,7 +145,7 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
         "planned": len(cases) + len(recordings), "trials": rows,
     }
     if args.check_speech:
-        report.update(mode="check-speech", planned=len(cases))
+        report.update(mode="check-speech", planned=len(cases), asr_mode=args.asr_mode)
         inspect = inspect_audio
         if args.hud:
             from .speech import inspect_draft
@@ -145,7 +155,8 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
         for case in cases:
             if checkpoint:
                 checkpoint({**report, "in_progress": {"case": case.id, "input": "asr"}})
-            rows.append(await inspect(case, recordings[case.id], args.asr))
+            kwargs = {"mode": args.asr_mode} if args.asr_mode == "whisper" else {}
+            rows.append(await inspect(case, recordings[case.id], args.asr, **kwargs))
         report["summary"] = summarize_speech(rows)
         return report, all(row["agreement"] == "exact" for row in rows)
     if args.live or args.isolated:
