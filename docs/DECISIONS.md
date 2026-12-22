@@ -1584,6 +1584,14 @@ and the matching dataset together.
 - A deliberate request to reobserve, point, clarify or replace an instruction is distinct from a plain rejection. Keep the bounded review paths and the need for fresh evidence. Discard a question that became stale while publishing the waiting state.
 - Applies to local shortcuts, Direct, Step and Continuous. The action schema and permissions are unchanged. Consumers counting completed tasks must exclude rejected tasks. Roll back the status presentation independently if needed. Do not resume an old proposal without a fresh user instruction.
 
+## D130 — 2026-12-23 — Keep streaming connections on the selected endpoint
+
+**Accepted.** [D115](#d115--2026-12-22--require-a-successful-response-before-accepting-model-or-speech-content) covers direct HTTP responses. The desktop's keyless local speech probe also rejects redirects. The other WebSocket clients, including probes and synthetic speech replays, could negotiate with a different endpoint. A successful response there says nothing about the configured route. The SGLang adapter also needs the same HTTP success boundary as Direct.
+
+- Reject redirects during all outbound media and control handshakes, even within one origin. Apply this check to replays before sending synthetic data. Close transient connections on cancellation. Keep the same gateway subprotocol and the same explicit credentials. Avoid including URLs, keys or response bodies in connection failures.
+- Disable HTTP redirect following for gateway health checks, SGLang generation, readiness and warmup. Require successful status before consuming results. Retain only the existing capability retries on specific 400 or 422 responses. No automatic rerouting or resubmission to an alternate host.
+- Existing reverse proxies must expose the final URL directly. Update saved endpoint settings explicitly if necessary. Roll back a failing proxy configuration or use keyboard-only local operation. Do not remove consent checks or change where data is sent.
+
 ## Decision template
 
 ```text

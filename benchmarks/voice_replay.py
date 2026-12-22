@@ -9,9 +9,8 @@ import time
 from contextlib import AsyncExitStack
 from typing import Any
 
-import aiohttp
-
 from benchmarks.continuous_smoke import CHUNK, RATE, loopback
+from openskydive.client.asr import speech_session
 from openskydive.config import gateway_stt_ws_url
 from openskydive.routing import resolve_connection
 
@@ -46,7 +45,7 @@ async def single_transcript(socket: Any) -> str:
 
 async def open_recognizer(stack: AsyncExitStack, address: str):
     loopback(address)
-    http = await stack.enter_async_context(aiohttp.ClientSession())
+    http = await stack.enter_async_context(speech_session())
     key = os.getenv("OPENSKYDIVE_ASR_TOKEN")
     socket = await stack.enter_async_context(http.ws_connect(
         gateway_stt_ws_url(address), headers={"Authorization": f"Bearer {key}"} if key else {},

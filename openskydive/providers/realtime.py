@@ -42,6 +42,8 @@ from urllib.parse import quote
 
 import aiohttp
 
+from ..websocket import handshake_error, websocket_session
+
 
 def pcm16_resample(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
     """Linear-interpolation resample of signed 16-bit mono PCM (little-endian)."""
@@ -101,6 +103,24 @@ class RealtimeSession(ABC):
     @abstractmethod
     async def send_text(self, text: str) -> None:
         raise NotImplementedError
+
+    async def _connect(self, url: str, setup: dict[str, Any], parser: Any, *, headers=None) -> None:
+        if self._session is not None:
+            raise RuntimeError("Close the existing realtime connection first.")
+        try:
+            self._session = websocket_session()
+            self._ws = await self._session.ws_connect(
+                url, headers=headers, heartbeat=25, max_msg_size=16 * 1024 * 1024,
+            )
+            self.connected = True
+            await self._send_json(setup)
+            await self._start_reader(parser)
+        except asyncio.CancelledError:
+            await self._abort_transport()
+            raise
+        except Exception as exc:
+            await self._abort_transport()
+            raise ConnectionError(handshake_error(exc)) from None
 
     async def _abort_transport(self) -> None:
         self.connected = False
@@ -235,15 +255,7 @@ class GeminiLiveSession(RealtimeSession):
         return {"setup": setup}
 
     async def connect(self) -> None:
-        try:
-            self._session = aiohttp.ClientSession()
-            self._ws = await self._session.ws_connect(self._url(), heartbeat=25, max_msg_size=16 * 1024 * 1024)
-            self.connected = True
-            await self._send_json(self.setup_message())
-            await self._start_reader(self.parse_server_message)
-        except Exception:
-            await self._abort_transport()
-            raise
+        await self._connect(self._url(), self.setup_message(), self.parse_server_message)
 
     async def send_audio(self, pcm16: bytes) -> None:
         data = base64.b64encode(pcm16).decode("ascii")
@@ -349,15 +361,7 @@ class OpenAIRealtimeSession(RealtimeSession):
 
     async def connect(self) -> None:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        try:
-            self._session = aiohttp.ClientSession()
-            self._ws = await self._session.ws_connect(self._url(), headers=headers, heartbeat=25, max_msg_size=16 * 1024 * 1024)
-            self.connected = True
-            await self._send_json(self.session_update_message())
-            await self._start_reader(self.parse_server_message)
-        except Exception:
-            await self._abort_transport()
-            raise
+        await self._connect(self._url(), self.session_update_message(), self.parse_server_message, headers=headers)
 
     async def send_audio(self, pcm16: bytes) -> None:
         audio = pcm16_resample(pcm16, self.input_rate, 24000) if self.input_rate != 24000 else pcm16

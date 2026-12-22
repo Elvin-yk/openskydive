@@ -74,6 +74,12 @@ an explicit plain-text transcript. The client keeps any failure separate
 from empty speech. Gemini generation uses the same API key header as its
 model list. HTTP error bodies stay out of desktop diagnostics.
 
+The [shared WebSocket client policy](../openskydive/websocket.py)
+applies to gateway, speech, provider and replay connections. Reject
+redirects before sending a second request and close interrupted
+handshakes. Configure a proxy's final endpoint explicitly. See
+[D130](DECISIONS.md#d130--2026-12-23--keep-streaming-connections-on-the-selected-endpoint).
+
 | Stage | Implementation | Responsibility |
 | --- | --- | --- |
 | 1. Configure | [Settings](../desktop/src/settings/SettingsApp.tsx), [connection form](../desktop/src/settings/ConnectionForm.tsx), [presets](../desktop/src/shared/connection.ts) | Switch drafts without connecting or saving. Submit only active modules and show the first recipient and optional review endpoint. |

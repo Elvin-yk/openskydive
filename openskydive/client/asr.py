@@ -12,6 +12,7 @@ import aiohttp
 
 from ..config import gateway_stt_ws_url
 from ..local_worker import reap_worker, spawn_worker, worker_environment
+from ..websocket import websocket_session
 
 LOCAL_PORT = 17881
 
@@ -36,14 +37,7 @@ def _port_free() -> bool:
 
 
 def speech_session() -> aiohttp.ClientSession:
-    # Never let an unrelated listener redirect the local handshake, credential or audio.
-    async def check_redirect(session, context, params):
-        if params.url.host == "127.0.0.1" and params.url.port == LOCAL_PORT:
-            raise ValueError("Local ASR redirects are disabled.")
-
-    trace = aiohttp.TraceConfig()
-    trace.on_request_redirect.append(check_redirect)
-    return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=6), trace_configs=[trace])
+    return websocket_session(timeout=aiohttp.ClientTimeout(total=None, sock_connect=6))
 
 
 async def probe_stream(address: str, token: str = "") -> str:

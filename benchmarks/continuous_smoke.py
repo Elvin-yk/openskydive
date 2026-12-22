@@ -18,9 +18,9 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import aiohttp
 from PIL import Image, ImageDraw
 
+from openskydive.client.asr import speech_session
 from openskydive.client.gateway_client import GatewayClient
 from openskydive.config import gateway_stt_ws_url, normalize_gateway_url
 from openskydive.protocol.actions_v2 import action_norm1000_to_pixel
@@ -152,7 +152,7 @@ async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool, 
             mode="realtime" if live else "step", audio=not stream,
         )
         if stream:
-            session = await stack.enter_async_context(aiohttp.ClientSession())
+            session = await stack.enter_async_context(speech_session())
             key = os.getenv("OPENSKYDIVE_ASR_TOKEN")
             ws = await stack.enter_async_context(session.ws_connect(
                 gateway_stt_ws_url(loopback(asr)), headers={"Authorization": f"Bearer {key}"} if key else {},

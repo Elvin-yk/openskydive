@@ -21,8 +21,10 @@ import aiohttp
 from PIL import Image
 
 from ..config import gateway_health_url, normalize_gateway_url
+from ..websocket import handshake_error, websocket_session
 from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION, MAX_SPEECH_SAMPLES
 from ..protocol import (
+    ALL_ERROR_CODES,
     DEFAULT_JPEG_QUALITY,
     DEFAULT_MAX_MESSAGE_BYTES,
     DEFAULT_MAX_WIDTH,
@@ -154,7 +156,7 @@ class GatewayClient:
             headers["Authorization"] = f"Bearer {self.token}"
 
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=15)
-        self._http = aiohttp.ClientSession(timeout=timeout)
+        self._http = websocket_session(timeout=timeout)
         try:
             self._ws = await self._http.ws_connect(
                 self.gateway_url,
@@ -184,10 +186,10 @@ class GatewayClient:
                 mtype = msg.get("type")
                 if mtype == "error":
                     err = msg.get("error") or {}
-                    raise GatewayConnectionError(
-                        str(err.get("message") or "Handshake rejected"),
-                        code=str(err.get("code") or "auth_failed"),
-                    )
+                    code = err.get("code") if isinstance(err, dict) else None
+                    if not isinstance(code, str) or code not in ALL_ERROR_CODES:
+                        code = "connection_failed"
+                    raise GatewayConnectionError(f"Gateway handshake rejected ({code}).", code=code)
                 if mtype == "session.expired":
                     expired = True
                     continue
@@ -218,12 +220,12 @@ class GatewayClient:
                 welcome["session_expired"] = True
             self._reader_task = asyncio.create_task(self._read_loop(), name="openskydive-gateway-client-reader")
             return welcome
-        except GatewayConnectionError:
+        except (GatewayConnectionError, asyncio.CancelledError):
             await self._close_transport()
             raise
         except Exception as exc:  # noqa: BLE001
             await self._close_transport()
-            raise GatewayConnectionError(f"Failed to connect to gateway {self.gateway_url}: {exc}") from exc
+            raise GatewayConnectionError(handshake_error(exc)) from None
 
     async def reconnect_and_resume(self) -> dict[str, Any]:
         """Reconnect using the 60-second event_seq replay window."""
@@ -706,7 +708,7 @@ async def probe_gateway(
         async with aiohttp.ClientSession(timeout=timeout) as http:
             if health_url:
                 try:
-                    async with http.get(health_url) as resp:
+                    async with http.get(health_url, allow_redirects=False) as resp:
                         if resp.status == 200:
                             data = await resp.json(content_type=None)
                             if isinstance(data, dict) and data.get("ok"):
