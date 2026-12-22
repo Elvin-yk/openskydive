@@ -18,23 +18,31 @@ from openskydive.protocol.actions_v2 import pixel_to_norm1000
 def test_sanitize_overlay_snapshot_translates_monotonic_to_epoch():
     from openskydive.backends.base import sanitize_overlay_snapshot
 
+    # Use the same monotonic clock throughout, independent of runner uptime.
+    now, epoch = 100.0, 1_700_000_000.0
     engine = OverlayEngine((640, 480))
-    engine.apply(Action(type="annotate", shape="circle", x=100, y=100, radius=30, color="red"))
-    raw = engine.snapshot()
-    assert any("expires_at" in item for item in raw["items"])
-    out = sanitize_overlay_snapshot(raw, now_monotonic=100.0, now_epoch=1_700_000_000.0)
+    engine.apply(
+        Action(type="annotate", shape="circle", x=100, y=100, radius=30, color="red"),
+        now=now - 1, ttl_ms=4000,
+    )
+    raw = engine.snapshot(now=now)
+    assert raw["items"][0]["expires_at"] == now + 3
+    out = sanitize_overlay_snapshot(raw, now_monotonic=now, now_epoch=epoch)
     assert out is not None
     assert out["screen"] == [640, 480]
-    assert out["generated_at_epoch"] == 1_700_000_000.0
+    assert out["generated_at_epoch"] == epoch
     assert out["has_persistent"] is False
-    assert out["expires_at_epoch"] is not None and out["expires_at_epoch"] > 1_700_000_000.0
+    assert out["expires_at_epoch"] == epoch + 3
     for item in out["items"]:
         assert "expires_at" not in item and "created_at" not in item
-        assert item["expires_at_epoch"] is not None
+        assert item["expires_at_epoch"] == epoch + 3
+
+    delayed = sanitize_overlay_snapshot(raw, now_monotonic=now + 5, now_epoch=epoch + 5)
+    assert delayed["expires_at_epoch"] == epoch + 5
 
     # Persistent bg tint makes the scene non-auto-expiring.
-    engine.apply(Action(type="ink", tool="bg", op="on", color="yellow"))
-    out2 = sanitize_overlay_snapshot(engine.snapshot(), now_monotonic=100.0, now_epoch=1_700_000_000.0)
+    engine.apply(Action(type="ink", tool="bg", op="on", color="yellow"), now=now)
+    out2 = sanitize_overlay_snapshot(engine.snapshot(now=now), now_monotonic=now, now_epoch=epoch)
     assert out2 is not None
     assert out2["has_persistent"] is True
     assert out2["expires_at_epoch"] is None
@@ -193,13 +201,15 @@ def test_agent_auto_overlay_emits_move_trail_for_action_sequences():
     asyncio.run(run())
 
 
-def test_tk_overlay_draws_layered_glass_brush():
+def test_tk_overlay_draws_layered_glass_brush(monkeypatch):
     from openskydive.backends.overlay import ScreenOverlay, _mix_hex
 
     assert _mix_hex("#ff0000", t=0.5) != "#ff0000"
+    # The constructor starts Tk immediately unless suppression is set first.
+    monkeypatch.setenv("OPENSKYDIVE_TK_OVERLAY", "0")
     ov = ScreenOverlay(320, 240)
     try:
-        ov.display_suppressed = True
+        assert ov.display_suppressed and ov._thread is None
         assert ov.apply(Action(type="ink", tool="pen", points=[[20, 20], [200, 40]], color="#3b82f6", width=8)).ok
         assert ov.apply(Action(type="annotate", shape="circle", x=120, y=120, radius=30, color="#ef4444", width=6)).ok
 

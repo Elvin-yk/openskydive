@@ -58,7 +58,7 @@ jobs:
       - name: Unit & integration tests
         env:
           OMP_NUM_THREADS: "1"
-        run: python -m pytest
+        run: python -m pytest -o faulthandler_timeout=90
       - name: Demo CLI doctor
         run: python -m openskydive doctor --demo
       - name: Demo CLI task run
