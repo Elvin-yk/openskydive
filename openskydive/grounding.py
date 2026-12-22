@@ -647,13 +647,13 @@ class GroundingRefiner:
         try:
             if self._session is None or self._session.closed:
                 self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self.timeout_s))
-            async with self._session.post(url, headers=headers, json=payload) as resp:
-                if resp.status >= 400:
-                    logger.debug("grounder HTTP %s for target %r", resp.status, target)
+            async with self._session.post(url, headers=headers, json=payload, allow_redirects=False) as resp:
+                if not 200 <= resp.status < 300:
+                    logger.debug("grounder HTTP %s", resp.status)
                     return None
                 data = await resp.json(content_type=None)
-        except Exception:  # noqa: BLE001
-            logger.debug("grounder request failed for target %r", target, exc_info=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("grounder request failed (%s)", type(exc).__name__)
             return None
 
         if not isinstance(data, dict):

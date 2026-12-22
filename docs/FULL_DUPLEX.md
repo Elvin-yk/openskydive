@@ -11,7 +11,7 @@ supports three distinct levels:
 | **Client ↔ Gateway** (`openskydive.gateway.v1`) | Persistent WebSocket `/gateway/v1/ws` (subprotocol `openskydive.gateway.v1`) | Continuous uplink: `frame` (JPEG/WebP), `audio` (PCM16 16 kHz binary), `user.message`, `turn.request`, `turn.cancel`, `action.result`. Downlink: `action`, `thought`, `message`, `interrupted`, `turn.completed`, `route.changed`, `welcome.resume`. Socket resume with event replay; frames/audio accepted while a turn is generating. | **Implemented** (`gateway/server.py`, `protocol/`, `client/gateway_client.py`) |
 | **Gateway ↔ Native duplex model** | Provider WebSocket sessions | Model-native duplex: continuous audio/image input while output text/tool events stream; server VAD / model interruption (`interrupted` → `turn_completed`). Adapters: Gemini Live `BidiGenerateContent` (`GeminiLiveSession`) and OpenAI Realtime `/v1/realtime` (`OpenAIRealtimeSession`) wrapped by `RealtimeProviderAdapter`. A `ws://` / `wss://` `base_url` overrides the vendor endpoint for local proxies or loopback test servers. | **Implemented & wired** for `provider=gemini/openai` with API key + `gateway_profile=realtime` (`native-gemini-realtime` / `native-openai-realtime`), experimental wire coverage + fake Gemini Live end-to-end test |
 | **Gateway ↔ Local vLLM L2** | `LocalVllmRealtimeAdapter` session | Harness-level full-duplex: persistent realtime session, continuous frame/audio ingest in memory, **real WAV audio passed to Qwen2.5-Omni** via `input_audio`, latest-frame-wins, early compact click streaming, pre-emptive cancellation of the in-flight generation on user interruption, next turn uses latest frame + pending audio + guidance. | **Implemented** (`gateway/local_realtime.py`), exposed for `l2_base_url` deployments (profiles `realtime`, `local-realtime`, `low-latency`, `vllm`, `auto`) |
-| **Gateway ↔ DeepSeek** | OpenAI-compatible SSE per turn | Simulated full-duplex (continuous frames/audio telemetry + cancellation/re-request; audio not sent to model). ADAPTER `DeepSeekRealtimeSimAdapter`. | Implemented (`gateway/deepseek_realtime.py`) |
+| **Gateway ↔ DeepSeek** | OpenAI-compatible SSE per turn | Simulated duplex with frames, text corrections and cancellation. Use keyboard input or independent ASR. | Implemented (`gateway/deepseek_realtime.py`) |
 | **Gateway ↔ Local vLLM model-native duplex** | — | vLLM serves Qwen2.5-Omni Thinker as a turn-based streaming text generator over HTTP/SSE; it has no native duplex decoder/audio-token loop. | **Not possible with vanilla vLLM Qwen2.5-Omni Thinker**; local path is harness-level full-duplex (above) |
 
 ## Why SSE is still underneath the local path
@@ -100,9 +100,10 @@ python -m openskydive daemon --gateway-url ws://127.0.0.1:8780/gateway/v1/ws \
   screenshot.” as in training audio records. Each turn consumes only complete
   PCM16 samples that have not yet been sent. Closing the adapter releases
   pending audio, frame references and the session's HTTP connections.
-- `DeepSeekRealtimeSimAdapter` only reports audio byte/RMS telemetry (its model
-  path is text/vision); native `RealtimeProviderAdapter` forwards PCM16 directly
-  to Gemini Live / OpenAI Realtime.
+- `DeepSeekRealtimeSimAdapter` rejects raw audio requirements. Clients
+  that previously sent PCM for telemetry should select independent ASR
+  or keyboard input. Native `RealtimeProviderAdapter` forwards PCM16
+  directly to Gemini Live or OpenAI Realtime.
 
 ## Interruption / pre-emption semantics
 

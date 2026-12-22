@@ -1592,6 +1592,14 @@ and the matching dataset together.
 - Disable HTTP redirect following for gateway health checks, SGLang generation, readiness and warmup. Require successful status before consuming results. Retain only the existing capability retries on specific 400 or 422 responses. No automatic rerouting or resubmission to an alternate host.
 - Existing reverse proxies must expose the final URL directly. Update saved endpoint settings explicitly if necessary. Roll back a failing proxy configuration or use keyboard-only local operation. Do not remove consent checks or change where data is sent.
 
+## D131 — 2026-12-23 — Require vision on the legacy DeepSeek desktop adapter
+
+**Accepted for the existing gateway adapter.** Its cached 400 fallback could submit a desktop instruction without either image on a legacy session. It also advertised audio after counting bytes and computing RMS. The policy received no speech content. Neither condition can establish the requested desktop capability.
+
+- Keep the adapter, profile names, frame pump, corrections and trailing usage. Negotiate optional response options on the same vision endpoint. Every attempt includes the current image. If both shapes fail, return an error. Do not cache a text-only mode. Apply [D130](#d130--2026-12-23--keep-streaming-connections-on-the-selected-endpoint) to this HTTP transport and the optional remote grounder. Neither a redirected nor an unsuccessful response may provide a proposal or point.
+- Advertise no audio for this adapter and reject sessions that require audio. Remove the microphone counters from its prompts. Legacy clients may still negotiate a keyboard task without optional audio. Preserve the existing independent transcription and keyboard paths. Keep Direct Flash and continuous audiovisual sessions separate.
+- Existing configurations stay readable. Configure a vision-capable endpoint and use text or explicitly selected ASR. Older clients requiring raw PCM must choose an audio-capable adapter. Revert to another explicitly selected vision route if this deployment cannot accept images. Do not recover by stripping a required input.
+
 ## Decision template
 
 ```text

@@ -546,8 +546,8 @@ def test_daemon_with_embedded_gateway_and_loopback_origin(tmp_path: Path):
     asyncio.run(scenario())
 
 
-def test_deepseek_simulated_realtime_streaming_audio_and_interrupt(tmp_path: Path):
-    """End-to-end test of DeepSeek simulated realtime backend (text-only SSE + continuous frames + PCM16 + interrupt)."""
+def test_deepseek_simulated_realtime_frames_and_interrupt_without_audio(tmp_path: Path):
+    """A keyboard session retains frames and corrections without negotiating audio."""
     from aiohttp import web
     from openskydive.gateway import build_default_registry
 
@@ -652,8 +652,9 @@ def test_deepseek_simulated_realtime_streaming_audio_and_interrupt(tmp_path: Pat
                 try:
                     engine.start_task("Open Notes")
                     await asyncio.wait_for(slow_started.wait(), timeout=5.0)
-                    # Let the background realtime frame pump push frames + send raw PCM16 mic audio.
+                    # The session cannot consume audio. Ignore stray PCM on this keyboard turn.
                     await asyncio.sleep(0.45)
+                    assert engine._gateway.session_capabilities["audio"] is False
                     await engine.send_audio(b"\x10\x00" * 320)
                     # Send mid-turn interruption!
                     ok = await engine.send_message("interrupt now and click Notes")
@@ -671,12 +672,12 @@ def test_deepseek_simulated_realtime_streaming_audio_and_interrupt(tmp_path: Pat
         assert "interrupted" in etypes
         assert "auto_overlay" in etypes
         assert "done" in etypes
-        # Second DeepSeek prompt should reflect streamed frames, audio bytes, and the interruption text (deduplicated).
+        # The next request should contain the new instruction once and no audio telemetry.
         assert len(seen_requests) >= 2
         second_blocks = seen_requests[1]["messages"][-1]["content"]
         second_prompt = "".join(b.get("text", "") for b in second_blocks if b.get("type") == "text")
         assert second_prompt.count("interrupt now and click Notes") == 1
-        assert "mic_audio_bytes=640" in second_prompt
+        assert "mic_audio_bytes" not in second_prompt and "mic_rms" not in second_prompt
         assert "total_frames=" in second_prompt
 
     asyncio.run(scenario())
@@ -878,19 +879,19 @@ def test_review_fixes_session_isolation_expired_cleanup_and_audio_validation():
     asyncio.run(scenario())
 
 
-def test_review_fixes_deepseek_cached_400_fallback_and_trailing_usage():
+def test_deepseek_caches_supported_vision_options_and_retains_trailing_usage():
     from aiohttp import web
     from openskydive.gateway import DeepSeekRealtimeSimAdapter
 
     async def scenario():
-        request_log: list[bool] = []  # True if image_url present
+        request_log: list[bool] = []
 
-        async def text_only_deepseek(request: web.Request) -> web.StreamResponse:
+        async def vision_only(request: web.Request) -> web.StreamResponse:
             body = await request.json()
-            has_img = isinstance(body["messages"][-1]["content"], list)
-            request_log.append(has_img)
-            if has_img:
-                return web.json_response({"error": "text-only model"}, status=400)
+            assert any(b["type"] == "image_url" for b in body["messages"][-1]["content"])
+            request_log.append("response_format" in body)
+            if request_log[-1]:
+                return web.json_response({"error": "unsupported response_format"}, status=400)
             resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
             await resp.prepare(request)
             await resp.write(
@@ -911,7 +912,7 @@ def test_review_fixes_deepseek_cached_400_fallback_and_trailing_usage():
             return resp
 
         ds_app = web.Application()
-        ds_app.router.add_post("/v1/chat/completions", text_only_deepseek)
+        ds_app.router.add_post("/v1/chat/completions", vision_only)
         async with TestServer(ds_app) as ds_srv:
             adapter = DeepSeekRealtimeSimAdapter(
                 model="deepseek-chat",
@@ -926,7 +927,8 @@ def test_review_fixes_deepseek_cached_400_fallback_and_trailing_usage():
             evs1 = [ev async for ev in sess.infer(req1)]
             assert any(e.kind == "usage" and e.data["total_tokens"] == 100 for e in evs1)
 
-            # Turn 2 must reuse cached text-only mode immediately (zero image_url 400 probes!).
+            assert request_log == [True, False]
+            # Keep sending images, without retrying rejected options.
             before = len(request_log)
             req2 = TurnRequest(session_id="s_cache", turn_id="t2", obs_seq=1, step=2, frame=pkt)
             evs2 = [ev async for ev in sess.infer(req2)]

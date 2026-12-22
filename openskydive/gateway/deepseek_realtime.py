@@ -2,27 +2,21 @@
 
 Purpose
 -------
-Supports both native multimodal DeepSeek endpoints (e.g. ``deepseek-flash``)
-and text-only DeepSeek endpoints (e.g. ``deepseek-chat``) behind the unified
-``openskydive.gateway.v1`` realtime interface:
+Requires a vision endpoint behind the ``openskydive.gateway.v1`` interface.
 
-* Accepts continuous 1–10 FPS ``frame`` streams and binary PCM16 audio streams
-  in memory (zero disk persistence).
-* Sends current (+ optional previous) desktop frames via OpenAI-compatible
-  ``image_url`` blocks by default; if an endpoint rejects images or
-  ``response_format`` with HTTP 400/422, caches the discovered capability on
-  the session and falls back cleanly without repeating failed probes.
+* Accepts frame streams and text instructions, including final transcripts.
+* Sends current and optional previous desktop frames via OpenAI-compatible
+  ``image_url`` blocks on every attempt. An HTTP 400/422 can trigger one
+  retry with different response options at the same endpoint.
 * Strictly enforces ``openskydive.actions.v2`` ``norm1000`` bounds (rejecting
   out-of-range, non-finite, or boolean coordinates rather than silently clamping).
 """
 
 from __future__ import annotations
 
-import array
 import asyncio
 import codecs
 import json
-import logging
 import math
 import time
 from collections import deque
@@ -40,6 +34,7 @@ from ..protocol import (
     MODEL_UNAVAILABLE,
     RATE_LIMITED,
     TERMINAL_ACTION_TYPES,
+    UNSUPPORTED_CAPABILITY,
     FramePacket,
     ProtocolError,
     canonicalize_key_chord,
@@ -55,7 +50,6 @@ from .adapters import (
     TurnRequest,
 )
 
-logger = logging.getLogger("openskydive.gateway.deepseek")
 
 DEEPSEEK_NORM1000_SYSTEM_PROMPT = """\
 You are OpenSkydive, a real-time computer-use assistant connected to a live desktop stream.
@@ -99,16 +93,6 @@ def _frame_delta_pct(prev_thumb: bytes | None, curr_thumb: bytes) -> float:
         return 100.0
     diff = sum(abs(a - b) for a, b in zip(prev_thumb, curr_thumb))
     return round((diff / (len(curr_thumb) * 255.0)) * 100.0, 2)
-
-
-def _pcm16_rms(pcm: bytes) -> float:
-    n = len(pcm) // 2
-    if n <= 0:
-        return 0.0
-    samples = array.array("h")
-    samples.frombytes(pcm[: n * 2])
-    mean_sq = sum(s * s for s in samples) / float(n)
-    return round(math.sqrt(mean_sq) / 32768.0, 4)
 
 
 def _extract_text_parts(value: Any) -> str:
@@ -338,7 +322,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
         self._active_resp: aiohttp.ClientResponse | None = None
 
         # Cached endpoint capabilities discovered on the first turn (avoid repeating 400/422 probes).
-        self._cached_mode: tuple[bool, bool, bool] | None = None  # (with_images, with_json_mode, with_stream_opts)
+        self._with_options = True
 
         # Continuous media stream state (memory-only, zero disk persistence).
         self._frames_received: int = 0
@@ -346,10 +330,6 @@ class _DeepSeekRealtimeSession(AdapterSession):
         self._last_thumb: bytes | None = None
         self._last_delta_pct: float = 100.0
         self._latest_frame: FramePacket | None = None
-
-        self._audio_chunks: int = 0
-        self._audio_bytes: int = 0
-        self._last_audio_rms: float = 0.0
 
     async def _ensure_http(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
@@ -370,11 +350,8 @@ class _DeepSeekRealtimeSession(AdapterSession):
             pass
 
     async def push_audio(self, pcm16: bytes) -> None:
-        if not pcm16:
-            return
-        self._audio_chunks += 1
-        self._audio_bytes += len(pcm16)
-        self._last_audio_rms = _pcm16_rms(pcm16)
+        if pcm16:
+            raise ProtocolError(UNSUPPORTED_CAPABILITY, "This adapter cannot consume audio. Select text or ASR.")
 
     def _measured_fps(self) -> float:
         if len(self._frame_times) < 2:
@@ -396,8 +373,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
             f"Screen: {frame.screen_width}x{frame.screen_height} (encoded {frame.width}x{frame.height})",
             (
                 f"Live stream telemetry: obs_seq={req.obs_seq}, total_frames={self._frames_received}, "
-                f"stream_fps={self._measured_fps()}, frame_pixel_delta={self._last_delta_pct}%, "
-                f"mic_audio_bytes={self._audio_bytes}, mic_rms={self._last_audio_rms}"
+                f"stream_fps={self._measured_fps()}, frame_pixel_delta={self._last_delta_pct}%"
             ),
         ]
         if meta.get("active_window"):
@@ -478,11 +454,6 @@ class _DeepSeekRealtimeSession(AdapterSession):
             )
             return
 
-        if self.cfg.requires_clip:
-            yield AdapterEvent("error", {
-                "code": MODEL_UNAVAILABLE, "message": "This adapter cannot understand voice clips.", "retryable": False,
-            })
-            return
         system_prompt = DEEPSEEK_NORM1000_SYSTEM_PROMPT
         if self.cfg.instructions.strip():
             system_prompt += f"\n\nCustom instructions:\n{self.cfg.instructions.strip()}"
@@ -492,37 +463,23 @@ class _DeepSeekRealtimeSession(AdapterSession):
         is_reasoner = "reasoner" in self.model.lower() or "r1" in self.model.lower()
         max_tokens = 2048 if is_reasoner else 1024
 
-        def _make_payload(mode_tuple: tuple[bool, bool, bool]) -> dict[str, Any]:
-            with_images, with_json_mode, with_stream_opts = mode_tuple
+        def _make_payload(options: bool) -> dict[str, Any]:
             p: dict[str, Any] = {
                 "model": self.model,
                 "stream": True,
                 "max_tokens": max_tokens,
                 "messages": [
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": vision_content if with_images else user_text},
+                    {"role": "user", "content": vision_content},
                 ],
             }
             if not is_reasoner:
                 p["temperature"] = 0.1
-                if with_json_mode:
+                if options:
                     p["response_format"] = {"type": "json_object"}
-            if with_stream_opts:
+            if options:
                 p["stream_options"] = {"include_usage": True}
             return p
-
-        all_modes: list[tuple[bool, bool, bool]] = [
-            (True, True, True),
-            (True, False, False),
-            (False, True, True),
-            (False, False, False),
-        ]
-        if self.cfg.mode == "step" or self.cfg.requirements.get("vision"):
-            all_modes = [mode for mode in all_modes if mode[0]]
-        if self._cached_mode in all_modes:
-            candidate_modes = [self._cached_mode] + [m for m in all_modes if m != self._cached_mode]
-        else:
-            candidate_modes = all_modes
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -533,15 +490,10 @@ class _DeepSeekRealtimeSession(AdapterSession):
         http = await self._ensure_http()
         scanner = JsonObjectStream()
         fallback_parts: list[str] = []
-        reasoning_buf = ""
-        raw_samples: list[str] = []
-        raw_event_count = 0
-        resp_ctype = ""
         action_count = 0
         finish_reason = "actions"
         terminated = False
         usage_payload: dict[str, int] | None = None
-        parse_errors: list[str] = []
 
         def _drain_objects(objects: list[str]) -> list[AdapterEvent]:
             nonlocal action_count, finish_reason, terminated
@@ -551,8 +503,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
                     break
                 try:
                     plans = _extract_norm_plans(obj_text)
-                except Exception as exc:  # noqa: BLE001
-                    parse_errors.append(str(exc))
+                except Exception:  # noqa: BLE001
                     continue
                 for thought, message, norm_action in plans:
                     if terminated:
@@ -579,45 +530,35 @@ class _DeepSeekRealtimeSession(AdapterSession):
 
         self._active_turn_id = req.turn_id
         try:
-            for attempt_idx, mode_tuple in enumerate(candidate_modes):
+            for attempt_idx, options in enumerate((self._with_options, not self._with_options)):
                 if req.turn_id in self._cancelled_turns:
                     raise asyncio.CancelledError()
-                payload = _make_payload(mode_tuple)
-                async with http.post(url, json=payload, headers=headers) as resp:
+                payload = _make_payload(options)
+                async with http.post(url, json=payload, headers=headers, allow_redirects=False) as resp:
                     self._active_resp = resp
-                    resp_ctype = resp.headers.get("Content-Type", "")
-                    if resp.status in {400, 422} and attempt_idx + 1 < len(candidate_modes):
-                        err_txt = (await resp.text())[:200]
-                        logger.info(
-                            "DeepSeek mode %s got HTTP %d (%s); falling back",
-                            mode_tuple,
-                            resp.status,
-                            err_txt,
-                        )
+                    if resp.status in {400, 422} and attempt_idx == 0:
                         continue
-                    if resp.status >= 400:
-                        body = (await resp.text())[:300]
+                    if not 200 <= resp.status < 300:
                         code = RATE_LIMITED if resp.status == 429 else MODEL_UNAVAILABLE
                         retryable = resp.status in {429, 500, 502, 503, 504}
                         yield AdapterEvent(
                             "error",
                             {
                                 "code": code,
-                                "message": f"DeepSeek HTTP {resp.status}: {body}",
+                                "message": f"DeepSeek HTTP {resp.status}." + (
+                                    " Check that the endpoint accepts images." if resp.status in {400, 422} else ""
+                                ),
                                 "retryable": retryable,
                             },
                         )
                         return
 
                     # Cache first accepted request shape to avoid repeated 400/422 probes.
-                    self._cached_mode = mode_tuple
+                    self._with_options = options
 
-                    async for event, raw_line in _iter_json_events(resp):
+                    async for event, _ in _iter_json_events(resp):
                         if req.turn_id in self._cancelled_turns:
                             raise asyncio.CancelledError()
-                        raw_event_count += 1
-                        if len(raw_samples) < 3 and raw_line:
-                            raw_samples.append(raw_line[:180])
                         if event is None:
                             continue
                         if isinstance(event.get("usage"), dict):
@@ -634,9 +575,6 @@ class _DeepSeekRealtimeSession(AdapterSession):
                             continue
                         choice0 = choices[0] or {}
                         delta = choice0.get("delta") or choice0.get("message") or {}
-                        r_content = _extract_text_parts(delta.get("reasoning_content"))
-                        if r_content and len(reasoning_buf) < 260:
-                            reasoning_buf += r_content[: 260 - len(reasoning_buf)]
                         content = _extract_text_parts(delta.get("content"))
                         if not content:
                             continue
@@ -659,7 +597,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
                 "error",
                 {
                     "code": MODEL_UNAVAILABLE,
-                    "message": f"DeepSeek stream error: {type(exc).__name__}: {exc}",
+                    "message": f"DeepSeek stream failed ({type(exc).__name__}).",
                     "retryable": True,
                 },
             )
@@ -681,20 +619,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
             yield AdapterEvent("usage", usage_payload)
 
         if action_count == 0:
-            snippet = (buffer or reasoning_buf or " | ".join(raw_samples))[:260]
-            logger.warning(
-                "DeepSeek returned no valid action (model=%s, ctype=%s, events=%d, errors=%s, raw=%r)",
-                self.model,
-                resp_ctype,
-                raw_event_count,
-                parse_errors[-2:],
-                snippet,
-            )
-            detail = (
-                f"DeepSeek emitted invalid norm1000 action: {'; '.join(parse_errors[-2:])} (raw={snippet!r})"
-                if parse_errors
-                else f"DeepSeek did not emit a valid JSON action (events={raw_event_count}, ctype={resp_ctype!r}, raw={snippet!r})"
-            )
+            detail = "DeepSeek did not return a valid norm1000 JSON action."
             yield AdapterEvent("error", {"code": MODEL_UNAVAILABLE, "message": detail, "retryable": False})
             return
 
@@ -738,7 +663,7 @@ class DeepSeekRealtimeSimAdapter(InferenceAdapter):
             vision=True,
             streaming_actions=True,
             temporal_frames=2,
-            audio=True,
+            audio=False,
             coordinate_space=COORDINATE_SPACE,
             max_fps=max_fps,
             max_frame_width=1280,
@@ -749,6 +674,8 @@ class DeepSeekRealtimeSimAdapter(InferenceAdapter):
         return self._caps
 
     async def open(self, cfg: SessionConfig) -> AdapterSession:
+        if cfg.requirements.get("audio"):
+            raise ProtocolError(UNSUPPORTED_CAPABILITY, "This adapter cannot consume audio. Select text or ASR.")
         return _DeepSeekRealtimeSession(
             cfg,
             model=self._model,

@@ -80,6 +80,12 @@ redirects before sending a second request and close interrupted
 handshakes. Configure a proxy's final endpoint explicitly. See
 [D130](DECISIONS.md#d130--2026-12-23--keep-streaming-connections-on-the-selected-endpoint).
 
+The [legacy DeepSeek adapter](DECISIONS.md#d131--2026-12-23--require-vision-on-the-legacy-deepseek-desktop-adapter)
+always includes the observed frame when negotiating response options.
+Use typed instructions or final transcripts. Raw audio is unsupported.
+SGLang discovery, warmup, inference and remote point refinement must
+also return successful HTTP responses at the selected service.
+
 | Stage | Implementation | Responsibility |
 | --- | --- | --- |
 | 1. Configure | [Settings](../desktop/src/settings/SettingsApp.tsx), [connection form](../desktop/src/settings/ConnectionForm.tsx), [presets](../desktop/src/shared/connection.ts) | Switch drafts without connecting or saving. Submit only active modules and show the first recipient and optional review endpoint. |
