@@ -158,6 +158,7 @@ function controlFailure(code: string, cause: unknown): string {
     case "pixels_changed": return "准备操作时目标区域的画面变了，未执行。";
     case "window_moved": return "目标窗口移动或调整了大小，未执行。";
     case "display_changed": return "屏幕布局、尺寸或缩放发生变化，未执行。";
+    case "navigation_changed": return "浏览器页面已刷新或跳转，已拦截旧操作。请核对当前页面。";
     case "capture_failed": return "执行前无法再次截取目标，未执行。";
     case "control_mismatch": return "执行前无法核对原控件的身份或位置，未执行。";
     default: return code === "control_changed" ? "窗口或目标已变化，未执行。" : "本机未能核验目标，未执行。";
@@ -551,10 +552,13 @@ export class DaemonClient {
       return;
     }
     if (mtype === "error") {
+      const code = String(msg.code || "");
       this.handlers.onTimeline({
         id: `err-${Date.now()}-${Math.random()}`,
         kind: "error",
-        text: String(msg.message || "Error"),
+        text: code === "confirmation_required" ? "请核对当前请求，使用确认或拒绝按钮。"
+          : code === "confirmation_invalid" ? "确认已失效或内容不完整，请核对当前请求。"
+          : String(msg.message || "Error"),
         ts: Date.now(),
       });
       return;
@@ -884,6 +888,8 @@ export class DaemonClient {
         protection = "无法核对主屏幕和缩放设置，已停止。请检查显示设置。";
       } else if (code === "input_release_failed") {
         protection = "未能松开全部按键或鼠标按钮，已停止。请先检查键盘和鼠标状态。";
+      } else if (code === "held_input_conflict") {
+        protection = "上一步仍按着键或鼠标按钮，已拦截后续操作。请直接指定完整快捷键或拖动动作。";
       } else if (code === "input_uncertain" || code === "native_input_uncertain") {
         protection = "无法确认操作是否生效，已停止。请先检查当前窗口，避免重复操作。";
       } else if (code === "no_progress" || code === "repeated_click") {

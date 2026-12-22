@@ -402,6 +402,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   for (const [code, hint] of [
     ["input_uncertain", /避免重复操作/], ["native_input_uncertain", /避免重复操作/],
     ["input_release_failed", /键盘和鼠标状态/],
+    ["held_input_conflict", /拦截后续操作.*完整快捷键/],
     ["display_unavailable", /主屏幕和缩放/],
     ["gateway_lost", /网关连接中断.*先检查/],
     ["rate_limited", /服务繁忙.*稍后再试/],
@@ -414,6 +415,14 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     client.handleMessage({ type: "event", event: { type: "error", data: { code, message: "private label" } } });
     assert.match(timeline.at(-1).text, hint);
     assert.ok(!timeline.at(-1).text.includes("private label"));
+  }
+  const changed = { code: "control_changed", cause: "navigation_changed" };
+  client.handleMessage({ type: "event", event: { type: "error", data: changed } });
+  assert.match(timeline.at(-1).text, /页面已刷新或跳转.*拦截旧操作/);
+  for (const [code, hint] of [["confirmation_required", /确认或拒绝按钮/], ["confirmation_invalid", /已失效/]]) {
+    client.handleMessage({ type: "error", code, message: "private detail" });
+    assert.match(timeline.at(-1).text, hint);
+    assert.doesNotMatch(timeline.at(-1).text, /private detail/);
   }
   for (const [cause, hint] of [["foreground_unavailable", /前台窗口/], ["pointer_down", /鼠标/],
                                ["document_changed", /文档已切换/], ["caret_changed", /光标/]]) {
