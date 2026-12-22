@@ -269,6 +269,20 @@ The gateway releases that session and the client rejects automatic resume
 after a local overflow. Separate lossy media progress updates cannot
 authorize or cancel input.
 
+**Optional deployment limits.** [D120](DECISIONS.md#d120--2026-12-23--bound-standalone-gateway-admission-by-resource)
+keeps model session capacity separate from recognition capacity. On
+`python -m openskydive gateway`, `--max-sessions N` counts sessions from
+adapter startup until closure or expiry. Reattaching reuses the same
+slot. `--max-audio-requests N` counts whole-file requests and open speech
+streams together. Each limit is a positive integer and defaults to unset.
+When a peer disconnects, the gateway owns session cleanup independently
+of the request handler. Keep counting the slot until the adapter, media
+and writer have been released, even if a waiting HTTP task is cancelled.
+The existing health counters include startup. Authenticated excess work
+gets a `rate_limited` session creation error or HTTP 429 before the backend
+starts. Choose measured local limits per process and leave separate
+capacity for monitoring. These are independent of GPU batch sizing.
+
 ## 3. Continuous sessions
 
 [ContinuousTurns](../openskydive/client/continuous.py) owns the frame pump. The [agent](../openskydive/agent.py) owns task scope, approvals, corrections and dispatch for both architectures. A typed request or final transcript can withdraw an action and ask for a marker in one utterance. [Task scope](../openskydive/client/scope.py) retains the original request for display and safety checks while directing the planner to the explicit read-only replacement. A listening session may outlive several goals. No session is opened by merely saving settings. A connection test negotiates capabilities with an empty session and sends no pixels or PCM.

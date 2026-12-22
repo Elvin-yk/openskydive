@@ -1289,7 +1289,9 @@ class AgentEngine:
         except (ProviderError, GatewayConnectionError, ProtocolError) as exc:
             session.status = "error"
             hint = getattr(exc, "hint", "")
-            await self._emit("error", {"message": str(exc), "hint": hint})
+            code = getattr(exc, "code", None)
+            await self._emit("error", {"message": str(exc), "hint": hint,
+                                       **({"code": code} if code == "rate_limited" else {})})
         except Exception as exc:  # noqa: BLE001
             session.status = "error"
             logger.exception("agent session crashed")

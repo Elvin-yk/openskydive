@@ -89,6 +89,7 @@ class GatewaySessionState:
     closed: bool = False
     detached_at: float | None = None
     expiry_task: asyncio.Task | None = None
+    closing: asyncio.Task | None = None
 
     # Vision ring buffer: latest 2 frames only (never persisted to disk).
     frames: "OrderedDict[int, FramePacket]" = field(default_factory=OrderedDict)
@@ -233,7 +234,15 @@ class GatewayServer:
         max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES,
         heartbeat_ms: int = DEFAULT_HEARTBEAT_MS,
         stt: GatewaySTT | None = None,
+        max_sessions: int | None = None,
+        max_audio_requests: int | None = None,
     ) -> None:
+        for limit in (max_sessions, max_audio_requests):
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError("Gateway admission limits must be positive integers")
+        self.max_sessions = max_sessions
+        self.max_audio_requests = max_audio_requests
+        self._opening_sessions = 0
         self.registry = registry
         self.auth_tokens = {t.strip() for t in (auth_tokens or set()) if t and t.strip()}
         self.resume_window_s = float(resume_window_s)
@@ -241,14 +250,15 @@ class GatewayServer:
         self.heartbeat_ms = int(heartbeat_ms)
         self.stt = stt if stt is not None else GatewaySTT()
         self.sessions: dict[str, GatewaySessionState] = {}
-        self._closing: set[asyncio.Task] = set()
+
+    @property
+    def active_sessions(self) -> int:
+        return self._opening_sessions + len(self.sessions)
 
     def _on_overflow(self, sess: GatewaySessionState) -> None:
         # The writer may be slow. Do not await its own shutdown from the
         # adapter task that is about to be cancelled.
-        task = asyncio.create_task(self._close_session(sess, notify=False))
-        self._closing.add(task)
-        task.add_done_callback(self._closing.discard)
+        self._begin_close(sess, notify=False)
 
     def _authenticate(self, request: web.Request) -> str | None:
         """Verify Bearer auth using constant-time comparison; returns principal id or None."""
@@ -291,10 +301,9 @@ class GatewayServer:
             await self._close_session(sess, notify=False)
 
     async def close_all(self) -> None:
-        for sess in list(self.sessions.values()):
-            await self._close_session(sess, notify=False)
-        if self._closing:
-            await asyncio.gather(*self._closing)
+        closing = [self._begin_close(sess, notify=False) for sess in list(self.sessions.values())]
+        if closing:
+            await asyncio.shield(asyncio.gather(*closing))
         self.sessions.clear()
 
     async def _send_raw(self, ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
@@ -478,7 +487,7 @@ class GatewayServer:
             for sess in attached_sessions.values():
                 if sess.ws is ws:
                     if sess.live or sess.audio_active:
-                        await self._close_session(sess, notify=False)
+                        self._begin_close(sess, notify=False)
                         continue
                     self._detach(sess)
             await self._prune_expired_sessions()
@@ -658,7 +667,16 @@ class GatewayServer:
                                         temporal=negotiated_caps["temporal_frames"] >= 2)
             negotiated_caps.update(continuous=CONTINUOUS_EXTENSION, live_vision=True,
                                    incremental_audio=negotiated_caps["audio"])
-        adapter_session = await primary.open(cfg)
+        # Reserve on this event loop before the first await. Opening an
+        # adapter can itself allocate GPU buffers or start a model process.
+        if self.max_sessions is not None and self.active_sessions >= self.max_sessions:
+            raise ProtocolError(RATE_LIMITED, "Gateway session limit reached. Try again later.",
+                                retryable=True, request_id=request_id)
+        self._opening_sessions += 1
+        try:
+            adapter_session = await primary.open(cfg)
+        finally:
+            self._opening_sessions -= 1
         sess = GatewaySessionState(
             session_id=sid,
             mode=mode,
@@ -1042,13 +1060,24 @@ class GatewayServer:
         reason = str(data.get("reason") or "user")
         await self._cancel_active_turn(sess, turn_id, reason)
 
-    async def _close_session(self, sess: GatewaySessionState, *, notify: bool) -> None:
-        if sess.closed:
-            return
+    def _begin_close(self, sess: GatewaySessionState, *, notify: bool) -> asyncio.Task:
+        # aiohttp can cancel the request handler as the peer disconnects.
+        # Retire the session immediately but own its cleanup until the worker
+        # and writer have released their resources and the slot can be reused.
+        if sess.closing is not None:
+            return sess.closing
         sess.closed = True
         expiry, sess.expiry_task = sess.expiry_task, None
         if expiry is not None and expiry is not asyncio.current_task():
             expiry.cancel()
+        sess.closing = asyncio.create_task(self._release_session(sess, notify=notify),
+                                           name=f"openskydive-gw-close-{sess.session_id}")
+        return sess.closing
+
+    async def _close_session(self, sess: GatewaySessionState, *, notify: bool) -> None:
+        await asyncio.shield(self._begin_close(sess, notify=notify))
+
+    async def _release_session(self, sess: GatewaySessionState, *, notify: bool) -> None:
         if sess.active_turn_task is not None and not sess.active_turn_task.done():
             if sess.active_turn_id:
                 sess.cancel_reasons[sess.active_turn_id] = "session_closed"
@@ -1060,7 +1089,7 @@ class GatewayServer:
         if sess.adapter_session is not None:
             try:
                 await sess.adapter_session.close()
-            except Exception:  # noqa: BLE001
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             sess.adapter_session = None
         if sess.live and sess.live.media:
@@ -1083,6 +1112,8 @@ class GatewayServer:
                     await asyncio.wait_for(asyncio.shield(writer), timeout=1.0)
                 except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
                     writer.cancel()
+            if not writer.done():
+                await asyncio.gather(writer, return_exceptions=True)
         sess.event_buffer.clear()
         sess.clear_out_queue()
         sess.ws = None
@@ -1097,6 +1128,11 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
     def count_audio(handler):
         async def counted(request: web.Request) -> web.StreamResponse:
             nonlocal active_audio_requests
+            if gateway._authenticate(request) is None:
+                return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+            if gateway.max_audio_requests is not None and active_audio_requests >= gateway.max_audio_requests:
+                return web.json_response({"ok": False, "error": "Speech recognition is busy. Try again later."},
+                                         status=429)
             active_audio_requests += 1
             try:
                 return await handler(request)
@@ -1112,7 +1148,7 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
                 "version": __version__,
                 "protocol": GATEWAY_SUBPROTOCOL,
                 "modes": gateway.registry.supported_modes() if gateway.registry.adapters else [],
-                "active_sessions": len(gateway.sessions),
+                "active_sessions": gateway.active_sessions,
                 "active_audio_requests": active_audio_requests,
                 "live_vision": any(a.capabilities().live_vision for a in gateway.registry.adapters),
                 "incremental_audio": any(
@@ -1127,8 +1163,6 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
 
     @count_audio
     async def audio_transcribe(request: web.Request) -> web.Response:
-        if gateway._authenticate(request) is None:
-            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         max_bytes = 15 * 1024 * 1024
         audio_bytes = b""
         filename = "voice.wav"
@@ -1184,8 +1218,6 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
 
     @count_audio
     async def audio_stream(request: web.Request) -> web.StreamResponse:
-        if gateway._authenticate(request) is None:
-            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=2 * 1024 * 1024)
         await ws.prepare(request)
         if not gateway.stt.supports_streaming:
@@ -1292,11 +1324,14 @@ def create_gateway_app(
     auth_tokens: set[str] | None = None,
     resume_window_s: float = DEFAULT_RESUME_WINDOW_S,
     stt: GatewaySTT | None = None,
+    max_sessions: int | None = None,
+    max_audio_requests: int | None = None,
 ) -> web.Application:
     """Create a standalone Inference Gateway aiohttp application."""
     cfg = settings or load_settings()
     reg = registry or build_default_registry(cfg)
-    gateway = GatewayServer(reg, auth_tokens=auth_tokens, resume_window_s=resume_window_s, stt=stt)
+    gateway = GatewayServer(reg, auth_tokens=auth_tokens, resume_window_s=resume_window_s, stt=stt,
+                            max_sessions=max_sessions, max_audio_requests=max_audio_requests)
     app = web.Application(client_max_size=DEFAULT_MAX_MESSAGE_BYTES)
     app[GATEWAY_APP_KEY] = gateway
     mount_gateway(app, gateway)

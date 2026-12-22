@@ -1506,6 +1506,14 @@ and the matching dataset together.
 - Keep [D118](#d118--2026-12-23--expire-incomplete-gateway-replays-and-detached-media) for an ordinary disconnect while awaiting a proposal. With no proposal under review and an intact event stream, the existing bounded reconnection may request a contiguous suffix. A failed queue has no safe cursor. Use existing gateway error codes and require a new task after checking the target. Keep Continuous non-resumable. Never send the task to an alternate model as recovery.
 - No configuration migration, new wire format or permission. Prefer pausing to relying on the last buffered action. Close existing tasks before switching clients. Older deployments should keep uncertain operations under manual supervision.
 
+## D120 — 2026-12-23 — Bound standalone gateway admission by resource
+
+**Accepted for opt-in use.** Event backpressure and GPU sequence scheduling cannot bound the number of resident sessions. Two simultaneous adapter opens can each see a free slot. Speech recognition on the same gateway can have a different worker and memory budget.
+
+- Allow the standalone gateway operator to set positive integer limits separately for model sessions and active speech requests. Leave both unset by default. Use the existing health counters. Reserve before awaiting an adapter or consuming speech data, including startup in the count. A disconnected but resumable session holds its place until closure or expiry. Reconnection does not take a second place. Reject new work immediately, without queuing user content or evicting a running task.
+- Authenticate before capacity checks. Keep Step, task-bound Realtime and Continuous in the same model pool. Streaming recognition and file transcription share the speech pool. Return existing `rate_limited` or HTTP 429 responses before inference. No automatic provider switch or replay of rejected speech. These controls bound admission in one process. Per-user fairness, token quotas and cross-host scheduling require separate validation.
+- No desktop settings or wire version change. Configure limits only after measuring the deployment. Omit the two server flags to roll back. Use the prior invocation when downgrading.
+
 ## Decision template
 
 ```text

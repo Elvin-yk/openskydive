@@ -563,7 +563,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if getattr(args, "preload", False) and stt.mode in {"sensevoice", "paraformer", "local"}:
         print(f"Preloading gateway STT ({stt.backend_name})...", flush=True)
         await asyncio.to_thread(stt.preload)
-    app = create_gateway_app(settings, registry=registry, auth_tokens=tokens, stt=stt)
+    app = create_gateway_app(settings, registry=registry, auth_tokens=tokens, stt=stt,
+                             max_sessions=args.max_sessions, max_audio_requests=args.max_audio_requests)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
@@ -724,6 +725,13 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     return 0
 
 
+def _positive_count(value: str) -> int:
+    count = int(value)
+    if count <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return count
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="openskydive", description="Open-source real-time computer-use agent for your desktop.")
     parser.add_argument("--version", action="version", version=f"openskydive {__version__}")
@@ -770,6 +778,10 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--host", default="127.0.0.1")
     gw.add_argument("--port", type=int, default=8780)
     gw.add_argument("--token", default="", help="Optional Bearer token required by clients")
+    gw.add_argument("--max-sessions", type=_positive_count,
+                    help="Limit model sessions including startup and disconnected sessions awaiting resume")
+    gw.add_argument("--max-audio-requests", type=_positive_count,
+                    help="Limit simultaneous speech streams and file transcriptions together")
     gw.add_argument("--adapter", default=None, help="LoRA directory for qwen-stream, or local path / Hub ID for local-omni")
     gw.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization for --provider local-omni")
     gw.add_argument("--compact", action="store_true", help="Force compact DSL output mode for --provider local-omni")

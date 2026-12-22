@@ -97,13 +97,14 @@ class ProbeRuntime:
 
 
 @asynccontextmanager
-async def deployment(*, native=True, vision=True, tokens=None):
+async def deployment(*, native=True, vision=True, tokens=None, max_sessions=None):
     registry = AdapterRegistry()
     adapter = LocalOmniAdapter(kv_mode="prefix", route="probe")
     adapter._runtime = probe = ProbeRuntime()
     adapter._caps = replace(adapter.capabilities(), live_vision=vision, incremental_audio=native)
     registry.register(adapter)
-    app = create_gateway_app(Settings(), registry=registry, stt=GatewaySTT(backend="off"), auth_tokens=tokens)
+    app = create_gateway_app(Settings(), registry=registry, stt=GatewaySTT(backend="off"),
+                             auth_tokens=tokens, max_sessions=max_sessions)
     async with TestServer(app) as server:
         yield str(server.make_url("/")).rstrip("/"), probe, app[GATEWAY_APP_KEY]
 
@@ -170,6 +171,29 @@ def test_idle_session_closes_cleanly_without_cancelling_a_pending_receive(profil
             assert client._reader_task is None and not client.session_id
             await wait_until(lambda: not gateway.sessions)
             await client.close()
+
+    asyncio.run(run())
+
+
+def test_continuous_and_step_compete_for_one_slot_and_release_it_on_disconnect():
+    async def run():
+        async with deployment(max_sessions=1) as (url, _, gateway):
+            keyboard = GatewayClient(url)
+            try:
+                await keyboard.connect()
+                async with session(url) as live:
+                    with pytest.raises(ProtocolError) as error:
+                        await keyboard.create_session(task="Read the clock", mode="step", profile="step")
+                    assert error.value.code == "rate_limited" and list(gateway.sessions) == [live.session_id]
+                    await live._close_transport()
+                    await wait_until(lambda: not gateway.sessions)
+                await keyboard.create_session(task="Read the clock", mode="step", profile="step")
+                with pytest.raises(ProtocolError) as error:
+                    async with session(url):
+                        pytest.fail("Gateway admitted a second model session")
+                assert error.value.code == "rate_limited" and list(gateway.sessions) == [keyboard.session_id]
+            finally:
+                await keyboard.close()
 
     asyncio.run(run())
 

@@ -60,6 +60,13 @@ M7 has a [local evidence index](EVALUATION.md#recorded-action-evidence)
 for authorized recordings. Reconcile corrections and unverified inputs
 before comparing failure cases. The index grants no training permission.
 
+[Gateway recovery](../tests/test_gateway_recovery.py) covers cursor
+continuity, loss before and during an action, cancellation races, event
+pressure and release of detached sessions. [Admission tests](../tests/test_gateway_admission.py)
+hold a model open, reject simultaneous launches, restore failed reservations
+and check the independent speech pool. These are loopback E0 tests.
+Measure deployment-specific concurrency before enabling server limits.
+
 The [private Win32 desktop test](EVALUATION.md#windows-control-check) runs
 in Windows CI. Native control checks include independent Win32 readback,
 revocation, stale and hidden targets, plus UTF-16 range replacement.

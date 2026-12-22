@@ -839,6 +839,8 @@ export class DaemonClient {
         protection = "输入结果可能有误，已停止。请先检查正文。";
       } else if (code === "gateway_lost") {
         protection = "网关连接中断，已停止。请先检查目标窗口，避免重复操作。";
+      } else if (code === "rate_limited") {
+        protection = "服务繁忙，已停止。请先检查当前窗口，稍后再试。";
       } else if (code === "input_uncertain" || code === "native_input_uncertain") {
         protection = "无法确认操作是否生效，已停止。请先检查当前窗口，避免重复操作。";
       } else if (code === "no_progress" || code === "repeated_click") {
