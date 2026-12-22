@@ -104,6 +104,15 @@ def test_runner_selection_preserves_python_coverage_and_arm_release_checks():
     assert all("continue-on-error" not in step for step in job["steps"])
 
 
+@pytest.mark.parametrize("name", ["test", "desktop"])
+def test_ci_identifies_the_stalled_case_and_exits_after_a_traceback(name):
+    steps = workflow("ci")["jobs"][name]["steps"]
+    commands = "\n".join(step.get("run", "") for step in steps)
+    [suite] = [line for line in commands.splitlines() if "-m pytest " in line]
+    assert "pytest>=9.2" in commands and "-vv" in suite
+    assert "faulthandler_timeout=90" in suite and "faulthandler_exit_on_timeout=true" in suite
+
+
 def test_only_the_tag_job_can_publish():
     ci, release_workflow = workflow("ci"), workflow("release")
     for document in (ci, release_workflow):

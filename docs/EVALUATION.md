@@ -12,6 +12,11 @@
 
 For published recordings, identify the evidence level, commit, system, hardware, app version, model and quantization, engine settings, permissions, speech source, scripts or human intervention, retries, and playback speed changes. Retain the original failure count and redacted reproduction instructions. Screenshots and animations cannot replace independent state checks. Publish only authorized material. [Historical assets](../assets/README.md) illustrate the earlier UI.
 
+The [CI watchdog](DECISIONS.md#d121--2026-12-23--stop-a-hung-ci-test-after-dumping-its-stack)
+applies to individual automated tests. A timeout fails the job. Keep the
+test identifier and thread stacks for diagnosis. Sustained evaluation
+runs use their own workload durations outside pytest.
+
 ## Recorded action evidence
 
 An explicitly enabled recording may link `meta.json` to a local

@@ -1514,6 +1514,13 @@ and the matching dataset together.
 - Authenticate before capacity checks. Keep Step, task-bound Realtime and Continuous in the same model pool. Streaming recognition and file transcription share the speech pool. Return existing `rate_limited` or HTTP 429 responses before inference. No automatic provider switch or replay of rejected speech. These controls bound admission in one process. Per-user fairness, token quotas and cross-host scheduling require separate validation.
 - No desktop settings or wire version change. Configure limits only after measuring the deployment. Omit the two server flags to roll back. Use the prior invocation when downgrading.
 
+## D121 — 2026-12-23 — Stop a hung CI test after dumping its stack
+
+**Accepted for CI.** A macOS 3.14 test job ran to its 35-minute job deadline. Later runs of the same matrix passed that cell. The existing 90-second pytest fault handler could print a stack without ending the stalled process. The original job did not yield a usable trace.
+
+- Retain the diagnostic interval and use pytest's exit-on-timeout option in CI. Print case names as they start and include the slowest completed cases. Install a suitable pytest only in CI. Fail the affected job, preserving the remaining matrix jobs and the original failure. Avoid a blind retry or a larger job budget.
+- This is a test harness watchdog. It sets no desktop performance target and does not apply to sustained inference trials or change local pytest defaults. Remove the extra pytest options and CI minimum to restore diagnostic-only behavior.
+
 ## Decision template
 
 ```text

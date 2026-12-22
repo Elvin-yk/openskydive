@@ -53,7 +53,7 @@ jobs:
       - name: Install package + test deps
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+          python -m pip install -e ".[dev]" "pytest>=9.2"
       - name: Enable offline CPU model tests on one runner
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: |
@@ -63,7 +63,7 @@ jobs:
       - name: Unit & integration tests
         env:
           OMP_NUM_THREADS: "1"
-        run: python -m pytest -o faulthandler_timeout=90
+        run: python -m pytest -vv --durations=10 -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true
       - name: Test actual X11 and GTK controls on a private Xvfb display
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
         run: |
@@ -140,8 +140,8 @@ jobs:
           OPENSKYDIVE_TEST_BROWSER: "1"
         run: |
           python -m venv .venv
-          .venv/Scripts/python.exe -m pip install -e ".[dev,browser]"
-          .venv/Scripts/python.exe -m pytest -o faulthandler_timeout=90 tests/test_hud_integration.py tests/test_settings_integration.py tests/test_windows_apps.py
+          .venv/Scripts/python.exe -m pip install -e ".[dev,browser]" "pytest>=9.2"
+          .venv/Scripts/python.exe -m pytest -vv --durations=10 -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true tests/test_hud_integration.py tests/test_settings_integration.py tests/test_windows_apps.py
       - name: Check UI Automation on a private Win32 desktop
         run: .venv/Scripts/python.exe -m benchmarks.windows_uia_smoke
       - name: Build, install and smoke-test the release files
