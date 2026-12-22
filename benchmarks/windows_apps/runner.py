@@ -46,8 +46,7 @@ def check_connection(settings: Settings, speech: bool, *, local_controls: bool =
 def permitted(action: Action, app: str) -> bool:
     """One fixed input envelope per app, independent of the requested goal."""
     if action.type == "click":
-        return (action.button in (None, "left") and action.click_count in (None, 1)
-                and action.x is not None and action.y is not None)
+        return action.single_left_click and action.x is not None and action.y is not None
     if app == "explorer":
         return False
     if action.type == "type":

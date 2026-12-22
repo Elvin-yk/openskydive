@@ -19,6 +19,21 @@ SCREEN = ControlSnapshot((12, 15), (3840, 2160), (SAVE,))
 CLICK = Action("click", x=100, y=130, label="Save button")
 
 
+@pytest.mark.parametrize("kwargs", [
+    {"button": "right"}, {"button": "middle"}, {"click_count": 2}, {"click_count": 3},
+    {"type": "double_click"}, {"type": "right_click"}, {"type": "middle_click"},
+])
+def test_nonprimary_or_repeated_click_keeps_its_original_point(kwargs):
+    proposal = replace(CLICK, x=190, **kwargs)
+    assert not proposal.single_left_click
+    for allow_hit in (True, False):
+        assert SCREEN.bind(proposal, allow_hit=allow_hit) == (proposal, SAVE)
+        miss = replace(proposal, x=100)
+        assert SCREEN.bind(miss, allow_hit=allow_hit) == (miss, None)
+        with pytest.raises(TargetConflict):
+            replace(SCREEN, taskbar=(1, 2)).bind(proposal, taskbar_editor="notepad")
+
+
 def test_only_a_user_specified_name_can_redirect_a_click():
     assert SCREEN.bind(CLICK) == (CLICK, None)
     action, target = SCREEN.bind(CLICK, allow_hit=False)

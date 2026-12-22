@@ -162,6 +162,10 @@ class Action:
     tint: str | None = None
     task_id: int | None = None
 
+    @property
+    def single_left_click(self) -> bool:
+        return self.type == "click" and self.button in (None, "left") and self.click_count in (None, 1)
+
     def to_dict(self) -> dict[str, Any]:
         out = {k: v for k, v in self.__dict__.items() if v is not None}
         if "drawing_id" in out:
@@ -174,7 +178,10 @@ class Action:
             return f'open "{self.text or ""}"'
         if t in {"click", "double_click", "right_click"}:
             suffix = f" ({self.x}, {self.y})"
-            return f"{t.replace('_', ' ')}{suffix}" + (f" — {self.label}" if self.label else "")
+            description = t.replace("_", " ")
+            if t == "click" and not self.single_left_click:
+                description = f"{self.button or 'left'} click ×{self.click_count or 1}"
+            return f"{description}{suffix}" + (f" — {self.label}" if self.label else "")
         if t == "move":
             return f"move cursor to ({self.x}, {self.y})"
         if t == "drag":

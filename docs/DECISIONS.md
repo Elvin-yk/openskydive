@@ -1436,6 +1436,13 @@ and the matching dataset together.
 - Share a successful, bounded profile only among overlapping non-clip sessions on the same configured adapter. Probe every required clip independently once per goal. Keep explicit coordinate overrides, the existing probe deadline, and the prohibition on text fallback. Failed probes leave no negative cache entry. Never retain audio, responses or prompts in a capability record.
 - A new independent task can cost one extra local HTTP probe. A per-process expiry alone would still permit immediate endpoint reuse. No setting or wire migration. Pin coordinates when a model cannot advertise them. Close existing sessions after an endpoint change. Roll back to one fresh gateway process per deployment if needed.
 
+## D111 — 2026-12-22 — Enforce single clicks by button and count
+
+**Accepted.** A Direct and Step reproduction of “Select Copy 02.md without opening it” reached both the pointer and opt-in native executors with a `click` carrying `click_count=2`. Dispatching it could open the file. Silently substituting an accessibility action would disguise the conflicting proposal. This closes a gap in D071 and D109.
+
+- A single click means the left button exactly once, including when both optional fields are omitted. Reject conflicting counts or buttons for a single click, a state request, a reviewed field or a named taskbar activation before confirmation. Ordinary secondary or repeated clicks keep their coordinates and cannot become a native action. Show the button and count in action descriptions. The virtual desktop must not turn a secondary click into a left click.
+- No wire, permission, logging or settings change. Multi-click and context-menu commands remain representable for other tasks. These checks can reject an otherwise useful proposal. Test equivalent encodings on both A transports, with and without accessibility. To roll back, keep single-click tasks in Guide mode and disable native activation on the previous client.
+
 ## Decision template
 
 ```text

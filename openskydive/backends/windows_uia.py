@@ -339,7 +339,7 @@ class WindowsControls:
         explicit_bar = bool(not allow_hit and action.type == "click" and taskbar_target(action.label or ""))
         if explicit_bar and not over_bar:
             raise TargetConflict("The requested icon must be on the visible taskbar.", feedback="taskbar")
-        if taskbar_editor and (not over_bar or action.type != "click"):
+        if taskbar_editor and (not over_bar or not action.single_left_click):
             raise TargetConflict("Expected a named click on the visible primary taskbar.")
         if over_bar and not named_point:
             return snapshot, action, None

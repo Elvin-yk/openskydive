@@ -227,8 +227,7 @@ class Dictation:
         """Constrain proposed real inputs independently of the model's interpretation."""
         if self.label and not prepared:
             label = (action.label or "").strip()
-            return (action.type == "click" and action.button in (None, "left")
-                    and action.click_count in (None, 1)
+            return (action.single_left_click
                     and bool(re.fullmatch(re.escape(self.label) + rf"(?:\s+{_FIELD_KIND})?", label, re.I)))
         if self.operation in {"replace", "append"} and not prepared:
             key = "ctrl+a" if self.operation == "replace" else "ctrl+end"

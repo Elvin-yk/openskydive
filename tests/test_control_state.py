@@ -112,6 +112,67 @@ def prepare(engine, rt, request, *, native=False):
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("mode", ["uia", "native", "pixels"])
+@pytest.mark.parametrize("task,label", [(REQUESTS[2][0], REQUESTS[2][2]), ("Click Notes", "Notes")])
+@pytest.mark.parametrize("fields", [
+    {"click_count": 2}, {"click_count": 3}, {"button": "right"}, {"button": "middle"},
+])
+def test_single_click_envelope_rejects_count_and_button(transport, mode, task, label, fields):
+    async def scenario():
+        plan = Script([{**CLICK, "label": label, **fields}], [DONE])
+        async with desktop(transport, plan, vision_only=mode == "pixels", policy="permissive") as (engine, rt):
+            if task == REQUESTS[2][0]:
+                controls, _ = prepare(engine, rt, REQUESTS[2], native=mode == "native")
+            else:
+                controls = assisted(engine, rt, native=mode == "native")
+            result = await asyncio.wait_for(engine.run_task(task), 5)
+            rt.execute.assert_not_awaited()
+            controls.activate.assert_not_awaited()
+            assert result["status"] == "error" and len(plan.requests) == 1
+            assert not any(e["type"] in {"action", "confirmation_required"} for e in result["events"])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("button", ["middle", "right"])
+def test_virtual_secondary_button_never_falls_through_to_left_click(button):
+    from unittest.mock import Mock
+
+    from openskydive.actions import Action
+    from openskydive.backends.virtual import VirtualRuntime
+
+    async def scenario():
+        rt = VirtualRuntime()
+        rt.desktop.click = Mock(side_effect=AssertionError("Unexpected left click"))
+        try:
+            action = Action("click", x=60, y=130, button=button, click_count=2)
+            assert action.describe() == f"{button} click ×2 (60, 130)"
+            assert (await rt.execute(action)).ok
+            rt.desktop.click.assert_not_called()
+        finally:
+            rt.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("fields", [{"click_count": 2}, {"button": "right"}, {"button": "middle"}])
+def test_general_click_is_never_replaced_by_native_activation(transport, fields):
+    async def scenario():
+        plan = Script([{**CLICK, **fields}], [DONE])
+        async with desktop(transport, plan, policy="permissive") as (engine, rt):
+            controls = assisted(engine, rt, native=True)
+            await asyncio.wait_for(engine.run_task("Inspect the available menu options"), 5)
+            controls.activate.assert_not_awaited()
+            rt.execute.assert_awaited_once()
+            dispatched = rt.execute.await_args.args[0]
+            assert (dispatched.x, dispatched.y) == (CLICK["x"], CLICK["y"])
+            assert all(getattr(dispatched, field) == value for field, value in fields.items())
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("native", [True, False])
 @pytest.mark.parametrize("request_row", REQUESTS)
 @pytest.mark.parametrize("source", ["text", "voice"])

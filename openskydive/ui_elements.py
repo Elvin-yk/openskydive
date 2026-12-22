@@ -160,23 +160,25 @@ class ControlSnapshot:
         matches = self.named(label) if label and label not in GENERIC_LABELS else []
         if matches and hit not in matches:
             raise TargetConflict("The proposed name identifies a different control.", feedback="mismatch")
-        if action.type != "click":
+        if not action.single_left_click:
             # Context menus and double clicks can depend on the exact point.
             return action, hit if matches else None
         return replace(action, x=hit.center[0], y=hit.center[1]), hit
 
     def bind(self, action: Action, *, taskbar_editor: str = "", allow_hit: bool = True) -> tuple[Action, Control | None]:
         """An ordinary coordinate action must never jump to a neighboring control."""
-        if taskbar_editor and (not self.taskbar or self.status != "ready" or action.type != "click"
+        if taskbar_editor and (not self.taskbar or self.status != "ready" or not action.single_left_click
                                or action.x is None or action.y is None):
             raise TargetConflict("A named taskbar click requires a complete shell observation.")
         if action.x is None or action.y is None or action.type not in {
-            "click", "right_click", "double_click", "annotate",
+            "click", "right_click", "middle_click", "double_click", "annotate",
         }:
             return action, None
         if action.type == "annotate" and (action.shape not in {"circle", "text"} or action.to_x is not None):
             return action, None
         hit = self.at(action.x, action.y)
+        if action.type != "annotate" and not action.single_left_click:
+            return self._coordinate_click(action, hit)
         if allow_hit and not self.taskbar and action.type != "annotate":
             return self._coordinate_click(action, hit)
         label = _name(action.label or action.text or "")

@@ -296,6 +296,12 @@ Policy prompts describe the command grammar and coordinate space without a worke
 
 ### Desktop action targets
 
+[D111](DECISIONS.md#d111--2026-12-22--enforce-single-clicks-by-button-and-count)
+checks the button and count before treating a proposal as a single click.
+Only one left click qualifies for native activation, a reviewed field or
+a single-state request. Generic context menus and repeated clicks keep
+the submitted point. The virtual desktop leaves secondary clicks inert.
+
 Under [D092](DECISIONS.md#d092--2026-12-22--separate-ink-targets-and-held-out-confidence-calibration),
 both the previous and current screenshots identify the model input. Distinct
 prompts request the three phases of one pen stroke or three successive actions.

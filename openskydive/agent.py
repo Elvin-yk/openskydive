@@ -2888,7 +2888,7 @@ class AgentEngine:
         goal = session.scope.control_goal
         required_control = None
         if goal:
-            if action.type in GUIDE_BLOCKED_INPUTS and (session.scope.control_sent or action.type != "click"):
+            if action.type in GUIDE_BLOCKED_INPUTS and (session.scope.control_sent or not action.single_left_click):
                 return await refuse("control_scope", "Expected at most one click on the requested control.")
             if not session.scope.control_sent and action.type in {"click", "done"}:
                 if snapshot is not None:
@@ -2918,7 +2918,10 @@ class AgentEngine:
         click_target = session.scope.click_target if snapshot is not None or one_icon else ""
         if click_target and action.type == "done":
             return await refuse("click_not_sent", "The model ended the task without sending the requested click.")
-        if click_target and action.type in GUIDE_BLOCKED_INPUTS and action.type != "click":
+        # Even with pixels alone a single-click instruction excludes other buttons and counts.
+        is_click = action.type in {"click", "double_click", "right_click", "middle_click"}
+        if (session.scope.click_target and not action.single_left_click
+                and (is_click or (click_target and action.type in GUIDE_BLOCKED_INPUTS))):
             return await refuse("click_scope", "The request was for a single click.")
         if editor and snapshot and session.scope.activation_only and action.type == "done":
             return await refuse("editor_not_activated", "The requested taskbar button was never activated.")
@@ -2943,7 +2946,7 @@ class AgentEngine:
             editor if session.scope.taskbar_editor and snapshot is not None
             and not session.editor_window and action.type in GUIDE_BLOCKED_INPUTS else ""
         )
-        if taskbar_editor and action.type != "click":
+        if taskbar_editor and not action.single_left_click:
             return await refuse("taskbar_target", "Expected a click on the requested editor's taskbar button.")
         if (turn and turn.context.metadata.get("entry_stage") == "literal"
                 and action.type in GUIDE_BLOCKED_INPUTS and not entering):
@@ -3761,7 +3764,7 @@ class AgentEngine:
             self._gateway_turns.check()
         if self.runtime.input_obscured(action):
             return await refuse("client_obscured", "The floating controller moved over the target. No input sent.")
-        native = (not live and target is not None and not snapshot.taskbar and target.pattern and action.type == "click"
+        native = (not live and target is not None and not snapshot.taskbar and target.pattern and action.single_left_click
                   and self.settings.windows_uia_actions and not self.settings.vision_only
                   and self.settings.policy != "guide" and not session.scope.read_only)
         started = time.perf_counter()

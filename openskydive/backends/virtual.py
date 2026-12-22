@@ -906,6 +906,8 @@ class VirtualRuntime(Runtime):
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing coordinates.")
                 self._cursor = (int(action.x), int(action.y))
+                if t == "click" and action.button in ("right", "middle"):
+                    t = f"{action.button}_click"
                 if t == "click":
                     count = int(action.click_count or 1)
                     result = d.click(action.x, action.y)
