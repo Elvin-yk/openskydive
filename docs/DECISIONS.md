@@ -1664,6 +1664,13 @@ and the matching dataset together.
 - Use [EnumDisplayMonitors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaymonitors) with no device context or clip. Do not send topology, handles or scale to a model, session log or recorder. Do not change coordinate protocols, use an active secondary monitor or change settings. A fixed-DPI host that cannot establish consistent geometry may lose physical input until restarted with per-monitor awareness.
 - Test two equal-size primary displays, negative origins, mixed DPI, invalid metrics and mismatched fallback frames. Check the native query without taking a screenshot. To roll back, revert display binding and withhold input when display geometry is uncertain.
 
+## D140 — 2026-12-23 — Wait for the current daemon snapshot before enabling HUD input
+
+**Accepted.** A Windows CI replay sometimes timed out waiting for the microphone state immediately after connection. Opening a control socket enabled the input field before the daemon had delivered settings and status. The hotkey could then use an unavailable route on launch or stale speech settings after reconnect. Increasing a test timeout would not make that first attempt safe.
+
+- Bind readiness to the settings and status snapshot of the current control socket. Clear the previous route on disconnect. Withhold task, recording, resume and microphone starts when state is unavailable. Preserve emergency stop. Do not buffer a hotkey or start listening automatically when the route arrives.
+- No new network request, audio destination, permission or persisted state. Exercise delayed snapshots on startup and reconnect with the built HUD, real control socket and synthetic audio. Verify zero capture and task submission while waiting, then explicitly start the selected input once. Roll back the readiness change only with voice disabled until the connection is current.
+
 ## Decision template
 
 ```text

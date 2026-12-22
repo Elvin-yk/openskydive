@@ -210,6 +210,11 @@ show the literal and ask before Ctrl+A. Retain the document identity
 locally and check it again before selection and writing. A correction or
 takeover invalidates the prepared range. See [safety limits](SAFETY.md).
 
+The HUD enables input after receiving the current control socket's
+snapshot of the route, revision and task state. A disconnect invalidates
+all three. Early hotkeys cannot start capture or queue an action.
+Emergency stop remains available ([D140](DECISIONS.md#d140--2026-12-23--wait-for-the-current-daemon-snapshot-before-enabling-hud-input)).
+
 When the HUD detects new speech during A execution or confirmation, it
 sends `speech_interrupt` with the active session ID and connection revision
 over the control socket. The daemon checks the listening client and

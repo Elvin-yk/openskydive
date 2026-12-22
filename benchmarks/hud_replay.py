@@ -135,7 +135,8 @@ async def isolated_renderer(app, name="hud", width=421, height=540):
 
 
 @asynccontextmanager
-async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = "", active_input=False):
+async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = "", active_input=False,
+              wait_ready=True):
     async with AsyncExitStack() as stack:
         if draft_asr:
             if auto or mode != "stream":
@@ -171,7 +172,8 @@ async def hud(transport="direct", mode="stream", auto=True, *, draft_asr: str = 
         app = create_app(settings, runtime=runtime, store=store, engine=engine, persist_settings=False)
         page, version = await stack.enter_async_context(isolated_renderer(app))
         try:
-            await page.wait_for_function("rig.toggle && document.querySelector('.pill-input')?.disabled === false")
+            if wait_ready:
+                await page.wait_for_function("rig.toggle && document.querySelector('.pill-input')?.disabled === false")
             yield SimpleNamespace(
                 page=page, desktop=desktop, engine=engine, model=script, speech=speech, browser=version,
                 draft=page.locator(".pill-input"), review=page.locator(".review-value"),

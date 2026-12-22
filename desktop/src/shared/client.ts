@@ -171,6 +171,7 @@ export class DaemonClient {
   private handlers: DaemonClientHandlers;
   private reconnectTimer: number | null = null;
   private destroyed = false;
+  private ready = false;
   private revision?: number;
   private wantFrames = false;
 
@@ -187,6 +188,8 @@ export class DaemonClient {
 
   disconnect(): void {
     this.destroyed = true;
+    this.ready = false;
+    this.revision = undefined;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -244,7 +247,7 @@ export class DaemonClient {
 
   sendAudioChunk(pcm16: ArrayBuffer): boolean {
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount + pcm16.byteLength > 32000) {
+    if (!this.ready || !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount + pcm16.byteLength > 32000) {
       return false;
     }
     ws.send(pcm16);
@@ -462,12 +465,15 @@ export class DaemonClient {
 
   private send(payload: Record<string, unknown>): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.ready && payload.type !== "stop" && payload.type !== "frames") return false;
     this.ws.send(JSON.stringify(payload));
     return true;
   }
 
   private openSocket(): void {
     if (this.destroyed) return;
+    this.ready = false;
+    this.revision = undefined;
     // Opt out before the server queues a potentially large first screenshot.
     const url = new URL(this.wsUrl);
     if (!this.wantFrames) url.searchParams.set("frames", "0");
@@ -476,12 +482,13 @@ export class DaemonClient {
 
     ws.onopen = () => {
       if (this.ws !== ws || this.destroyed) return;
-      this.handlers.onConnectionChange(true);
       this.send({ type: "frames", enabled: this.wantFrames });
     };
 
     ws.onclose = () => {
       if (this.ws !== ws) return;
+      this.ready = false;
+      this.revision = undefined;
       this.handlers.onOverlay({ kind: "clear" });
       this.handlers.onConnectionChange(false);
       if (!this.destroyed) {
@@ -501,6 +508,9 @@ export class DaemonClient {
       } catch {
         return;
       }
+      // The first snapshot binds settings, task state and the revision of
+      // this socket. Do not replay earlier events or queue user input.
+      if (!this.ready && msg?.type !== "snapshot") return;
       this.handleMessage(msg);
     };
   }
@@ -519,6 +529,10 @@ export class DaemonClient {
           runtime: data.status.runtime,
           screen: data.status.screen,
         });
+        if (this.ws && !this.ready) {
+          this.ready = true;
+          this.handlers.onConnectionChange(true);
+        }
       }
       return;
     }

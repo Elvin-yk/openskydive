@@ -11,6 +11,54 @@ from benchmarks.hud_replay import hud, measure, start_speech
 pytestmark = pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_HUD") != "1", reason="Requires a built HUD and Playwright")
 
 
+@pytest.mark.parametrize("mode", ["whisper", "stream"])
+@pytest.mark.parametrize("reconnect", [False, True])
+def test_open_socket_without_its_snapshot_cannot_start_input(monkeypatch, reconnect, mode):
+    from openskydive.server import WsClient
+
+    async def scenario():
+        delivered = asyncio.Event()
+        pending = []
+        enqueue = WsClient.enqueue
+        block = not reconnect
+
+        def delayed(client, message):
+            if block and message and message["type"] == "snapshot":
+                pending.append((client, message))
+                delivered.set()
+                return
+            enqueue(client, message)
+
+        monkeypatch.setattr(WsClient, "enqueue", delayed)
+        async with hud(mode=mode, wait_ready=reconnect) as test:
+            page = test.page
+            if reconnect:
+                block = True
+                await page.evaluate("rig.disconnect()")
+            await asyncio.wait_for(delivered.wait(), 6)
+            await page.wait_for_function("rig.toggle && rig.sockets.at(-1).readyState === WebSocket.OPEN")
+            await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            await page.evaluate("rig.toggle()")
+            locked = await page.evaluate("""() => ({
+                text: document.querySelector(".pill-input").disabled,
+                voice: document.querySelector(".mic-btn").disabled,
+                microphones: rig.mediaRequests,
+                audio: !!rig.audio,
+                sent: rig.sent,
+            })""")
+            assert locked == dict(text=True, voice=True, microphones=0, audio=False, sent=[])
+            assert not test.engine.active and not test.speech.bytes
+            block = False
+            assert len(pending) == 1
+            enqueue(*pending.pop())
+            await page.wait_for_function("document.querySelector('.mic-btn')?.disabled === false")
+            assert await page.evaluate("rig.mediaRequests === 0 && !rig.audio && !rig.sent.length")
+            await start_speech(test)
+            assert await page.evaluate("rig.mediaRequests") == 1
+            assert await page.evaluate("!!rig.audio") == (mode == "stream")
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("auto", [False, True])
 def test_hud_review_edits_only_the_literal_and_writes_it_once(transport, auto, tmp_path, monkeypatch):

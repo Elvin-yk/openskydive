@@ -549,6 +549,10 @@ export function HudApp() {
     }
 
     if (streamAsrRef.current || audioRef.current) return;
+    if (!settingsRef.current || !statusRef.current) {
+      showBriefToast("正在获取连接设置。连接就绪后请重新开启语音。", 3000);
+      return;
+    }
     cancelNarration();
 
     const capture = inputController.current.signal;
@@ -790,6 +794,8 @@ export function HudApp() {
             selectionReview.current = null;
             setRetrySpeech("");
             invalidateCapture();
+            settingsRef.current = null;
+            setSettings(null);
             statusRef.current = null;
             if (handingOff.current) {
               setExpanded(true);
@@ -964,6 +970,7 @@ export function HudApp() {
       void toggleVoice();
     });
     const offPauseResume = window.skydiveShell?.onTogglePauseResume(() => {
+      if (!statusRef.current) return;
       void withTargetFocus(() => clientRef.current?.resume());
     });
     const offToggleRec = window.skydiveShell?.onToggleRecording(() => {

@@ -793,6 +793,55 @@ test("continuous speech round trips without sending inactive secrets or switchin
   }
 });
 
+test("a new control socket cannot reuse the previous route or send input before its snapshot", () => {
+  const original = { window: globalThis.window, WebSocket: globalThis.WebSocket };
+  const changes = [], sockets = [], sent = [];
+  globalThis.window = globalThis;
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    bufferedAmount = 0;
+    constructor() { sockets.push(this); }
+    send(data) { sent.push(typeof data === "string" ? JSON.parse(data) : "pcm"); }
+    close() { this.readyState = 3; }
+  };
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onConnectionChange: state => changes.push(state),
+    onSnapshot: (_, settings) => changes.push(settings.connection_revision),
+    onConfirmRequest() {}, onOverlay() {},
+  });
+  const snapshot = n => ({ data: JSON.stringify({
+    type: "snapshot", data: { settings: { connection_revision: n }, status: { state: "idle" } },
+  }) });
+  try {
+    for (const revision of [4, 7]) {
+      client.connect();
+      const socket = sockets.at(-1);
+      socket.onopen();
+      if (revision === 7) sockets[0].onmessage(snapshot(4));
+      socket.onmessage({ data: JSON.stringify({ type: "snapshot", data: { status: {} } }) });
+      assert.equal(client.startTask("blocked"), false);
+      assert.equal(client.sendGuidance("blocked"), false);
+      assert.equal(client.setRecording(true), false);
+      assert.equal(client.sendAudioChunk(new ArrayBuffer(16)), false);
+      client.resume();
+      client.stop("user");
+      assert.deepEqual(sent.map(x => x.type), ["frames", "stop"]);
+      assert.deepEqual(changes, []);
+      socket.onmessage(snapshot(revision));
+      assert.deepEqual(changes, [revision, true]);
+      assert.equal(client.startTask("new"), true);
+      assert.equal(sent.at(-1).revision, revision);
+      assert.equal(client.sendAudioChunk(new ArrayBuffer(16)), true);
+      client.disconnect();
+      changes.length = sent.length = 0;
+    }
+  } finally {
+    client.disconnect();
+    Object.assign(globalThis, original);
+  }
+});
+
 test("flush waits for a final, close suppresses stale transcripts, and backpressure retires input", async () => {
   let socket;
   const original = { window: globalThis.window, WebSocket: globalThis.WebSocket };
@@ -826,6 +875,7 @@ test("flush waits for a final, close suppresses stale transcripts, and backpress
     assert.deepEqual(finals, ["one", "closed"]);
     assert.equal(overrun.isOpen(), false);
     client.ws = new WebSocket();
+    client.ready = true;
     assert.ok(client.sendAudioChunk(new ArrayBuffer(1280)));
     socket.bufferedAmount = 32000;
     assert.equal(client.sendAudioChunk(new ArrayBuffer(1280)), false);
