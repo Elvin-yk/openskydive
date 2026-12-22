@@ -90,8 +90,13 @@ def test_tool_coordinates_reach_runtime_once_in_native_pixels(size, kind):
 def test_dispatch_checks_new_screen_and_receipt_before_done(stream, fail):
     runtime = RecordingRuntime((960, 540), fail=fail)
     steps = [{"type": "click", "x": 500, "y": 500, "label": "Canvas"}]
-    requests = asyncio.run(_run(runtime, steps, stream=stream))
+    requests = asyncio.run(_run(runtime, steps, stream=stream, expected_status="error" if fail else "done"))
     assert [a.type for a in runtime.inputs] == ["click"]
+    if fail:
+        assert len(requests) == 1
+        assert any(e["data"].get("code") == "click_uncertain" for e in runtime.events)
+        assert not any(e["type"] == "done" for e in runtime.events)
+        return
     assert len(requests) == 2, "The model must see the updated screen before declaring success"
     first, second = requests
     images = [
@@ -99,8 +104,6 @@ def test_dispatch_checks_new_screen_and_receipt_before_done(stream, fail):
         for messages in (first, second)
     ]
     assert images[0] and images[1] and images[0][-1] != images[1][-1]
-    if fail:
-        assert any("Target unavailable" in str(msg["content"]) for msg in second)
 
 
 @pytest.mark.parametrize("stream", [True, False])

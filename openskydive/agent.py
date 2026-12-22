@@ -37,6 +37,7 @@ from .client.documents import capture_block_reason, client_settings_visible, ext
 from .client.continuous import ContinuousTurns
 from .client.holo import HoloWorker
 from .client.notepad_edit import EditStep, NotepadEdit, parse_notepad_edit, plan_edit
+from .client.progress import CLICKS, PointerProgress
 from .client.scope import BARE_ENTRY, STEP_ABSTENTION, TaskScope, conflicting_notepad_entry
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .confidence import LengthCalibrator, decide_route
@@ -115,6 +116,7 @@ class SessionInfo:
     first_proposal: str = ""
     scope: TaskScope = field(default_factory=TaskScope)
     directions: Directions = field(default_factory=Directions)
+    progress: PointerProgress = field(default_factory=PointerProgress)
     editor_window: WindowId | None = None
     prepared_edit: NotepadRange | None = field(default=None, repr=False)
     dictation: Dictation | None = field(default=None, repr=False)
@@ -253,7 +255,7 @@ class AgentEngine:
         self._pending_frame: Any = None
         self._pre_action_frame: Any = None
         self._last_screen_changed: bool | None = None
-        self._last_live_click: tuple[Turn, Action] | None = None
+        self._last_click: tuple[Turn, Action] | None = None
         self._last_settle_analysis: Any = None
         # Reuse one GatewayClient/WebSocket across tasks on this engine.
         self._gateway_client: GatewayClient | None = None
@@ -1267,7 +1269,7 @@ class AgentEngine:
             # and local commands that never entered the gateway loop.
             self.discard_pending_audio()
             self._turn = None
-            self._last_live_click = None
+            self._last_click = None
             if isinstance(self._gateway_turns, ContinuousTurns):
                 link = self._gateway_turns
                 try:
@@ -1467,7 +1469,7 @@ class AgentEngine:
                 outcome = await self._run_turn(session, turn, link)
                 if (turn.context.flash and session.revision == revision and session.step > step_before
                         and (outcome == "continue" or (outcome == "replan" and turn.sent_input))):
-                    await self._settle_observation(session, flash_turn=turn)
+                    await self._settle_observation(session, turn=turn)
             finally:
                 self._turn = None
                 if flash := turn.context.flash:
@@ -1527,9 +1529,16 @@ class AgentEngine:
                 continue
             if session.step > step_before and (outcome == "continue" or turn.sent_input):
                 if not turn.context.flash:
-                    await self._settle_observation(session)
+                    await self._settle_observation(session, turn=turn)
                 if session.revision != revision:
                     self._pending_frame = None
+                elif session.progress.stalled(revision) and not self._cancel.is_set():
+                    self.stop_reason = "no_progress"
+                    await self._emit("error", {
+                        "code": self.stop_reason,
+                        "message": "Two pointer actions produced no observable change. Check the application before continuing.",
+                    })
+                    return "stopped"
                 elif session.directions.stalled and not self._cancel.is_set():
                     self._pending_frame = self._prev_frame = None
                     question = ("Five direction keys produced no detectable screen change. "
@@ -2070,7 +2079,7 @@ class AgentEngine:
             return frame
         return await self.runtime.capture()
 
-    async def _settle_observation(self, session: SessionInfo, *, flash_turn: Turn | None = None) -> None:
+    async def _settle_observation(self, session: SessionInfo, *, turn: Turn | None = None) -> None:
         """L1 UI-ready settle gate for the real desktop.
 
         After an action, capture until the screen is stable (2 frames) or the timeout
@@ -2127,23 +2136,26 @@ class AgentEngine:
                 diff.analyze(self._pre_action_frame)
                 changed_analysis = diff.analyze(last_frame)
                 changed = bool(changed_analysis.changed)
-                if (flash_turn and not changed and kind in {"click", "double_click", "right_click"}
-                        and last_frame.size == flash_turn.context.screen.size):
+                if (turn and not changed and kind in CLICKS
+                        and last_frame.size == turn.context.screen.size):
                     # A small button may change without affecting enough of the full display.
                     point = Action(type=kind, x=last_action.get("x"), y=last_action.get("y"))
-                    changed = not flash_turn.same_pointer_target(point, last_frame)
+                    changed = not turn.same_pointer_target(point, last_frame)
                 if kind == "type":
                     tile_count = await asyncio.to_thread(changed_tiles, self._pre_action_frame, last_frame)
             except Exception:  # noqa: BLE001
                 changed = None
         self._last_screen_changed = changed
-        if (flash_turn and flash_turn.context.flash and last_action and history[-1].get("ok")
+        if (turn and turn.sent_input and self.settings.loop_guard and last_action and history[-1].get("ok")
+                and not self._interrupted(session)):
+            session.progress.observe(turn.revision, session.step, kind, None if timed_out else changed, turn.control_effect)
+        if (turn and turn.context.flash and last_action and history[-1].get("ok")
                 and not self._interrupted(session)):
             visual = "unknown" if changed is None else "changed" if changed else "unchanged"
             history[-1].setdefault("effect", visual)
             if self.settings.vision_only and changed is not None:
                 history[-1]["screen_changed"] = changed
-            metrics = flash_turn.context.flash.metrics
+            metrics = turn.context.flash.metrics
             metrics.update(visual=visual, settle_ms=elapsed(started), settle_timeout=timed_out)
             if metrics.get("effect", "unknown") == "unknown":
                 metrics["effect"] = visual
@@ -2513,12 +2525,12 @@ class AgentEngine:
             )
         return (t, action.describe())
 
-    def _repeated_live_click(self, turn: Turn | None, action: Action) -> bool:
+    def _repeated_click(self, turn: Turn | None, action: Action) -> bool:
         """A changing video or cursor elsewhere is not evidence of a changed target."""
-        if (not self.settings.loop_guard or turn is None or self._last_live_click is None
-                or action.type not in {"click", "double_click", "right_click"}):
+        if (not self.settings.loop_guard or turn is None or self._last_click is None
+                or action.type not in CLICKS):
             return False
-        previous, click = self._last_live_click
+        previous, click = self._last_click
         return (previous.revision == turn.revision and previous.window_id == turn.window_id
                 and previous.window == turn.window and previous.context.screen_size == turn.context.screen_size
                 and click.type == action.type and click.x is not None and click.y is not None
@@ -3127,7 +3139,7 @@ class AgentEngine:
                 if self._interrupted(session):
                     return "replan"
 
-        if self._repeated_live_click(turn, action):
+        if self._repeated_click(turn, action):
             detail = "Stopped a repeated click on an unchanged target. Check the screen before retrying."
             await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
             return await refuse("repeated_click", detail)
@@ -3292,7 +3304,7 @@ class AgentEngine:
                     flash.metrics["holo_state"] = self.holo_worker.state
                 if ref.refined and not flash.view.contains(ref.action.x, ref.action.y):
                     return await refuse("control_conflict", "The refined point left the observed image.", cause="outside_view")
-                if ref.refined and self._repeated_live_click(turn, ref.action):
+                if ref.refined and self._repeated_click(turn, ref.action):
                     return await refuse("repeated_click", "The refined point repeats an unchanged target.")
             if (ref.refined and local_holo and self.runtime.mode == "real"
                     and action.type in {"click", "right_click", "double_click"}
@@ -3796,10 +3808,9 @@ class AgentEngine:
         if flash:
             flash.metrics.update(execute_ms=latency_ms, receipt_ms=elapsed(flash.started),
                                  receipt_ok=bool(result.ok and not result.cancelled))
-        if ((live or (flash and self.runtime.mode == "real")) and turn is not None
+        if ((live or self.runtime.mode in {"real", "browser"}) and turn is not None
                 and result.ok and action.type in GUIDE_BLOCKED_INPUTS):
-            self._last_live_click = ((turn, action)
-                                     if action.type in {"click", "double_click", "right_click"} else None)
+            self._last_click = (turn, action) if action.type in CLICKS else None
         is_mouse_takeover = bool(result.cancelled and "takeover" in (result.detail or "").lower())
         if (
             not is_mouse_takeover
@@ -3890,19 +3901,18 @@ class AgentEngine:
         if native and not result.ok:
             await self._emit("error", {"code": "native_input_uncertain", "message": result.detail})
             return "error"
-        if (not result.ok and (snapshot is not None or flash) and turn and turn.sent_input and not is_mouse_takeover
-                and action.type in {"click", "double_click", "right_click"} and not result.cancelled):
-            await self._emit("error", {"code": "click_uncertain", "message": "Check the target before retrying."})
-            return "error"
         if is_mouse_takeover:
             # A runtime may have dispatched a prefix before the interruption.
             return "stopped" if directions.next_key else "takeover"
 
         if self._cancel.is_set():
             return "stopped"
-        if flash and turn and turn.sent_input and not result.ok and not result.cancelled:
+        if turn and turn.sent_input and not result.ok and not result.cancelled:
+            # Even a negative receipt can arrive after the application has
+            # consumed the input. Do not turn that into a request to retry.
             await self._emit("error", {
-                "code": "input_uncertain", "message": "Input may be incomplete. Check the result before retrying.",
+                "code": "click_uncertain" if action.type in CLICKS else "input_uncertain",
+                "message": "Input may be incomplete. Check the result before retrying.",
             })
             return "error"
         if self._interrupted(session):
@@ -3989,11 +3999,12 @@ class AgentEngine:
             if self._interrupted(session):
                 return "replan"
             if effect in {"toggled", "selected", "control_unchanged"}:
+                turn.control_effect = effect
                 if self._can_share_controls():
                     session.history[-1]["effect"] = "unchanged" if effect == "control_unchanged" else effect
             elif requested_click:
                 # The normal loop settles subsequent turns. A one-click request ends here.
-                await self._settle_observation(session, flash_turn=turn)
+                await self._settle_observation(session, turn=turn)
                 effect = session.history[-1].get("effect", effect)
             if self._interrupted(session):
                 return "replan"

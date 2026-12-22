@@ -467,12 +467,13 @@ def test_real_desktop_loop_guard_blocks_repeated_click_after_unchanged_screen(tm
     )
     engine = AgentEngine(settings, rt, store, provider=prov)
     res = asyncio.run(engine.run_task("Click the button"))
-    assert res["status"] == "done"
+    assert res["status"] == "error"
+    assert any(e["data"].get("code") == "repeated_click" for e in res["events"])
     clicks = [a for a in rt.executed if a.type == "click"]
     assert len(clicks) == 1, "loop guard must block the identical repeated click"
     assert any(e["type"] == "loop_guard" for e in res["events"])
     assert any(e["type"] == "ui_settle" and e["data"].get("screen_changed") is False for e in res["events"])
-    assert prov.calls == 3
+    assert prov.calls == 2
     store.close()
 
 

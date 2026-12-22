@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
@@ -14,57 +13,16 @@ from PIL import Image
 from openskydive.actions import Action, ParsedPlan
 from openskydive.agent import AgentEngine, SessionInfo
 from openskydive.backends.base import ActionResult
-from openskydive.backends.virtual import VirtualRuntime
 from openskydive.backends.windows_text import NotepadRange
-from openskydive.backends.windows_uia import WindowsControls
 from openskydive.client.scope import STEP_ABSTENTION, TaskScope
 from openskydive.client.turns import changed_tiles, wait_for_editor
 from openskydive.config import Settings
-from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
-from openskydive.gateway.stt import GatewaySTT
 from openskydive.providers.base import Provider, Usage
 from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_inclusive
-from openskydive.store import Store
 from openskydive.tiers import TieredProvider
 from openskydive.ui_elements import Control, ControlSnapshot, EditorFocus
 
-
-class Script(Provider):
-    def __init__(self, *replies):
-        super().__init__()
-        self.replies = replies
-        self.requests = []
-
-    async def stream_raw(self, ctx):
-        self.requests.append(ctx)
-        yield json.dumps({"actions": self.replies[len(self.requests) - 1]})
-
-
-DONE = {"type": "done", "text": "Reported by model"}
-CLICK = {"type": "click", "x": 93, "y": 103, "label": "Notes"}
-
-
-@asynccontextmanager
-async def desktop(transport, provider, **settings):
-    async with AsyncExitStack() as stack:
-        cfg = Settings(local_fast_commands=False, cursor_speed=0, step_delay_ms=0,
-                       monitor="off", grounding_anchor=False, ui_settle=False, **settings)
-        if transport == "gateway":
-            registry = AdapterRegistry()
-            registry.register(StepProviderAdapter(route="test-only", provider_factory=lambda: provider))
-            gw = create_gateway_app(registry=registry, stt=GatewaySTT(backend="off"))
-            http = await stack.enter_async_context(TestServer(gw))
-            cfg.update({"gateway_url": str(http.make_url("/")), "gateway_profile": "step"})
-        rt = VirtualRuntime()
-        rt.execute = AsyncMock(return_value=ActionResult())
-        store = Store(":memory:")
-        engine = AgentEngine(cfg, rt, store, provider=provider if transport == "direct" else None)
-        try:
-            yield engine, rt
-        finally:
-            await engine.close()
-            store.close()
-            rt.close()
+from controller_fixture import CLICK, DONE, Script, assisted, desktop
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
@@ -82,19 +40,6 @@ def test_input_retires_every_remaining_proposal(transport, tail):
             ]
 
     asyncio.run(scenario())
-
-
-def assisted(engine, runtime, *, native=False):
-    engine.settings.grounding_anchor = True
-    engine.settings.windows_uia_actions = native
-    runtime.mode = "real"
-    runtime.metadata = lambda: {"mode": "real", "active_window": "Fixture"}
-    controls = runtime.controls = WindowsControls(Mock(return_value=(123, 12)), Mock(return_value=123))
-    item = Control((123, 45), "Button", "Notes", (80, 90, 152, 124), True, "Invoke")
-    controls.observe = AsyncMock(return_value=ControlSnapshot((123, 12), runtime.size, (item,)))
-    controls.verify = AsyncMock(return_value=True)
-    controls.activate = AsyncMock(return_value=ActionResult(True, "UIA Invoke dispatched. Effect unverified."))
-    return controls
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])

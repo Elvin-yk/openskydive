@@ -1395,6 +1395,13 @@ extension. No extra network recipient or stored audio.
 - Do not send or record the extra frame. A missing or conflicting observation retires the proposal. Reusing the old frame or treating user approval as a guarantee of identity would leave the race open. This adds capture latency and may reject animated targets. A matching patch does not prove a task succeeded.
 - No protocol, permission or preference migration. Guide remains the fallback for unstable targets. Keep local target checks when switching providers.
 
+## D107 — 2026-12-22 — Stop on uncertain input and stalled pointer progress
+
+**Accepted.** The generic path could ask for another proposal after an executor exception, while single-entry review, local edits and Flash already stopped on uncertainty. A receipt may be lost after a key, paste, send, delete or pointer event took effect. Stop the task after any failed model input attempt. Keep pre-dispatch rejection distinct from a failed attempt, and preserve takeover and explicit stop handling.
+
+- With local loop detection enabled, retire an unchanged repeated click and hand off after two consecutive settled pointer attempts without evidence of change. Compare the target patch as well as the full screen. A verified control transition counts as progress. One failed write is already sufficient to stop. No tap, write or key is dispatched to reach the threshold.
+- A repaint can be unrelated and a tiny valid edit may be invisible. A visual change does not establish task completion. Keep explicit key sequences, review and local editing independent. Reset the observation count on correction. Keep the existing UI settle and loop guard switches. Receipt safety remains active even with both switches off. Roll back to Guide while investigating an uncertain effect and check the application before a new task.
+
 ## Decision template
 
 ```text
