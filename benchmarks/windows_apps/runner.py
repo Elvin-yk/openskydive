@@ -12,7 +12,7 @@ from openskydive.config import Settings
 from openskydive.store import Store
 
 from benchmarks.continuous_smoke import loopback
-from benchmarks.voice_replay import InvalidTranscript, recognize
+from benchmarks.voice_replay import InvalidTranscript, RecognitionFailure, recognize
 from . import Case, State
 from .browser import browser_fixture
 from .extended import ExplorerCase, PanelCase
@@ -225,6 +225,10 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
                 speech["finals"] = 1
             except InvalidTranscript as exc:
                 speech["finals"] = exc.count
+                trial.stop("transcription")
+                return "error"
+            except RecognitionFailure as exc:
+                trial.error_code = exc.code
                 trial.stop("transcription")
                 return "error"
             except Exception:

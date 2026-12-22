@@ -123,6 +123,23 @@ synthesizes only public instructions. Use that directory with the existing
 `--speech-dir` and `--asr` options. A full run contains 100 trials. A request
 for a review remains a handoff in the autonomous score.
 
+**Speech-only preflight.** Before opening applications, replay the same
+files in real time to the designated loopback recognizer. For example,
+with the recognizer already listening locally, run
+
+~~~powershell
+python -m benchmarks.windows_apps --check-speech --extended --speech-dir .openskydive/windows-voice-extended --asr http://127.0.0.1:17881
+~~~
+
+This command opens no applications, sends no reference prompts and creates
+no controller. It exits successfully only for one exact final per case.
+It reports rejections, missing or split finals, and latency from the last
+audio packet to a flushed final. A formatting difference means only that
+the alphanumeric characters compare equal after case folding. That can
+still change a value. Literal checks compare parsed arguments on returned
+finals with an explicit reference value. Neither measure establishes task
+success. The report excludes paths, credentials, prompts and transcripts.
+
 **Preparation.** Use an authorized, disposable Windows session on one primary
 monitor with double-click to open files. Close unrelated windows and disable
 notifications. Use the existing browser extra (`python -m pip install -e ".[browser]"`)

@@ -22,6 +22,12 @@ class InvalidTranscript(ValueError):
         super().__init__("Expected one complete transcript")
 
 
+class RecognitionFailure(RuntimeError):
+    def __init__(self, code: str):
+        self.code = code if code in ("ambiguous_entry", "ambiguous_form", "unavailable") else "recognizer"
+        super().__init__("Local recognition failed")
+
+
 async def single_transcript(socket: Any) -> str:
     """A split or missing final is a failed trial, never a prompt to repair by hand."""
     await socket.send_json({"type": "flush"})
@@ -35,7 +41,7 @@ async def single_transcript(socket: Any) -> str:
                 raise InvalidTranscript(len(results))
             return results[0]
         elif message["type"] in {"unavailable", "error"}:
-            raise RuntimeError("Local recognition failed")
+            raise RecognitionFailure("unavailable" if message["type"] == "unavailable" else message.get("code", ""))
 
 
 async def open_recognizer(stack: AsyncExitStack, address: str):

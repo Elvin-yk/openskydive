@@ -20,7 +20,8 @@ from benchmarks.windows_apps import CASES, FORM, State
 from benchmarks.windows_apps.browser import browser_fixture
 from benchmarks.windows_apps.extended import EXTENDED, PANELS, PanelCase, PanelState
 from benchmarks.windows_apps import __main__ as cli
-from benchmarks.windows_apps import runner, score
+from benchmarks.windows_apps import runner, score, speech as speech_audit
+from benchmarks.voice_replay import InvalidTranscript, RecognitionFailure
 from benchmarks.windows_apps.runner import MeasuredRuntime, permitted, run_case
 from benchmarks.windows_apps.score import Trial, summarize
 from openskydive.actions import Action
@@ -574,6 +575,13 @@ def test_audio_is_preflighted_by_id_and_outputs_are_exclusive(tmp_path):
         out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
         out.writeframes(pcm)
     assert cli.options(args)[2] == {CHECK.id: pcm}
+    speech_args = ["--check-speech", "--case", CHECK.id, "--asr", "localhost:2", "--speech-dir", str(tmp_path)]
+    assert cli.options(speech_args)[2] == {CHECK.id: pcm}
+    for invalid in (speech_args[0:-2], speech_args + ["--gateway", "localhost:2"],
+                    speech_args + ["--live"], speech_args + ["--local-controls"],
+                    speech_args[:1] + speech_args[3:], speech_args[:4] + ["remote.test:1234"] + speech_args[5:]):
+        with pytest.raises(SystemExit):
+            cli.options(invalid)
     report = tmp_path / "reports" / "plan.json"
     assert cli.main(["--out", str(report)]) == 0
     original = report.read_bytes()
@@ -618,6 +626,39 @@ def test_real_browser_readback_reset_and_a_turns():
             assert len(calls) == 3 and "document.forms" not in str(calls)
 
     asyncio.run(run())
+
+
+def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data(monkeypatch):
+    cases = list(EXTENDED[:7])
+    replies = [cases[0].prompt, cases[1].prompt.lower() + ".", "This is a private phrase",
+               InvalidTranscript(2), RecognitionFailure("ambiguous_entry"), RecognitionFailure("secret"),
+               RuntimeError("private endpoint")]
+    inputs = {case.id: bytes([i]) * 32000 for i, case in enumerate(cases)}
+
+    async def recognize(address, pcm, timing):
+        assert address == "localhost:3"
+        timing.update(endpoint=4.2, recognition_ms=11, replay_ms=1000, private="do not retain")
+        item = replies[pcm[0]]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(speech_audit, "recognize", recognize)
+    for name in ("run_case", "fixture", "connection"):
+        monkeypatch.setattr(cli, name, lambda *_: pytest.fail("Unexpected application or model"))
+    args = SimpleNamespace(live=False, check_speech=True, check_fixtures=False, asr="localhost:3")
+    report, success = asyncio.run(cli.evaluate(args, cases, inputs))
+    assert not success and report["mode"] == "check-speech" and report["planned"] == len(cases)
+    serialized = json.dumps(report, ensure_ascii=False)
+    for private in ("localhost", "private", "endpoint", "secret", "do not retain", *[c.prompt for c in cases]):
+        assert private not in serialized
+    summary = report["summary"]
+    assert summary["single_final"] == 3
+    assert summary["agreement"] == {"exact": 1, "formatting": 1, "different": 1}
+    assert summary["recognition_ms"] == {"n": 3, "p50": 11, "p95": 11}
+    assert summary["failures"] == {"final_count": 1, "ambiguous_entry": 1, "recognizer": 2}
+    assert report["trials"][3]["finals"] == 2
+    assert asyncio.run(cli.evaluate(args, cases[:1], inputs))[1]
 
 
 def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():

@@ -8,7 +8,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from benchmarks.voice_replay import replay, single_transcript
+from benchmarks.voice_replay import RecognitionFailure, replay, single_transcript
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 
@@ -19,6 +19,18 @@ def test_split_or_missing_transcript_is_a_failed_trial(finals):
     socket.receive_json.side_effect = [{"type": "final", "text": text} for text in finals] + [{"type": "flushed"}]
     with pytest.raises(ValueError, match="complete transcript"):
         asyncio.run(single_transcript(socket))
+
+
+@pytest.mark.parametrize("code,safe", [
+    ("ambiguous_entry", "ambiguous_entry"), ("ambiguous_form", "ambiguous_form"),
+    ("arbitrary free text", "recognizer"), (None, "recognizer"),
+])
+def test_recognition_failures_only_keep_known_reason_codes(code, safe):
+    socket = AsyncMock()
+    socket.receive_json.return_value = {"type": "error", "code": code, "error": "private transcript"}
+    with pytest.raises(RecognitionFailure) as caught:
+        asyncio.run(single_transcript(socket))
+    assert caught.value.code == safe and "private" not in str(caught.value)
 
 
 @pytest.mark.parametrize("transport", ["native", "stream", "step", "direct"])

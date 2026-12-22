@@ -23,6 +23,7 @@ from .extended import EXTENDED
 from .native import SetupInterrupted
 from .runner import fixture, initial_problem, run_case
 from .score import summarize
+from .speech import inspect_audio, summarize_speech
 
 
 def endpoint(value: str) -> str:
@@ -39,6 +40,7 @@ def options(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="List public instructions without opening applications (default)")
     mode.add_argument("--check-fixtures", action="store_true", help="Open fresh fixtures and check initial state only")
+    mode.add_argument("--check-speech", action="store_true", help="Replay speech to loopback ASR without any application")
     mode.add_argument("--live", action="store_true", help="Authorize capture and application input in an isolated session")
     tasks = parser.add_mutually_exclusive_group()
     tasks.add_argument("--case", action="append", choices=[case.id for case in EXTENDED], help="Repeat to select cases")
@@ -60,6 +62,11 @@ def options(argv=None):
     cases = [case for case in suite if not args.case or case.id in args.case]
     if args.local_controls and (not args.live or any(case.app == "browser" for case in cases)):
         parser.error("--local-controls requires --live and explicit native --case selections")
+    if args.check_speech:
+        if not (args.all or args.extended or args.case) or not (args.speech_dir and args.asr):
+            parser.error("Select tasks and supply --speech-dir and --asr for --check-speech")
+        if args.gateway or args.direct or args.model:
+            parser.error("--check-speech cannot send a model request")
     if args.live or args.check_fixtures:
         if not args.all and not args.case and not args.extended:
             parser.error("Choose --case, --all or --extended before opening applications")
@@ -74,7 +81,7 @@ def options(argv=None):
             parser.error("Direct needs an HTTP(S) API base URL")
         if bool(args.speech_dir) != bool(args.asr):
             parser.error("Use --speech-dir with --asr")
-    elif any((args.gateway, args.direct, args.model, args.speech_dir, args.asr)):
+    elif not args.check_speech and any((args.gateway, args.direct, args.model, args.speech_dir, args.asr)):
         parser.error("Inference options require --live")
     recordings = {}
     if args.speech_dir:
@@ -112,7 +119,7 @@ def revision() -> dict:
 
 
 async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None) -> tuple[dict, bool]:
-    if not args.live and not args.check_fixtures:
+    if not args.live and not args.check_fixtures and not args.check_speech:
         return {"mode": "list", "cases": [
             {"id": c.id, "app": c.app, "instruction": c.prompt} for c in cases
         ]}, True
@@ -124,6 +131,14 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
         "cases_sha256": hashlib.sha256(json.dumps([asdict(c) for c in cases], sort_keys=True).encode()).hexdigest(),
         "planned": len(cases) + len(recordings), "trials": rows,
     }
+    if args.check_speech:
+        report.update(mode="check-speech", planned=len(cases))
+        for case in cases:
+            if checkpoint:
+                checkpoint({**report, "in_progress": {"case": case.id, "input": "asr"}})
+            rows.append(await inspect_audio(case, recordings[case.id], args.asr))
+        report["summary"] = summarize_speech(rows)
+        return report, all(row["agreement"] == "exact" for row in rows)
     if args.live:
         settings = connection(args, False)
         report.update(route="step" if args.gateway else "direct", policy=settings.policy,
