@@ -2302,13 +2302,16 @@ def test_spoken_entry_does_not_guess_or_plan_before_the_destination_is_clear(tra
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("transcript", ["键入 0075。", "Please type 0075。"])
-def test_bare_notepad_voice_requires_review_before_proposing_any_input(transport, transcript):
+@pytest.mark.parametrize("fault", ["none", "brief_absence", "missing", "different", "caret", "mouse", "stop"])
+def test_bare_notepad_voice_requires_review_before_proposing_any_input(transport, transcript, fault):
     async def scenario():
         plan = Script([{"type": "type", "text": "0075"}], [DONE])
         async with desktop(transport, plan) as (engine, rt):
             controls = assisted(engine, rt)
             controls.keyboard_focus = lambda window: 71
             controls.editor_focus = AsyncMock(return_value=EditorFocus(71))
+            if fault == "brief_absence":
+                controls.foreground.side_effect = lambda: None if controls.foreground.call_count == 1 else (123, 12)
             rt.editor_window_role = lambda win, app: "editor"
             rt.foreground_window_title = lambda: "Scratch - Notepad"
             contents = ""
@@ -2331,11 +2334,40 @@ def test_bare_notepad_voice_requires_review_before_proposing_any_input(transport
                     data = event["data"]
                     assert not plan.requests and not rt.execute.await_count
                     reviews.append((data["category"], data["voice_text"]))
+                    if fault == "brief_absence":
+                        title = rt.foreground_window_title
+                        rt.foreground_window_title = Mock(side_effect=lambda: (
+                            "" if rt.foreground_window_title.call_count == 1 else title()
+                        ))
+                    if fault in {"missing", "stop"}:
+                        controls.foreground.return_value = None
+                        if fault == "stop":
+                            asyncio.get_running_loop().call_later(.01, lambda: asyncio.create_task(engine.stop()))
+                    if fault == "different":
+                        controls.foreground.side_effect = [(123, 15), (123, 12), (123, 12)]
+                    if fault == "mouse":
+                        rt.mouse_button_down = lambda: True
+                    if fault == "caret":
+                        rt.notepad_selection = lambda win: NotepadRange(win, 80, "Scratch - Notepad", 0, 0, 0)
                     assert engine.resolve_confirmation(True, data["request_id"], voice_text="0075")
 
             engine.broadcaster = collect
             result = await asyncio.wait_for(engine.run_task(transcript, source="voice"), 4)
             assert reviews == [("voice_text", "0075。")]
+            if fault not in {"none", "brief_absence"}:
+                assert result["status"] == "stopped" and not plan.requests
+                assert not rt.execute.await_count and not contents
+                errors = [event["data"] for event in result["events"] if event["type"] == "error"]
+                if fault == "stop":
+                    assert not errors and result["stop_reason"] == "user"
+                else:
+                    assert result["stop_reason"] == "dictation_target"
+                    assert [e["cause"] for e in errors] == [{
+                        "missing": "foreground_unavailable", "different": "window_changed",
+                        "caret": "caret_changed", "mouse": "pointer_down",
+                    }[fault]]
+                    assert "Scratch" not in str(errors)
+                return
             assert result["status"] == "done"
             assert len(plan.requests) == 2 and all("0075。" not in ctx.task for ctx in plan.requests)
             assert contents == "0075" and rt.execute.await_count == 1

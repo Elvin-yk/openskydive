@@ -31,7 +31,7 @@ export interface SkydiveShellBridge {
   minimizeSettings: () => void;
   minimizeHud: () => void;
   releaseFocus: () => void;
-  yieldFocus?: () => Promise<boolean>;
+  yieldFocus?: (review?: boolean) => Promise<boolean>;
   togglePin: () => void;
   openInspector: () => void;
   quit: () => void;

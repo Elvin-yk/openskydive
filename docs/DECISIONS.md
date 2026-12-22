@@ -1290,6 +1290,30 @@ protocol, destination, default module or stored preference changes.
 Test Direct, Step, stale questions, both Holo adapters and no-effect
 responses. Revert these guards together to restore D097–D099 behavior.
 
+## D101 — 2026-12-22 — Bind Windows text review to the active application
+
+**Accepted.** A local transcript review completed, but the foreground
+check failed before the first action. The old shell retained a handle from
+the keyboard shortcut, restored it even for hands-free commands, ignored
+the restore result and could show a hidden or minimized window.
+
+Capture the actual external foreground window and process at task handoff.
+Use that pair only for the corresponding text review. A keyboard shortcut
+can use the window it left to open the HUD. A different foreground app,
+a recycled window handle, a hidden or minimized target, or an unavailable
+helper prevents restoration. Only the HUD may yield to a pinned target.
+Never choose another app from the Z order to satisfy a review. Clear old
+references on a fresh task. Keep the daemon's document, selection, stop,
+takeover and dispatch checks independent. A transient missing foreground
+can be observed again briefly. Positive disagreements stop immediately.
+
+Failing closed can require the user to return to a window manually. This
+is preferable to retrying input or forcing activation. Window titles
+stay out of the helper result. No persistent settings, protocol or data
+destination changes. Cover shell IPC and Win32 calls with isolated tests.
+Rollback by disabling targeted restoration and requiring manual focus
+with the daemon checks intact.
+
 ## Decision template
 
 ```text

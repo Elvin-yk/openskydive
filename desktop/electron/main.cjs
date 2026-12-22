@@ -4,7 +4,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
 const zlib = require("node:zlib");
-const { spawn, execFileSync } = require("node:child_process");
+const { spawn, execFile, execFileSync } = require("node:child_process");
 const {
   app,
   BrowserWindow,
@@ -80,7 +80,9 @@ let staticServer = null;
 let uiBaseUrl = "";
 let isQuitting = false;
 let orbAnchor = null; // { right, bottom } in screen DIP coordinates
-let lastTargetWindow = null; // external window focused before the orb took input focus
+let keyboardTarget = null;
+let reviewTarget = null;
+let focusPending = false;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -661,7 +663,9 @@ function createHudWindow(baseUrl) {
   });
 
   hudWin.loadURL(`${baseUrl}/hud.html`);
+  hudWin.on("blur", () => { keyboardTarget = null; });
   hudWin.on("closed", () => {
+    keyboardTarget = reviewTarget = null;
     hudWin = null;
   });
 }
@@ -740,56 +744,49 @@ function openSettingsWindow() {
 }
 
 // ------------------------------------------------------------------ System Tray & Context Menus
-function windowsActiveWindow() {
-  if (process.platform !== "win32") return null;
+function externalIdentity(output) {
   try {
-    const helper = path.join(__dirname, "winfocus.py");
-    const out = execFileSync(resolvePythonExecutable(), [helper, "active"], {
-      encoding: "utf8",
-      timeout: 1500,
-      windowsHide: true,
-    });
-    const info = JSON.parse(String(out || "").trim() || "null");
-    if (!info || !info.hwnd || !info.visible) return null;
-    const cls = String(info.class || "");
-    const title = String(info.title || "");
-    if (["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"].includes(cls)) return null;
-    if (/openskydive/i.test(title) || /openskydive/i.test(cls)) return null;
-    return { hwnd: Number(info.hwnd), class: cls, title };
+    const { hwnd, pid } = JSON.parse(output);
+    return Number.isSafeInteger(hwnd) && hwnd > 0 && Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid
+      ? { hwnd, pid } : null;
   } catch {
     return null;
   }
 }
 
-function windowsRestoreWindow(target) {
-  if (process.platform !== "win32" || !target || !target.hwnd) return false;
+function windowsActiveWindow() {
+  // Snapshot the keyboard shortcut's source *before* activating the orb.
   try {
     const helper = path.join(__dirname, "winfocus.py");
-    const out = execFileSync(resolvePythonExecutable(), [helper, "focus", String(target.hwnd)], {
-      encoding: "utf8",
-      timeout: 2000,
-      windowsHide: true,
-    });
-    const data = JSON.parse(String(out || "").trim() || "null");
-    return Boolean(data && data.ok);
+    return externalIdentity(execFileSync(resolvePythonExecutable(), [helper, "active", String(process.pid)], {
+      encoding: "utf8", timeout: 800, windowsHide: true,
+    }));
   } catch {
-    return false;
+    return null;
   }
 }
 
-function restoreTargetFocusSoon() {
-  if (process.platform !== "win32" || !lastTargetWindow || !lastTargetWindow.hwnd) return;
-  setTimeout(() => {
-    windowsRestoreWindow(lastTargetWindow);
-  }, 35);
+async function windowsYield(win, target) {
+  try {
+    const handle = win.getNativeWindowHandle();
+    const hud = handle.length === 8 ? handle.readBigUInt64LE() : handle.readUInt32LE();
+    if (!hud) return null;
+    const args = [path.join(__dirname, "winfocus.py"), "handoff", String(process.pid), String(hud)];
+    if (target) args.push(String(target.hwnd), String(target.pid));
+    const active = await new Promise((resolve) => {
+      execFile(resolvePythonExecutable(), args, { encoding: "utf8", timeout: 1200, windowsHide: true },
+        (error, output) => resolve(error ? null : externalIdentity(output)));
+    });
+    if (!active || (target && (active.hwnd !== target.hwnd || active.pid !== target.pid))) return null;
+    return active;
+  } catch {
+    return null;
+  }
 }
 
 function showAndFocusInput() {
-  if (process.platform === "win32" && hudWin && !hudWin.isDestroyed() && !hudWin.isFocused()) {
-    const target = windowsActiveWindow();
-    if (target) {
-      lastTargetWindow = target;
-    }
+  if (process.platform === "win32" && (!hudWin || hudWin.isDestroyed() || !hudWin.isFocused())) {
+    keyboardTarget = windowsActiveWindow();
   }
   if (!hudWin || hudWin.isDestroyed()) {
     if (uiBaseUrl) createHudWindow(uiBaseUrl);
@@ -802,6 +799,8 @@ function showAndFocusInput() {
 }
 
 function triggerVoiceInput() {
+  // Hands-free speech binds at submission, never to a previous keyboard shortcut.
+  if (!hudWin || hudWin.isDestroyed() || !hudWin.isFocused()) keyboardTarget = null;
   if (!hudWin || hudWin.isDestroyed()) {
     if (uiBaseUrl) createHudWindow(uiBaseUrl);
   }
@@ -1071,34 +1070,41 @@ function setupIpc() {
 
   // A button in the HUD can itself become the active typing target. Yield
   // focus before dispatching task text, corrections or an approved input.
-  ipcMain.handle("hud:yield-focus", async (event) => {
+  ipcMain.handle("hud:yield-focus", async (event, review = false) => {
     const win = hudWin;
-    if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
-    // Keep the settings draft, but remove it from the foreground stack before
-    // releasing the orb. Otherwise it can become the first observation.
-    const settingsVisible = settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible();
-    if (settingsVisible) settingsWin.hide();
-    if (win.isFocused()) {
-      win.blur();
-      if (win.isFocused()) {
-        win.hide();
-        win.showInactive();
+    if (focusPending || !win || win.isDestroyed() || event.sender !== win.webContents) return false;
+    const windows = process.platform === "win32";
+    const target = windows && (review ? reviewTarget : win.isFocused() && keyboardTarget);
+    if (windows && review && !target) return false;
+    if (!review) reviewTarget = null;
+    focusPending = true;
+    try {
+      // Keep the settings draft, without making it the first observation.
+      if (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible()) settingsWin.hide();
+      if (win.isFocused() && !target) {
+        win.blur();
+        if (win.isFocused()) {
+          win.hide();
+          win.showInactive();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 45));
       }
-      await new Promise((resolve) => setTimeout(resolve, 45));
+      if (win !== hudWin || win.isDestroyed()) return false;
+      const active = windows ? await windowsYield(win, target) : null;
+      if ((windows && !active) || win !== hudWin || win.isDestroyed() || win.isFocused() ||
+          (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible())) return false;
+      keyboardTarget = null;
+      reviewTarget = review ? null : active;
+      return true;
+    } finally {
+      focusPending = false;
     }
-    if (process.platform === "win32" && lastTargetWindow && lastTargetWindow.hwnd) {
-      windowsRestoreWindow(lastTargetWindow);
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    }
-    return !win.isDestroyed() && !win.isFocused() &&
-      (!settingsWin || settingsWin.isDestroyed() || !settingsWin.isVisible());
   });
 
-  ipcMain.on("hud:release-focus", () => {
-    if (hudWin && !hudWin.isDestroyed() && hudWin.isFocused()) {
-      hudWin.blur();
-    }
-    restoreTargetFocusSoon();
+  ipcMain.on("hud:release-focus", (event) => {
+    if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents || focusPending) return;
+    keyboardTarget = null;
+    if (hudWin.isFocused()) hudWin.blur();
   });
 
   ipcMain.on("hud:toggle-pin", () => {

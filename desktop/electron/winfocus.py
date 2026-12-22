@@ -1,4 +1,5 @@
-"""Tiny Win32 foreground-window helper for the floating orb focus handoff."""
+"""Return a stable external HWND and PID without reading a title or generating input."""
+
 import ctypes
 import json
 import sys
@@ -14,74 +15,87 @@ u.IsWindowVisible.argtypes = [wintypes.HWND]
 u.IsWindowVisible.restype = wintypes.BOOL
 u.IsIconic.argtypes = [wintypes.HWND]
 u.IsIconic.restype = wintypes.BOOL
-u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-u.ShowWindow.restype = wintypes.BOOL
-u.BringWindowToTop.argtypes = [wintypes.HWND]
-u.BringWindowToTop.restype = wintypes.BOOL
 u.SetForegroundWindow.argtypes = [wintypes.HWND]
 u.SetForegroundWindow.restype = wintypes.BOOL
 u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
 u.AttachThreadInput.restype = wintypes.BOOL
 u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 u.GetClassNameW.restype = ctypes.c_int
-u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-u.GetWindowTextW.restype = ctypes.c_int
+k.GetCurrentThreadId.restype = wintypes.DWORD
+SHELL_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "#32768"}
 
 
-def info(hwnd):
-    if not hwnd:
+def owner(hwnd):
+    pid = wintypes.DWORD()
+    thread = u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) if hwnd else 0
+    return thread, pid.value
+
+
+def external(hwnd, shell_pid):
+    _, pid = owner(hwnd)
+    if not pid or pid == shell_pid or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
         return None
-    cls = ctypes.create_unicode_buffer(256)
-    title = ctypes.create_unicode_buffer(512)
-    u.GetClassNameW(hwnd, cls, 256)
-    u.GetWindowTextW(hwnd, title, 512)
-    return {
-        "hwnd": int(hwnd),
-        "class": cls.value,
-        "title": title.value,
-        "visible": bool(u.IsWindowVisible(hwnd)),
-        "iconic": bool(u.IsIconic(hwnd)),
-    }
+    name = ctypes.create_unicode_buffer(256)
+    if not u.GetClassNameW(hwnd, name, len(name)) or name.value in SHELL_CLASSES:
+        return None
+    return int(hwnd), pid
 
 
-def active():
-    return info(u.GetForegroundWindow())
-
-
-def focus(hwnd):
-    if not hwnd:
+def restore(target, hud, shell_pid):
+    """Allow one transition from our own foreground HUD, never from another app."""
+    thread, pid = owner(hud)
+    hwnd = target[0]
+    if not thread or pid != shell_pid or external(hwnd, shell_pid) != target:
         return False
-    cur_tid = k.GetCurrentThreadId()
-    fg = u.GetForegroundWindow()
-    fg_tid = u.GetWindowThreadProcessId(fg, None) if fg else 0
-    tgt_pid = wintypes.DWORD()
-    tgt_tid = u.GetWindowThreadProcessId(hwnd, ctypes.byref(tgt_pid))
-    if not tgt_tid or not tgt_pid.value:
+    current = k.GetCurrentThreadId()
+    if u.GetForegroundWindow() != hud or not u.AttachThreadInput(current, thread, True):
         return False
-    a1 = bool(fg_tid and fg_tid != cur_tid and u.AttachThreadInput(cur_tid, fg_tid, True))
-    a2 = bool(tgt_tid != cur_tid and u.AttachThreadInput(cur_tid, tgt_tid, True))
     try:
-        if u.IsIconic(hwnd):
-            u.ShowWindow(hwnd, 9)  # SW_RESTORE
-        elif not u.IsWindowVisible(hwnd):
-            u.ShowWindow(hwnd, 5)  # SW_SHOW (only if actually hidden)
-        u.BringWindowToTop(hwnd)
-        u.SetForegroundWindow(hwnd)
-        time.sleep(0.03)
+        if (external(hwnd, shell_pid) != target or owner(hud) != (thread, shell_pid)
+                or u.GetForegroundWindow() != hud):
+            return False
+        return bool(u.SetForegroundWindow(hwnd))
     finally:
-        if a2:
-            u.AttachThreadInput(cur_tid, tgt_tid, False)
-        if a1:
-            u.AttachThreadInput(cur_tid, fg_tid, False)
-    return int(u.GetForegroundWindow() or 0) == int(hwnd)
+        u.AttachThreadInput(current, thread, False)
+
+
+def handoff(shell_pid, hud, target=None):
+    if not shell_pid or not hud:
+        return None
+    activating = bool(target and u.GetForegroundWindow() == hud)
+    if activating and not restore(target, hud, shell_pid):
+        return None
+    # Allow a briefly empty foreground during activation. Any positive
+    # mismatch is final, even if the requested app later comes back.
+    candidate = target
+    consecutive = 0
+    for _ in range(7):
+        hwnd = u.GetForegroundWindow()
+        if hwnd and not (activating and hwnd == hud):
+            activating = False
+            actual = external(hwnd, shell_pid)
+            if not actual or (candidate and actual != candidate):
+                return None
+            candidate = actual
+            consecutive += 1
+            if consecutive == 2:
+                return candidate if u.GetForegroundWindow() == hwnd else None
+        else:
+            consecutive = 0
+        time.sleep(0.025)
+    return None
+
+
+def main(args):
+    if len(args) == 2 and args[0] == "active":
+        result = external(u.GetForegroundWindow(), int(args[1]))
+    elif len(args) in (3, 5) and args[0] == "handoff":
+        target = (int(args[3]), int(args[4])) if len(args) == 5 else None
+        result = handoff(int(args[1]), int(args[2]), target)
+    else:
+        raise SystemExit("usage: winfocus.py active <shell-pid> | handoff <shell-pid> <hud> [<hwnd> <pid>]")
+    print(json.dumps({"hwnd": result[0], "pid": result[1]} if result else None))
 
 
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "active"
-    if cmd == "active":
-        print(json.dumps(active()))
-    elif cmd == "focus" and len(sys.argv) > 2:
-        ok = focus(int(sys.argv[2]))
-        print(json.dumps({"ok": ok, "active": active()}))
-    else:
-        raise SystemExit("usage: winfocus.py active | focus <hwnd>")
+    main(sys.argv[1:])

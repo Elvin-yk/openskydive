@@ -238,7 +238,7 @@ export function HudApp() {
       }
     }
   }, [stopAll]);
-  const withTargetFocus = useCallback(async (dispatch: () => void) => {
+  const withTargetFocus = useCallback(async (dispatch: () => void, review = false) => {
     if (handingOff.current) return;
     const signal = inputController.current.signal;
     setDispatchError("");
@@ -247,7 +247,7 @@ export function HudApp() {
       if (statusRef.current?.runtime === "real" && window.skydiveShell?.yieldFocus) {
         setExpanded(false);
         setShowHistory(false);
-        if (!await window.skydiveShell.yieldFocus()) {
+        if (!await window.skydiveShell.yieldFocus(review)) {
           setExpanded(true);
           setDispatchError("请先切换回目标窗口，再重试。");
           return;
@@ -267,7 +267,7 @@ export function HudApp() {
       if (!clientRef.current?.resolveConfirmation(true, id, hudClick, undefined, reviewed)) {
         setDispatchError("确认未送达，请等连接恢复后重新核对动作。");
       }
-    });
+    }, reviewed !== undefined);
   }, [withTargetFocus]);
 
   const chooseTargetOption = (requestId: string, option: ConfirmAlternative, hudClick: boolean) => {
@@ -874,7 +874,7 @@ export function HudApp() {
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
-            if (["dictation_incomplete", "dictation_destination", "dictation_ambiguous",
+            if (["dictation_incomplete", "dictation_destination", "dictation_ambiguous", "dictation_target",
                  "speech_fragment", "edit_needs_phrase"].includes(item.code ?? "")) {
               // The next final may contain just the missing value.
               const current = statusRef.current;

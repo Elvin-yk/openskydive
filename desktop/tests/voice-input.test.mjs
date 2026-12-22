@@ -366,6 +366,12 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   assert.match(timeline[3].text, /本地组合操作/);
   assert.match(timeline[4].text, /补全/);
   assert.match(timeline[5].text, /未读写剪贴板/);
+  for (const [cause, hint] of [["foreground_unavailable", /前台窗口/], ["pointer_down", /鼠标/],
+                               ["document_changed", /文档已切换/], ["caret_changed", /光标/]]) {
+    const data = { code: "dictation_target", cause };
+    client.handleMessage({ type: "event", event: { type: "error", data } });
+    assert.match(timeline.at(-1).text, hint);
+  }
 });
 
 test("Flash desktop is an explicit direct output, isolated from other destinations and speech", () => {

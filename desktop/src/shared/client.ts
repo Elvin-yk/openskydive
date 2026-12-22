@@ -804,6 +804,12 @@ export class DaemonClient {
         protection = "旧任务已停止。请把这条输入指令单独再说一次。";
       } else if (code === "dictation_destination") {
         protection = "听到的目标和当前记事本不一致，未输入。请核对原话。";
+      } else if (code === "dictation_target" && ["window_changed", "document_changed"].includes(String(data.cause))) {
+        protection = "核对时窗口或文档已切换，未输入。请回到目标文档后重试。";
+      } else if (code === "dictation_target" && data.cause === "foreground_unavailable") {
+        protection = "没有找到可输入的前台窗口，未输入。请先切换到目标窗口。";
+      } else if (code === "dictation_target" && data.cause === "pointer_down") {
+        protection = "鼠标仍处于按下状态，未输入。请松开按键后重试。";
       } else if (code === "dictation_target" || code === "document_unavailable") {
         protection = "无法确认输入位置。请把光标放回目标正文，取消选中后重试。";
       } else if (code === "dictation_ambiguous") {

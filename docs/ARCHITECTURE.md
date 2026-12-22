@@ -183,6 +183,14 @@ the foreground Notepad. Incomplete verbs and unspecified copy-and-paste
 requests hand off before observation. Holo Step abstains if it proposes
 completion without an acknowledged click, key or text input.
 
+For [Windows text review](DECISIONS.md#d101--2026-12-22--bind-windows-text-review-to-the-active-application),
+the shell records the foreground HWND and PID on submission. A review may
+yield from the HUD to that same visible application once. Another foreground
+app cancels the transfer. The daemon separately checks the document and
+caret. It can reobserve an absent foreground for 75 ms, but never retries
+a conflicting observation or replays an input. Failure events contain a
+bounded cause code without a title, handle, or text value.
+
 - The daemon's `connection_revision` protects settings and audio destinations. A route change stops existing capture. Requests issued for an old endpoint cannot use a new one.
 - Emergency stop invalidates pending speech separately. The HUD cancels requests and clears its queue. The daemon uses an in-memory `voice_generation` to reject incomplete uploads and late transcripts. All connected interfaces receive the stop. Reopening the microphone does not replay old input.
 - Under [D073](DECISIONS.md#d073--2026-12-17--preserve-spoken-tasks-and-literal-payloads), the HUD checks partial and final transcripts for an urgent stop separately from commands about a Cancel or Pause button. The recognizer keeps repeated direction words and avoids replacing app names in arbitrary text or dictation. Phonetic app aliases apply only to a standalone spoken launch matched by L0. The local Stop control remains available even when transcription fails.

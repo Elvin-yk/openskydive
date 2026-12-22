@@ -14,7 +14,7 @@ const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const noop = () => {};
 
 // Exercise the actual IPC handlers without starting Electron or capturing pixels.
-function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [] } = {}) {
+function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus } = {}) {
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => { ipcMain[name] = handler; };
   class Window extends EventEmitter {
@@ -30,7 +30,8 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     isDestroyed = () => false;
     isVisible = () => this.visible;
     isFocused = () => this.focused;
-    blur = () => { this.focused = false; };
+    getNativeWindowHandle = () => Buffer.from([27, 0, 0, 0, 0, 0, 0, 0]);
+    blur = () => { this.focused = false; this.emit("blur"); };
     focus = () => { this.focused = true; };
     show = () => { this.visible = true; };
     showInactive = this.show;
@@ -50,11 +51,20 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     setupIpc();
     createOverlayWindow(uiBaseUrl);
     createHudWindow(uiBaseUrl);
-    ({ hudWin, overlayWin, resolvePythonExecutable, VITE_DEV_URL, get settingsWin() { return settingsWin; } });
+    ({ hudWin, overlayWin, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
+       get settingsWin() { return settingsWin; } });
   `, {
-    process: { platform: "win32", resourcesPath: "App Files", env }, Buffer, __dirname: ".", setTimeout, clearTimeout,
+    process: { platform: "win32", pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: ".", setTimeout, clearTimeout,
     require: (name) => {
       if (name === "electron") return electron;
+      if (name === "node:child_process") return {
+        execFileSync: (_file, args) => JSON.stringify(focus?.(args.slice(1)) ?? null),
+        execFile: (_file, args, options, done) => {
+          assert.equal(options.windowsHide, true);
+          const result = focus ? focus(args.slice(1)) : { hwnd: 12, pid: 82 };
+          Promise.resolve(result).then((value) => done(null, JSON.stringify(value)), done);
+        },
+      };
       if (name === "node:fs") return {
         ...require(name),
         existsSync: (file) => files.includes(file),
@@ -76,6 +86,68 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
   return { windows, ipcMain, client, event, timeline, env };
 }
+
+test("hands-free review binds the current app once and never restores an old hotkey target", async () => {
+  const calls = [];
+  const typed = { hwnd: 88, pid: 14 };
+  const spoken = { hwnd: 21, pid: 66 };
+  let current = typed;
+  const { windows, ipcMain } = desktop(null, null, { focus: (args) => {
+    calls.push([...args]);
+    if (args[0] === "handoff") windows.hudWin.blur();
+    return current;
+  } });
+  const sender = windows.hudWin.webContents;
+  const handoff = review => ipcMain["hud:yield-focus"]({ sender }, review);
+  assert.equal(await handoff(true), false);
+  windows.showAndFocusInput();
+  assert.ok(await handoff(false));
+  current = spoken;
+  windows.triggerVoiceInput();
+  assert.ok(await handoff(false));
+  windows.hudWin.focus();
+  assert.ok(await handoff(true));
+  assert.equal(await handoff(true), false);
+  assert.deepEqual(calls, [
+    ["active", "77"], ["handoff", "77", "27", "88", "14"],
+    ["handoff", "77", "27"], ["handoff", "77", "27", "21", "66"],
+  ]);
+  windows.hudWin.focus();
+  ipcMain.emit("hud:release-focus", { sender });
+  assert.equal(windows.hudWin.isFocused(), false);
+  assert.equal(calls.length, 4);
+});
+
+test("a different owner, missing helper or overlapping focus transfer blocks review", async () => {
+  const expected = { hwnd: 21, pid: 66 };
+  for (const current of [null, {}, { hwnd: 21, pid: 67 }, { hwnd: 22, pid: 66 }, { hwnd: 21, pid: 77 },
+                         { hwnd: 21, pid: "66" }, new Error("missing helper")]) {
+    let calls = 0;
+    const { windows, ipcMain } = desktop(null, null, { focus: () => {
+      if (++calls === 1) return expected;
+      if (current instanceof Error) throw current;
+      return current;
+    } });
+    const event = { sender: windows.hudWin.webContents };
+    const transfer = ipcMain["hud:yield-focus"];
+    assert.equal(await transfer({ sender: {} }), false);
+    const first = transfer(event);
+    assert.equal(await transfer(event), false);
+    assert.ok(await first);
+    assert.equal(await transfer(event, true), false);
+    assert.equal(calls, 2);
+  }
+});
+
+test("a failed fresh handoff cannot leave a prior target available to a new review", async () => {
+  let calls = 0;
+  const { windows, ipcMain } = desktop(null, null, { focus: () => ++calls === 1 ? { hwnd: 30, pid: 82 } : null });
+  const event = { sender: windows.hudWin.webContents };
+  assert.ok(await ipcMain["hud:yield-focus"](event));
+  assert.equal(await ipcMain["hud:yield-focus"](event), false);
+  assert.equal(await ipcMain["hud:yield-focus"](event, true), false);
+  assert.equal(calls, 2);
+});
 
 test("packaged windows ignore an inherited Vite URL and serve the built UI", () => {
   const env = { VITE_DEV_SERVER_URL: "http://127.0.0.1:5173" };

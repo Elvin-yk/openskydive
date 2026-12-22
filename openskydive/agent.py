@@ -4194,27 +4194,63 @@ class AgentEngine:
         # Snapshot turns must discard any remaining actions from the old frame.
         return "replan" if turn else "continue"
 
+    async def _dictation_foreground(
+        self, session: SessionInfo, window: WindowId | int | None = None, title: str = "",
+    ) -> tuple[WindowId | int | None, str, str]:
+        """Wait only for an absent observation, never for a different target to go away."""
+        for delay in (0, 0.025, 0.05):
+            if delay:
+                await asyncio.sleep(delay)
+            if self._interrupted(session):
+                return None, "", "interrupted"
+            if self.settings_in_front():
+                return None, "", "settings_in_front"
+            if self._safe_mouse_button_down():
+                return None, "", "pointer_down"
+            active = self._foreground_id()
+            if not active:
+                continue
+            if window and active != window:
+                return None, "", "window_changed"
+            window = active
+            current = self._safe_foreground_window_title()
+            if not current:
+                continue
+            if title and current != title:
+                return None, "", "document_changed"
+            title = current
+            active = self._foreground_id()
+            if active:
+                return (window, title, "") if active == window else (None, "", "window_changed")
+        return None, "", "foreground_unavailable"
+
     async def _prepare_dictation(self, session: SessionInfo) -> bool:
         """Resolve the literal before L0, observation or a model request. Never authorize an action here."""
-        async def handoff(code: str, message: str) -> bool:
+        async def handoff(code: str, message: str, cause: str = "") -> bool:
             if not self._interrupted(session):
                 self.stop_reason = code
-                await self._emit("error", {"code": code, "message": message})
+                await self._emit("error", {"code": code, "message": message, **({"cause": cause} if cause else {})})
             return False
 
         if incomplete_entry(session.task):
             return await handoff("dictation_incomplete", "No text after the Notepad command.")
         if code := speech_handoff(session.task):
             return await handoff(code, "Specify one complete command and the exact text or target.")
-        if self.runtime.mode == "real" and conflicting_notepad_entry(session.task):
-            window = self._foreground_id()
+        real = self.runtime.mode == "real"
+        window, title = None, ""
+        if real and conflicting_notepad_entry(session.task):
+            window, title, cause = await self._dictation_foreground(session)
+            if cause:
+                return await handoff("dictation_target", "Check the active window first.", cause)
             if isinstance(window, tuple) and self.runtime.editor_window_role(window, "notepad") == "editor":
                 return await handoff("dictation_destination", "The spoken destination does not match the active Notepad.")
         try:
             draft = parse_dictation(session.task)
-            if (not draft and self.runtime.mode == "real" and not self.settings.vision_only
+            if (not draft and real and not self.settings.vision_only
                     and self.settings.grounding_anchor and BARE_ENTRY.fullmatch(session.task)):
-                window = self._foreground_id()
+                window, title, cause = await self._dictation_foreground(session, window, title)
+                if cause:
+                    return await handoff("dictation_target", "Check the active window first.", cause)
                 if isinstance(window, tuple) and self.runtime.editor_window_role(window, "notepad") == "editor":
                     draft = bare_notepad_dictation(session.task)
         except ValueError as exc:
@@ -4223,11 +4259,10 @@ class AgentEngine:
             return True
         if self._interrupted(session):
             return False
-        real = self.runtime.mode == "real"
-        window = self._foreground_id() if real else None
-        title = self._safe_foreground_window_title() if real else ""
-        if real and (not window or not title):
-            return await handoff("dictation_target", "Check the active window first.")
+        if real and not window:
+            window, title, cause = await self._dictation_foreground(session)
+            if cause:
+                return await handoff("dictation_target", "Check the active window first.", cause)
         selection = None
         if real and draft.review and not draft.label:
             # The native probe reads only a bounded length, caret, and document identity.
@@ -4238,7 +4273,8 @@ class AgentEngine:
                 return False
             if (not selection or selection.window != window or selection.title != title.removeprefix("*")
                     or selection.start != selection.end):
-                return await handoff("dictation_target", "Check the Notepad caret first.")
+                cause = "caret_unavailable" if not selection else "selection_changed"
+                return await handoff("dictation_target", "Check the Notepad caret first.", cause)
         if draft.review:
             answer = await self._wait_for_confirmation(session, {
                 "step": 0, "action": {}, "decision": "confirm", "category": "voice_text",
@@ -4255,10 +4291,12 @@ class AgentEngine:
                     self.stop_reason = "dictation_declined"
                 return False
             draft = replace(draft, text=answer)
-        if real and (window != self._foreground_id() or title != self._safe_foreground_window_title()
-                     or self.settings_in_front() or self._safe_mouse_button_down()
-                     or (selection and await asyncio.to_thread(self.runtime.notepad_selection, window) != selection)):
-            return await handoff("dictation_target", "The destination changed during review.")
+        if real:
+            _, _, cause = await self._dictation_foreground(session, window, title)
+            if not cause and selection and await asyncio.to_thread(self.runtime.notepad_selection, window) != selection:
+                cause = "caret_changed"
+            if cause:
+                return await handoff("dictation_target", "The destination changed during review.", cause)
         if self._interrupted(session):
             return False
         scope = TaskScope().restrict(draft.command(draft.text))
