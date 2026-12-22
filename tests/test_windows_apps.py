@@ -168,7 +168,7 @@ def test_shared_controller_append_once_without_oracle_or_prompt_leak(memory, mon
 
 
 @pytest.mark.parametrize("steps, expected", [
-    ([DONE], "decision"),
+    ([DONE], "blocked"),
     ([CLICK, DONE], "wrong_effect"),
     ([{"type": "ask", "text": "Can you do it?"}], "handoff"),
     ([{**CLICK, "label": "Send message"}], "handoff"),
@@ -182,6 +182,8 @@ def test_unverified_completion_and_outside_input_do_not_pass(memory, steps, expe
         assert not row["passed"] and row["failure"] == expected, row
         assert row["first_effect_ms"] is None
         assert row["false_done"] == (DONE in steps)
+        if steps == [DONE]:
+            assert row["scope_blocks"] == 1 and row["first_proposal"] == "done"
         if expected == "handoff":
             assert not row["stop_requested"] and not row["error_code"]
             assert row["handoff_reason"] == ("clarification" if steps[0]["type"] == "ask" else "confirmation")

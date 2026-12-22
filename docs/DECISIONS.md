@@ -1422,6 +1422,13 @@ and the matching dataset together.
 - With local loop detection enabled, retire an unchanged repeated click and hand off after two consecutive settled pointer attempts without evidence of change. Compare the target patch as well as the full screen. A verified control transition counts as progress. One failed write is already sufficient to stop. No tap, write or key is dispatched to reach the threshold.
 - A repaint can be unrelated and a tiny valid edit may be invisible. A visual change does not establish task completion. Keep explicit key sequences, review and local editing independent. Reset the observation count on correction. Keep the existing UI settle and loop guard switches. Receipt safety remains active even with both switches off. Roll back to Guide while investigating an uncertain effect and check the application before a new task.
 
+## D109 — 2026-12-22 — Bind single selection and checkbox requests to the intended state
+
+**Accepted.** In the 50-instruction preflight, most file commands changed beyond formatting. A successful click says nothing about which file became selected. Repeating a checkbox click may undo a correct result. Restrict recognized single-state requests to one proposed click. Reject an early completion without evidence, disallow double activation, typing and submission, and retire a request after one attempt. Never repair a filename from the benchmark, process metadata or a nearby label.
+
+- On assisted Windows observations, require a unique enabled control of the right pattern and exact name. Verify its window and identity, skip a redundant click when the requested state is already present, then read the same control after a permitted operation. Hand off on mismatch or uncertainty. The current observation, proposed point, existing safety policy and input permissions still apply. A control check cannot prove that the rest of the document or application is correct.
+- Keep the state check local and separate from overall task verification. With control assistance off, retain visual review, one-attempt limits and the existing observation permissions. Do not infer state from a screenshot change. Broad requests, multi-step tasks and generic navigation stay on their existing path. No protocol or settings migration. Use Guide or a new explicit task to recover from a mistaken restriction.
+
 ## Decision template
 
 ```text

@@ -131,6 +131,7 @@ class SessionInfo:
     control_retry: ControlRetry | None = None
     clarifying_target: bool = False
     text_verification: str = "unknown"
+    control_verification: str = "unknown"
     flash_turns: list[dict[str, Any]] = field(default_factory=list, repr=False)
     input_tokens: int = 0
     output_tokens: int = 0
@@ -333,6 +334,8 @@ class AgentEngine:
             }
             if type_ == "done":
                 data["verification"] = "unknown"
+                if session.scope.control_goal:
+                    data["control_verification"] = session.control_verification
                 if session.scope.editor and session.scope.review_only:
                     data["text_verification"] = session.text_verification
         sid = session.id if session else ""
@@ -482,6 +485,7 @@ class AgentEngine:
             "status": self.session.status,
             "verification": "unknown",
             "text_verification": self.session.text_verification,
+            "control_verification": self.session.control_verification,
             "stop_reason": self.stop_reason,
             "steps": self.session.step,
             "input_tokens": self.session.input_tokens,
@@ -565,6 +569,7 @@ class AgentEngine:
     def _advance_revision(self, session: SessionInfo) -> None:
         session.revision += 1
         session.planner = session.first_proposal = ""
+        session.control_verification = "unknown"
         session.prepared_edit = None
         self.last_tier = None
 
@@ -977,7 +982,7 @@ class AgentEngine:
         scope = self.session.scope if self.session else TaskScope()
         return (self.settings.local_fast_commands and not self.settings.vision_only
                 and not (self.session and self.session.directions.setup)
-                and not (scope.read_only or scope.review_only))
+                and not (scope.read_only or scope.review_only or scope.control_goal))
 
     async def prepare_local_grounder(self) -> None:
         """Apply the saved real daemon configuration without waiting for a cold GPU load."""
@@ -1306,6 +1311,7 @@ class AgentEngine:
                     "status": session.status,
                     "verification": "unknown",
                     "text_verification": session.text_verification,
+                    "control_verification": session.control_verification,
                     "stop_reason": self.stop_reason,
                     "steps": session.step,
                     "input_tokens": session.input_tokens,
@@ -2700,6 +2706,33 @@ class AgentEngine:
         })
         return "continue" if result.ok else "replan"
 
+    async def _finish_control_state(
+        self, session: SessionInfo, ctx: PlanContext | None, status: str, *, sent: bool,
+    ) -> str:
+        """Report only the observed control state. No inference or input retry."""
+        if self._interrupted(session):
+            return "replan"
+        session.control_verification = status
+        await self._emit("control_verification", {"step": session.step, "status": status, "input_sent": sent})
+        if self._interrupted(session):
+            return "replan"
+        if outcome := await self._finish_usage(session, ctx):
+            return outcome
+        if status != "matched":
+            self.stop_reason = "control_state_mismatch" if status == "mismatch" else "control_state_unknown"
+            await self._emit("error", {
+                "code": self.stop_reason,
+                "message": "Could not verify the requested state. Check the application before retrying.",
+            })
+            return "stopped"
+        await self._emit("done", {
+            "step": session.step, "session_id": session.id,
+            "reason": "control_checked" if sent else "control_already_set",
+            "text": ("Verified the requested control state." if sent else
+                     "The control was already in the requested state. No input sent."),
+        })
+        return "done"
+
     async def _handle_plan(
         self,
         session: SessionInfo,
@@ -2844,6 +2877,32 @@ class AgentEngine:
         snapshot = turn.controls if turn else None
         if self.runtime.input_obscured(action, ctx.screen if ctx else None):
             return await refuse("client_obscured", "Move the floating controller away from the requested target.")
+        goal = session.scope.control_goal
+        required_control = None
+        if goal:
+            if action.type in GUIDE_BLOCKED_INPUTS and (session.scope.control_sent or action.type != "click"):
+                return await refuse("control_scope", "Expected at most one click on the requested control.")
+            if not session.scope.control_sent and action.type in {"click", "done"}:
+                if snapshot is not None:
+                    required_control = goal.find(snapshot)
+                    if (not required_control or not turn or snapshot.window != turn.window_id
+                            or snapshot.size != self.runtime.size or not controls or self._suspend_capture()):
+                        return await refuse("control_state_target", "Cannot identify one matching foreground control.")
+                    if action.type == "click" and not required_control.contains(action.x, action.y):
+                        return await refuse("control_state_target", "The proposed point is outside the requested control.")
+                    if required_control.state == goal.desired:
+                        valid = await controls.verify(snapshot, required_control)
+                        if self._interrupted(session):
+                            return "replan"
+                        if not valid or self._suspend_capture() or not controls.current(snapshot, required_control):
+                            return await refuse("control_changed", "The requested control changed during verification.")
+                        await self._report_gateway_result(
+                            gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                            ok=False, blocked=True, detail="No input sent.",
+                        )
+                        return await self._finish_control_state(session, ctx, "matched", sent=False)
+                if action.type == "done":
+                    return await refuse("control_state_missing", "No evidence of the requested state.")
         # A second click can minimize the window that the first click just
         # activated. A surface-specific user request needs only one dispatch,
         # even when only pixels are available to the planner.
@@ -3068,6 +3127,16 @@ class AgentEngine:
                     taskbar_editor=taskbar_editor,
                     allow_hit=not (named_click or editor),
                 )
+                if required_control is not None:
+                    # Explorer exposes the filename as a passive child of a row.
+                    # Resolve the original hit as well as the eventual center.
+                    if (snapshot.taskbar or (target is not None and target != required_control)
+                            or not await controls.verify(snapshot, required_control, point=(original.x, original.y))):
+                        return await refuse("control_state_target", "The requested control does not own this point.")
+                    if self._interrupted(session):
+                        return "replan"
+                    target = required_control
+                    action = replace(action, x=target.center[0], y=target.center[1])
                 if numbered:
                     # A number selects only the original hit. Named-click and editor restrictions
                     # still apply. Never turn an unverified ID into a pixel-only action.
@@ -3987,12 +4056,12 @@ class AgentEngine:
         if result.cancelled:
             return "stopped"
         effect = "unknown"
-        if flash and result.ok and action.type == "click" and turn and turn.sent_input:
+        if result.ok and action.type == "click" and turn and turn.sent_input and (flash or target):
             check_started = time.perf_counter()
             if target and target.pattern in {"Toggle", "SelectionItem"}:
-                if native:
+                if native and not required_control:
                     effect = "toggled" if target.pattern == "Toggle" else "selected"
-                elif callable(getattr(controls, "read_effect", None)):
+                elif not self._suspend_capture() and callable(getattr(controls, "read_effect", None)):
                     effect = await controls.read_effect(snapshot, target)
                     if effect == "unchanged":
                         effect = "control_unchanged"
@@ -4002,17 +4071,23 @@ class AgentEngine:
                 turn.control_effect = effect
                 if self._can_share_controls():
                     session.history[-1]["effect"] = "unchanged" if effect == "control_unchanged" else effect
-            elif requested_click:
+            elif flash and requested_click:
                 # The normal loop settles subsequent turns. A one-click request ends here.
                 await self._settle_observation(session, turn=turn)
                 effect = session.history[-1].get("effect", effect)
             if self._interrupted(session):
                 return "replan"
-            flash.metrics.update(effect=effect, verify_ms=elapsed(check_started))
-            if effect in {"toggled", "selected"}:
-                flash.metrics["verified_state_ms"] = elapsed(flash.started)
+            if flash:
+                flash.metrics.update(effect=effect, verify_ms=elapsed(check_started))
+                if effect in {"toggled", "selected"}:
+                    flash.metrics["verified_state_ms"] = elapsed(flash.started)
             if requested_click or effect != "unknown":
                 await self._emit("click_effect", {"step": step_no, "effect": effect})
+            if goal and required_control:
+                status = goal.result(required_control, effect)
+                if self._suspend_capture() or not controls.current(snapshot, required_control):
+                    status = "unknown"
+                return await self._finish_control_state(session, ctx, status, sent=True)
         if requested_click:
             if not result.ok:
                 await self._emit("error", {"code": "click_uncertain", "message": "Check the target before retrying."})

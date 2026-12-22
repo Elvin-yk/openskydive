@@ -157,8 +157,10 @@ class _Client:
             handle.Invoke()
             return ActionResult(True, "UIA Invoke dispatched. Effect unverified.")
         if kind == "Toggle":
+            if target.state not in (0, 1) or handle.CurrentToggleState != target.state or not valid():
+                return ActionResult(False, "UIA checkbox state changed before activation.", cancelled=True)
             handle.Toggle()
-            if handle.CurrentToggleState != target.state:
+            if handle.CurrentToggleState == 1 - target.state:
                 return ActionResult(True, "UIA Toggle state changed.")
         elif kind == "SelectionItem":
             handle.Select()

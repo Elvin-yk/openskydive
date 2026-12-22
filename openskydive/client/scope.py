@@ -10,6 +10,7 @@ from ..grounding import single_click_request
 from ..local_commands import editor_entry, editor_name, single_argument
 from ..ui_elements import taskbar_target
 from ..safety import CATEGORY_PATTERNS, KEY_RISK, POINTER_ACTIONS, downgrade_for_guide
+from .control_state import StateRequest, state_request
 
 # The stock Step abstention carries no question a user can answer in scope.
 STEP_ABSTENTION = "Please clarify the next step or identify a visible target."
@@ -224,6 +225,8 @@ class TaskScope:
     click_target: str = ""
     exact_click: bool = False
     document_op: str = ""
+    control_goal: StateRequest | None = None
+    control_sent: bool = False
 
     @property
     def document_key(self) -> str:
@@ -252,6 +255,13 @@ class TaskScope:
         if self.document_op:
             # A correction invalidates both the pending range and the old literal.
             return TaskScope(read_only=True, review_only=True)
+        if not (self.editor or self.literal or self.arrows_only or self.click_target):
+            goal = state_request(request)
+            if self.control_goal and (self.control_sent or not goal):
+                # Corrections cannot re-arm a dispatched click or remove its limit.
+                return TaskScope(read_only=True)
+            if goal and not (self.selection_only and goal.pattern != "SelectionItem"):
+                return replace(self, control_goal=goal, selection_only=goal.pattern == "SelectionItem")
         operation, value = document_edit(user_text)
         if operation and not (self.selection_only or self.editor or self.literal or self.arrows_only or self.click_target):
             return TaskScope(editor="notepad", document_op=operation, literal=value)
@@ -301,6 +311,8 @@ class TaskScope:
         return not pinned and role == "search" and text.isprintable() and editor_name(text) == self.editor
 
     def after_dispatch(self, action: Action) -> TaskScope:
+        if self.control_goal and action.type == "click":
+            return replace(self, control_sent=True)
         # A matching input may already have taken effect even when the OS
         # reports a timeout. Only a fresh task can authorize a second write.
         if self.literal and action.type == "type" and (
@@ -347,6 +359,9 @@ class TaskScope:
         return {"selection_only": True} if self.selection_only else {}
 
     def instructions(self, custom: str) -> str:
+        if self.control_sent:
+            return (custom.rstrip() + "\nInspect the current state. Return done if visible, or ask if uncertain. "
+                    "Do not send another input.").strip()
         if self.arrows_only:
             return (custom.rstrip() + "\nUse only arrow keys to play. Respond with key and one of up, down, "
                     "left, right. Ask if you cannot see the board.").strip()

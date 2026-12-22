@@ -332,14 +332,32 @@ def test_native_activation_checks_permission_and_reads_state(pattern, method, re
     target = replace(SAVE, pattern=pattern, state=0)
     assert client.activate(node, target, lambda: False).cancelled
     call.assert_not_called()
-    if readback:
+    if pattern == "Toggle":
+        handle.CurrentToggleState = 0
+        call.side_effect = lambda: setattr(handle, "CurrentToggleState", 1)
+    elif readback:
         setattr(handle, readback, 1)
     assert client.activate(node, target, lambda: True).ok
     call.assert_called_once()
     if readback:
+        call.side_effect = None
         setattr(handle, readback, 0)
         result = client.activate(node, target, lambda: True)
         assert not result.ok and result.cancelled
+
+
+@pytest.mark.parametrize("case", ["stale", "before_indeterminate", "after_indeterminate", "revoked"])
+def test_native_toggle_never_accepts_an_indeterminate_or_stale_transition(case):
+    client = windows_uia._Client.__new__(windows_uia._Client)
+    client.u = Mock()
+    node = Mock()
+    handle = node.GetCurrentPattern.return_value.QueryInterface.return_value
+    handle.CurrentToggleState = {"stale": 1, "before_indeterminate": 2}.get(case, 0)
+    handle.Toggle.side_effect = lambda: setattr(handle, "CurrentToggleState", 2)
+    valid = Mock(side_effect=[True, case != "revoked"])
+    result = client.activate(node, replace(SAVE, pattern="Toggle", state=0), valid)
+    assert not result.ok and result.cancelled
+    assert handle.Toggle.call_count == int(case == "after_indeterminate")
 
 
 def test_worker_timeout_invalidates_a_late_native_proposal(monkeypatch):

@@ -1,0 +1,234 @@
+"""Control-level proof is local, identity-bound and distinct from task success."""
+
+import asyncio
+from dataclasses import replace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from openskydive.client.control_state import StateRequest, state_request
+from openskydive.client.scope import TaskScope
+from openskydive.ui_elements import Control, ControlSnapshot
+
+from controller_fixture import CLICK, DONE, Script, assisted, desktop
+
+REQUESTS = [
+    ("Check the Digest box. Do not submit the form.", "CheckBox", "Digest", "Toggle", 1, "toggled"),
+    ("取消勾选每周提醒复选框，不要提交表单。", "CheckBox", "每周提醒", "Toggle", 0, "toggled"),
+    ("Select Copy 02.md without opening it.", "ListItem", "Copy 02.md", "SelectionItem", 1, "selected"),
+    ("请只选中报告.txt，不要打开。", "ListItem", "报告.txt", "SelectionItem", 1, "selected"),
+]
+
+
+@pytest.mark.parametrize("text,name,desired", [
+    ("Uncheck Updates.", "Updates", 0),
+    ("Check the Print layout checkbox", "Print layout", 1),
+    ("Please check the Notes check box.", "Notes", 1),
+    ("请勾选“上线提醒”", "上线提醒", 1),
+    ("Select Paint.csv.", "Paint.csv", 1),
+    ("Just select Blue Sky.", "Blue Sky", 1),
+    ('Select "Green  Light"', "Green  Light", 1),
+    ("只选中计划书点TXT。", "计划书点TXT", 1),
+])
+def test_parse_single_state_only(text, name, desired):
+    goal = state_request(text)
+    assert goal and (goal.name, goal.desired) == (name, desired)
+    assert name not in repr(goal)
+    assert TaskScope().restrict(text).control_goal == goal
+
+
+@pytest.mark.parametrize("text", [
+    "Where is the Digest checkbox?", "Check the weather", "Select all", "Select the next item",
+    "Only select A and B", "Select A.txt and open it", "Check One and Two boxes",
+    "Uncheck A then click Send", 'Type "Check the Notes box"', "Did you check the Notes box?",
+    "Don't uncheck Digest", "Select the second file", "Unchecked Weekly notes.",
+    "勾选订阅，然后点保存", "不要勾选通知", "只选中所有文件", "只选中它", "勾选A、B并且提交",
+])
+def test_compound_and_readonly_phrases_never_certify_one_state(text):
+    assert state_request(text) is None
+
+
+def test_a_correction_retires_the_old_request_without_allowing_a_second_click():
+    from openskydive.actions import Action
+
+    original = TaskScope().restrict("Select Source.txt")
+    updated = original.restrict("Select Target.txt")
+    assert updated.control_goal.name == "Target.txt"
+    assert updated.restrict("Never mind").read_only
+    sent = updated.after_dispatch(Action("click", x=50, y=30))
+    assert sent.control_sent
+    assert sent.restrict("Select Source.txt").read_only
+
+
+def test_toggle_direction_must_agree_even_when_the_control_changed():
+    goal = StateRequest("Enabled", "Toggle", 0)
+    item = Control((1,), "CheckBox", "Enabled", (0, 0, 10, 10), True, "Toggle", 0)
+    assert goal.result(item, "toggled") == "mismatch"
+    assert goal.result(replace(item, state=1), "toggled") == "matched"
+    assert goal.result(replace(item, state=2), "toggled") == "unknown"
+    assert goal.result(replace(item, name="Other"), "toggled") == "unknown"
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["early_done", "passive", "wrong_parent", "missing_point", "late_stop"])
+def test_existing_file_row_needs_a_resolvable_name_cell_and_a_real_state(transport, case):
+    async def scenario():
+        plan = Script([DONE if case == "early_done" else CLICK])
+        async with desktop(transport, plan) as (engine, rt):
+            controls, item = prepare(engine, rt, REQUESTS[2])
+            cell = Control((123, 11), "Edit", item.name, (85, 97, 111, 117), True)
+            controls.observe.return_value = replace(controls.observe.return_value, items=(cell, item))
+            if case == "missing_point":
+                controls.verify.return_value = False
+            elif case == "wrong_parent":
+                controls.foreground.return_value = (124, 12)
+            elif case == "late_stop":
+                async def stop(*args, **kwargs):
+                    await engine.stop()
+                    return True
+
+                controls.verify.side_effect = stop
+            result = await asyncio.wait_for(engine.run_task(REQUESTS[2][0]), 5)
+            assert len(plan.requests) == 1
+            if case == "passive":
+                assert result["status"] == "done" and result["control_verification"] == "matched"
+                assert controls.verify.await_args_list[0].kwargs["point"] == (93, 103)
+                assert controls.verify.await_count >= 2
+                rt.execute.assert_awaited_once()
+            else:
+                assert result["status"] != "done" and result["control_verification"] == "unknown"
+                rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def prepare(engine, rt, request, *, native=False):
+    text, role, name, pattern, desired, signal = request
+    controls = assisted(engine, rt, native=native)
+    item = Control((123, 9), role, name, (80, 90, 152, 124), True, pattern, 1 - desired)
+    controls.observe.return_value = ControlSnapshot((123, 12), rt.size, (item,))
+    controls.read_effect = AsyncMock(return_value=signal)
+    return controls, item
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("request_row", REQUESTS)
+@pytest.mark.parametrize("source", ["text", "voice"])
+def test_verify_requested_state_once(transport, native, request_row, source):
+    async def scenario():
+        text, _, name, _, _, signal = request_row
+        plan = Script([{**CLICK, "label": name}], [CLICK])
+        async with desktop(transport, plan) as (engine, rt):
+            controls, item = prepare(engine, rt, request_row, native=native)
+            result = await asyncio.wait_for(engine.run_task(text, source=source), 5)
+            assert result["status"] == "done", result["events"][-3:]
+            assert result["verification"] == "unknown"
+            assert result["control_verification"] == "matched"
+            assert [e["data"]["reason"] for e in result["events"] if e["type"] == "done"] == ["control_checked"]
+            assert len(plan.requests) == 1
+            assert rt.execute.await_count == int(not native)
+            assert controls.activate.await_count == int(native)
+            controls.read_effect.assert_awaited_once_with(controls.observe.return_value, item)
+            assert engine.session.history[-1].get("effect") is None
+            assert "control_hints" not in plan.requests[0].metadata
+            checks = [e["data"] for e in result["events"] if e["type"] == "control_verification"]
+            assert checks == [{"step": 1, "status": "matched", "input_sent": True}]
+            assert [e["data"]["effect"] for e in result["events"] if e["type"] == "click_effect"] == [signal]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("first", [CLICK, DONE])
+@pytest.mark.parametrize("case", ["already", "wrong_name", "partial", "ambiguous", "disabled", "moved",
+                                  "unknown", "indeterminate", "wrong_pattern", "stale", "missing"])
+def test_no_input_when_the_named_state_is_present_or_unprovable(transport, first, case):
+    async def scenario():
+        request = REQUESTS[2]
+        plan = Script([first], [CLICK])
+        async with desktop(transport, plan, policy="permissive") as (engine, rt):
+            controls, item = prepare(engine, rt, request)
+            if case in {"already", "stale"}:
+                item = replace(item, state=1)
+            if case == "stale":
+                controls.verify.return_value = False
+            if case == "wrong_name":
+                item = replace(item, name="Copy 2.md")
+            elif case == "disabled":
+                item = replace(item, enabled=False)
+            elif case == "moved":
+                item = replace(item, box=(200, 200, 300, 300))
+            elif case == "unknown":
+                item = replace(item, state=None)
+            elif case == "indeterminate":
+                item = replace(item, state=2)
+            elif case == "wrong_pattern":
+                item = replace(item, pattern="Invoke")
+            items = (item, replace(item, runtime_id=(1, 2))) if case == "ambiguous" else (item,)
+            if case == "missing":
+                items = ()
+            controls.observe.return_value = replace(controls.observe.return_value, items=items,
+                                                    status="partial" if case == "partial" else "ready")
+            result = await asyncio.wait_for(engine.run_task(request[0]), 5)
+            assert len(plan.requests) == 1
+            rt.execute.assert_not_awaited()
+            controls.activate.assert_not_awaited()
+            controls.read_effect.assert_not_awaited()
+            if case == "already":
+                controls.verify.assert_awaited_once()
+                assert result["status"] == "done" and result["control_verification"] == "matched"
+                assert any(e["data"].get("reason") == "control_already_set" for e in result["events"])
+            else:
+                assert result["status"] == "error"
+                assert result["control_verification"] == "unknown"
+                assert not any(e["type"] == "done" for e in result["events"])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("case", ["unchanged", "unknown", "wrong_pattern", "stop", "foreground"])
+def test_readback_never_replays_or_accepts_late_evidence(transport, case):
+    async def scenario():
+        plan = Script([{**CLICK, "label": "Digest"}], [CLICK], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls, _ = prepare(engine, rt, REQUESTS[0])
+
+            async def effect(*_):
+                if case == "stop":
+                    await engine.stop()
+                    return "toggled"
+                if case == "foreground":
+                    controls.foreground.return_value = (123, 20)
+                    return "toggled"
+                return "selected" if case == "wrong_pattern" else case
+
+            controls.read_effect.side_effect = effect
+            result = await asyncio.wait_for(engine.run_task(REQUESTS[0][0]), 5)
+            assert len(plan.requests) == 1
+            rt.execute.assert_awaited_once()
+            assert result["status"] == "stopped"
+            assert result["control_verification"] == ("mismatch" if case == "unchanged" else "unknown")
+            assert not any(e["type"] == "done" for e in result["events"])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("proposal", [DONE, CLICK, {"type": "double_click", "x": 80, "y": 100},
+                                      {"type": "key", "keys": "enter"}, {"type": "type", "text": "anything"}])
+def test_vision_only_never_inspects_controls_opens_files_or_repeats_clicks(transport, proposal):
+    async def scenario():
+        plan = Script([proposal], [CLICK], [DONE])
+        async with desktop(transport, plan, vision_only=True, policy="permissive") as (engine, rt):
+            controls, _ = prepare(engine, rt, REQUESTS[2], native=True)
+            result = await asyncio.wait_for(engine.run_task(REQUESTS[2][0]), 5)
+            assert rt.execute.await_count == int(proposal == CLICK)
+            assert result["status"] == "error" and result["control_verification"] == "unknown"
+            controls.observe.assert_not_awaited()
+            controls.verify.assert_not_awaited()
+            controls.activate.assert_not_awaited()
+            controls.read_effect.assert_not_awaited()
+
+    asyncio.run(scenario())
