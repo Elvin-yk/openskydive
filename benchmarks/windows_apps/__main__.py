@@ -67,8 +67,8 @@ def options(argv=None):
     if args.hud and not args.check_speech:
         parser.error("--hud requires --check-speech")
     if args.asr_mode == "whisper":
-        if not args.check_speech or not args.asr:
-            parser.error("--asr-mode whisper requires --check-speech and an explicit HTTP --asr endpoint")
+        if not (args.check_speech or args.isolated) or not args.asr:
+            parser.error("--asr-mode whisper requires --check-speech or --isolated and an explicit HTTP --asr endpoint")
         try:
             whisper_endpoint(args.asr)
         except ValueError:
@@ -121,7 +121,7 @@ def connection(args, speech: bool) -> Settings:
         gateway_url=args.gateway or "", gateway_profile="step",
         gateway_token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", "") if args.gateway else "",
         openai_tool_calling=False, openai_json_format="norm1000",
-        voice_input="stream" if speech else "off", stt_base_url=args.asr if speech else "",
+        voice_input=args.asr_mode if speech else "off", stt_base_url=args.asr if speech else "",
         policy="balanced", local_fast_commands=args.local_shortcuts, local_macros=args.local_shortcuts,
         auto_overlay=False, vision_only=not args.local_controls,
         grounding_anchor=True, windows_uia_actions=args.local_shortcuts, share_controls=False,
@@ -161,6 +161,8 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
         return report, all(row["agreement"] == "exact" for row in rows)
     if args.live or args.isolated:
         settings = connection(args, False)
+        if recordings:
+            report["asr_mode"] = args.asr_mode
         report.update(route="step" if args.gateway else "direct", policy=settings.policy,
                       vision_only=settings.vision_only, max_steps=settings.max_steps,
                       local_fast_commands=settings.local_fast_commands, local_controls=args.local_controls)

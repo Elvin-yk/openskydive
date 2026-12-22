@@ -513,6 +513,17 @@ Compare identical PCM hashes. Keep this timing separate from a streaming
 flush, voice activity detection and the time spent speaking. Empty,
 failed and redirected replies do not produce a transcript.
 
+On Windows, add the same three speech options to an `--isolated` run
+to send each final through the shared controller and check its effect.
+The existing `--asr` loopback endpoint receives the file and only the
+independent `OPENSKYDIVE_ASR_TOKEN` if configured. Select the Step or
+Direct model separately as usual. Neither the model nor the desktop
+receives an instruction on transcription failure. A file trial times
+first effect from upload start, including recognition. Its recognition
+clock stops on reply, error or cancellation. The report names the ASR
+mode and the paired comparator rejects a stream versus a file. This mode
+is unavailable for `--live` and does not enable microphone input.
+
 Read `binding` and `same_target` separately from `literal_exact`. After
 recognition the evaluator parses both the reference and the candidate
 using the A transcript grammar, without a foreground application. The

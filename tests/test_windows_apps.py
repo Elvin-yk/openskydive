@@ -126,7 +126,7 @@ async def service(actions, route="direct", *, speech=False):
     model.router.add_post("/v1/chat/completions", reply)
     async with TestServer(model) as http:
         url = str(http.make_url("/v1"))
-        args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881",
+        args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881", asr_mode="stream",
                                local_controls=False, local_shortcuts=False)
         if route == "direct":
             yield cli.connection(args, speech), calls
@@ -1640,3 +1640,106 @@ def test_raw_whisper_comparison_keeps_the_same_cases_and_uses_one_final_per_file
         arms.append({r["case"] for r in rows if r["same_target"]})
     left, right = arms
     assert (len(right - left), len(left - right)) == (5, 1)
+
+
+@pytest.mark.parametrize("route", ["direct", "step"])
+@pytest.mark.parametrize("fault", ["", "empty", "redirect", "busy", "timeout"])
+def test_isolated_file_transcript_reaches_one_controller_or_stops_before_input(memory, monkeypatch, route, fault):
+    pcm = b"\x00\x40\x00\xc0" * 8000
+    heard = "Please append the dictated words exactly"
+    uploads = []
+    monkeypatch.setenv("OPENSKYDIVE_ASR_TOKEN", "asr-only")
+
+    @asynccontextmanager
+    async def controls_fixture(desktop, app, initial, *, assisted):
+        assert desktop == 1 and app == "notepad" and initial == APPEND.initial and not assisted
+        yield memory
+
+    monkeypatch.setattr("benchmarks.windows_apps.isolated.controls_fixture", controls_fixture)
+
+    async def clip(request):
+        data = await request.post()
+        uploads.append((request.path, request.headers.get("Authorization"), set(data), data["file"].file.read()))
+        if fault == "timeout":
+            await asyncio.sleep(.5)
+        if fault == "redirect":
+            return web.json_response({"text": heard}, status=307, headers={"Location": "/second"})
+        return web.json_response({"text": "" if fault == "empty" else heard}, status=429 if fault == "busy" else 200)
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_post("/{path:.*}", clip)
+        async with TestServer(app) as server, service([WRITE, DONE], route, speech=True) as (config, calls):
+            url = str(server.make_url("/gateway/v1"))
+            settings = replace(config, voice_input="whisper", stt_base_url=url)
+            with pytest.raises(ValueError):
+                await run_case(APPEND, settings, pcm)
+            with pytest.raises(ValueError):
+                await run_case(APPEND, replace(settings, stt_base_url="https://other.test"), pcm, private_desktop=1)
+            row = await run_case(APPEND, settings, pcm, private_desktop=1, timeout=.25 if fault == "timeout" else 5)
+        assert len(uploads) == 1
+        path, auth, fields, data = uploads[0]
+        assert path == "/gateway/v1/audio/transcriptions" and auth == "Bearer asr-only"
+        assert fields == {"file", "model"}
+        with wave.open(io.BytesIO(data)) as wav:
+            assert wav.readframes(wav.getnframes()) == pcm
+        assert row["pcm_sha256"] == hashlib.sha256(pcm).hexdigest()
+        assert "replay_ms" not in row and row["recognition_ms"] >= 0
+        assert not any(p in json.dumps(row, ensure_ascii=False) for p in (heard, APPEND.prompt, "asr-only", url))
+        if fault:
+            assert row["failure"] == ("timeout" if fault == "timeout" else "transcription")
+            assert not row["passed"] and not calls and not row["dispatches"] and not memory.actions
+            assert memory.state == APPEND.initial
+        else:
+            requests = json.dumps(calls, ensure_ascii=False)
+            assert heard in requests and APPEND.prompt not in requests and "asr-only" not in requests
+            assert row["passed"] and row["transcript_exact"] is False and row["dispatches"] == ["type"], row
+            assert row["first_effect_ms"] >= row["first_dispatch_ms"] >= row["recognition_ms"]
+
+    asyncio.run(scenario())
+
+
+@private_win32
+def test_private_cli_keeps_file_asr_failure_in_the_paired_denominator(tmp_path, monkeypatch):
+    from benchmarks.windows_apps.compare import compare
+
+    cases = [next(c for c in CASES if c.id == "explorer-" + name) for name in ("expenses", "roadmap")]
+    for case in cases:
+        with wave.open(str(tmp_path / (case.id + ".wav")), "wb") as out:
+            out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            out.writeframes(b"\xff\x7f\x00\x80" * 8000)
+    monkeypatch.setenv("OPENSKYDIVE_ASR_TOKEN", "local-asr")
+    uploads = []
+
+    async def transcribe(request):
+        uploads.append(request.headers.get("Authorization"))
+        text = cases[0].prompt if len(uploads) == 1 else "Select missing dot text without opening it."
+        return web.json_response({"text": text})
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_post("/v1/audio/transcriptions", transcribe)
+        path = tmp_path / "isolated.json"
+        async with TestServer(app) as server, service([DONE], "step") as (settings, calls):
+            args = ["--case", cases[0].id, "--case", cases[1].id, "--asr-mode", "whisper",
+                    "--speech-dir", str(tmp_path), "--asr", str(server.make_url("/")),
+                    "--gateway", settings.gateway_url, "--out", str(path)]
+            with pytest.raises(SystemExit):
+                cli.options(["--live", *args])
+            code = await asyncio.to_thread(cli.main, ["--isolated", "--local-controls", "--local-shortcuts", *args])
+            assert code == 1 and uploads == ["Bearer local-asr"] * 2 and not calls
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["asr_mode"] == "whisper" and data["mode"] == "isolated" and data["planned"] == 4
+        left, exact, conflict, right = data["trials"]
+        for row in (left, exact, right):
+            assert row["passed"] and row["dispatches"] == ["click"] and row["verification"] == "matched", row
+        assert not conflict["passed"] and not conflict["dispatches"] and conflict["verification"] == "unchanged"
+        assert all(row["recognition_ms"] >= 0 and "replay_ms" not in row for row in [exact, conflict])
+        assert all("recognition_ms" not in row for row in [left, right])
+        assert data["summary"]["private_list"]["asr"]["passed"] == 1
+        # A local development tree may be dirty. Synthesize just provenance
+        # for this in-memory comparison without changing the saved report.
+        run = {**data, "dirty": False, "revision": "a" * 40}
+        assert compare(run, run)["paired"] == 4
+
+    asyncio.run(scenario())

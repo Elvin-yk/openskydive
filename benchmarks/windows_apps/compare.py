@@ -76,6 +76,11 @@ def _index(report: dict) -> dict:
     _require(cases and report["cases_sha256"] == fingerprint, "Case definitions have changed")
     sources = {r["input"] for r in rows}
     _require(sources in ({"keyboard"}, {"keyboard", "asr"}), "Invalid input set")
+    # Archived reports predate file transcription and always replayed a
+    # stream. A complete file and a flushed stream have different clocks.
+    audio = report.get("asr_mode", "stream")
+    _require(audio in ("stream", "whisper") and ("asr" in sources or "asr_mode" not in report),
+             "Invalid speech mode")
     indexed = {(r["case"], r["input"]): r for r in rows}
     _require(report["planned"] == len(rows) == len(indexed) and set(indexed) == {
         (case.id, source) for case in cases for source in sources
@@ -84,6 +89,10 @@ def _index(report: dict) -> dict:
         for source in sources:
             row = indexed[case.id, source]
             _validate_row(row, case, local)
+            if source == "asr" and audio == "whisper":
+                ms = row.get("recognition_ms")
+                _require("replay_ms" not in row and type(ms) in (int, float) and math.isfinite(ms) and ms >= 0,
+                         "Invalid file recognition timing")
             if shortcuts:
                 _require(type(row.get("shortcut_selected")) is bool, "Missing shortcut attribution")
                 if row["shortcut_selected"]:
@@ -133,6 +142,7 @@ def _paired(pairs: list[tuple[dict, dict]]) -> dict:
 def compare(left: dict, right: dict) -> dict:
     """Pair a vision run with local controls or compare the same arm across revisions."""
     baseline, candidate = _index(left), _index(right)
+    _require(left.get("asr_mode", "stream") == right.get("asr_mode", "stream"), "Different speech modes")
     for key in ("os", "python", "route", "max_steps"):
         _require(left[key] == right[key], "Inconsistent environment or route")
     if left["route"] == "direct":

@@ -13,7 +13,7 @@ from openskydive.safety import CATEGORY_PATTERNS
 from openskydive.store import Store
 
 from benchmarks.continuous_smoke import loopback
-from benchmarks.voice_replay import InvalidTranscript, RecognitionFailure, recognize
+from benchmarks.voice_replay import InvalidTranscript, RecognitionFailure, recognize, recognize_wav, whisper_endpoint
 from . import Case, State
 from .browser import browser_fixture
 from .extended import ExplorerCase, PanelCase
@@ -31,8 +31,9 @@ def fixture(case: Case):
 
 
 def check_connection(settings: Settings, speech: bool, *, local_controls: bool = False,
-                     local_shortcuts: bool = False) -> None:
+                     local_shortcuts: bool = False, isolated: bool = False) -> None:
     """Guard library callers as well as the CLI before opening any application."""
+    voices = {"stream", "whisper"} if isolated else {"stream"}
     if (settings.vision_only == local_controls or (local_controls and not settings.grounding_anchor)
             or settings.share_controls or settings.record_trajectory
             or any(option is not local_shortcuts for option in (
@@ -40,11 +41,14 @@ def check_connection(settings: Settings, speech: bool, *, local_controls: bool =
             or settings.memory_enabled or settings.monitor != "off" or settings.policy != "balanced"
             or not settings.focus_guard or not settings.takeover_guard or settings.gateway_profile != "step"
             or settings.provider != "openai" or settings.l2_base_url or settings.grounder_base_url
-            or settings.voice_input != ("stream" if speech else "off")):
+            or settings.voice_input not in (voices if speech else {"off"})):
         raise ValueError("Use the isolated A trial configuration")
     loopback(settings.gateway_url or settings.effective_base_url)
     if speech:
-        loopback(settings.stt_base_url)
+        if settings.voice_input == "whisper":
+            whisper_endpoint(settings.stt_base_url)
+        else:
+            loopback(settings.stt_base_url)
 
 
 def permitted(action: Action, app: str) -> bool:
@@ -238,7 +242,8 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
             trial.origin = perf_counter()
         else:
             try:
-                instruction = await recognize(settings.stt_base_url, pcm, speech)
+                transcribe = recognize_wav if settings.voice_input == "whisper" else recognize
+                instruction = await transcribe(settings.stt_base_url, pcm, speech)
                 speech["finals"] = 1
             except InvalidTranscript as exc:
                 speech["finals"] = exc.count
@@ -305,7 +310,8 @@ async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, 
         raise ValueError("Local shortcuts require private controls")
     if local_controls and case.app not in {"notepad", "explorer"}:
         raise ValueError("Control assistance is only available on native fixtures")
-    check_connection(settings, pcm is not None, local_controls=local_controls, local_shortcuts=local_shortcuts)
+    check_connection(settings, pcm is not None, local_controls=local_controls, local_shortcuts=local_shortcuts,
+                     isolated=bool(private_desktop))
     trial = Trial(case, "keyboard" if pcm is None else "asr")
     status, final, speech, display = "setup_failed", None, {}, {}
     if private_desktop is not None and not private_desktop:

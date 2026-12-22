@@ -46,6 +46,26 @@ def _run(local=False):
     }
 
 
+def test_comparison_keeps_stream_and_file_clocks_distinct():
+    stream, file = _run(), _run()
+    stream["asr_mode"] = "stream"
+    assert compare(stream, _run())["comparison"] == "repeat"
+    file["asr_mode"] = "whisper"
+    rows = [r for r in file["trials"] if r["input"] == "asr"]
+    for row in rows:
+        row["recognition_ms"] = 90
+    file["summary"] = summarize(file["trials"])
+    assert compare(file, copy.deepcopy(file))["paired"] == 8
+    with pytest.raises(ValueError, match="Different speech"):
+        compare(stream, file)
+    for override in ({"replay_ms": 1000}, {"recognition_ms": -1}, {"recognition_ms": None},
+                     {"recognition_ms": True}, {"recognition_ms": float("inf")}):
+        candidate = copy.deepcopy(file)
+        next(row for row in candidate["trials"] if row["input"] == "asr").update(override)
+        with pytest.raises(ValueError, match="recognition timing"):
+            compare(file, candidate)
+
+
 def test_controls_pairs_by_identity_and_keeps_loss_and_gain_separate():
     left, right = _run(), _run(True)
     right["trials"].reverse()

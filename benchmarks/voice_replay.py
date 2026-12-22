@@ -105,10 +105,12 @@ async def recognize_wav(address: str, pcm: bytes, timings: dict) -> str:
         wav.writeframes(pcm)
     timings["pcm_sha256"] = hashlib.sha256(pcm).hexdigest()
     timings["endpoint"] = time.perf_counter()
-    result = await transcribe_openai_compat(
-        audio_bytes=buffer.getvalue(), base_url=address, api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", ""),
-    )
-    timings["recognition_ms"] = round(1000 * (time.perf_counter() - timings["endpoint"]))
+    try:
+        result = await transcribe_openai_compat(
+            audio_bytes=buffer.getvalue(), base_url=address, api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", ""),
+        )
+    finally:
+        timings["recognition_ms"] = round(1000 * (time.perf_counter() - timings["endpoint"]))
     if not result["ok"]:
         raise RecognitionFailure("recognizer")
     text = result["text"].strip()
