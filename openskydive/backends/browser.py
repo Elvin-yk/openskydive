@@ -245,6 +245,12 @@ class BrowserRuntime(Runtime):
                 return self.frames.current
             return self.frames.put(data, "snapshot")
 
+    async def capture_target(self) -> Image.Image:
+        # A recent screencast may still predate a form or navigation change.
+        # A concurrent newer frame can satisfy the refresh without a still.
+        await self._refresh(self.frames.count)
+        return await self.capture()
+
     async def capture(self) -> Image.Image:
         self._check()
         frame = self.frames.current

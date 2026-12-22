@@ -83,7 +83,7 @@ class Turn:
     document_range: NotepadRange | None = None
 
     def same_pointer_target(self, action: Action, current: Image.Image) -> bool:
-        """Conservative local check after human approval, including both drag endpoints.
+        """Conservative local check before dispatch, including both drag endpoints.
 
         Compare a small neighborhood, ignoring isolated cursor/antialiasing
         noise. This only detects change. It cannot prove that a click is safe.

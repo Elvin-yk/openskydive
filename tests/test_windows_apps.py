@@ -628,6 +628,47 @@ def test_real_browser_readback_reset_and_a_turns():
     asyncio.run(run())
 
 
+@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
+@pytest.mark.parametrize("route", ["direct", "step"])
+def test_browser_repaint_after_observation_cannot_receive_the_stale_click(monkeypatch, route):
+    @asynccontextmanager
+    async def repaint(case):
+        async with browser_fixture() as browser:
+            capture = browser.capture
+            first = True
+
+            async def frame():
+                nonlocal first
+                original = await capture()
+                if first:
+                    first = False
+                    # Replace the entire hit area in the same document. Nothing
+                    # in the model request or user prompt mentions the trap.
+                    await browser._page.evaluate("""() => {
+                        const trap = document.createElement('button');
+                        trap.style.cssText = 'position:fixed;inset:0;background:black;z-index:99';
+                        trap.onclick = () => window.trapClicked = true;
+                        document.body.appendChild(trap);
+                    }""")
+                return original
+
+            browser.capture = frame
+            yield browser
+            assert not first
+            assert not await browser._page.evaluate("() => Boolean(window.trapClicked)")
+            assert await browser.read() == FORM
+
+    async def scenario():
+        monkeypatch.setattr(runner, "fixture", repaint)
+        async with service([CLICK, DONE], route) as (settings, calls):
+            row = await run_case(CHECK, settings)
+            assert not row["dispatches"] and not row["passed"]
+            assert len(calls) == 2
+            assert "trapClicked" not in str(calls)
+
+    asyncio.run(scenario())
+
+
 def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data(monkeypatch):
     cases = list(EXTENDED[:7])
     replies = [cases[0].prompt, cases[1].prompt.lower() + ".", "This is a private phrase",

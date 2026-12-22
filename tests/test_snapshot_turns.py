@@ -1092,6 +1092,50 @@ def test_human_approval_cannot_authorize_a_replaced_target(transport, change):
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("mode", ["real", "browser"])
+@pytest.mark.parametrize("change", ["target", "drag_end", "elsewhere", "unavailable", "stop"])
+def test_unattended_pointer_input_rechecks_the_current_pixels(transport, mode, change):
+    async def scenario():
+        pointer = ({"type": "drag", "x": 90, "y": 90, "to_x": 240, "to_y": 270}
+                   if change == "drag_end" else CLICK)
+        plan = Script([pointer], [DONE])
+        async with desktop(transport, plan, policy="permissive") as (engine, rt):
+            rt.mode = mode
+            frame = Image.new("RGB", rt.size, "black")
+            rt.capture = AsyncMock(side_effect=frame.copy)
+
+            async def check_target():
+                current = frame.copy()
+                if change == "unavailable":
+                    raise OSError("screen unavailable")
+                if change == "stop":
+                    await engine.stop()
+                elif change == "elsewhere":
+                    current.paste("white", (520, 550, 600, 650))
+                elif change == "drag_end":
+                    current.paste("white", (210, 240, 270, 300))
+                else:
+                    current.paste("white", (60, 60, 145, 145))
+                return current
+
+            rt.capture_target = AsyncMock(side_effect=check_target)
+            result = await asyncio.wait_for(engine.run_task("Adjust the control"), 5)
+            rt.capture_target.assert_awaited_once()
+            assert not any(e["type"] == "confirm_request" for e in result["events"])
+            if change == "elsewhere":
+                rt.execute.assert_awaited_once()
+            else:
+                rt.execute.assert_not_awaited()
+                if change != "stop":
+                    assert any(e["type"] == "reobserve" and e["data"]["reason"] == "target_changed"
+                               for e in result["events"])
+                else:
+                    assert result["status"] == "stopped" and len(plan.requests) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 def test_guide_move_has_only_an_annotation(transport):
     async def scenario():
         plan = Script([{"type": "move", "x": 90, "y": 100}, DONE])
@@ -1543,7 +1587,10 @@ def test_editor_launch_waits_through_transient_windows_and_pins_destination(tran
             else:
                 assert result["status"] == "done"
                 assert [a.text for a in actions if a.type == "type"] == ["sublime text", "test"]
-                assert frames == [initial, search, search, editor, editor]
+                # Start and the search result each require one extra local
+                # target read, without another provider call or transient frame.
+                assert frames == [initial, initial, search, search, search, editor, editor]
+                assert len(plan.requests) == 5
                 assert plan.requests[-1].response_types == ("ask", "done")
     asyncio.run(scenario())
 

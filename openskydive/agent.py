@@ -61,7 +61,7 @@ from .providers.codex_server import CodexAppServer
 from .providers.factory import create_provider
 from .providers.flash import FlashTurn, choose_view, elapsed
 from .routing import resolve_connection
-from .safety import CATEGORY_PATTERNS, GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict
+from .safety import CATEGORY_PATTERNS, GUIDE_BLOCKED_INPUTS, POINTER_ACTIONS, SafetyPolicy, Verdict
 from .store import Store
 from .streaming import ScreenDiffDetector
 from .ui_elements import AmbiguousTarget, ControlSnapshot, TargetConflict, WindowId, taskbar_target
@@ -3542,22 +3542,26 @@ class AgentEngine:
                     return "stopped"
                 return "safety_denied"
 
-        # Live video can change under a pinned proposal. Validate the target
-        # again before drawing an overlay. The extra capture stays local.
+        # A repaint need not change the foreground window. Compare locally
+        # before drawing anything that might obscure the target.
         change_reason = ""
         live = isinstance(self._gateway_turns, ContinuousTurns)
         if live and self._suspend_capture():
             return await refuse("protected_screen", "The active screen is protected.")
         located_preview = (live or flash is not None) and action.type == "annotate" and action.x is not None and action.y is not None
-        if (turn is not None and self.runtime.mode == "real" and (verdict.decision == "confirm" or live or flash)
-                and (action.type in {"click", "double_click", "right_click", "drag", "move"} or located_preview)):
+        positioned = (action.type in POINTER_ACTIONS or action.type in {"move", "scroll"}) and action.x is not None
+        if turn is not None and self.runtime.mode in {"real", "browser"} and (positioned or located_preview):
+            if self._suspend_capture():
+                return await refuse("protected_screen", "The active screen is protected.")
             try:
-                if not turn.same_pointer_target(action, await self.runtime.capture()):
+                if not turn.same_pointer_target(action, await self.runtime.capture_target()):
                     change_reason = "pixels_changed"
             except Exception:
                 change_reason = "capture_failed"
             if self._interrupted(session):
                 return "replan"
+            if self._suspend_capture():
+                return await refuse("protected_screen", "The active screen is protected.")
 
         if target is not None and not change_reason:
             if not await controls.verify(snapshot, target):
@@ -3577,8 +3581,8 @@ class AgentEngine:
                                                       reconfirm=verdict.decision == "confirm"):
                         return outcome
                 detail = {
-                    "pixels_changed": "The area under the pointer changed during confirmation.",
-                    "capture_failed": "The target could not be captured again after confirmation.",
+                    "pixels_changed": "The area under the pointer changed before dispatch.",
+                    "capture_failed": "The target could not be captured again before dispatch.",
                     "control_mismatch": "Windows could not verify the same control at this point.",
                     "foreground_changed": "The foreground window changed before dispatch.",
                     "display_changed": "The display size changed before dispatch.",

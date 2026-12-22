@@ -70,6 +70,30 @@ def test_stream_readers_get_the_latest_frame_only():
     asyncio.run(exercise())
 
 
+def test_target_check_refreshes_even_a_recent_frame_and_rechecks_the_origin():
+    async def exercise():
+        rt = BrowserRuntime("https://example.org/", (400, 500))
+        calls = []
+
+        async def screenshot(**options):
+            calls.append(options)
+            if len(calls) == 2:
+                rt._page.url = "https://other.example.org"
+            return encode_jpeg(Image.new("RGB", rt.size, "white"))
+
+        rt._page = SimpleNamespace(is_closed=lambda: False, url="https://example.org/app", screenshot=screenshot)
+        rt.frames.put(encode_jpeg(Image.new("RGB", rt.size, "black")))
+        assert (await rt.capture()).getpixel((100, 100)) == (0, 0, 0)
+        assert (await rt.capture_target()).getpixel((100, 100)) == (255, 255, 255)
+        assert len(calls) == rt.stills == 1
+        with pytest.raises(RuntimeError, match="origin"):
+            await rt.capture_target()
+        assert rt.stills == 1
+        await close_runtime(rt)
+
+    asyncio.run(exercise())
+
+
 def test_actions_wait_for_fresh_pixels_and_never_control_the_host():
     async def exercise():
         rt = BrowserRuntime("https://example.org/", (400, 500))

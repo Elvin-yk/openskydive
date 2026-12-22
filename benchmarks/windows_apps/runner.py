@@ -103,6 +103,11 @@ class MeasuredRuntime:
             raise asyncio.CancelledError
         return await self.surface.capture()
 
+    async def capture_target(self):
+        if self.abort.is_set():
+            raise asyncio.CancelledError
+        return await self.surface.capture_target()
+
     async def watch(self):
         # A switch away and back during ASR or inference must not revive a trial.
         while not self.finished and not self.changed.is_set():

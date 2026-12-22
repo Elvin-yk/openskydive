@@ -135,6 +135,10 @@ class Runtime(ABC):
     async def capture(self) -> Image.Image:
         ...
 
+    async def capture_target(self) -> Image.Image:
+        """Read current pixels for a local pre-dispatch check, bypassing frame caches."""
+        return await self.capture()
+
     @abstractmethod
     async def execute(self, action: Action, *, cursor_speed: int = 1800, annotate_ttl_ms: int = 4000) -> ActionResult:
         ...
