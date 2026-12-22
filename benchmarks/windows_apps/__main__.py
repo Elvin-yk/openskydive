@@ -42,6 +42,8 @@ def options(argv=None):
     mode.add_argument("--check-fixtures", action="store_true", help="Open fresh fixtures and check initial state only")
     mode.add_argument("--check-speech", action="store_true", help="Replay speech to loopback ASR without any application")
     mode.add_argument("--live", action="store_true", help="Authorize capture and application input in an isolated session")
+    mode.add_argument("--isolated", action="store_true",
+                      help="Run on fixture-owned Win32 controls and headless pages without live desktop input")
     tasks = parser.add_mutually_exclusive_group()
     tasks.add_argument("--case", action="append", choices=[case.id for case in EXTENDED], help="Repeat to select cases")
     tasks.add_argument("--all", action="store_true", help="Select the original ten fixtures")
@@ -60,19 +62,21 @@ def options(argv=None):
         parser.error("Select each case once")
     suite = EXTENDED if args.extended or args.case else CASES
     cases = [case for case in suite if not args.case or case.id in args.case]
-    if args.local_controls and (not args.live or any(case.app == "browser" for case in cases)):
-        parser.error("--local-controls requires --live and explicit native --case selections")
+    if args.isolated and sys.platform != "win32":
+        parser.error("--isolated requires Windows")
+    if args.local_controls and (not (args.live or args.isolated) or any(case.app == "browser" for case in cases)):
+        parser.error("--local-controls requires --live or --isolated and explicit native --case selections")
     if args.check_speech:
         if not (args.all or args.extended or args.case) or not (args.speech_dir and args.asr):
             parser.error("Select tasks and supply --speech-dir and --asr for --check-speech")
         if args.gateway or args.direct or args.model:
             parser.error("--check-speech cannot send a model request")
-    if args.live or args.check_fixtures:
+    if args.live or args.isolated or args.check_fixtures:
         if not args.all and not args.case and not args.extended:
             parser.error("Choose --case, --all or --extended before opening applications")
         if sys.platform != "win32" and any(c.app != "browser" for c in cases):
             parser.error("Native trials require Windows")
-    if args.live:
+    if args.live or args.isolated:
         if not (args.gateway or args.direct):
             parser.error("Select --gateway or --direct explicitly")
         if bool(args.direct) != bool(args.model and args.model.strip()):
@@ -82,7 +86,7 @@ def options(argv=None):
         if bool(args.speech_dir) != bool(args.asr):
             parser.error("Use --speech-dir with --asr")
     elif not args.check_speech and any((args.gateway, args.direct, args.model, args.speech_dir, args.asr)):
-        parser.error("Inference options require --live")
+        parser.error("Inference options require --live or --isolated")
     recordings = {}
     if args.speech_dir:
         for case in cases:
@@ -107,15 +111,17 @@ def connection(args, speech: bool) -> Settings:
     )
 
 
-async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None) -> tuple[dict, bool]:
-    if not args.live and not args.check_fixtures and not args.check_speech:
+async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None, desktop=None) -> tuple[dict, bool]:
+    if args.isolated != bool(desktop) or (args.isolated and (args.live or args.check_fixtures or args.check_speech)):
+        raise ValueError("Expected a dedicated desktop for isolated trials only")
+    if not args.live and not args.isolated and not args.check_fixtures and not args.check_speech:
         return {"mode": "list", "cases": [
             {"id": c.id, "app": c.app, "instruction": c.prompt} for c in cases
         ]}, True
 
     rows = []
     report = {
-        "mode": "live" if args.live else "check-fixtures",
+        "mode": "isolated" if args.isolated else "live" if args.live else "check-fixtures",
         **revision(), "os": [platform.system(), platform.version()], "python": platform.python_version(),
         "cases_sha256": hashlib.sha256(json.dumps([asdict(c) for c in cases], sort_keys=True).encode()).hexdigest(),
         "planned": len(cases) + len(recordings), "trials": rows,
@@ -128,7 +134,7 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
             rows.append(await inspect_audio(case, recordings[case.id], args.asr))
         report["summary"] = summarize_speech(rows)
         return report, all(row["agreement"] == "exact" for row in rows)
-    if args.live:
+    if args.live or args.isolated:
         settings = connection(args, False)
         report.update(route="step" if args.gateway else "direct", policy=settings.policy,
                       vision_only=settings.vision_only, max_steps=settings.max_steps,
@@ -156,7 +162,9 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
                 if report.get("aborted"):
                     break
                 continue
-            row = await run_case(case, connection(args, pcm is not None), pcm, local_controls=args.local_controls)
+            private = {"private_desktop": desktop} if args.isolated else {}
+            row = await run_case(case, connection(args, pcm is not None), pcm,
+                                 local_controls=args.local_controls, **private)
             rows.append(row)
             if (row["failure"] in {"interrupted", "focus", "takeover", "missed_stop"}
                     or row.get("setup_error") in {"foreground_unavailable", "input_activity"}
@@ -171,10 +179,9 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
     return report, len(rows) == report["planned"] and all(r["passed"] for r in rows)
 
 
-def main(argv=None) -> int:
-    args, cases, recordings = options(argv)
+async def write_report(args, cases, recordings, *, desktop=None) -> bool:
     if not args.out:
-        report, passed = asyncio.run(evaluate(args, cases, recordings))
+        report, passed = await evaluate(args, cases, recordings, desktop=desktop)
         output = sys.stdout
         formatted = json.dumps(report, ensure_ascii=False, indent=2)
         if hasattr(output, "buffer") and not output.isatty():
@@ -195,8 +202,20 @@ def main(argv=None) -> int:
                 output.truncate()
                 output.flush()
 
-            report, passed = asyncio.run(evaluate(args, cases, recordings, checkpoint=save))
+            report, passed = await evaluate(args, cases, recordings, checkpoint=save, desktop=desktop)
             save(report)
+    return passed
+
+
+def main(argv=None) -> int:
+    args, cases, recordings = options(argv)
+    if args.isolated:
+        from benchmarks.windows_private import run_isolated
+        from .isolated import run_batch
+
+        passed = run_isolated(run_batch, args, cases, recordings, timeout=30 + 80 * (len(cases) + len(recordings)))
+    else:
+        passed = asyncio.run(write_report(args, cases, recordings))
     return 0 if passed else 1
 
 

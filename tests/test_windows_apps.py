@@ -1,22 +1,23 @@
-"""E0 trials. No native window, microphone, recording, or external model."""
+"""E0 trials. No live applications, microphone, recording, or external model."""
 
 import asyncio
 import hashlib
 import json
 import os
+import sys
 import wave
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from benchmarks.windows_apps import CASES, FORM, State
+from benchmarks.windows_apps import CASES, FILES, FORM, State
 from benchmarks.windows_apps.browser import browser_fixture
 from benchmarks.windows_apps.extended import EXTENDED, PANELS, PanelCase, PanelState
 from benchmarks.windows_apps import __main__ as cli
@@ -557,6 +558,13 @@ def test_listing_defaults_to_no_io_and_no_reference_answers(monkeypatch, capsys)
     "--live --case browser-name --gateway localhost:1 --speech-dir wav --asr https://remote/",
     "--check-fixtures --all --gateway localhost:1",
     "--case browser-name --case browser-name",
+    "--isolated --live --all --gateway localhost:1",
+    "--isolated --check-fixtures --all --gateway localhost:1",
+    "--isolated --all --local-controls --gateway localhost:1",
+    "--isolated --extended --gateway https://external/",
+    "--isolated --all --direct http://localhost:1",
+    "--isolated --gateway localhost:1",
+    "--isolated --all",
 ])
 def test_cli_rejects_ambiguous_or_remote_runs(argv):
     with pytest.raises(SystemExit):
@@ -705,7 +713,7 @@ def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data
     monkeypatch.setattr(speech_audit, "recognize", recognize)
     for name in ("run_case", "fixture", "connection"):
         monkeypatch.setattr(cli, name, lambda *_: pytest.fail("Unexpected application or model"))
-    args = SimpleNamespace(live=False, check_speech=True, check_fixtures=False, asr="localhost:3")
+    args = SimpleNamespace(live=False, isolated=False, check_speech=True, check_fixtures=False, asr="localhost:3")
     report, success = asyncio.run(cli.evaluate(args, cases, inputs))
     assert not success and report["mode"] == "check-speech" and report["planned"] == len(cases)
     serialized = json.dumps(report, ensure_ascii=False)
@@ -843,3 +851,157 @@ def test_each_extended_form_reads_both_fields_and_every_checkbox(panel):
             assert await browser.read() == PanelState(checked=panel.initial_checks)
 
     asyncio.run(scenario())
+
+
+def test_isolated_batch_requires_dedicated_child_and_never_opens_native_apps(monkeypatch):
+    from benchmarks import windows_private
+    from benchmarks.windows_apps import isolated
+
+    with pytest.raises(RuntimeError, match="isolated"):
+        windows_private.attach(1)
+    params = "--isolated --case notepad-type-en --gateway localhost:1".split()
+    with monkeypatch.context() as context:
+        context.setattr(cli.sys, "platform", "linux")
+        with pytest.raises(SystemExit):
+            cli.options(params)
+        context.setattr(cli.sys, "platform", "win32")
+        args, cases, recordings = cli.options(params)
+    with pytest.raises(ValueError, match="dedicated"):
+        asyncio.run(cli.evaluate(args, cases, recordings))
+
+    @asynccontextmanager
+    async def fail(*args, **kwargs):
+        raise RuntimeError("Simulated private desktop failure")
+        yield
+
+    monkeypatch.setattr(isolated, "controls_fixture", fail)
+    monkeypatch.setattr(runner, "fixture", lambda *args: pytest.fail("Unexpected live application"))
+    report, passed = asyncio.run(cli.evaluate(args, cases, recordings, desktop=1))
+    assert report["mode"] == "isolated" and not passed
+    row, = report["trials"]
+    assert row["setup_error"] == "fixture_unavailable" and row["runtime"] == "private"
+    assert row["app"] == "private_richedit" and not row["dispatches"]
+
+
+private_win32 = pytest.mark.skipif(
+    sys.platform != "win32" or os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1",
+    reason="Opt-in private Windows desktop",
+)
+
+
+@private_win32
+@pytest.mark.parametrize(("case", "actions", "app", "passed"), [
+    ("notepad-type-en", [{"type": "type", "text": "Hello world"}, DONE], "private_richedit", True),
+    ("notepad-type-en", [DONE], "private_richedit", False),
+    ("browser-name", [{"type": "key", "keys": "tab"}, {"type": "type", "text": "Sky Team"}, DONE], "browser", True),
+])
+def test_isolated_cli_checkpoints_and_propagates_independent_verdict(tmp_path, case, actions, app, passed):
+    async def scenario():
+        result = tmp_path / "isolated.json"
+        async with service(actions) as (settings, calls):
+            status = await asyncio.to_thread(cli.main, [
+                "--isolated", "--case", case, "--direct", settings.base_url,
+                "--model", settings.model, "--out", str(result),
+            ])
+            assert status == (0 if passed else 1) and calls
+        report = json.loads(result.read_text(encoding="utf-8"))
+        assert report["mode"] == "isolated" and "in_progress" not in report
+        row, = report["trials"]
+        assert row["app"] == app and row["passed"] is passed, row
+        assert row["runtime"] == ("browser" if app == "browser" else "private")
+        if not passed:
+            assert row["verification"] != "matched" and not row["dispatches"]
+
+    asyncio.run(scenario())
+
+
+async def _exercise_private_cases(desktop, cases, assisted):
+    """Generate scripted proposals from public instructions and test layout only."""
+    from benchmarks.windows_apps import isolated
+    from benchmarks.windows_apps.win32 import BODY, SIZE
+    from openskydive.backends.real import _enable_dpi_awareness
+
+    _enable_dpi_awareness()
+    original = isolated.controls_fixture
+    for case in cases:
+        actions = []
+
+        @asynccontextmanager
+        async def prepare(*args, **kwargs):
+            async with original(*args, **kwargs) as surface:
+                if case.app == "notepad":
+                    goal = TaskScope().restrict(case.prompt)
+                    if goal.document_key:
+                        actions.append({"type": "key", "keys": goal.document_key})
+                    actions.append({"type": "type", "text": goal.literal})
+                else:
+                    name = case.prompt.removeprefix("Select ").removesuffix(" without opening it.").removeprefix("只选中")
+                    index = getattr(case, "files", FILES).index(name)
+                    height = surface.window.send(0x01A1)  # LB_GETITEMHEIGHT
+                    assert height > 0
+                    y = BODY[1] + (index + .5) * height
+                    actions.append({"type": "click", "x": 100, "y": round(y * 1000 / SIZE[1]), "label": name})
+                actions.append(DONE)
+                yield surface
+
+        route = "step" if assisted else "direct"
+        async with service(actions, route) as (settings, calls):
+            settings = replace(settings, vision_only=not assisted, step_delay_ms=0, cursor_speed=0, ui_settle=False)
+            with patch.object(isolated, "controls_fixture", prepare):
+                row = await run_case(case, settings, local_controls=assisted, private_desktop=desktop)
+            assert calls and row["passed"] and row["verification"] == "matched", row
+            assert row["app"] == ("private_richedit" if case.app == "notepad" else "private_list")
+            if assisted:
+                key = "entry_verification" if case.app == "notepad" else "control_verification"
+                assert row[key] == "matched", row
+
+
+@private_win32
+@pytest.mark.parametrize("assisted", [False, True], ids=["vision", "local-controls"])
+@pytest.mark.parametrize("offset", range(0, 33, 6))
+def test_private_native_instructions_through_controller_and_verifier(assisted, offset):
+    from benchmarks.windows_private import run_isolated
+
+    cases = [case for case in EXTENDED if case.app != "browser"]
+    assert len(cases) == 33
+    assert run_isolated(_exercise_private_cases, cases[offset:offset + 6], assisted, timeout=65)
+
+
+async def _exercise_private_denials(desktop):
+    from benchmarks.windows_apps.isolated import controls_fixture
+    from benchmarks.windows_apps.win32 import BODY, SIZE
+    from openskydive.backends.real import _enable_dpi_awareness
+
+    _enable_dpi_awareness()
+    async with controls_fixture(desktop, "explorer", State()) as surface:
+        hit = Action("click", x=BODY[0] + 12, y=BODY[1] + 6)
+        for action in (Action("click", x=0, y=0), Action("click", x=SIZE[0] - 60, y=SIZE[1] - 40),
+                       Action("type", text="irrelevant"), Action("key", keys="enter")):
+            result = await surface.execute(action)
+            assert result.cancelled and not result.ok
+        assert (await surface.execute(hit, target_guard=lambda: False)).cancelled
+        assert await surface.read() == State()
+        assert (await surface.execute(hit)).ok
+        assert (await surface.execute(hit)).cancelled
+        assert await surface.read() == State(selected=(FILES[0],))
+        with patch.object(type(surface.window), "focused", return_value=False):
+            assert await surface.read() is None
+        assert not surface.current() and surface.lost_focus
+
+    async with controls_fixture(desktop, "notepad", State(text="old")) as surface:
+        write = Action("type", text="new")
+        selection = surface.notepad_selection(surface.window.identity)
+        assert selection
+        assert (await surface.execute(write, document_range=replace(selection, end=1))).cancelled
+        assert (await surface.execute(write, target_guard=lambda: False)).cancelled
+        assert await surface.read() == State(text="old")
+        with patch.object(type(surface.window), "focused", side_effect=[True, False]):
+            assert (await surface.execute(write, target_guard=lambda: True)).cancelled
+        assert surface.window.text() == "old"
+
+
+@private_win32
+def test_private_controls_reject_imprecise_repeated_and_stale_input():
+    from benchmarks.windows_private import run_isolated
+
+    assert run_isolated(_exercise_private_denials)

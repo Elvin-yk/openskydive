@@ -13,7 +13,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageChops
 
-from openskydive.backends.real import RealRuntime, _GUITHREADINFO, _enable_dpi_awareness
+from openskydive.backends.real import RealRuntime, _enable_dpi_awareness
 from openskydive.backends.windows_text import notepad_range
 from benchmarks.windows_private import FixtureReader, attach, run_isolated
 
@@ -108,6 +108,8 @@ class Window:
                         for h in (self.heading, self.body)))
 
     def focused(self) -> bool:
+        from openskydive.backends.real import _GUITHREADINFO
+
         info = _GUITHREADINFO()
         info.cbSize = ctypes.sizeof(info)
         return bool(self.thread and self.owns_controls()
@@ -208,7 +210,7 @@ def _serve(desktop, ready, stop, text: str, items: tuple[str, ...]):
             if not ui.SendMessageW(body, 0x000C, 0, ctypes.addressof(value)):  # WM_SETTEXT
                 raise RuntimeError("Could not seed private editor")
             ui.SendMessageW(body, 0x00B1, 0, 0)  # EM_SETSEL
-        ui.ShowWindow(parent, 1)
+        ui.ShowWindow(parent, 4)  # SW_SHOWNOACTIVATE. Focus only the private child below.
         ui.SetFocus(body)
         if ui.GetFocus() != body:
             raise RuntimeError("Could not focus the private control")

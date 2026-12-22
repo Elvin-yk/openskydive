@@ -287,19 +287,36 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
 
 
 async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, timeout: float = 60,
-                   local_controls: bool = False) -> dict:
+                   local_controls: bool = False, private_desktop: int | None = None) -> dict:
     if local_controls and case.app not in {"notepad", "explorer"}:
         raise ValueError("Control assistance is only available on native fixtures")
     check_connection(settings, pcm is not None, local_controls=local_controls)
     trial = Trial(case, "keyboard" if pcm is None else "asr")
     status, final, speech, display = "setup_failed", None, {}, {}
+    if private_desktop is not None and not private_desktop:
+        raise ValueError("Missing private desktop")
+    private = private_desktop is not None and case.app != "browser"
+    if private:
+        from .isolated import controls_fixture
+
+        names = {"notepad": "private_richedit", "explorer": "private_list"}
+        if case.app not in names:
+            raise ValueError("Expected a private editor or file list")
+        options = {"files": case.files} if isinstance(case, ExplorerCase) else {}
+        context = controls_fixture(private_desktop, case.app, case.initial, assisted=local_controls, **options)
+        display.update(app=names[case.app], runtime="private")
+    elif private_desktop is not None:
+        context = browser_fixture(case.panel if isinstance(case, PanelCase) else None)
+    else:
+        context = fixture(case)
     try:
-        async with fixture(case) as surface:
-            display = {"runtime": surface.mode, "size": list(surface.size)}
+        async with context as surface:
+            display.setdefault("runtime", surface.mode)
+            display["size"] = list(surface.size)
             if surface.mode == "browser":
                 display["browser"] = surface.browser_name
                 display["browser_version"] = surface._browser.version
-            elif surface.mode == "real":
+            elif surface.mode == "real" and not private:
                 display["window_dpi"] = surface.window_dpi()
                 display["setup_activated"] = getattr(surface, "setup_activated", False)
             if problem := await initial_problem(surface, case):

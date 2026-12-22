@@ -5,6 +5,7 @@ import ctypes
 import multiprocessing
 import secrets
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as w
 
 from openskydive.backends.windows_uia import WindowsControls
@@ -13,6 +14,7 @@ from openskydive.backends.windows_uia import WindowsControls
 # Create windows, enumerate and read/write our own objects. Deliberately
 # omit the right to switch the visible desktop or install input hooks.
 _RIGHTS = 0x00C7
+_private_handle = None
 
 
 def _api():
@@ -27,6 +29,8 @@ def _api():
 
 
 def attach(desktop):
+    if not _private_handle or desktop != _private_handle:
+        raise RuntimeError("This thread does not belong to an isolated test process")
     if not _api().SetThreadDesktop(desktop):
         raise ctypes.WinError(ctypes.get_last_error())
 
@@ -37,14 +41,25 @@ class FixtureReader(WindowsControls):
         super()._work(com)
 
 
+async def _check(desktop, check, args):
+    # to_thread also performs controller focus checks. A default worker
+    # otherwise starts on the process desktop and cannot verify the fixture.
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(initializer=attach, initargs=(desktop,)))
+    return await check(desktop, *args)
+
+
 def _child(name, check, args):
     # Run COM in a child. Its helper windows can outlive CoUninitialize
     # and keep the desktop handle busy until the child exits.
+    global _private_handle
     desktop = _api().OpenDesktopW(name, 0, False, _RIGHTS)
     if not desktop:
         raise ctypes.WinError(ctypes.get_last_error())
+    _private_handle = desktop
     attach(desktop)
-    asyncio.run(check(desktop, *args))
+    if asyncio.run(_check(desktop, check, args)) is False:
+        raise SystemExit(20)  # Completed evaluation with a negative verdict.
 
 
 def run_isolated(check, *args, timeout=30):
@@ -68,8 +83,11 @@ def run_isolated(check, *args, timeout=30):
             if worker.is_alive():
                 worker.terminate()
                 worker.join(timeout=5)
+        if worker.exitcode == 20:
+            return False
         if worker.exitcode != 0:
             raise RuntimeError("Isolated Windows check failed")
+        return True
     finally:
         if not ui.CloseDesktop(desktop):
             raise ctypes.WinError(ctypes.get_last_error())

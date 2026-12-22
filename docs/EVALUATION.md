@@ -173,6 +173,35 @@ Keep this fixture outside the live Windows application sample under
 It does not cover real shell focus, file associations, application
 startup, floating windows or the hardware input stack.
 
+On Windows, `--isolated` runs the shared controller on these controls
+and the disposable headless forms. It requires an explicit loopback
+service and task selection. For example, with the local step gateway
+already running, use a new path for each result.
+
+```powershell
+python -m benchmarks.windows_apps --isolated --extended --gateway 127.0.0.1:17884 --out .openskydive/isolated.json
+python -m benchmarks.windows_apps --isolated --local-controls --case notepad-replace --case explorer-roadmap --gateway 127.0.0.1:17884 --out .openskydive/isolated-controls.json
+```
+
+Use the same speech options as the application trials below to replay
+existing PCM fixtures. Never start a live application if a private
+control fails. Count failures and handoffs, including a missing final
+read. Inspect `mode`, `runtime` and `app` before grouping reports. An E2
+model run on `private_richedit` or `private_list` exercises the A loop
+and native range or row checks, using direct control messages in place
+of keyboard and pointer injection. List operations allow one left click
+on an existing row. Editor operations support literal insertion,
+caret placement, Select All and movement to either document boundary.
+Unsupported input is denied. Interrupt the private process from the
+terminal. It never hooks the user's Escape key.
+
+Windows CI runs the [E0 controller regressions](../tests/test_windows_apps.py)
+with scripted loopback services, plus a false completion and a fixture
+failure. To repeat with the browser dependencies installed, set
+`OPENSKYDIVE_TEST_BROWSER=1` and run
+`python -m pytest tests/test_windows_apps.py`. These tests do not score
+policy accuracy or compare model latency.
+
 Use `python -m pytest tests/test_turn_outputs.py tests/test_windows_uia.py tests/test_snapshot_turns.py tests/test_real_runtime.py` for the offline cases. These include synthetic 4K images, direct and step transports, ambiguous names, policy review, stale targets and uncertain dispatch. Native pattern calls use test doubles. These checks do not measure model accuracy, mixed-DPI behavior or success in an external application. For authorized real trials, record the output mode, display size and scale, control status, original and refined points, and the independently observed result.
 
 Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py tests/test_continuous.py` for consent, isolation, coordinate conversion and continuous recovery. To test whether hints reduce wrong targets, compare the same non-sensitive foreground window, tasks, model, frame size and local verification settings in Guide with sharing off and on. Record `control_hint_count`, missing observations, independently checked marker hits, input tokens and latency. Do not retain control names in the report. Disable sharing if the gain does not justify the extra disclosure or cost.
@@ -311,10 +340,10 @@ attempt. Native launchers may reuse windows, so the suite leaves native tabs
 and seed files under `.openskydive/windows-apps/` for inspection. Close them
 and discard the workspace when finished.
 
-**Optional native comparison.** Use `--local-controls` only with `--live`
-and explicit native cases. It enables local Windows control binding and
+**Optional native comparison.** Use `--local-controls` with `--live` or
+`--isolated` and explicit native cases. It enables local Windows control binding and
 bounded insertion checks. It keeps control hints and native UIA invocation
-off. The evaluation worker does its own fresh reads. Both workers use the OS
+off. The evaluation worker does its own fresh reads. In live trials both workers use the OS
 accessibility provider. A common provider error can affect both results.
 Compare this arm to the same tasks without the flag. Report browser trials
 separately. See [D089](DECISIONS.md#d089--2026-12-22--measure-local-windows-controls-as-a-separate-arm).
