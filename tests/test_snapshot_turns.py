@@ -2275,6 +2275,13 @@ def test_notepad_fragment_edit_is_local_bound_and_verified(transport, source, ca
     ("鄂记事本里面输入。", "dictation_incomplete"),
     ("2记事本里面输入蓝天。", "dictation_ambiguous"),
     ("记事本里面输入底稿并发送", "dictation_ambiguous"),
+    ("写入 75 然后发送", "dictation_ambiguous"),
+    ("呃，点击。", "speech_fragment"),
+    ("在这。", "speech_fragment"),
+    ("Please select.", "speech_fragment"),
+    ("复制这个文本再粘贴。", "edit_needs_phrase"),
+    ("复制记事本中的内容然后粘贴。", "edit_needs_phrase"),
+    ("Copy this text and paste it.", "edit_needs_phrase"),
 ])
 def test_spoken_entry_does_not_guess_or_plan_before_the_destination_is_clear(transport, transcript, code):
     async def scenario():
@@ -2290,6 +2297,48 @@ def test_spoken_entry_does_not_guess_or_plan_before_the_destination_is_clear(tra
             assert result["stop_reason"] == code
             assert [e["data"]["code"] for e in result["events"] if e["type"] == "error"] == [code]
             assert not plan.requests and not rt.capture.await_count and not rt.execute.await_count
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("transcript", ["键入 0075。", "Please type 0075。"])
+def test_bare_notepad_voice_requires_review_before_proposing_any_input(transport, transcript):
+    async def scenario():
+        plan = Script([{"type": "type", "text": "0075"}], [DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.keyboard_focus = lambda window: 71
+            controls.editor_focus = AsyncMock(return_value=EditorFocus(71))
+            rt.editor_window_role = lambda win, app: "editor"
+            rt.foreground_window_title = lambda: "Scratch - Notepad"
+            contents = ""
+            rt.notepad_selection = lambda win: NotepadRange(
+                (123, 12), 71, "Scratch - Notepad", len(contents), len(contents), len(contents),
+            )
+
+            async def insert(action, *, target_guard, **kwargs):
+                nonlocal contents
+                assert target_guard() and action.type == "type"
+                contents += action.text
+                return ActionResult(True)
+
+            rt.execute.side_effect = insert
+            engine.settings.local_fast_commands = True
+            reviews = []
+
+            async def collect(event):
+                if event["type"] == "confirm_request":
+                    data = event["data"]
+                    assert not plan.requests and not rt.execute.await_count
+                    reviews.append((data["category"], data["voice_text"]))
+                    assert engine.resolve_confirmation(True, data["request_id"], voice_text="0075")
+
+            engine.broadcaster = collect
+            result = await asyncio.wait_for(engine.run_task(transcript, source="voice"), 4)
+            assert reviews == [("voice_text", "0075。")]
+            assert result["status"] == "done"
+            assert len(plan.requests) == 2 and all("0075。" not in ctx.task for ctx in plan.requests)
+            assert contents == "0075" and rt.execute.await_count == 1
     asyncio.run(scenario())
 
 

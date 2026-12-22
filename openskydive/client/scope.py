@@ -96,6 +96,10 @@ _NOTEPAD_INSERT = (
     rf"\s*[,，]?\s*{_ENTRY_VERB_ZH}\s*[:：,，]?\s*"
 )
 NOTEPAD_ENTRY = re.compile(_NOTEPAD_INSERT)
+BARE_ENTRY = re.compile(
+    rf"(?:{_POLITE_ZH}{_ENTRY_VERB_ZH}\s*[:：,，]?\s*|(?:please\s+)?type(?:\s+exactly)?(?:\s+|\s*:\s*))"
+    r"(?P<value>.*)", re.I,
+)
 _NAMED_ENTRY = re.compile(rf"{_POLITE_ZH}在[^，。！？；\n]{{1,60}}?(?:里面|中|内|里)\s*[,，]?\s*{_ENTRY_VERB_ZH}")
 
 

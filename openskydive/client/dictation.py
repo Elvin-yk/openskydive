@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from ..actions import Action
 from ..local_commands import single_argument
-from .scope import NOTEPAD_ENTRY, document_edit
+from .scope import BARE_ENTRY, NOTEPAD_ENTRY, document_edit
 
 # Recognizers may omit a comma, join "currentNotepad", or attach the first
 # capitalized word to "type". Accept only those joins at known boundaries.
@@ -23,6 +23,17 @@ _DOCUMENT_LIKE = re.compile(
     rf"(?:[\w-]{{1,12}}\s*)?note[\w-]*\s+document(?:\s+with\b|{_TYPE})", re.I,
 )
 _CHINESE_EDIT = re.compile(r"^(?:请)?(?:在|把|将)记事本")
+_FRAGMENT = re.compile(
+    r"(?:(?:呃+|嗯+|啊+)[，, ]*)?(?:(?:请|麻烦|帮我)\s*)?"
+    r"(?:点|点击|点一下|双击|打开|选中|按下|在[^，。！？, ]{0,2}|(?:删|除|输|入|写)\s*\d+|"
+    r"(?:无法|未能)(?:确认|识别|核对)(?:输入|目标)?(?:位置|窗口|控件|内容)|"
+    r"(?:please\s+)?(?:click|open|select|press|type|in the))", re.I,
+)
+_COPY_UNSPECIFIED = re.compile(
+    r"(?:(?:呃+|嗯+)[，, ]*)?(?:(?:请|帮我|麻烦)\s*)?(?:把|将)?"
+    r"(?:复制)?(?:记事本(?:里面|中|里|内)?的?)?(?:这里的?|这些|这个|这段|这行|全部|所有)?"
+    r"(?:文字|文本|内容|字)?(?:复制(?:一下)?)?[，, ]*(?:然后|并且|再|并)粘贴(?:一下|一次|一遍)?"
+)
 _CHINESE_COMMAND = {
     "insert": "在记事本当前文档中输入",
     "append": "在记事本当前文档末尾追加",
@@ -49,6 +60,33 @@ _CHECK = re.compile(
     r"(?:please )?(?:check (?:the )?[\w][\w -]{0,59} (?:box|checkbox)|uncheck (?:the )?[\w][\w -]{0,59})",
     re.I,
 )
+
+
+def speech_handoff(text: str) -> str:
+    """Detect an incomplete request without turning a fragment into an instruction."""
+    value = text.strip().rstrip("。.!！?？…").strip()
+    if _FRAGMENT.fullmatch(value):
+        return "speech_fragment"
+    if ("复制" in value and _COPY_UNSPECIFIED.fullmatch(value)) or re.fullmatch(
+        r"(?:please )?copy(?: (?:this|the|all|that))?(?: text)?[ ,]*(?:and |then )?paste(?: it)?", value, re.I,
+    ):
+        return "edit_needs_phrase"
+    return ""
+
+
+def bare_notepad_dictation(text: str) -> Dictation | None:
+    """Only after verifying the current application. Require a review even for bare numbers."""
+    match = BARE_ENTRY.fullmatch(text.strip())
+    if not match:
+        return None
+    raw = match["value"].strip()
+    if not raw.strip("，,。.!！?？:：… "):
+        raise ValueError("A text value is missing.")
+    literal = single_argument(raw[:-1] if raw.startswith(('"', "'", "“")) and raw.endswith((".", "。")) else raw)
+    if (not valid_dictation(literal) or _FOLLOWUP.search(literal)
+            or re.search(r"不对|改成|算了|停止|取消|按回车|提交|发送|删掉|删除", literal)):
+        raise ValueError("Give one value without an additional operation.")
+    return Dictation("insert", literal, True, chinese=not text.lstrip().lower().startswith(("type", "please")))
 
 
 def _entry_prefix(value: str) -> re.Match[str] | None:

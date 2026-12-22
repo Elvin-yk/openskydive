@@ -355,7 +355,8 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
     onTimeline: item => timeline.push(item), onOverlay: () => {},
   });
-  for (const code of ["step_abstained", "unverified_result", "dictation_incomplete", "edit_disabled"]) {
+  for (const code of ["step_abstained", "unverified_result", "dictation_incomplete", "edit_disabled",
+                      "speech_fragment", "edit_needs_phrase"]) {
     client.handleMessage({ type: "event", event: { type: "error", data: { code } } });
     assert.equal(timeline.at(-1).code, code);
   }
@@ -363,6 +364,8 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   assert.match(timeline[1].text, /避免重复/);
   assert.match(timeline[2].text, /修改原话/);
   assert.match(timeline[3].text, /本地组合操作/);
+  assert.match(timeline[4].text, /补全/);
+  assert.match(timeline[5].text, /未读写剪贴板/);
 });
 
 test("Flash desktop is an explicit direct output, isolated from other destinations and speech", () => {

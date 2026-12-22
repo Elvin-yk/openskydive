@@ -153,6 +153,25 @@ def test_missing_served_model_fails_before_media():
 
 
 @pytest.mark.parametrize("provider", ["vllm", "sglang"])
+@pytest.mark.parametrize("history,expected", [
+    ([], "ask"), ([{"action": {"type": "key"}, "ok": False}], "ask"),
+    ([{"action": {"type": "click"}}], "ask"), ([{"action": {"type": "annotate"}, "ok": True}], "ask"),
+    ([{"action": {"type": "click", "label": "Options"}, "ok": True}], "done"),
+])
+def test_holo_step_does_not_claim_initial_or_failed_input_was_a_success(provider, history, expected):
+    async def scenario():
+        async with engine("Done", provider=provider) as (adapter, calls):
+            session = await adapter.open(SessionConfig("s", task="Open options"))
+            try:
+                events = await turn(session, frame(), history=history)
+                assert events[0].data["action"]["type"] == expected
+                assert len(calls) == 1
+            finally:
+                await session.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("provider", ["vllm", "sglang"])
 def test_same_image_warmup_is_discarded_and_salt_is_private_to_each_session(provider):
     async def scenario():
         progress = asyncio.Queue()

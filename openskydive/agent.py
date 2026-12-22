@@ -29,13 +29,15 @@ from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_p
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .backends.windows_text import SHORT_DOCUMENT_LIMIT, NotepadRange
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
-from .client.dictation import Dictation, incomplete_entry, parse_dictation, valid_dictation
+from .client.dictation import (
+    Dictation, bare_notepad_dictation, incomplete_entry, parse_dictation, speech_handoff, valid_dictation,
+)
 from .client.directions import Directions
 from .client.documents import capture_block_reason, client_settings_visible, extra_protected, untitled_document
 from .client.continuous import ContinuousTurns
 from .client.holo import HoloWorker
 from .client.notepad_edit import EditStep, NotepadEdit, parse_notepad_edit, plan_edit
-from .client.scope import STEP_ABSTENTION, TaskScope, conflicting_notepad_entry
+from .client.scope import BARE_ENTRY, STEP_ABSTENTION, TaskScope, conflicting_notepad_entry
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .confidence import LengthCalibrator, decide_route
 from .config import Settings
@@ -621,7 +623,8 @@ class AgentEngine:
                 new_entry = parse_dictation(text) is not None or conflicting_notepad_entry(text)
             except ValueError:
                 new_entry = True
-            if new_entry or TaskScope().restrict(text).document_op or parse_notepad_edit(text):
+            if (new_entry or TaskScope().restrict(text).document_op or parse_notepad_edit(text)
+                    or BARE_ENTRY.fullmatch(text) or speech_handoff(text)):
                 # Invalidate this question before a broadcaster can yield to
                 # another reply. Never cancel a later session after that await.
                 session = self.session
@@ -4201,12 +4204,19 @@ class AgentEngine:
 
         if incomplete_entry(session.task):
             return await handoff("dictation_incomplete", "No text after the Notepad command.")
+        if code := speech_handoff(session.task):
+            return await handoff(code, "Specify one complete command and the exact text or target.")
         if self.runtime.mode == "real" and conflicting_notepad_entry(session.task):
             window = self._foreground_id()
             if isinstance(window, tuple) and self.runtime.editor_window_role(window, "notepad") == "editor":
                 return await handoff("dictation_destination", "The spoken destination does not match the active Notepad.")
         try:
             draft = parse_dictation(session.task)
+            if (not draft and self.runtime.mode == "real" and not self.settings.vision_only
+                    and self.settings.grounding_anchor and BARE_ENTRY.fullmatch(session.task)):
+                window = self._foreground_id()
+                if isinstance(window, tuple) and self.runtime.editor_window_role(window, "notepad") == "editor":
+                    draft = bare_notepad_dictation(session.task)
         except ValueError as exc:
             return await handoff("dictation_ambiguous", str(exc))
         if draft is None:

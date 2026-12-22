@@ -177,6 +177,12 @@ question can still receive an answer. A HUD voice reply names the waiting
 session and its task revision separately from the connection revision.
 An edit supplied as that reply must be resubmitted as a new task.
 
+[D100](DECISIONS.md#d100--2026-12-22--stop-on-missing-intent-and-verify-the-destination-of-bare-dictation)
+extends review to bare dictation when an assisted Windows session identifies
+the foreground Notepad. Incomplete verbs and unspecified copy-and-paste
+requests hand off before observation. Holo Step abstains if it proposes
+completion without an acknowledged click, key or text input.
+
 - The daemon's `connection_revision` protects settings and audio destinations. A route change stops existing capture. Requests issued for an old endpoint cannot use a new one.
 - Emergency stop invalidates pending speech separately. The HUD cancels requests and clears its queue. The daemon uses an in-memory `voice_generation` to reject incomplete uploads and late transcripts. All connected interfaces receive the stop. Reopening the microphone does not replay old input.
 - Under [D073](DECISIONS.md#d073--2026-12-17--preserve-spoken-tasks-and-literal-payloads), the HUD checks partial and final transcripts for an urgent stop separately from commands about a Cancel or Pause button. The recognizer keeps repeated direction words and avoids replacing app names in arbitrary text or dictation. Phonetic app aliases apply only to a standalone spoken launch matched by L0. The local Stop control remains available even when transcription fails.

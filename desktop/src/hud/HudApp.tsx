@@ -874,10 +874,12 @@ export function HudApp() {
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
-            if (["dictation_incomplete", "dictation_destination", "dictation_ambiguous"].includes(item.code ?? "")) {
+            if (["dictation_incomplete", "dictation_destination", "dictation_ambiguous",
+                 "speech_fragment", "edit_needs_phrase"].includes(item.code ?? "")) {
               // The next final may contain just the missing value.
               const current = statusRef.current;
-              if (item.code === "dictation_incomplete" && micOnRef.current && current?.session_id &&
+              if ((item.code === "dictation_incomplete" || item.code === "speech_fragment") &&
+                  micOnRef.current && current?.session_id &&
                   settingsRef.current?.connection?.mode === "step") {
                 speech.current.requireReview(current.session_id);
               }

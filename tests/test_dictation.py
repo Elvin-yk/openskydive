@@ -4,9 +4,37 @@ import pytest
 
 from openskydive.actions import Action
 from openskydive.client.dictation import (
-    completes_entry, form_clause, incomplete_entry, parse_dictation, preserves_form_clause, valid_dictation,
+    bare_notepad_dictation, completes_entry, form_clause, incomplete_entry, parse_dictation,
+    preserves_form_clause, speech_handoff, valid_dictation,
 )
 from openskydive.client.scope import TaskScope, conflicting_notepad_entry
+
+
+@pytest.mark.parametrize("phrase,expected", [
+    ("请输入 0087。", "0087。"), ("嗯，写入“周六，下午。”", "周六，下午。"),
+    ('type: "Hello, World!"', "Hello, World!"), ('Please type exactly "森 林".', "森 林"),
+    ("输入法设置", None), ("the type field", None), ("press 4", None),
+])
+def test_bare_notepad_entry_preserves_punctuation_for_review(phrase, expected):
+    draft = bare_notepad_dictation(phrase)
+    if expected is None:
+        assert draft is None
+    else:
+        assert draft.review and draft.text == expected
+        scope = TaskScope().restrict(draft.command(expected))
+        assert scope.literal == expected and scope.document_op == "insert"
+
+
+@pytest.mark.parametrize("phrase", ["输入。", 'Type "blue" and press enter', "键入星期天，改成周三", "type confirm and send"])
+def test_bare_notepad_entry_cannot_mix_actions(phrase):
+    with pytest.raises(ValueError):
+        bare_notepad_dictation(phrase)
+
+
+@pytest.mark.parametrize("phrase", ["复制", "粘贴", "按下空格", "在记事本里输入春天", "copy the name into the box",
+                                    "把记事本里的春风再复制一遍", "Select all", "点一下菜单"])
+def test_fragments_do_not_hide_complete_shortcuts(phrase):
+    assert speech_handoff(phrase) == ""
 
 
 @pytest.mark.parametrize("raw,op,label,value,review", [

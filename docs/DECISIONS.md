@@ -1266,6 +1266,30 @@ instruction. No model, endpoint, permission or persisted state changes.
 Test split utterances, changed sessions, manual release and cancellation.
 Revert the missing-value guard and review hold together to return to D097.
 
+## D100 — 2026-12-22 — Stop on missing intent and verify the destination of bare dictation
+
+**Accepted for A.** A local follow-up contained incomplete voice commands,
+a first-step completion without any effect, and an unqualified number
+entry with an unintended-looking terminal mark. A model cannot establish
+success from an initial screenshot. Holo Step must abstain on a generic
+Done without an acknowledged input, even if an earlier attempt failed.
+A user who only needs information can still request a marker or use a
+provider that answers questions.
+
+In Windows assisted mode, review a bare dictated entry at the active
+Notepad caret through the same fixed-target path as a named entry. Never
+guess an application name or delete punctuation based on a transcript.
+Return short incomplete commands and unspecific copy-and-paste requests
+to the user before observation. Do not let a reference to unspecified
+text authorize a click or clipboard access. Preserve explicit shortcuts
+and complete commands. Do not reinterpret speech as a new written command
+during an older question.
+
+This can require more reviews and cannot prove speech accuracy. No
+protocol, destination, default module or stored preference changes.
+Test Direct, Step, stale questions, both Holo adapters and no-effect
+responses. Revert these guards together to restore D097–D099 behavior.
+
 ## Decision template
 
 ```text

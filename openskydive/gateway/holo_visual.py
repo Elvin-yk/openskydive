@@ -341,6 +341,14 @@ class HoloSession(VisualSession[HoloFrame]):
             if not re.fullmatch(choices, word):
                 raise _invalid()
             if word == "Done":
+                # This constrained adapter can only end a task. It cannot
+                # answer a question or independently verify an initial state.
+                if self.cfg.mode == "step" and not any(
+                    item.get("ok") is True and isinstance(item.get("action"), dict)
+                    and item["action"].get("type") in {"click", "type", "key"}
+                    for item in history
+                ):
+                    return decision(_ASK)
                 return decision({"type": "done"})
             if word == "Ask" or read_only:
                 return decision(_ASK)

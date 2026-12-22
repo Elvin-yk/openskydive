@@ -796,6 +796,10 @@ export class DaemonClient {
       let protection = "";
       if (code === "dictation_incomplete") {
         protection = "没听到要输入的正文。可修改原话，或重说整句后核对草稿。";
+      } else if (code === "speech_fragment") {
+        protection = "只听到了部分指令，未执行。请补全动作和目标。";
+      } else if (code === "edit_needs_phrase") {
+        protection = "请说出要重复的具体文字，例如“把记事本里的蓝天再复制一遍”。未读写剪贴板。";
       } else if (code === "dictation_reply") {
         protection = "旧任务已停止。请把这条输入指令单独再说一次。";
       } else if (code === "dictation_destination") {
