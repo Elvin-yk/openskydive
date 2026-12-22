@@ -67,6 +67,23 @@ async def desktop(transport, provider, **settings):
             rt.close()
 
 
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("tail", [DONE, {"type": "type", "text": "obsolete"}])
+def test_input_retires_every_remaining_proposal(transport, tail):
+    async def scenario():
+        provider = Script([CLICK, tail], [{"type": "done", "text": "fresh"}])
+        async with desktop(transport, provider) as (engine, rt):
+            result = await engine.run_task("Open Notes")
+            rt.execute.assert_awaited_once()
+            assert len(provider.requests) == 2
+            assert [ev["data"]["text"] for ev in result["events"] if ev["type"] == "done"] == ["fresh"]
+            assert [ev["data"]["reason"] for ev in result["events"] if ev["type"] == "reobserve"] == [
+                "input_already_sent",
+            ]
+
+    asyncio.run(scenario())
+
+
 def assisted(engine, runtime, *, native=False):
     engine.settings.grounding_anchor = True
     engine.settings.windows_uia_actions = native
