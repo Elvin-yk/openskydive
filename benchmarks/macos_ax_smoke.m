@@ -20,6 +20,22 @@ static void check(BOOL ok, const char *message) {
     }
 }
 
+// An NSControl may be ignored in the AX tree. Query the exposed element,
+// which can be the cell even when the button is the target/action sender.
+static id attribute(id element, NSString *name) {
+    return [element accessibilityAttributeValue:name];
+}
+
+static id checkboxElement(NSButton *button) {
+    id exposed = NSAccessibilityUnignoredDescendant(button);
+    for (id candidate in @[exposed ?: button, button, button.cell]) {
+        id role = attribute(candidate, NSAccessibilityRoleAttribute);
+        NSLog(@"Checking %@ role %@", NSStringFromClass([candidate class]), role);
+        if ([role isEqual:NSAccessibilityCheckBoxRole]) return candidate;
+    }
+    return nil;
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -34,17 +50,22 @@ int main(void) {
                                                 target:listener action:@selector(changed:)];
         choice.frame = NSMakeRect(20, 180, 180, 32);
         [window.contentView addSubview:choice];
-        check(!window.visible && [choice.accessibilityRole isEqual:NSAccessibilityCheckBoxRole], "role");
-        check(choice.accessibilityEnabled && ![choice.accessibilityValue boolValue], "baseline");
-        check([choice accessibilityPerformPress], "accessibility press");
+        check(!window.visible, "offscreen setup");
+        id box = checkboxElement(choice);
+        check(box != nil, "role");
+        id initial = attribute(box, NSAccessibilityValueAttribute);
+        check([attribute(box, NSAccessibilityEnabledAttribute) boolValue] && initial && ![initial boolValue], "baseline");
+        check([[box accessibilityActionNames] containsObject:NSAccessibilityPressAction], "press capability");
+        [box accessibilityPerformAction:NSAccessibilityPressAction];
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1];
         while (!listener.activations && deadline.timeIntervalSinceNow > 0) {
             [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
         }
         check(listener.activations == 1 && choice.state == NSControlStateValueOn, "notification");
-        check([choice.accessibilityValue boolValue], "readback");
+        check([attribute(box, NSAccessibilityValueAttribute) boolValue], "readback");
         choice.enabled = NO;
-        check(!choice.accessibilityEnabled, "disabled state");
+        id enabled = attribute(box, NSAccessibilityEnabledAttribute);
+        check(enabled && ![enabled boolValue], "disabled state");
 
         NSTextView *first = [[NSTextView alloc] initWithFrame:NSMakeRect(20, 110, 320, 40)];
         NSTextView *second = [[NSTextView alloc] initWithFrame:NSMakeRect(20, 40, 320, 40)];
@@ -53,7 +74,8 @@ int main(void) {
         check([window makeFirstResponder:first] && window.firstResponder == first, "initial responder");
         first.string = @"AB文字😀Z";
         first.selectedRange = NSMakeRange(4, 2);
-        check(NSEqualRanges(first.accessibilitySelectedTextRange, first.selectedRange), "UTF-16 range");
+        NSValue *selection = attribute(first, NSAccessibilitySelectedTextRangeAttribute);
+        check(selection && NSEqualRanges(selection.rangeValue, NSMakeRange(4, 2)), "UTF-16 range");
         check([window makeFirstResponder:second] && window.firstResponder == second, "new responder");
         check(!window.visible && listener.activations == 1 && !second.string.length, "isolation");
         [window close];

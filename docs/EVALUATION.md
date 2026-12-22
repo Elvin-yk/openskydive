@@ -111,7 +111,9 @@ Run `python -m pytest tests/test_control_hints.py tests/test_connection_plan.py 
 The macOS Python 3.12 job verifies passive screen, AX and event probes.
 Denial on a hosted machine is valid. An unavailable API is a failure.
 It runs the [AppKit fixture](../benchmarks/macos_ax_smoke.m) in a
-window that never becomes visible. A local AX press must produce exactly
+window that never becomes visible. Follow the
+[accessibility hierarchy](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Accessibility/cocoaAXManipulateHierarchy/cocoaAXManipulateHier.html)
+to the exposed checkbox or its cell. A local AX press must produce exactly
 one notification and the expected checkbox state. Also verify the disabled
 control, a UTF-16 selection and a change of first responder. This covers
 application-owned controls only. It provides no evidence of permission
