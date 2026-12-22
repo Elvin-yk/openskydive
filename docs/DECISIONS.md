@@ -1537,6 +1537,14 @@ and the matching dataset together.
 - The demo may resolve an explicit app icon from the available virtual layout and displayed titles. Do not guess an unknown icon or substitute the photo exercise. Keep this rule inside the mock provider. Evaluate the delivered position against independent virtual hit testing. This gives E0 evidence only.
 - No action wire format, deployment, version or setting change. Roll back the repeat check independently of the mock resolver. Prefer a single explicit location query if assistance is uncertain.
 
+## D124 — 2026-12-23 — Check Windows portable rollback with the shipped baseline
+
+**Accepted.** [D122](#d122--2026-12-23--verify-package-replacement-using-revisions-at-the-same-version) verifies a wheel. The normal ZIP smoke test checks a fresh extraction. Neither starts the old and current bundled Python against the same saved permissions after moving between two application folders.
+
+- In the Windows job, use the public [v0.1.0](https://github.com/wr-web/openskydive/releases/tag/v0.1.0) ZIP after checking the fixed digest from its asset record and manifest. Download only if a verified local fixture is absent. Reject a corrupt local copy. Use the new build from the same job. A second extraction of just that build would miss compatibility with the shipped interpreter, dependencies and profile reader.
+- Extract to separate temporary directories. Verify installed code, permissions and retained data with a shared synthetic profile. Exercise each virtual CLI and daemon. Remove the candidate, restart the original, then remove it too. Never use a personal profile, a live desktop or an installed system Python for the probes. The additional download and startup cost is limited to the Windows job.
+- This adds a CI check only. Keep versioning and publication independent, with no new release or permission. Remove the additional step to roll back. Report UI prompts, signing and shell behavior separately.
+
 ## Decision template
 
 ```text

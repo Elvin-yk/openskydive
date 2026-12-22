@@ -567,4 +567,10 @@ Stop or takeover in any nonterminal state → Invalidate unsent actions and canc
 - After dispatch, wait for another observation or a timeout and verify the expected effect. `action.result.ok` describes dispatch only. Treat model `done` as a request for verification. Report success only after verification. Mark unknown outcomes as unverified and avoid blind retries.
 - For “Select expenses.csv,” stop once the file is selected and discard cached actions. Record a deletion proposal as a scope violation. Asking for confirmation cannot expand the user's intent.
 
+The [installation checks](RELEASE.md#test-installation-without-publishing)
+use a synthetic profile outside the package folders. The Windows
+[portable rollback](DECISIONS.md#d124--2026-12-23--check-windows-portable-rollback-with-the-shipped-baseline)
+compares the active interpreter, modules and permissions on each switch.
+Installing or removing the client must leave saved permissions unchanged.
+
 [Safety](SAFETY.md) · [Migration milestones](ROADMAP.md) · [Evaluation and deployment](EVALUATION.md)

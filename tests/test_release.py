@@ -148,6 +148,73 @@ def test_wheel_rollback_requires_exact_payload_even_at_the_same_version(tmp_path
         check_install.check_payload(archive, package)
 
 
+def test_portable_check_uses_the_tested_zip_before_staging():
+    steps = workflow("ci")["jobs"]["desktop"]["steps"]
+    [check] = [s for s in steps if "--portable" in s.get("run", "")]
+    assert "scripts/check_install.py --portable dist/release/OpenSkydive-*-windows-x64.zip" in check["run"]
+    ids = [s.get("id") for s in steps]
+    assert ids.index("build") < steps.index(check) < ids.index("upload")
+    assert "if" not in check and not check.get("continue-on-error")
+
+
+def test_a_corrupt_portable_reference_is_never_extracted_or_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(release, "ROOT", tmp_path)
+    monkeypatch.setattr(release, "download", lambda *_: pytest.fail("unexpected reference download"))
+    local = tmp_path / "dist/v0.1.0" / check_install.REFERENCE
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"unexpected")
+    with pytest.raises(ValueError, match="digest"):
+        check_install.portable(tmp_path, tmp_path / "candidate.zip")
+    assert local.read_bytes() == b"unexpected"
+    assert not (tmp_path / "profile").exists()
+
+
+@pytest.mark.parametrize("defect", ["none", "profile", "recording", "old_files", "wrong_runtime"])
+def test_portable_rollback_checks_isolation_and_detects_changes(tmp_path, monkeypatch, defect):
+    old, new = tmp_path / "original.zip", tmp_path / "replacement.zip"
+    monkeypatch.setattr(check_install, "portable_baseline", lambda _: old)
+    monkeypatch.setattr(release, "versions", lambda *_: ("0.1.0", "0.1.0"))
+    script = "resources/app/electron/main.cjs"
+    for archive in (old, new):
+        with zipfile.ZipFile(archive, "w") as files:
+            files.writestr("resources/app/package.json", json.dumps({"version": "0.1.0"}))
+            for name in ("Start Demo.cmd", script, "resources/app/dist/hud.html",
+                         "resources/python/Lib/site-packages/openskydive/agent.py"):
+                files.writestr(name, archive.name)
+    folders = []
+
+    def fake_probe(work, env, python, prefix):
+        assert Path(env["OPENSKYDIVE_HOME"]) == tmp_path / "profile" and prefix == python.parent
+        folders.append(prefix.parents[1])
+        if defect == "wrong_runtime" and len(folders) == 2:
+            prefix = folders[0] / "resources/python"
+        return prefix / "Lib/site-packages/openskydive", "0.1.0"
+
+    def check_daemon(work, python, version):
+        assert (folders[-1] / script).read_text() == (new if len(folders) == 2 else old).name
+        if len(folders) == 2:
+            if defect == "profile":
+                (work / "profile/config.json").write_bytes(b"{}")
+            if defect == "recording":
+                (work / "profile/recordings").mkdir()
+            if defect == "old_files":
+                (folders[0] / script).write_bytes(b"changed")
+        if len(folders) == 3:
+            assert not folders[1].exists() and folders[0] == folders[2]
+
+    monkeypatch.setattr(check_install, "probe", fake_probe)
+    monkeypatch.setattr(release, "smoke_cli", lambda *args, **kwargs: None)
+    monkeypatch.setattr(release, "smoke_daemon", check_daemon)
+    if defect == "none":
+        check_install.portable(tmp_path, new)
+        assert len(folders) == 3
+    else:
+        with pytest.raises(ValueError, match="modified|mismatch|Unexpected portable"):
+            check_install.portable(tmp_path, new)
+    assert folders and all(not folder.exists() for folder in folders)
+    assert (tmp_path / "profile/saved-session.txt").read_text() == "preserve"
+
+
 def test_only_the_tag_job_can_publish():
     ci, release_workflow = workflow("ci"), workflow("release")
     for document in (ci, release_workflow):

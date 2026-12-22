@@ -1,4 +1,4 @@
-"""Test a committed wheel upgrade, rollback and uninstall in one disposable profile."""
+"""Check installation and rollback against the shipped baseline in a disposable profile."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ else:
 
 
 BASELINE = "522bb2af998b8b4f79ad8883d92f8b3f8d4d28e8"  # v0.1.0
+REFERENCE = "OpenSkydive-0.1.0-windows-x64.zip"
+REFERENCE_SHA256 = "124b0e63b19f2af43924ad3f28f817fe72901313244da1295dd185484555751c"
 SOURCES = ("openskydive", "LICENSE", "README.md", "pyproject.toml", "MANIFEST.in")
 FIXTURE = {
     "provider": "mock", "voice_input": "off", "record_trajectory": False, "policy": "guide",
@@ -71,19 +73,7 @@ def check_payload(wheel: Path, package: Path) -> None:
         raise ValueError(f"Installed package differs from the selected wheel: {changed[:8]}")
 
 
-def exercise(work: Path, baseline_repo: Path) -> None:
-    env = release.smoke_environment(work)
-    env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
-    for key in ("PIP_TARGET", "PIP_USER", "PIP_PREFIX", "VIRTUAL_ENV"):
-        env.pop(key, None)
-    previous = build_wheel(work / "previous", baseline_repo, BASELINE, env)
-    current = build_wheel(work / "current", release.ROOT, "HEAD", env)
-    venv = work / "client runtime"
-    release.run(sys.executable, "-m", "venv", venv, cwd=work, env=env, timeout=120)
-    scripts = venv / ("Scripts" if os.name == "nt" else "bin")
-    python = scripts / ("python.exe" if os.name == "nt" else "python")
-    command = scripts / ("openskydive.exe" if os.name == "nt" else "openskydive")
-    pip = (python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check")
+def create_profile(env: dict[str, str]):
     profile = Path(env["OPENSKYDIVE_HOME"])
     profile.mkdir()
     config = profile / "config.json"
@@ -97,23 +87,45 @@ def exercise(work: Path, baseline_repo: Path) -> None:
                 or (profile / "recordings").exists()):
             raise ValueError("Installation modified the saved preferences, local data or recording consent")
 
+    return check_profile
+
+
+def probe(work: Path, env: dict[str, str], python: Path, prefix: Path) -> tuple[Path, str]:
     safe = {k: v for k, v in FIXTURE.items() if k != "gateway_token"}
+    info = json.loads(subprocess.check_output(
+        [python, "-I", "-c", PROBE, json.dumps(list(safe))], cwd=work, env=env, timeout=60,
+    ))
+    package = Path(info["package"]).resolve()
+    if (not package.is_relative_to(prefix.resolve()) or Path(info["prefix"]).resolve() != prefix.resolve()
+            or Path(info["home"]).resolve() != Path(env["OPENSKYDIVE_HOME"]).resolve() or info["settings"] != safe):
+        raise ValueError("Installed code did not use the isolated installation and profile")
+    return package, info["version"]
+
+
+def exercise(work: Path, baseline_repo: Path) -> None:
+    env = release.smoke_environment(work)
+    env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
+    for key in ("PIP_TARGET", "PIP_USER", "PIP_PREFIX", "VIRTUAL_ENV"):
+        env.pop(key, None)
+    previous = build_wheel(work / "previous", baseline_repo, BASELINE, env)
+    current = build_wheel(work / "current", release.ROOT, "HEAD", env)
+    venv = work / "client runtime"
+    release.run(sys.executable, "-m", "venv", venv, cwd=work, env=env, timeout=120)
+    scripts = venv / ("Scripts" if os.name == "nt" else "bin")
+    python = scripts / ("python.exe" if os.name == "nt" else "python")
+    command = scripts / ("openskydive.exe" if os.name == "nt" else "openskydive")
+    pip = (python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check")
+    check_profile = create_profile(env)
     for stage, wheel in (("baseline", previous), ("replacement", current), ("rollback", previous)):
         print(f"Testing {stage} with {wheel.name}", flush=True)
         options = ("--find-links", wheel.parent) if stage == "baseline" else ("--no-deps", "--force-reinstall")
         release.run(*pip, "install", "--no-index", *options, wheel, env=env, cwd=work, timeout=120)
         release.run(*pip, "check", env=env, cwd=work, timeout=60)
-        info = json.loads(subprocess.check_output(
-            [python, "-I", "-c", PROBE, json.dumps(list(safe))], cwd=work, env=env, timeout=60,
-        ))
-        package = Path(info["package"])
-        if (not package.is_relative_to(venv.resolve()) or Path(info["prefix"]).resolve() != venv.resolve()
-                or Path(info["home"]).resolve() != profile.resolve() or info["settings"] != safe):
-            raise ValueError("Installed code did not use the isolated installation and profile")
+        package, version = probe(work, env, python, venv)
         check_payload(wheel, package)
         # The reference build's scripted demo only knows photo annotations.
         # Verify installation in Guide without requesting an application edit.
-        release.smoke_cli(work, [command], info["version"], task="Point out the Photos icon")
+        release.smoke_cli(work, [command], version, task="Point out the Photos icon")
         check_profile()
 
     release.run(*pip, "uninstall", "-y", "openskydive", env=env, cwd=work, timeout=60)
@@ -126,13 +138,69 @@ def exercise(work: Path, baseline_repo: Path) -> None:
     print("Verified installation, replacement, rollback, uninstall and profile preservation.")
 
 
+def portable_baseline(work: Path) -> Path:
+    cached = release.ROOT / "dist/v0.1.0" / REFERENCE
+    if cached.is_file():
+        if release.sha256(cached) != REFERENCE_SHA256:
+            raise ValueError("Unexpected local reference ZIP digest")
+        return cached
+    url = "https://github.com/wr-web/openskydive/releases/download/v0.1.0/" + REFERENCE
+    return release.download(url, REFERENCE_SHA256, work)
+
+
+def portable(work: Path, candidate: Path) -> None:
+    """Install side by side. Close the candidate before reopening the old copy."""
+    previous = portable_baseline(work)
+    version, desktop = release.versions(release.ROOT, "")
+    env = release.smoke_environment(work)
+    check_profile = create_profile(env)
+
+    def start(folder: Path, archive: Path, expected: str, ui_version: str) -> None:
+        root = folder / "resources"
+        python = root / "python/python.exe"
+        # A version string alone cannot distinguish the two builds.
+        with zipfile.ZipFile(archive) as files:
+            for name in ("Start Demo.cmd", "resources/app/package.json",
+                         "resources/app/electron/main.cjs", "resources/app/dist/hud.html",
+                         "resources/python/Lib/site-packages/openskydive/agent.py"):
+                if (folder / name).read_bytes() != files.read(name):
+                    raise ValueError(f"Portable file mismatch: {name}")
+        package, actual = probe(work, env, python, python.parent)
+        if (package != (root / "python/Lib/site-packages/openskydive").resolve() or actual != expected
+                or release.read_json(root / "app/package.json")["version"] != ui_version):
+            raise ValueError("Unexpected portable client or daemon")
+        release.smoke_cli(work, [python, "-m", "openskydive"], actual, task="Point out the Photos icon")
+        release.smoke_daemon(work, python, actual)
+        check_profile()
+
+    with tempfile.TemporaryDirectory(dir=work, prefix="reference ") as old:
+        with zipfile.ZipFile(previous) as files:
+            files.extractall(old)
+        start(Path(old), previous, "0.1.0", "0.1.0")
+        with tempfile.TemporaryDirectory(dir=work, prefix="client \u6d4b\u8bd5 ") as new:
+            with zipfile.ZipFile(candidate) as files:
+                files.extractall(new)
+            start(Path(new), candidate, version, desktop)
+        check_profile()
+        start(Path(old), previous, "0.1.0", "0.1.0")
+    check_profile()
+    print("Verified portable replacement, rollback, removal and profile preservation.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-repo", type=Path, default=release.ROOT,
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--baseline-repo", type=Path, default=release.ROOT,
                         help="Checkout containing the pinned baseline object when current history is shallow")
+    source.add_argument("--portable", type=Path, help="Test a trusted local Windows x64 ZIP instead of wheels")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="openskydive-install-") as folder:
-        exercise(Path(folder), args.baseline_repo.resolve())
+        if args.portable:
+            if sys.platform != "win32" or not args.portable.is_file():
+                parser.error("--portable requires Windows and a local ZIP")
+            portable(Path(folder), args.portable.resolve())
+        else:
+            exercise(Path(folder), args.baseline_repo.resolve())
 
 
 if __name__ == "__main__":

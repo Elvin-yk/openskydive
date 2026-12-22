@@ -38,6 +38,25 @@ CI runs it on Python 3.12 on all three systems under
 This does not test signing, shell integration, OS prompts or a future
 database migration. Keep an independent profile backup before any rollback.
 
+### Windows portable rollback
+
+Use `python scripts/check_install.py --portable PATH_TO_TRUSTED_ZIP` on
+Windows x64 to exercise a package from this checkout. This **runs code**
+from both packages. The [baseline](https://github.com/wr-web/openskydive/releases/tag/v0.1.0)
+is pinned by SHA-256. A matching local ZIP in `dist/v0.1.0` avoids a
+download. An unexpected local digest fails before extraction.
+
+The [Windows check](DECISIONS.md#d124--2026-12-23--check-windows-portable-rollback-with-the-shipped-baseline)
+installs the two bundles in temporary folders side by side, including a
+path with spaces and Unicode. It starts each embedded Python CLI and
+daemon against one disposable Guide profile. It removes the candidate
+before opening the original again, then removes the original and checks
+saved preferences and the marker file. The check reads packaged entry
+points and the reported module paths. It does not launch the Electron
+windows, capture the screen, connect to a model or test physical devices.
+For a manual rollback, exit the app and use the old, intact folder.
+Never overlay a new archive on top of the old installation.
+
 ## Rehearse before tagging
 
 1. Keep the version in [pyproject.toml](../pyproject.toml) and [the runtime](../openskydive/__init__.py) synchronized with [desktop/package.json](../desktop/package.json) and both root version entries in [desktop/package-lock.json](../desktop/package-lock.json). Use the following spellings.

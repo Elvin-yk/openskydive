@@ -163,6 +163,8 @@ jobs:
           python -m pip install build==1.6.1 twine==7.0.0
           python scripts/release.py --tag "$RELEASE_TAG"
           echo "manifest-sha256=$(sha256sum dist/release/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Check portable rollback in a disposable Windows profile
+        run: python scripts/check_install.py --portable dist/release/OpenSkydive-*-windows-x64.zip
       - name: Stage verified release files
         id: upload
         if: inputs.stage-release
