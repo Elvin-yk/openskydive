@@ -59,7 +59,12 @@ async def _run(runtime, steps, *, stream=True, batch=False, expected_status="don
         store = Store(":memory:")
         engine = AgentEngine(settings, runtime, store)
         try:
-            result = await asyncio.wait_for(engine.run_task("Interact with the canvas"), timeout=8)
+            # Cancelling the runner looks like a user stop. Keep the fixture
+            # watchdog independent of 4K image processing on shared runners.
+            task = asyncio.create_task(engine.run_task("Interact with the canvas"))
+            done, _ = await asyncio.wait({task}, timeout=45)
+            assert done, "Direct API fixture timed out before the controller finished"
+            result = task.result()
             assert result["status"] == expected_status, result["events"]
             runtime.events = result["events"]
             return requests
