@@ -2318,6 +2318,32 @@ def test_spoken_entry_does_not_guess_or_plan_before_the_destination_is_clear(tra
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("foreground", ["virtual", "unrelated"])
+@pytest.mark.parametrize("transcript", [
+    "将日记簿活动文档的全部内容替换为六月。",
+    "在备忘录当前文档的结尾添加蓝天。",
+    "Replace all text in the active Notebook Pro document with Sample.",
+    "Append sample to the current document.",
+])
+def test_unbound_spoken_document_edit_cannot_reach_general_planning(transport, foreground, transcript):
+    async def scenario():
+        plan = Script([{"type": "key", "keys": "ctrl+a"}])
+        async with desktop(transport, plan, policy="permissive") as (engine, rt):
+            if foreground == "unrelated":
+                assisted(engine, rt)
+                rt.foreground_window_title = lambda: "Home"
+                rt.editor_window_role = lambda window, editor: "unknown"
+            engine.settings.local_fast_commands = True
+            rt.capture = AsyncMock(side_effect=AssertionError("No screenshot"))
+            result = await engine.run_task(transcript, source="voice")
+            assert result["status"] == "stopped" and result["stop_reason"] == "dictation_ambiguous"
+            assert not plan.requests and not rt.capture.await_count and not rt.execute.await_count
+            assert not any(e["type"] == "confirm_request" for e in result["events"])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("transcript", ["键入 0075。", "Please type 0075。"])
 @pytest.mark.parametrize("fault", ["none", "brief_absence", "missing", "different", "caret", "mouse", "stop"])
 def test_bare_notepad_voice_requires_review_before_proposing_any_input(transport, transcript, fault):

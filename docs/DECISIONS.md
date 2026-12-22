@@ -1608,6 +1608,14 @@ and the matching dataset together.
 - If a final transcript for A still has a constrained selection or checkbox shape but no single safe binding, stop before a model request and let the user edit the transcript. Retire ambiguous replies. Require a fresh request for compound instructions. An extra handoff is preferable to silently dropping the last clause.
 - No setting, destination, permission or protocol changes. Verify negative cases on Direct and Step and the existing local and visual-only paths. To roll back the grammar extension, keep ambiguous forms on manual handoff or use explicit keyboard instructions.
 
+## D133 — 2026-12-23 — Stop on an unbound spoken document edit
+
+**Accepted.** In the paired [HUD preflight](EVALUATION.md#fifty-instruction-speech-preflight) the recognizer changed the editor name in a Mandarin whole-document replacement. D094 checked for a conflicting foreground Notepad but could still send the command to an unrestricted planner without that foreground evidence. An interrupted or malformed append also fell outside the literal grammar.
+
+- A final transcript resembling an append to the current document or replacement of its entire contents must bind to the existing grammar for a single document operation. Stop before observation when the editor name, literal or command boundary is lost. Keep the original destination mismatch diagnostic when it is available. Do not infer the editor from focus or repair application names by similarity.
+- Preserve ordinary requests such as finding a phrase, replacing a selection or discussing a document. Keep exact keyboard instructions, explicit quotation and existing approval checks. This intentionally sends unsupported editors to manual correction. There is no data, configuration or protocol migration.
+- Exercise Direct and Step with unavailable, matching and conflicting foregrounds, unsafe continuations and explicit literals. Revert the new recognition patterns independently while keeping voice auto-submit off if coverage regresses.
+
 ## Decision template
 
 ```text

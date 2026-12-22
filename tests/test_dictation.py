@@ -90,6 +90,9 @@ def test_dictation_has_one_fixed_destination_and_never_guesses_case(raw, op, lab
     "In the current Notepad document typesetting is fun", "Open Notepad and type this", "在记事本中输入明天开会",
     "在记事本当前文档末尾追加周三下午三点评审", "在记事本当前文档末尾追加“现场校验。”。",
     "把记事本当前文档的全部内容替换为“第3版。”", '在记事本中输入"Line 2."',
+    "帮我找一下当前文档的全部内容", "将选中文字替换为示例。",
+    "Show me how to replace all text in the current document.",
+    'Type "Replace all text in the active document with draft".',
 ])
 def test_unrelated_transcripts_are_not_rewritten(text):
     assert parse_dictation(text) is None
@@ -115,6 +118,13 @@ def test_unrelated_transcripts_are_not_rewritten(text):
     "在记事本中输入第二版。不对改成第三版。",
     "记事本里面输入草稿然后按下回车。", "呃，记事本里面输入红色，删除文档。",
     "在记事本里面输入消息并发送。", "记事本里面输入，请停止。", "记事本里面输入。", "在记事本中输入",
+    "将记时簿活动文档的全部内容替换为同意。", "把当前文档的所有文字替换成三月。",
+    "请在空 白板当前文档的末尾写入春天。", "在记事本当前文档末尾追加",
+    "在记事本当前文档末尾添加“甲”然后发送", "把记事本当前文档的所有文本替换成。",
+    "Replace all text in the active Paper document with March.",
+    "Append May to the end of the current document.",
+    "Append Notes to the active Green Book document.",
+    "Replace all text in the current document with",
 ])
 def test_mixed_or_sensitive_input_is_not_downgraded_to_general_planning(text):
     with pytest.raises(ValueError):

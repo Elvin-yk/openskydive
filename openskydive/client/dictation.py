@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from ..actions import Action
 from ..local_commands import single_argument
 from .control_state import unclear_spoken_control
-from .scope import BARE_ENTRY, NOTEPAD_ENTRY, document_edit
+from .scope import BARE_ENTRY, NAMED_DOCUMENT_EDIT, NOTEPAD_ENTRY, document_edit
 
 # Recognizers may omit a comma, join "currentNotepad", or attach the first
 # capitalized word to "type". Accept only those joins at known boundaries.
@@ -23,7 +23,9 @@ _REPLACE = re.compile(
     rf"{_PREFIX}replace\s+all\s+(?:the\s+)?text\s+in\s+{_DOCUMENT}\s+with\s+(?P<value>.+)", re.I,
 )
 _DOCUMENT_LIKE = re.compile(
-    rf"{_PREFIX}(?:append\s+[^\r\n]{{0,360}}?\bto\s+[^\r\n]{{0,45}}?note[\w-]*\s+document\b|"
+    rf"{_PREFIX}(?:(?:append\s+[^\r\n]{{0,360}}?\bto\s+(?:the\s+end\s+of\s+)?|"
+    r"replace\s+all\s+(?:the\s+)?text\s+in\s+)(?:the\s+)?(?:current|active)[\w -]{0,60}?\s+document\b|"
+    r"append\s+[^\r\n]{0,360}?\bto\s+[^\r\n]{0,45}?note[\w-]*\s+document\b|"
     rf"(?:in|replace\s+.{{0,36}}?\btext\s+in)\s+(?:the\s+)?(?:[\w-]{{1,12}}\s*)?note[\w-]*\s+document"
     rf"(?:\s+with\b|{_TYPE}|[,， ]+type[a-z]{{1,2}}\s+))", re.I,
 )
@@ -245,10 +247,11 @@ def parse_dictation(transcript: str) -> Dictation | None:
     entry = _entry_prefix(text)
     if entry and entry.start():
         raise ValueError("Unclear start of a Notepad instruction. Repeat one complete command.")
-    if entry or _CHINESE_EDIT.match(text):
+    change = NAMED_DOCUMENT_EDIT.match(text)
+    if entry or change or _CHINESE_EDIT.match(text):
         operation, value = document_edit(text)
         if not operation:
-            if entry:
+            if entry or change:
                 raise ValueError("Repeat the Notepad instruction with one complete value.")
             return None
         # The shared grammar removes command punctuation for replacement.

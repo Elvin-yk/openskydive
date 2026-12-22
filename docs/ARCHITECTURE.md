@@ -152,6 +152,11 @@ The latter still requires stable keyboard focus. Image-only operation
 does not enable UI Automation to establish a match.
 Whole clips, Guide, keyboard input and B do not use this parser.
 See [D094](DECISIONS.md#d094--2026-12-22--review-uncertain-dictation-before-a-planning).
+For append and whole-document replacement, a damaged editor name or an
+incomplete operation can trigger handoff even if the foreground provides
+no contradictory evidence. The broad recognition pattern can only stop a
+turn. Only an exact command can establish a document edit
+([D133](DECISIONS.md#d133--2026-12-23--stop-on-an-unbound-spoken-document-edit)).
 
 **Holo Step review.** After a successful click on a single named checkbox,
 the visual adapter can classify the current state. After a short literal
