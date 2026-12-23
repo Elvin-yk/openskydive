@@ -5,14 +5,19 @@ param(
     [string]$Output = ".openskydive\turn-voice",
     [switch]$WindowsApps,
     [switch]$Extended,
-    [switch]$Interruptions
+    [switch]$Interruptions,
+    [switch]$Mandarin
 )
 
 $ErrorActionPreference = "Stop"
 Push-Location (Join-Path $PSScriptRoot "..")
 try {
     if ($Extended -and -not $WindowsApps) { throw "-Extended requires -WindowsApps" }
-    if ($Interruptions) {
+    if ($Mandarin) {
+        if ($WindowsApps -or $Interruptions) { throw "Choose one speech inventory." }
+        if (-not $PSBoundParameters.ContainsKey("Output")) { $Output = ".openskydive\mandarin-voice" }
+        $text = & $Python -B -c "import json; from benchmarks.mandarin_speech import inventory; print(json.dumps(inventory(), ensure_ascii=True))"
+    } elseif ($Interruptions) {
         if ($WindowsApps) { throw "Choose one speech inventory." }
         if (-not $PSBoundParameters.ContainsKey("Output")) { $Output = ".openskydive\interruption-voice" }
         $text = & $Python -B -c "import json; from benchmarks.hud_onset import PHRASES; print(json.dumps(list(PHRASES.items()), ensure_ascii=True))"
@@ -37,6 +42,7 @@ try {
             if (Test-Path -LiteralPath $wav) { throw "File exists. Choose a fresh output directory." }
             $speaker = if ($case[1] -match "[\u4e00-\u9fff]") { "Huihui" } else { "Zira" }
             $synth.SelectVoice("Microsoft $speaker Desktop")
+            if ($Mandarin) { $synth.Rate = $case[2] }
             $synth.SetOutputToWaveFile($wav, $format)
             $synth.Speak($case[1])
             $synth.SetOutputToNull()

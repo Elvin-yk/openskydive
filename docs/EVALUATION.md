@@ -1179,6 +1179,36 @@ The median paired request time increased by 2887 ms. Order was fixed.
 These synthetic results do not warrant changing a default, granting
 input on an approximate name or skipping review.
 
+#### Offline Mandarin command and interruption check
+
+[This replay](../benchmarks/mandarin_speech.py) checks an explicit
+`zh` hint with local faster-whisper on CPU int8 (E1). It never opens
+an application, uses a microphone or sends audio to an endpoint.
+Use the Microsoft Huihui Desktop SAPI voice and a complete local
+model snapshot, including its tokenizer. Choose fresh output paths.
+
+```powershell
+.\benchmarks\synthesize_turns.ps1 -Mandarin -Python .venv\Scripts\python.exe
+foreach ($model in "base", "small") {
+    .venv\Scripts\python.exe -m benchmarks.mandarin_speech --model $model --speech-dir .openskydive\mandarin-voice --out ".openskydive\mandarin-$model.json"
+}
+```
+
+Generate 12 editor commands, 12 similar destinations and 12 other
+requests at three speaking rates. Replay eight short interjections as
+generated and again with 350 ms of leading and 900 ms of trailing
+silence. Add nine deterministic nonspeech clips, including long silence.
+Each of the 61 clips is submitted once. A recognition error fails the
+run. A successful empty result counts as a miss on speech.
+
+Compare reports only with the same engine, weights, device, source
+voice and per-case PCM hashes. The report excludes transcripts. Check
+the operation and destination, whether the parser requests text
+review, and the exact value including punctuation. Inspect wrong operations,
+false editor bindings, short-word agreement after stripping terminal
+punctuation and nonempty results on noise. These checks cannot
+establish user approval, task completion or live microphone accuracy.
+
 #### Paused file commands through the Windows HUD
 
 Use the same files with `--check-speech --asr-mode whisper --hud`.

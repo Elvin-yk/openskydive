@@ -92,22 +92,28 @@ def whisper_endpoint(address: str) -> str:
     return address
 
 
-async def recognize_wav(address: str, pcm: bytes, timings: dict) -> str:
-    """Submit the complete, unmodified input once. Start timing just before upload."""
-    from openskydive.providers.openai_compat import transcribe_openai_compat
-
-    whisper_endpoint(address)
+def wav_bytes(pcm: bytes) -> bytes:
+    """Package a complete mono 16 kHz PCM16 clip for file recognition."""
     if not pcm or len(pcm) % 2:
         raise ValueError("Expected complete PCM16 samples")
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
         wav.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
         wav.writeframes(pcm)
+    return buffer.getvalue()
+
+
+async def recognize_wav(address: str, pcm: bytes, timings: dict) -> str:
+    """Submit the complete, unmodified input once. Start timing just before upload."""
+    from openskydive.providers.openai_compat import transcribe_openai_compat
+
+    whisper_endpoint(address)
+    audio = wav_bytes(pcm)
     timings["pcm_sha256"] = hashlib.sha256(pcm).hexdigest()
     timings["endpoint"] = time.perf_counter()
     try:
         result = await transcribe_openai_compat(
-            audio_bytes=buffer.getvalue(), base_url=address, api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", ""),
+            audio_bytes=audio, base_url=address, api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", ""),
         )
     finally:
         timings["recognition_ms"] = round(1000 * (time.perf_counter() - timings["endpoint"]))
