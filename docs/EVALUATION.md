@@ -1213,6 +1213,27 @@ false editor bindings, short-word agreement after stripping terminal
 punctuation and nonempty results on noise. These checks cannot
 establish user approval, task completion or live microphone accuracy.
 
+**23 December 2026, E1.** Windows build 22631, Core i5-13400F,
+Python 3.12.10, faster-whisper 1.2.1 and CTranslate2 4.9.3. Ran
+`444162a` in base then small order and `354729c` in reverse order.
+All four runs used the same Huihui clips, with 61 matching hashes.
+The only recognition change was [prompt selection](DECISIONS.md#d171--2026-12-23--scope-local-mandarin-vocabulary-to-sustained-speech).
+Both commits already suppress constant signals. Other local work
+overlapped these runs. Do not infer speed changes from these timings.
+
+| Local ASR and revision | Correct operation and editor | Exact text as well | Short | Padded short | Unexpected editor on other requests | Nonempty nonspeech |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [base before](../benchmarks/2026-12-23-zh-reference-base.json) | 0/12 | 0/12 | 7/8 | 6/8 | 0/24 | 0/9 |
+| [base after](../benchmarks/2026-12-23-zh-duration-base.json) | 6/12 | 4/12 | 7/8 | 6/8 | 0/24 | 0/9 |
+| [small before](../benchmarks/2026-12-23-zh-reference-small.json) | 0/12 | 0/12 | 8/8 | 8/8 | 0/24 | 0/9 |
+| [small after](../benchmarks/2026-12-23-zh-duration-small.json) | 9/12 | 5/12 | 8/8 | 8/8 | 0/24 | 0/9 |
+
+Every correctly bound edit still required text review. Base missed
+the one-character stop in both conditions and the padded correction.
+The speech durations of these development samples informed the
+threshold. This is a regression set from one synthesizer. Collect
+independent evidence before generalizing to users or other voices.
+
 #### Paused file commands through the Windows HUD
 
 Use the same files with `--check-speech --asr-mode whisper --hud`.

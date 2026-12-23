@@ -6,6 +6,7 @@ import io
 import json
 import sys
 import wave
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -98,3 +99,36 @@ def test_local_snapshot_requires_tokenizer_and_prevents_downloads(tmp_path, monk
     download.assert_called_once_with("small", local_files_only=True)
     (tmp_path / "tokenizer.json").touch()
     assert speech.cached_model("small") == tmp_path
+
+
+@pytest.mark.parametrize("model,bound,exact,short,padded", [("base", 6, 4, 7, 6), ("small", 9, 5, 8, 8)])
+def test_recorded_mandarin_comparison_keeps_speech_and_nonspeech_paired(model, bound, exact, short, padded):
+    """Validate the published measurements. No ASR accuracy claim for the code under test."""
+    root = Path(speech.__file__).parent
+    pairs = []
+    for arm, commit in (("reference", "444162a"), ("duration", "354729c")):
+        report = json.loads((root / f"2026-12-23-zh-{arm}-{model}.json").read_bytes())
+        assert not report["dirty"] and report["revision"].startswith(commit)
+        assert not report["microphone"] and not report["desktop"] and report["level"] == "E1"
+        assert report["language"] == "zh" and report["model"] == model and report["compute"] == "int8"
+        rows = report["trials"]
+        assert len(rows) == len({row["case"] for row in rows}) == 61
+        summary = speech.summarize(rows)
+        assert summary == report["summary"]
+        assert summary["short"]["agreement"] == short and summary["padded"]["agreement"] == padded
+        assert summary["nonspeech"]["count"] == 9 and summary["nonspeech"]["nonempty"] == 0
+        assert all(summary[k]["unexpected_editor"] == 0 for k in ("negative", "other", "short", "padded", "nonspeech"))
+        edits = summary["edit"]
+        assert edits["count"] == 12 and not edits["wrong_operation"]
+        assert edits["review"] == edits["bound"] == (bound if arm == "duration" else 0)
+        assert edits["exact"] == (exact if arm == "duration" else 0)
+        for row in rows:
+            assert set(row) == {"case", "pcm_sha256", "samples", "recognition_ms"} | set(speech.score(row["case"], ""))
+        pairs.append(report)
+    a, b = pairs
+    for field in ("os", "python", "engine", "ctranslate2", "model_sha256", "sample_rate"):
+        assert a[field] == b[field]
+    for old, new in zip(a["trials"], b["trials"]):
+        assert all(old[k] == new[k] for k in ("case", "group", "pcm_sha256", "samples"))
+        if old["group"] != "edit":
+            assert all(old[k] == new[k] for k in old if k != "recognition_ms")
