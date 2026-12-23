@@ -718,3 +718,29 @@ def test_hud_review_cannot_overwrite_a_changed_or_retired_target(reason):
     from benchmarks.windows_private import run_isolated
 
     assert run_isolated(_retire_private_review, reason, timeout=58)
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_hud_early_speech_edit_pins_session_and_preserves_every_other_character(transport):
+    async def scenario():
+        async with hud(transport) as test:
+            request = "把📔草稿本当前文档的所有文字替换成周五见。"
+            result = await asyncio.wait_for(test.engine.run_task(request, source="voice"), 5)
+            assert result["stop_reason"] == "dictation_ambiguous"
+            retry = test.page.get_by_role("button", name="修改原话", exact=False)
+            await retry.wait_for(timeout=4000)
+            await test.page.evaluate("""() => {
+                const event = {type: "error", session_id: "old-task",
+                    data: {code: "dictation_destination", spoken_draft: true, edit_range: [0, 1]}};
+                rig.sockets.at(-1).dispatchEvent(new MessageEvent("message", {
+                    data: JSON.stringify({type: "event", event}),
+                }));
+            }""")
+            await retry.click(timeout=4000)
+            assert await test.draft.input_value() == request
+            assert await test.draft.evaluate("e => e.value.slice(e.selectionStart, e.selectionEnd)") == "📔草稿本"
+            await test.page.keyboard.insert_text("记事本")
+            assert await test.draft.input_value() == request.replace("📔草稿本", "记事本")
+            assert await test.page.evaluate("rig.sent") == []
+            assert not test.model.tasks and not test.desktop.notes_text
+
+    asyncio.run(scenario())

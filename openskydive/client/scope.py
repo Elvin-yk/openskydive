@@ -101,7 +101,9 @@ BARE_ENTRY = re.compile(
     rf"(?:{_POLITE_ZH}{_ENTRY_VERB_ZH}\s*[:：,，]?\s*|(?:please\s+)?type(?:\s+exactly)?(?:\s+|\s*:\s*))"
     r"(?P<value>.*)", re.I,
 )
-_NAMED_ENTRY = re.compile(rf"{_POLITE_ZH}在[^，。！？；\n]{{1,60}}?(?:里面|中|内|里)\s*[,，]?\s*{_ENTRY_VERB_ZH}")
+_NAMED_ENTRY = re.compile(
+    rf"{_POLITE_ZH}在(?P<editor>[^，。！？；\n]{{1,60}}?)(?:里面|中|内|里)\s*[,，]?\s*{_ENTRY_VERB_ZH}"
+)
 # Recognize the operation even if a recognizer omitted or damaged the
 # editor name. Only the stricter _DOCUMENT_EDIT grammar can bind it.
 _SPOKEN_PREFIX = r"(?:(?:呃+|嗯+)[，, ]*)?(?:(?:[请請]|麻[烦煩]|[帮幫]我)\s*)?"
@@ -110,7 +112,7 @@ NAMED_DOCUMENT_EDIT = re.compile(
     r"(?:的)?(?:[\u4e00-\u9fff]{0,2}(?:追加|添加|[写寫]入)|(?:全部|所有)(?:[内內]容|文字|文本)替[换換])"
 )
 UNBOUND_SPOKEN_ENTRY = re.compile(
-    rf"{_SPOKEN_PREFIX}(?:(?:在[^，。！？；\r\n]{{1,60}}?|[记記]事本)(?:[里裏裡]面?|中|[内內])\s*[,，]?\s*)?"
+    rf"{_SPOKEN_PREFIX}(?:(?:在(?P<editor>[^，。！？；\r\n]{{1,60}}?)|[记記]事本)(?:[里裏裡]面?|中|[内內])\s*[,，]?\s*)?"
     r"(?:輸入(?!法|框|欄|區|設備|模式|設置|源)|鍵入|寫入)"
 )
 
@@ -120,6 +122,18 @@ def conflicting_notepad_entry(text: str) -> bool:
     if match := NAMED_DOCUMENT_EDIT.match(text):
         return match["editor"] not in {"记事本", "記事本"}
     return bool(_NAMED_ENTRY.match(text) and not NOTEPAD_ENTRY.match(text))
+
+
+def spoken_editor_span(text: str) -> list[int] | None:
+    """Select a rejected destination for manual editing, without inferring a replacement."""
+    if not text.isprintable() or len(text) > 400 or NOTEPAD_ENTRY.match(text):
+        return None
+    match = NAMED_DOCUMENT_EDIT.match(text) or _NAMED_ENTRY.match(text) or UNBOUND_SPOKEN_ENTRY.match(text)
+    name = (match["editor"] or "").strip() if match else ""
+    if not name or name in {"记事本", "記事本"} or text.find(name) != text.rfind(name):
+        return None
+    start = text.index(name)
+    return [start, start + len(name)]
 
 
 _DOCUMENT_EDIT = (

@@ -419,6 +419,26 @@ test("only a pre-click target handoff can offer the current spoken command for e
   }
 });
 
+test("draft edits require a pre-input voice handoff and its session", () => {
+  const timeline = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item), onOverlay: () => {},
+  });
+  for (const code of ["dictation_incomplete", "dictation_ambiguous", "dictation_destination", "dictation_target",
+                      "edit_needs_phrase", "speech_fragment", "speech_target", "input_uncertain", "unverified_result"]) {
+    for (const session_id of ["current", null]) {
+      for (const marker of [true, "true", false, undefined]) {
+        const data = { code, spoken_draft: marker, edit_range: [2, 5] };
+        client.handleMessage({ type: "event", event: { type: "error", session_id, data } });
+        const editable = session_id && marker === true && !["input_uncertain", "unverified_result"].includes(code);
+        assert.equal(timeline.at(-1).retrySession, editable ? session_id : undefined);
+        const named = code === "dictation_ambiguous" || code === "dictation_destination";
+        assert.deepEqual(timeline.at(-1).retryRange, editable && named ? [2, 5] : undefined);
+      }
+    }
+  }
+});
+
 test("HUD distinguishes an abstention before input from an uncertain result after input", () => {
   const timeline = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {

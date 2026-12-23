@@ -928,15 +928,19 @@ export class DaemonClient {
         }
       }
       this.handlers.onOverlay({ kind: "clear" });
-      const editable = ["control_state_target", "control_state_missing", "step_abstained"].includes(code)
-        && data.cause === "spoken_target" && typeof event.session_id === "string" && event.session_id;
+      const beforeInput = ["control_state_target", "control_state_missing", "step_abstained"].includes(code)
+        && data.cause === "spoken_target";
+      const earlySpeech = ["dictation_incomplete", "dictation_destination", "dictation_ambiguous", "dictation_target",
+        "speech_fragment", "speech_target", "edit_needs_phrase"].includes(code) && data.spoken_draft === true;
+      const editable = (beforeInput || earlySpeech) && typeof event.session_id === "string" && event.session_id;
       const span = data.edit_range;
       this.handlers.onTimeline({
         id: `e-${now}-${Math.random()}`,
         kind: "error",
         code,
         ...(editable && { retrySession: editable }),
-        ...(editable && Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger)
+        ...(editable && (beforeInput || code === "dictation_destination" || code === "dictation_ambiguous")
+          && Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger)
           && span[0] >= 0 && span[0] < span[1] && { retryRange: [span[0], span[1]] as [number, number] }),
         text: protection || String(data.message || "Error"),
         detail: String(data.hint || ((code === "control_conflict" || code === "control_changed") && data.message) || ""),

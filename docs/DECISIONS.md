@@ -1905,6 +1905,34 @@ operation. Omit the option to restore screenshot-only browser handling.
 Measure the two paths separately using the same prompts and a separate
 terminal-state reader.
 
+## D161 — 2026-12-23 — Bind early speech corrections to their original request
+
+**Evidence.** In the private 50-instruction runs several Chinese requests
+named a different editor after transcription. The HUD could offer the
+current task in response to an old dictation error. Unlike the
+[D154 selection handoff](#d154--2026-12-23--offer-a-draft-on-pre-input-spoken-target-abstention),
+that fallback had no session or revision check.
+
+**Decision.** The controller may mark a pre-observation A voice error
+as editable only for the current original transcript. For a rejected
+named editor, it may include the bounds of that name in code points.
+The HUD rechecks session, revision and task at display and click. Restore
+only the original command, keep voice provenance and wait for a separate
+submission. Preserve the hold on a subsequent speech fragment. A user
+can correct a name manually. No target is inferred from the application,
+control labels or evaluation fixtures.
+
+**Trade-offs and alternatives.** This does not recover an exact value or
+fix recognition. Guessing the destination or resubmitting would give a
+stale or incorrect instruction authority over a document. An unmarked
+error may require starting a fresh command. No new permissions, protocol
+actions or media destinations.
+
+**Migration and rollback.** Pair the updated HUD with its daemon.
+An older daemon still displays its errors. Unmarked failures must not
+offer a draft. Disable editable hints to return to fresh manual entry
+without changing input guards.
+
 ## Decision template
 
 ```text

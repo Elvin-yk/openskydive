@@ -111,7 +111,9 @@ export function HudApp() {
   const reviewRef = useRef<HTMLTextAreaElement | null>(null);
   const voiceDraft = useRef(false);
   const draftQuestion = useRef<SpeechOrigin | null>(null);
-  const [retrySpeech, setRetrySpeech] = useState("");
+  const [retry, setRetry] = useState<{ notice: string; session: string; task: string } | null>(null);
+  const retrySpeech = retry && retry.notice === latestNotice?.id && retry.session === status?.session_id &&
+    status.revision === 0 && status.task === retry.task ? retry.task : "";
   const selectOnEdit = useRef<{ text: string; range: [number, number] } | null>(null);
   const selectionReview = useRef<string | null>(null);
   const speech = useRef(new SpeechCapture());
@@ -428,7 +430,7 @@ export function HudApp() {
             : res.status === 409 ? "连接已改变，请重新说一次"
             : res.status === 429 ? "转写服务繁忙，请稍后重试" : "请检查转写地址和服务状态";
           const errMsg = `语音识别失败（${res.status}），${reason}。`;
-          setRetrySpeech("");
+          setRetry(null);
           setLatestNotice({
             id: `stt-err-${Date.now()}`,
             kind: "error",
@@ -817,7 +819,7 @@ export function HudApp() {
           if (!ok) {
             pendingTypedTask.current = "";
             selectionReview.current = null;
-            setRetrySpeech("");
+            setRetry(null);
             invalidateCapture();
             settingsRef.current = null;
             setSettings(null);
@@ -880,7 +882,7 @@ export function HudApp() {
           if (statusRef.current) statusRef.current = { ...statusRef.current, ...patch };
           if (patch.state === "running" && patch.task) {
             selectionReview.current = null;
-            setRetrySpeech("");
+            setRetry(null);
             setLatestNotice(null);
             setDispatchError("");
           }
@@ -905,6 +907,8 @@ export function HudApp() {
         },
         onTimeline: (item) => {
           setHistory((prev) => [...prev.slice(-24), item]);
+          const origin = statusRef.current;
+          if (item.retrySession && (item.retrySession !== origin?.session_id || origin.revision !== 0)) return;
           if (
             item.kind === "done" ||
             item.kind === "safety" ||
@@ -923,7 +927,7 @@ export function HudApp() {
             if (item.code === "action_declined" && selectionReview.current &&
                 selectionReview.current === current?.session_id && current.revision === 0 && current.task) {
               selectionReview.current = null;
-              setRetrySpeech(current.task);
+              setRetry({ notice: item.id, session: current.session_id, task: current.task });
               setShowHistory(false);
               setExpanded(true);
               return;
@@ -938,7 +942,7 @@ export function HudApp() {
               if (micOnRef.current && settingsRef.current?.connection?.mode === "step") {
                 speech.current.requireReview(item.retrySession);
               }
-              setRetrySpeech(current.task);
+              setRetry({ notice: item.id, session: item.retrySession, task: current.task });
               setShowHistory(false);
               setExpanded(true);
               return;
@@ -952,7 +956,7 @@ export function HudApp() {
                   settingsRef.current?.connection?.mode === "step") {
                 speech.current.requireReview(current.session_id);
               }
-              setRetrySpeech(statusRef.current?.task ?? "");
+              setRetry(null);
               setShowHistory(false);
               setExpanded(true);
               return;
@@ -1417,14 +1421,14 @@ export function HudApp() {
                 <button type="button" className="retry-speech" onClick={() => {
                   const current = statusRef.current;
                   if (inputRef.current?.value || current?.active) return;
-                  if (latestNotice.retrySession && (latestNotice.retrySession !== current?.session_id ||
-                      current.revision !== 0 || current.task !== retrySpeech)) return;
+                  if (!retry || retry.notice !== latestNotice.id || retry.session !== current?.session_id ||
+                      current.revision !== 0 || current.task !== retrySpeech) return;
                   selectOnEdit.current = latestNotice.retryRange
                     ? { text: retrySpeech, range: latestNotice.retryRange } : null;
                   voiceDraft.current = true;
                   draftQuestion.current = null;
                   setInput(retrySpeech);
-                  setRetrySpeech("");
+                  setRetry(null);
                   inputRef.current?.focus();
                 }}>修改原话 · {retrySpeech}</button>
               )}

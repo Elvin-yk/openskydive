@@ -43,7 +43,7 @@ from .client.handoff import QUESTIONS, ClarificationPlanner, Consultation, Escal
 from .client.holo import HoloWorker
 from .client.notepad_edit import EditStep, NotepadEdit, parse_notepad_edit, plan_edit
 from .client.progress import CLICKS, GuideMarker, PointerProgress
-from .client.scope import BARE_ENTRY, STEP_ABSTENTION, TaskScope, conflicting_notepad_entry
+from .client.scope import BARE_ENTRY, STEP_ABSTENTION, TaskScope, conflicting_notepad_entry, spoken_editor_span
 from .client.turns import GatewayTurns, Turn, changed_tiles, wait_for_editor
 from .confidence import LengthCalibrator, decide_route
 from .config import Settings
@@ -4808,7 +4808,14 @@ class AgentEngine:
         async def handoff(code: str, message: str, cause: str = "") -> bool:
             if not self._interrupted(session):
                 self.stop_reason = code
-                await self._emit("error", {"code": code, "message": message, **({"cause": cause} if cause else {})})
+                data = {"code": code, "message": message, **({"cause": cause} if cause else {})}
+                if (self.session is session and session.source == "voice" and not session.spoken
+                        and not session.revision and not session.step):
+                    data["spoken_draft"] = True
+                    if code in {"dictation_destination", "dictation_ambiguous"}:
+                        if span := spoken_editor_span(session.task):
+                            data["edit_range"] = span
+                await self._emit("error", data)
             return False
 
         if incomplete_entry(session.task):

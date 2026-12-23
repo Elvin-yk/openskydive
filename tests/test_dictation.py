@@ -7,7 +7,23 @@ from openskydive.client.dictation import (
     bare_notepad_dictation, completes_entry, form_clause, incomplete_entry, parse_dictation,
     pending_field_after, preserves_form_clause, repeated_form_suffix, speech_handoff, valid_dictation,
 )
-from openskydive.client.scope import TaskScope, conflicting_notepad_entry
+from openskydive.client.scope import TaskScope, conflicting_notepad_entry, spoken_editor_span
+
+
+@pytest.mark.parametrize("text,name", [
+    ("在计时本里输入,周三。", "计时本"), ("请在便笺中输入蓝天。", "便笺"),
+    ("在技師本裡面輸入任務已完成。", "技師本"), ("在📔草稿本中輸入,明天開會。", "📔草稿本"),
+    ("把計時本當前文檔的所有文字替換成周五件。", "計時本"), ("呃，将草稿活动文档全部内容替换为周三。", "草稿"),
+    ("在便签里输入便签。", ""), ("在记事本当前文档中输入明天。", ""), ("在記事本裡面輸入週三。", ""),
+    ("在记事本里输入明天。", ""), ("在当前文档末尾添加文字。", ""), ("輸入文字", ""),
+    ("在草稿里输入\n新内容。", ""), ("在草稿里输入" + "a" * 400, ""),
+])
+def test_spoken_editor_hint_only_selects_an_unambiguous_original_substring(text, name):
+    span = spoken_editor_span(text)
+    if name:
+        assert text[slice(*span)] == name
+    else:
+        assert span is None
 
 
 @pytest.mark.parametrize("phrase,expected", [

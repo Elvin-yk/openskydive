@@ -224,6 +224,12 @@ unique substring of the user's words. The controller never substitutes
 a model or application label. The next final stays a draft. Failed or
 uncertain input never gets a retry button.
 
+An [early speech handoff](DECISIONS.md#d161--2026-12-23--bind-early-speech-corrections-to-their-original-request)
+must carry the current session and a pre-input marker. For a rejected
+editor name the controller can select that substring in the original
+command for manual correction. The HUD checks the notice, task and
+revision again on edit. Loading a draft neither submits nor approves it.
+
 If another utterance starts during a file transcription, A discards
 the earlier reply and holds the new transcript as a draft, including
 on the first idle connection. This preserves a possible continuation

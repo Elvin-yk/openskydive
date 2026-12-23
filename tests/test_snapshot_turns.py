@@ -2382,6 +2382,11 @@ def test_spoken_entry_does_not_guess_or_plan_before_the_destination_is_clear(tra
             assert result["status"] == "stopped"
             assert result["stop_reason"] == code
             assert [e["data"]["code"] for e in result["events"] if e["type"] == "error"] == [code]
+            error, = [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert error["spoken_draft"] is True
+            if code == "dictation_destination":
+                name = transcript[slice(*error["edit_range"])]
+                assert name and name not in json.dumps(error, ensure_ascii=False)
             assert not plan.requests and not rt.capture.await_count and not rt.execute.await_count
     asyncio.run(scenario())
 
