@@ -37,6 +37,10 @@ The [isolated HUD path](EVALUATION.md#isolated-hud-submission) exercises
 the built input box, speech transport and independent control readback.
 CI covers intact and duplicate finals, HTTP errors, withheld text review,
 and the post-submit state of a headless form on both A routes.
+In [200 Holo attempts through the HUD](EVALUATION.md#holo-and-independent-speech-through-the-built-hud)
+keyboard passed 48/50 on each system. SenseVoice and Whisper small
+completed 7/50 and 15/50 respectively without a single voice editor
+success. These measurements include refusals and unapproved reviews.
 
 The [paired shortcut run](EVALUATION.md#local-shortcuts-against-assisted-step)
 gained nine verified keyboard completions on 33 private controls. Speech

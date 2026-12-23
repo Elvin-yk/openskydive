@@ -494,6 +494,39 @@ reachable before any trials. A fresh loopback port restored the run.
 Other CPU tests overlapped parts of both runs. These results exclude
 the HUD, microphone, actual Notepad and Explorer, and native activation.
 
+#### Holo and independent speech through the built HUD
+
+At `db0fdaf`, repeat on the same 50 inputs per recognizer with
+[`--isolated --hud`](#isolated-hud-submission) and Edge 159.0.4402.72.
+Use the same local models and native settings as above. The renderer
+submits the typed task or the unedited draft once. No confirmation,
+correction, alternate provider or retry is allowed. Each system had
+100 attempts. Report independent outcomes by surface.
+
+| Surface | Keyboard in both runs | SenseVoice stream | Whisper small file |
+| --- | ---: | ---: | ---: |
+| E2 private RichEdit | 18/18 | [0/18](../benchmarks/2026-12-23-isolated-hud-stream-shortcuts.json) | [0/18](../benchmarks/2026-12-23-isolated-hud-whisper-shortcuts.json) |
+| E2 private ListBox | 15/15 | 1/15 | 6/15 |
+| E3 isolated browser | 15/17 | [6/17](../benchmarks/2026-12-23-isolated-hud-stream-forms.json) | [9/17](../benchmarks/2026-12-23-isolated-hud-whisper-forms.json) |
+| All | 48/50 | 7/50 | 15/50 |
+
+The HUD transmitted every signal intact. Three ambiguous form clauses
+produced no accepted streaming transcript. All 47 other streaming
+drafts and all 50 file drafts reached the controller unchanged. The
+last callback to final p50 / p95 was 303 / 768 ms and 4222 / 4487 ms
+respectively. After Enter, first effects on successful spoken lists
+took 71 ms (one sample) and 72 / 85 ms (six samples). Keep these clocks
+separate. Other CPU tests overlapped and the file run went first.
+
+All failed voice attempts left the fixture unchanged. Voice text review
+withheld 18 streaming and 16 file entries. Neither speech system completed
+an editor request. One successful visual checkbox per system had a
+different recognized label than the reference despite matching the
+independent final state. Separate this risk from transport accuracy.
+There were no false completions, extra or failed inputs or takeovers.
+No stop was injected. These tests exclude personal applications, physical
+capture and automatic speech submission.
+
 #### Local form checks with Holo 4B
 
 At `74411e2` on Windows 22631, apply the [isolated form comparison](#isolated-form-comparison)

@@ -428,3 +428,35 @@ def test_recorded_form_checks_preserve_spacing_and_withhold_an_inexact_spoken_la
             assert not any(r["model_done"] for r in rows.values())
         else:
             assert spoken["passed"] and not entry["passed"] and entry["error_code"] == "unverified_result"
+
+def test_built_hud_speech_outcomes_match_the_same_unedited_audio_and_draft_evidence():
+    passed = {}
+    for mode, reference, expected in (("stream", "hud-binding50", (0, 1, 6)),
+                                      ("whisper", "whisper-900-small", (0, 6, 9))):
+        rows = _isolated_speech_pair(mode, "isolated-hud")
+        earlier = {r["case"]: r for r in _record(reference)["trials"]}
+        for source in ("keyboard", "asr"):
+            part = [r for r in rows.values() if r["input"] == source]
+            passed[mode, source] = {r["case"] for r in part if r["passed"]}
+            counts = tuple(sum(r["passed"] for r in part if r["app"] == app)
+                           for app in ("private_richedit", "private_list", "browser"))
+            assert counts == (expected if source == "asr" else (18, 15, 15))
+        for (case, source), r in rows.items():
+            assert not any(r[k] for k in ("extra_inputs", "missed_stops", "takeovers", "failed_inputs",
+                                           "model_false_done", "client_false_done"))
+            if source == "keyboard":
+                assert r["hud"]["submitted"]
+                continue
+            evidence = r["hud"]
+            for key in ("uploaded_sha256", "pcm_matches", "signal_matches", "finals", "failure"):
+                assert evidence.get(key) == earlier[case].get(key)
+            if not evidence["submitted"]:
+                assert mode == "stream" and evidence["failure"] == "ambiguous_form" and not r["observations"]
+            else:
+                assert evidence["draft_matches"] and evidence["finals"] == 1
+            if not r["passed"]:
+                assert not r["dispatches"] and r["verification"] == "unchanged"
+        spoken = [r for (case, source), r in rows.items() if source == "asr" and r["passed"]]
+        assert sum(not r["asr_check"]["same_target"] for r in spoken) == 1
+    assert passed["stream", "keyboard"] == passed["whisper", "keyboard"]
+    assert passed["stream", "asr"] < passed["whisper", "asr"]
