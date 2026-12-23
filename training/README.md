@@ -9,6 +9,8 @@ For an existing screenshot, recording or local media directory, start with
 `python -m training.video_pipeline --input media --out draft`. See
 [Desktop media](video_pipeline/README.md#desktop-media) for the five scene
 categories, timestamped labels, offline review and export to the v2 mixer.
+For resumable local batches, import labelled or reviewed folders into the
+[batch coordinator](dataflow/README.md#desktop-drafts) with `--domain auto`.
 
 ## 1. Expert trajectory dataset (virtual desktop)
 

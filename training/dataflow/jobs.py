@@ -14,7 +14,10 @@ REMOTE = ("instabox", "kaggle", "colab")
 BACKENDS = LOCAL + REMOTE
 MEDIA = {"video", "events", "audio", "image", "prev_image", "outcome"}
 FIELDS = {"id", "task", "episode", "source", "domain", "format", "space", "size",
-          "platform", "offset_s", "before_s", "after_s", "min_fps", "actions", "history"}
+          "platform", "offset_s", "before_s", "after_s", "min_fps", "actions", "history", "desktop"}
+DESKTOP_FIELDS = {"task_id", "step", "lang", "category", "category_source", "action_source",
+                  "operator", "source_sha256", "media_kind", "obs_timestamp_s", "timestamp_s",
+                  "obs_frame_index", "history_ids", "review_decision", "source_task_hashes"}
 
 
 def read(path):
@@ -46,6 +49,10 @@ def prepare(manifest, out):
                 "invalid or duplicate id")
         require(spec.keys() <= FIELDS and all(isinstance(spec[k], str) and spec[k].strip() for k in
                 ("episode", "task", "source", "platform", "domain")), "incomplete metadata")
+        if "desktop" in spec:
+            require(isinstance(spec["desktop"], dict) and spec["desktop"].keys() <= DESKTOP_FIELDS
+                    and {"task_id", "lang", "category", "step"} <= spec["desktop"].keys(),
+                    "invalid desktop metadata")
         require(spec["space"] in ("pixel", "norm1000"), "undeclared coordinate space")
         require(len(spec["size"]) == 2 and all(type(n) is int and n > 1 for n in spec["size"]),
                 "invalid input size")

@@ -33,6 +33,12 @@ command with `--decisions` and a fresh output directory. Changed evidence or an
 unmatched decision prevents publication. The ID binds the evidence to a decision.
 It does not authenticate the reviewer.
 
+For resumable batches, send the labelled or reviewed folder to the
+[batch coordinator](../dataflow/README.md#desktop-drafts). It preserves the
+domain of each action and excludes whole episodes with frozen observations.
+Keep the original review directory when upgrading. Recognition changes can
+change proposal IDs, so apply saved decisions to their original evidence.
+
 ### Input and routing
 
 Supported files include PNG, JPEG, WebP, BMP, MP4, WebM, MOV, MKV, AVI and M4V.
@@ -41,9 +47,11 @@ manifest directly for labelled batches. Directory input scans media recursively,
 ignores JSONL files and skips byte-identical copies.
 
 `--category` accepts `auto` (default) or any category below. A command-line
-override wins over a row category, application name, header text, file name and
-layout. The router reevaluates a video when the header changes. The report
-distinguishes fallback routing from a positive classification.
+override wins over a row category and application name. In auto mode, the
+router checks window titles, file dialogs, an application named in the task,
+toolbar text, file names and layout. A quoted button name alone does not
+identify the application. Changes to the video header or task trigger a new
+classification. Check `category_source` for `fallback` versus observed cues.
 
 | Scene | Examples | Visual evidence used for proposals |
 |---|---|---|
@@ -53,9 +61,12 @@ distinguishes fallback routing from a positive classification.
 | `drawing` | Painting and pen recordings | Persistent canvas changes, fitted ink paths, moving-border rejection |
 | `daily` | Chat, general use, unidentified windows | Control changes and verified scrolling |
 
-GUI operators also consider a visible pointer and nearby persistent changes.
-One image supports **grounding**. A match between a label and an instruction,
-a distinct outline or a visible arrow can suggest a location. With no task,
+One image supports **grounding**. The importer prefers a uniquely identified
+text target over the pointer. It can use row labels to disambiguate repeated
+buttons and locate a nearby checkbox. It also checks for status messages that
+suggest an action has already happened. A light or dark arrow or a hand cursor
+can suggest a location. Right click, double click and hover proposals require
+explicit wording. With no task,
 a uniquely named control can generate a proposed grounding question. Unknown
 targets stay editable without an action. A pointer can give away the answer.
 Separate `visible_pointer` and `pointer_and_change` using `meta.operator` when
@@ -86,7 +97,7 @@ For multiple screenshots, pass `--input labels.jsonl`. Image paths are relative
 to the manifest directory. Omit the action for an instruction-only screenshot.
 Use `episode_id` or `task_id` plus `step` for ordered observations. Contiguous
 steps retain up to eight earlier actions. A task change, gap or exclusion breaks
-history. Explicit pending, rejected and non-corpus labels stay excluded.
+history. Explicit pending, rejected, non-corpus and failed labels stay excluded.
 
 ```jsonl
 {"image":"files.png","category":"os","instruction":"Open Downloads","coord_space":"norm1000","action":{"type":"double_click","x":120,"y":340}}
@@ -113,6 +124,8 @@ strings are rejected. No command in a log is executed.
   otherwise OpenCV on CPU. Select `--device cpu` or `--device cuda:0` explicitly.
   Decoding, geometry and serialization stay on CPU. Logged actions and stills
   need no change masks. Check `change_device` and `ocr_device` in the report.
+  Overlapping video windows reuse decoded frames and GPU transfers. A bounded
+  queue writes PNGs and checks for errors before publishing the output folder.
 - `--ocr auto` uses the optional `rapidocr-onnxruntime` package when installed.
   `--ocr rapidocr` requires it and `--ocr off` disables OCR. Install the optional
   package in an isolated environment. No inference service or model download
@@ -121,6 +134,8 @@ strings are rejected. No command in a log is executed.
   CUDA provider. RapidOCR 1.x targets device zero. Assign one visible GPU per
   worker with `CUDA_VISIBLE_DEVICES` and a separate output directory. Explicit
   `cuda:N` with N above zero uses GPU N for masks and CPU for OCR.
+  The importer caches OCR for up to 32 identical screenshot inputs per run.
+  Each new instruction still gets its own proposal and review.
 - `train.jsonl` and `images/` contain supplied or individually reviewed drafts.
   `eval.jsonl` is empty. Keep the external holdout, source permissions, quality
   review and release checks. This command issues no release manifest, success
@@ -133,7 +148,11 @@ strings are rejected. No command in a log is executed.
 - `rejections.jsonl` records rejected inputs. `skipped.jsonl` gives the timestamps
   and reasons for skipped video windows. `report.json` separates file counts,
   sampled windows, skipped windows, category sources, operators, pending examples
-  and exported actions. No proposal count measures real desktop success.
+  and exported actions. `review_actions` separates suggested actions from
+  `needs_label`. `review_decisions` counts `approve`, `correct`, `added_label`
+  and `reject` by operator. `added_label` records a correction to a row that
+  had no proposal. A decision can still fail subsequent validation. No proposal
+  count measures real desktop success.
 
 The output preserves the existing `actions.v3` schema, `norm1000` point grid,
 compact text and action tokens. A 1920×1080 click at (960, 540) becomes

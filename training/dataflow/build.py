@@ -57,6 +57,8 @@ def collect(manifest, run):
         entry = dict(id=spec["id"], episode=spec["episode"], source=spec["source"],
                      job=result["job"], binding=sha(packed(result)), status="pending",
                      result=result)
+        if "desktop" in spec:
+            entry["desktop"] = spec["desktop"]
         review.append(entry)
         if "rejected" in result:
             entry.update(status="rejected", reason=result["rejected"])
@@ -93,6 +95,11 @@ def collect(manifest, run):
                                screen_size=spec["size"], coord_space="norm1000",
                                target_kind="single" if len(actions) == 1 else "chunk",
                                target=dict(actions=actions, coord_space="norm1000")))
+        if "desktop" in spec:
+            meta = dict(spec["desktop"])
+            # Do not auto-generate a different triple from individually reviewed actions.
+            meta["chunk_policy_applied"] = True
+            candidates[-1].update(task_id=meta.pop("task_id"), lang=meta.pop("lang"), meta=meta)
     write_rows(run / "review.jsonl", review)
     write_rows(run / "candidates.jsonl", candidates)
     return review, candidates

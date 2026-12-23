@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -16,12 +17,14 @@ import tempfile
 import cv2
 from PIL import Image
 
-from training.v2_labels import OUTCOME_KEYS, has_review_blocker
+from training.check_eval_isolation import task_hashes
+from training.v2_labels import has_negative_outcome, has_review_blocker
+from . import CATEGORIES
 from .config import PipelineConfig
 from .desktop_labels import build_sample, normalize_label
 from .desktop_media import Frame, Item, digest, local_image, read, records, sources
 from .desktop_vision import (
-    CATEGORIES, ChangeMask, TextReader, classify, ground, hint, propose_change,
+    ChangeMask, TextReader, classify, ground, hint, propose_change,
 )
 
 
@@ -46,17 +49,29 @@ def _identifier(key: dict) -> str:
     return "desktop-" + hashlib.sha256(_json(key).encode()).hexdigest()[:32]
 
 
-def _frame_name(frame: Frame) -> str:
-    data = frame.rgb
-    sha = hashlib.sha256(str(data.shape).encode())
-    sha.update(data)
-    return sha.hexdigest()[:32] + ".png"
-
-
 def _save(frame: Frame, path: Path) -> None:
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(frame.rgb).save(path, compress_level=2)
+
+
+@contextmanager
+def _image_writer():
+    """Overlap PNG compression with decoding. Drain failures before publication."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = {}
+
+        def enqueue(frame, path):
+            if path in pending or path.exists():
+                return
+            # Bound resident full-resolution frames, even on slow storage.
+            if len(pending) == 4:
+                pending.pop(next(iter(pending))).result()
+            pending[path] = pool.submit(_save, frame, path)
+
+        yield enqueue
+        for future in pending.values():
+            future.result()
 
 
 def _decisions(path: Path | None) -> dict:
@@ -66,7 +81,7 @@ def _decisions(path: Path | None) -> dict:
             key, choice = row.get("id"), row.get("decision")
             if not isinstance(key, str) or key in result or choice not in ("approve", "correct", "reject"):
                 raise ValueError("invalid or duplicate decision")
-            if choice != "reject" and has_review_blocker(row):
+            if choice != "reject" and (has_review_blocker(row) or has_negative_outcome(row)):
                 raise ValueError("contradictory decision")
             if (choice == "correct") != ("action" in row or "box_coordinates" in row):
                 raise ValueError("only a correction supplies a replacement action")
@@ -75,16 +90,19 @@ def _decisions(path: Path | None) -> dict:
 
 
 class Pipeline:
-    def __init__(self, options: Options, directory: Path, streams: dict):
+    def __init__(self, options: Options, directory: Path, streams: dict, save=_save):
         self.options = options
         self.directory = directory
         self.streams = streams
+        self.save = save
         self.reader = TextReader(options.ocr, options.device)
+        self.ocr_cache = {}
+        self.review_decisions = {}
         self.mask = None
         self.decisions = _decisions(options.decisions)
         self.stats = {key: Counter() for key in (
             "counts", "categories", "operators", "skipped_windows", "rejections", "actions",
-            "train_by_category", "review_by_category", "category_source",
+            "train_by_category", "review_by_category", "category_source", "review_actions",
         )}
         self.last = None
         self.header = None
@@ -95,22 +113,34 @@ class Pipeline:
         self.stats["counts"][name] += 1
         if name in ("train", "review"):
             self.stats[name + "_by_category"][record["category"]] += 1
+        if name == "review":
+            action = record["action"]
+            self.stats["review_actions"][action["type"] if action else "needs_label"] += 1
 
     def reject(self, item: Item, reason: str) -> None:
         self.stats["rejections"][reason] += 1
         self.emit("rejections", {"source_sha256": item.source, "step": item.step, "reason": reason})
         self.last = None
 
-    def scene(self, item: Item, name: str) -> tuple[str, str, list]:
+    def scene(self, item: Item, name: str, task: str = "") -> tuple[str, str, list]:
         label = item.label or {}
         rgb = item.frame.rgb
         requested = self.options.category if self.options.category != "auto" else label.get("category", "auto")
-        words = self.reader(rgb) if item.unlabelled and item.kind in ("image", "sequence") else []
+        words = []
+        if item.unlabelled and item.kind in ("image", "sequence") and self.options.ocr != "off":
+            # Repeated screenshots may have different instructions. Reuse only the
+            # exact pixels' OCR, never the chosen point, scene or review decision.
+            key = item.frame.filename
+            if key not in self.ocr_cache:
+                if len(self.ocr_cache) >= 32:
+                    self.ocr_cache.pop(next(iter(self.ocr_cache)))
+                self.ocr_cache[key] = self.reader(rgb)
+            words = self.ocr_cache[key]
         if requested != "auto":
             return requested, "explicit", words
         app = label.get("application", "")
-        if hint(app):
-            return hint(app), "application", words
+        if category := hint(app):
+            return category, "application", words
         if item.kind == "video":
             top = rgb[:max(1, rgb.shape[0] // 6)]
             signature = cv2.resize(top, (128, 16), interpolation=cv2.INTER_AREA)
@@ -118,11 +148,13 @@ class Pipeline:
                 delta = cv2.absdiff(self.header[0], signature)
                 # A short title can change while most of the toolbar stays put.
                 if delta.mean() < 3 and (delta > 24).mean() < .01:
-                    return (*self.header[1], [])
+                    if self.header[2] == task:
+                        return (*self.header[1], [])
+                    return (*classify(rgb, self.header[3], name, app, task), [])
             words = self.reader(top)
-        category, reason = classify(rgb, words, name, app)
+        category, reason = classify(rgb, words, name, app, task)
         if item.kind == "video":
-            self.header = signature, (category, reason)
+            self.header = signature, (category, reason), task, words
         return category, reason, words
 
     def process(self, item: Item, cfg: PipelineConfig, name: str) -> None:
@@ -131,8 +163,7 @@ class Pipeline:
             return self.reject(item, item.error)
         if has_review_blocker(label) or label.get("split", "train") != "train":
             return self.reject(item, "source_excluded")
-        if any(part.get(k) is False for part in (label, label.get("meta"), label.get("target"))
-               if isinstance(part, dict) for k in (*OUTCOME_KEYS, "is_positive")):
+        if has_negative_outcome(label):
             return self.reject(item, "negative_outcome")
         task = label.get("instruction", label.get("task", self.options.instruction))
         if not all(isinstance(v, str) for v in (task, label.get("application", ""), label.get("platform", ""))):
@@ -140,12 +171,14 @@ class Pipeline:
         task = task.strip()
         obs = item.frame
         h, w = obs.rgb.shape[:2]
-        category, route, words = self.scene(item, name)
+        category, route, words = self.scene(item, name, task)
         if category not in CATEGORIES:
             return self.reject(item, "invalid_category")
         self.stats["categories"][category] += 1
         self.stats["category_source"][route] += 1
         meta = {"source_sha256": item.source, "media_kind": item.kind, "category_source": route}
+        if keys := task_hashes(label):
+            meta["source_task_hashes"] = sorted(keys)
         if item.kind == "sequence":
             group = label.get("episode_id", label.get("task_id"))
             meta["source_episode"] = _identifier({"source": item.source, "group": group})
@@ -166,8 +199,8 @@ class Pipeline:
                 self.stats["counts"]["windows"] += 1
                 if self.mask is None:
                     self.mask = ChangeMask(self.options.device)
-                frames = (obs.rgb, *(f.rgb for f in item.future))
-                mask = self.mask(*frames)
+                frames = (obs, *item.future)
+                mask = self.mask(*(f.rgb for f in frames), reuse=True)
                 proposal = propose_change(frames, mask, category, cfg)
                 if proposal.action is None:
                     self.stats["skipped_windows"][proposal.operator] += 1
@@ -181,20 +214,20 @@ class Pipeline:
             operator = proposal.operator
             task = task or proposal.task
             action = proposal.action
-            if action and action["type"] == "click":
+            if action and action["type"] in ("click", "right_click", "double_click", "move"):
                 action = normalize_label({"action": action, "coord_space": "pixel"}, w, h)
             if proposal.box:
                 meta["evidence_xywh"] = list(proposal.box)
         self.stats["operators"][operator] += 1
         meta["operator"] = operator
-        filename = _frame_name(obs)
+        filename = obs.filename
         review = item.unlabelled or item.kind == "trajectory" or not task
         image = ("review/" if review else "images/") + filename
         key = {"image": image, "screen_size": [w, h], "instruction": task, "step": item.step,
                "platform": label.get("platform", "unknown"),
                "category": category, "action": action, "coord_space": "norm1000", "meta": meta}
         if review:
-            key["verification_images"] = ["review/" + _frame_name(f) for f in item.future]
+            key["verification_images"] = ["review/" + f.filename for f in item.future]
             key["verification_timestamps_s"] = [f.seconds for f in item.future]
         self.finish(item, key, review)
 
@@ -202,7 +235,8 @@ class Pipeline:
         """Export decided rows without rerunning OCR, decoding a video or inferring actions."""
         for key in records(path):
             rid = key.pop("id", None)
-            if key.pop("pending_review", None) is not True or has_review_blocker(key) or rid != _identifier(key):
+            if (key.pop("pending_review", None) is not True or has_review_blocker(key)
+                    or has_negative_outcome(key) or rid != _identifier(key)):
                 raise ValueError("invalid or changed review row")
             if rid not in self.decisions:
                 self.stats["counts"]["deferred"] += 1
@@ -213,7 +247,7 @@ class Pipeline:
                 if not re.fullmatch(r"review/[0-9a-f]{32}\.png", name):
                     raise ValueError("invalid review image name")
                 frame = local_image(path.parent, name)
-                if name != "review/" + _frame_name(frame) or list(frame.rgb.shape[1::-1]) != key["screen_size"]:
+                if name != "review/" + frame.filename or list(frame.rgb.shape[1::-1]) != key["screen_size"]:
                     raise ValueError("review image changed")
                 frames.append(frame)
             meta = key["meta"]
@@ -232,12 +266,15 @@ class Pipeline:
         if review:
             decision = self.decisions.pop(rid, None)
             if decision is None:
-                _save(item.frame, self.directory / image)
+                self.save(item.frame, self.directory / image)
                 for frame, path in zip(item.future, key["verification_images"]):
-                    _save(frame, self.directory / path)
+                    self.save(frame, self.directory / path)
                 self.emit("review", {**key, "id": rid, "pending_review": True})
                 self.last = None
                 return
+            # Count decisions separately from the samples that survive validation.
+            outcome = "added_label" if action is None and decision["decision"] == "correct" else decision["decision"]
+            self.review_decisions.setdefault(meta["operator"], Counter())[outcome] += 1
             if decision["decision"] == "reject":
                 return self.reject(item, "review_rejected")
             if decision["decision"] == "correct":
@@ -251,6 +288,8 @@ class Pipeline:
                 raise ValueError("review needs a category, instruction and valid action")
             task = task.strip()
             meta["review_decision"] = decision["decision"]
+            if category != key["category"]:
+                meta["category_source"] = "manual_review"
             image = "images/" + Path(image).name
         meta["action_source"] = "manual_review" if review else "supplied_label"
         meta["history_ids"] = []
@@ -276,7 +315,7 @@ class Pipeline:
         if item.kind == "video":
             row["task_id"] = _identifier({"episode": episode, "task": task})
         self.seen.add(identity)
-        _save(item.frame, self.directory / image)
+        self.save(item.frame, self.directory / image)
         self.emit("train", row)
         self.stats["actions"][action["type"]] += 1
         self.last = row
@@ -305,7 +344,7 @@ def run(options: Options) -> dict:
         with ExitStack() as stack:
             streams = {name: stack.enter_context((stage / f"{name}.jsonl").open("w", encoding="utf-8"))
                        for name in ("train", "eval", "review", "rejections", "skipped")}
-            pipeline = Pipeline(options, stage, streams)
+            pipeline = Pipeline(options, stage, streams, save=stack.enter_context(_image_writer()))
             pipeline.stats["counts"].update(files=len(files), train=0, review=0, rejections=0)
             visited = set()
             for path in files:
@@ -330,7 +369,8 @@ def run(options: Options) -> dict:
             data = _json(list(records(stage / "review.jsonl"))).replace("<", "\\u003c")
             (stage / "review.html").write_text(template.replace("__ROWS__", data), encoding="utf-8")
         report = {
-            **pipeline.stats, "change_device": pipeline.mask.device if pipeline.mask else "unused",
+            **pipeline.stats, "review_decisions": pipeline.review_decisions,
+            "change_device": pipeline.mask.device if pipeline.mask else "unused",
             "ocr": "rapidocr" if pipeline.reader.engine else "off", "ocr_device": pipeline.reader.device,
             "sample_fps": options.fps,
         }

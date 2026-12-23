@@ -1,8 +1,11 @@
 """One coordinator CLI, with separate preview and reviewed builds."""
 import argparse
 import json
+import math
 from pathlib import Path
 
+from training.v2_labels import has_negative_outcome, has_review_blocker
+from training.video_pipeline import CATEGORIES
 from . import build, jobs
 from .worker import digest, require
 
@@ -46,17 +49,52 @@ def run_pipeline(manifest, run, dest, approvals=None, review_mode="line_by_line"
     ))
 
 
-def import_video(folder, config, manifest, domain, source, kind):
-    """Ingest outputs of the original drawing, vector and game operators."""
+def _desktop_meta(row):
+    """Keep the evidence lineage of a desktop draft, without post-action media."""
+    meta = row.get("meta") or {}
+    require(isinstance(meta, dict) and row.get("split") == "train" and row.get("domain") in build.mixer.DOMAINS
+            and row.get("category") in CATEGORIES
+            and row["category"] == meta.get("category"), "invalid desktop scene or domain")
+    source = meta.get("action_source")
+    require((source == "supplied_label" and meta.get("operator") in ("input_label", "box_label")) or
+            (source == "manual_review" and meta.get("review_decision") in ("approve", "correct")),
+            "expected a labelled or individually reviewed desktop draft")
+    require(row.get("task") == row.get("instruction") and row.get("episode_id") and row.get("task_id"),
+            "missing desktop task or episode")
+    if meta.get("media_kind") == "video":
+        before, event = meta.get("obs_timestamp_s"), meta.get("timestamp_s")
+        require(all(type(t) in (int, float) and math.isfinite(t) for t in (before, event))
+                and 0 <= before < event, "noncausal desktop observation")
+    build.mixer.validate_roundtrips(row)
+    fields = {k: meta[k] for k in sorted(jobs.DESKTOP_FIELDS) if k in meta}
+    fields.update(task_id=row["task_id"], step=row["step"], lang=row["lang"])
+    return fields
+
+
+def import_video(folder, config, manifest, domain, source, kind, local_pool=None):
+    """Import specialist exports or preserve mixed desktop domains with --domain auto."""
     data = jobs.read(config)
     require(not manifest.exists(), "refusing to replace a manifest")
     require(config.resolve().parent == manifest.resolve().parent, "keep relative paths stable")
-    require((folder / "eval.jsonl").is_file(), "no held-out split")
-    data["frozen"].append(entry(folder / "eval.jsonl"))
-    data.setdefault("eval_image_roots", []).append(str(folder.resolve()))
+    desktop = domain == "auto"
+    require(not desktop or kind == "single", "desktop drafts contain single actions")
+    require(all(p in jobs.LOCAL and p in data["pools"] for p in local_pool or []), "unknown local pool")
+    heldout = folder / "eval.jsonl"
+    require(heldout.is_file(), "no held-out split")
+    if heldout.stat().st_size:
+        data["frozen"].append(entry(heldout))
+        data.setdefault("eval_image_roots", []).append(str(folder.resolve()))
+    else:
+        # Desktop imports deliberately never manufacture their own evaluation examples.
+        require(desktop and data.get("frozen"), "an independent pinned evaluation set is required")
+        for frozen in data["frozen"]:
+            path = jobs.checked(config.parent, frozen)
+            require(build.mixer.load_dataset(path), "empty frozen evaluation")
     items = data.setdefault("items", [])
     before = len(items)
     for row in build.lines(folder / "train.jsonl"):
+        require(row.get("split", "train") == "train" and not has_review_blocker(row) and not has_negative_outcome(row),
+                "blocked operator row in train split")
         if row["target_kind"] != kind:
             continue
         require(row["coord_space"] == "norm1000", "unexpected operator coordinate space")
@@ -65,13 +103,21 @@ def import_video(folder, config, manifest, domain, source, kind):
         spec = dict(id=row["id"], task=row["instruction"], domain=domain, source=source,
                     size=row["screen_size"], episode=row["task_id"], space="norm1000",
                     actions=actions, history=row.get("history", []), platform=row.get("platform") or source)
+        if desktop:
+            spec.update(desktop=_desktop_meta(row), domain=row["domain"], episode=row["episode_id"])
         files = {}
         for key in ("image", "prev_image"):
             if row.get(key):
                 path = (folder / row[key]).resolve()
                 require(path.is_relative_to(folder.resolve()), "observation outside dataset")
+                if desktop:
+                    require(path.parent == folder.resolve() / "images", "expected a desktop observation")
                 files[key] = entry(path)
-        items.append(dict(spec=spec, files=files))
+        require("image" in files, "missing observation")
+        item = dict(spec=spec, files=files)
+        if local_pool:
+            item["allow"] = local_pool
+        items.append(item)
     require(len(items) > before, "no matching observations")
     jobs.save(manifest, data)
     return {"imported": len(items) - before}
@@ -109,7 +155,10 @@ def main():
         if name == "receive":
             cmd.add_argument("--backend", required=True, choices=jobs.REMOTE)
         if name == "import-video":
-            cmd.add_argument("--domain", required=True, choices=build.mixer.DOMAINS)
+            cmd.add_argument("--domain", required=True, choices=(*build.mixer.DOMAINS, "auto"),
+                             help="Use auto for mixed desktop drafts")
+            cmd.add_argument("--local-pool", action="append", choices=jobs.LOCAL,
+                             help="Repeat to allow multiple local pools (default: local)")
             cmd.add_argument("--source", required=True)
             cmd.add_argument("--kind", choices=["single", "chunk"], required=True)
         cmd.set_defaults(func=func)

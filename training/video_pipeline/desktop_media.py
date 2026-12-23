@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
 import json
 import math
@@ -15,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from training.v2_data_mixer import _review_exclusions
-from training.v2_labels import has_review_blocker
+from training.v2_labels import has_negative_outcome, has_review_blocker
 
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEOS = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v"}
@@ -30,6 +31,19 @@ class Frame:
     rgb: np.ndarray
     index: int = 0
     seconds: float = 0.
+
+    @cached_property
+    def document(self):
+        """Each immutable decoded frame can belong to three drawing windows."""
+        from .clean import detect_canvas_rect
+
+        return detect_canvas_rect(self.rgb, margin=0)
+
+    @cached_property
+    def filename(self) -> str:
+        sha = hashlib.sha256(str(self.rgb.shape).encode())
+        sha.update(self.rgb)
+        return sha.hexdigest()[:32] + ".png"
 
 
 @dataclass
@@ -115,6 +129,7 @@ def manifest(path: Path, source: str) -> Iterator[Item]:
             if row.get("step_num") != number:
                 raise ValueError("non-contiguous OSWorld trajectory")
             label["instruction"] = header.get("instruction")
+            label.setdefault("task_id", header.get("task_id", header.get("id")))
             kind = "trajectory"
         else:
             name, kind = row.get("image", row.get("image_path")), "image"
@@ -130,6 +145,8 @@ def manifest(path: Path, source: str) -> Iterator[Item]:
             item.error = "reserved_split"
         elif index in excluded or (header and has_review_blocker(header)):
             item.error = "source_excluded"
+        elif header and has_negative_outcome(header):
+            item.error = "negative_outcome"
         elif not item.error:
             try:
                 item.frame = local_image(base, name)

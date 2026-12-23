@@ -131,6 +131,112 @@ def test_existing_video_operator_and_pin(tmp_path):
     assert jobs.read(tmp_path / "pinned.json") == jobs.read(m)
 
 
+def _desktop_draft(tmp_path):
+    pytest.importorskip("cv2")
+    from training.video_pipeline.desktop import Options, run
+
+    cfg = fixture(tmp_path)
+    cfg.update(items=[], targets="grounding=1,drawing_ink=1")
+    cfg["pools"]["local_cuda"] = {"device": "cuda", "slots": 1}
+    base = tmp_path / "base.json"
+    jobs.save(base, cfg)
+    source, draft = tmp_path / "labels.jsonl", tmp_path / "draft"
+    build.write_rows(source, [
+        dict(image="1.png", instruction="打开订单", application="Firefox", coord_space="pixel",
+             action=dict(type="click", x=125, y=120)),
+        dict(image="2.png", task_id="sketch-s2", instruction="Draw a stroke", category="drawing", coord_space="norm1000",
+             action=dict(type="ink", tool="pen", points=[[72, 40], [255, 120]])),
+        dict(image="2.png", instruction="Review this point", application="Settings"),
+    ])
+    result = run(Options(source, draft, device="cpu", ocr="off"))
+    assert result["counts"]["train"] == 2 and result["counts"]["review"] == 1
+    return draft, base, tmp_path / "desktop.json"
+
+
+def test_mixed_desktop_import_keeps_review_out_of_preview_and_reuses_local_results(tmp_path):
+    draft, base, manifest = _desktop_draft(tmp_path)
+    imported = import_video(draft, base, manifest, "auto", "test-desktop", "single")
+    assert imported == {"imported": 2}
+    cfg = jobs.read(manifest)
+    assert cfg["frozen"] == jobs.read(base)["frozen"]
+    work, preview = tmp_path / "work", tmp_path / "preview"
+    result = run_pipeline(manifest, work, preview)
+    assert result["mixed"] == 2 and result["mode"] == "preview"
+    original = {r["id"]: r for r in build.lines(draft / "train.jsonl")}
+    assert all(e["status"] == "pending" for e in build.lines(work / "review.jsonl"))
+    assert run_pipeline(manifest, work, tmp_path / "again")["resumed"] == 2
+    for row in build.lines(preview / "train.jsonl"):
+        before = original[row["source_id"]]
+        assert row["target"]["action"] == before["target"]["action"]
+        assert row["domain"] == before["domain"] and row["lang"] == before["lang"]
+        assert row["meta"]["category"] == before["category"] and row["confidence"] is None
+        assert row["meta"]["source_sha256"] == before["meta"]["source_sha256"]
+    assert not (preview / "release.json").exists()
+    # Pin local scheduling without requiring physical GPU hardware in CI.
+    hybrid = tmp_path / "hybrid.json"
+    import_video(draft, base, hybrid, "auto", "test-desktop", "single", ["local", "local_cuda"])
+    summary = jobs.prepare(hybrid, tmp_path / "plan")
+    assert summary["local"]["shards"] == summary["local_cuda"]["shards"] == 1
+    with pytest.raises(ValueError, match="local pool"):
+        import_video(draft, base, tmp_path / "remote.json", "auto", "test", "single", ["kaggle"])
+
+
+def test_desktop_import_requires_independent_frozen_set_and_original_targets(tmp_path):
+    draft, base, manifest = _desktop_draft(tmp_path)
+    original = list(build.lines(draft / "train.jsonl"))
+    cfg = jobs.read(base)
+    missing = tmp_path / "empty.json"
+    empty_json = tmp_path / "empty-array.json"
+    jobs.save(empty_json, [])
+    for frozen in ([], [entry(draft / "eval.jsonl")], [entry(empty_json)]):
+        jobs.save(missing, dict(cfg, frozen=frozen))
+        with pytest.raises(ValueError, match="evaluation"):
+            import_video(draft, missing, manifest, "auto", "test", "single")
+        assert not manifest.exists()
+    a, b = original
+    for invalid in (
+        dict(b, formal_corpus=False), dict(b, split="eval"), dict(b, pending_review=True),
+        dict(b, target=dict(b["target"], success=False)), dict(b, review=dict(is_positive=False)),
+        dict(b, action_tokens=[]),
+        dict(b, meta=dict(b["meta"], action_source="visual_proposal")),
+        dict(b, meta=dict(b["meta"], media_kind="video", obs_timestamp_s=2, timestamp_s=1)),
+        dict(b, image=next(build.lines(draft / "review.jsonl"))["image"]),
+    ):
+        build.write_rows(draft / "train.jsonl", [a, invalid])
+        with pytest.raises(ValueError):
+            import_video(draft, base, manifest, "auto", "test", "single")
+        assert not manifest.exists()
+
+
+@pytest.mark.parametrize("reason", ["original_id", "image", "base_task_id"])
+def test_desktop_heldout_excludes_related_steps(tmp_path, reason):
+    draft, base, manifest = _desktop_draft(tmp_path)
+    a, b = list(build.lines(draft / "train.jsonl"))
+    b["episode_id"] = a["episode_id"]
+    build.write_rows(draft / "train.jsonl", [a, b])
+    cfg = jobs.read(base)
+    heldout = tmp_path / "reserved.jsonl"
+    if reason == "image":
+        reference = tmp_path / "reencoded.png"
+        with Image.open(draft / b["image"]) as image:
+            image.save(reference, compress_level=0)
+        assert reference.read_bytes() != (draft / b["image"]).read_bytes()
+        reserved = dict(id="external", task="unrelated instruction", image=str(reference))
+    elif reason == "base_task_id":
+        # Different task wording and a new desktop ID must not hide the original task.
+        assert "sketch" not in str(b)
+        reserved = dict(id="sketch-s3", task="different task", image=str(tmp_path / "0.png"))
+    else:
+        reserved = dict(id=b["task_id"], task="external", image=str(tmp_path / "0.png"))
+    build.write_rows(heldout, [reserved])
+    jobs.save(base, dict(cfg, frozen=[entry(heldout)]))
+    import_video(draft, base, manifest, "auto", "test", "single")
+    preview = tmp_path / "preview"
+    result = run_pipeline(manifest, tmp_path / "work", preview)
+    assert result["mixed"] == 0
+    assert reason in jobs.read(preview / "intake.json")["excluded"][a["episode_id"]]
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs FFmpeg")
 def test_time_aligned_video_and_causality(tmp_path):
     cfg = fixture(tmp_path)

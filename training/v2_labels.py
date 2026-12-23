@@ -37,6 +37,13 @@ DEFAULT_ALLOWED_LABEL_SOURCES = (
 )
 
 
+def has_negative_outcome(record: Mapping[str, Any]) -> bool:
+    """Keep explicit failures out of positive demonstration imports."""
+    parts = (record, record.get("meta"), record.get("target"), record.get("review"))
+    return any(part.get(key) is False for part in parts
+               if isinstance(part, Mapping) for key in (*OUTCOME_KEYS, "is_positive"))
+
+
 def has_review_blocker(record: Mapping[str, Any]) -> bool:
     """Explicit exclusions win over any positive marker in another container."""
     for part in (record, record.get("meta"), record.get("target"), record.get("review")):

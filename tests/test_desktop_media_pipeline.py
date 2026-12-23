@@ -20,7 +20,7 @@ from training.video_pipeline.dataset import validate_dataset
 from training.video_pipeline.desktop import Options, main, run
 from training.video_pipeline.desktop_labels import normalize_label
 from training.video_pipeline.desktop_media import Frame, Item
-from training.video_pipeline.desktop_vision import ChangeMask, classify, ground, propose_change
+from training.video_pipeline.desktop_vision import ChangeMask, classify, ground, pointer, propose_change
 
 
 def _jsonl(path: Path, *rows: dict) -> Path:
@@ -84,6 +84,46 @@ def test_labelled_screenshots_mix_and_keep_causal_context(tmp_path):
     assert mixer.main(["--video-dataset", str(out), "--frozen-eval", str(frozen), "--out", str(mixed)]) == 0
     assert len(_rows(mixed)) == 4
     assert all(r["meta"]["category"] == "browser" for r in _rows(mixed))
+
+
+def test_desktop_task_id_stays_isolated_after_review_and_export(tmp_path):
+    from training.check_eval_isolation import audit_isolation
+
+    Image.new("RGB", (81, 61), "green").save(tmp_path / "before.png")
+    Image.new("RGB", (81, 61), "blue").save(tmp_path / "reserved.png")
+    source = _jsonl(tmp_path / "labels.jsonl", dict(
+        image="before.png", task_id="private-task", id="original-item-s1", instruction="Choose a cell"))
+    draft = tmp_path / "draft"
+    _run(source, draft)
+    proposal, = _rows(draft, "review")
+    choices = _jsonl(tmp_path / "choice.jsonl", dict(
+        id=proposal["id"], decision="correct", coord_space="norm1000", action=dict(type="click", x=30, y=40)))
+    out = tmp_path / "out"
+    _run(draft / "review.jsonl", out, decisions=choices)
+    row, = _rows(out)
+    assert "private-task" not in str(row) and "original-item" not in str(row)
+    row["image"] = str(out / row["image"])
+    for held_id in ("private-task-s2", "original-item-s3"):
+        held = [dict(id=held_id, task="Other", image=str(tmp_path / "reserved.png"))]
+        audit = audit_isolation([row], held)
+        assert not audit["ok"] and audit["overlap_counts"] == dict(image=0, id=0, base_task_id=1, task_text=0)
+        assert not audit_isolation(held, [row])["ok"]
+        index = mixer.build_eval_filter_index([
+            mixer.EvalSet("test", "frozen_eval", held, [tmp_path], tmp_path / "held.jsonl")
+        ])
+        assert mixer.match_eval_filter(row, index) == ["base_task_id"]
+
+
+def test_failed_trajectory_header_blocks_all_steps(tmp_path):
+    Image.new("RGB", (81, 61), "green").save(tmp_path / "before.png")
+    source = _jsonl(
+        tmp_path / "traj.jsonl",
+        dict(instruction="Save", initial_state="before.png", rollout_success=False),
+        dict(step_num=1, action=dict(action_type="CLICK", parameters=dict(x=2, y=3))),
+    )
+    result = _run(source, tmp_path / "out")
+    assert result["rejections"] == {"negative_outcome": 1}
+    assert not _rows(tmp_path / "out", "review") and not _rows(tmp_path / "out")
 
 
 def test_osworld_trajectory_uses_pre_action_frame_and_never_runs_code(tmp_path):
@@ -285,7 +325,8 @@ def test_review_ids_bind_corrections_to_original_evidence(tmp_path):
                        {"id": pending["id"], "decision": "correct", "instruction": "Press save",
                         "coord_space": "pixel", "action": {"type": "click", "x": 255, "y": 152}})
     result = tmp_path / "result"
-    _run(video, result, decisions=decisions)
+    corrected = _run(video, result, decisions=decisions)
+    assert corrected["review_decisions"] == {pending["meta"]["operator"]: {"correct": 1}}
     sample, = _rows(result)
     assert sample["target"]["action"] == {"type": "click", "x": 399, "y": 423}
     assert sample["meta"]["action_source"] == "manual_review"
@@ -294,7 +335,8 @@ def test_review_ids_bind_corrections_to_original_evidence(tmp_path):
     assert len(list((result / "images").iterdir())) == 1
     assert not (result / "review").exists()
     fast = tmp_path / "fast"
-    _run(out / "review.jsonl", fast, decisions=decisions)
+    cached = _run(out / "review.jsonl", fast, decisions=decisions)
+    assert cached["review_decisions"] == corrected["review_decisions"]
     assert _rows(fast) == [sample]
     Image.new("RGB", (640, 360)).save(out / pending["verification_images"][0])
     with pytest.raises(ValueError, match="image changed"):
@@ -326,6 +368,7 @@ def test_unknown_screenshot_requires_explicit_correction_and_escapes_html(tmp_pa
            {"id": b["id"], "decision": "correct", "instruction": "Click center",
             "action": {"type": "click", "x": 500, "y": 500}, "coord_space": "norm1000"})
     report = _run(src, tmp_path / "export", instruction=task, decisions=decision)
+    assert report["review_decisions"] == {"no_text_match": {"added_label": 1, "reject": 1}}
     assert report["counts"]["train"] == 1 and report["counts"]["duplicate_files"] == 1
     assert report["rejections"] == {"invalid_image": 1, "review_rejected": 1}
     _jsonl(decision, {"id": b["id"], "decision": "reject"})
@@ -462,3 +505,192 @@ def test_malformed_or_stale_decisions_cannot_publish_partial_data(tmp_path):
         with pytest.raises(ValueError):
             _run(draft / "review.jsonl", out, decisions=changes)
         assert not out.exists()
+
+
+@pytest.mark.parametrize(("task", "expected"), [
+    ('On this LibreOffice app, please select the drawing toolbar.', "office"),
+    ('In Google Sheets, change the title to "Browser".', "office"),
+    ('Open the file "office.txt" in the file dialog.', "os"),
+    ('在 Firefox 中打开“表格”。', "browser"),
+    ('在画图里选中图层', "drawing"),
+    ('Right click "Photoshop" in the file manager.', "os"),
+    ('Open "Settings" in Visual Studio Code.', "daily"),
+])
+def test_instruction_app_ignores_quoted_strings_and_incidental_words(task, expected):
+    assert classify(_screen(), [], instruction=task) == (expected, "instruction_app")
+    assert classify(_screen(), [], app="Chrome", instruction=task)[1] == "application"
+    assert classify(_screen(), [("Krita", (0, 0, 64, 16))], instruction=task) == ("drawing", "header_text")
+
+
+def test_weak_application_hints_do_not_turn_content_into_titles():
+    assert classify(_screen(), [], instruction='Search for "in Excel".') == ("daily", "fallback")
+    assert classify(_screen(), [], instruction='Type a word in the editor.') == ("daily", "fallback")
+    assert classify(_screen(), [], instruction='In Chrome, compare in Firefox.') == ("browser", "instruction_app")
+    assert classify(_screen(), [], instruction='In Chrome, compare in Excel.') == ("daily", "fallback")
+    words = [(s, (i*80, 20, 72, 16)) for i, s in enumerate(["Run", "Explorer", "Save", "Terminal"])]
+    assert classify(_screen(), words, instruction="Select in the explorer and run it.") == ("daily", "editor_toolbar")
+    assert classify(_screen(), [("Save As", (5, 5, 60, 16)), ("Downloads", (10, 34, 60, 16))]) == (
+        "os", "file_dialog")
+
+
+def test_cached_ocr_never_reuses_a_task_or_target(tmp_path, monkeypatch):
+    from training.video_pipeline import desktop
+
+    seen = []
+
+    def recognize(self, image):
+        seen.append(image.shape)
+        return [("One", (40, 115, 60, 30)), ("Two", (230, 115, 60, 30))]
+
+    monkeypatch.setattr(desktop.TextReader, "__call__", recognize)
+    Image.fromarray(_screen()).save(tmp_path / "one.png")
+    Image.fromarray(_screen()).save(tmp_path / "two.png")
+    batch = _jsonl(tmp_path / "batch.jsonl",
+                   {"image": "one.png", "instruction": 'Right-click "One" in Firefox.'},
+                   {"image": "two.png", "instruction": 'Double click "Two" in Excel.'})
+    out = tmp_path / "draft"
+    report = run(Options(batch, out, device="cpu", ocr="auto"))
+    assert seen == [(360, 640, 3)]
+    a, b = _rows(out, "review")
+    assert a["id"] != b["id"] and a["image"] == b["image"]
+    assert a["category"] == "browser" and b["category"] == "office"
+    assert a["action"] == {"type": "right_click", "x": 110, "y": 362}
+    assert b["action"] == {"type": "double_click", "x": 407, "y": 362}
+    assert report["review_actions"] == {"right_click": 1, "double_click": 1}
+    assert not _rows(out)
+    pipe = desktop.Pipeline(Options(tmp_path, tmp_path), tmp_path, {})
+    for idx, (task, expected) in enumerate((("In Word, save", "office"), ("In Krita, save", "drawing"))):
+        item = Item("clip", idx, "video", Frame(_screen()))
+        assert pipe.scene(item, "clip", task)[0] == expected
+    assert len(seen) == 2
+
+
+def test_row_target_requires_a_unique_anchor_and_button_on_the_same_line():
+    words = [("A-1", (10, 100, 50, 18)), ("A-10", (10, 145, 60, 18)),
+             ("Edit", (420, 103, 60, 20)), ("Edit", (420, 145, 60, 20))]
+    task = 'Click "Edit" in the row for "A-1".'
+    found = ground(_screen(), words, task)
+    assert found.operator == "row_target" and found.action == {"type": "click", "x": 450, "y": 113}
+    for bad in [words[1:], words[:2] + words[3:], words + [words[0]], words + [words[2]]]:
+        assert ground(_screen(), bad, task).operator == "ambiguous_row"
+    chinese = [("蓝色", (12, 35, 62, 18)), ("修改", (420, 35, 60, 20)), ("修改", (420, 98, 60, 20))]
+    assert ground(_screen(), chinese, "右键点击“蓝色”所在行的“修改”").action == {
+        "type": "right_click", "x": 450, "y": 45}
+
+
+@pytest.mark.parametrize(("task", "gesture"), [
+    ('Hover over "View"', "move"), ('Right click "View"', "right_click"),
+    ('In Excel, double-click "View".', "double_click"), ('在浏览器中右键点击“View”', "right_click"),
+    ('请双击“View”', "double_click"), ('请右键单击“View”', "right_click"),
+    ('悬停在“View”', "move"), ('Click "View"', "click"),
+])
+def test_explicit_point_gesture_prefers_named_target_over_unrelated_pointer(task, gesture):
+    from training.video_pipeline.desktop_vision import _pointer_template
+
+    rgb = _screen()
+    marker = _pointer_template(17)
+    rgb[80:80+marker.shape[0], 300:300+marker.shape[1]] = marker[..., None]
+    assert pointer(rgb) is not None
+    assert ground(rgb, [("View", (50, 130, 60, 20))], task).action == {
+        "type": gesture, "x": 80, "y": 140}
+
+
+def test_no_click_on_unresolved_multiple_steps_or_finished_state():
+    screen = _screen()
+    labels = [("Open", (270, 80, 60, 22)), ("Next", (550, 300, 60, 20))]
+    assert ground(screen, labels, 'Choose "Blue" and click Next.').action is None
+    assert ground(screen, labels, 'Do not click Open').action is None
+    assert ground(screen, labels, 'Double-click "Open" then select Next.').action is None
+    completed = [*labels, ("Opened report", (40, 280, 132, 16))]
+    assert ground(screen, completed, 'Click "Open".').operator == "possible_after_state"
+    assert ground(screen, completed, 'Click "Next".').action["type"] == "click"
+    assert ground(screen, [("文件已保存", (20, 285, 90, 24))], '点击保存').operator == "possible_after_state"
+    caption = [*labels, ("I agree", (125, 170, 68, 20))]
+    assert ground(screen, caption, "Accept the terms and click Next").action is None
+    caption = [*labels, ("I accept the policy", (125, 170, 140, 20))]
+    cv2.rectangle(screen, (98, 171), (117, 190), (42, 45, 65), 1)
+    proposal = ground(screen, caption, "Accept the policy and click Next")
+    assert proposal.operator == "row_control" and abs(proposal.action["x"] - 108) <= 2
+
+
+def test_pointer_rejects_competing_arrows_and_plain_shapes():
+    from training.video_pipeline.desktop_vision import _pointer_template
+
+    rgb = np.full_like(_screen(), 190)
+    cv2.fillPoly(rgb, [np.array([[50, 80], [65, 95], [50, 95]])], (255, 255, 255))
+    cv2.putText(rgb, "AAAA", (100, 150), 0, .8, (255, 255, 255), 2)
+    assert pointer(rgb) is None
+    for y, height in [(35, 12), (200, 32)]:
+        marker = _pointer_template(height)
+        rgb[y:y+marker.shape[0], 199:199+marker.shape[1]] = marker[..., None]
+        if height == 12:
+            assert pointer(rgb)[:2] == (200, 36)
+            assert pointer(255 - rgb)[:2] == (200, 36)
+    assert pointer(rgb) is None
+    rgb[:] = 36
+    # A raised index finger above a broad palm with three shorter fingers.
+    rgb[140:151, 210:223] = 253
+    rgb[128:143, 213:215] = 253
+    for x in (216, 219, 222):
+        rgb[134:143, x:x+1] = 253
+    assert pointer(rgb)[:2] == (213, 127)
+
+
+def test_rolling_windows_reuse_only_identical_adjacent_frames(monkeypatch, tmp_path):
+    from training.video_pipeline import clean
+
+    masks = [ChangeMask("cpu")]
+    try:
+        import torch
+    except ImportError:
+        torch = None
+    if torch is not None and torch.cuda.is_available():
+        masks.append(ChangeMask("cuda:0"))
+    rng = np.random.default_rng(2)
+    frames = [np.full((80, 120, 3), 120, np.uint8)] + [
+        rng.integers(88, 153, (80, 120, 3), dtype=np.uint8) for _ in range(5)]
+    for op in masks:
+        for i in [0, 1, 2, 0, 3]:
+            a, b, c = frames[i:i+3]
+            expected = ((np.abs(a.astype(int) - b).max(2) >= 32) & (np.abs(a.astype(int) - c).max(2) >= 32))
+            assert np.array_equal(op(a, b, c, reuse=True), expected)
+        assert not op(a, a, c).any()
+    observations = [Frame(f, i) for i, f in enumerate(frames)]
+    seen = []
+    monkeypatch.setattr(clean, "detect_canvas_rect", lambda rgb, margin: seen.append(id(rgb)))
+    mask = np.zeros((80, 120), np.uint8)
+    mask[35:39, 40:60] = 1
+    cfg = PipelineConfig(video=tmp_path / "v.avi", out_dir=tmp_path)
+    for i in range(4):
+        propose_change(tuple(observations[i:i+3]), mask, "drawing", cfg)
+    assert seen == [id(f) for f in frames]
+
+
+def test_async_image_failure_never_publishes_a_draft(tmp_path, monkeypatch):
+    from training.video_pipeline import desktop
+
+    def broken(frame, path):
+        raise OSError("PNG write failed")
+
+    monkeypatch.setattr(desktop, "_save", broken)
+    Image.fromarray(_screen()).save(tmp_path / "one.png")
+    with pytest.raises(OSError, match="PNG write failed"):
+        _run(tmp_path / "one.png", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_screenshot_correction_and_original_failure_cannot_both_be_accepted(tmp_path):
+    Image.fromarray(_screen()).save(tmp_path / "plain.png")
+    draft = tmp_path / "draft"
+    stats = _run(tmp_path / "plain.png", draft, instruction="Click Save.")
+    assert stats["review_actions"] == {"needs_label": 1}
+    row, = _rows(draft, "review")
+    decision = dict(id=row["id"], decision="correct", category="office", coord_space="norm1000",
+                    action={"type": "click", "x": 125, "y": 254})
+    with pytest.raises(ValueError, match="contradictory"):
+        _run(draft / "review.jsonl", tmp_path / "bad",
+             decisions=_jsonl(tmp_path / "bad.jsonl", dict(decision, verifier_success=False)))
+    approved = tmp_path / "approved"
+    _run(draft / "review.jsonl", approved, decisions=_jsonl(tmp_path / "ok.jsonl", decision))
+    sample, = _rows(approved)
+    assert sample["category"] == "office" and sample["meta"]["category_source"] == "manual_review"

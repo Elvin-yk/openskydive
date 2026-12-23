@@ -13,3 +13,6 @@ Specialist stages:
 """
 
 __version__ = "0.1.0"
+
+# Keep the offline coordinator independent of OpenCV and the vision operators.
+CATEGORIES = ("os", "browser", "office", "drawing", "daily")

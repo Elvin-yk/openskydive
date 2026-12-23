@@ -39,6 +39,49 @@ python -m training.dataflow import-video game data/base.json data/with-game.json
 python -m training.dataflow run data/with-game.json work-game preview-game
 ```
 
+## Desktop drafts
+
+For [desktop media](../video_pipeline/README.md#desktop-media), run recognition
+once. Use the resulting folder with supplied labels or individually reviewed
+actions. A review-only folder has no importable actions. Keep the original
+recording, decisions and verification frames private.
+
+Start with a local `data/base.json`. Replace `held-out.jsonl` with the actual
+independent evaluation inventory. The desktop importer deliberately leaves its
+own `eval.jsonl` empty. Pin the evaluation inventory before importing drafts.
+
+```json
+{"version":1,"items":[],"pools":{"local":{"device":"cpu","slots":2}},"frozen":["held-out.jsonl"]}
+```
+
+```shell
+python -m training.dataflow pin data/base.json data/base-pinned.json
+python -m training.dataflow import-video reviewed data/base-pinned.json data/with-desktop.json --domain auto --source desktop-source --kind single
+python -m training.dataflow run data/with-desktop.json work preview
+```
+
+`--domain auto` keeps the training domain of each single action, its scene,
+task, episode, history, timing and operator. New desktop drafts retain digests
+of the original base task IDs so the same task with a different screenshot
+and wording still matches a holdout. Re-import older drafts from their source
+manifests to recover this check. The coordinator reads `train.jsonl` and
+the referenced observations in `images/`. It does not generate action triples
+or promote pending reviews. To add another folder, use `data/with-desktop.json`
+as the next base and give the new manifest a fresh name in the same directory.
+
+The default pool is `local`. To use both local CPU and CUDA workers, add
+`"local_cuda":{"device":"cuda","slots":1}` to `pools` before pinning and pass
+`--local-pool local --local-pool local_cuda` to `import-video`. Choose
+`--device` separately for recognition. A worker processing a labelled still
+does not repeat OCR or infer its action.
+
+Check `preview/intake.json` for excluded episodes. Both the mixer and the
+independent release check detect identical file bytes or identical dimensions
+and RGB pixels after applying image orientation, including previous and
+intermediate observations. A JPEG decoded and saved as PNG is still the same
+observation. Resizing and lossy modifications can evade exact matching. Keep
+related recordings in one split even when file names or resolutions change.
+
 ## Heterogeneous processing
 
 Each item defaults to local only. The planner picks the smallest assigned input byte count per slot among the explicitly allowed compatible pools. A CUDA requirement is strict. Local CPU and CUDA pools execute concurrently. A remote pool does not authorize a transfer. The coordinator does not provision instances, spend credits, manage account credentials, send source data, or keep cloud sessions alive.
