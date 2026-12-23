@@ -359,8 +359,11 @@ without interrupting audio delivery. The next phrase can interrupt an
 active task even before another network event arrives.
 
 The [quieter interruption check](DECISIONS.md#d163--2026-12-23--detect-quieter-interruptions-without-opening-a-recording)
-uses local energy history while A runs or awaits confirmation. A sustained,
-varying sound above background can cancel the current session. It cannot
+uses local energy history while A runs or awaits confirmation.
+[Waveform checks](DECISIONS.md#d172--2026-12-23--check-waveform-shape-for-quiet-cancellation)
+reject steady sounds or isolated peaks before a sustained, varying
+sound above background can cancel the current session. The quiet
+detector stores summary statistics between callbacks. It cannot
 open a recording, submit a command, alter the media destination or change
 the energy threshold for ordinary capture. This check does not apply to B.
 

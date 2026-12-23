@@ -968,7 +968,7 @@ def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode
 
             test.speech.transcript = "check the next draft"
             await start_speech(test)
-            await feed("rig.feed(.006, 1); rig.feed(.012, 1); rig.feed(.007, 1); rig.feed(0, 12)")
+            await feed("rig.feed(.002, 1, 160); rig.feed(.003, 1, 240); rig.feed(.0018, 1, 200); rig.feed(0, 12)")
             await feed("rig.feed(0, 12)")
             assert not test.engine.active and not await test.page.evaluate("rig.sent.length")
             pending = asyncio.create_task(
@@ -977,9 +977,11 @@ def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode
             try:
                 await test.review.wait_for(timeout=4000)
                 await feed("rig.feed(.007, 12)")
-                await feed("rig.feed(0, 14); rig.feed(.006, 1); rig.feed(.012, 1)")
+                await feed("rig.feed(0, 14); rig.feed(.006, 1); rig.feed(.012, 1); rig.feed(.007, 1)")
                 assert not pending.done() and not await test.page.evaluate("rig.sent.length")
-                await feed("rig.feed(.007, 1); rig.feed(0, 12)")
+                await feed("rig.feed(0, 14); rig.feed(.002, 1, 160); rig.feed(.003, 1, 240)")
+                assert not pending.done() and not await test.page.evaluate("rig.sent.length")
+                await feed("rig.feed(.0018, 1, 200); rig.feed(0, 12)")
                 await feed("rig.feed(0, 12)")
                 result = await asyncio.wait_for(asyncio.shield(pending), timeout=4)
                 assert result["status"] == "stopped" and result["stop_reason"] == "speech_onset"

@@ -7,8 +7,14 @@
       socket.addEventListener("close", resolve, { once: true });
       socket.close();
     }))),
-    feed(level, frames) {
+    feed(level, frames, fundamental = 0) {
       const data = new Float32Array(2048).fill(level);
+      if (fundamental) {
+        for (let i = 0; i < data.length; i++) {
+          const angle = 2 * Math.PI * i * fundamental / 48000;
+          data[i] *= (Math.cos(angle) + Math.cos(2 * angle) + Math.cos(3 * angle)) / Math.sqrt(1.5);
+        }
+      }
       for (let i = 0; i < frames; i++) {
         rig.callbackStart = performance.now();
         rig.processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });

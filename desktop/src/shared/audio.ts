@@ -76,38 +76,105 @@ const MIN_VALID_AUDIO_MS = 260;
 const DEFAULT_SILENCE_MS = 550;
 export const FILE_TRANSCRIPTION_SILENCE_MS = 900;
 
-// A second, local-only gate for speech that is too quiet to start a
-// recording. Store only levels. Require 10 dB over recent background,
-// at least -50 dBFS and a 3 dB change to reject steady room tones.
-function quietInterrupt(listener: NonNullable<AudioPipelineCallbacks["interruption"]>) {
+// A cancellation signal cannot start a recording or submit an instruction.
+// Only summaries of the current session survive the audio callback.
+interface QuietLevel {
+  rms: number;
+  ms: number;
+  varied: boolean;
+  difference: number;
+  periodic: boolean;
+}
+
+const ORIGINAL_QUIET_FLOOR = 10 ** (-50 / 20);
+const MIN_QUIET_FLOOR = 10 ** (-60 / 20);
+
+// Look for a repeating waveform over periods of 2.5–14 ms. Subsample
+// to about 8 kHz and compare only within this callback's analysis window.
+function hasPeriod(input: Float32Array, rate: number): boolean {
+  const stride = Math.max(1, Math.round(rate / 8000));
+  let mean = 0;
+  for (let i = 0; i < input.length; i += stride) mean += input[i];
+  mean /= Math.ceil(input.length / stride);
+  let energy = 0;
+  for (let i = 0; i < input.length; i += stride) energy += (input[i] - mean) ** 2;
+  if (energy <= 0) return false;
+  const first = Math.ceil(rate / stride / 400);
+  const last = Math.floor(rate / stride / 70);
+  for (let period = first; period <= last; period++) {
+    const lag = period * stride;
+    let correlation = 0;
+    for (let i = lag; i < input.length; i += stride) {
+      correlation += (input[i] - mean) * (input[i - lag] - mean);
+    }
+    if (correlation >= energy * 0.55) return true;
+  }
+  return false;
+}
+
+function quietLevel(input: Float32Array, rate: number, rms: number, ms: number): QuietLevel {
+  let peak = Math.abs(input[0]), differences = 0;
+  for (let i = 1; i < input.length; i++) {
+    peak = Math.max(peak, Math.abs(input[i]));
+    differences += (input[i] - input[i - 1]) ** 2;
+  }
+  // A steady tone has a low crest factor. Isolated impulses have a high one.
+  const varied = peak >= 2 * rms && peak <= 10 ** (15 / 20) * rms;
+  const difference = Math.sqrt(differences / Math.max(1, input.length - 1)) / rms;
+  return { rms, ms, varied, difference, periodic: hasPeriod(input, rate) };
+}
+
+function quietSpeech(levels: QuietLevel[]): boolean {
+  if (levels.filter(level => level.varied).length < 2) return false;
+  const recent = levels.map(level => level.rms);
+  const lowest = Math.min(...recent);
+  if (lowest >= BASE_VAD_THRESHOLD || Math.max(...recent) < lowest * 10 ** (3 / 20)) return false;
+  if (lowest >= ORIGINAL_QUIET_FLOOR) return true;
+  // Weaker signals need both a periodic component and a change in shape.
+  const ratios = levels.map(level => level.difference);
+  return levels.some(level => level.periodic)
+    && Math.max(...ratios) >= Math.min(...ratios) * 10 ** (2 / 20);
+}
+
+function quietInterrupt(listener: NonNullable<AudioPipelineCallbacks["interruption"]>, rate: number) {
   const background: number[] = [];
-  const levels: Array<{ rms: number; ms: number }> = [];
+  const levels: QuietLevel[] = [];
   let owner: string | null = null;
   let interrupted: string | null = null;
   let elapsed = 0;
-  return (rms: number, ms: number) => {
+  function analyze(input: Float32Array, rms: number) {
+    const ms = input.length * 1000 / rate;
     const session = listener.session();
     const warm = background.length * ms >= 250;
     const baseline = session && warm ? [...background].sort((a, b) => a - b)[Math.floor(background.length / 2)] : 0;
     background.push(rms);
     while (background.length > Math.ceil(500 / ms)) background.shift();
     const qualifies = session && session !== interrupted && warm &&
-      rms >= Math.max(10 ** (-50 / 20), baseline * 10 ** (10 / 20));
+      rms >= Math.max(MIN_QUIET_FLOOR, baseline * 10 ** (10 / 20));
     if (!qualifies || session !== owner) {
       levels.length = 0;
       elapsed = 0;
       owner = session;
     }
     if (!qualifies) return;
-    levels.push({ rms, ms });
+    levels.push(quietLevel(input, rate, rms, ms));
     elapsed += ms;
     while (elapsed - levels[0].ms >= MIN_SPEECH_MS) elapsed -= levels.shift()!.ms;
-    if (elapsed < MIN_SPEECH_MS) return;
-    const recent = levels.map(level => level.rms);
-    const lowest = Math.min(...recent);
-    if (lowest < BASE_VAD_THRESHOLD && Math.max(...recent) >= lowest * 10 ** (3 / 20)) {
+    if (elapsed >= MIN_SPEECH_MS && quietSpeech(levels)) {
       interrupted = session;
       listener.cancel();
+    }
+  }
+  return (input: Float32Array, rms: number) => {
+    // A 2048-sample callback spans 128 ms at 16 kHz. Keep multiple levels
+    // in the detection window, without touching the ordinary PCM pipeline.
+    const slices = Math.ceil(input.length / (rate * .060));
+    if (slices <= 1) return analyze(input, rms);
+    for (let part = 0; part < slices; part++) {
+      const block = input.subarray(Math.floor(part * input.length / slices), Math.floor((part + 1) * input.length / slices));
+      let energy = 0;
+      for (let i = 0; i < block.length; i++) energy += block[i] ** 2;
+      analyze(block, Math.sqrt(energy / block.length));
     }
   };
 }
@@ -277,7 +344,7 @@ export class VoiceAudioPipeline {
       this.silentGain.gain.value = 0;
 
       const srcRate = ctx.sampleRate;
-      const checkQuiet = this.callbacks.interruption && quietInterrupt(this.callbacks.interruption);
+      const checkQuiet = this.callbacks.interruption && quietInterrupt(this.callbacks.interruption, srcRate);
       let sampleCount = 0;
       let previousSample = 0;
       for (const track of stream.getTracks()) {
@@ -303,7 +370,7 @@ export class VoiceAudioPipeline {
         // A busy renderer can deliver several chunks in a burst. A wall-clock
         // gap between callbacks must not turn a pause into a second command.
         const frameDurationMs = input.length * 1000 / srcRate;
-        checkQuiet?.(rms, frameDurationMs);
+        checkQuiet?.(input, rms);
         if (!this.running || gen !== this.generation) return;
         sampleCount += input.length;
         const now = this.startedAt + sampleCount * 1000 / srcRate;

@@ -1021,6 +1021,11 @@ test("native audio starts before pre-roll, ends on media time and never exports 
         processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(2048).fill(value) } });
       }
     };
+    const play = samples => processor.onaudioprocess({ inputBuffer: { getChannelData: () => samples } });
+    const harmonic = (level, hz) => Float32Array.from({ length: 2048 }, (_, i) => {
+      const angle = i * 2 * Math.PI * hz / rate;
+      return level * (Math.cos(angle) + Math.cos(2 * angle) + Math.cos(3 * angle)) / Math.sqrt(1.5);
+    });
     await pipeline.start({ continuous: true });
     feed(0, 4);
     feed(0.5, 2);
@@ -1069,13 +1074,17 @@ test("native audio starts before pre-roll, ends on media time and never exports 
         onUtterance: () => uploads.push("wav"),
       });
       await active.start({ streamOnly, continuous: !streamOnly });
-      const quietSpeech = () => { feed(.005, 1); feed(.011, 1); feed(.008, 1); };
+      const quietSpeech = () => {
+        play(harmonic(.005, 160)); play(harmonic(.011, 240)); play(harmonic(.008, 200));
+      };
       feed(0, 14);
       quietSpeech(); // Idle speech does not create a command or a recording.
       session = "a";
-      feed(.005, 1); feed(.011, 1);
+      play(harmonic(.005, 160)); play(harmonic(.011, 240));
       session = "b";
-      feed(.008, 1);
+      play(harmonic(.008, 200));
+      feed(0, 14);
+      feed(.005, 1); feed(.011, 1); feed(.008, 1); // A changing DC offset is not speech.
       feed(0, 14);
       feed(.012, 12); // A steady level is insufficient.
       quietSpeech(); // No significant difference from the recent room level.
@@ -1093,6 +1102,36 @@ test("native audio starts before pre-roll, ends on media time and never exports 
       assert.deepEqual(uploads, []);
       assert.equal(active.stopAndExportWav().wav, null);
     }
+    for (rate of [16000, 24000, 44100, 48000, 96000]) {
+      const cancelled = [], uploads = [];
+      const quiet = new VoiceAudioPipeline({
+        interruption: { session: () => "current", cancel: () => cancelled.push(rate) },
+        onSpeechStart: () => uploads.push("begin"), onUtterance: () => uploads.push("wav"),
+      });
+      await quiet.start({continuous: true});
+      feed(0, 32);
+      // A single tone, including incomplete edge blocks, has no speech envelope.
+      const tone = Float32Array.from({length: 2048}, (_, i) => .008 * Math.sin(i * 2 * Math.PI * 440 / rate));
+      play(tone.map((v, i) => i < 1500 ? 0 : v));
+      for (let i = 0; i < 9; i++) play(tone);
+      feed(0, 32);
+      assert.deepEqual(cancelled, []);
+      const slices = Math.ceil(2048 / (rate * .06));
+      for (let frame = 0; frame < 8; frame++) {
+        const block = new Float32Array(2048);
+        for (let s = 0; s < slices; s++) {
+          const n = (frame * slices + s) % 3;
+          const from = Math.floor(s * block.length / slices);
+          const end = Math.floor((s + 1) * block.length / slices);
+          block.set(harmonic([.002, .003, .0018][n], [160, 240, 200][n]).subarray(0, end - from), from);
+        }
+        play(block);
+      }
+      assert.deepEqual(cancelled, [rate]);
+      assert.deepEqual(uploads, []);
+      assert.equal(quiet.stopAndExportWav().wav, null);
+    }
+    rate = 48000;
     // File transcription can retain both halves of a longer command.
     // Resumed audio requires review before a sustained new onset fires.
     for (const silence of [12, 13, 20, 21, 22]) {
