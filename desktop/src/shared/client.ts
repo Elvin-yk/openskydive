@@ -902,6 +902,8 @@ export class DaemonClient {
         protection = "上一步仍按着键或鼠标按钮，已拦截后续操作。请直接指定完整快捷键或拖动动作。";
       } else if (code === "input_uncertain" || code === "native_input_uncertain") {
         protection = "无法确认操作是否生效，已停止。请先检查当前窗口，避免重复操作。";
+      } else if (code === "loop_guard") {
+        protection = "检测到重复动作且画面没有变化，已停止。请检查目标窗口后重试。";
       } else if (code === "no_progress" || code === "repeated_click") {
         protection = code === "no_progress" ? "连续两次操作都没有看到变化，已停止。请检查目标窗口。" : "目标区域没有变化，已拦截重复点击。";
       } else if (code === "control_scope") {

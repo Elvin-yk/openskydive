@@ -505,6 +505,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     ["gateway_lost", /网关连接中断.*先检查/],
     ["rate_limited", /服务繁忙.*稍后再试/],
     ["guide_repeated", /重复标注.*未操作应用/],
+    ["loop_guard", /重复动作且画面没有变化/],
     ["no_progress", /连续两次/], ["repeated_click", /拦截重复点击/],
     ["control_state_target", /未点击/], ["control_state_missing", /未点击/],
     ["control_state_unknown", /避免重复点击/], ["control_state_mismatch", /状态与要求不符/],
