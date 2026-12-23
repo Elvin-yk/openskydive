@@ -1550,7 +1550,8 @@ class AgentEngine:
             if key and self.settings.max_steps < 2:
                 self.stop_reason = "document_preparation"
                 await self._emit("error", {
-                    "code": "document_preparation", "message": "This edit requires at least two steps.",
+                    "code": "document_preparation", "cause": "step_budget",
+                    "message": "This edit requires at least two steps.",
                 })
                 return "stopped"
             action = Action(type="key", keys=key) if key else Action(type="type", text=session.scope.literal)

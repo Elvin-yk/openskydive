@@ -710,7 +710,7 @@ export class DaemonClient {
       this.handlers.onStatusPatch({ step: Number(data.step || 0) });
       const description = String(data.describe || "action");
       const action = data.action as { type?: string } | undefined;
-      const text = data.focus_blocked
+      const text = data.denied === true ? "已拒绝这一步，未执行。" : data.focus_blocked
         ? `焦点不符，未执行 ${description}`
         : data.ok === false
           ? `未完成 ${description} · ${data.detail || "操作失败"}`
@@ -721,7 +721,7 @@ export class DaemonClient {
         id: `a-${now}-${Math.random()}`,
         kind: "action",
         text,
-        detail: String(data.detail || ""),
+        detail: data.denied === true ? "" : String(data.detail || ""),
         ok: Boolean(data.ok),
         ts: now,
       });
@@ -804,7 +804,7 @@ export class DaemonClient {
     if (etype === "done") {
       const result = String(data.text || "任务已结束。");
       const text = data.reason === "entry_checked" && data.text_verification === "matched"
-        ? "已在光标处核对输入文字，请确认目标文档。"
+        ? "已核对输入文字，请确认目标文档或表单。"
         : data.reason === "control_already_set" && data.control_verification === "matched" ? "目标已处于要求的状态，没有点击。"
         : data.reason === "control_checked" && data.control_verification === "matched" ? "已操作一次，核对后目标状态符合要求。"
         : data.reason === "notepad_edited" && data.text_verification === "matched" ? result
@@ -848,6 +848,14 @@ export class DaemonClient {
         protection = "鼠标仍处于按下状态，未输入。请松开按键后重试。";
       } else if (code === "dictation_target" || code === "document_unavailable") {
         protection = "无法确认输入位置。请把光标放回目标正文，取消选中后重试。";
+      } else if (code === "document_preparation") {
+        protection = data.cause === "step_budget"
+          ? "追加或替换至少需要两步。请检查最大步数，尚未移动光标。"
+          : "无法准备这次编辑。请检查文档，将光标放在正文里并取消选中。";
+      } else if (code === "document_changed") {
+        protection = "文档、选区或要写入的文字发生变化，已停止。请先检查正文和选区。";
+      } else if (code === "entry_target_mismatch" || code === "entry_focus_changed") {
+        protection = "输入目标或光标位置有变化，已停止。请检查当前窗口和输入位置。";
       } else if (code === "dictation_ambiguous") {
         protection = "没听清要输入的内容，请一次只说一条指令。";
       } else if (code === "edit_disabled") {
@@ -859,14 +867,14 @@ export class DaemonClient {
       } else if (code === "edit_distance" || code === "edit_selection") {
         protection = "无法安全定位这段文字。请先选中完整目标，再发出编辑指令。";
       } else if (code === "edit_focus" || code === "entry_focus") {
-        protection = "没有确认正文焦点。请先点进目标正文。";
+        protection = "未能核对输入位置。请先点进目标正文或空白输入框。";
       } else if (code === "edit_unsupported") {
         protection = "当前只支持短的单行记事本文档。请先在一行普通文字上测试。";
       } else if (code === "edit_changed" || code === "edit_uncertain") {
         protection = "无法核实记事本变化，已停止。请先检查选区和正文。";
       } else if (code === "step_abstained") {
         if (data.cause === "spoken_target") {
-          protection = "没能核对目标名称，未点击。请修改原话中的名称，核对后再提交。";
+          protection = "没能核对目标名称，未点击。请修改原话，核对空格、连字符和文件扩展名。";
         } else if (data.clarification === "target") {
           protection = "已停止。要操作哪个项目？请在新指令中说出屏幕上显示的完整名称。";
         } else if (data.clarification === "state") {
@@ -879,7 +887,7 @@ export class DaemonClient {
       } else if (code === "unverified_result") {
         protection = "已尝试操作，无法核实结果。请先检查当前窗口，避免重复操作。";
       } else if (code === "entry_mismatch" || code === "document_range_mismatch") {
-        protection = "输入结果可能有误，已停止。请先检查正文。";
+        protection = "输入结果与预期不符，已停止。请先检查已输入的文字，避免重复操作。";
       } else if (code === "gateway_lost") {
         protection = "网关连接中断，已停止。请先检查目标窗口，避免重复操作。";
       } else if (code === "rate_limited") {
@@ -897,9 +905,11 @@ export class DaemonClient {
       } else if (code === "no_progress" || code === "repeated_click") {
         protection = code === "no_progress" ? "连续两次操作都没有看到变化，已停止。请检查目标窗口。" : "目标区域没有变化，已拦截重复点击。";
       } else if (code === "control_scope") {
-        protection = "只允许单击目标一次，已拦截其他操作。";
+        protection = "已拦截超出指令范围的操作。请一次只指定一个目标和一项操作。";
       } else if (code === "control_state_missing" || code === "control_state_target") {
-        protection = "没能核对目标名称或状态，未点击。请确认名称和当前窗口。";
+        protection = data.cause === "spoken_target"
+          ? "没能核对目标名称或状态，未点击。请修改原话，核对空格、连字符和文件扩展名。"
+          : "没能核对目标名称或状态，未点击。请确认名称和当前窗口。";
       } else if (code === "control_state_mismatch") {
         protection = "操作后目标状态与要求不符，已停止。请检查选中或勾选状态。";
       } else if (code === "control_state_unknown") {

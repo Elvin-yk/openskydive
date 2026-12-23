@@ -368,7 +368,7 @@ test("unverified results remain explicit in HUD and narration", () => {
     finish({ verification: "unknown", reason, control_verification: "matched" });
     finish({ verification: "unknown", reason, control_verification: "unknown", text: "Unverified" });
   }
-  assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已在光标处核对输入文字，请确认目标文档。", "结果待核对 · Sent",
+  assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已核对输入文字，请确认目标文档或表单。", "结果待核对 · Sent",
     "已重复一次并核对正文。", "结果待核对 · Sent",
     "已发送一次点击，实际效果待核对。", "点击后画面有变化，请核对实际效果。", "已点击一次，未检测到画面变化，请核对。",
     "已点击一次，已核对目标处于选中状态。", "已点击一次，已核对开关状态发生变化。",
@@ -395,6 +395,23 @@ test("a refusal ends with a safety notice without replaying model text or announ
   assert.deepEqual(speech, []);
 });
 
+test("denied actions and edit limits never imply an input or echo a proposal", () => {
+  const timeline = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item), onStatusPatch: () => {}, onOverlay: () => {},
+  });
+  client.handleMessage({ type: "event", event: { type: "action", data: {
+    denied: true, action: { type: "key" }, ok: false, describe: "private proposal", detail: "private",
+  } } });
+  assert.match(timeline[0].text, /拒绝.*未执行/);
+  assert.equal(timeline[0].ok, false);
+  assert.doesNotMatch(JSON.stringify(timeline), /private/);
+  client.handleMessage({ type: "event", event: { type: "error", data: {
+    code: "document_preparation", cause: "step_budget",
+  } } });
+  assert.match(timeline.at(-1).text, /至少需要两步.*尚未移动光标/);
+});
+
 test("only a pre-click target handoff can offer the current spoken command for editing", () => {
   const timeline = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
@@ -409,6 +426,7 @@ test("only a pre-click target handoff can offer the current spoken command for e
         ["control_state_missing", "control_state_target", "step_abstained"].includes(code);
       assert.equal(timeline.at(-1).retrySession, canEdit ? "current" : undefined);
       assert.deepEqual(timeline.at(-1).retryRange, canEdit ? [7, 15] : undefined);
+      assert.equal(timeline.at(-1).text.includes("连字符"), canEdit);
     }
   }
   for (const span of [undefined, null, 5, "1,3", [3], [1, 2, 3], [1, 1], [2, 1], [-1, 8], [1, 2.5], ["1", 2]]) {
@@ -476,6 +494,9 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     ["control_state_target", /未点击/], ["control_state_missing", /未点击/],
     ["control_state_unknown", /避免重复点击/], ["control_state_mismatch", /状态与要求不符/],
     ["control_scope", /一次/],
+    ["document_preparation", /取消选中/], ["document_changed", /文档.*选区/],
+    ["entry_target_mismatch", /输入目标/], ["entry_focus_changed", /光标位置/],
+    ["entry_mismatch", /避免重复操作/],
   ]) {
     client.handleMessage({ type: "event", event: { type: "error", data: { code, message: "private label" } } });
     assert.match(timeline.at(-1).text, hint);

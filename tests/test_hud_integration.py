@@ -580,6 +580,9 @@ def test_missing_assisted_control_offers_the_original_transcript_only_before_inp
             await test.page.get_by_text("没能核对目标名称或状态", exact=False).first.wait_for(timeout=4500)
             retry = test.page.get_by_role("button", name="修改原话", exact=False)
             if source == "voice":
+                notice = test.page.locator(".notice-text")
+                assert "空格、连字符和文件扩展名" in await notice.inner_text()
+                assert await notice.evaluate("e => e.scrollHeight <= e.clientHeight + 1")
                 await retry.click(timeout=4000)
                 assert await test.draft.input_value() == transcript
                 assert not await retry.count()
