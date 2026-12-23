@@ -2262,67 +2262,123 @@ class ModelBundle:
             cur_ids = torch.cat([cur_ids, next_tensor], dim=1)
         return generated
 
+    def _register_hidden_capture(self, captured: list[Any]) -> list[Any]:
+        """Capture the last hidden state of each forward during model.generate().
+
+        The confidence head consumes the post-final-norm hidden state at the last
+        response token (the lm_head input). Recording it during generation avoids
+        re-running a second full multimodal forward after generate() returns.
+        """
+        torch = _require_torch()
+        handles: list[Any] = []
+
+        def _capture(value: Any) -> None:
+            if not torch.is_tensor(value) or value.numel() == 0:
+                return
+            if value.ndim >= 2:
+                last = value.reshape(-1, int(value.shape[-1]))[-1]
+            else:
+                last = value.reshape(-1)
+            captured.append(last.detach().clone())
+
+        lm_head = find_lm_head(self._hook_base()) or find_lm_head(self.model)
+        norm = find_final_norm(self._hook_base()) or find_final_norm(self.model)
+        if lm_head is not None and hasattr(lm_head, "register_forward_pre_hook"):
+            def _head_pre(module: Any, args: Any, kwargs: Any = None) -> None:
+                value = args[0] if args else None
+                if value is None and isinstance(kwargs, Mapping):
+                    value = kwargs.get("hidden_states")
+                    if value is None:
+                        value = kwargs.get("input")
+                _capture(value)
+
+            try:
+                handles.append(lm_head.register_forward_pre_hook(_head_pre, with_kwargs=True))
+            except TypeError:  # pragma: no cover - older torch
+                handles.append(
+                    lm_head.register_forward_pre_hook(
+                        lambda module, args: _head_pre(module, args, None)
+                    )
+                )
+        elif norm is not None and hasattr(norm, "register_forward_hook"):
+            def _norm_post(module: Any, args: Any, output: Any) -> None:
+                value = output[0] if isinstance(output, (tuple, list)) and output else output
+                _capture(value)
+
+            handles.append(norm.register_forward_hook(_norm_post))
+        return handles
+
     def _generate_ids(
         self,
         input_ids: Any,
         attention_mask: Any,
         media: Mapping[str, Any],
         max_new_tokens: int,
+        *,
+        capture_hidden: list[Any] | None = None,
     ) -> list[int]:
         _require_torch()
-        eos = _eos_token_id(self.tokenizer)
-        if self.is_mock:
-            return self._manual_generate(input_ids, attention_mask, media, max_new_tokens)
-        generate = getattr(self.model, "generate", None)
-        if not callable(generate):
-            raise RuntimeError(
-                f"real model family {self.model_family!r} has no generate(); "
-                "refusing silent text/manual fallback"
-            )
-        gen_inputs = {
-            "input_ids": input_ids,
-            "attention_mask": attention_mask,
-            **media,
-        }
-        kwargs: dict[str, Any] = {
-            "max_new_tokens": int(max_new_tokens),
-            "do_sample": False,
-            "use_cache": True,
-        }
-        pad_id = getattr(self.tokenizer, "pad_token_id", None)
-        if isinstance(pad_id, int) and not isinstance(pad_id, bool):
-            kwargs["pad_token_id"] = pad_id
-        if eos is not None:
-            kwargs["eos_token_id"] = eos
+        handles = self._register_hidden_capture(capture_hidden) if capture_hidden is not None else []
         try:
-            output = generate(**gen_inputs, **kwargs)
-        except Exception as exc:
-            raise RuntimeError(
-                f"model.generate failed for family {self.model_family!r}: "
-                f"{type(exc).__name__}: {exc}"
-            ) from exc
-        if torch.is_tensor(output):
-            seq = output
-        elif hasattr(output, "sequences"):
-            seq = output.sequences
-        elif isinstance(output, (list, tuple)) and output:
-            seq = output[0]
-        else:
-            seq = None
-        if seq is None or not torch.is_tensor(seq):
-            raise RuntimeError(
-                f"model.generate for family {self.model_family!r} returned no token sequences"
-            )
-        if seq.ndim == 1:
-            seq = seq.unsqueeze(0)
-        plen = int(input_ids.shape[1])
-        generated: list[int] = []
-        for raw in seq[0, plen:].tolist():
-            tid = int(raw)
-            if eos is not None and tid == eos:
-                break
-            generated.append(tid)
-        return generated
+            eos = _eos_token_id(self.tokenizer)
+            if self.is_mock:
+                return self._manual_generate(input_ids, attention_mask, media, max_new_tokens)
+            generate = getattr(self.model, "generate", None)
+            if not callable(generate):
+                raise RuntimeError(
+                    f"real model family {self.model_family!r} has no generate(); "
+                    "refusing silent text/manual fallback"
+                )
+            gen_inputs = {
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+                **media,
+            }
+            kwargs: dict[str, Any] = {
+                "max_new_tokens": int(max_new_tokens),
+                "do_sample": False,
+                "use_cache": True,
+            }
+            pad_id = getattr(self.tokenizer, "pad_token_id", None)
+            if isinstance(pad_id, int) and not isinstance(pad_id, bool):
+                kwargs["pad_token_id"] = pad_id
+            if eos is not None:
+                kwargs["eos_token_id"] = eos
+            try:
+                output = generate(**gen_inputs, **kwargs)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"model.generate failed for family {self.model_family!r}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            if torch.is_tensor(output):
+                seq = output
+            elif hasattr(output, "sequences"):
+                seq = output.sequences
+            elif isinstance(output, (list, tuple)) and output:
+                seq = output[0]
+            else:
+                seq = None
+            if seq is None or not torch.is_tensor(seq):
+                raise RuntimeError(
+                    f"model.generate for family {self.model_family!r} returned no token sequences"
+                )
+            if seq.ndim == 1:
+                seq = seq.unsqueeze(0)
+            plen = int(input_ids.shape[1])
+            generated: list[int] = []
+            for raw in seq[0, plen:].tolist():
+                tid = int(raw)
+                if eos is not None and tid == eos:
+                    break
+                generated.append(tid)
+            return generated
+        finally:
+            for handle in handles:
+                try:
+                    handle.remove()
+                except Exception:
+                    pass
 
     def generate(
         self,
@@ -2357,47 +2413,57 @@ class ModelBundle:
                     "real-model generation has no encoded image payload; "
                     "refusing text-only generate"
                 )
+        # Confidence needs the hidden state of the last response token. Capture
+        # it during generation (lm_head pre-hook) instead of re-running the whole
+        # multimodal prompt afterwards. Only fall back to a second forward when
+        # generation was truncated at max_new_tokens (the final token was sampled
+        # but not yet consumed) or when a custom generate path bypassed lm_head.
+        captured_hidden: list[Any] = []
         gen_ids = self._generate_ids(
-            input_ids, attention_mask, media, int(max_new_tokens)
+            input_ids,
+            attention_mask,
+            media,
+            int(max_new_tokens),
+            capture_hidden=captured_hidden if self.confidence_head is not None else None,
         )
-        # Confidence from the final hidden state at the last generated token
-        # (or the prompt end when nothing was generated). Only run this extra
-        # forward when a confidence head is loaded, and fail explicitly if the
-        # head exists but the final hidden state cannot be captured.
-        full_ids = input_ids
-        extra_len = 0
-        if gen_ids:
-            extra_len = len(gen_ids)
-            gen_tensor = torch.tensor(
-                [gen_ids], dtype=torch.long, device=input_ids.device
-            )
-            full_ids = torch.cat([input_ids, gen_tensor], dim=1)
         raw_confidence: float | None = None
         if self.confidence_head is not None:
-            media_full = _extend_sequence_aligned_media(
-                media, int(input_ids.shape[1]), extra_len
-            )
-            logits, hidden = _forward_with_hidden(
-                self.model,
-                self._hook_base(),
-                {
-                    "input_ids": full_ids,
-                    "attention_mask": torch.ones_like(full_ids),
-                    **media_full,
-                },
-                want_hidden=True,
-            )
-            if hidden is None:
-                raise RuntimeError(
-                    "confidence head is loaded but final hidden state was not captured "
-                    f"for family {self.model_family!r}"
+            hidden_last: Any = None
+            if len(captured_hidden) == len(gen_ids) + 1:
+                hidden_last = captured_hidden[-1]
+            if hidden_last is None:
+                full_ids = input_ids
+                extra_len = 0
+                if gen_ids:
+                    extra_len = len(gen_ids)
+                    gen_tensor = torch.tensor(
+                        [gen_ids], dtype=torch.long, device=input_ids.device
+                    )
+                    full_ids = torch.cat([input_ids, gen_tensor], dim=1)
+                media_full = _extend_sequence_aligned_media(
+                    media, int(input_ids.shape[1]), extra_len
                 )
-            if hidden.ndim == 3:
-                hidden_last = hidden[0, -1, :]
-            elif hidden.ndim == 2:
-                hidden_last = hidden[-1, :]
-            else:
-                hidden_last = hidden
+                logits, hidden = _forward_with_hidden(
+                    self.model,
+                    self._hook_base(),
+                    {
+                        "input_ids": full_ids,
+                        "attention_mask": torch.ones_like(full_ids),
+                        **media_full,
+                    },
+                    want_hidden=True,
+                )
+                if hidden is None:
+                    raise RuntimeError(
+                        "confidence head is loaded but final hidden state was not captured "
+                        f"for family {self.model_family!r}"
+                    )
+                if hidden.ndim == 3:
+                    hidden_last = hidden[0, -1, :]
+                elif hidden.ndim == 2:
+                    hidden_last = hidden[-1, :]
+                else:
+                    hidden_last = hidden
             raw_confidence = self.confidence_from_hidden(hidden_last)
         eos = _eos_token_id(self.tokenizer)
         clean_ids = [int(i) for i in gen_ids if eos is None or int(i) != eos]

@@ -1785,6 +1785,135 @@ def test_tlive_real_encode_fails_closed_on_missing_or_unencoded_image(tmp_path, 
     assert len(state["processor"].calls) == 3
 
 
+def test_tlive_generate_captures_confidence_hidden_without_second_forward(
+    tmp_path, monkeypatch
+):
+    torch = pytest.importorskip("torch")
+    from PIL import Image
+
+    model_dir = _write_tlive_model_dir(tmp_path)
+    image_path = tmp_path / "screen.png"
+    Image.new("RGB", (8, 8), "white").save(image_path)
+    record = _tlive_canonical_record(image_path)
+    state = _install_fake_tlive_env(monkeypatch)
+    bundle = trainer.load_v2_bundle(
+        str(model_dir),
+        output_format="compact",
+        dtype="fp32",
+        device="cpu",
+        trust_remote_code=True,
+    )
+    bundle.confidence_head = trainer.ResponseConfidenceHead(32)
+    bundle.model.eval()
+    model = state["model"]
+
+    target_ids = bundle.tokenizer.encode("click 100 200 OK", add_special_tokens=False)
+    eos = int(bundle.tokenizer.eos_token_id)
+    enc = bundle.encode_record(record, add_generation_prompt=True, include_target=False)
+    prompt_len = int(enc["input_ids"].shape[1])
+    media = {
+        k: v for k, v in enc.items() if k not in {"input_ids", "attention_mask", "labels"}
+    }
+    full_ids = torch.cat(
+        [enc["input_ids"], torch.tensor([target_ids], dtype=torch.long)], dim=1
+    )
+    media_full = trainer._extend_sequence_aligned_media(
+        media, prompt_len, len(target_ids)
+    )
+    with torch.no_grad():
+        _, ref_hidden = trainer._forward_with_hidden(
+            bundle.model,
+            bundle.base_model,
+            {
+                "input_ids": full_ids,
+                "attention_mask": torch.ones_like(full_ids),
+                **media_full,
+            },
+            want_hidden=True,
+        )
+    expected_conf = bundle.confidence_from_hidden(ref_hidden[0, -1, :])
+
+    sampled = list(target_ids) + [eos]
+
+    def fake_cached_generate(input_ids=None, attention_mask=None, **kwargs):
+        seq = input_ids
+        media_keys = {
+            "pixel_values": kwargs.get("pixel_values"),
+            "image_grid_thw": kwargs.get("image_grid_thw"),
+        }
+        model.generate_calls.append(
+            {
+                "input_shape": tuple(seq.shape),
+                "pixel_shape": tuple(media_keys["pixel_values"].shape),
+                "attention_shape": tuple(attention_mask.shape),
+                "kwargs": sorted(kwargs.keys()),
+            }
+        )
+        # Mimic one forward per sampled token: forward(prefix) predicts the next
+        # token, then the sampled token is appended (EOS included, as in HF).
+        for tid in sampled:
+            with torch.no_grad():
+                model.forward(
+                    seq,
+                    attention_mask=torch.ones_like(seq),
+                    **media_keys,
+                )
+            nxt = torch.tensor([[int(tid)]], dtype=seq.dtype, device=seq.device)
+            seq = torch.cat([seq, nxt], dim=1)
+        return seq
+
+    monkeypatch.setattr(model, "generate", fake_cached_generate)
+    model.forward_calls.clear()
+    model.generate_calls.clear()
+    generated = bundle.generate(record, max_new_tokens=32)
+    assert generated["parse_ok"], generated["parse_error"]
+    assert generated["raw_confidence"] == pytest.approx(expected_conf, abs=1e-6)
+    # Generated k clean tokens + EOS require k+1 forwards (prefill + decode).
+    # No extra full multimodal forward is issued after generate().
+    assert len(model.generate_calls) == 1
+    assert len(model.forward_calls) == len(sampled)
+
+    # max_new_tokens truncation: the final sampled token was not consumed by a
+    # forward, so the fallback single full forward must run once.
+    truncated = [target_ids[0]]
+
+    def fake_truncated_generate(input_ids=None, attention_mask=None, **kwargs):
+        seq = input_ids
+        media_keys = {
+            "pixel_values": kwargs.get("pixel_values"),
+            "image_grid_thw": kwargs.get("image_grid_thw"),
+        }
+        for tid in truncated:
+            with torch.no_grad():
+                model.forward(seq, attention_mask=torch.ones_like(seq), **media_keys)
+            nxt = torch.tensor([[int(tid)]], dtype=seq.dtype, device=seq.device)
+            seq = torch.cat([seq, nxt], dim=1)
+        return seq
+
+    trunc_ids = torch.cat(
+        [enc["input_ids"], torch.tensor([truncated], dtype=torch.long)], dim=1
+    )
+    trunc_media = trainer._extend_sequence_aligned_media(media, prompt_len, len(truncated))
+    with torch.no_grad():
+        _, trunc_hidden = trainer._forward_with_hidden(
+            bundle.model,
+            bundle.base_model,
+            {
+                "input_ids": trunc_ids,
+                "attention_mask": torch.ones_like(trunc_ids),
+                **trunc_media,
+            },
+            want_hidden=True,
+        )
+    trunc_expected = bundle.confidence_from_hidden(trunc_hidden[0, -1, :])
+    monkeypatch.setattr(model, "generate", fake_truncated_generate)
+    model.forward_calls.clear()
+    trunc_out = bundle.generate(record, max_new_tokens=1)
+    assert trunc_out["raw_confidence"] == pytest.approx(trunc_expected, abs=1e-6)
+    # one prefill forward during fake generate + one fallback full forward
+    assert len(model.forward_calls) == len(truncated) + 1
+
+
 def test_tlive_generate_failure_does_not_fall_back_to_text(tmp_path, monkeypatch):
     pytest.importorskip("torch")
     from PIL import Image
