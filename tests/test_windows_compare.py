@@ -46,6 +46,24 @@ def _run(local=False):
     }
 
 
+def test_warm_editor_setup_is_an_explicit_profile_outside_the_effect_clock():
+    warm = _run(local=True)
+    for row in warm["trials"]:
+        if row["app"] == "private_richedit":
+            row["editor_setup_ms"] = 150.8
+    second = copy.deepcopy(warm)
+    second["trials"][0]["editor_setup_ms"] = 1100
+    assert compare(warm, second)["comparison"] == "repeat"
+    assert compare(_run(), warm)["comparison"] == "controls"
+    with pytest.raises(ValueError, match="startup profiles"):
+        compare(_run(local=True), warm)
+    for index, value in ((0, True), (0, -1), (0, float("inf")), (2, 0)):
+        bad = copy.deepcopy(warm)
+        bad["trials"][index]["editor_setup_ms"] = value
+        with pytest.raises(ValueError, match="startup timing"):
+            compare(warm, bad)
+
+
 def test_hud_comparison_requires_matching_draft_delivery_paths_and_evidence():
     hud = _run()
     hud.update(hud=True, effect_origin="submit", sample_rate=48000, block_samples=2048,

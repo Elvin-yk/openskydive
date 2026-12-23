@@ -2023,6 +2023,29 @@ typed edits under the existing policy. An unreviewed final transcript
 cannot select this shortcut. Disable local editor macros to restore
 model proposals or revert the extension with its disclosure.
 
+## D165 — 2026-12-23 — Separate private editor startup from focus verification
+
+**Evidence.** At `fadc360` one of 485 Windows integration checks stopped
+at the first RichEdit query after 1200.8 ms. The worker had initialized
+COM in 196 ms without touching the control. A local diagnostic across
+16 fresh processes found a median 20.1 ms for that first query and
+4.6 ms for the next. The hosted delay did not reproduce locally.
+
+**Decision.** During the existing five-second setup for assisted
+private editors, also bind the fixture's own UIA provider and require
+its text pattern. Discard the node. Read no text, selection or target
+answer. Report the time spent on this setup separately. The controller
+must still read and verify focus under the normal deadlines. A missing
+provider fails setup. A timed-out read fails the trial. Do not extend
+dispatch deadlines or retry failed operations. Preserve cold-provider
+and timeout coverage independently.
+
+**Migration and rollback.** Only the assisted isolated RichEdit fixture
+changes. Compare timings within a single setup profile. Older reports
+have no provider setup duration. There is no new input permission,
+application read, live route or change to success criteria. Revert this
+fixture change to bind the provider on first observation.
+
 ## Decision template
 
 ```text

@@ -363,6 +363,8 @@ async def run_case(case: Case, settings: Settings, pcm: bytes | None = None, *, 
         async with context as surface:
             display.setdefault("runtime", surface.mode)
             display["size"] = list(surface.size)
+            if private and local_controls and case.app == "notepad":
+                display["editor_setup_ms"] = surface.editor_setup_ms
             if surface.mode == "browser":
                 display["browser"] = surface.browser_name
                 display["browser_version"] = surface._browser.version

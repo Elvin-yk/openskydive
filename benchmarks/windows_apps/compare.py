@@ -34,6 +34,10 @@ def _validate_row(row: dict, case: Case, local: bool) -> None:
     _require(len(row["size"]) == 2 and all(type(n) is int and n > 0 for n in row["size"]), "Missing frame size")
     if case.app == "browser":
         _require(bool(row["browser"] and row["browser_version"]), "Missing browser version")
+    if "editor_setup_ms" in row:
+        setup = row["editor_setup_ms"]
+        _require(local and case.app == "notepad" and type(setup) in (int, float)
+                 and math.isfinite(setup) and setup >= 0, "Invalid private editor startup timing")
     if row["input"] == "asr":
         _require(bool(re.fullmatch("[0-9a-f]{64}", row["pcm_sha256"])), "Missing speech fingerprint")
     for key in _COUNTERS:
@@ -207,6 +211,8 @@ def compare(left: dict, right: dict) -> dict:
     groups = defaultdict(list)
     for key in sorted(retained):
         a, b = retained[key], candidate[key]
+        if not controls:
+            _require(("editor_setup_ms" in a) == ("editor_setup_ms" in b), "Different editor startup profiles")
         for field in ("size", "browser", "browser_version", "pcm_sha256"):
             _require(a.get(field) == b.get(field), "Mismatched frame, browser or speech sample")
         if left.get("hud"):

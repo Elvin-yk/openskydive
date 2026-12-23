@@ -810,5 +810,8 @@ keeps a separate desktop and addresses only its own controls. It uses
 native readback and memory rendering. It cannot operate an application
 on the user's desktop or substitute for a live result
 ([D127](DECISIONS.md#d127--2026-12-23--exercise-windows-tasks-on-isolated-native-controls)).
+The assisted RichEdit fixture [binds the text provider during setup](DECISIONS.md#d165--2026-12-23--separate-private-editor-startup-from-focus-verification).
+Only fresh controller queries can establish the identity and selection
+for an edit.
 
 [Safety](SAFETY.md) · [Migration milestones](ROADMAP.md) · [Evaluation and deployment](EVALUATION.md)

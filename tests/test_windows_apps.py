@@ -1214,6 +1214,40 @@ private_win32 = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize("cause", ["ready", "process", "handle", "denied", "late", "lost"])
+def test_private_editor_startup_binds_only_its_provider_and_never_reads_text(cause):
+    from benchmarks.windows_apps.isolated import _PinnedReader
+
+    async def scenario():
+        window = (101, 8)
+        handle = 42
+        complete = False
+        requests = []
+
+        def pattern(kind):
+            nonlocal complete
+            requests.append(kind)
+            complete = True
+            return None if cause == "denied" else object()
+
+        node = SimpleNamespace(CurrentProcessId=8 if cause != "process" else 9,
+                               CurrentNativeWindowHandle=42 if cause != "handle" else 7, GetCurrentPattern=pattern)
+        client = SimpleNamespace(api=SimpleNamespace(GetFocusedElement=lambda: node),
+                                 u=SimpleNamespace(UIA_TextPatternId=2))
+        reader = _PinnedReader(lambda: window, lambda *p: 101,
+                               keyboard_focus=lambda _: 0 if complete and cause == "lost" else handle)
+
+        async def call(fn, timeout):
+            assert timeout == 5
+            return fn(client, lambda: not complete or cause != "late")
+
+        reader._call = call
+        assert await reader.prepare_editor(window, handle) is (cause == "ready")
+        assert requests == ([] if cause in {"process", "handle"} else [2])
+
+    asyncio.run(scenario())
+
+
 @private_win32
 @pytest.mark.parametrize(("case", "actions", "app", "passed"), [
     ("notepad-type-en", [{"type": "type", "text": "Hello world"}, DONE], "private_richedit", True),
@@ -1295,6 +1329,10 @@ async def _exercise_private_cases(desktop, cases, assisted, voice):
                 assert row["review"] == ("voice_selection" if goal.selection_only else "voice_replace"), row
                 assert not row["dispatches"] and row["verification"] == "unchanged", row
                 continue
+            if assisted and case.app == "notepad":
+                assert row["editor_setup_ms"] >= 0
+            else:
+                assert "editor_setup_ms" not in row
             if goal.selection_only and not assisted:
                 # A correct scripted point is visible to the independent
                 # verifier. The visual controller has no local state proof.
@@ -1422,6 +1460,8 @@ async def _exercise_pinned_edits(desktop, cases, transport):
                     assert result["text_verification"] == "matched"
                     trace = surface.diagnostics(engine)
                     steps = 1 + bool(TaskScope().restrict(case.prompt).document_key)
+                    assert trace["checks_ms"][0][0] == "prepare_editor" and trace["checks_ms"][0][-1]
+                    assert surface.editor_setup_ms >= 0
                     budgets = [budget for phase, _, budget, _ in trace["checks_ms"] if phase == "editor_focus"]
                     assert budgets == [1200, 450] * steps, (case.id, trace)
                     assert not any(phase == "observe" for phase, *_ in trace["checks_ms"])

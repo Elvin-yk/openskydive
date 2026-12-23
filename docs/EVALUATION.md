@@ -202,6 +202,14 @@ Keep this fixture outside the live Windows application sample under
 It does not cover real shell focus, file associations, application
 startup, floating windows or the hardware input stack.
 
+Under [D165](DECISIONS.md#d165--2026-12-23--separate-private-editor-startup-from-focus-verification)
+an assisted private RichEdit trial reports `editor_setup_ms`. The
+five-second setup now binds the control's text provider as well as
+initializing COM. No selection or text is read during that binding.
+Failure stops setup. Include setup failures in the denominator.
+Controller focus checks keep their normal deadlines. Keep trials with
+and without this warmup separate when comparing editor timings.
+
 On Windows, `--isolated` runs the shared controller on these controls
 and the disposable headless forms. It requires an explicit loopback
 service and task selection. For example, with the local step gateway

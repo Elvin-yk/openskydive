@@ -31,6 +31,20 @@ class _PinnedReader(FixtureReader):
         # All input must pass through PrivateControls.execute and its envelope.
         return ActionResult(False, "UIA activation is excluded from private trials", cancelled=True)
 
+    async def prepare_editor(self, window, handle):
+        """Bind the private provider once. Do not cache a node or inspect a selection."""
+        def ready(client, valid):
+            if not valid() or self.foreground() != window or self.keyboard_focus(window) != handle:
+                return False
+            node = client.api.GetFocusedElement()
+            if (not node or node.CurrentProcessId != window[1] or node.CurrentNativeWindowHandle != handle
+                    or not valid()):
+                return False
+            pattern = node.GetCurrentPattern(client.u.UIA_TextPatternId)
+            return bool(pattern and valid() and self.foreground() == window and self.keyboard_focus(window) == handle)
+
+        return await self._call(ready, 5)
+
     async def _call(self, func, timeout):
         def invoke(client, valid):
             def focused():
@@ -50,13 +64,13 @@ class _PinnedReader(FixtureReader):
         # A failed observation and a failed post-dispatch read need different
         # investigations. Keep only the phase, elapsed time and deadline.
         phase = getattr(func, "__qualname__", "").split(".<locals>")[0].split(".")[-1]
-        if phase not in {"observe", "verify", "editor_focus", "verify_insertion", "read_effect", "bind"}:
+        if phase not in {"prepare_editor", "observe", "verify", "editor_focus", "verify_insertion", "read_effect", "bind"}:
             phase = "other"
         started = time.perf_counter()
         available = False
         try:
             result = await super()._call(invoke, timeout)
-            available = result is not None
+            available = result is not None and result is not False
             return result
         finally:
             self.checks.append((phase, round((time.perf_counter() - started) * 1000, 1), round(timeout * 1000), available))
@@ -74,6 +88,7 @@ class PrivateControls(Runtime):
         self.files = files
         self.lost_focus = self.clicked = False
         self.denial_reason = ""
+        self.editor_setup_ms: float | None = None
         self.app = "explorer" if files else "notepad"
         self.controls = _PinnedReader(self.foreground_window_id, RealRuntime._top_window,
                                       keyboard_focus=self._keyboard_focus)
@@ -213,7 +228,12 @@ async def controls_fixture(desktop, app: str, initial: State, *, files=FILES, as
     with window(desktop, text=initial.text, items=items) as fixture:
         surface = PrivateControls(desktop, fixture, items)
         try:
-            if assisted and not await surface.controls._call(lambda client, valid: valid(), 5):
+            if assisted and app == "notepad":
+                started = time.perf_counter()
+                if not await surface.controls.prepare_editor(fixture.identity, fixture.body):
+                    raise RuntimeError("Could not prepare the private UIA editor")
+                surface.editor_setup_ms = round((time.perf_counter() - started) * 1000, 1)
+            elif assisted and not await surface.controls._call(lambda client, valid: valid(), 5):
                 raise RuntimeError("Could not prepare UIA")
             yield surface
         finally:
