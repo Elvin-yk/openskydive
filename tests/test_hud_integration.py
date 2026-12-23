@@ -783,3 +783,22 @@ def test_stream_endpoint_rearms_local_interruption_before_local_silence(transpor
                     await test.page.evaluate("rig.disconnect()")
 
     asyncio.run(scenario())
+
+@pytest.mark.parametrize("route", ["direct", "gateway"])
+def test_real_pipeline_onset_distinguishes_missed_speech_and_negative_controls(route):
+    import math
+    import struct
+
+    from benchmarks.hud_onset import measure
+
+    # The lowest gain is intentionally below the energy threshold.
+    pcm = b"".join(struct.pack("<h", round(6200 * math.sin(i * .2))) for i in range(4800))
+    group = asyncio.run(measure(route, {"tone": pcm}))
+    speech = group["trials"][:3]
+    assert [row["detected"] for row in speech] == [True, True, False]
+    assert all(row["detection_block"] == 3 for row in speech[:2])
+    assert all(row["callback_to_ack_ms"] >= row["send_to_ack_ms"] >= 0 for row in speech[:2])
+    assert all(row["pcm_matches"] and not row["extra_input"] for row in group["trials"])
+    summary = group["summary"]
+    assert summary["missed"] == 1 and not summary["false_interruptions"]
+    assert summary["controls"] == 4 and summary["late_proposals"] == 7

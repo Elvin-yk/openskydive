@@ -4,14 +4,19 @@ param(
     [string]$Python = "python",
     [string]$Output = ".openskydive\turn-voice",
     [switch]$WindowsApps,
-    [switch]$Extended
+    [switch]$Extended,
+    [switch]$Interruptions
 )
 
 $ErrorActionPreference = "Stop"
 Push-Location (Join-Path $PSScriptRoot "..")
 try {
     if ($Extended -and -not $WindowsApps) { throw "-Extended requires -WindowsApps" }
-    if ($Extended) {
+    if ($Interruptions) {
+        if ($WindowsApps) { throw "Choose one speech inventory." }
+        if (-not $PSBoundParameters.ContainsKey("Output")) { $Output = ".openskydive\interruption-voice" }
+        $text = & $Python -B -c "import json; from benchmarks.hud_onset import PHRASES; print(json.dumps(list(PHRASES.items()), ensure_ascii=True))"
+    } elseif ($Extended) {
         if (-not $PSBoundParameters.ContainsKey("Output")) { $Output = ".openskydive\windows-voice-extended" }
         $text = & $Python -B -c "import json; from benchmarks.windows_apps.extended import EXTENDED; print(json.dumps([[c.id, c.prompt] for c in EXTENDED], ensure_ascii=True))"
     } elseif ($WindowsApps) {

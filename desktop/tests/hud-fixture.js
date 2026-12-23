@@ -14,7 +14,7 @@
         rig.processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
       }
     },
-    async replayPcm(encoded, file = false) {
+    async replayPcm(encoded, file = false, onset = false) {
       // Follow the capture clock, including block boundaries that split
       // a 16 kHz sample triplet. Only the last block may need zero padding.
       const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
@@ -23,7 +23,7 @@
       const socket = rig.audio;
       const finals = [];
       let error = "", flushed = false, sent = 0, exact = true;
-      if (!file) socket.addEventListener("message", event => {
+      if (!file && !onset) socket.addEventListener("message", event => {
         const packet = JSON.parse(event.data);
         if (packet.type === "final") finals.push({ text: packet.text.trim(), at: performance.now() });
         if (packet.type === "flushed") flushed = true;
@@ -37,6 +37,8 @@
       };
       const wait = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
       const start = performance.now();
+      const previous = rig.sent.length;
+      let detectedAt = null;
       for (let offset = 0; offset < count; offset += 2048) {
         const data = new Float32Array(2048);
         for (let i = 0; i < data.length && offset + i < count; i++) {
@@ -45,10 +47,17 @@
         }
         await wait(start + (offset + data.length) / 48 - performance.now());
         if ((!file && socket.readyState !== WebSocket.OPEN) || !rig.processor.onaudioprocess) break;
+        rig.callbackStart = performance.now();
         rig.processor.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
+        if (onset && detectedAt === null && rig.sent.length !== previous) detectedAt = offset + data.length;
       }
       const end = performance.now();
       rig.checkPcm = null;
+      if (onset) return {
+        sample: detectedAt, replay_ms: Math.round(end - start),
+        pcm_matches: exact && sent >= bytes.length && sent - bytes.length < 2 * 683,
+        messages: rig.sent.slice(previous),
+      };
       if (file) {
         // The silence endpoint can already have uploaded a WAV. Stop once,
         // let the normal queue drain and measure the actual HTTP response.

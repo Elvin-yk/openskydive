@@ -1,0 +1,59 @@
+"""Onset evaluation uses complete local PCM and never scores forced cleanup as a hit."""
+
+import math
+import struct
+import wave
+
+import pytest
+
+from benchmarks.hud_onset import GAINS, PHRASES, controls, load_phrase, stimulus, summarize
+
+
+def _wav(path, pcm, rate=16000):
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, rate, 0, "NONE", "NONE"))
+        out.writeframes(pcm)
+
+
+def test_short_utterance_has_one_gain_independent_origin_and_unchanged_duration(tmp_path):
+    path = tmp_path / "example.wav"
+    pcm = bytes(220) + struct.pack("<hhhh", 1, -620, 660, -32768) + bytes(2100)
+    _wav(path, pcm)
+    assert load_phrase(path) == pcm
+    assert {stimulus(pcm, gain)[1] for gain in GAINS} == {112}
+    assert stimulus(pcm, 1)[0] == pcm
+    scaled = stimulus(pcm, .25)[0]
+    assert len(scaled) == len(pcm) and struct.unpack_from("<h", scaled, 226)[0] == -8192
+    assert len(PHRASES) == 16 and not PHRASES.keys() & controls().keys()
+
+
+@pytest.mark.parametrize("rate,count,silent,truncate", [
+    (48000, 3200, False, False), (16000, 2200, True, False), (16000, 16, False, False),
+    (16000, 65000, False, False), (16000, 2000, False, True),
+])
+def test_invalid_start_samples_never_reach_the_player(tmp_path, rate, count, silent, truncate):
+    path = tmp_path / "invalid.wav"
+    _wav(path, (b"\0\0" if silent else b"\1\0") * count, rate)
+    if truncate:
+        path.write_bytes(path.read_bytes()[:-2])
+    with pytest.raises(ValueError):
+        load_phrase(path)
+
+
+@pytest.mark.parametrize("gain", [0, .5, 2, math.nan, math.inf])
+def test_only_fixed_attenuations_are_replayed(gain):
+    with pytest.raises(ValueError):
+        stimulus(bytes([1, 2]), gain)
+
+
+def test_missed_and_false_interruptions_are_reported_outside_the_latency_distribution():
+    def row(gain, detected):
+        return dict(gain=gain, detected=detected, late_proposals=1, extra_input=0,
+                    signal_to_callback_ms=154 if detected and gain else None,
+                    callback_to_ack_ms=1.5 if detected else None, send_to_ack_ms=1.1 if detected else None)
+
+    result = summarize([row(1, True), row(.25, False), row(None, True), row(None, False)])
+    assert result["missed"] == result["false_interruptions"] == 1
+    assert result["detected"] == result["signal_to_callback_ms"]["n"] == result["callback_to_ack_ms"]["n"] == 1
+    assert result["controls"] == result["speech"] == 2
+    assert summarize([row(.1, False)])["callback_to_ack_ms"]["p95"] is None

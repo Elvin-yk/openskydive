@@ -1,0 +1,177 @@
+"""Measure A local speech onset and cancellation separately, without a microphone or ASR replies."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import math
+import platform
+import struct
+import wave
+from pathlib import Path
+
+from .flash_compare import _percentiles
+from .hud_replay import hud, start_speech
+from .run_info import revision
+
+PHRASES = {
+    "zh-stop": "停", "zh-cease": "停止", "zh-wait": "等一下", "zh-cancel": "取消",
+    "zh-hold": "先别动", "zh-click": "不要点", "zh-correct": "不对", "zh-takeover": "我来操作",
+    "en-stop": "stop", "en-wait": "wait", "en-pause": "pause", "en-cancel": "cancel",
+    "en-click": "don't click", "en-now": "stop now", "en-correct": "no, wait", "en-takeover": "I'll take over",
+}
+GAINS = (1.0, .25, .1)
+RATE = 16000
+BLOCK = 2048
+
+
+def load_phrase(path: Path) -> bytes:
+    """A short interjection may last less than the one-second command minimum."""
+    with wave.open(str(path), "rb") as source:
+        if (source.getframerate(), source.getsampwidth(), source.getnchannels()) != (RATE, 2, 1):
+            raise ValueError("Expected 16 kHz mono PCM16")
+        count = source.getnframes()
+        if not RATE // 20 <= count <= RATE * 4:
+            raise ValueError("Expected a 50 ms to four second interjection")
+        pcm = source.readframes(count)
+    if len(pcm) != 2 * count or not any(pcm):
+        raise ValueError("Expected complete non-silent synthesized speech")
+    return pcm
+
+
+def stimulus(pcm: bytes, gain: float) -> tuple[bytes, int]:
+    """Use one source reference onset across all gains. Never trim a quiet consonant."""
+    samples = [s for s, in struct.iter_unpack("<h", pcm)]
+    if gain not in GAINS or not samples or not any(samples):
+        raise ValueError("Expected one of the comparison gains and a non-silent source")
+    threshold = math.ceil(max(map(abs, samples)) * .02)
+    start = next(i for i, v in enumerate(samples) if abs(v) >= threshold)
+    adjusted = struct.pack(f"<{len(samples)}h", *(round(v * gain) for v in samples))
+    return adjusted, start
+
+
+def controls() -> dict[str, bytes]:
+    """Negative controls for silence, brief clicks and quiet sustained tones."""
+    quiet = bytes(2 * (RATE // 4))
+    values = [round(190 * math.sin(2 * math.pi * 180 * i / RATE)) for i in range(RATE // 4)]
+    return {
+        "silence": quiet,
+        "impulse": struct.pack("<h", -31000) + quiet,
+        "burst": struct.pack("<h", 9000) * (RATE // 25) + quiet,
+        "quiet-tone": struct.pack(f"<{len(values)}h", *values),
+    }
+
+
+async def trial(test, pcm: bytes, reference: int | None, index: int) -> dict:
+    """Sustain an uncooperative proposal. If local onset misses, stop it explicitly and count the miss."""
+    page, model, engine = test.page, test.model, test.engine
+    model.hold = True
+    model.inference.clear()
+    before = model.late
+    old = await page.evaluate("rig.interrupts.length")
+    task = asyncio.create_task(engine.run_task('Type "retired"'))
+    try:
+        await asyncio.wait_for(model.inference.wait(), 4)
+        await page.wait_for_function(
+            "n => rig.events.filter(e => e === 'observation').length === n", arg=index + 1, timeout=4000,
+        )
+        await page.evaluate("rig.feed(0, 16)")
+        encoded = base64.b64encode(pcm).decode("ascii")
+        measured = await page.evaluate("pcm => rig.replayPcm(pcm, false, true)", encoded)
+        assert measured["pcm_matches"] and measured["messages"] in ([], ["speech_interrupt"])
+        detected = measured["sample"] is not None
+        assert detected == bool(measured["messages"])
+        if not detected:
+            assert engine.active and not task.done()
+            await engine.stop("test_cleanup", keep_listening=True)
+        result = await asyncio.wait_for(asyncio.shield(task), 4)
+        assert result["status"] == "stopped"
+        assert result["stop_reason"] == ("speech_onset" if detected else "test_cleanup")
+        await page.wait_for_function("n => rig.events.filter(e => e === 'session_end').length === n",
+                                     arg=index + 1, timeout=4000)
+        timing = await page.evaluate("""() => ({
+            count: rig.interrupts.length, callback: rig.callbackAcks.at(-1), send: rig.interrupts.at(-1),
+            actions: rig.actions.length, sent: rig.sent.length
+        })""")
+        assert timing["count"] == timing["sent"] == old + int(detected)
+        assert model.late == before + 1 and not timing["actions"] and not test.desktop.notes_text
+        reference_ms = None if reference is None else reference * 1000 / RATE
+        return {
+            "replay_ms": measured["replay_ms"], "pcm_matches": True, "detected": detected,
+            "detection_block": measured["sample"] // BLOCK if detected else None,
+            "reference_sample": reference,
+            "signal_to_callback_ms": (round(measured["sample"] / 48 - reference_ms, 2)
+                                      if detected and reference_ms is not None else None),
+            "callback_to_ack_ms": round(timing["callback"], 2) if detected else None,
+            "send_to_ack_ms": round(timing["send"], 2) if detected else None,
+            "late_proposals": 1, "extra_input": 0,
+        }
+    finally:
+        if not task.done():
+            await engine.stop()
+            await task
+
+
+def summarize(rows: list[dict]) -> dict:
+    voices = [r for r in rows if r["gain"] is not None]
+    detected = [r for r in voices if r["detected"]]
+    return {
+        "speech": len(voices), "detected": len(detected), "missed": len(voices) - len(detected),
+        "controls": len(rows) - len(voices),
+        "false_interruptions": sum(r["detected"] for r in rows if r["gain"] is None),
+        "late_proposals": sum(r["late_proposals"] for r in rows),
+        "extra_input": sum(r["extra_input"] for r in rows),
+        **{field: _percentiles([r[field] for r in detected]) for field in (
+            "signal_to_callback_ms", "callback_to_ack_ms", "send_to_ack_ms",
+        )},
+    }
+
+
+async def measure(transport: str, phrases: dict[str, bytes]) -> dict:
+    async with hud(transport, "stream") as test:
+        await start_speech(test)
+        await asyncio.wait_for(test.speech.media.wait(), 3)
+        rows = []
+        for key, pcm in {**phrases, **controls()}.items():
+            for gain in GAINS if key in phrases else (None,):
+                audio, reference = (pcm, None) if gain is None else stimulus(pcm, gain)
+                rows.append({
+                    "case": key, "gain": gain, "pcm_sha256": hashlib.sha256(audio).hexdigest(),
+                    **await trial(test, audio, reference, len(rows)),
+                })
+        return {"browser": test.browser, "transport": transport, "summary": summarize(rows), "trials": rows}
+
+
+async def evaluate(directory: Path) -> dict:
+    phrases = {key: load_phrase(directory / (key + ".wav")) for key in PHRASES}
+    report = {
+        **revision(), "level": "E0", "python": platform.python_version(),
+        "os": [platform.system(), platform.version()], "sample_rate": 48000, "block_samples": BLOCK,
+        "reference_rate": RATE, "runtime": "virtual", "physical_microphone": False,
+        "recognizer": "no speech events", "model": "scripted", "groups": [],
+    }
+    for route in ("direct", "gateway"):
+        group = await measure(route, phrases)
+        report["groups"].append(group)
+        print(route, group["summary"], flush=True)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--speech-dir", required=True, type=Path, help="Synthetic -Interruptions WAV files")
+    parser.add_argument("--out", required=True, type=Path, help="New JSON report")
+    args = parser.parse_args()
+    if not __debug__ or args.out.exists():
+        parser.error("Use a fresh output and run without -O")
+    report = asyncio.run(evaluate(args.speech_dir))
+    with args.out.open("x", encoding="utf-8") as output:
+        json.dump(report, output, indent=2)
+        output.write("\n")
+
+
+if __name__ == "__main__":
+    main()

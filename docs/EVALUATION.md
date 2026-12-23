@@ -1106,6 +1106,26 @@ or hands-free task completion.
 
 ### Windows speech handoff checks
 
+To isolate local detection with real waveforms, build the renderer and
+generate the 16 public interjections. Use a fresh output directory.
+
+~~~powershell
+./benchmarks/synthesize_turns.ps1 -Interruptions
+python -m benchmarks.hud_onset --speech-dir .openskydive/interruption-voice --out .openskydive/onset.json
+~~~
+
+Replay the same 16 kHz mono PCM through 48 kHz WebAudio blocks at
+original speed, with gains 1, 0.25 and 0.1. Use the first source sample
+at or above 2% of that clip's peak as the reference across gains. The
+interval to the detecting block is on the sample clock. The callback
+through controller acknowledgement uses the renderer clock. Include
+silence, a one-sample impulse, a 40 ms burst and a quiet tone as separate
+negative controls. The streaming recognizer sends no events. A missed
+onset requires explicit fixture cleanup and never contributes a latency.
+Every pending scripted provider returns a late proposal. Require no
+execution. These E0 measurements cannot establish recognition, physical
+microphone latency or rejection of arbitrary background noise.
+
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff
 while a transcript is awaiting review or an inference request is in flight.
 Build the renderer first. Run from a clean checkout and choose a fresh file.
