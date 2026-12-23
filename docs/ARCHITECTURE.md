@@ -334,6 +334,12 @@ When the recognizer ends the utterance first, A
 without interrupting audio delivery. The next phrase can interrupt an
 active task even before another network event arrives.
 
+The [quieter interruption check](DECISIONS.md#d163--2026-12-23--detect-quieter-interruptions-without-opening-a-recording)
+uses local energy history while A runs or awaits confirmation. A sustained,
+varying sound above background can cancel the current session. It cannot
+open a recording, submit a command, alter the media destination or change
+the energy threshold for ordinary capture. This check does not apply to B.
+
 **Incomplete speech and handoff.** [D097](DECISIONS.md#d097--2026-12-22--separate-an-incomplete-instruction-from-a-clarification)
 extends the bounded idle hold to an incomplete Mandarin Notepad insertion.
 The combined audio must yield one complete Notepad instruction or a stop.

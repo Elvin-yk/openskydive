@@ -6,7 +6,8 @@ import {
 import { localAsrError, resolveRecordedInput, voiceInput } from "../shared/connection";
 import { holoFailure, holoSummary, useHoloWorker } from "../shared/holo";
 import {
-  DaemonClient, plannerSummary, SpeechCapture, speechDisposition, validVoiceText, type SpeechOrigin, type StreamingAudioHandle,
+  DaemonClient, interruptible, plannerSummary, SpeechCapture, speechDisposition, validVoiceText,
+  type SpeechOrigin, type StreamingAudioHandle,
 } from "../shared/client";
 import type {
   ClientSettings,
@@ -578,6 +579,16 @@ export function HudApp() {
     cancelNarration();
 
     const capture = inputController.current.signal;
+    const interruption = continuous ? undefined : {
+      session: () => {
+        const active = statusRef.current;
+        return !capture.aborted && active && interruptible(active) ? active.session_id : null;
+      },
+      cancel: () => {
+        cancelNarration();
+        beginSpeech();
+      },
+    };
     const startClientVad = async (backend?: string) => {
       if (capture.aborted || audioRef.current) return;
       const input = resolveRecordedInput(settingsRef.current, backend);
@@ -592,6 +603,7 @@ export function HudApp() {
       audioKindRef.current = input;
       setVoiceHint(native ? "原生语音 · 音频发送至实时网关" : input === "clip" ? "整段音频 · 断句后发送，限 6 秒" : "断句后转写");
       const pipeline = new VoiceAudioPipeline({
+        interruption: transcribeFile ? interruption : undefined,
         onPcmChunk: native ? (chunk) => {
           if (!capture.aborted && !clientRef.current?.sendAudioChunk(chunk)) {
             stopAll("audio_backpressure");
@@ -675,6 +687,7 @@ export function HudApp() {
         // gateway step model receives the final transcript; forwarding raw PCM to
         // /ws as well duplicated audio and triggered 6s pre-session buffering.
         const pipeline = new VoiceAudioPipeline({
+          interruption,
           onPcmChunk: (chunk) => {
             if (!capture.aborted) handle?.sendPcm(chunk);
           },

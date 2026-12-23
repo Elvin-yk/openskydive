@@ -1024,6 +1024,39 @@ test("native audio starts before pre-roll, ends on media time and never exports 
     assert.equal(events.filter(e => e === "pcm").length, 33);
     assert(!events.includes("end") && !events.includes("wav"));
     pipeline.stop();
+    for (const streamOnly of [true, false]) {
+      let session = null;
+      const cancelled = [], uploads = [];
+      const active = new VoiceAudioPipeline({
+        interruption: { session: () => session, cancel: () => cancelled.push(session) },
+        onSpeechStart: () => uploads.push("begin"),
+        onUtterance: () => uploads.push("wav"),
+      });
+      await active.start({ streamOnly, continuous: !streamOnly });
+      const quietSpeech = () => { feed(.005, 1); feed(.011, 1); feed(.008, 1); };
+      feed(0, 14);
+      quietSpeech(); // Idle speech does not create a command or a recording.
+      session = "a";
+      feed(.005, 1); feed(.011, 1);
+      session = "b";
+      feed(.008, 1);
+      feed(0, 14);
+      feed(.012, 12); // A steady level is insufficient.
+      quietSpeech(); // No significant difference from the recent room level.
+      feed(0, 14);
+      assert.deepEqual(cancelled, []);
+      quietSpeech();
+      quietSpeech();
+      feed(0, 17);
+      quietSpeech();
+      assert.deepEqual(cancelled, ["b"]);
+      session = "c";
+      quietSpeech();
+      feed(0, 24);
+      assert.deepEqual(cancelled, ["b", "c"]);
+      assert.deepEqual(uploads, []);
+      assert.equal(active.stopAndExportWav().wav, null);
+    }
     // File transcription can retain both halves of a longer command.
     // Resumed audio requires review before a sustained new onset fires.
     for (const silence of [12, 13, 20, 21, 22]) {

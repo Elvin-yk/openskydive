@@ -18,7 +18,7 @@ export function validVoiceText(value: string): boolean {
 
 export type SpeechOrigin = Pick<DaemonStatus, "state" | "session_id" | "revision"> & { review?: boolean };
 
-function interruptible(origin: SpeechOrigin): boolean {
+export function interruptible(origin: SpeechOrigin): boolean {
   return !!origin.session_id && (origin.state === "running" || origin.state === "waiting_confirmation");
 }
 

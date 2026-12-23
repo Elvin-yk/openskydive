@@ -802,3 +802,49 @@ def test_real_pipeline_onset_distinguishes_missed_speech_and_negative_controls(r
     summary = group["summary"]
     assert summary["missed"] == 1 and not summary["false_interruptions"]
     assert summary["controls"] == 4 and summary["late_proposals"] == 7
+
+@pytest.mark.parametrize("mode", ["whisper", "stream"])
+@pytest.mark.parametrize("route", ["direct", "gateway"])
+def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode, route):
+    async def scenario():
+        async with hud(route, mode) as test:
+            async def feed(script):
+                # Keep synthetic bursts below one second of buffered PCM.
+                if mode == "stream":
+                    await test.page.wait_for_function("!rig.audio.bufferedAmount", timeout=3000)
+                    assert await test.page.evaluate("rig.audio.readyState === WebSocket.OPEN")
+                await test.page.evaluate(script)
+
+            test.speech.transcript = "check the next draft"
+            await start_speech(test)
+            await feed("rig.feed(.006, 1); rig.feed(.012, 1); rig.feed(.007, 1); rig.feed(0, 12)")
+            await feed("rig.feed(0, 12)")
+            assert not test.engine.active and not await test.page.evaluate("rig.sent.length")
+            pending = asyncio.create_task(
+                test.engine.run_task("In the current Notepad document, type Blue Bird.", source="voice")
+            )
+            try:
+                await test.review.wait_for(timeout=4000)
+                await feed("rig.feed(.007, 12)")
+                await feed("rig.feed(0, 14); rig.feed(.006, 1); rig.feed(.012, 1)")
+                assert not pending.done() and not await test.page.evaluate("rig.sent.length")
+                await feed("rig.feed(.007, 1); rig.feed(0, 12)")
+                await feed("rig.feed(0, 12)")
+                result = await asyncio.wait_for(asyncio.shield(pending), timeout=4)
+                assert result["status"] == "stopped" and result["stop_reason"] == "speech_onset"
+                assert await test.page.evaluate("rig.sent") == ["speech_interrupt"]
+                if mode == "whisper":
+                    assert not test.speech.bytes and not test.speech.media.is_set()
+                    await test.page.evaluate("rig.feed(.4, 8); rig.feed(0, 24)")
+                else:
+                    await test.speech.finish(test.speech.transcript)
+                await test.page.wait_for_function("text => document.querySelector('.pill-input').value === text",
+                                                  arg=test.speech.transcript, timeout=4000)
+                assert await test.page.evaluate("rig.sent") == ["speech_interrupt"]
+                assert not test.model.tasks and not test.desktop.notes_text
+            finally:
+                if not pending.done():
+                    await test.engine.stop()
+                    await pending
+
+    asyncio.run(scenario())

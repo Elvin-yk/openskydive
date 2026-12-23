@@ -35,6 +35,8 @@ export function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {
 }
 
 export interface AudioPipelineCallbacks {
+  /** Optional, cancellation only. Never open an utterance from this signal. */
+  interruption?: { session(): string | null; cancel(): void };
   onPcmChunk?: (chunk: ArrayBuffer) => void;
   onLevel?: (level: number, speaking: boolean) => void;
   /** Fired as soon as sustained speech onset is detected (for instant TTS mute / barge-in). */
@@ -73,6 +75,42 @@ const MIN_SPEECH_MS = 120;
 const MIN_VALID_AUDIO_MS = 260;
 const DEFAULT_SILENCE_MS = 550;
 export const FILE_TRANSCRIPTION_SILENCE_MS = 900;
+
+// A second, local-only gate for speech that is too quiet to start a
+// recording. Store only levels. Require 10 dB over recent background,
+// at least -50 dBFS and a 3 dB change to reject steady room tones.
+function quietInterrupt(listener: NonNullable<AudioPipelineCallbacks["interruption"]>) {
+  const background: number[] = [];
+  const levels: Array<{ rms: number; ms: number }> = [];
+  let owner: string | null = null;
+  let interrupted: string | null = null;
+  let elapsed = 0;
+  return (rms: number, ms: number) => {
+    const session = listener.session();
+    const warm = background.length * ms >= 250;
+    const baseline = session && warm ? [...background].sort((a, b) => a - b)[Math.floor(background.length / 2)] : 0;
+    background.push(rms);
+    while (background.length > Math.ceil(500 / ms)) background.shift();
+    const qualifies = session && session !== interrupted && warm &&
+      rms >= Math.max(10 ** (-50 / 20), baseline * 10 ** (10 / 20));
+    if (!qualifies || session !== owner) {
+      levels.length = 0;
+      elapsed = 0;
+      owner = session;
+    }
+    if (!qualifies) return;
+    levels.push({ rms, ms });
+    elapsed += ms;
+    while (elapsed - levels[0].ms >= MIN_SPEECH_MS) elapsed -= levels.shift()!.ms;
+    if (elapsed < MIN_SPEECH_MS) return;
+    const recent = levels.map(level => level.rms);
+    const lowest = Math.min(...recent);
+    if (lowest < BASE_VAD_THRESHOLD && Math.max(...recent) >= lowest * 10 ** (3 / 20)) {
+      interrupted = session;
+      listener.cancel();
+    }
+  };
+}
 
 function toPcm16(sample: number): number {
   // Float32 can put a decoded sample just below its original integer.
@@ -239,6 +277,7 @@ export class VoiceAudioPipeline {
       this.silentGain.gain.value = 0;
 
       const srcRate = ctx.sampleRate;
+      const checkQuiet = this.callbacks.interruption && quietInterrupt(this.callbacks.interruption);
       let sampleCount = 0;
       let previousSample = 0;
       for (const track of stream.getTracks()) {
@@ -264,6 +303,8 @@ export class VoiceAudioPipeline {
         // A busy renderer can deliver several chunks in a burst. A wall-clock
         // gap between callbacks must not turn a pause into a second command.
         const frameDurationMs = input.length * 1000 / srcRate;
+        checkQuiet?.(rms, frameDurationMs);
+        if (!this.running || gen !== this.generation) return;
         sampleCount += input.length;
         const now = this.startedAt + sampleCount * 1000 / srcRate;
 
