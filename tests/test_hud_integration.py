@@ -744,3 +744,42 @@ def test_hud_early_speech_edit_pins_session_and_preserves_every_other_character(
             assert not test.model.tasks and not test.desktop.notes_text
 
     asyncio.run(scenario())
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("stage", ["review", "inference"])
+@pytest.mark.parametrize("endpoint", ["vad", "final"])
+def test_stream_endpoint_rearms_local_interruption_before_local_silence(transport, stage, endpoint):
+    """A recognizer can conclude a phrase before the local energy gate resets."""
+    async def scenario():
+        async with hud(transport) as test:
+            test.model.hold = True
+            await start_speech(test)
+            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await test.page.evaluate("rig.feed(0.4, 8); rig.feed(0, 10)")  # 427 ms < the local 550 ms
+            instruction = ("In the current Notepad document, type North Star." if stage == "review"
+                           else "type: earlier proposal")
+            if endpoint == "vad":
+                await test.speech.finish(instruction)
+            else:
+                await test.speech.peer.send_json({"type": "final", "text": instruction})
+            if stage == "review":
+                await test.review.wait_for(timeout=3500)
+            else:
+                await asyncio.wait_for(test.model.inference.wait(), 4)
+            await test.page.evaluate("rig.feed(0.4, 2)")
+            assert test.engine.active and await test.page.evaluate("rig.sent") == ["task"]
+            await test.page.evaluate("rig.feed(0.4, 1)")
+            try:
+                await test.page.wait_for_function("rig.events.includes('session_end')", timeout=2000)
+                assert test.engine.stop_reason == "speech_onset"
+                await test.speech.finish("new instruction to review")
+                await test.page.wait_for_function("document.querySelector('.pill-input').value === 'new instruction to review'",
+                                                  timeout=3000)
+                assert not test.desktop.notes_text and not await test.page.evaluate("rig.actions.length")
+                assert await test.page.evaluate("rig.sent") == ["task", "speech_interrupt"]
+                assert test.model.late == int(stage == "inference")
+            finally:
+                if test.engine.active:
+                    await test.page.evaluate("rig.disconnect()")
+
+    asyncio.run(scenario())

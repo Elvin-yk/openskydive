@@ -170,6 +170,13 @@ export class VoiceAudioPipeline {
     return this.running;
   }
 
+  /** ASR can end a phrase before local silence. Preserve PCM timing and any fresh partial onset. */
+  rearmStreamOnset(): void {
+    if (!this.running || !this.streamOnly || !this.inSpeech) return;
+    this.inSpeech = false;
+    this.speechMs = 0;
+  }
+
   async start(opts?: AudioCaptureOptions): Promise<void> {
     if (this.running) return;
     if (!navigator.mediaDevices?.getUserMedia) {

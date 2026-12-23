@@ -1013,6 +1013,16 @@ test("native audio starts before pre-roll, ends on media time and never exports 
     assert.equal(events.filter(e => e === "pcm").length, 17);
     assert.equal(events.filter(e => e === "begin").length, 1);
     assert(!events.includes("end") && !events.includes("wav"));
+    feed(0.5, 3);
+    feed(0, 10);
+    pipeline.rearmStreamOnset();
+    feed(0.5, 2);
+    assert.equal(events.filter(e => e === "begin").length, 2);
+    pipeline.rearmStreamOnset(); // A delayed final cannot clear a fresh partial onset.
+    feed(0.5, 1);
+    assert.equal(events.filter(e => e === "begin").length, 3);
+    assert.equal(events.filter(e => e === "pcm").length, 33);
+    assert(!events.includes("end") && !events.includes("wav"));
     pipeline.stop();
     // File transcription can retain both halves of a longer command.
     // Resumed audio requires review before a sustained new onset fires.

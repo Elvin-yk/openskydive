@@ -731,6 +731,7 @@ export function HudApp() {
           setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
         } else {
           if (!continuous) {
+            if (speech.current.origin) audioRef.current?.rearmStreamOnset();
             speech.current.end();
             handle?.setAgentActive(Boolean(statusRef.current?.active));
           }
@@ -759,6 +760,7 @@ export function HudApp() {
         const completed = utterance;
         utterance = undefined;
         const origin = speech.current.finish();
+        if (!continuous && origin) audioRef.current?.rearmStreamOnset();
         if (!clean || (continuous && !completed)) return;
         if (settingsRef.current?.connection?.mode === "step" && !origin) return;
         dispatchSpokenText(clean, completed, origin);

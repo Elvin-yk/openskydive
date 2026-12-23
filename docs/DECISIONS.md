@@ -1933,6 +1933,31 @@ An older daemon still displays its errors. Unmarked failures must not
 offer a draft. Disable editable hints to return to fresh manual entry
 without changing input guards.
 
+## D162 — 2026-12-23 — Rearm local interruption at a streaming speech boundary
+
+**Evidence.** The built A HUD at 9c4cc85 received the end and final
+for the first utterance after ten quiet WebAudio blocks (427 ms at
+48 kHz). A review opened. Three new voiced blocks did not interrupt it.
+The local energy gate was still waiting for 550 ms of silence. Server
+VAD can end earlier and the next server event need not arrive promptly.
+
+**Decision.** A streaming ASR endpoint with an active utterance can
+rearm the local onset detector. A matching final without a separate
+endpoint can do the same. Neither event can interrupt on its own.
+Preserve the 120 ms onset requirement, ordered transcript ownership,
+PCM clock, input protections, correction review and cancellation. Never
+reset a fresh partial onset merely because a delayed final arrived.
+
+**Trade-offs.** A short pause followed by more sound can now cancel a
+task earlier. Preserving the preceding task until a second network
+notification risks acting on stale instructions. Lowering the energy
+threshold or changing the silence timeout would affect unrelated input.
+
+**Migration and rollback.** No saved setting or service change. This
+does not change B, file transcription or native audio. Remove the
+endpoint notification to use the silence-only reset. Keep keyboard
+entry available when interruption timing is uncertain.
+
 ## Decision template
 
 ```text

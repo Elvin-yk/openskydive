@@ -329,6 +329,10 @@ including an initially empty session. Stop, microphone failure and a
 connection change invalidate outstanding capture callbacks. This applies
 to the desktop HUD with independent or gateway transcription. See
 [D096](DECISIONS.md#d096--2026-12-22--invalidate-a-work-on-a-new-speech-onset).
+When the recognizer ends the utterance first, A
+[rearms local onset detection](DECISIONS.md#d162--2026-12-23--rearm-local-interruption-at-a-streaming-speech-boundary)
+without interrupting audio delivery. The next phrase can interrupt an
+active task even before another network event arrives.
 
 **Incomplete speech and handoff.** [D097](DECISIONS.md#d097--2026-12-22--separate-an-incomplete-instruction-from-a-clarification)
 extends the bounded idle hold to an incomplete Mandarin Notepad insertion.
