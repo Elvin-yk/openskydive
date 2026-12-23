@@ -1759,6 +1759,9 @@ The selection method for classic lists is amended by [D148](#d148--2026-12-23--c
 
 ## D151 — 2026-12-23 — Propose one pinned Notepad insertion with local macros
 
+The exclusion of append and whole-document replacement is superseded
+by [D164](#d164--2026-12-23--verify-two-local-notepad-steps-with-a-fresh-observation).
+
 **Accepted for opt-in A shortcuts.** The private Windows comparison at `214c3f1` withheld eight keyboard insertions in an empty RichEdit surface. A blank surface alone is poor evidence about the application. A client with local assistance already has independent foreground, native caret and accessible text checks. No change to the default route.
 
 - Extend [D147](#d147--2026-12-23--propose-an-exact-foreground-state-locally-with-native-activation-enabled) to a separate proposal under the existing local editor macro grant. Require local shortcuts, macros, control assistance, focus and takeover checks. Only a single explicit current Notepad insertion or the exact value of a completed spoken text review qualifies. A text review never approves execution. No launch, append, selection replacement, implicit voice approval, clip, visual-only mode, Guide or continuous session.
@@ -1986,6 +1989,39 @@ unknown.
 **Migration and rollback.** No saved settings, service, model, action
 or destination changes. Remove the additional detector from the two A
 capture paths to keep ordinary onset detection and endpoint rearming.
+
+## D164 — 2026-12-23 — Verify two local Notepad steps with a fresh observation
+
+**Evidence.** In the [built HUD runs](EVALUATION.md#holo-and-independent-speech-through-the-built-hud)
+eight typed insertions used L0. Five appends and five whole-document
+replacements still required model proposals for a deterministic key
+and text sequence. None of the spoken document requests completed
+without help. A corrected literal still needs a verified path through
+the selected application.
+
+**Decision.** Extend [D151](#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros)
+under the same opt-in A editor macro, shortcut, focus, takeover and
+local assistance settings. For an explicit typed request or an edited
+or accepted spoken draft, A can propose Ctrl+End for append or Ctrl+A
+for whole-document replacement. Keep the separate explicit voice
+replacement approval from D090 before any selection. Reserve two steps,
+require an initial caret, pin window, caption, editor, accessible identity
+and native range. Require a verified preparation, fresh observation and
+matching range before proposing the exact text once. Recheck grants
+during dispatch. Verify native range and exact text afterward.
+Stop on any uncertainty. No automatic retry or model fallback.
+
+**Trade-offs.** A canceled write can leave a moved caret or selection.
+Do not undo it blindly. A range and an inserted span do not verify an
+entire document's previous contents. Preserve independent readback in
+the fixture. Model-generated keystrokes would require the same checks.
+Reading all document text to infer an operation would expand access.
+
+**Migration and rollback.** No new permission, persisted setting, data
+destination or action type. Keep blocked operations blocked and other
+typed edits under the existing policy. An unreviewed final transcript
+cannot select this shortcut. Disable local editor macros to restore
+model proposals or revert the extension with its disclosure.
 
 ## Decision template
 

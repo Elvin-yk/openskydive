@@ -68,10 +68,11 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
         <Toggle label={shortcutLabel} checked={d.localFast} change={localFast => update({ localFast })} />
         <p>单独说「打开浏览器」可走 L0。指定任务栏图标或要求继续搜索时交给模型。快捷指令同样经过安全检查。</p>
         {d.localFast && d.policy !== "guide" && typeof saved.local_macros === "boolean" && <>
-          <Toggle label="本地组合操作 · 打开编辑器并输入" checked={d.localMacros}
+          <Toggle label="本地组合操作 · 编辑器输入与编辑" checked={d.localMacros}
             change={localMacros => update({ localMacros })} />
           {architectureFor(d.profile) === "A" && saved.windows_uia &&
-            <p>开启控件辅助、焦点保护和鼠标接管后，可在当前记事本光标处输入一次，语音文字先核对。
+            <p>开启控件辅助、焦点保护和鼠标接管后，可在当前记事本光标处输入、追加到末尾或替换全文。
+              先核对听写正文，语音替换全文还需单独确认。
               删除或重复唯一匹配的文字，需逐次确认后才在本机读回短文档。</p>}
         </>}
       </>}

@@ -153,7 +153,7 @@ dispatch and readback. It opens no model turn and has no model fallback.
 The separate ASR route is unchanged. This differs from the local launch
 shortcut, which needs no frame.
 
-For [one local Notepad insertion](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros),
+For each [local Notepad step](DECISIONS.md#d164--2026-12-23--verify-two-local-notepad-steps-with-a-fresh-observation),
 the observation pins the native selection and inspects only the focused
 editor. It spends at most the combined tree and focus read budget on
 that initial UIA query. A second focus check just before dispatch keeps
@@ -628,8 +628,17 @@ spoken text review with a pinned range. Keep local shortcuts, focus and
 takeover protection enabled. Native activation is unnecessary for typing.
 The local proposal requires a fresh accessible text range as well as the
 native range. It uses the shared safety checks and exact insertion
-readback. Uncertainty ends the task without another proposal. Append and
-replace still require separate preparation and fresh observations.
+readback. Uncertainty ends the task without another proposal.
+
+[D164](DECISIONS.md#d164--2026-12-23--verify-two-local-notepad-steps-with-a-fresh-observation)
+extends that path to explicit append and whole-document replacement.
+Require two available steps and a collapsed initial selection. Propose
+Ctrl+End or Ctrl+A once. A spoken replacement requires separate approval
+before Ctrl+A, even after review of a corrected draft. Verify the resulting
+native range, observe again, and compare the window, caption, editor
+handle, accessible identity and prepared range before proposing the
+literal. A correction or takeover retires the preparation. Neither input
+can be retried or handed to the model on failure.
 
 An explicit request to click a named editor on the taskbar and enter a literal has two stages in assisted A. Before activation, request one named click or a question. A point on the primary taskbar can move farther than the usual 10% per-axis limit only if the requested name, proposal label and exactly one enabled button agree in a complete shell snapshot. A conflict stops input. After activation, a focused untitled document with no known text narrows the next proposal to the literal or a question. The adapter refreshes the tool prompt at each stage. The client still checks every proposal. This works with L0 off.
 

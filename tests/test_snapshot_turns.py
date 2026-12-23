@@ -3205,12 +3205,136 @@ def test_local_insertion_is_not_an_implicit_route(transport, off):
             elif hasattr(engine.settings, off):
                 setattr(engine.settings, off, off == "vision_only")
             command = {
-                "append": "Append XYZ to the current Notepad document",
-                "replace": "Replace all text in the current Notepad document with XYZ",
+                "append": 'Append "XYZ" to the current Notepad document',
+                "replace": 'Replace all text in the current Notepad document with "XYZ"',
                 "field": 'In the name field, type "XYZ"',
             }.get(off, 'In the current Notepad document, type "XYZ"')
-            await asyncio.wait_for(engine.run_task(command, source="voice" if off == "unreviewed" else "text"), 5)
+            source = "voice" if off in {"unreviewed", "append", "replace"} else "text"
+            await asyncio.wait_for(engine.run_task(command, source=source), 5)
             assert plan.requests and engine.session.planner != "l0"
             rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize(("operation", "case"), [
+    (operation, case) for operation in ("append", "replace") for case in (
+        "exact", "voice", "voice-deny-text", "voice-revoke", "budget", "selected", "focus-before",
+        "revoke-worker", "receipt-lost", "unchanged", "interruption", "revoke", "tab", "editor", "caret",
+        "focus-after", "unknown", "mismatch", "write-lost",
+    )
+] + [("replace", "voice-deny-selection")])
+def test_local_edit_requires_one_verified_preparation_and_a_fresh_target(transport, operation, case, caplog):
+    async def scenario():
+        plan = Script([DONE])
+        voice = case.startswith("voice")
+        value = "Silver  月台"
+        literal = "silver" if voice else f'"{value}"'
+        key = "ctrl+a" if operation == "replace" else "ctrl+end"
+        command = (f"Replace all text in the current Notepad document with {literal}" if operation == "replace"
+                   else f"Append {literal} to the current Notepad document")
+        async with desktop(transport, plan, local_macros=True,
+                           max_steps=1 if case == "budget" else 2) as (engine, rt):
+            controls = assisted(engine, rt)
+            controls.keyboard_focus = lambda win: 71
+            engine.settings.local_fast_commands = True
+            engine._open_gateway = AsyncMock(side_effect=AssertionError("Unexpected model connection"))
+            rt.supports_dispatch_guard = True
+            rt.editor_window_role = lambda win, app: "editor"
+            start = NotepadRange((123, 12), 71, "Private - Notepad", 5, 1, 2 if case == "selected" else 1)
+            state, title = start, start.title
+            rt.foreground_window_title = lambda: title
+            rt.notepad_selection = lambda win: state
+            questions, observed, sent, guards = [], [], [], []
+
+            async def focus(win, *, assisted, replace_all=False, focus_only=False):
+                assert assisted
+                assert replace_all == (bool(sent) and operation == "replace")
+                moved = ((not sent and case == "focus-before" and not focus_only)
+                         or (sent and (case == "editor" or (case == "focus-after" and not focus_only))))
+                return EditorFocus(71, (9, 12) if moved else (8, 12), (state.start, state.length - state.end))
+
+            controls.editor_focus = AsyncMock(side_effect=focus)
+            controls.verify_insertion = AsyncMock(return_value=case if case in {"unknown", "mismatch"} else "matched")
+
+            async def collect(event):
+                nonlocal state, title
+                data = event["data"]
+                if event["type"] == "confirm_request":
+                    assert not sent
+                    category = data["category"]
+                    questions.append(category)
+                    rid = data["request_id"]
+                    if category == "voice_text":
+                        assert data["operation"] == operation and data["voice_text"] == "silver"
+                        if case == "voice-revoke":
+                            engine.settings.local_macros = False
+                        if case == "voice-deny-text":
+                            assert engine.resolve_confirmation(False, rid)
+                        else:
+                            assert engine.resolve_confirmation(True, rid, voice_text=value)
+                    else:
+                        assert category == "voice_replace" and value in data["reason"]
+                        assert data["action"]["keys"] == "ctrl+a"
+                        assert not engine.resolve_confirmation(True)
+                        assert engine.resolve_confirmation(case != "voice-deny-selection", rid)
+                if event["type"] == "observation":
+                    observed.append(data["planner"])
+                    if sent and case == "interruption":
+                        await engine.stop("speech_onset")
+                    if sent and case == "revoke":
+                        engine.settings.local_macros = False
+                    if sent and case == "tab":
+                        title = "*" + title
+                    if sent and case == "caret":
+                        state = start
+
+            async def write(action, *, target_guard, dispatch_guard, document_range=None, **kw):
+                nonlocal state
+                assert dispatch_guard()
+                guards.append(dispatch_guard)
+                if case == "revoke-worker":
+                    engine.settings.grounding_anchor = False
+                    assert not target_guard() and not dispatch_guard()
+                    return ActionResult(False, "Revoked", cancelled=True)
+                assert target_guard()
+                if not sent:
+                    assert action.type == "key" and action.keys == key and not action.hold_ms and not document_range
+                    assert observed == ["l0"] and state == start
+                    sent.append(key)
+                    if case != "unchanged":
+                        state = start.prepared(key)
+                    return ActionResult(case != "receipt-lost")
+                assert observed == ["l0", "l0"] and state == document_range == start.prepared(key)
+                assert action.type == "type" and action.text == value
+                sent.append(action.text)
+                state = state.inserted(action.text)
+                return ActionResult(case != "write-lost")
+
+            rt.execute.side_effect = write
+            engine.broadcaster = collect
+            result = await asyncio.wait_for(engine.run_task(command, source="voice" if voice else "text"), 5)
+            engine._open_gateway.assert_not_awaited()
+            controls.observe.assert_not_awaited()
+            assert "broadcaster failed" not in caplog.text
+            assert not plan.requests and not any(guard() for guard in guards)
+            assert questions == (["voice_text"] if voice else []) + (
+                ["voice_replace"] if case in {"voice", "voice-deny-selection"} and operation == "replace" else []
+            )
+            no_input = {"budget", "selected", "voice-deny-text", "voice-deny-selection", "voice-revoke",
+                        "focus-before", "revoke-worker"}
+            complete = {"exact", "voice", "unknown", "mismatch", "write-lost"}
+            expected = [] if case in no_input else [key, value] if case in complete else [key]
+            assert sent == expected, result["events"][-4:]
+            assert rt.execute.await_count == len(expected) + (case == "revoke-worker")
+            assert controls.verify_insertion.await_count == int(case in complete and case != "write-lost")
+            if case in {"exact", "voice"}:
+                assert result["status"] == "done" and result["steps"] == 2, result["events"][-4:]
+                assert result["text_verification"] == "matched"
+                assert [bool(c.kwargs.get("focus_only")) for c in controls.editor_focus.await_args_list] == [True, False] * 2
+            else:
+                assert result["status"] in {"error", "stopped"}
+                assert all(e["type"] != "done" for e in result["events"])
 
     asyncio.run(scenario())

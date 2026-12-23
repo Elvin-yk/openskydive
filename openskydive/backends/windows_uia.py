@@ -287,7 +287,7 @@ class WindowsControls:
             current = lambda: valid() and self.same_focus(window, native)
             return inspect_focus(client, window, handle, current, replace_all=replace_all) if current() else None
 
-        # For a local insertion only the first observation skips enumeration.
+        # A local document step can spend the unused tree budget on its first read.
         # Keep the original short deadline for the final pre-dispatch check.
         sample = await self._call(read, _FOCUS_TIMEOUT + (_TREE_TIMEOUT if focus_only else 0))
         return sample[0] if sample and self.same_focus(window, native) else None

@@ -81,6 +81,9 @@ ACTION_SPEED_PRESETS = {"deliberate": 600, "balanced": 1800, "fast": 5000}
 _MEMORY_RE = re.compile(r"^(?:remember(?:\s+that)?|请?记住|记一下)\s*[:：,，]?\s*(.+)$", re.I)
 # Legacy HUD command for a clip already sent on the same connection.
 _LEGACY_AUDIO_TASK = "Listen to the spoken instruction in the audio clip and act on the screenshot."
+_LOCAL_DOCUMENT_REASONS = {
+    "insert": "Local Notepad insertion", "append": "Local Notepad append", "replace": "Local Notepad replacement",
+}
 _MANUAL_REVIEW = {
     "native_speech", "protected_document", "voice_replace", "voice_field", "voice_enter",
     "notepad_edit", "voice_selection", "voice_text",
@@ -125,6 +128,7 @@ class SessionInfo:
     guide_markers: list[GuideMarker] = field(default_factory=list, repr=False)
     editor_window: WindowId | None = None
     prepared_edit: NotepadRange | None = field(default=None, repr=False)
+    prepared_editor: tuple[str, tuple[int, ...]] | None = field(default=None, repr=False)
     dictation: Dictation | None = field(default=None, repr=False)
     dictation_prepared: bool = False
     dictation_title: str = field(default="", repr=False)
@@ -606,6 +610,7 @@ class AgentEngine:
         session.control_verification = "unknown"
         session.guide_markers.clear()
         session.prepared_edit = None
+        session.prepared_editor = None
         self.last_tier = None
 
     def _interrupted(self, session: SessionInfo) -> bool:
@@ -1505,10 +1510,10 @@ class AgentEngine:
             return "state"
         reviewed = (session.source == "voice" and session.dictation and session.dictation.review
                     and session.dictation_range and session.dictation.text == scope.literal)
-        if (self.settings.local_macros and scope.document_op == "insert" and scope.editor == "notepad"
+        if (self.settings.local_macros and scope.document_op in _LOCAL_DOCUMENT_REASONS and scope.editor == "notepad"
                 and valid_dictation(scope.literal) and not scope.control_goal and not session.directions.setup
                 and (session.source == "text" or reviewed)):
-            return "insert"
+            return scope.document_op
         return ""
 
     def _spoken_target_edit(self, session: SessionInfo) -> dict[str, Any]:
@@ -1528,14 +1533,28 @@ class AgentEngine:
     async def _local_turn(self, session: SessionInfo, turn: Turn, kind: str) -> str:
         if self._interrupted(session) or kind != self._local_turn_kind(session) or self._suspend_capture():
             return "stopped"
-        if kind == "insert":
+        if kind in _LOCAL_DOCUMENT_REASONS:
             focus = turn.editor_focus
             if not focus or not focus.runtime_id or focus.extent is None:
                 self.stop_reason = "entry_focus"
                 await self._emit("error", {"code": "entry_focus", "message": "Cannot verify the Notepad caret."})
                 return "stopped"
-            plan = ParsedPlan(Action(type="type", text=session.scope.literal))
-            return await self._handle_plan(session, turn.context, plan)
+            if session.step:
+                if (session.step != 1 or not session.prepared_edit or session.prepared_edit != turn.document_range
+                        or session.editor_window != turn.window_id
+                        or session.prepared_editor != (turn.window, focus.runtime_id)):
+                    self.stop_reason = "document_changed"
+                    await self._emit("error", {"code": "document_changed", "message": "Check the prepared selection."})
+                    return "stopped"
+            key = session.scope.document_key if not session.step else ""
+            if key and self.settings.max_steps < 2:
+                self.stop_reason = "document_preparation"
+                await self._emit("error", {
+                    "code": "document_preparation", "message": "This edit requires at least two steps.",
+                })
+                return "stopped"
+            action = Action(type="key", keys=key) if key else Action(type="type", text=session.scope.literal)
+            return await self._handle_plan(session, turn.context, ParsedPlan(action))
         goal = session.scope.control_goal
         snapshot = turn.controls
         item = goal.find(snapshot) if goal and snapshot else None
@@ -1665,7 +1684,12 @@ class AgentEngine:
             if outcome in {"done", "stopped", "error"}:
                 return outcome
             if local:
-                # One local attempt. Never recover an uncertain input with another proposal.
+                # A verified preparation can lead to one fresh observation and one literal.
+                if (local in {"append", "replace"} and outcome == "continue" and not step_before
+                        and session.step == 1 and turn.sent_input and session.prepared_edit and session.prepared_editor
+                        and not self._interrupted(session) and local == self._local_turn_kind(session)):
+                    continue
+                # Never recover an uncertain input with another proposal.
                 if not self._interrupted(session):
                     code = "unverified_result" if turn.sent_input else "control_changed"
                     await self._emit("error", {"code": code, "message": "Check the foreground control."})
@@ -1855,7 +1879,7 @@ class AgentEngine:
             _, snapshot = await asyncio.gather(
                 asyncio.to_thread(flash.pack, frame), self._observe_controls(session, ctx, window_id, revision),
             )
-        elif local == "insert":
+        elif local in _LOCAL_DOCUMENT_REASONS:
             # There is no pointer target. A slow sibling in a tree scan could
             # occupy the UIA worker just when we need the pinned editor range.
             snapshot = None
@@ -1868,10 +1892,11 @@ class AgentEngine:
                 and self.runtime.editor_window_role(window_id, session.scope.editor) == "editor"):
             if session.scope.document_op and hasattr(self.runtime, "notepad_selection"):
                 selection = await asyncio.to_thread(self.runtime.notepad_selection, window_id)
-            if local == "insert" and (self._interrupted(session) or self._local_turn_kind(session) != local):
+            local_document = local in _LOCAL_DOCUMENT_REASONS
+            if local_document and (self._interrupted(session) or self._local_turn_kind(session) != local):
                 return None
             focus = await controls.editor_focus(
-                window_id, assisted=snapshot is not None or local == "insert", focus_only=local == "insert",
+                window_id, assisted=snapshot is not None or local_document, focus_only=local_document,
                 replace_all=session.scope.document_op == "replace" and session.prepared_edit is not None,
             )
         if snapshot is not None and session.scope.editor and not session.scope.review_only:
@@ -1956,7 +1981,7 @@ class AgentEngine:
         if local:
             self.last_tier = {
                 "tier": "L0", "action_tier": "L0",
-                "reason": "Local Notepad insertion" if local == "insert" else "Local foreground control state",
+                "reason": _LOCAL_DOCUMENT_REASONS.get(local, "Local foreground control state"),
                 "complexity": 0, "budget_ms": 0, "mode": self.settings.tier_mode,
             }
             await self._emit("tier", self.last_tier)
@@ -3403,6 +3428,7 @@ class AgentEngine:
         if editor and key in {"ctrl+n", "ctrl+shift+n", "ctrl+v", "ctrl+o", "ctrl+s"} and role != "editor":
             return await refuse("entry_target_mismatch", "The requested editor is not in front.")
         entry_focus = None
+        assisted = self.settings.grounding_anchor and not self.settings.vision_only
         voice_field = session.dictation.label if session.dictation and self.runtime.mode == "real" else ""
         if voice_field and entering:
             if not controls or not controls.keyboard_focus or not window:
@@ -3418,7 +3444,6 @@ class AgentEngine:
                 return await refuse("entry_focus", "The field already contains text. Check it before editing.")
         elif (entering and role == "editor" and controls.keyboard_focus
                 and (not self._gateway_turns or self._gateway_turns.mode == "step")):
-            assisted = self.settings.grounding_anchor and not self.settings.vision_only
             entry_focus = turn.editor_focus if turn else await controls.editor_focus(window, assisted=assisted)
             if self._interrupted(session):
                 return "replan"
@@ -4092,14 +4117,18 @@ class AgentEngine:
             return "replan"
         if not self._same_display(layout):
             return await changed_display()
-        if entry_focus:
+        local_turn = turn is not None and session.planner == "l0"
+        local_document = local_turn and session.scope.document_op in _LOCAL_DOCUMENT_REASONS
+        pinned_focus = turn.editor_focus if local_document and edit and key else entry_focus
+        if pinned_focus:
             current_focus = await controls.editor_focus(
-                window, assisted=assisted, replace_all=bool(edit and session.scope.document_op == "replace"),
+                window, assisted=assisted,
+                replace_all=bool(entering and edit and session.scope.document_op == "replace"),
             )
             if self._interrupted(session):
                 return "replan"
-            if current_focus != entry_focus:
-                return await refuse("entry_focus_changed", "The field or insertion point changed before typing.")
+            if current_focus != pinned_focus:
+                return await refuse("entry_focus_changed", "The field or insertion point changed before input.")
         if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
             if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
@@ -4172,11 +4201,9 @@ class AgentEngine:
                   and not snapshot.taskbar and target.pattern and action.single_left_click
                   and self.settings.windows_uia_actions and not self.settings.vision_only
                   and self.settings.policy != "guide" and not session.scope.read_only)
-        local_turn = turn is not None and session.planner == "l0"
         local_state = local_turn and goal is not None
-        local_insertion = local_turn and session.scope.document_op == "insert"
-        if local_insertion and (not edit or not entry_focus or self._local_turn_kind(session) != "insert"):
-            return await refuse("edit_disabled", "Notepad insertion authorization changed. No input sent.")
+        if local_document and (not edit or not pinned_focus or self._local_turn_kind(session) != session.scope.document_op):
+            return await refuse("edit_disabled", "Notepad edit authorization changed. No input sent.")
         if local_state and (not target or target != required_control or not (native or target.pointer_only)
                             or self._local_turn_kind(session) != "state"):
             return await refuse("control_changed", "Native control authorization changed. No input sent.")
@@ -4184,9 +4211,10 @@ class AgentEngine:
         def local_allowed() -> bool:
             if form_target:
                 return forms_allowed()
-            if local_insertion:
+            if local_document:
                 # after_dispatch has consumed the literal and disabled further proposals.
-                return self.settings.local_macros and self._assisted_shortcuts(session)
+                return (self.settings.local_macros and self._assisted_shortcuts(session)
+                        and (not key or self.settings.max_steps >= 2))
             return not local_state or self._local_turn_kind(session) == "state"
 
         started = time.perf_counter()
@@ -4251,7 +4279,7 @@ class AgentEngine:
                     result = await controls.activate(snapshot, target, allowed)
                 elif controls and window and action.type in {"type", "key"}:
                     # A first keystroke may change an untitled tab's caption.
-                    expected_title = session.new_document_title or session.dictation_title
+                    expected_title = turn.window if local_document else session.new_document_title or session.dictation_title
                     pending_range = edit
                     pending_local = local_edit
 
@@ -4280,7 +4308,7 @@ class AgentEngine:
                                 and (not edit or edit.allows_caption(self._safe_foreground_window_title(),
                                                                     action.text or ""))
                                 and (new_document_guard() if new_document_guard else not self.settings_in_front())
-                                and (entry_focus is None or controls.same_focus(window, entry_focus))
+                                and (pinned_focus is None or controls.same_focus(window, pinned_focus))
                                 and (not self.settings.takeover_guard
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
 
@@ -4517,6 +4545,8 @@ class AgentEngine:
             if key:
                 session.prepared_edit = expected
                 session.editor_window = window
+                if local_document:
+                    session.prepared_editor = (turn.window, pinned_focus.runtime_id)
         if session.scope.arrows_only and action.type == "key" and result.ok:
             directions.window = window
         if directions.next_key and action.type in {"key", "click"}:
@@ -4850,7 +4880,7 @@ class AgentEngine:
             if cause:
                 return await handoff("dictation_target", "Check the active window first.", cause)
         selection = None
-        local_review = (draft.review and draft.operation == "insert" and self.settings.local_macros
+        local_review = (draft.review and draft.operation in _LOCAL_DOCUMENT_REASONS and self.settings.local_macros
                         and self._assisted_shortcuts(session))
         if real and draft.review and not draft.label:
             # The native probe reads only a bounded length, caret, and document identity.
@@ -4903,8 +4933,8 @@ class AgentEngine:
         session.editor_window = window
         session.dictation_title = title
         session.dictation_range = selection
-        if local_review and self._local_turn_kind(session) != "insert":
-            return await handoff("edit_disabled", "Local insertion is no longer enabled. Check the editor.")
+        if local_review and self._local_turn_kind(session) != draft.operation:
+            return await handoff("edit_disabled", "Local editing is no longer enabled. Check the editor.")
         return True
 
     async def _ask_confirmation(
@@ -5056,6 +5086,7 @@ class AgentEngine:
         """
         self._pending_frame = self._prev_frame = None
         session.prepared_edit = None
+        session.prepared_editor = None
         if self._gateway_turns:
             self._gateway_turns.stream_enabled.clear()
         paused_revision = session.revision

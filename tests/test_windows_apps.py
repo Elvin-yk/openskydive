@@ -1402,7 +1402,7 @@ def test_private_native_shortcuts_use_one_verified_click_then_read_without_repea
     assert run_isolated(_exercise_native_shortcuts, cases[offset:offset + 5], speech, timeout=65)
 
 
-async def _exercise_pinned_insertions(desktop, cases, transport):
+async def _exercise_pinned_edits(desktop, cases, transport):
     from benchmarks.windows_apps.isolated import controls_fixture
     from openskydive.agent import AgentEngine
     from openskydive.backends.real import _enable_dpi_awareness
@@ -1421,11 +1421,13 @@ async def _exercise_pinned_insertions(desktop, cases, transport):
                     assert not calls and result["status"] == "done", (case.id, surface.diagnostics(engine))
                     assert result["text_verification"] == "matched"
                     trace = surface.diagnostics(engine)
-                    assert [budget for phase, _, budget, _ in trace["checks_ms"] if phase == "editor_focus"] == [1200, 450]
+                    steps = 1 + bool(TaskScope().restrict(case.prompt).document_key)
+                    budgets = [budget for phase, _, budget, _ in trace["checks_ms"] if phase == "editor_focus"]
+                    assert budgets == [1200, 450] * steps, (case.id, trace)
                     assert not any(phase == "observe" for phase, *_ in trace["checks_ms"])
                     assert case.prompt not in str(trace) and engine.session.id not in str(trace)
                     assert [e["data"]["reason"] for e in result["events"] if e["type"] == "done"] == ["entry_checked"]
-                    assert engine.session.planner == "l0" and result["steps"] == 1
+                    assert engine.session.planner == "l0" and result["steps"] == steps
                     assert await surface.read() == case.expected
                 finally:
                     await engine.close()
@@ -1434,13 +1436,13 @@ async def _exercise_pinned_insertions(desktop, cases, transport):
 
 @private_win32
 @pytest.mark.parametrize("transport", ["direct", "step"])
-def test_private_pinned_notepad_insertions_reach_real_richedit_without_a_model(transport):
+@pytest.mark.parametrize("start", range(0, 18, 5))
+def test_private_pinned_notepad_edits_reach_real_richedit_without_a_model(transport, start):
     from benchmarks.windows_private import run_isolated
 
-    cases = [case for case in EXTENDED if case.app == "notepad"
-             and TaskScope().restrict(case.prompt).document_op == "insert"]
-    assert len(cases) == 8
-    assert run_isolated(_exercise_pinned_insertions, cases, transport, timeout=80)
+    cases = [case for case in EXTENDED if case.app == "notepad"]
+    assert len(cases) == 18
+    assert run_isolated(_exercise_pinned_edits, cases[start:start + 5], transport, timeout=60)
 
 
 def test_local_shortcut_comparison_requires_explicit_private_control_trials(monkeypatch):

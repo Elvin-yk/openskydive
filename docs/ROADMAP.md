@@ -27,9 +27,9 @@ checks. Isolated Windows tests run 30 selections and 30 already-selected
 requests without a model. A [classic list limitation](DECISIONS.md#d148--2026-12-23--choose-a-guarded-pointer-before-activating-classic-windows-list-items)
 was exposed by native testing. Keep the guarded click for these controls.
 
-The [local Notepad insertion](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros)
-uses existing editor macro settings. Windows CI exercises the eight
-single insertions in both A configurations and [replays HUD corrections](EVALUATION.md#windows-speech-handoff-checks)
+The [local Notepad path](DECISIONS.md#d164--2026-12-23--verify-two-local-notepad-steps-with-a-fresh-observation)
+uses existing editor macro settings. Windows CI exercises eight insertions,
+five appends and five replacements in both A configurations and [replays HUD corrections](EVALUATION.md#windows-speech-handoff-checks)
 through the daemon to isolated native controls. These scripted checks
 are separate from the unassisted model trials.
 

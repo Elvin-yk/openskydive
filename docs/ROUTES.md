@@ -35,12 +35,13 @@ run with vision-only or continuous inference. Omit the option to disable it.
 Local editor macros (`local_macros`) are a separate, optional L0 setting.
 They allow a compound editor launch and text entry. On Windows, A with
 local control assistance also supports [confirmed short Notepad edits](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document).
-When focus and takeover protection are on, a [single insertion at the
-Notepad caret](DECISIONS.md#d151--2026-12-23--propose-one-pinned-notepad-insertion-with-local-macros)
-can also run locally. This requires a typed instruction or reviewed
-dictation and an accessible text range. The configured recognizer still
-receives speech. Neither local operation sends its frame or readback to
-the planning model. Disable macros to keep standalone shortcuts only.
+When focus and takeover protection are on, A can [insert at the Notepad
+caret, append or replace the document](DECISIONS.md#d164--2026-12-23--verify-two-local-notepad-steps-with-a-fresh-observation)
+locally. These operations require a typed instruction or reviewed
+dictation and an accessible text range. A spoken replacement requires
+another confirmation before selection. The configured recognizer still
+receives speech. Local edits send neither frames nor readback to the
+planning model. Disable macros to keep standalone shortcuts only.
 
 ### Direct protocol checks
 
