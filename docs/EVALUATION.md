@@ -535,6 +535,44 @@ There were no false completions, extra or failed inputs or takeovers.
 No stop was injected. These tests exclude personal applications, physical
 capture and automatic speech submission.
 
+#### Paired HUD editor checks on 23 December
+
+At `2e0d527` use the [built HUD](#isolated-hud-submission) with
+`--isolated --local-controls` on all 18 editor cases. Keep the local
+Holo 3.1 4B Step service and the same Whisper small files as above.
+Repeat with `--local-shortcuts` on the same services. Restart both
+services and reverse the arm order. Alternate keyboard and speech order
+between cases. Leave text review and replacement approval unanswered.
+All four reports use the earlier fixture setup, before D165.
+These are 144 E2 trials, excluding live Notepad, physical input and
+microphone timing.
+
+| Order and arm | Keyboard success | Insert p50 / p95 ms (n) | Append or replace p50 / p95 ms (n) | Speech success |
+| --- | ---: | ---: | ---: | ---: |
+| A1 [Assisted](../benchmarks/2026-12-23-isolated-hud-edits-a-local.json) | 10/18 | — (0) | 795 / 877 (10) | 0/18 |
+| A2 [Shortcuts](../benchmarks/2026-12-23-isolated-hud-edits-a-shortcuts.json) | 18/18 | 41 / 65 (8) | 88 / 561 (10) | 0/18 |
+| B1 [Shortcuts](../benchmarks/2026-12-23-isolated-hud-edits-b-shortcuts.json) | 18/18 | 43 / 76 (8) | 91 / 123 (10) | 0/18 |
+| B2 [Assisted](../benchmarks/2026-12-23-isolated-hud-edits-b-local.json) | 10/18 | — (0) | 738 / 1154 (10) | 0/18 |
+
+Time starts at HUD submission and ends at the first independently
+matched effect. Only successful typed trials contribute. Other local
+CPU tests overlapped. The 10 two-step requests matched in both arms.
+Shortcuts removed model proposals from those requests. The eight gains
+were all single insertions where the model abstained, as in the earlier
+local insertion experiment. This does not establish an accuracy gain
+for two-step edits. There were no extra inputs, false completions,
+takeovers or failed inputs. No stop was injected.
+
+In each arm nine spoken requests needed text review, six named an
+unconfirmed destination, two were ambiguous and one needed explicit
+replacement approval. All 18 left the control unchanged. Separate
+[scripted review tests](../tests/test_hud_integration.py) change a
+draft, submit it and independently read back the result. They do not
+count as unassisted success. The first pair's wrapper looked for the
+CLI flag name after saving both reports. The [offline comparison](../tests/test_windows_compare.py)
+validated their actual settings and all 36 pairs. The second run used
+the recorded setting name throughout.
+
 #### Local form checks with Holo 4B
 
 At `74411e2` on Windows 22631, apply the [isolated form comparison](#isolated-form-comparison)

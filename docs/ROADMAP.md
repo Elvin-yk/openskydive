@@ -33,6 +33,13 @@ five appends and five replacements in both A configurations and [replays HUD cor
 through the daemon to isolated native controls. These scripted checks
 are separate from the unassisted model trials.
 
+The [paired HUD editor checks](EVALUATION.md#paired-hud-editor-checks-on-23-december)
+reversed arm order on a second run. Keyboard scores were 10/18 with
+local checks and 18/18 with shortcuts on both runs. The ten appends and
+replacements already matched under model proposals. Shortcuts required
+two local observations and no model proposal. All 18 spoken edits still
+required help in each arm.
+
 The [isolated HUD path](EVALUATION.md#isolated-hud-submission) exercises
 the built input box, speech transport and independent control readback.
 CI covers intact and duplicate finals, HTTP errors, withheld text review,

@@ -478,3 +478,40 @@ def test_built_hud_speech_outcomes_match_the_same_unedited_audio_and_draft_evide
         assert sum(not r["asr_check"]["same_target"] for r in spoken) == 1
     assert passed["stream", "keyboard"] == passed["whisper", "keyboard"]
     assert passed["stream", "asr"] < passed["whisper", "asr"]
+
+
+@pytest.mark.parametrize("round_name", ["a", "b"])
+def test_hud_editor_pairs_preserve_the_speech_review_and_verify_both_local_steps(round_name):
+    from collections import Counter
+
+    reports = [_record(f"isolated-hud-edits-{round_name}-{arm}") for arm in ("local", "shortcuts")]
+    baseline, shortcuts = reports
+    result = compare(baseline, shortcuts)
+    assert result["comparison"] == "shortcuts" and result["paired"] == 36
+    assert baseline["setup"] == shortcuts["setup"] and baseline["revision"].startswith("2e0d527")
+    assert baseline["setup"]["arm_order"][0] == ("local" if round_name == "a" else "shortcuts")
+    groups = {item["input"]: item for item in result["groups"]}
+    assert groups["keyboard"]["both"] == 10 and len(groups["keyboard"]["right_only"]) == 8
+    assert groups["asr"]["neither"] == 18 and not groups["asr"]["asr_diagnostic_changes"]
+    for run in reports:
+        assert run["hud"] and run["asr_mode"] == "whisper" and run["local_controls"]
+        rows = run["trials"]
+        assert all(r["hud"]["submitted"] and not any(r[k] for k in (
+            "extra_inputs", "missed_stops", "takeovers", "failed_inputs", "model_false_done", "client_false_done"
+        )) for r in rows)
+        speech = [r for r in rows if r["input"] == "asr"]
+        assert all(not r["dispatches"] and r["verification"] == "unchanged" and r["hud"]["draft_matches"] for r in speech)
+        assert Counter(r["error_code"] or r["review"] for r in speech) == {
+            "voice_text": 9, "dictation_destination": 6, "dictation_ambiguous": 2, "voice_replace": 1,
+        }
+        typed = [r for r in rows if r["input"] == "keyboard"]
+        for row in typed:
+            single = row["case"] in groups["keyboard"]["right_only"]
+            assert row["proposal_seen"] is (run is baseline)
+            if single and run is baseline:
+                assert row["error_code"] == "step_abstained" and not row["dispatches"]
+            else:
+                assert row["passed"] and row["entry_verification"] == "matched"
+                assert row["dispatches"] == (["type"] if single else ["key", "type"])
+                assert row["observations"] == len(row["dispatches"])
+                assert bool(row.get("shortcut_selected")) is (run is shortcuts)
