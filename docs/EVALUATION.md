@@ -1162,6 +1162,18 @@ callback to acknowledgement took 1.0 / 12.6 ms on Direct and 1.0 / 16.2 ms
 on Step. All 104 late proposals were discarded, including cleanup on
 negative controls and misses. The CPU was shared with other tests.
 
+Repeat at `fadc360` with the [quieter interruption check](../benchmarks/2026-12-23-onset-adaptive.json).
+All PCM hashes and reference onsets match. Both A transports detected
+16/16 at original level, 16/16 at quarter amplitude and 13/16 at one
+tenth. Both missed “停”, “停止” and “cancel” at the lowest gain.
+There were zero triggers on the eight negative controls and zero inputs
+from the 104 late proposals. On the same 58 previously detected requests,
+the sample-clock p50 / p95 fell from 149 / 489 ms to 111 / 141 ms. None
+were detected later. Including newly detected speech, the sample-clock
+times were 123 / 350 ms and callback to acknowledgement took 1.0 / 16.8 ms
+(90 observations). These clips informed the detector design. Test other
+speakers, noise conditions and timing before generalizing.
+
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff
 while a transcript is awaiting review or an inference request is in flight.
 Build the renderer first. Run from a clean checkout and choose a fresh file.

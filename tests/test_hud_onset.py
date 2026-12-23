@@ -95,3 +95,17 @@ def test_short_utterance_baseline_keeps_every_miss():
     for route in ("direct", "gateway"):
         assert [sum(rows[route, key, gain]["detected"] for key in PHRASES) for gain in GAINS] == [16, 13, 0]
         assert not any(rows[route, key, None]["detected"] for key in controls())
+
+def test_recorded_quiet_interruptions_match_inputs_and_preserve_the_remaining_misses():
+    old, new = _record("base"), _record("adaptive")
+    assert old.keys() == new.keys()
+    for key, r in new.items():
+        before = old[key]
+        assert (before["pcm_sha256"], before["reference_sample"]) == (r["pcm_sha256"], r["reference_sample"])
+        if before["detected"]:
+            assert r["detected"] and r["detection_block"] <= before["detection_block"]
+    for route in ("direct", "gateway"):
+        assert [(key, gain) for key in PHRASES for gain in GAINS if not new[route, key, gain]["detected"]] == [
+            ("zh-stop", .1), ("zh-cease", .1), ("en-cancel", .1),
+        ]
+        assert not any(new[route, key, None]["detected"] for key in controls())
