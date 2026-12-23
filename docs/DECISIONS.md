@@ -1958,6 +1958,35 @@ does not change B, file transcription or native audio. Remove the
 endpoint notification to use the silence-only reset. Keep keyboard
 entry available when interruption timing is uncertain.
 
+## D163 — 2026-12-23 — Detect quieter interruptions without opening a recording
+
+**Evidence.** At 4b571a3 each A route missed 19 of 48 synthetic
+interjections in the [onset baseline](../benchmarks/2026-12-23-onset-base.json).
+Neither detected any of the 16 phrases attenuated by 20 dB. Cancellation
+after detection was fast, but the normal capture threshold prevented
+any local interruption on those attempts.
+
+**Decision.** Add a second local detector for the current running or
+confirmation session in the A HUD. Require a recent background estimate,
+sustained above-background energy for at least the existing onset
+duration and a change in level. Count only samples in that session.
+A hit may interrupt that task once and hold a later final for review.
+It must not create an upload, forward extra audio, start an idle
+command or accept a confirmation. Preserve the normal thresholds for
+capture and transcription, stop controls, waiting questions and B.
+
+**Alternatives and trade-offs.** Reducing the regular threshold could
+upload more room noise or trigger unintended commands. Waiting for a
+recognizer introduces endpoint and network delays. This detector can
+still mistake other sounds for an interruption or miss a quiet voice.
+Measure both errors separately, including synthetic background changes.
+Use the same inputs before and after. Real microphone performance is
+unknown.
+
+**Migration and rollback.** No saved settings, service, model, action
+or destination changes. Remove the additional detector from the two A
+capture paths to keep ordinary onset detection and endpoint rearming.
+
 ## Decision template
 
 ```text

@@ -1153,6 +1153,15 @@ Every pending scripted provider returns a late proposal. Require no
 execution. These E0 measurements cannot establish recognition, physical
 microphone latency or rejection of arbitrary background noise.
 
+In the [local onset baseline](../benchmarks/2026-12-23-onset-base.json)
+at `4b571a3`, both A routes detected 16/16 at original level, 13/16 at
+quarter amplitude and 0/16 at one tenth. Each missed 19/48 and triggered
+on 0/4 negative controls. For the 29 detected clips on each path, the
+sample-clock interval was 149 / 489 ms at p50 / p95. The detecting
+callback to acknowledgement took 1.0 / 12.6 ms on Direct and 1.0 / 16.2 ms
+on Step. All 104 late proposals were discarded, including cleanup on
+negative controls and misses. The CPU was shared with other tests.
+
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff
 while a transcript is awaiting review or an inference request is in flight.
 Build the renderer first. Run from a clean checkout and choose a fresh file.

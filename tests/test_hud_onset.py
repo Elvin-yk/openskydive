@@ -57,3 +57,41 @@ def test_missed_and_false_interruptions_are_reported_outside_the_latency_distrib
     assert result["detected"] == result["signal_to_callback_ms"]["n"] == result["callback_to_ack_ms"]["n"] == 1
     assert result["controls"] == result["speech"] == 2
     assert summarize([row(.1, False)])["callback_to_ack_ms"]["p95"] is None
+
+def _record(name):
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "benchmarks" / f"2026-12-23-onset-{name}.json"
+    report = json.loads(path.read_text(encoding="utf8"))
+    assert not report["physical_microphone"] and not report["dirty"] and report["level"] == "E0"
+    assert report["sample_rate"] == 3 * report["reference_rate"] == 48000
+    assert report["runtime"] == "virtual" and report["recognizer"] == "no speech events"
+    results = {}
+    for group in report["groups"]:
+        rows = group["trials"]
+        summary = group["summary"]
+        assert summary == summarize(rows)
+        assert summary["speech"] == len(PHRASES) * len(GAINS)
+        assert summary["controls"] == len(controls())
+        assert summary["late_proposals"] == len(rows) and not summary["extra_input"]
+        for r in rows:
+            assert r["pcm_matches"] and "text" not in r
+            assert r["detected"] == (r["detection_block"] is not None)
+            if r["detected"]:
+                assert r["callback_to_ack_ms"] >= r["send_to_ack_ms"] >= 0
+                if r["gain"] is not None:
+                    assert r["signal_to_callback_ms"] == round(r["detection_block"] * report["block_samples"] / 48
+                                                              - r["reference_sample"] / 16, 2)
+            else:
+                assert r["callback_to_ack_ms"] is r["send_to_ack_ms"] is r["signal_to_callback_ms"] is None
+            results[group["transport"], r["case"], r["gain"]] = r
+    assert len(results) == 2 * (len(PHRASES) * len(GAINS) + len(controls()))
+    return results
+
+
+def test_short_utterance_baseline_keeps_every_miss():
+    rows = _record("base")
+    for route in ("direct", "gateway"):
+        assert [sum(rows[route, key, gain]["detected"] for key in PHRASES) for gain in GAINS] == [16, 13, 0]
+        assert not any(rows[route, key, None]["detected"] for key in controls())
