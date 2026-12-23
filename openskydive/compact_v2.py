@@ -155,6 +155,25 @@ def _fmt_num(value: Any) -> str:
     return str(value)
 
 
+def _key_chord_and_options(tokens: list[str]) -> tuple[str, dict[str, str]]:
+    """Join chord tokens (including spaces around '+') and separate options."""
+    opts: dict[str, str] = {}
+    parts: list[str] = []
+    for tok in tokens:
+        if "=" in tok and not tok.startswith("="):
+            key, _, val = tok.partition("=")
+            key = key.strip()
+            if key and key.replace("_", "").isalnum():
+                opts[key] = val
+                continue
+        parts.append(tok)
+    raw = " ".join(parts).strip()
+    raw = re.sub(r"\s*\+\s*", "+", raw)
+    if raw and "+" not in raw and len(parts) > 1:
+        raw = "+".join(parts)
+    return raw, opts
+
+
 def _split_options(tokens: list[str]) -> tuple[dict[str, str], list[str]]:
     opts: dict[str, str] = {}
     rest: list[str] = []
@@ -385,8 +404,9 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
     if cmd == "key":
         if not tokens:
             raise ActionError("key requires KEYS")
-        keys = _one_line(tokens[0])
-        opts, _ = _leading_options(tokens[1:])
+        keys, opts = _key_chord_and_options(tokens)
+        if not keys:
+            raise ActionError("key requires KEYS")
         data = {"type": "key", "keys": keys}
         if "hold_ms" in opts:
             data["hold_ms"] = _parse_int(opts["hold_ms"])
@@ -395,11 +415,14 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
     if cmd == "key_down":
         if not tokens:
             raise ActionError("key_down requires KEYS")
-        return normalize_action({"type": "key_down", "keys": _one_line(tokens[0])}, width, height)
+        keys, _ = _key_chord_and_options(tokens)
+        if not keys:
+            raise ActionError("key_down requires KEYS")
+        return normalize_action({"type": "key_down", "keys": keys}, width, height)
 
     if cmd == "key_up":
-        keys = _one_line(tokens[0]) if tokens else None
-        return normalize_action({"type": "key_up", "keys": keys}, width, height)
+        keys, _ = _key_chord_and_options(tokens) if tokens else ("", {})
+        return normalize_action({"type": "key_up", "keys": keys or None}, width, height)
 
     if cmd in {"wait", "sleep"}:
         if not tokens:

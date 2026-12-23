@@ -2160,3 +2160,25 @@ def test_mtp_stage_inherits_sft_include_confidence_text(fixture_data, tmp_path, 
     assert "include_confidence_text=True" in captured.out
     meta = json.loads((mtp_dir / "model_meta.json").read_text(encoding="utf-8"))
     assert meta["include_confidence_text"] is True
+
+
+
+def test_parse_generated_text_canonicalizes_key_aliases_and_accepts_drawing_actions():
+    parsed = trainer.parse_generated_text("key win+r conf=50", None, "compact")
+    assert parsed["parse_ok"], parsed["parse_error"]
+    assert parsed["actions"] == [{"type": "key", "keys": "meta+r"}]
+
+    parsed = trainer.parse_generated_text("key Ctrl + Shift + S", None, "compact")
+    assert parsed["parse_ok"], parsed["parse_error"]
+    assert parsed["actions"] == [{"type": "key", "keys": "ctrl+shift+s"}]
+
+    circle = trainer.parse_generated_text("circle 500 500 100 conf=50", None, "compact")
+    assert circle["parse_ok"], circle["parse_error"]
+    assert circle["actions"] == [
+        {"type": "annotate", "shape": "circle", "x": 500, "y": 500, "radius": 100},
+    ]
+    ink = trainer.parse_generated_text("pen 100 200 120 220", None, "compact")
+    assert ink["parse_ok"], ink["parse_error"]
+    assert ink["actions"] == [
+        {"type": "ink", "tool": "pen", "points": [[100, 200], [120, 220]]},
+    ]

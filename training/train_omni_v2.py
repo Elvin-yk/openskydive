@@ -81,6 +81,7 @@ from openskydive.protocol.actions_v3 import (  # noqa: E402
 )
 from openskydive.protocol.client_v2 import (  # noqa: E402
     build_profile,
+    canonicalize_model_action_keys,
     parse_response_v2,
 )
 from training.mtp_stages import (  # noqa: E402
@@ -1710,7 +1711,10 @@ def parse_generated_text(
             plans = parse_compact_plans_v2(text, COORD_BINS, COORD_BINS)
             if not plans:
                 raise ActionError("compact response did not contain an action")
-            actions = [validate_v3_action(plan.action.to_dict()) for plan in plans]
+            actions = [
+                validate_v3_action(canonicalize_model_action_keys(plan.action.to_dict()))
+                for plan in plans
+            ]
             parse_ok = True
             parse_error = ""
             try:

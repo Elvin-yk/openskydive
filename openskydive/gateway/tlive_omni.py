@@ -22,6 +22,7 @@ from typing import Any, AsyncIterator
 
 from ..actions import Action
 from ..compact_v2 import encode_action_compact_v2
+from ..protocol.client_v2 import canonicalize_model_action_keys
 from ..protocol import (
     COORDINATE_SPACE,
     MODEL_UNAVAILABLE,
@@ -297,7 +298,7 @@ class _TLiveOmniSession(AdapterSession):
             return
         # Closed-loop re-observation: emit strictly one action per turn.
         try:
-            norm_action = validate_v3_action(actions[0])
+            norm_action = validate_v3_action(canonicalize_model_action_keys(actions[0]))
         except Exception as exc:  # noqa: BLE001
             yield AdapterEvent(
                 "error",

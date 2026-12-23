@@ -1288,3 +1288,35 @@ def test_parse_alias_and_build_profile_helpers():
         frame={"width": 1280, "height": 720},
     )
     assert pixel["frame"] == {"width": 1280, "height": 720}
+
+
+def test_model_output_key_aliases_are_canonicalized_before_wire_validation():
+    compact = _profile(
+        fmt="compact",
+        coord_space="norm1000",
+        supported_action_types=ALL_ACTION_TYPES,
+        max_actions=3,
+    )
+    assert parse_response_v2("key win+r", compact).actions == [{"type": "key", "keys": "meta+r"}]
+    assert parse_response_v2("key return", compact).actions == [{"type": "key", "keys": "enter"}]
+    assert parse_response_v2("key ctrl + shift + s hold_ms=50", compact).actions == [
+        {"type": "key", "keys": "ctrl+shift+s", "hold_ms": 50},
+    ]
+    # Engineering capability: compact annotation/ink outputs parse to base actions.
+    assert parse_response_v2("circle 500 500 100", compact).actions == [
+        {"type": "annotate", "shape": "circle", "x": 500, "y": 500, "radius": 100},
+    ]
+    assert parse_response_v2("pen 100 200 120 220", compact).actions == [
+        {"type": "ink", "tool": "pen", "points": [[100, 200], [120, 220]]},
+    ]
+
+    json_profile = _profile(fmt="json", coord_space="norm1000", supported_action_types=["key"])
+    assert parse_response_v2({"action": {"type": "key", "keys": "win+r"}}, json_profile).actions == [
+        {"type": "key", "keys": "meta+r"},
+    ]
+    token_profile = _profile(
+        fmt="action_tokens", coord_space="norm1000", supported_action_types=["key"]
+    )
+    assert parse_response_v2(["<|act_key|>", "win+r", "<|none|>"], token_profile).actions == [
+        {"type": "key", "keys": "meta+r"},
+    ]

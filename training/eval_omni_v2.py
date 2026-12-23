@@ -75,7 +75,8 @@ from openskydive.confidence import (  # noqa: E402
     LengthCalibrator,
     decide_route,
 )
-from openskydive.protocol.actions_v3 import validate_v3_action  # noqa: E402
+from openskydive.protocol.actions_v3 import validate_v3_action
+from openskydive.protocol.client_v2 import canonicalize_model_action_keys  # noqa: E402
 from training.v2_labels import has_review_blocker, usable_confidence_score  # noqa: E402
 from training.check_eval_isolation import (  # noqa: E402
     base_task_id, normalize_task_text, row_dependency_ids, row_image_refs,
@@ -692,14 +693,20 @@ def _parse_result_fallback(
                 if tokens[0] != "<|chunk_bos|>" or tokens[-1] != "<|chunk_eos|>":
                     tokens = ["<|chunk_bos|>", *tokens, "<|chunk_eos|>"]
                 decoded = decode_chunk_v2(tokens, 1001, 1001)
-                actions = [validate_v3_action(action.to_dict()) for action in decoded]
+                actions = [
+                    validate_v3_action(canonicalize_model_action_keys(action.to_dict()))
+                    for action in decoded
+                ]
             if actions:
                 return actions, True, ""
         if isinstance(text, str) and text.strip():
             from openskydive.compact_v2 import parse_compact_plans_v2
 
             plans = parse_compact_plans_v2(text, 1001, 1001)
-            actions = [validate_v3_action(plan.action.to_dict()) for plan in plans]
+            actions = [
+                validate_v3_action(canonicalize_model_action_keys(plan.action.to_dict()))
+                for plan in plans
+            ]
             if actions:
                 return actions, True, ""
             return [], False, "no actions parsed"
@@ -738,7 +745,7 @@ def normalize_generate_result(
     if isinstance(raw_actions, list) and raw_actions:
         for raw_action in raw_actions:
             try:
-                actions.append(validate_v3_action(raw_action))
+                actions.append(validate_v3_action(canonicalize_model_action_keys(raw_action)))
             except Exception as exc:  # noqa: BLE001 - parse failure
                 validation_failed = True
                 if not parse_error:

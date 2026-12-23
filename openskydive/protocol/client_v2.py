@@ -743,6 +743,24 @@ def _convert_points_field(
     return out
 
 
+def canonicalize_model_action_keys(action: Any) -> Any:
+    """Normalize key-chord aliases in model output before strict v3 validation.
+
+    Wire actions stay strict (``validate_canonical_key_chord``). Model outputs
+    are normalized here because models often spell familiar chords as
+    ``win+r``/``return``; this is syntax normalization, not a task rule.
+    """
+    if (
+        isinstance(action, dict)
+        and action.get("type") in {"key", "key_down", "key_up"}
+        and action.get("keys") is not None
+    ):
+        out = dict(action)
+        out["keys"] = canonicalize_key_chord(out["keys"])
+        return out
+    return action
+
+
 def canonicalize_action_v2(
     raw_action: Any,
     profile: Any,
@@ -994,7 +1012,9 @@ def _parse_json_response(
                 raise ProtocolError(MALFORMED_OUTPUT, f"Response 'actions[{idx}]' must be an object")
 
     actions = [
-        canonicalize_action_v2(action, profile, frame=frame, clamp_policy=clamp_policy)
+        canonicalize_action_v2(
+            canonicalize_model_action_keys(action), profile, frame=frame, clamp_policy=clamp_policy
+        )
         for action in raw_actions
     ]
     return CanonicalResponse(
@@ -1425,7 +1445,9 @@ def _parse_compact_response(
     norm_profile["coord_space"] = "norm1000"
     norm_profile.pop("frame", None)
     actions = [
-        canonicalize_action_v2(plan.action.to_dict(), norm_profile, clamp_policy=clamp_policy)
+        canonicalize_action_v2(
+            canonicalize_model_action_keys(plan.action.to_dict()), norm_profile, clamp_policy=clamp_policy
+        )
         for plan in plans
     ]
     return CanonicalResponse(
@@ -1546,7 +1568,9 @@ def _parse_tokens_response(
     norm_profile["coord_space"] = "norm1000"
     norm_profile.pop("frame", None)
     actions = [
-        canonicalize_action_v2(action.to_dict(), norm_profile, clamp_policy=clamp_policy)
+        canonicalize_action_v2(
+            canonicalize_model_action_keys(action.to_dict()), norm_profile, clamp_policy=clamp_policy
+        )
         for action in decoded
     ]
     return CanonicalResponse(
@@ -1607,6 +1631,7 @@ __all__ = [
     "CanonicalResponse",
     "build_profile",
     "canonicalize_action_v2",
+    "canonicalize_model_action_keys",
     "canonicalize_response",
     "default_client_capabilities",
     "negotiate_profile",
