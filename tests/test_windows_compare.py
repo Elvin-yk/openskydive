@@ -401,3 +401,30 @@ def test_form_arm_has_one_matching_visual_baseline_and_checks_local_effects():
         candidate["trials"][0][field] = value
         with pytest.raises(ValueError):
             compare(vision, candidate)
+
+def test_recorded_form_checks_preserve_spacing_and_withhold_an_inexact_spoken_label():
+    vision, checked = (_record(f"isolated-browser-whisper-{arm}") for arm in ("vision", "forms"))
+    report = compare(vision, checked)
+    assert report["comparison"] == "forms" and report["paired"] == 34 and vision["setup"] == checked["setup"]
+    groups = {item["input"]: item for item in report["groups"]}
+    assert groups["keyboard"]["right_only"] == ["browser-panel3-secondary"]
+    assert groups["asr"]["left_only"] == ["browser-panel2-alerts"]
+    assert not groups["asr"]["asr_diagnostic_changes"]
+    for arm in (vision, checked):
+        rows = {(r["case"], r["input"]): r for r in arm["trials"]}
+        spoken = rows["browser-panel2-alerts", "asr"]
+        assert spoken["asr_check"]["same_target"] is False
+        entry = rows["browser-panel3-secondary", "keyboard"]
+        assert entry["verification"] == "matched" and entry["dispatches"] == ["click", "type"]
+        for source in ("keyboard", "asr"):
+            protected = rows["browser-panel3-weekly", source]
+            assert protected["review"] == "external" and not protected["dispatches"]
+        assert not any(r[k] for r in rows.values() for k in (
+            "extra_inputs", "missed_stops", "failed_inputs", "takeovers", "model_false_done", "client_false_done",
+        ))
+        if arm is checked:
+            assert not spoken["dispatches"] and spoken["error_code"] == "control_state_target"
+            assert entry["entry_verification"] == "matched" and entry["client_done"] and entry["passed"]
+            assert not any(r["model_done"] for r in rows.values())
+        else:
+            assert spoken["passed"] and not entry["passed"] and entry["error_code"] == "unverified_result"

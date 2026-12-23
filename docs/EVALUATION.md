@@ -494,6 +494,33 @@ reachable before any trials. A fresh loopback port restored the run.
 Other CPU tests overlapped parts of both runs. These results exclude
 the HUD, microphone, actual Notepad and Explorer, and native activation.
 
+#### Local form checks with Holo 4B
+
+At `74411e2` on Windows 22631, apply the [isolated form comparison](#isolated-form-comparison)
+to all 17 Edge fixtures, with A Step and the same local Holo 4B and
+Whisper small configuration as above. The [visual arm](../benchmarks/2026-12-23-isolated-browser-whisper-vision.json)
+ran first, followed by the [local checks](../benchmarks/2026-12-23-isolated-browser-whisper-forms.json)
+on the same warm services. Both submitted typed commands and the same
+complete WAVs without the HUD. The independent verifier checked the
+entire form, including the submit trap.
+
+| E3 input | Visual success | Checked success | Matched final states (visual / checked) | First effects p50 / p95 in ms (visual → checked) |
+| --- | ---: | ---: | ---: | ---: |
+| Keyboard | 15/17 | 16/17 | 16 / 16 | 563 / 1274 → 656 / 1248 |
+| Synthetic speech | 9/17 | 8/17 | 9 / 8 | 5089 / 5373 → 5054 / 5244 |
+
+Both arms wrote the exact two spaces. Only the checked client could
+verify that value and finish without another proposal. In one speech
+case a hyphen changed the name of the requested checkbox. The visual
+action reached the intended target, while the local check withheld it.
+Retain the failure. Do not loosen name matching from one example. Both
+arms withheld the same protected checkbox for each input method and
+all seven spoken text entries required review. There were no extra
+inputs, false completions, failed inputs or takeovers. No interruption
+was injected. Timings include every observed first effect, even when
+the client abstained. Speech starts at upload. Other tests shared the
+CPU, and these small samples do not establish a latency improvement.
+
 ## macOS control check
 
 The macOS Python 3.12 job verifies passive screen, AX and event probes.

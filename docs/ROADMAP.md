@@ -64,6 +64,9 @@ The [isolated browser check](EVALUATION.md#isolated-form-comparison)
 adds opt-in point, focus and outcome checks to Direct and Step for
 named checkboxes and text entries. The independent fixture still checks
 both fields, unrelated controls and submission separately.
+In the [paired Holo trials](EVALUATION.md#local-form-checks-with-holo-4b)
+the client verified a double space, but withheld a checkbox with a
+different spoken label. Preserve both outcomes when evaluating changes.
 
 The [private 50-instruction comparison](EVALUATION.md#private-windows-control-comparison-on-23-december-2026)
 at `214c3f1` found eight false visual selection claims. The local
