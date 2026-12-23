@@ -89,6 +89,12 @@ The provider skips HTTP discovery, direct API keys, the L2 endpoint, external re
 
 **CLI.** The `run`, `serve`, and `daemon` commands accept `--profile step`, `--profile continuous` and `--profile native-realtime` as per-run overrides. Both B profiles require a gateway. The step profile is incompatible with `--realtime`. Setting a gateway URL alone does not migrate an existing profile.
 
+For local faster-whisper, setting the file language to `zh` enables
+[Mandarin desktop vocabulary](DECISIONS.md#d171--2026-12-23--scope-local-mandarin-vocabulary-to-sustained-speech)
+on sustained commands. Short interjections retain the previous hint.
+Leave the language empty for automatic detection. Verify names and
+dictated values before approval.
+
 **Web console.** The preset selector at `/` follows the daemon's routing decision. A supports recording, canceling, and submitting a single clip. B accepts keyboard input in the console. Use the desktop HUD for native speech and streaming recognition on either architecture.
 
 Every gateway preset requires a running personal or team gateway. Check which transcription and inference providers the gateway uses to determine whether data leaves the device. A connection test checks the handshake. Test image acceptance, audio support, and valid actions separately.

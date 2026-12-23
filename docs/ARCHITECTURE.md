@@ -83,6 +83,10 @@ limit mono output to 7,864,320 samples at 16 kHz in addition to the
 gateway's 15 MiB upload limit. A longer file fails with HTTP 413.
 Whisper uses its PyAV dependency for other encodings, including WebM.
 The application never follows media references out of the upload.
+On [explicit Mandarin commands](DECISIONS.md#d171--2026-12-23--scope-local-mandarin-vocabulary-to-sustained-speech)
+the local adapter can choose a vocabulary prompt using speech duration
+before decoding the complete utterance. It receives no window context
+or task references. Prompt selection cannot skip a confirmation.
 
 The [shared WebSocket client policy](../openskydive/websocket.py)
 applies to gateway, speech, provider and replay connections. Reject

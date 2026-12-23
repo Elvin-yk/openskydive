@@ -36,6 +36,10 @@ from .streaming_asr import (
 
 logger = logging.getLogger("openskydive.gateway.stt")
 
+_ZH_SHORT_PROMPT = "以下是中文电脑桌面操作语音指令，如打开软件、点击链接、向下滚动、输入文字、停止。"
+_ZH_DESKTOP_PROMPT = "在记事本中输入文字，在浏览器里打开网页，用计算器计算，在文件资源管理器中选中文件。"
+_ZH_MIN_SPEECH = SAMPLE_RATE * 3 // 2
+
 
 def faster_whisper_installed() -> bool:
     return importlib.util.find_spec("faster_whisper") is not None
@@ -62,6 +66,24 @@ def _decode_audio_file(payload: bytes) -> Any:
             append(frame)
         append(None)  # Flush delayed samples before checking for a constant signal.
     return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def _mandarin_prompt(audio: Any) -> str:
+    """Use speech duration only to choose vocabulary. Decode every original sample."""
+    if len(audio) < _ZH_MIN_SPEECH:
+        return _ZH_SHORT_PROMPT
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        options = VadOptions(min_speech_duration_ms=80, min_silence_duration_ms=160, speech_pad_ms=0)
+        for span in get_speech_timestamps(audio, options):
+            start, end = span["start"], span["end"]
+            if 0 <= start <= end <= len(audio) and end - start >= _ZH_MIN_SPEECH:
+                return _ZH_DESKTOP_PROMPT
+    except Exception as exc:
+        # Older Whisper installations can lack the optional speech detector.
+        logger.debug("Mandarin prompt duration unavailable (%s)", type(exc).__name__)
+    return _ZH_SHORT_PROMPT
 
 
 class GatewaySTT:
@@ -222,11 +244,6 @@ class GatewaySTT:
             # Client HUD already applies energy VAD with pre-roll on short utterances;
             # double-VAD on short clips often clips the first syllable of Chinese commands.
             use_vad = codec or duration_s > 15.0
-            initial_prompt = (
-                "以下是中文电脑桌面操作语音指令，如打开软件、点击链接、向下滚动、输入文字、停止。"
-                if (lang and lang.lower().startswith("zh"))
-                else None
-            )
             transcribe_kwargs: dict[str, Any] = {
                 "language": lang,
                 "beam_size": 2,
@@ -240,8 +257,8 @@ class GatewaySTT:
                     "min_silence_duration_ms": 400,
                     "speech_pad_ms": 250,
                 }
-            if initial_prompt:
-                transcribe_kwargs["initial_prompt"] = initial_prompt
+            if lang and lang.lower().startswith("zh"):
+                transcribe_kwargs["initial_prompt"] = _ZH_SHORT_PROMPT if use_vad else _mandarin_prompt(audio_input)
             with self._lock:
                 segments, info = model.transcribe(audio_input, **transcribe_kwargs)
                 kept: list[str] = []

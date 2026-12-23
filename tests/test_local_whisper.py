@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import sys
 import wave
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -13,6 +14,7 @@ from aiohttp.test_utils import TestServer
 from benchmarks.voice_replay import InvalidTranscript, recognize_wav
 from openskydive.config import Settings
 from openskydive.gateway import create_gateway_app
+from openskydive.gateway import stt
 from openskydive.gateway.streaming_asr import SenseVoiceVadASR, SherpaStreamingASR
 from openskydive.gateway.stt import GatewaySTT
 
@@ -193,3 +195,79 @@ def test_resampler_flush_counts_toward_file_limit(engine, monkeypatch):
     monkeypatch.setattr("openskydive.gateway.stt.MAX_DECODED_SAMPLES", 16000)
     result = asyncio.run(engine.transcribe(pcm8(bytes([127, 129]) * 4000)))
     assert result["ok"] and result["text"] == "停"
+
+
+@pytest.fixture
+def speech_detector(monkeypatch):
+    detect = Mock(return_value=[])
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", SimpleNamespace(
+        get_speech_timestamps=detect, VadOptions=SimpleNamespace,
+    ))
+    return detect
+
+
+@pytest.mark.parametrize("ranges,desktop", [
+    ([(6400, 30400)], True),
+    ([(6400, 30399)], False),
+    ([(1200, 19000), (25600, 36000)], False),
+    ([(1000, 2000), (10000, 42000)], True),
+    ([], False),
+    ([(-1, 24000)], False),
+    ([(0, 48001)], False),
+])
+def test_mandarin_prompt_requires_sustained_speech_not_total_duration(engine, speech_detector, ranges, desktop):
+    speech_detector.return_value = [{"start": a, "end": b} for a, b in ranges]
+    data = wav([0] * 5600 + [0, 10] * 14000 + [0] * 14400)
+    result = asyncio.run(engine.transcribe(data, language="zh"))
+    assert result["ok"] and result["text"] == "停"
+    speech_detector.assert_called_once()
+    (signal, options), _ = speech_detector.call_args
+    assert options.speech_pad_ms == 0 and options.min_silence_duration_ms == 160
+    model = engine._ensure_local_model.return_value
+    model.transcribe.assert_called_once()
+    (sent,), kwargs = model.transcribe.call_args
+    assert sent is signal and sent.size == 48000 and not kwargs["vad_filter"]
+    expected = stt._ZH_DESKTOP_PROMPT if desktop else stt._ZH_SHORT_PROMPT
+    assert kwargs["initial_prompt"] == expected
+
+
+@pytest.mark.parametrize("language,seconds,codec", [
+    ("", 4, False), ("en", 4, False), ("zh", 1, False), ("zh", 16, False), ("zh", 4, True),
+])
+def test_no_speech_detection_for_other_recognition_paths(
+    engine, speech_detector, monkeypatch, language, seconds, codec,
+):
+    samples = [0, 1] * (seconds * 8000)
+    if codec:
+        monkeypatch.setattr(stt, "_decode_audio_file", lambda _: np.asarray(samples, dtype=np.float32))
+    result = asyncio.run(engine.transcribe(b"encoded" if codec else wav(samples), language=language))
+    assert result["ok"] and result["text"] == "停"
+    speech_detector.assert_not_called()
+    kwargs = engine._ensure_local_model.return_value.transcribe.call_args.kwargs
+    assert kwargs.get("initial_prompt") == (stt._ZH_SHORT_PROMPT if language == "zh" else None)
+
+
+def test_missing_duration_estimate_keeps_prior_prompt_and_complete_signal(engine, speech_detector):
+    speech_detector.side_effect = RuntimeError("unavailable")
+    result = asyncio.run(engine.transcribe(wav([1, 2] * 32000), language="zh"))
+    assert result["ok"] and result["text"] == "停"
+    call = engine._ensure_local_model.return_value.transcribe.call_args
+    assert call.args[0].size == 64000 and call.kwargs["initial_prompt"] == stt._ZH_SHORT_PROMPT
+
+
+def test_mandarin_hint_survives_whisper_http_compatibility_path(engine, speech_detector):
+    from openskydive.providers.openai_compat import transcribe_openai_compat
+
+    speech_detector.return_value = [{"start": 2400, "end": 27000}]
+
+    async def exercise():
+        async with TestServer(create_gateway_app(Settings(provider="mock"), stt=engine)) as server:
+            response = await transcribe_openai_compat(
+                base_url=str(server.make_url("/gateway/v1")),
+                audio_bytes=wav([0, 50] * 17000), language="zh-CN",
+            )
+            assert response["ok"] and response["text"] == "停"
+
+    asyncio.run(exercise())
+    kwargs = engine._ensure_local_model.return_value.transcribe.call_args.kwargs
+    assert kwargs["language"] == "zh" and kwargs["initial_prompt"] == stt._ZH_DESKTOP_PROMPT

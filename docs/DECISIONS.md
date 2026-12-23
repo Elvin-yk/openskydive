@@ -2172,6 +2172,40 @@ migration is required. Check PCM, codec and HTTP failures with
 synthetic audio, without downloading weights. For rollback use short
 PCM16 clips on the previous build with a compatible codec stack.
 
+## D171 — 2026-12-23 — Scope local Mandarin vocabulary to sustained speech
+
+**Evidence.** On fixed SAPI commands outside the 50-task Windows
+suite, explicit Mandarin with the previous local file prompt bound
+none of 12 edits to the right operation and editor with base or small.
+In a CPU int8 pilot, general application vocabulary recovered six and
+nine bindings respectively. Four and five literal values also matched.
+Applying it to every utterance changed a correct "停" to English on
+small and "不对" to an unrelated noun on base. The longest detected
+speech interval in eight interjections was at most 0.80 s even with
+endpoint padding. Each editor command had an interval of at least
+1.60 s. This is one synthetic speaker.
+
+**Decision.** For local faster-whisper, use general desktop vocabulary
+only on explicit Mandarin PCM16 commands of at most 15 s with at least
+one continuous 1.5 s speech interval. Estimate that interval using
+the bundled detector without padding, independently of decoding.
+Never trim the clip, concatenate fragments, change recognizers or
+rewrite the resulting text. If the detector is missing or uncertain,
+retain the earlier prompt. Keep auto-detection, other languages, codec
+inputs, streaming, hosted ASR, recognition thresholds, command scope
+and all reviews unchanged. Never derive prompts from tasks, active
+applications, documents or filenames.
+
+**Alternatives and rollback.** File length includes pauses and leading
+silence. A second recognition pass would increase latency and need
+a rule for conflicting transcripts. The new vocabulary can bias
+names and adds a local detector pass. Compare per-clip hashes, short
+interjections, alternate destinations, nonspeech and exact values
+with the [offline replay](EVALUATION.md#offline-mandarin-command-and-interruption-check).
+Remove the explicit language hint to use automatic language detection
+or revert the prompt selection to restore the previous Mandarin
+behavior. No configuration migration is needed.
+
 ## Decision template
 
 ```text
