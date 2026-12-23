@@ -364,7 +364,10 @@ class TLiveOmniAdapter(InferenceAdapter):
             streaming_actions=True,
             temporal_frames=1,
             audio=False,
-            live_vision=False,
+            # The gateway continuously buffers live frames; each model turn still
+            # uses the pinned observation from turn.request. Speech is transcribed
+            # separately (gateway/stream ASR), so incremental audio stays disabled.
+            live_vision=True,
             incremental_audio=False,
             coordinate_space=COORDINATE_SPACE,
             max_fps=4,
