@@ -1519,23 +1519,29 @@ def test_isolated_shortcuts_measure_local_and_model_proposals_separately(tmp_pat
         async with service([{"type": "key", "keys": "ctrl+end"}, WRITE, DONE], route) as (settings, calls):
             planner = (["--direct", settings.base_url, "--model", settings.model] if route == "direct"
                        else ["--gateway", settings.gateway_url])
+            shared = ["--isolated", "--local-controls", *planner]
             code = await asyncio.to_thread(cli.main, [
-                "--isolated", "--local-controls", "--local-shortcuts", *planner, "--out", str(path),
+                *shared, "--local-shortcuts", "--out", str(path),
                 "--case", APPEND.id, "--case", "notepad-type-en", "--case", "explorer-expenses",
             ])
             data = json.loads(path.read_text(encoding="utf-8"))
-            assert code == 0 and len(calls) == 2, data["trials"]
+            assert code == 0 and not calls, data["trials"]
+            baseline = tmp_path / "assisted.json"
+            code = await asyncio.to_thread(cli.main, [*shared, "--out", str(baseline), "--case", APPEND.id])
+            original, = json.loads(baseline.read_text(encoding="utf-8"))["trials"]
+            assert code == 0 and len(calls) == 2 and original["proposal_seen"] and original["passed"], original
+            assert not original.get("shortcut_selected") and original["dispatches"] == ["key", "type"]
         assert data["local_controls"] and data["local_fast_commands"] and data["local_macros"]
         assert data["windows_uia_actions"] and not data["vision_only"] and data["planned"] == 3
         append, insert, select = data["trials"]
-        assert not append["shortcut_selected"] and append["proposal_seen"]
         assert append["dispatches"] == ["key", "type"]
         assert insert["dispatches"] == ["type"] and select["dispatches"] == ["click"]
-        for row in [insert, select]:
+        for row in [append, insert, select]:
             assert row["shortcut_selected"] and row["passed"] and row["verification"] == "matched"
             assert row["first_effect_ms"] is not None and not row["model_done"] and not row["proposal_seen"]
             assert row["client_done"] and not row["extra_inputs"] and not row["review"]
-            assert data["summary"][row["app"]]["keyboard"]["shortcut_selected"] == 1
+        assert data["summary"][append["app"]]["keyboard"]["shortcut_selected"] == 2
+        assert data["summary"][select["app"]]["keyboard"]["shortcut_selected"] == 1
 
     asyncio.run(scenario())
 
