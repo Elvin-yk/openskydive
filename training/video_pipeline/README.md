@@ -1,4 +1,146 @@
-# Video → protocol-v2 action dataset pipeline (v0.3)
+# Desktop media → protocol-v2 action datasets
+
+## Desktop media
+
+From the repository root, install the development dependencies with
+`python -m pip install -e ".[dev]"`. The local importer uses Pillow, NumPy
+and OpenCV. It reads one file or a directory of images and videos. Use
+only authorized, redacted media and a new private output directory.
+
+```bash
+python -m training.video_pipeline --input media --out draft
+python -m training.video_pipeline --input screen.png --instruction "Click Save" --out screenshot
+python -m training.video_pipeline --input session.mp4 --events events.jsonl --out labelled
+```
+
+Open `draft/review.html` locally. Inspect the proposed point or stroke on the
+original observation and compare any verification frames. Fill in the instruction,
+change the category, click the original image to correct a point or edit the
+norm1000 action. Approve or reject each example individually. Export the decisions
+before closing the page. To export just the decided rows, use the original
+`review.jsonl` and the downloaded file.
+
+```bash
+python -m training.video_pipeline --input draft/review.jsonl --decisions decisions.jsonl --out reviewed
+python -m training.v2_data_mixer --video-dataset reviewed --frozen-eval held-out.jsonl --out mix
+```
+
+Use a real, independent held-out manifest. If `draft/train.jsonl` also contains
+supplied labels, pass `--video-dataset draft` alongside `--video-dataset reviewed`.
+The cached export checks row and image fingerprints, avoids repeating recognition
+and leaves undecided rows in the original draft. You can also rerun the original
+command with `--decisions` and a fresh output directory. Changed evidence or an
+unmatched decision prevents publication. The ID binds the evidence to a decision.
+It does not authenticate the reviewer.
+
+### Input and routing
+
+Supported files include PNG, JPEG, WebP, BMP, MP4, WebM, MOV, MKV, AVI and M4V.
+Video codecs and presentation timestamps depend on the OpenCV build. Use a JSONL
+manifest directly for labelled batches. Directory input scans media recursively,
+ignores JSONL files and skips byte-identical copies.
+
+`--category` accepts `auto` (default) or any category below. A command-line
+override wins over a row category, application name, header text, file name and
+layout. The router reevaluates a video when the header changes. The report
+distinguishes fallback routing from a positive classification.
+
+| Scene | Examples | Visual evidence used for proposals |
+|---|---|---|
+| `os` | File management, settings | Icon selection, menus and controls |
+| `browser` | Browsers and web pages | Page highlights, verified viewport displacement |
+| `office` | Spreadsheets, documents, slides | Cell outlines, controls and scrolling |
+| `drawing` | Painting and pen recordings | Persistent canvas changes, fitted ink paths, moving-border rejection |
+| `daily` | Chat, general use, unidentified windows | Control changes and verified scrolling |
+
+GUI operators also consider a visible pointer and nearby persistent changes.
+One image supports **grounding**. A match between a label and an instruction,
+a distinct outline or a visible arrow can suggest a location. With no task,
+a uniquely named control can generate a proposed grounding question. Unknown
+targets stay editable without an action. A pointer can give away the answer.
+Separate `visible_pointer` and `pointer_and_change` using `meta.operator` when
+evaluating grounding without cursor cues. A hover, text edit, drag, right click
+or double click can resemble a click. Check the action type in review.
+
+Unlabelled video defaults to `--fps 5`. Each window uses an observation,
+a change and a persistence check. Static windows, competing changes and
+unverified movement are counted separately. A window is not an input event.
+The importer makes single-action drafts and never infers typed text or hotkeys
+from changed pixels. Use event labels for exact input semantics.
+
+### Supplying actions
+
+`--events` takes one JSON object per line for a single media file. Video
+timestamps are strictly increasing seconds on the decoded video clock.
+Supply a task per row or use `--instruction` for the file. A video event uses
+the latest strictly earlier frame, at most 500 ms old. Missing observations,
+overlapping events without an intervening frame and out-of-range times are
+rejected. Native timestamp alignment is independent of `--fps`.
+
+```jsonl
+{"timestamp_s":1.25,"application":"Firefox","instruction":"Find a report","coord_space":"pixel","screen_size":[1920,1080],"action":{"type":"click","x":960,"y":540}}
+{"timestamp_s":1.65,"application":"Firefox","instruction":"Find a report","action":{"type":"type","text":"report"}}
+```
+
+For multiple screenshots, pass `--input labels.jsonl`. Image paths are relative
+to the manifest directory. Omit the action for an instruction-only screenshot.
+Use `episode_id` or `task_id` plus `step` for ordered observations. Contiguous
+steps retain up to eight earlier actions. A task change, gap or exclusion breaks
+history. Explicit pending, rejected and non-corpus labels stay excluded.
+
+```jsonl
+{"image":"files.png","category":"os","instruction":"Open Downloads","coord_space":"norm1000","action":{"type":"double_click","x":120,"y":340}}
+{"image_path":"sheet.png","category":"office","instruction":"Select the total","box_coordinates":[400,180,101,41]}
+```
+
+Positioned actions require `pixel` or `norm1000` units. Coordinates are relative
+to the full image. The box form uses pixel `[left, top, width, height]` and a
+click at the center. Point, path and box coordinates outside the image fail.
+The [OSWorld action space](https://github.com/xlang-ai/OSWorld/blob/main/desktop_env/actions.py)
+also works for self-contained structured events. For an
+[OSWorld trajectory](https://github.com/xlang-ai/OSWorld/blob/main/lib_run_single.py),
+pass `traj.jsonl` with `initial_state` and `instruction` followed by numbered
+steps. Each recorded screenshot belongs to the next observation. Trajectories
+always require review. Supported operations include explicit point clicks,
+movement, typing, keys, hotkeys and one-axis wheel steps. Positive vertical
+wheel steps in [OSWorld](https://github.com/xlang-ai/OSWorld/blob/main/desktop_env/controllers/python.py)
+map to negative v3 steps. Implicit cursor positions, stateful drags and code
+strings are rejected. No command in a log is executed.
+
+### Hardware and output
+
+- `--device auto` uses PyTorch CUDA when available for video change masks,
+  otherwise OpenCV on CPU. Select `--device cpu` or `--device cuda:0` explicitly.
+  Decoding, geometry and serialization stay on CPU. Logged actions and stills
+  need no change masks. Check `change_device` and `ocr_device` in the report.
+- `--ocr auto` uses the optional `rapidocr-onnxruntime` package when installed.
+  `--ocr rapidocr` requires it and `--ocr off` disables OCR. Install the optional
+  package in an isolated environment. No inference service or model download
+  is used at runtime. This importer requires no standalone FFmpeg binary.
+  For GPU OCR, use a compatible `onnxruntime-gpu` environment with a working
+  CUDA provider. RapidOCR 1.x targets device zero. Assign one visible GPU per
+  worker with `CUDA_VISIBLE_DEVICES` and a separate output directory. Explicit
+  `cuda:N` with N above zero uses GPU N for masks and CPU for OCR.
+- `train.jsonl` and `images/` contain supplied or individually reviewed drafts.
+  `eval.jsonl` is empty. Keep the external holdout, source permissions, quality
+  review and release checks. This command issues no release manifest, success
+  labels or proxy confidence. The mixer can build chunks from adjacent logged
+  actions in the same task under its existing temporal checks.
+- `review.jsonl`, `review/` and `review.html` contain private pending evidence.
+  Only observations enter training. Decisions use `id` and `decision`
+  (`approve`, `reject` or `correct`). Corrections require an action with units
+  or a pixel box. Every approved sample needs an instruction and an action.
+- `rejections.jsonl` records rejected inputs. `skipped.jsonl` gives the timestamps
+  and reasons for skipped video windows. `report.json` separates file counts,
+  sampled windows, skipped windows, category sources, operators, pending examples
+  and exported actions. No proposal count measures real desktop success.
+
+The output preserves the existing `actions.v3` schema, `norm1000` point grid,
+compact text and action tokens. A 1920×1080 click at (960, 540) becomes
+`{"type":"click","x":500,"y":500}` in `target.action`. The scene remains in
+`meta.category` across mixing. Existing training domains remain unchanged.
+
+## Specialist video pipeline (v0.3)
 
 Converts **raw screen-recording videos** and **real timestamped input logs** into
 a **temporal image + action dataset** whose labels conform to the current

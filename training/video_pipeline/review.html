@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' file:">
+<title>Desktop action review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f7;color:#152637;font:15px/1.45 system-ui,sans-serif}
+main{max-width:1500px;margin:auto;padding:clamp(12px,2.5vw,36px)}
+header,nav,.bar{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header{margin-bottom:20px}h1{font-size:22px;margin:0 auto 0 0;letter-spacing:-.6px}
+section,aside{background:white;border:1px solid #d5dce3;border-radius:14px;padding:18px;min-width:0}
+article{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:18px}
+button,input,textarea,select{border:1px solid #bdc9d2;padding:9px 11px;border-radius:7px;font:inherit;background:white;color:inherit}
+button{cursor:pointer;font-weight:600}button:hover{border-color:#117463}button:disabled{opacity:.5;cursor:default}
+#accept{background:#086957;color:white;border-color:#086957}#reject{color:#ae372e}#export{background:#152637;color:white}
+label{display:block;font-weight:600;margin:16px 0 5px}select,textarea{width:100%;resize:vertical}
+#action{font:13px/1.5 ui-monospace,monospace}small,p,figcaption{color:#546478;font-size:13px}p{margin:10px 0}
+#status{font-weight:600;color:#086957}#alert{color:#ae372e}#next{margin-left:auto}
+figure{margin:0;min-width:0}#evidence{display:flex;gap:12px}#evidence figure{flex:1}
+img{width:100%;display:block;border-radius:5px}#stage{position:relative;margin:12px auto 0;max-width:100%}
+#overlay{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+@media(max-width:850px){article{grid-template-columns:1fr}header{gap:12px}h1{width:100%}}
+</style>
+<main>
+<header><h1>Desktop action review</h1><span id="progress"></span><button id="export">Export decisions</button></header>
+<article>
+<section>
+<nav><button id="prev">Previous</button><strong id="counter"></strong><span id="status"></span><button id="next">Next</button></nav>
+<div id="stage"><img id="observation" alt="Original observation"><svg id="overlay" preserveAspectRatio="none" aria-label="Proposed target"></svg></div>
+<p id="source"></p><div id="evidence"></div>
+</section>
+<aside>
+<strong id="method"></strong>
+<p id="hint"></p>
+<label for="button">Point correction</label>
+<select id="button">
+  <option value="click">Click</option><option value="right_click">Right click</option>
+  <option value="double_click">Double click</option><option value="move">Move pointer</option>
+</select>
+<small>Click the main image to set a new point.</small>
+<label for="category">Scene</label><select id="category"></select>
+<label for="task">Instruction</label><textarea id="task" rows="3" placeholder="What should the agent do?"></textarea>
+<label for="action">Action · norm1000</label><textarea id="action" rows="7" spellcheck="false"></textarea>
+<div class="bar"><button id="accept">Approve</button><button id="reject">Reject</button><button id="clear">Reset</button></div>
+<p role="alert" id="alert"></p>
+<small>Only recorded decisions are exported. Unsaved edits are discarded on navigation. Download decisions before closing. No data leaves this page.</small>
+</aside>
+</article>
+</main>
+<script type="application/json" id="rows">__ROWS__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const rows = JSON.parse(el("rows").textContent);
+const decisions = new Map();
+let index = 0;
+for (const name of ["os", "browser", "office", "drawing", "daily"]) {
+  el("category").add(new Option(name, name));
+}
+function overlay() {
+  const svg = el("overlay");
+  svg.replaceChildren();
+  let a;
+  try { a = JSON.parse(el("action").value); } catch { return; }
+  if (!a) return;
+  const [w,h] = rows[index].screen_size;
+  svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+  const points = a.points || a.path || [[a.x,a.y],[a.to_x,a.to_y]];
+  if (!Array.isArray(points)) return;
+  const xy = points.filter(p => Array.isArray(p) && p.length===2 && p.every(Number.isFinite))
+                   .map(([x,y]) => [x*(w-1)/1000, y*(h-1)/1000]);
+  if (!xy.length) return;
+  const shape = (tag, attrs) => {
+    const s = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k,v] of Object.entries(attrs)) s.setAttribute(k, v);
+    svg.append(s);
+  };
+  const [x,y] = xy[0];
+  const r = Math.max(w/85,6);
+  for (const [color, width] of [["#152637",5],["#ffce37",3]]) {
+    const stroke = {stroke:color,"stroke-width":width,fill:"none","vector-effect":"non-scaling-stroke"};
+    shape("circle",{...stroke,cx:x,cy:y,r});
+    if (xy.length>1) shape("polyline",{...stroke,points:xy.join(" ")});
+  }
+}
+function render() {
+  const r = rows[index], d = decisions.get(r.id);
+  el("prev").disabled = index===0;
+  el("next").disabled = index===rows.length-1;
+  el("progress").textContent = decisions.size + " / " + rows.length + " reviewed";
+  el("export").disabled = !decisions.size;
+  el("counter").textContent = (index+1) + " / " + rows.length;
+  el("status").textContent = d ? d.decision : "Pending";
+  el("method").textContent = r.meta.operator.replaceAll("_"," ");
+  el("hint").textContent = ["visible_pointer","pointer_and_change"].includes(r.meta.operator)
+    ? "The pointer reveals a location only. Verify the button, action and instruction."
+    : "Check the original observation and any later evidence before approving.";
+  el("category").value = d?.category ?? r.category;
+  el("task").value = d?.instruction ?? r.instruction;
+  const a = d?.action ?? r.action;
+  el("button").value = Array.from(el("button").options).some(o => o.value===a?.type) ? a.type : "click";
+  el("action").value = a ? JSON.stringify(a,null,2) : "";
+  el("observation").src = r.image;
+  el("stage").style.width = Math.min(r.screen_size[0], r.screen_size[0]*800/r.screen_size[1]) + "px";
+  el("source").textContent = "Observation · " + r.screen_size.join(" × ") +
+    (r.meta.obs_timestamp_s == null ? "" : " · " + r.meta.obs_timestamp_s.toFixed(3) + " s") +
+    " · Source " + r.meta.source_sha256.slice(0,10) + " · Step " + r.step;
+  el("evidence").replaceChildren();
+  r.verification_images.forEach((src, i) => {
+    const f = document.createElement("figure"), caption = document.createElement("figcaption");
+    const image = new Image();
+    image.src=src; image.alt="Later verification frame";
+    caption.textContent = "Verification only · " + r.verification_timestamps_s[i].toFixed(3) + " s";
+    f.append(image,caption); el("evidence").append(f);
+  });
+  el("alert").textContent = "";
+  overlay();
+}
+function record(approve) {
+  const r = rows[index];
+  const d = {id:r.id, decision:"reject"};
+  if (approve) {
+    let a;
+    try { a = JSON.parse(el("action").value); } catch {}
+    d.instruction = el("task").value.trim();
+    d.category = el("category").value;
+    if (!a || typeof a.type !== "string" || !d.instruction) {
+      el("alert").textContent = "Supply an instruction and a JSON action before approving.";
+      return;
+    }
+    d.decision = "approve";
+    if (JSON.stringify(a)!==JSON.stringify(r.action)) {
+      Object.assign(d, {decision:"correct", action:a, coord_space:"norm1000"});
+    }
+  }
+  decisions.set(r.id, d);
+  index = Math.min(index+1,rows.length-1);
+  render();
+}
+el("overlay").onclick = event => {
+  const b = event.currentTarget.getBoundingClientRect();
+  const coord = v => Math.round(1000*Math.min(1,Math.max(0,v)));
+  el("action").value = JSON.stringify({type:el("button").value,x:coord((event.clientX-b.left)/b.width),
+                                       y:coord((event.clientY-b.top)/b.height)}, null, 2);
+  overlay();
+};
+el("button").onchange = () => {
+  let a;
+  try { a = JSON.parse(el("action").value); } catch { return; }
+  if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) return;
+  el("action").value = JSON.stringify({type:el("button").value,x:a.x,y:a.y},null,2);
+  overlay();
+};
+el("action").oninput = overlay;
+el("prev").onclick = () => { index--; render(); };
+el("next").onclick = () => { index++; render(); };
+el("accept").onclick = () => record(true);
+el("reject").onclick = () => record(false);
+el("clear").onclick = () => { decisions.delete(rows[index].id); render(); };
+el("export").onclick = () => {
+  const lines = Array.from(decisions.values(), d => JSON.stringify(d)).join("\n") + "\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines],{type:"application/x-ndjson"}));
+  a.download="decisions.jsonl"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+render();
+</script>
+</html>

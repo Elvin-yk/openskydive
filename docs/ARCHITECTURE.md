@@ -586,6 +586,13 @@ The [D106 canvas check](DECISIONS.md#d106--2026-12-22--recover-clipped-canvas-ed
 uses the same boundary estimator for extraction and review. Count unique
 single-action candidates separately from derived sequences and approvals.
 
+The optional [offline desktop importer](../training/video_pipeline/README.md#desktop-media)
+reads explicitly supplied media, image annotations and timed actions. It keeps scene
+categories separate from training domains. Observations precede input events.
+Later frames serve only as evidence in local review. Visual proposals stay out
+of the mixer until individually labelled. Export produces drafts subject to the
+same isolation and release checks. The runtime has no dependency on this importer.
+
 [D076](DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) defines how to label individual desktop actions for Windows. Pair each instruction and pre-action observation with the demonstrated action. For first-party models, construct the required three-action prediction windows from consecutive steps in the same trajectory, respecting the [model output protocol](protocols/model-output-v1.md). A short or terminal sequence can end early. The controller checks each proposal against the current observation, task revision and permissions, then observes again after input.
 
 | Model action | Required meaning |
