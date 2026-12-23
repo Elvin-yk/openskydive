@@ -1322,6 +1322,12 @@ noise, taps and a DC offset. Report any interruption before the
 reference separately and count the speech attempt as missed.
 Confirm identical audio and reference samples before comparing builds.
 
+To vary the source independently, use `-Interruptions -AlternateVoice`
+when synthesizing. This selects Microsoft Hazel Desktop for English
+and keeps Huihui for Chinese. Speaking rate alternates between −2
+and +2 in inventory order. Use `--speech-dir .openskydive/alternate-voice`
+and keep those results separate from the default voices.
+
 In the [local onset baseline](../benchmarks/2026-12-23-onset-base.json)
 at `4b571a3`, both A routes detected 16/16 at original level, 13/16 at
 quarter amplitude and 0/16 at one tenth. Each missed 19/48 and triggered
