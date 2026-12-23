@@ -985,6 +985,9 @@ same document, revision and range. Invalidate the preparation on takeover
 or correction. Never approve this operation from a generic reply or the
 CLI's automatic confirmation switch. Other typed edits retain their policy.
 
+[D166](#d166--2026-12-23--require-a-distinct-gesture-for-spoken-replacement-in-the-hud)
+adds gesture separation in the HUD.
+
 [D145](#d145--2026-12-23--bind-positive-confirmation-to-a-visible-live-request) extends the ID rule below to all live prompts.
 For sensitive real desktop confirmations, including destructive, external,
 financial and system actions, require the current request ID for approval.
@@ -2045,6 +2048,30 @@ changes. Compare timings within a single setup profile. Older reports
 have no provider setup duration. There is no new input permission,
 application read, live route or change to success criteria. Revert this
 fixture change to bind the provider on first observation.
+
+## D166 — 2026-12-23 — Require a distinct gesture for spoken replacement in the HUD
+
+**Evidence.** [D090](#d090--2026-12-22--bind-spoken-document-replacement-to-explicit-approval)
+requires a second, request-bound decision before selection. In the
+built HUD the generic approval button can occupy the same DOM position
+after text review. Generic Y handling accepts an unrelated keystroke
+when the document body has focus. A request ID alone cannot distinguish
+a second intentional approval from repeated input at the same location.
+
+**Decision.** Give each confirmation a new DOM identity. Show the
+whole-document effect and the exact reviewed value with preserved
+spaces. For `voice_replace` accept a single click on the new button,
+native keyboard activation of the focused button, or a fresh Y with
+focus on a decision button. Ignore repeated clicks and unscoped Y.
+Never carry an approval or selection over from text review. N and Stop
+remain available. Recheck the target in the controller.
+
+**Alternatives and rollback.** A timer delays deliberate approvals
+and still cannot establish intent. Do not disable accessible keyboard
+activation. The server, CLI and web console keep their existing
+authorization policy. No new permission, field or data destination.
+Revert the HUD-specific handling and disclosure together to restore
+the old gestures without removing D090.
 
 ## Decision template
 

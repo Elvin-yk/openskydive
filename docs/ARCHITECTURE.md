@@ -640,6 +640,10 @@ handle, accessible identity and prepared range before proposing the
 literal. A correction or takeover retires the preparation. Neither input
 can be retried or handed to the model on failure.
 
+The HUD [separates spoken replacement approval from text review](DECISIONS.md#d166--2026-12-23--require-a-distinct-gesture-for-spoken-replacement-in-the-hud).
+Each confirmation has its own controls. The replacement shortcut requires
+focus on a decision button. A repeated click cannot approve it.
+
 An explicit request to click a named editor on the taskbar and enter a literal has two stages in assisted A. Before activation, request one named click or a question. A point on the primary taskbar can move farther than the usual 10% per-axis limit only if the requested name, proposal label and exactly one enabled button agree in a complete shell snapshot. A conflict stops input. After activation, a focused untitled document with no known text narrows the next proposal to the literal or a question. The adapter refreshes the tool prompt at each stage. The client still checks every proposal. This works with L0 off.
 
 **Protected settings.** Direct and Step check the foreground title before and after observation and discard a frame if the [local document check](../openskydive/client/documents.py) recognizes the client configuration. Pause web previews, clear cached frames and withhold the observation from inference and trajectory recording. This check also applies in vision-only mode. See [limitations](SAFETY.md#turn-based-task-safeguards).

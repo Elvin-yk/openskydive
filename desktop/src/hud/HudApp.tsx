@@ -83,6 +83,7 @@ export function HudApp() {
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [reviewText, setReviewText] = useState("");
   const reviewing = confirmReq?.category === "voice_text";
+  const replacing = confirmReq?.category === "voice_replace";
   const [latestNotice, setLatestNotice] = useState<TimelineItem | null>(null);
   const [history, setHistory] = useState<TimelineItem[]>([]);
   const [showHistory, setShowHistory] = useState(false);
@@ -120,6 +121,7 @@ export function HudApp() {
   const speech = useRef(new SpeechCapture());
   const pendingTypedTask = useRef("");
   const rejectRef = useRef<HTMLButtonElement | null>(null);
+  const approveRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -1077,6 +1079,8 @@ export function HudApp() {
         }
       } else if (confirmReq && confirmReq.category !== "voice_text" && !ev.repeat && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && document.activeElement !== inputRef.current) {
         if (ev.key.toLowerCase() === "y") {
+          if (confirmReq.category === "voice_replace" && document.activeElement !== rejectRef.current &&
+              document.activeElement !== approveRef.current) return;
           approve(confirmReq.request_id);
         } else if (ev.key.toLowerCase() === "n") {
           clientRef.current?.resolveConfirmation(false, confirmReq.request_id);
@@ -1347,11 +1351,12 @@ export function HudApp() {
           )}
 
           {confirmReq && (
-            <div className={reviewing ? "confirm-box review" : "confirm-box"}>
+            <div key={confirmReq.request_id} className={reviewing ? "confirm-box review" : "confirm-box"}>
               <div className="confirm-head">{reviewing ? "核对听写正文" : ["unverified_target", "visual_disagreement"].includes(confirmReq.category)
                 ? "请核对点击位置" : confirmReq.category === "notepad_edit" ? "确认记事本局部编辑"
                   : confirmReq.category === "voice_selection" ? "核对要选中的项目"
-                  : confirmReq.category === "voice_enter" ? "确认回车位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
+                  : replacing ? "确认替换记事本全文"
+                    : confirmReq.category === "voice_enter" ? "确认回车位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
               <div className="confirm-desc">{reviewing && confirmReq.operation !== "field"
                 ? confirmReq.operation === "replace" ? "替换当前记事本的全部内容"
                   : confirmReq.operation === "append" ? "追加到当前记事本文档末尾" : "在当前记事本中输入"
@@ -1403,13 +1408,16 @@ export function HudApp() {
                   {reviewing ? "取消" : "拒绝 (N)"}
                 </button>
                 <button
+                  ref={approveRef}
                   type="button"
                   className="cbtn allow"
                   disabled={reviewing && !validVoiceText(reviewText)}
-                  onClick={(event) => approve(confirmReq.request_id, event.isTrusted && event.detail > 0,
-                    reviewing ? reviewText : undefined)}
+                  onClick={(event) => {
+                    if (replacing && event.detail > 1) return;
+                    approve(confirmReq.request_id, event.isTrusted && event.detail > 0, reviewing ? reviewText : undefined);
+                  }}
                 >
-                  {reviewing ? "确认正文" : "允许执行 (Y)"}
+                  {reviewing ? "确认正文" : replacing ? "确认替换全文 (Y)" : "允许执行 (Y)"}
                 </button>
               </div>
             </div>

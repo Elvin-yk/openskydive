@@ -3895,8 +3895,7 @@ class AgentEngine:
             # alone. Only this exact literal can follow the pinned preparation.
             text = json.dumps(session.scope.literal, ensure_ascii=False)
             verdict = Verdict("confirm", "voice_replace",
-                              f"Replace all text in the current Notepad document with {text}? "
-                              "Check the speech transcript, including capitalization and punctuation, before selecting all.")
+                              f"将全选当前记事本文档，替换为 {text}。请检查大小写、空格和标点，原文将被覆盖。")
         if (voice_field and verdict.decision != "block"
                 and ((action.type == "click" and not target)
                      or (entering and (not session.dictation_control or entry_focus.extent is None)))):

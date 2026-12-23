@@ -626,27 +626,53 @@ def test_hud_abstention_holds_continuations_and_selects_only_the_original_name(t
     asyncio.run(scenario())
 
 
-async def _private_review(desktop, transport, edit):
+async def _private_review(desktop, transport, operation):
     from benchmarks.windows_apps.extended import EXTENDED
 
-    name = "notepad-mixed" if edit else "explorer-set2-4"
+    edits = {
+        "insert": ("notepad-mixed", "In the current Notepad document, type North star five.",
+                   "North star five.", "North  Star 5"),
+        "append": ("notepad-append-line", "Append second line to the active Notepad document.",
+                   "second line", "Second line."),
+        "replace": ("notepad-replace-case", "Replace all text in the active Notepad document with mayday.",
+                    "mayday.", "May Day"),
+    }
+    name = edits[operation][0] if operation in edits else "explorer-set2-4"
     case = next(case for case in EXTENDED if case.id == name)
     async with hud(transport, private_case=(desktop, case)) as test:
         surface = test.engine.runtime
         assert await surface.read() == case.initial
         await start_speech(test)
         await asyncio.wait_for(test.speech.media.wait(), 4)
-        if edit:
-            await test.speech.finish("In the current Notepad document, type North star five.")
+        if operation in edits:
+            _, transcript, draft, value = edits[operation]
+            initial = surface.notepad_selection(surface.foreground_window_id())
+            assert initial and initial.start == initial.end
+            await test.speech.finish(transcript)
             await test.review.wait_for()
-            assert await test.review.input_value() == "North star five."
-            await test.review.fill("North  Star 5")
+            text_id = test.engine._confirm_id
+            assert text_id and await test.review.input_value() == draft
+            await test.review.fill(value)
             assert await surface.read() == case.initial
             await test.approve.click()
+            if operation == "replace":
+                await test.page.get_by_text("确认替换记事本全文", exact=True).wait_for()
+                pending = test.engine._confirm_id
+                assert pending and pending != text_id
+                assert not test.engine.resolve_confirmation(True, text_id)
+                assert "May Day" in await test.page.locator(".confirm-reason").first.inner_text()
+                assert await test.approve.inner_text() == "确认替换全文 (Y)"
+                assert await surface.read() == case.initial and await test.page.evaluate("rig.actions") == []
+                assert surface.notepad_selection(initial.window) == initial
+                if transport == "direct":
+                    await test.approve.click()
+                else:
+                    await test.decline.focus()
+                    await test.page.keyboard.press("y")
             await test.page.wait_for_function("rig.events.includes('session_end')")
             assert test.engine.session.text_verification == "matched", surface.diagnostics(test.engine)
-            assert await test.page.evaluate("rig.sent") == ["task", "confirm"]
-            assert await test.page.evaluate("rig.actions") == ["type"]
+            assert await test.page.evaluate("rig.sent") == ["task"] + ["confirm"] * (2 if operation == "replace" else 1)
+            assert await test.page.evaluate("rig.actions") == (["type"] if operation == "insert" else ["key", "type"])
         else:
             damaged = "Select report 11 dot text without opening it."
             await test.speech.finish(damaged)
@@ -672,11 +698,71 @@ async def _private_review(desktop, transport, edit):
 @pytest.mark.skipif(sys.platform != "win32" or os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1",
                     reason="Opt-in Windows private desktop")
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
-@pytest.mark.parametrize("edit", [True, False], ids=["insert", "select"])
-def test_built_hud_corrections_reach_private_windows_controls(transport, edit):
+@pytest.mark.parametrize("operation", ["insert", "append", "replace", "select"])
+def test_built_hud_corrections_reach_private_windows_controls(transport, operation):
     from benchmarks.windows_private import run_isolated
 
-    assert run_isolated(_private_review, transport, edit, timeout=58)
+    assert run_isolated(_private_review, transport, operation, timeout=58)
+
+
+async def _decline_replacement(desktop, reason):
+    from unittest.mock import AsyncMock
+
+    from benchmarks.windows_apps.extended import EXTENDED
+
+    case = next(c for c in EXTENDED if c.id == "notepad-replace-zh")
+    async with hud("direct", private_case=(desktop, case)) as test:
+        surface = test.engine.runtime
+        surface.execute = AsyncMock(wraps=surface.execute)
+        before = surface.notepad_selection(surface.foreground_window_id())
+        assert before and before.start == before.end and await surface.read() == case.initial
+        await start_speech(test)
+        await asyncio.wait_for(test.speech.media.wait(), 4)
+        await test.speech.finish("把记事本当前文档的所有文字替换成周五见。")
+        await test.review.fill("周五  上午")
+        await test.approve.click()
+        await test.page.get_by_text("确认替换记事本全文", exact=True).wait_for()
+        assert '"周五  上午"' in await test.page.locator(".confirm-reason").first.inner_text()
+        pending = test.engine._confirm_id
+        assert pending and not test.engine.resolve_confirmation(True, pending, voice_text="late")
+        await test.decline.focus()
+        await test.decline.blur()
+        await test.page.keyboard.press("y")
+        await test.approve.dispatch_event("click", {"detail": 2})
+        # Neither a repeated click nor an unscoped key can make a second decision.
+        assert await test.page.evaluate("rig.sent") == ["task", "confirm"]
+        if reason == "speech":
+            await test.page.evaluate("rig.feed(0.4, 3)")
+        elif reason == "caret":
+            surface.window.send(0x00B1, 1, 1)
+            await test.approve.click()
+        else:
+            await test.decline.click()
+        await test.page.wait_for_function("rig.events.includes('session_end')")
+        assert test.engine.session.status in {"stopped", "error"}, surface.diagnostics(test.engine)
+        assert not test.model.tasks
+        assert not [call for call in surface.execute.await_args_list if call.args[0].type not in {"release", "noop"}]
+        # The audit stream includes a denied proposal even though it never reached the dispatcher.
+        actions = [event["data"] for event in test.engine.store.get_events(test.engine.session.id)
+                   if event["type"] == "action"]
+        if reason == "reject":
+            assert len(actions) == 1 and actions[0]["denied"] and not actions[0]["ok"]
+            assert actions[0]["action"]["keys"] == "ctrl+a"
+        else:
+            assert not actions
+        assert not test.engine.resolve_confirmation(True, pending)
+        assert await surface.read() == case.initial
+        after = surface.notepad_selection(before.window)
+        assert after and after.start == after.end == (1 if reason == "caret" else before.start)
+
+
+@pytest.mark.skipif(sys.platform != "win32" or os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1",
+                    reason="Opt-in Windows private desktop")
+@pytest.mark.parametrize("reason", ["reject", "speech", "caret"])
+def test_hud_spoken_replacement_requires_a_new_gesture_and_the_same_document(reason):
+    from benchmarks.windows_private import run_isolated
+
+    assert run_isolated(_decline_replacement, reason, timeout=58)
 
 
 async def _retire_private_review(desktop, reason):
