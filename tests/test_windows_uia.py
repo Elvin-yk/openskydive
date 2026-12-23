@@ -507,7 +507,7 @@ def test_pointer_readback_rechecks_owner_and_same_control(monkeypatch, outcome):
 
         client.resolve.side_effect = lambda target, *args, **kwargs: target == observed
         controls._call = work
-        monkeypatch.setattr(windows_uia.time, "sleep", tick)
+        monkeypatch.setattr(windows_uia, "time", SimpleNamespace(sleep=tick, monotonic=lambda: 0.0))
         signal = await controls.read_effect(replace(SCREEN, items=(item,)), item)
         assert signal == {"matched": "toggled", "unchanged": "unchanged"}.get(outcome, "unknown")
         assert client.resolve.call_count == {"matched": 3, "other_window": 2,

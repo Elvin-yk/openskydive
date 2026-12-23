@@ -616,10 +616,17 @@ def test_animation_elsewhere_cannot_mask_an_unchanged_checkbox_or_trigger_replay
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("pattern,after,expected", [
-    ("Toggle", 1, "toggled"), ("SelectionItem", 1, "selected"), ("Toggle", 0, "unchanged"), ("Toggle", 2, "unknown"),
+@pytest.mark.parametrize("pattern,after,stall,expected", [
+    ("Toggle", 1, 0, "toggled"), ("SelectionItem", 1, 0, "selected"),
+    ("Toggle", 0, 0, "unchanged"), ("Toggle", 0, .4, "unknown"), ("Toggle", 2, 0, "unknown"),
 ])
-def test_state_readback_pins_original_identity(pattern, after, expected):
+def test_state_readback_pins_original_identity(monkeypatch, pattern, after, stall, expected):
+    # The mock COM worker runs inline. Advance its clock without sleeping
+    # on the asyncio loop or depending on how often the OS schedules CI.
+    delays = []
+    clock = SimpleNamespace(monotonic=lambda: sum(delays), sleep=lambda delay: delays.append(delay + stall))
+    monkeypatch.setattr("openskydive.backends.windows_uia.time", clock)
+
     async def scenario():
         target = replace(BUTTON, role="CheckBox", pattern=pattern, state=0)
         snapshot = ControlSnapshot(WINDOW, (800, 500), (target,))
@@ -633,6 +640,7 @@ def test_state_readback_pins_original_identity(pattern, after, expected):
         client = SimpleNamespace(resolve=resolve)
         controls._call = AsyncMock(side_effect=lambda check, _: check(client, lambda: True))
         assert await controls.read_effect(snapshot, target) == expected
+        assert sum(delays) == pytest.approx(.07 + 3 * stall if after == 0 else 0)
         current = replace(current, runtime_id=(99999,))
         assert await controls.read_effect(snapshot, target) == "unknown"
         controls.close()
