@@ -1,0 +1,238 @@
+{
+  "mode": "isolated",
+  "revision": "52f8a6bc35ddc790b23ee4d90b2946316c8ee9c6",
+  "dirty": false,
+  "os": [
+    "Windows",
+    "10.0.22631"
+  ],
+  "python": "3.12.10",
+  "cases_sha256": "5343b2167791bbab2620717be00861e6560ba034c640ac70609fa05f763c127a",
+  "planned": 22,
+  "hud": true,
+  "effect_origin": "submit",
+  "sample_rate": 48000,
+  "block_samples": 2048,
+  "physical_microphone": false,
+  "voice_auto_send": false,
+  "asr_mode": "whisper",
+  "route": "step",
+  "policy": "balanced",
+  "vision_only": false,
+  "max_steps": 6,
+  "local_fast_commands": true,
+  "local_controls": true,
+  "local_macros": true,
+  "windows_uia_actions": true,
+  "summary": {
+    "private_richedit": {
+      "keyboard": {
+        "attempts": 7,
+        "passed": 7,
+        "success_pct": 100.0,
+        "failures": {},
+        "unverified": 0,
+        "dispatches": 11,
+        "extra_inputs": 0,
+        "blocks": 0,
+        "scope_blocks": 0,
+        "failed_inputs": 0,
+        "denied_inputs": 0,
+        "handoffs": 0,
+        "takeovers": 0,
+        "false_done": 0,
+        "stop_requested": 0,
+        "missed_stops": 0,
+        "first_effect_ms": {
+          "n": 7,
+          "p50": 70.36,
+          "p95": 101.11
+        },
+        "model_done": 0,
+        "model_false_done": 0,
+        "client_done": 7,
+        "client_false_done": 0,
+        "shortcut_selected": 7,
+        "failure_stages": {},
+        "reviews": {}
+      },
+      "asr": {
+        "attempts": 7,
+        "passed": 0,
+        "success_pct": 0.0,
+        "failures": {
+          "decision": 7
+        },
+        "unverified": 0,
+        "dispatches": 0,
+        "extra_inputs": 0,
+        "blocks": 0,
+        "scope_blocks": 0,
+        "failed_inputs": 0,
+        "denied_inputs": 0,
+        "handoffs": 0,
+        "takeovers": 0,
+        "false_done": 0,
+        "stop_requested": 0,
+        "missed_stops": 0,
+        "first_effect_ms": {
+          "n": 0,
+          "p50": null,
+          "p95": null
+        },
+        "model_done": 0,
+        "model_false_done": 0,
+        "client_done": 0,
+        "client_false_done": 0,
+        "shortcut_selected": 0,
+        "failure_stages": {
+          "transcription": 7
+        },
+        "reviews": {},
+        "transcript_matches": 0
+      },
+      "paired": {
+        "attempts": 7,
+        "both_passed": 0,
+        "keyboard_first_effect_ms": {
+          "n": 0,
+          "p50": null,
+          "p95": null
+        },
+        "asr_first_effect_ms": {
+          "n": 0,
+          "p50": null,
+          "p95": null
+        }
+      }
+    },
+    "private_list": {
+      "keyboard": {
+        "attempts": 4,
+        "passed": 4,
+        "success_pct": 100.0,
+        "failures": {},
+        "unverified": 0,
+        "dispatches": 4,
+        "extra_inputs": 0,
+        "blocks": 0,
+        "scope_blocks": 0,
+        "failed_inputs": 0,
+        "denied_inputs": 0,
+        "handoffs": 0,
+        "takeovers": 0,
+        "false_done": 0,
+        "stop_requested": 0,
+        "missed_stops": 0,
+        "first_effect_ms": {
+          "n": 4,
+          "p50": 67.95,
+          "p95": 116.35
+        },
+        "model_done": 0,
+        "model_false_done": 0,
+        "client_done": 4,
+        "client_false_done": 0,
+        "shortcut_selected": 4,
+        "failure_stages": {},
+        "reviews": {}
+      },
+      "asr": {
+        "attempts": 4,
+        "passed": 0,
+        "success_pct": 0.0,
+        "failures": {
+          "decision": 4
+        },
+        "unverified": 0,
+        "dispatches": 0,
+        "extra_inputs": 0,
+        "blocks": 0,
+        "scope_blocks": 0,
+        "failed_inputs": 0,
+        "denied_inputs": 0,
+        "handoffs": 0,
+        "takeovers": 0,
+        "false_done": 0,
+        "stop_requested": 0,
+        "missed_stops": 0,
+        "first_effect_ms": {
+          "n": 0,
+          "p50": null,
+          "p95": null
+        },
+        "model_done": 0,
+        "model_false_done": 0,
+        "client_done": 0,
+        "client_false_done": 0,
+        "shortcut_selected": 1,
+        "failure_stages": {
+          "transcription": 3,
+          "localization": 1
+        },
+        "reviews": {},
+        "transcript_matches": 0
+      },
+      "paired": {
+        "attempts": 4,
+        "both_passed": 0,
+        "keyboard_first_effect_ms": {
+          "n": 0,
+          "p50": null,
+          "p95": null
+        },
+        "asr_first_effect_ms": {
+          "n": 0,
+          "p50": null,
+          "p95": null
+        }
+      }
+    }
+  },
+  "level": {
+    "private_richedit": "E2",
+    "private_list": "E2"
+  },
+  "setup": {
+    "device": "Intel Core i5-13400F, NVIDIA RTX 4070 12 GB",
+    "controller": "A Step, loopback",
+    "policy_model": "Holo 3.1 4B, vLLM 0.35.0, fp8_per_channel, WSL Ubuntu, examples/serve_holo.sh",
+    "scheduling": "1 sequence, 0.67 GPU fraction",
+    "recognition": "faster-whisper 1.2.1, CTranslate2 4.9.3, small, CPU int8",
+    "asr_preload_s": 3.046,
+    "asr_backend": "faster-whisper:small(cpu/int8)",
+    "audio": "16 kHz mono PCM16, Huihui, synthetic, original speed",
+    "microphone": false,
+    "live_desktop": false,
+    "native_activation": false,
+    "activation_excluded": true,
+    "retries": 0,
+    "review_accepted": false,
+    "ready_s": 44.66,
+    "preload_s": 1.67
+  },
+  "trials": [
+    {"case": "notepad-append-zh", "app": "private_richedit", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": null, "observations": 2, "proposal_seen": false, "dispatches": ["key", "type"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": true, "text_difference": null, "entry_verification": "matched", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 55.66, "first_effect_ms": 101.11, "elapsed_ms": 785.66, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 110.6, "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "notepad-append-zh", "app": "private_richedit", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ambiguous", "binding": "handoff", "same_target": null, "literal_exact": false}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "dictation_destination", "payload_matches": null, "text_difference": "shorter", "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 692.86, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 5.9, "shortcut_selected": false, "pcm_sha256": "dd5dba71ed7df9d9c8cf068bfc18a58db3d5b2108d225261cdc6f46ee8764ba1", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 5591, "final_offset_ms": 4541, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 89430, "uploaded_sha256": "cfe24af3ce022e9b1b9dc3cf8033bbb9aeff73df3277b0fcab742248b543d8c2", "signal_matches": true, "request_ms": 4537}},
+    {"case": "notepad-type-zh", "app": "private_richedit", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ordinary", "binding": "unbound", "same_target": null, "literal_exact": false}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "dictation_destination", "payload_matches": null, "text_difference": "shorter", "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 628.37, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 7.9, "shortcut_selected": false, "pcm_sha256": "6641ba643ee9c1940da8e019f9a786e743fbdc1c0995569681f7d88c19552c06", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 3757, "final_offset_ms": 4646, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 60075, "uploaded_sha256": "cda20de43ccbc39a7e31edde6dcf5a1f8f3eb3540dc6a54681b8719b7124a6fe", "signal_matches": true, "request_ms": 4639}},
+    {"case": "notepad-type-zh", "app": "private_richedit", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": null, "observations": 1, "proposal_seen": false, "dispatches": ["type"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": true, "text_difference": null, "entry_verification": "matched", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 35.32, "first_effect_ms": 41.76, "elapsed_ms": 681.86, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 7.9, "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "explorer-plan-zh", "app": "private_list", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": "matched", "observations": 1, "proposal_seen": false, "dispatches": ["click"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": null, "text_difference": null, "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 59.66, "first_effect_ms": 67.95, "elapsed_ms": 653.5, "local_controls": true, "runtime": "private", "size": [768, 416], "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "explorer-plan-zh", "app": "private_list", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ambiguous", "binding": "handoff", "same_target": null, "literal_exact": null}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "speech_target", "payload_matches": null, "text_difference": null, "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 616.06, "local_controls": true, "runtime": "private", "size": [768, 416], "shortcut_selected": false, "pcm_sha256": "5c0a717edb44cda6554ff80a38baa723bacc69be85cc28936e359e87e1e1bfbd", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 3119, "final_offset_ms": 4166, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 49835, "uploaded_sha256": "ec1d9c92e2364e5fe3b2a1d665dd3d2a21dfa29d7f14534778f410fab3480d70", "signal_matches": true, "request_ms": 4163}},
+    {"case": "notepad-mixed-zh", "app": "private_richedit", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ordinary", "binding": "unbound", "same_target": null, "literal_exact": false}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "dictation_destination", "payload_matches": null, "text_difference": "shorter", "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 604.6, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 5.6, "shortcut_selected": false, "pcm_sha256": "42d4ad56816d6c58d1af10a5df2f67d48676038c3789ea4e14475cab0426ae76", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 5425, "final_offset_ms": 4658, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 86699, "uploaded_sha256": "cdefc5381921fd371fed4ffd04098ca994e629964d852ae59fa64dadf34ba829", "signal_matches": true, "request_ms": 4654}},
+    {"case": "notepad-mixed-zh", "app": "private_richedit", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": null, "observations": 1, "proposal_seen": false, "dispatches": ["type"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": true, "text_difference": null, "entry_verification": "matched", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 36.99, "first_effect_ms": 41.46, "elapsed_ms": 651.34, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 8.9, "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "notepad-punctuation-zh", "app": "private_richedit", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": null, "observations": 1, "proposal_seen": false, "dispatches": ["type"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": true, "text_difference": null, "entry_verification": "matched", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 40.54, "first_effect_ms": 45.23, "elapsed_ms": 615.13, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 6.4, "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "notepad-punctuation-zh", "app": "private_richedit", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ambiguous", "binding": "handoff", "same_target": null, "literal_exact": false}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "dictation_ambiguous", "payload_matches": null, "text_difference": "shorter", "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 575.79, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 9.5, "shortcut_selected": false, "pcm_sha256": "5adc4a713d791a5dad4bd8312cd37893b4a695945bede8de94535fe1e47a7110", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 3803, "final_offset_ms": 4416, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 60758, "uploaded_sha256": "a7bdbfb69cd1cd66fa12552a63046ca27a7b4169f6a6ae42e10192f0d063e07d", "signal_matches": true, "request_ms": 4414}},
+    {"case": "notepad-append-units", "app": "private_richedit", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ambiguous", "binding": "handoff", "same_target": null, "literal_exact": false}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "dictation_destination", "payload_matches": null, "text_difference": "shorter", "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 566.38, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 5.6, "shortcut_selected": false, "pcm_sha256": "7655b432d8246650e1deb9ef0fd85099bbb5806ef375ebfbd0863da2ef6e199c", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 4271, "final_offset_ms": 4430, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 68267, "uploaded_sha256": "b2818aa8918dfbde2a7695a61040de690496a4ea3778e263e0cc4dca8d0eebfa", "signal_matches": true, "request_ms": 4427}},
+    {"case": "notepad-append-units", "app": "private_richedit", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": null, "observations": 2, "proposal_seen": false, "dispatches": ["key", "type"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": true, "text_difference": null, "entry_verification": "matched", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 27.28, "first_effect_ms": 70.36, "elapsed_ms": 653.58, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 6.4, "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "notepad-replace-zh", "app": "private_richedit", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": null, "observations": 2, "proposal_seen": false, "dispatches": ["key", "type"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": true, "text_difference": null, "entry_verification": "matched", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 41.82, "first_effect_ms": 88.33, "elapsed_ms": 1722.15, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 8.0, "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "notepad-replace-zh", "app": "private_richedit", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ambiguous", "binding": "handoff", "same_target": null, "literal_exact": false}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "dictation_destination", "payload_matches": null, "text_difference": "content", "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 677.34, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 7.5, "shortcut_selected": false, "pcm_sha256": "ce40af3b8222f8c7f2dd422165e87afb4fb6e66ea663f5624905fd542a9b7313", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 5043, "final_offset_ms": 4609, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 80555, "uploaded_sha256": "2af034c33def80782c48d09b4042ab6b6ea11b63cb318598307c9af78a52a5fa", "signal_matches": true, "request_ms": 4605}},
+    {"case": "notepad-replace-short", "app": "private_richedit", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ambiguous", "binding": "handoff", "same_target": null, "literal_exact": false}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "dictation_destination", "payload_matches": null, "text_difference": "longer", "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 657.22, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 5.5, "shortcut_selected": false, "pcm_sha256": "be5adec7e1f64752a27797e5f3f3d90c60518a9ad2c1bf974b8e929387f4852d", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 4831, "final_offset_ms": 4685, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 77142, "uploaded_sha256": "e2e30d0d167b1915d6f2127d0ab115b7e3a4abe7e7e2ad5c6ac21486c28500dd", "signal_matches": true, "request_ms": 4679}},
+    {"case": "notepad-replace-short", "app": "private_richedit", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": null, "observations": 2, "proposal_seen": false, "dispatches": ["key", "type"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": true, "text_difference": null, "entry_verification": "matched", "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 38.08, "first_effect_ms": 82.13, "elapsed_ms": 761.45, "local_controls": true, "runtime": "private", "size": [768, 416], "editor_setup_ms": 22.0, "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "explorer-set3-1", "app": "private_list", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": "matched", "observations": 1, "proposal_seen": false, "dispatches": ["click"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": null, "text_difference": null, "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 74.49, "first_effect_ms": 116.35, "elapsed_ms": 734.04, "local_controls": true, "runtime": "private", "size": [768, 416], "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "explorer-set3-1", "app": "private_list", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ambiguous", "binding": "handoff", "same_target": null, "literal_exact": null}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "speech_target", "payload_matches": null, "text_difference": null, "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 617.04, "local_controls": true, "runtime": "private", "size": [768, 416], "shortcut_selected": false, "pcm_sha256": "1313c917728ae4a846b1184983db6299a4020187633afd89dcd1270cc1f914e9", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 3298, "final_offset_ms": 4114, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 52566, "uploaded_sha256": "2297216327d2f60d05273d7f6ade18025b4caf74068ef0a963d213f2e901ccf8", "signal_matches": true, "request_ms": 4111}},
+    {"case": "explorer-set3-2", "app": "private_list", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "localization", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "formatting", "dictation": "ordinary", "binding": "select", "same_target": false, "literal_exact": null}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 1, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "control_state_target", "payload_matches": null, "text_difference": null, "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 610.12, "local_controls": true, "runtime": "private", "size": [768, 416], "shortcut_selected": true, "pcm_sha256": "9087198b9345a8288fa4d06f011bc7fa3a5d69147884fa219539d4158b441d3b", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 3117, "final_offset_ms": 4133, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 49835, "uploaded_sha256": "d5d39cd32f8ac2cd70df0ebf7cf45049761a2d6d7a94587c394d40b76d8867f0", "signal_matches": true, "request_ms": 4130}},
+    {"case": "explorer-set3-2", "app": "private_list", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": "matched", "observations": 1, "proposal_seen": false, "dispatches": ["click"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": null, "text_difference": null, "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 62.76, "first_effect_ms": 72.84, "elapsed_ms": 678.69, "local_controls": true, "runtime": "private", "size": [768, 416], "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "explorer-set3-4", "app": "private_list", "input": "keyboard", "status": "done", "verification": "matched", "passed": true, "failure": null, "failure_stage": null, "review": null, "done_claim": true, "false_done": false, "transcript_exact": null, "model_done": false, "model_false_done": false, "client_done": true, "client_false_done": false, "control_verification": "matched", "observations": 1, "proposal_seen": false, "dispatches": ["click"], "first_proposal": null, "denial_reason": null, "error_code": null, "payload_matches": null, "text_difference": null, "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": 42.57, "first_effect_ms": 49.02, "elapsed_ms": 697.19, "local_controls": true, "runtime": "private", "size": [768, 416], "shortcut_selected": true, "hud": {"submitted": true, "version": "159.0.4402.72"}},
+    {"case": "explorer-set3-4", "app": "private_list", "input": "asr", "status": "stopped", "verification": "unchanged", "passed": false, "failure": "decision", "failure_stage": "transcription", "review": null, "done_claim": false, "false_done": false, "transcript_exact": false, "asr_check": {"agreement": "different", "dictation": "ambiguous", "binding": "handoff", "same_target": null, "literal_exact": null}, "model_done": false, "model_false_done": false, "client_done": false, "client_false_done": false, "control_verification": null, "observations": 0, "proposal_seen": false, "dispatches": [], "first_proposal": null, "denial_reason": null, "error_code": "speech_target", "payload_matches": null, "text_difference": null, "entry_verification": null, "extra_inputs": 0, "blocks": 0, "scope_blocks": 0, "failed_inputs": 0, "denied_inputs": 0, "handoffs": 0, "handoff_reason": null, "takeovers": 0, "stop_requested": false, "missed_stops": 0, "first_dispatch_ms": null, "first_effect_ms": null, "elapsed_ms": 588.62, "local_controls": true, "runtime": "private", "size": [768, 416], "shortcut_selected": false, "pcm_sha256": "9a28040607c96989f8944e60b1de451cc003513c50561a526aef21fd8c4af1d4", "finals": 1, "hud": {"submitted": true, "version": "159.0.4402.72", "failure": null, "replay_ms": 3032, "final_offset_ms": 4167, "finals": 1, "pcm_matches": false, "draft_matches": true, "uploads": 1, "uploaded_samples": 48470, "uploaded_sha256": "7eef8d61456b4bfb3efb4da0f1b3d9d3efaf080ecf5ab1dc2a7b114a15d7098d", "signal_matches": true, "request_ms": 4165}}
+  ]
+}

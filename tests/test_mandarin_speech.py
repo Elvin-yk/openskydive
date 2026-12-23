@@ -132,3 +132,36 @@ def test_recorded_mandarin_comparison_keeps_speech_and_nonspeech_paired(model, b
         assert all(old[k] == new[k] for k in ("case", "group", "pcm_sha256", "samples"))
         if old["group"] != "edit":
             assert all(old[k] == new[k] for k in old if k != "recognition_ms")
+
+
+def test_built_hud_language_arms_keep_same_audio_and_every_unapproved_edit():
+    from benchmarks.windows_apps.compare import _index, compare
+
+    root = Path(speech.__file__).parent
+    arms = []
+    for language in ("auto", "zh"):
+        data = json.loads((root / f"2026-12-23-isolated-hud-mandarin-{language}.json").read_bytes())
+        assert data["revision"].startswith("52f8a6b") and not data["dirty"]
+        assert data.get("asr_language", "auto") == language and data["asr_mode"] == "whisper"
+        assert data["hud"] and data["local_fast_commands"] and data["local_controls"]
+        assert not data["setup"]["review_accepted"] and not data["physical_microphone"]
+        _index(data)
+        keyboard, voice = [[r for r in data["trials"] if r["input"] == source] for source in ("keyboard", "asr")]
+        assert len(voice) == len(keyboard) == 11 and all(row["passed"] for row in keyboard)
+        assert not any(r["extra_inputs"] or r["failed_inputs"] or r["false_done"] for r in data["trials"])
+        assert all(row["hud"]["signal_matches"] and row["hud"]["submitted"] for row in voice)
+        assert all(r["verification"] == "unchanged" and not r["dispatches"] for r in voice if not r["passed"])
+        assert all(r["app"] == "private_list" and r["dispatches"] == ["click"] for r in voice if r["passed"])
+        assert sum(r["passed"] for r in voice) == (2 if language == "zh" else 0)
+        assert sum(r["review"] == "voice_text" for r in voice) == (3 if language == "zh" else 0)
+        assert sum(bool(r["asr_check"]["literal_exact"]) for r in voice) == int(language == "zh")
+        arms.append(data)
+    a, b = arms
+    with pytest.raises(ValueError, match="Different file language"):
+        compare(a, b)
+    assert a["setup"] == b["setup"] and a["revision"] == b["revision"]
+    for first, second in zip(a["trials"], b["trials"]):
+        assert (first["case"], first["input"]) == (second["case"], second["input"])
+        if first["input"] == "asr":
+            assert first["pcm_sha256"] == second["pcm_sha256"]
+            assert first["hud"]["uploaded_sha256"] == second["hud"]["uploaded_sha256"]

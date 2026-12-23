@@ -539,6 +539,32 @@ There were no false completions, extra or failed inputs or takeovers.
 No stop was injected. These tests exclude personal applications, physical
 capture and automatic speech submission.
 
+#### Mandarin through the built HUD on 23 December
+
+At `52f8a6b`, select the 11 Mandarin cases in the extended Windows
+suite with repeated `--case` arguments. Use the same Windows setup
+as the [50-task replay](#holo-and-independent-speech-through-the-built-hud)
+with Edge 159.0.4402.72, Holo 3.1 4B Step, local shortcuts, private
+controls and Whisper small CPU int8. Run with `--isolated --hud
+--local-controls --local-shortcuts --asr-mode whisper`. Repeat with
+`--asr-language zh` on the same services. These are private-control
+E2 results. These prompts informed vocabulary development.
+
+| Language | Keyboard | Speech list | Speech editor | Text reviews | Exact editor values |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Automatic](../benchmarks/2026-12-23-isolated-hud-mandarin-auto.json) | 11/11 | 0/4 | 0/7 | 0/7 | 0/7 |
+| [Mandarin](../benchmarks/2026-12-23-isolated-hud-mandarin-zh.json) | 11/11 | 2/4 | 0/7 | 3/7 | 1/7 |
+
+Both source and uploaded audio hashes matched across arms. Automatic
+detection lost ten cases at transcription and one at localization.
+The Mandarin hint left five transcription failures, three unapproved
+reviews and one incorrect selection target. Only the two correct
+selections dispatched input, one click each. All failed speech cases
+left state unchanged. No extra inputs, false completions or takeover
+occurred. No stops were injected. The language setting changed, so
+do not use the same-configuration comparator to infer a code gain.
+The fixed order and other CPU work preclude a timing comparison.
+
 #### Paired HUD editor checks on 23 December
 
 At `2e0d527` use the [built HUD](#isolated-hud-submission) with
