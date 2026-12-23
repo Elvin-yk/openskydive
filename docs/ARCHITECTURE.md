@@ -167,6 +167,11 @@ still useful for state checks. The client chooses one method before any
 input and never retries a timed-out native action. A provider can apply a
 previously issued action after a caller timeout.
 
+After a click, [D168](DECISIONS.md#d168--2026-12-23--budget-one-bounded-state-read-after-a-windows-click)
+gives the existing read-only state check up to 350 ms. Discard a
+result delivered after the deadline or a change of owner. This cannot
+extend a pre-dispatch check or authorize another input.
+
 [D072](DECISIONS.md#d072--2026-12-17--make-command-routing-observable) separates shortcut selection from task restrictions. With L0 off, initial commands and guidance skip the local command router. The client still enforces withdrawals, read-only requests, single entries, explicit key sequences, task scope, and destination checks. A stopped or protected task can end before inference. The protected document exception below always requires approval. A verb in a control title cannot authorize keyboard input. A relative location in an open request does not require a matching launch label. The latest user correction remains authoritative after the gateway drains its send queue.
 
 The local event history distinguishes `tier` with `L0`, the selected `observation.planner`, and the first parsed `model_proposal` in each revision. The daemon status keeps the current `planner` and `first_proposal` so the HUD can display them after a reconnect or a long task. A new task or correction clears the previous selection. Planner selection alone does not show that a service returned an action. A proposal can still be rejected locally. The route and proposal diagnostics contain no additional screenshot, target name or user text.

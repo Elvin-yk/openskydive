@@ -444,6 +444,46 @@ def test_worker_timeout_invalidates_a_late_native_proposal(monkeypatch):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("result", ["within", "deadline", "late", "closed", "other_window", "lost_owner"])
+def test_slow_state_readback_cannot_extend_click_authority(monkeypatch, result):
+    async def scenario():
+        item = replace(SAVE, role="ListItem", pattern="SelectionItem", state=0, pointer_only=True)
+        snapshot = replace(SCREEN, items=(item,))
+        window = snapshot.window
+        owner = window[0]
+        controls = windows_uia.WindowsControls(lambda: window, lambda x, y: owner)
+        client = Mock()
+        client.resolve.return_value = object()
+        now = 5.0
+
+        async def work(check, timeout):
+            nonlocal now, window, owner
+            assert timeout == .35
+            now += .2
+            verdict = check(client, lambda: True)
+            assert verdict == "selected"
+            if result == "other_window":
+                window = (55, 92)
+            elif result == "lost_owner":
+                owner = 77
+            elif result == "closed":
+                controls.close()
+            elif result in {"late", "deadline"}:
+                now = 5.35 + (result == "late")
+            return verdict
+
+        # Advance only the reader clock. The asyncio loop keeps its own clock.
+        monkeypatch.setattr(windows_uia, "time", SimpleNamespace(monotonic=lambda: now))
+        controls._call = work
+        verdict = await controls.read_effect(snapshot, item)
+        assert verdict == ("selected" if result == "within" else "unknown")
+        client.resolve.assert_called_once_with(replace(item, state=1), snapshot.size, window=snapshot.window)
+        client.activate.assert_not_called()
+        controls.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("outcome", ["matched", "other_window", "disappeared", "unchanged"])
 def test_pointer_readback_rechecks_owner_and_same_control(monkeypatch, outcome):
     async def scenario():

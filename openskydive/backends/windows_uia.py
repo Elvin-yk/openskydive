@@ -26,6 +26,7 @@ _PATTERNS = {"Button": "Invoke", "CheckBox": "Toggle", "ListItem": "SelectionIte
 _LIMIT = 256
 _TREE_TIMEOUT = 0.75
 _FOCUS_TIMEOUT = 0.45
+_READBACK_TIMEOUT = 0.35
 
 
 def _read_transition(read: Callable[[], int | None], expected: int, valid: Callable[[], bool]) -> int | None:
@@ -311,7 +312,7 @@ class WindowsControls:
                 await asyncio.sleep(delay)
             if not current():
                 return "unknown"
-            sample = await self._call(read, 0.35)
+            sample = await self._call(read, _READBACK_TIMEOUT)
             if not sample or not current():
                 return "unknown"
             if sample[1] != "mismatch":
@@ -450,7 +451,13 @@ class WindowsControls:
                 return "unchanged"
             return "unknown"
 
-        return await self._call(read, 0.15) or "unknown"
+        # An event-loop stall can deliver a completed worker result too late.
+        deadline = time.monotonic() + _READBACK_TIMEOUT
+        result = await self._call(read, _READBACK_TIMEOUT)
+        if (not result or self._closed.is_set() or not self.current(snapshot, target)
+                or time.monotonic() >= deadline):
+            return "unknown"
+        return result
 
     async def activate(self, snapshot: ControlSnapshot, target: Control, allowed: Callable[[], bool]) -> ActionResult:
         def send(client, valid):

@@ -2102,6 +2102,27 @@ correction is always available. No new destination, permission or action
 type. Older clients ignore the hint. Remove the extra button and its
 producer to restore D161 alone.
 
+## D168 — 2026-12-23 — Budget one bounded state read after a Windows click
+
+**Evidence.** In 540 private list trials, two successful single clicks
+had independent selection evidence but no controller verdict. One
+reported a worker timeout after 138.2 ms against a requested 150 ms
+budget. The other lacked a timer breakdown. Neither produced a second
+click. The local machine also ran recognition and isolated checks.
+
+**Decision.** Allow up to 350 ms for the existing read-only UIA
+transition check, matching the text readback budget. Keep four samples
+at most, the same short wait intervals and the exact same target and
+window checks. Validate the result again on return. Any conflicting,
+missing, expired or superseded evidence leaves the result unknown.
+Takeover and interrupted tasks cannot use the result.
+
+**Trade-off and rollback.** A blocked provider can delay a verdict by
+another 200 ms. Do not extend the deadline for authorizing or dispatching
+a click. Do not infer success from a receipt, a frame change or the
+independent fixture state. No permission or destination changes. Restore
+the 150 ms post-click read budget to roll back.
+
 ## Decision template
 
 ```text
