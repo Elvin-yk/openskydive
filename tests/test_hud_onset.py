@@ -152,3 +152,19 @@ def test_recorded_quiet_interruptions_match_inputs_and_preserve_the_remaining_mi
             ("zh-stop", .1), ("zh-cease", .1), ("en-cancel", .1),
         ]
         assert not any(new[route, key, None]["detected"] for key in controls())
+
+
+@pytest.mark.parametrize("old,new", [("adaptive", "waveform"), ("offsets-before", "offsets-after")])
+def test_waveform_check_preserves_each_prior_hit_and_rejects_background(old, new):
+    earlier, later = _record(old), _record(new)
+    assert earlier.keys() == later.keys()
+    for key, row in later.items():
+        before = earlier[key]
+        assert before["pcm_sha256"] == row["pcm_sha256"]
+        assert before["reference_sample"] == row["reference_sample"]
+        if row["gain"] is None:
+            assert not row["detected"]
+        else:
+            assert row["detected"] and row["signal_to_callback_ms"] >= 0
+            if before["detected"]:
+                assert row["detection_block"] <= before["detection_block"]

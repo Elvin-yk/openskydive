@@ -118,9 +118,11 @@ stopped the old task, including 80 late model proposals. A further 160
 interruptions during browser input left no extra characters or held
 keys (p95 37.2 ms including cleanup). Keep physical audio latency separate.
 The [waveform test](../benchmarks/hud_onset.py) scores missed detections
-before cancellation. Both A transports improved from 29 to 45 detections
-in 48 trials, with three very quiet interjections still missed per route.
-The short set of negative controls cannot establish a live false alarm rate.
+before cancellation. Both A transports improved from 29 to 45 and
+then 48 detections in 48 trials. A separate 80-case offset replay
+went from 18 misses and nine false interruptions to zero on both
+measures per route. These synthetic controls cannot establish a live
+false alarm rate. Check quiet speech delays on additional voices.
 
 [Holo 4B on local vLLM](VLLM.md) supports Step and Continuous with independent ASR.
 The [six-hour comparison](EVALUATION.md#holo-scheduling-and-changed-frames-on-23-december-2026)

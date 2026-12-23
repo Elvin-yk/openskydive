@@ -1343,6 +1343,28 @@ times were 123 / 350 ms and callback to acknowledgement took 1.0 / 16.8 ms
 (90 observations). These clips informed the detector design. Test other
 speakers, noise conditions and timing before generalizing.
 
+At `80d3683`, [offsets and backgrounds](../benchmarks/2026-12-23-onset-offsets-before.json)
+exposed 18 misses in 80 quiet requests and nine false interruptions
+on 24 nonspeech controls per route. At `b153e09` run the same built
+HUD and [ordinary](../benchmarks/2026-12-23-onset-waveform.json) and
+[offset](../benchmarks/2026-12-23-onset-offsets-after.json) replays.
+Each route detected 48/48 ordinary and 80/80 stress inputs, with
+zero triggers across its 28 controls. For each earlier hit, the
+detecting block stayed the same or moved earlier. No input followed
+the 312 late proposals including fixture cleanup.
+
+| Replay at b153e09 | Signal to callback p50 / p95 | Callback to acknowledgement p95, Direct / Step |
+| --- | ---: | ---: |
+| Ordinary | 112 / 299 ms | 18.2 / 18.3 ms |
+| Offsets | 131 / 339 ms | 19.0 / 16.5 ms |
+
+These are E0 Windows replays of one pair of synthetic voices.
+Timing includes concurrent CPU tests, excludes physical microphone
+latency and separates sample time from renderer time. The recordings
+informed the detector. The longest delay was 537 ms for a quiet
+request to wait. An independent speaker and acoustic conditions are
+needed to characterize generalization.
+
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff
 while a transcript is awaiting review or an inference request is in flight.
 Build the renderer first. Run from a clean checkout and choose a fresh file.
